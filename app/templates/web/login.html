@@ -1,0 +1,45 @@
+{% extends "layout/auth.html" %}
+{% import "components/ui.html" as ui %}
+{% block title %}Sign in · DMS Manager{% endblock %}
+{% block viewport_extra %}, viewport-fit=cover{% endblock %}
+{% block body_class %}auth-page login-page{% endblock %}
+{% block styles %}
+  <link rel="stylesheet" href="/static/css/login.css">
+{% endblock %}
+{% block brand %}
+    <div class="login-brand">
+      <span class="app-brand-mark login-mark" aria-hidden="true">D</span>
+      <span class="login-name">DMS Manager</span>
+      <p class="login-tagline">Mail server administration made simple.</p>
+    </div>
+{% endblock %}
+{% block content %}
+  <h1 id="auth-title" class="u-visually-hidden">Sign in to DMS Manager</h1>
+  <form class="auth-form login-form" method="post" action="/ui/login" data-login-form
+        hx-post="/ui/login" hx-swap="none" hx-sync="this:drop" hx-disabled-elt="find button[type='submit']"
+        hx-request='{"timeout": 15000}'>
+    <div id="login-error" data-form-error>{% if error %}{% include "web/login_error.html" %}{% endif %}</div>
+    <div class="ui-field">
+      <label for="name">Username</label>
+      <input class="ui-input" id="name" name="name" type="text" required autofocus autocomplete="username"
+             autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next"
+             aria-describedby="login-error"{% if error %} aria-invalid="true"{% endif %}>
+    </div>
+    <div class="ui-field">
+      <label for="password">Password</label>
+      <input class="ui-input" id="password" name="password" type="password" required autocomplete="current-password"
+             enterkeyhint="go" aria-describedby="login-error"{% if error %} aria-invalid="true"{% endif %}>
+    </div>
+    <div class="login-trap" aria-hidden="true">
+      <label for="contact_reference">Leave this field empty</label>
+      <input id="contact_reference" name="contact_reference" type="text" tabindex="-1" autocomplete="off"
+             data-1p-ignore data-lpignore="true" data-bwignore>
+    </div>
+    <div class="auth-submit">{{ ui.button("Sign in", kind="primary", type="submit") }}</div>
+  </form>
+  <div class="login-preferences">
+    {{ ui.theme_toggle() }}
+  </div>
+{% endblock %}
+{% block preferences %}{% endblock %}
+{% block scripts %}<script src="/static/js/login.js"></script>{% endblock %}

@@ -1,0 +1,430 @@
+{
+  "schema_version": 1,
+  "settings": [
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": true,
+      "dependencies": [],
+      "description": "Desired state of the Rspamd spam filter service.",
+      "key": "services.rspamd.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the OpenDKIM signing service.",
+      "key": "services.opendkim.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the OpenDMARC verification service.",
+      "key": "services.opendmarc.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the SPF policy service.",
+      "key": "services.policyd_spf.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the Amavis content filter service.",
+      "key": "services.amavis.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the SpamAssassin service.",
+      "key": "services.spamassassin.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the Postgrey greylisting service.",
+      "key": "services.postgrey.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the ClamAV virus scanner service.",
+      "key": "services.clamav.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the Fail2ban service.",
+      "key": "services.fail2ban.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": true,
+      "dependencies": [],
+      "description": "Desired state of the IMAP access service.",
+      "key": "services.imap.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the POP3 access service.",
+      "key": "services.pop3.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the ManageSieve service.",
+      "key": "services.managesieve.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the Fetchmail service.",
+      "key": "services.fetchmail.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile"
+      ],
+      "default": false,
+      "dependencies": [],
+      "description": "Desired state of the Getmail service.",
+      "key": "services.getmail.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "allowed_values": [
+        "opendkim",
+        "rspamd"
+      ],
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "service_profile",
+        "dkim_status"
+      ],
+      "default": "rspamd",
+      "dependencies": [
+        {
+          "reason": "DKIM signing by OpenDKIM needs the OpenDKIM service",
+          "requires": {
+            "equals": true,
+            "key": "services.opendkim.enabled"
+          },
+          "when": {
+            "equals": "opendkim",
+            "key": "dkim.signing.engine"
+          }
+        },
+        {
+          "reason": "DKIM signing by Rspamd needs the Rspamd service",
+          "requires": {
+            "equals": true,
+            "key": "services.rspamd.enabled"
+          },
+          "when": {
+            "equals": "rspamd",
+            "key": "dkim.signing.engine"
+          }
+        }
+      ],
+      "description": "Component that signs outgoing mail with DKIM.",
+      "key": "dkim.signing.engine",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "enum"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "rspamd"
+      ],
+      "default": true,
+      "dependencies": [
+        {
+          "reason": "greylisting is a function of Rspamd",
+          "requires": {
+            "equals": true,
+            "key": "services.rspamd.enabled"
+          },
+          "when": {
+            "equals": true,
+            "key": "spam.greylisting.enabled"
+          }
+        }
+      ],
+      "description": "Greylisting of unknown senders by the spam filter.",
+      "key": "spam.greylisting.enabled",
+      "min_dms_version": "17",
+      "readable_actual": true,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "container_recreate",
+      "capabilities": [
+        "rspamd"
+      ],
+      "default": false,
+      "dependencies": [
+        {
+          "reason": "automatic learning is a function of Rspamd",
+          "requires": {
+            "equals": true,
+            "key": "services.rspamd.enabled"
+          },
+          "when": {
+            "equals": true,
+            "key": "spam.learning.auto.enabled"
+          }
+        }
+      ],
+      "description": "Automatic spam learning. Off initially: the mail server learns into one database shared by all mailboxes.",
+      "key": "spam.learning.auto.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "runtime_change",
+      "capabilities": [
+        "domain_listing"
+      ],
+      "dependencies": [],
+      "description": "Whether a domain is managed; true creates it, false removes it.",
+      "key": "domain.<domain>.exists",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "runtime_change",
+      "capabilities": [
+        "mailbox_management"
+      ],
+      "dependencies": [],
+      "description": "Whether a mailbox exists; true creates it, false removes it.",
+      "key": "mailbox.<address>.exists",
+      "min_dms_version": "17",
+      "readable_actual": true,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "runtime_change",
+      "capabilities": [
+        "credential_change"
+      ],
+      "dependencies": [],
+      "description": "Target password hash of a mailbox; write-only, never shown in a diff or response.",
+      "key": "mailbox.<address>.password_hash",
+      "max_length": 512,
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": true,
+      "type": "string"
+    },
+    {
+      "apply_class": "runtime_change",
+      "capabilities": [
+        "quota_target"
+      ],
+      "default": 0,
+      "dependencies": [],
+      "description": "Target quota of a mailbox in bytes; 0 means no limit.",
+      "key": "mailbox.<address>.quota",
+      "min_dms_version": "17",
+      "minimum": 0,
+      "readable_actual": true,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "integer"
+    },
+    {
+      "apply_class": "runtime_change",
+      "capabilities": [
+        "alias_management"
+      ],
+      "dependencies": [],
+      "description": "Target addresses of an alias, forwarding or catch-all (@domain); an empty list removes it.",
+      "key": "alias.<alias>.targets",
+      "min_dms_version": "17",
+      "readable_actual": true,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "string_list"
+    },
+    {
+      "apply_class": "runtime_change",
+      "capabilities": [
+        "alias_management"
+      ],
+      "dependencies": [],
+      "description": "Target addresses of a regular-expression alias; an empty list removes it.",
+      "key": "regex-alias.<pattern>.targets",
+      "min_dms_version": "17",
+      "readable_actual": true,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "string_list"
+    },
+    {
+      "apply_class": "runtime_change",
+      "capabilities": [],
+      "default": 30,
+      "dependencies": [],
+      "description": "Days the Manager keeps raw dashboard samples (30 d range reads them); applied at the next hourly maintenance.",
+      "key": "metrics.retention.raw_days",
+      "maximum": 366,
+      "min_dms_version": "17",
+      "minimum": 30,
+      "readable_actual": false,
+      "required_permission": "settings.manage",
+      "sensitive": false,
+      "type": "integer"
+    },
+    {
+      "apply_class": "runtime_change",
+      "capabilities": [],
+      "default": 366,
+      "dependencies": [],
+      "description": "Days the Manager keeps hourly and daily aggregates (1 y range); applied at the next hourly maintenance.",
+      "key": "metrics.retention.aggregate_days",
+      "maximum": 1830,
+      "min_dms_version": "17",
+      "minimum": 366,
+      "readable_actual": false,
+      "required_permission": "settings.manage",
+      "sensitive": false,
+      "type": "integer"
+    }
+  ],
+  "title": "Settings_Schema"
+}

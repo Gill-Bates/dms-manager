@@ -1,0 +1,276 @@
+{% macro status_badge(status, label=None) -%}
+  {% autoescape true %}
+  {% set styles = {
+    "ready": "success", "active": "success", "success": "success", "erfolgreich": "success",
+    "pending": "warning", "concept-preview": "warning", "vorgemerkt": "warning",
+    "teilweise": "warning", "awaiting_external_apply": "warning",
+    "unsupported": "neutral", "unknown": "neutral", "not_observable": "neutral", "verworfen": "neutral",
+    "failed": "danger", "error": "danger", "fehlgeschlagen": "danger", "konfliktbehaftet": "danger",
+    "enabled": "success", "disabled": "neutral", "faulty": "danger", "available": "success", "unavailable": "neutral",
+    "verified": "success", "not_run": "neutral", "ok": "success", "deviating": "warning", "missing": "danger",
+    "timeout": "danger", "default": "neutral",
+    "info": "info", "in_pruefung": "info", "in_anwendung": "info",
+    "gueltig": "success", "ungueltig": "danger", "offen": "neutral"
+  } %}
+  {% set names = {
+    "unsupported": "Not supported", "unknown": "Unknown",
+    "not_observable": "Not observable", "concept-preview": "Preview",
+    "ready": "Ready", "active": "Active", "success": "Successful", "pending": "Pending",
+    "failed": "Failed", "error": "Error", "info": "Information",
+    "enabled": "Enabled", "disabled": "Disabled", "faulty": "Faulty", "available": "Available",
+    "unavailable": "Unavailable", "verified": "Verified", "not_run": "Not run", "ok": "Correct",
+    "deviating": "Mismatch", "missing": "Missing", "timeout": "Timed out",
+    "gueltig": "Valid", "ungueltig": "Invalid", "offen": "Not validated",
+    "vorgemerkt": "Staged", "in_pruefung": "In review", "in_anwendung": "Applying",
+    "erfolgreich": "Applied", "teilweise": "Partially applied", "fehlgeschlagen": "Failed",
+    "konfliktbehaftet": "Conflicted", "verworfen": "Discarded", "awaiting_external_apply": "Awaiting external apply",
+    "Vorgemerkt": "Staged", "In Prüfung": "In review",
+    "Erfolgreich angewendet": "Applied", "Verworfen": "Discarded",
+    "in Prüfung": "In review", "in Anwendung": "Applying", "AwaitingExternalApply": "Awaiting external apply",
+    "erfolgreich angewendet": "Applied", "teilweise angewendet": "Partially applied",
+    "korrekt": "Correct", "abweichend": "Mismatch", "fehlend": "Missing", "Zeitüberschreitung": "Timed out",
+    "nicht abfragbar": "Unavailable", "verifiziert": "Verified", "nicht beobachtbar": "Not observable", "nicht ausgefuehrt": "Not run"
+  } %}
+  <span class="ui-status ui-status-{{ styles.get(status, 'neutral') }}">
+    <span>{{ (names.get(label, label) if label else names.get(status, status|replace("_", " ")|title))|e }}</span>
+  </span>
+  {% endautoescape %}{%- endmacro %}
+
+{% macro tabs(id, label, items, active=None) -%}
+  {% autoescape true %}
+  {% set selected = active or items[0][0] %}
+  <ul class="nav nav-pills ju-tabs" id="{{ id|e }}" role="tablist" aria-label="{{ label|e }}" data-ui-tabs>
+    {% for pane_id, title, icon in items %}
+    <li class="nav-item" role="presentation">
+      <button class="nav-link{% if pane_id == selected %} active{% endif %}" id="{{ pane_id|e }}-tab" data-bs-toggle="tab" data-bs-target="#{{ pane_id|e }}-pane" type="button" role="tab" aria-controls="{{ pane_id|e }}-pane" aria-selected="{{ 'true' if pane_id == selected else 'false' }}"{% if pane_id != selected %} tabindex="-1"{% endif %}>
+        <span class="material-icons" aria-hidden="true">{{ icon|e }}</span>{{ title|e }}
+      </button>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endautoescape %}{%- endmacro %}
+
+{% macro tab_panel(id, active=False) -%}
+  {% autoescape true %}
+  <section class="tab-pane ui-tab-panel{% if active %} active show{% endif %}" id="{{ id|e }}-pane" role="tabpanel" aria-labelledby="{{ id|e }}-tab" tabindex="0">
+    {{ caller() }}
+  </section>
+  {% endautoescape %}{%- endmacro %}
+
+{% macro table(headers, rows, caption, empty_message="No entries.") -%}
+  {% autoescape true %}
+  <div class="table-wrap" role="region" aria-label="{{ caption|e }}" tabindex="0">
+    <table class="ui-table">
+      <caption>{{ caption|e }}</caption>
+      <thead><tr>{% for header in headers %}<th scope="col">{{ header|e }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>{% for cell in row %}<td>{{ cell|e }}</td>{% endfor %}</tr>
+        {% else %}
+        <tr><td colspan="{{ headers|length }}"><div class="empty-state">{{ empty_message|e }}</div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endautoescape %}{%- endmacro %}
+
+{% macro form(action, csrf_token, content, method="post") -%}
+  {% autoescape true %}
+  {% set safe_action = local_path(action) %}
+  {% set safe_method = method|lower if method|lower in ["get", "post"] else "post" %}
+  <form action="{{ safe_action }}" method="{{ safe_method }}">
+    {% if safe_method == "post" %}<input type="hidden" name="csrf_token" value="{{ csrf_token|e }}">{% endif %}
+    {{ content|e }}
+  </form>
+  {% endautoescape %}{%- endmacro %}
+
+{% macro field(label, name, value="", input_type="text", hint=None, error=None, required=False, field_id=None, id_prefix=None) -%}
+  {% autoescape true %}
+  {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ (field_id or name) %}
+  {% set hint_id = control_id ~ "-hint" %}
+  {% set error_id = control_id ~ "-error" %}
+  <div class="ui-field">
+    <label for="{{ control_id|e }}">{{ label|e }}{% if required %} <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span>{% endif %}</label>
+    <input class="ui-input" id="{{ control_id|e }}" name="{{ name|e }}" type="{{ input_type|e }}" value="{{ value|e }}"{% if required %} required{% endif %}{{ attrs(kwargs) }}{% if error %} aria-invalid="true" aria-describedby="{{ error_id|e }}{% if hint %} {{ hint_id|e }}{% endif %}"{% elif hint %} aria-describedby="{{ hint_id|e }}"{% endif %}>
+    {% if hint %}<small id="{{ hint_id|e }}" class="text-muted">{{ hint|e }}</small>{% endif %}
+    {% if error %}<small id="{{ error_id|e }}" class="ui-status ui-status-danger">{{ error|e }}</small>{% endif %}
+  </div>
+  {% endautoescape %}{%- endmacro %}
+
+{% macro modal(id, title, body) -%}
+  {% autoescape true %}
+  <dialog class="ui-modal" id="{{ id|e }}" aria-labelledby="{{ id|e }}-title">
+    <header class="ui-modal-header"><h2 id="{{ id|e }}-title">{{ title|e }}</h2></header>
+    <div class="ui-modal-body">{{ body|e }}</div>
+    <footer class="ui-modal-footer"><form method="dialog"><button class="ui-button" type="submit">Close</button></form></footer>
+  </dialog>
+  {% endautoescape %}{%- endmacro %}
+
+{% macro chart(title, description, plot="", accessible_data=None) -%}
+  {% autoescape true %}
+  <figure class="chart-panel">
+    <figcaption><strong>{{ title|e }}</strong><span class="text-muted">{{ description|e }}</span></figcaption>
+    <div class="ui-chart" role="img" aria-label="{{ title|e }}: {{ description|e }}">
+      {{ plot|e }}
+    </div>
+    {% if accessible_data %}<div class="ui-chart-alt">{{ accessible_data|e }}</div>{% endif %}
+  </figure>
+  {% endautoescape %}{%- endmacro %}
+
+{% macro diff(changes, title="Change preview") -%}
+  {% autoescape true %}
+  <div class="diff-panel">
+    <h2>{{ title|e }}</h2>
+    <ul class="ui-diff">
+      {% for change in changes %}
+      <li>
+        {% if (change.logical_key|default("")).endswith(".password_hash") %}<span>Password change staged.</span>
+        {% elif change.change == "angelegt" %}<ins>{{ change.text|e }}</ins>
+        {% elif change.change == "entfernt" %}<del>{{ change.text|e }}</del>
+        {% else %}<span>{{ change.text|e }}</span>{% endif %}
+      </li>
+      {% else %}<li class="empty-state">No changes.</li>{% endfor %}
+    </ul>
+  </div>
+  {% endautoescape %}{%- endmacro %}
+{% macro attrs(extra) -%}
+  {%- for name, value in extra|dictsort -%}
+    {%- if value is sameas true %} {{ name|replace("_", "-")|e }}{% elif value is not none and value is not sameas false %} {{ name|replace("_", "-")|e }}="{{ value|e }}"{% endif -%}
+  {%- endfor -%}
+{%- endmacro %}
+{% macro button(label, kind="default", type="button", icon=None, pending_label=None) -%}
+  {% autoescape true %}
+  <button class="ui-button{% if kind == 'primary' %} ui-button-primary{% elif kind == 'danger' %} ui-button-danger{% endif %}{% if pending_label %} ui-request-button{% endif %}" type="{{ type|e }}"{{ attrs(kwargs) }}>{% if icon %}<span class="material-icons" aria-hidden="true">{{ icon|e }}</span> {% endif %}{% if pending_label %}<span class="ui-request-label">{{ label|e }}</span><span class="ui-request-pending" role="status">{{ pending_label|e }}</span>{% else %}{{ label|e }}{% endif %}</button>
+  {% endautoescape %}{%- endmacro %}
+{#- One label and icon for every submit that stages a change; DMS changes only after review and apply. #}
+{% macro stage_button(kind="primary") -%}
+  {{ button("Stage changes", kind=kind, type="submit", icon="layers", **kwargs) }}
+{%- endmacro %}
+{% macro link_button(label, href, kind="default") -%}
+  {% autoescape true %}
+  <a class="ui-button{% if kind == 'primary' %} ui-button-primary{% endif %}" href="{{ href|e }}"{{ attrs(kwargs) }}>{{ label|e }}</a>
+  {% endautoescape %}{%- endmacro %}
+{% macro icon_link(icon, label, href) -%}
+  {% autoescape true %}
+  <a class="ui-button ui-button-icon" href="{{ href|e }}" aria-label="{{ label|e }}" title="{{ label|e }}"><span class="material-icons" aria-hidden="true">{{ icon|e }}</span></a>
+  {% endautoescape %}{%- endmacro %}
+{% macro notice(item) -%}
+  {% autoescape true %}
+  {% if item %}
+  <div class="ui-notification ui-notification-{{ item.kind|e }}" role="{{ 'alert' if item.kind == 'error' else 'status' }}">
+    <strong>{{ item.title|e }}</strong>
+    <span>{{ item.text|e }}</span>
+  </div>
+  {% endif %}
+  {% endautoescape %}{%- endmacro %}
+{% macro hx_form(url, label, id, target="#view-body", swap="outerHTML") -%}
+  {% autoescape true %}
+  <form class="form-panel" id="{{ id|e }}" hx-post="{{ url|e }}" hx-target="{{ target|e }}" hx-swap="{{ swap|e }}" hx-disabled-elt="find button[type='submit']" aria-label="{{ label|e }}"{{ attrs(kwargs) }}>
+    <div id="{{ id|e }}-notice"></div>
+    {{ caller() }}
+  </form>
+  {% endautoescape %}{%- endmacro %}
+{% macro select_field(label, name, options, value="", hint=None, id_prefix=None) -%}
+  {% autoescape true %}
+  {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ name %}
+  <div class="ui-field">
+    <label for="{{ control_id|e }}">{{ label|e }}</label>
+    <select class="ui-select" id="{{ control_id|e }}" name="{{ name|e }}"{% if hint %} aria-describedby="{{ control_id|e }}-hint"{% endif %}{{ attrs(kwargs) }}>
+      {% for option_value, option_label in options %}
+      <option value="{{ option_value|e }}"{% if option_value == value %} selected{% endif %}>{{ option_label|e }}</option>
+      {% endfor %}
+    </select>
+    {% if hint %}<small id="{{ control_id|e }}-hint" class="text-muted">{{ hint|e }}</small>{% endif %}
+  </div>
+  {% endautoescape %}{%- endmacro %}
+{% macro textarea_field(label, name, value="", hint=None, id_prefix=None, rows=4) -%}
+  {% autoescape true %}
+  {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ name %}
+  <div class="ui-field">
+    <label for="{{ control_id|e }}">{{ label|e }}</label>
+    <textarea class="ui-textarea" id="{{ control_id|e }}" name="{{ name|e }}" rows="{{ rows|e }}"{% if hint %} aria-describedby="{{ control_id|e }}-hint"{% endif %}{{ attrs(kwargs) }}>{{ value|e }}</textarea>
+    {% if hint %}<small id="{{ control_id|e }}-hint" class="text-muted">{{ hint|e }}</small>{% endif %}
+  </div>
+  {% endautoescape %}{%- endmacro %}
+{% macro checkbox(label, name, checked=False, id_prefix=None, hint=None) -%}
+  {% autoescape true %}
+  {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ name %}
+  <div class="ui-field ui-check">
+    <input class="ui-checkbox" type="checkbox" id="{{ control_id|e }}" name="{{ name|e }}" value="1"{% if checked %} checked{% endif %}{% if hint %} aria-describedby="{{ control_id|e }}-hint"{% endif %}{{ attrs(kwargs) }}>
+    <label for="{{ control_id|e }}">{{ label|e }}</label>
+    {% if hint %}<small id="{{ control_id|e }}-hint" class="text-muted">{{ hint|e }}</small>{% endif %}
+  </div>
+  {% endautoescape %}{%- endmacro %}
+{% macro grid(headers, caption, empty=False, empty_message="No entries.") -%}
+  {% autoescape true %}
+  <div class="table-wrap" role="region" aria-label="{{ caption|e }}" tabindex="0">
+    <table class="ui-table">
+      <caption>{{ caption|e }}</caption>
+      <thead><tr>{% for header in headers %}<th scope="col">{{ header|e }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% if empty %}
+        <tr><td colspan="{{ headers|length }}"><div class="empty-state">{{ empty_message|e }}</div></td></tr>
+        {% else %}{{ caller() }}{% endif %}
+      </tbody>
+    </table>
+  </div>
+  {% endautoescape %}{%- endmacro %}
+{% macro dialog(id, title) -%}
+  {% autoescape true %}
+  <dialog class="ui-modal" id="{{ id|e }}" aria-labelledby="{{ id|e }}-title">
+    <header class="ui-modal-header"><h2 id="{{ id|e }}-title">{{ title|e }}</h2></header>
+    {{ caller() }}
+  </dialog>
+  {% endautoescape %}{%- endmacro %}
+{% macro dialog_open(dialog_id, label, kind="default") -%}
+  {% autoescape true %}
+  <button class="ui-button{% if kind == 'danger' %} ui-button-danger{% endif %}" type="button" data-dialog-open="{{ dialog_id|e }}"{{ attrs(kwargs) }}>{{ label|e }}</button>
+  {% endautoescape %}{%- endmacro %}
+{% macro service_state(state) -%}
+  {% autoescape true %}
+  {% if state %}{{ status_badge(state if state in ["active", "unknown"] else "disabled", {"active": "Active", "inactive": "Inactive", "unknown": "Unknown"}.get(state, state)) }}{% else %}{{ status_badge("unknown") }}{% endif %}
+  {% endautoescape %}{%- endmacro %}
+{% macro unsupported(title, reason, state="unsupported") -%}
+  {% autoescape true %}
+  <section class="panel unsupported-panel" aria-label="{{ title|e }}">
+    <h2>{{ title|e }} {{ status_badge(state) }}</h2>
+    <p>{{ reason|e }}</p>
+  </section>
+  {% endautoescape %}{%- endmacro %}
+{% macro problem_panel(title, problem) -%}
+  {{ unsupported(title, ("not supported: " ~ problem.reason) if problem.state == "unsupported" else problem.reason, problem.state) }}
+{%- endmacro %}
+{% macro theme_toggle() -%}
+  <button class="ui-icon-button" type="button" data-theme-toggle aria-label="Change theme" title="Change theme">
+    <span class="material-icons" data-theme-icon aria-hidden="true">brightness_auto</span>
+  </button>
+{%- endmacro %}
+{% macro local_path(value, fallback="/") -%}
+  {{- (value if value is string and value.startswith("/") and not value.startswith(("//", "/\\")) else fallback)|e -}}
+{%- endmacro %}
+{% macro capability(status) -%}
+  {% autoescape true %}
+  {% if status %}
+  {% set evidence = {"nicht verifiziert": "Not verified", "nachgewiesen": "Verified", "nicht realisierbar": "Not feasible"} %}
+  <p class="capability-line text-muted">
+    <span class="u-mono">{{ status.capability|e }}</span>
+    · Evidence: {{ evidence.get(status.evidence, status.evidence)|e }} · Availability: {{ status.availability|e }}
+  </p>
+  {% endif %}
+  {% endautoescape %}{%- endmacro %}
+{% macro actual_as_of(as_of) -%}
+  {% autoescape true %}
+  <p class="capability-line text-muted" data-actual-state-time role="status">
+    {% if as_of %}Actual state as of {{ as_of|local_time }}{% else %}Loading actual state…{% endif %}
+  </p>
+  {% endautoescape %}{%- endmacro %}
+{% macro page_heading(title, lead=None) -%}
+  {% autoescape true %}
+  <div class="page-heading">
+    <div>
+      <h1>{{ title|e }}</h1>
+      {% if lead %}<p>{{ lead|e }}</p>{% endif %}
+    </div>
+    <div class="page-actions">{{ caller() if caller else "" }}</div>
+  </div>
+  {% endautoescape %}{%- endmacro %}

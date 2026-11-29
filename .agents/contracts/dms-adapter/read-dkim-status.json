@@ -1,0 +1,108 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "dkim_status"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-dkim-status",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "domain": {
+        "maxLength": 253,
+        "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+        "title": "Domain",
+        "type": "string"
+      }
+    },
+    "required": [
+      "domain"
+    ],
+    "title": "DomainParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "DkimState": {
+        "enum": [
+          "absent",
+          "present",
+          "unknown"
+        ],
+        "title": "DkimState",
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "description": "DKIM state of a domain; only the public fingerprint is part of the model, never private key material.",
+    "properties": {
+      "domain": {
+        "maxLength": 253,
+        "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+        "title": "Domain",
+        "type": "string"
+      },
+      "public_key_fingerprint": {
+        "anyOf": [
+          {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Public Key Fingerprint"
+      },
+      "selector": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9._-]{1,63}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Selector"
+      },
+      "state": {
+        "$ref": "#/$defs/DkimState",
+        "default": "unknown"
+      }
+    },
+    "required": [
+      "domain"
+    ],
+    "title": "DkimStatus",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Report the DKIM state of a domain without private key material.",
+  "timeout_seconds": 15
+}

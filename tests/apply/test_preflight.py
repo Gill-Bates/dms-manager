@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+#
+# tests/apply/test_preflight.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Preflight_Validation: Property 4 (mixed Apply classes) and the rejection rules of Requirement 43.3 to 43.5."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from app.adapters.base import Availability
+from app.adapters.capability_detector import CapabilityDetector
+from app.adapters.capability_matrix import load_matrix
+from app.adapters.simulated import SimulatedDmsAdapter
+from app.apply.model import (
+    CODE_BASELINE_UNKNOWN,
+    CODE_CAPABILITY,
+    CODE_DEPENDENCY,
+    CODE_EMPTY,
+    CODE_INVALID_VALUE,
+    CODE_MISSING_CREDENTIAL,
+    CODE_MIXED,
+    CODE_NOT_INITIALIZED,
+    CODE_NOT_TRANSLATABLE,
+    CODE_PERMISSION,
+    CODE_UNMANAGED,
+    CODE_UNREADABLE_STATE,
+    CODE_WRITES_LOCKED,
+)
+from app.apply.preflight import PreflightContext, run_preflight
+from app.auth.roles import Role
+from app.schemas.capabilities import Capability
+from app.services.ports import Actor, PermissionDeniedError
+from app.settings.registry import ApplyClass, default_registry
+from tests.apply.support import FaultyAdapter, World, WorldOptions, build_world
+from tests.services.doubles import ADMIN
+from tests.strategies import keys_for, values_for
+
+EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+REGISTRY = default_registry()
+RUNTIME_DEFINITIONS = [
+    d
+    for d in REGISTRY.definitions
+    if d.apply_class is ApplyClass.RUNTIME_CHANGE and not d.sensitive and not d.key.startswith("domain.")
+]
+RECREATE_DEFINITIONS = [
+    d for d in REGISTRY.definitions if d.apply_class is ApplyClass.CONTAINER_RECREATE and d.key != "dkim.signing.engine"
+]
+STAGE_ONLY = frozenset({"config.stage"})
+
+
+def item(key: str, value: object) -> dict[str, Any]:
+    return {"logical_key": key, "new_value": value, "old_value": None, "apply_class": ""}
+
+
+def context(adapter: SimulatedDmsAdapter | FaultyAdapter | None = None, **overrides: Any) -> PreflightContext:
+    simulated = adapter or SimulatedDmsAdapter()
+    base = PreflightContext(
+        registry=REGISTRY,
+        adapter=simulated,
+        detection=CapabilityDetector(simulated, load_matrix()).detect(),
+        desired_values={},
+        desired_unknown=frozenset(),
+        initialized=True,
+        holds=lambda _permission: True,
+        management_backup_available=True,
+    )
+    return replace(base, **overrides)
+
+
+@st.composite
+def changes(draw: st.DrawFn, definitions: list[Any], *, minimum: int) -> list[dict[str, Any]]:
+    """Distinct valid changes of the given setting definitions."""
+    picked: dict[str, object] = {}
+    for definition in draw(st.lists(st.sampled_from(definitions), min_size=minimum, max_size=4)):
+        picked[draw(keys_for(definition))] = draw(values_for(definition))
+    return [item(key, value) for key, value in picked.items()]
+
+
+@EXAMPLES
+@given(recreate=changes(RECREATE_DEFINITIONS, minimum=1), runtime=changes(RUNTIME_DEFINITIONS, minimum=1))
+def test_property_4_a_change_set_mixing_container_recreate_with_another_class_is_rejected(
+    recreate: list[dict[str, Any]], runtime: list[dict[str, Any]]
+) -> None:
+    adapter = SimulatedDmsAdapter()
+    before = adapter.state.snapshot()
+    result = run_preflight([*recreate, *runtime], context(adapter))
+
+    assert not result.ok
+    assert CODE_MIXED in result.codes()
+    finding = next(f for f in result.findings if f.code == CODE_MIXED)
+    assert set(finding.detail["classes"]) == {ApplyClass.CONTAINER_RECREATE.value, ApplyClass.RUNTIME_CHANGE.value}
+    assert result.split_offer is not None
+    assert {i["logical_key"] for i in recreate} <= set(result.split_offer.container_recreate_keys)
+    assert {i["logical_key"] for i in runtime} <= set(result.split_offer.other_keys)
+    assert adapter.state.snapshot() == before
+
+
+@EXAMPLES
+@given(single=st.one_of(changes(RECREATE_DEFINITIONS, minimum=1), changes(RUNTIME_DEFINITIONS, minimum=1)))
+def test_property_4_a_change_set_with_one_class_is_not_rejected_as_mixed(single: list[dict[str, Any]]) -> None:
+    result = run_preflight(single, context())
+
+    assert CODE_MIXED not in result.codes()
+    assert result.split_offer is None
+
+
+def test_the_rejection_of_a_mixed_change_set_leaves_the_simulated_dms_unchanged() -> None:
+    world = build_world()
+    world.initialize()
+    change_set = world.stage({"spam.greylisting.enabled": False, "mailbox.anna@example.org.quota": 100})
+    before = world.adapter.state.snapshot()
+    executed_before = list(world.adapter.executed)
+
+    package = world.engine.prepare(ADMIN, change_set)
+
+    assert not package.ready
+    assert package.plan is None
+    assert package.preflight is not None
+    assert CODE_MIXED in package.preflight.codes()
+    assert "container_recreate" in package.preflight.findings[0].message
+    assert world.adapter.state.snapshot() == before
+    assert not {"set-quota-target", "export-deployment"} & set(world.adapter.executed[len(executed_before) :])
+    assert world.status(change_set) == "vorgemerkt"
+
+
+def test_an_empty_change_set_and_an_uninitialized_state_are_rejected() -> None:
+    result = run_preflight([], context(initialized=False))
+
+    assert {CODE_EMPTY, CODE_NOT_INITIALIZED} <= result.codes()
+
+
+def test_unmanaged_unsupported_and_untranslatable_changes_are_rejected_before_any_effect() -> None:
+    adapter = SimulatedDmsAdapter()
+    before = adapter.state.snapshot()
+    items = [
+        item("made.up.key", True),
+        item("domain.example.org.exists", True),
+        item("dkim.signing.engine", "rspamd"),
+        item("mailbox.anna@example.org.quota", "not a number"),
+    ]
+
+    result = run_preflight(items, context(adapter))
+
+    assert {CODE_UNMANAGED, CODE_NOT_TRANSLATABLE, CODE_INVALID_VALUE} <= result.codes()
+    untranslatable = {key for f in result.findings if f.code == CODE_NOT_TRANSLATABLE for key in f.keys}
+    assert untranslatable == {"domain.example.org.exists", "dkim.signing.engine"}
+    assert adapter.state.snapshot() == before
+
+
+def test_a_domain_created_together_with_its_first_mailbox_is_translatable() -> None:
+    items = [
+        item("domain.fresh.example.org.exists", True),
+        item("mailbox.postmaster@fresh.example.org.exists", True),
+        item("mailbox.postmaster@fresh.example.org.password_hash", "{SHA512-CRYPT}$6$salt$" + "a" * 86),
+    ]
+
+    result = run_preflight(items, context())
+
+    assert CODE_NOT_TRANSLATABLE not in result.codes()
+
+
+def test_a_missing_permission_and_an_unavailable_capability_are_named() -> None:
+    adapter = SimulatedDmsAdapter()
+    adapter.set_capability(Capability.QUOTA_TARGET, Availability.UNAVAILABLE)
+
+    denied = run_preflight(
+        [item("mailbox.anna@example.org.quota", 5)], context(adapter, holds=lambda _permission: False)
+    )
+
+    assert {CODE_PERMISSION, CODE_CAPABILITY} <= denied.codes()
+    capability = next(f for f in denied.findings if f.code == CODE_CAPABILITY)
+    assert capability.detail == {"capability": "quota_target", "state": "unavailable"}
+
+
+def test_a_capability_without_an_observation_counts_as_unknown_and_blocks() -> None:
+    adapter = SimulatedDmsAdapter()
+    adapter.set_capability(Capability.ALIAS_MANAGEMENT, Availability.UNKNOWN)
+
+    result = run_preflight([item("alias.sales@example.org.targets", ["anna@example.org"])], context(adapter))
+
+    assert any(f.code == CODE_CAPABILITY and f.detail["state"] == "unknown" for f in result.findings)
+
+
+def test_writes_stay_locked_for_an_adapter_that_is_not_simulated() -> None:
+    inner = SimulatedDmsAdapter()
+    real_like = FaultyAdapter(inner, simulated=False)
+
+    result = run_preflight([item("mailbox.anna@example.org.quota", 5)], context(real_like))
+
+    assert CODE_WRITES_LOCKED in result.codes()
+    assert inner.executed == []
+
+
+def test_a_dependency_violation_names_the_dependency() -> None:
+    result = run_preflight(
+        [item("spam.greylisting.enabled", True)], context(desired_values={"services.rspamd.enabled": False})
+    )
+
+    finding = next(f for f in result.findings if f.code == CODE_DEPENDENCY)
+    assert "services.rspamd.enabled" in finding.message
+    assert finding.keys == ["spam.greylisting.enabled", "services.rspamd.enabled"]
+
+
+def test_a_dependency_is_not_satisfied_by_a_registry_default() -> None:
+    result = run_preflight([item("spam.greylisting.enabled", True)], context(desired_values={}))
+
+    assert CODE_DEPENDENCY in result.codes()
+
+
+def test_a_baseline_value_marked_unknown_blocks_the_change() -> None:
+    result = run_preflight(
+        [item("services.clamav.enabled", True)],
+        context(
+            desired_values={"services.rspamd.enabled": True}, desired_unknown=frozenset({"services.clamav.enabled"})
+        ),
+    )
+
+    assert CODE_BASELINE_UNKNOWN in result.codes()
+
+
+def test_a_new_mailbox_without_a_staged_password_is_rejected() -> None:
+    result = run_preflight([item("mailbox.carl@example.org.exists", True)], context())
+
+    assert CODE_MISSING_CREDENTIAL in result.codes()
+
+
+def test_an_actual_state_that_cannot_be_read_blocks_the_apply() -> None:
+    result = run_preflight([item("mailbox.anna@example.org.quota", 5)], context(actual_complete=False))
+
+    assert CODE_UNREADABLE_STATE in result.codes()
+
+
+def test_a_container_recreate_change_needs_a_possible_management_backup() -> None:
+    result = run_preflight(
+        [item("spam.greylisting.enabled", False)],
+        context(desired_values={"services.rspamd.enabled": True}, management_backup_available=False),
+    )
+
+    assert "management_backup_unavailable" in result.codes()
+
+
+@pytest.fixture
+def world() -> World:
+    prepared = build_world()
+    prepared.initialize()
+    return prepared
+
+
+def test_prepare_needs_the_apply_permission_and_audits_the_denial() -> None:
+    restricted = build_world(options=WorldOptions(users={"guest": Role.READ_ONLY}))
+    restricted.initialize()
+    change_set = restricted.stage({"mailbox.anna@example.org.quota": 5})
+
+    with pytest.raises(PermissionDeniedError):
+        restricted.engine.prepare(Actor("guest"), change_set)
+
+    rows = restricted.database.query_all("SELECT * FROM audit_log WHERE action = 'apply.prepare'")
+    assert [row["result"] for row in rows] == ["verweigert"]
+
+
+def test_a_clean_change_set_moves_to_review_and_a_changed_one_returns(world: World) -> None:
+    change_set = world.stage({"mailbox.anna@example.org.quota": 5})
+
+    package = world.engine.prepare(ADMIN, change_set)
+
+    assert package.ready
+    assert package.plan is not None
+    assert world.status(change_set) == "in_pruefung"
+    world.staging.stage_change(ADMIN, change_set, "mailbox.bob@example.org.quota", 7)
+    assert world.status(change_set) == "vorgemerkt"

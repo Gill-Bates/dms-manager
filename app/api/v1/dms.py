@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+#
+# app/api/v1/dms.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Services, Rspamd, spam training, filter rules, mail queue and logs (Requirements 19 to 22, 47.7, 47.8).
+
+A function without a proven integration path answers 501 "nicht unterstützt" with the capability status
+as the reason. It is never replaced by invented data.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Path, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.api.v1.deps import ActorDep, ServicesDep, SimulatedDep, mark_simulated
+from app.api.v1.errors import ErrorBody
+from app.api.v1.models import (
+    CapabilityList,
+    LogResponse,
+    ServiceList,
+    SpamStatisticsResponse,
+    TrainBody,
+)
+from app.services.dms_views import MAX_LOG_PAGE
+
+router = APIRouter(dependencies=[Depends(mark_simulated)])
+NOT_SUPPORTED = {501: {"model": ErrorBody, "description": "nicht unterstützt: no proven integration path"}}
+
+
+@router.get("/services", tags=["services"], summary="Operational state of the DMS services")
+def list_services(services: ServicesDep, actor: ActorDep, simulated: SimulatedDep) -> ServiceList:
+    """The state of each service of the function profile; a state that cannot be observed is `unknown`."""
+    view = services.views.service_status(actor)
+    return ServiceList(simulated=simulated, capability=view.status, items=list(view.data))
+
+
+@router.get("/capabilities", tags=["services"], summary="Capability status of every function")
+def list_capabilities(services: ServicesDep, actor: ActorDep, simulated: SimulatedDep) -> CapabilityList:
+    """Evidence of the integration proof, availability observed by the adapter and the simulation mark."""
+    return CapabilityList(simulated=simulated, items=services.views.capability_statuses(actor))
+
+
+@router.get("/rspamd/statistics", tags=["rspamd"], summary="Spam filter statistics")
+def spam_statistics(services: ServicesDep, actor: ActorDep, simulated: SimulatedDep) -> SpamStatisticsResponse:
+    """Counters of the spam filter; the access of the statistics source is not described as read-only."""
+    view = services.views.spam_statistics(actor)
+    return SpamStatisticsResponse(
+        simulated=simulated, capability=view.status, scanned=view.data.scanned, actions=view.data.actions
+    )
+
+
+@router.post(
+    "/spam/training", tags=["spam-learning"], summary="Train a message as spam or ham", responses=NOT_SUPPORTED
+)
+def train(body: TrainBody, services: ServicesDep, actor: ActorDep) -> None:
+    """Not supported while no training channel is proven: refused with 501 and without execution."""
+    services.views.train(actor, body.address, body.verdict)
+
+
+@router.get("/filter-rules", tags=["filter-rules"], summary="Filter rules", responses=NOT_SUPPORTED)
+def filter_rules(services: ServicesDep, actor: ActorDep) -> None:
+    """Not supported: no integration path for filter rules is proven."""
+    services.views.filter_rules(actor)
+
+
+@router.get("/mail-queue", tags=["mail-queue"], summary="Messages waiting in the mail queue", responses=NOT_SUPPORTED)
+def mail_queue(services: ServicesDep, actor: ActorDep) -> None:
+    """Not supported: no channel to the mail queue is proven, so the answer is 501."""
+    services.views.queue(actor)
+
+
+class LogQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=100, ge=1, le=MAX_LOG_PAGE)
+    q: str | None = Field(default=None, max_length=200, description="Free-text filter")
+
+
+@router.get("/logs/{category}", tags=["logs"], summary="Log lines of one category")
+def logs(
+    category: Annotated[Literal["smtp", "imap", "spam", "security"], Path(description="Log category")],
+    services: ServicesDep,
+    actor: ActorDep,
+    simulated: SimulatedDep,
+    query: Annotated[LogQuery, Query()],
+) -> LogResponse:
+    """Masked lines, at most 500 per page; passwords and authentication payloads are removed."""
+    result = services.views.logs(actor, category, page=query.page, page_size=query.page_size, contains=query.q)
+    return LogResponse(
+        simulated=simulated,
+        capability=services.views.logs_status(actor),
+        category=result.category,
+        page=result.page,
+        page_size=result.page_size,
+        total=result.total,
+        lines=result.lines,
+        truncated=result.truncated,
+    )

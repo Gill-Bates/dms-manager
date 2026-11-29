@@ -1,0 +1,12 @@
+{% import "components/ui.html" as ui %}
+{% autoescape true %}
+<nav class="app-nav" id="main-nav" aria-label="Sections">
+  {% for item in navigation_items %}
+  {% if item.heading %}<p class="app-nav-heading">{{ item.heading|e }}</p>{% endif %}
+  <a{% if item.sub %} class="app-nav-sub"{% endif %} href="{{ ui.local_path(item.href, "#") }}"{% if item.current %} aria-current="page"{% endif %}>
+    {% if item.icon %}<span class="material-icons" aria-hidden="true">{{ item.icon|e }}</span>{% endif %}
+    <span>{{ item.label|e }}</span>
+  </a>
+  {% endfor %}
+</nav>
+{% endautoescape %}

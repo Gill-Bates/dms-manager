@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+#
+# app/api/events.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Authenticated Server-Sent Events channel of the Web_GUI (``/ui/events``, Requirement 22.3 to 22.5).
+
+The stream carries invalidation hints only; the browser reloads through the existing HTMX and API
+endpoints. It authenticates with the session cookie, re-checks the session on a schedule without
+renewing it, and ends when the application shuts down.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import sqlite3
+import time
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+from http import HTTPStatus
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.types import Receive, Scope, Send
+
+from app.api.v1.deps import NOT_AUTHENTICATED, client_ip
+from app.auth.cookies import SESSION_COOKIE
+
+_log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/ui/events", tags=["events"], include_in_schema=False)
+
+HEARTBEAT_SECONDS = 15.0
+SESSION_RECHECK_SECONDS = 10.0
+RECONNECT_HINT_MS = 3000
+QUEUE_LIMIT = 100
+_HEADERS = {
+    "Cache-Control": "no-store",
+    # Reverse proxies must not buffer the stream, otherwise heartbeats never arrive.
+    "X-Accel-Buffering": "no",
+}
+
+
+@dataclass(frozen=True)
+class LiveEvent:
+    """An invalidation hint; ``data`` holds identifiers only, never content."""
+
+    type: str
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+class Subscription:
+    """One open stream; a full queue is replaced by a single resync hint instead of growing."""
+
+    def __init__(self, bus: EventBus, loop: asyncio.AbstractEventLoop) -> None:
+        self._bus = bus
+        self._loop = loop
+        self._items: deque[LiveEvent] = deque()
+        self._wakeup = asyncio.Event()
+        self._closed = False
+
+    def deliver(self, event: LiveEvent) -> None:
+        """Queue an event from any thread."""
+        with contextlib.suppress(RuntimeError):  # the loop of this stream is already gone
+            self._loop.call_soon_threadsafe(self._push, event)
+
+    def end(self) -> None:
+        """Finish the stream from any thread."""
+        with contextlib.suppress(RuntimeError):
+            self._loop.call_soon_threadsafe(self._end)
+
+    def _push(self, event: LiveEvent) -> None:
+        if self._closed:
+            return
+        if len(self._items) >= QUEUE_LIMIT:
+            self._items.clear()
+            event = LiveEvent("system.resync")
+        self._items.append(event)
+        self._wakeup.set()
+
+    def _end(self) -> None:
+        self._closed = True
+        self._wakeup.set()
+
+    async def next(self, seconds: float) -> LiveEvent | None:
+        """The next event, ``None`` after ``seconds``; ``StopAsyncIteration`` once the bus closed."""
+        if not self._items and not self._closed:
+            self._wakeup.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wakeup.wait(), seconds)
+        if self._items:
+            return self._items.popleft()
+        if self._closed:
+            raise StopAsyncIteration
+        return None
+
+    def close(self) -> None:
+        self._closed = True
+        self._bus.discard(self)
+
+
+class EventBus:
+    """In-process fan-out; ``publish`` may be called from any thread."""
+
+    def __init__(self) -> None:
+        self._subscriptions: set[Subscription] = set()
+        self._closed = False
+
+    def subscribe(self) -> Subscription | None:
+        """A subscription bound to the running loop; ``None`` after ``close``."""
+        if self._closed:
+            return None
+        subscription = Subscription(self, asyncio.get_running_loop())
+        self._subscriptions.add(subscription)
+        return subscription
+
+    def __len__(self) -> int:
+        return len(self._subscriptions)
+
+    def discard(self, subscription: Subscription) -> None:
+        self._subscriptions.discard(subscription)
+
+    def publish(self, event: LiveEvent) -> None:
+        for subscription in tuple(self._subscriptions):
+            subscription.deliver(event)
+
+    def close(self) -> None:
+        """End every open stream so the server can shut down."""
+        self._closed = True
+        for subscription in tuple(self._subscriptions):
+            subscription.end()
+        self._subscriptions.clear()
+
+
+def format_frame(event_type: str, data: dict[str, Any]) -> str:
+    return f"event: {event_type}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
+
+
+@dataclass(frozen=True)
+class StreamTiming:
+    heartbeat_seconds: float = HEARTBEAT_SECONDS
+    recheck_seconds: float = SESSION_RECHECK_SECONDS
+    clock: Callable[[], float] = time.monotonic
+
+
+async def stream_frames(
+    subscription: Subscription,
+    session_valid: Callable[[], Awaitable[bool]],
+    *,
+    version: str,
+    timing: StreamTiming | None = None,
+) -> AsyncIterator[str]:
+    """Yield frames until the bus closes, the client leaves or the session is no longer valid."""
+    timing = timing or StreamTiming()
+    clock = timing.clock
+    heartbeat_seconds = timing.heartbeat_seconds
+    recheck_seconds = timing.recheck_seconds
+
+    def heartbeat() -> str:
+        return format_frame("system.heartbeat", {"ts": int(time.time()), "version": version})
+
+    try:
+        yield f"retry: {RECONNECT_HINT_MS}\n\n" + heartbeat()
+        last_sent = last_check = clock()
+        while True:
+            wait = min(last_sent + heartbeat_seconds, last_check + recheck_seconds) - clock()
+            try:
+                event = await subscription.next(max(wait, 0.0))
+            except StopAsyncIteration:
+                return
+            now = clock()
+            if now - last_check >= recheck_seconds:
+                last_check = now
+                try:
+                    valid = await session_valid()
+                except OSError, RuntimeError, sqlite3.Error:
+                    _log.warning("SSE session re-check failed; closing stream", exc_info=True)
+                    valid = False
+                if not valid:
+                    yield format_frame("system.auth-lost", {})
+                    return
+            if event is not None:
+                last_sent = now
+                yield format_frame(event.type, event.data)
+            elif now - last_sent >= heartbeat_seconds:
+                last_sent = now
+                yield heartbeat()
+    finally:
+        subscription.close()
+
+
+def _answer(status: HTTPStatus, detail: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"detail": detail}, headers=_HEADERS)
+
+
+def _identity(request: Request) -> tuple[int, str] | None:
+    """(user id, role) of the session cookie; the check does not renew the session."""
+    services = request.app.state.services
+    principal = services.auth.authenticate_session(request.cookies.get(SESSION_COOKIE), source_ip=client_ip(request))
+    if principal is None or principal.user_id is None or principal.must_change_password:
+        return None
+    return principal.user_id, principal.role.value
+
+
+class _SubscribedStream(StreamingResponse):
+    """Closes the subscription however the response ends, even when the frame generator never started."""
+
+    def __init__(self, subscription: Subscription, content: AsyncIterator[str], **kwargs: Any) -> None:
+        super().__init__(content, **kwargs)
+        self._subscription = subscription
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._subscription.close()
+
+
+@router.get("", response_model=None)
+async def events(request: Request) -> StreamingResponse | JSONResponse:
+    """Open the event stream for the signed-in session."""
+    identity = await run_in_threadpool(_identity, request)
+    if identity is None:
+        return _answer(HTTPStatus.UNAUTHORIZED, NOT_AUTHENTICATED)
+    bus: EventBus | None = getattr(request.app.state, "event_bus", None)
+    subscription = bus.subscribe() if bus is not None else None
+    if subscription is None:
+        response = _answer(HTTPStatus.SERVICE_UNAVAILABLE, "Der Ereigniskanal ist nicht verfügbar.")
+        response.headers["Retry-After"] = "10"
+        return response
+
+    async def session_valid() -> bool:
+        return await run_in_threadpool(_identity, request) == identity
+
+    return _SubscribedStream(
+        subscription,
+        stream_frames(subscription, session_valid, version=request.app.version),
+        media_type="text/event-stream",
+        headers=_HEADERS,
+    )
+
+
+@router.get("/session")
+async def session_state(request: Request) -> JSONResponse:
+    """Cheap probe for the client after the stream dropped: 401 means sign in again."""
+    if await run_in_threadpool(_identity, request) is None:
+        return _answer(HTTPStatus.UNAUTHORIZED, NOT_AUTHENTICATED)
+    return JSONResponse(content={"ok": True}, headers=_HEADERS)

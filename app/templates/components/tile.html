@@ -1,0 +1,85 @@
+{% import "components/ui.html" as ui %}
+{% import "components/quota_usage.html" as quota %}
+{# The simulated state shows no badge; the central "DMS offline" badge covers it. #}
+{% macro state_badge(tile) -%}
+  {% autoescape true %}
+  {% set keys = {"verfügbar": "available", "nicht verfügbar": "unavailable", "Unknown": "unknown"} %}
+  {% if tile.state.value != "simuliert" %}{{ ui.status_badge(keys.get(tile.state.value, "unknown"), tile.state.value|ui_text) }}{% endif %}
+  {% endautoescape %}{%- endmacro %}
+{% macro metric_value(tile) -%}
+  {% autoescape true %}
+  {% set value = tile.value %}
+  {% if value is none %}
+    <p class="tile-empty">No value is available for this tile.</p>
+  {% elif tile.id == "mailboxes" %}
+    <p class="tile-value">{{ value.mailboxes|local_number }}</p>
+    <p class="tile-caption">Mailboxes across {{ value.domains|local_number }} domains</p>
+  {% elif tile.id == "dms-status" %}
+    <p class="tile-value">{{ value.overall }}</p>
+    <details class="tile-services">
+    <summary>Show service status ({{ value.services|length|local_number }})</summary>
+    <ul class="tile-list">
+      {% for service in value.services %}<li>{{ service.service }}: {{ service.state }}</li>{% endfor %}
+    </ul>
+    </details>
+  {% elif tile.id == "spam-rate" %}
+    {% if value.rate is none %}
+      <p class="tile-empty">{{ (value.reason or "No data")|ui_text }}</p>
+    {% else %}
+      <p class="tile-value">{{ value.rate|local_number(fraction=1, percent=True) }}</p>
+    {% endif %}
+    <p class="tile-caption">{{ value.coverage.valid|local_number }} of {{ value.coverage.expected|local_number }} intervals covered</p>
+  {% elif tile.id == "pending-changes" %}
+    <p class="tile-value">{{ value.count|local_number }}</p>
+    {% if value.count %}<p class="tile-caption">awaiting review and apply</p>
+    {% else %}<p class="tile-caption">No staged changes</p>{% endif %}
+    <p><a href="/ui/changes">Open Configuration Review</a></p>
+  {% elif tile.id == "drift" %}
+    {% if value.checked %}
+      <p class="tile-value">{{ value.drift_count|local_number }}</p>
+      <p class="tile-caption">drift entries; checked {{ value.checked_at|local_time }}{% if not value.complete %} (incomplete){% endif %}</p>
+    {% else %}
+      <p class="tile-empty">Not checked yet</p>
+    {% endif %}
+    <p><a href="/ui/drift">Open Configuration Drift</a></p>
+  {% else %}
+    <p class="tile-empty">No value is available for this tile.</p>
+  {% endif %}
+  {% endautoescape %}{%- endmacro %}
+{% macro chart_body(tile) -%}
+  {% autoescape true %}
+  {% if tile.value is none and tile.state.value not in ["verfügbar", "simuliert"] %}
+    <div class="tile-placeholder">
+      <span class="material-icons" aria-hidden="true">insert_chart</span>
+      <p class="tile-empty">{{ tile.reason|ui_text }}</p>
+    </div>
+  {% elif tile.id == "quota-usage" %}{{ quota.body(tile) }}
+  {% else %}
+  <div class="tile-chart" data-chart data-chart-url="/api/v1/metrics/timeseries" data-chart-metrics="mail.inbound,mail.outbound" data-chart-labels="Inbound,Outbound" data-chart-tile="{{ tile.id }}">
+    <div class="tile-range" role="group" aria-label="Time range">
+      {% for key, text in [("24h", "24 h"), ("7d", "7 d"), ("30d", "30 d"), ("90d", "90 d"), ("1y", "1 y")] %}<button type="button" class="tile-range-button" data-chart-range="{{ key }}" aria-pressed="{{ 'true' if key == '24h' else 'false' }}">{{ text }}</button>{% endfor %}
+    </div>
+    <div class="tile-chart-frame"><canvas id="chart-{{ tile.id }}" role="img" aria-label="{{ tile.title|ui_text }}: selectable time range"></canvas></div>
+    <p class="tile-caption" data-chart-summary role="status">Loading data.</p>
+  </div>
+  {% endif %}
+  {% endautoescape %}{%- endmacro %}
+{# Metric tiles refresh themselves; the chart canvas is never an HTMX target. #}
+{% macro card(item) -%}
+  {% autoescape true %}
+  {% set tile = item.tile %}
+  {% set metric = tile.kind.value == "Kennzahl" %}
+  <article class="card tile tile-h-{{ item.entry.h }}" id="tile-{{ tile.id }}" aria-labelledby="tile-{{ tile.id }}-title" data-tile="{{ tile.id }}" data-tile-state="{{ tile.state.value }}"{% if metric %} hx-get="/ui/dashboard/tiles/{{ tile.id }}" hx-trigger="dms-dashboard-poll from:body, dms-dashboard-changed from:body, dms-live-sync from:body" hx-swap="outerHTML"{% endif %}>
+    <div class="card-body">
+      <header class="tile-header">
+        <h3 class="card-title" id="tile-{{ tile.id }}-title">{{ tile.title|ui_text }}</h3>
+        <span class="tile-badges">{{ state_badge(tile) }}</span>
+      </header>
+      {% if tile.value is none and metric and tile.state.value not in ["verfügbar", "simuliert"] %}
+        <p class="tile-empty">{{ (tile.reason or "Unavailable")|ui_text }}</p>
+      {% elif metric %}{{ metric_value(tile) }}
+      {% else %}{{ chart_body(tile) }}{% endif %}
+      <p class="tile-source text-muted">Source: {{ tile.source|ui_text }}</p>
+    </div>
+  </article>
+  {% endautoescape %}{%- endmacro %}

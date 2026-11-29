@@ -1,0 +1,957 @@
+{
+  "schema_version": 1,
+  "dms_version": "17.0.0",
+  "verdict": "bestanden mit Einschränkung",
+  "adr_001": "bestätigbar",
+  "affected_operations": [],
+  "findings": [],
+  "criteria": {
+    "rights-limitation": {
+      "proven": true,
+      "unproven_cases": []
+    },
+    "atomic-replacement": {
+      "proven": true,
+      "unproven_cases": []
+    },
+    "write-coordination": {
+      "proven": true,
+      "unproven_cases": []
+    }
+  },
+  "limitations": [
+    {
+      "operation": "8",
+      "variant": "domain-without-entries",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "cause": "RCPT TO answered 554; the FILE provisioner has no domain entry, it derives domains from accounts and aliases, so an empty domain cannot be persisted or read back from DMS"
+    },
+    {
+      "operation": "log-access",
+      "variant": "docker-logs",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "cause": "Docker logs need the Docker API; socket in the runner: False. Supervisor output such as the DMS welcome line with the release exists only there"
+    },
+    {
+      "operation": "channels",
+      "variant": "setup",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "cause": "'setup' is not available in the runner; Docker socket present: False. Alternative: managed files"
+    },
+    {
+      "operation": "channels",
+      "variant": "doveadm",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "cause": "'doveadm' is not available in the runner; Docker socket present: False. Quota usage: IMAP GETQUOTAROOT needs the mailbox password; training: Rspamd controller, not tested"
+    },
+    {
+      "operation": "channels",
+      "variant": "postqueue",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "cause": "'postqueue' is not available in the runner; Docker socket present: False. No alternative tested"
+    },
+    {
+      "operation": "channels",
+      "variant": "postsuper",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "cause": "'postsuper' is not available in the runner; Docker socket present: False. No alternative tested"
+    },
+    {
+      "operation": "channels",
+      "variant": "recreate-mechanism",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "cause": "Docker socket present: False; no other interface of DMS recreates its container. Alternative: deployment export applied by the operator"
+    },
+    {
+      "operation": "channels",
+      "variant": "external-recreate",
+      "status": "nicht unterstützt",
+      "evidence": "nicht verifiziert",
+      "cause": "no signal tells a recreate from a restart; changed on restart: ['mail.log-readable', 'postfix-starts-in-mail.log', 'versions-in-mail.log']; changed on recreate: []; mail.log readable before/after restart/after recreate: True/False/False; versions: [\"Dovecot v2.4.1-4\", \"daemon started -- version 3.10.13\"]"
+    },
+    {
+      "operation": "log-access",
+      "variant": "after-restart",
+      "cause": "mail.log is not readable after restart: before: mail.log 0:0 -rw-r--r-- readable=True; runner 2000:2000; after restart: mail.log 0:0 -rw-r----- readable=False; runner 2000:2000",
+      "infeasible": false
+    },
+    {
+      "operation": "log-access",
+      "variant": "after-rotation",
+      "cause": "mail.log is not readable after rotation: before: mail.log 0:0 -rw-r----- readable=False; runner 2000:2000; after rotation: mail.log 0:0 -rw-r----- readable=False; runner 2000:2000",
+      "infeasible": false
+    }
+  ],
+  "alternatives": [],
+  "results": [
+    {
+      "operation": "1",
+      "name": "detect DMS version",
+      "central": true,
+      "variant": null,
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 6.071,
+      "error": null,
+      "cause": null,
+      "interface": "operator declaration (version, image digest) plus SMTP/IMAP behaviour probes",
+      "observations": [
+        "operator declaration 17.0.0 with image digest sha256:95c253916e47... is a reviewed pair",
+        "behaviour probes (SMTP EHLO, IMAP CAPABILITY) are plausible for it",
+        "a wrong version or a wrong digest in the declaration locks writing"
+      ],
+      "permissions": "network access to DMS mail ports, read-only log volume",
+      "security_boundaries": "no Docker socket; declaration without a matching reviewed digest locks writing",
+      "apply_behavior": "read only",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "the version is declared, not read from DMS; banners identify no release (13.5)",
+        "residual risk: the probes show plausibility, not the release; a false declaration of a behaviourally similar image is not detected"
+      ]
+    },
+    {
+      "operation": "2",
+      "name": "detect active services and capabilities",
+      "central": true,
+      "variant": null,
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 0.096,
+      "error": null,
+      "cause": null,
+      "interface": "protocol probes on 25, 587, 465, 143, 993 and 11334",
+      "observations": [
+        "SMTP 25: active, server name 'mail.example.test'; EHLO 8bitmime,chunking,enhancedstatuscodes,etrn,pipelining,size,starttls",
+        "Submission 587: active, server name 'mail.example.test'; EHLO 8bitmime,auth,chunking,dsn,enhancedstatuscodes,etrn,pipelining,size",
+        "Submissions 465: active, server name 'mail.example.test'; EHLO 8bitmime,auth,chunking,dsn,enhancedstatuscodes,etrn,pipelining,size",
+        "IMAP 143: active, CAPABILITY IMAP4rev1 LOGIN-REFERRALS ID ENABLE IDLE SASL-IR LITERAL+ AUTH=PLAIN AUTH=LOGIN",
+        "IMAPS 993: active, CAPABILITY IMAP4rev1 LOGIN-REFERRALS ID ENABLE IDLE SASL-IR LITERAL+ AUTH=PLAIN AUTH=LOGIN",
+        "Rspamd controller 11334: Unknown (ConnectionRefusedError: [Errno 111] Connection refused)"
+      ],
+      "permissions": "network access to DMS service ports, no credentials",
+      "security_boundaries": "internal network; TLS pinned to the certificate first presented",
+      "apply_behavior": "read only",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "an unanswered port is Unknown, not disabled",
+        "services without a network interface (for example ClamAV, Fail2ban) stay Unknown",
+        "Rspamd is only enabled with GATE_ENABLE_RSPAMD=1"
+      ]
+    },
+    {
+      "operation": "3",
+      "name": "create mailbox",
+      "central": true,
+      "variant": null,
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 25.202,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-accounts.cf, IMAP, SMTP",
+      "observations": [
+        "before creation RCPT TO answered 550",
+        "IMAP login accepted 7.1 s after the file was replaced",
+        "SMTP AUTH on 587 accepted by 7.2 s",
+        "wrong password rejected by IMAP and SMTP AUTH",
+        "probe mail delivered on port 25 and found in INBOX",
+        "SHA512-CRYPT by passlib backend 'builtin' on Python 3.14.10, rounds=210000, salt_size=16, hash and write took 0.24 s"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "measured delays are upper bounds: probes poll about every second and failed logins add Dovecot's authentication delay",
+        "write coordination with DMS is not covered here"
+      ]
+    },
+    {
+      "operation": "4",
+      "name": "change password",
+      "central": true,
+      "variant": null,
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 12.811,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-accounts.cf, IMAP, SMTP AUTH",
+      "observations": [
+        "new password accepted by IMAP 6.7 s after the file was replaced",
+        "new password accepted by SMTP AUTH",
+        "old password rejected by IMAP and SMTP AUTH afterwards"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "measured delays are upper bounds: probes poll about every second and failed logins add Dovecot's authentication delay",
+        "write coordination with DMS is not covered here",
+        "already open sessions were not tested"
+      ]
+    },
+    {
+      "operation": "5",
+      "name": "manage alias",
+      "central": true,
+      "variant": "single-target",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 27.713,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-virtual.cf, SMTP, IMAP",
+      "observations": [
+        "alias accepted 2.1 s after the file was replaced, mail reached only the target",
+        "unrelated mailbox still received its own mail",
+        "IMAP login with alias address and target password accepted: True",
+        "after removal RCPT TO rejected, effective after 4.0 s"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "measured delays are upper bounds: probes poll about every second and failed logins add Dovecot's authentication delay",
+        "write coordination with DMS is not covered here",
+        "tested with ENABLE_QUOTAS=1 only",
+        "SECURITY: with ENABLE_QUOTAS=1 the alias address logs in over IMAP with the target mailbox password (DMS adds it to the Dovecot userdb)"
+      ]
+    },
+    {
+      "operation": "5",
+      "name": "manage alias",
+      "central": true,
+      "variant": "multiple-recipients",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 39.727,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-virtual.cf, SMTP, IMAP",
+      "observations": [
+        "alias accepted after 4.4 s, one mail reached both targets and no other",
+        "unrelated mailbox still received its own mail",
+        "after removal RCPT TO rejected, effective after 4.1 s"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "measured delays are upper bounds: probes poll about every second and failed logins add Dovecot's authentication delay",
+        "write coordination with DMS is not covered here",
+        "tested with ENABLE_QUOTAS=1 only",
+        "over-quota targets were not tested; DMS maps a multi-target alias to the quota of its first local target only (backscatter risk, from the DMS source)"
+      ]
+    },
+    {
+      "operation": "5",
+      "name": "manage alias",
+      "central": true,
+      "variant": "nested",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 31.169,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-virtual.cf, SMTP, IMAP",
+      "observations": [
+        "alias to alias accepted after 3.4 s, mail reached only the final mailbox",
+        "unrelated mailbox still received its own mail",
+        "after removal RCPT TO rejected, effective after 2.9 s"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "measured delays are upper bounds: probes poll about every second and failed logins add Dovecot's authentication delay",
+        "write coordination with DMS is not covered here",
+        "tested with ENABLE_QUOTAS=1 only",
+        "one level of nesting tested; loops were not tested"
+      ]
+    },
+    {
+      "operation": "5",
+      "name": "manage alias",
+      "central": true,
+      "variant": "catch-all",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 52.914,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-virtual.cf, SMTP, IMAP",
+      "observations": [
+        "unknown recipient: 550 before, accepted after 2.4 s, delivered to the sink",
+        "without self entries: regular mailbox mail went to the catch-all sink, explicit alias mail to the catch-all sink",
+        "final configuration: regular mailbox, explicit alias and catch-all each reached their own target",
+        "after removal RCPT TO rejected, effective after 3.8 s"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "measured delays are upper bounds: probes poll about every second and failed logins add Dovecot's authentication delay",
+        "write coordination with DMS is not covered here",
+        "tested with ENABLE_QUOTAS=1 only",
+        "the catch-all takes mail of existing mailboxes, also behind explicit aliases; every mailbox of the domain needs a self entry 'address address' in postfix-virtual.cf"
+      ]
+    },
+    {
+      "operation": "5",
+      "name": "manage alias",
+      "central": true,
+      "variant": "regex",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 26.112,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-regexp.cf, SMTP, IMAP",
+      "observations": [
+        "matching recipient: 550 before, accepted after 1.2 s",
+        "mail reached only the target; unrelated mailbox still received its own mail",
+        "after removal RCPT TO rejected, effective after 2.1 s"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "measured delays are upper bounds: probes poll about every second and failed logins add Dovecot's authentication delay",
+        "write coordination with DMS is not covered here",
+        "tested with ENABLE_QUOTAS=1 only",
+        "a regex that also matches existing mailboxes was not tested"
+      ]
+    },
+    {
+      "operation": "6",
+      "name": "manage quota target",
+      "central": true,
+      "variant": null,
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 13.542,
+      "error": null,
+      "cause": null,
+      "interface": "dovecot-quotas.cf, IMAP GETQUOTAROOT and APPEND",
+      "observations": [
+        "limit before any entry: None KiB (None = no STORAGE quota reported)",
+        "5M: GETQUOTAROOT reported 5120 KiB after 1.3 s",
+        "1M: reported 1024 KiB after 2.4 s",
+        "2 MiB APPEND refused: [OVERQUOTA] Quota exceeded (mailbox for user is full) (0.015 + 0.000 + 0.014 secs).",
+        "entry removed: previous limit reported again after 2.4 s"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "measured delays are upper bounds: probes poll about every second and failed logins add Dovecot's authentication delay",
+        "write coordination with DMS is not covered here",
+        "actual usage and over-quota SMTP delivery were not tested"
+      ]
+    },
+    {
+      "operation": "7",
+      "name": "read Rspamd status and statistics",
+      "central": false,
+      "variant": null,
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 7.64,
+      "error": null,
+      "cause": null,
+      "interface": "Rspamd controller HTTP 11334",
+      "observations": [
+        "authenticated /stat: scanned 16 -> 17, learned 0, actions {'reject': 0, 'soft reject': 0, 'rewrite subject': 0, 'add header': 0, 'greylist': 0, 'no action': 17}",
+        "/stat anonymous and with a wrong credential answered [401, 401]; anonymous /ping 200",
+        "the credential's session is read_only=False",
+        "/history answered 200; contains mail addresses: True",
+        "host inspection by run.sh: the DMS container publishes no port"
+      ],
+      "permissions": "controller password",
+      "security_boundaries": "internal network, no published port; log volume mounted read-only",
+      "apply_behavior": "read only",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "SECURITY: the single controller credential also grants write commands (read_only false); no separate read-only credential was tested",
+        "counters are cumulative and reset with Rspamd (uptime 235 s)",
+        "learning, lists and thresholds were not tested"
+      ]
+    },
+    {
+      "operation": "8",
+      "name": "apply documented configuration change",
+      "central": true,
+      "variant": "quota-change",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 10.914,
+      "error": null,
+      "cause": null,
+      "interface": "dovecot-quotas.cf, IMAP",
+      "observations": [
+        "documented change 'address:3M' in dovecot-quotas.cf: limit None KiB before, 3072 KiB after 2.4 s",
+        "removal restored the previous limit after 1.3 s"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "8",
+      "name": "apply documented configuration change",
+      "central": true,
+      "variant": "domain-first-entry",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 9.219,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-accounts.cf, SMTP, IMAP",
+      "observations": [
+        "domain without entries: RCPT TO answered 554",
+        "first account written in one file replacement: recipient accepted, mail delivered, domain read back by parsing the file",
+        "after removing the last entry the domain was rejected and no longer parsed"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "the domain exists only through its entries; DKIM and DNS not covered"
+      ]
+    },
+    {
+      "operation": "8",
+      "name": "apply documented configuration change",
+      "central": true,
+      "variant": "domain-without-entries",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "duration_seconds": 0.004,
+      "error": "RCPT TO answered 554; the FILE provisioner has no domain entry, it derives domains from accounts and aliases, so an empty domain cannot be persisted or read back from DMS",
+      "cause": "RCPT TO answered 554; the FILE provisioner has no domain entry, it derives domains from accounts and aliases, so an empty domain cannot be persisted or read back from DMS",
+      "interface": "SMTP",
+      "observations": [],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "8",
+      "name": "apply documented configuration change",
+      "central": true,
+      "variant": "crlf",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 11.474,
+      "error": null,
+      "cause": null,
+      "interface": "dovecot-quotas.cf, IMAP",
+      "observations": [
+        "CRLF entry applied; CRLF kept: True; config symlinks stayed"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "external administrator played by run.sh via docker exec; the runner has no socket"
+      ]
+    },
+    {
+      "operation": "8",
+      "name": "apply documented configuration change",
+      "central": true,
+      "variant": "hook-protection",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 1.502,
+      "error": null,
+      "cause": null,
+      "interface": "runner file system",
+      "observations": [
+        "creating user-patches.sh, postfix-main.cf, postfix-master.cf, dovecot.cf outside the managed directory raised OSError",
+        "run.sh found none of these files in the DMS config root",
+        "root in DMS cannot create files in the config root or managed/ (read-only); managed/ is nosymfollow"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "external administrator played by run.sh via docker exec; the runner has no socket",
+        "direct writes only; writes by DMS through links are a separate case"
+      ]
+    },
+    {
+      "operation": "8",
+      "name": "apply documented configuration change",
+      "central": true,
+      "variant": "symlink-confinement",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 26.043,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-virtual.cf, SMTP",
+      "observations": [
+        "managed/ is mounted read-only with nosymfollow: DMS read of the planted symlink failed with 'Too many levels of symbolic links'",
+        "DMS neither used nor changed the symlink target"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "external administrator played by run.sh via docker exec; the runner has no socket"
+      ]
+    },
+    {
+      "operation": "9",
+      "name": "read back actual state",
+      "central": true,
+      "variant": "reparse-and-probe",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 11.843,
+      "error": null,
+      "cause": null,
+      "interface": "managed files, SMTP, IMAP",
+      "observations": [
+        "account, alias and quota re-parsed from the managed files",
+        "confirmed by behaviour: IMAP login, quota 7168 KiB, delivery through the alias"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "parsing yields the desired state only; the actual state needs a behaviour probe per entry, and passwords cannot be verified without knowing them"
+      ]
+    },
+    {
+      "operation": "9",
+      "name": "read back actual state",
+      "central": true,
+      "variant": "quota-substring-collision",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 17.877,
+      "error": null,
+      "cause": null,
+      "interface": "dovecot-quotas.cf, IMAP",
+      "observations": [
+        "DMS defect reproduced: quota of 'b<address>' applied to '<address>' when one address contains the other",
+        "guard rule (reject an address that contains or is contained in another) names that pair",
+        "collision-free mailboxes kept separate quotas"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "the guard covers entries written by the manager; foreign entries need the bootstrap check"
+      ]
+    },
+    {
+      "operation": "9",
+      "name": "read back actual state",
+      "central": true,
+      "variant": "alias-substring-collision",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 42.297,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-virtual.cf, IMAP",
+      "observations": [
+        "DMS defect reproduced: alias to '<address>' accepted the password of 'b<address>'",
+        "guard rule names that pair, so the manager would refuse it",
+        "alias in a collision-free set accepted only its target's password"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "the guard covers entries written by the manager; foreign entries need the bootstrap check"
+      ]
+    },
+    {
+      "operation": "10",
+      "name": "detect external configuration change",
+      "central": true,
+      "variant": "external-append",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 1.003,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-accounts.cf",
+      "observations": [
+        "'setup email add' in DMS failed: config is read-only, hash unchanged",
+        "edit by a host administrator: hash differs from the ledger, re-parse named the account",
+        "the manager's compare-and-swap aborted with an explicit error and kept the external entry"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "external administrator played by run.sh via docker exec; the runner has no socket",
+        "detects changes of the managed files only, not of the config root"
+      ]
+    },
+    {
+      "operation": "10",
+      "name": "detect external configuration change",
+      "central": true,
+      "variant": "concurrent-write",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 10.008,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-accounts.cf",
+      "observations": [
+        "4 manager instances x 40 updates under flock on .manager.lock: 0 lost",
+        "DMS read the file for 10 s during the replacements: no empty or torn read",
+        "a foreign unlocked write between hash compare and swap: the exchange showed the displaced content, the swap was reverted, the manager aborted and the foreign entry survived",
+        "DMS is no writer under M2b (read-only mounts), which closes the window for DMS itself"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "external administrator played by run.sh via docker exec; the runner has no socket",
+        "a privileged host administrator is outside the model: DMS cannot write (read-only mounts), so only manager instances and such an administrator remain as writers"
+      ]
+    },
+    {
+      "operation": "10",
+      "name": "detect external configuration change",
+      "central": true,
+      "variant": "external-update",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 9.01,
+      "error": null,
+      "cause": null,
+      "interface": "postfix-accounts.cf, IMAP",
+      "observations": [
+        "'setup email update' in DMS failed (read-only); the config symlinks stayed",
+        "manager writes stay effective after the attempt"
+      ],
+      "permissions": "write access to the managed directory only; mail ports of DMS",
+      "security_boundaries": "config root stays root-owned and unmounted; TLS pinned on first use",
+      "apply_behavior": "atomic file replace; DMS change detector (DMS_CONFIG_POLL=2) reloads services",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "external administrator played by run.sh via docker exec; the runner has no socket"
+      ]
+    },
+    {
+      "operation": "log-access",
+      "name": "access logs",
+      "central": false,
+      "variant": "shared-volume",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 13.084,
+      "error": null,
+      "cause": null,
+      "interface": "/var/log/mail volume",
+      "observations": [
+        "files in the read-only log volume: clamav.log -rw-r----- readable=False; freshclam.log -rw-r----- readable=False; mail.log -rw-r--r-- readable=True",
+        "mail.log lines per category: {'smtp': 354, 'imap': 197, 'security': 37}; spam: rspamd.log lines 0",
+        "countable without reporting addresses: inbound 59, authenticated submissions 1"
+      ],
+      "permissions": "ro mount",
+      "security_boundaries": "internal network, no published port; log volume mounted read-only",
+      "apply_behavior": "read only",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "SECURITY: the reader sees full log lines including mail addresses and client IPs",
+        "only before the first DMS restart: see channels external-recreate for later access",
+        "counts are cumulative per file and drop on rotation; outgoing deliveries to remote hosts were not tested (internal network); fail2ban is disabled"
+      ]
+    },
+    {
+      "operation": "log-access",
+      "name": "access logs",
+      "central": false,
+      "variant": "after-restart",
+      "status": "nicht unterstützt",
+      "evidence": "nicht verifiziert",
+      "duration_seconds": 27.823,
+      "error": "mail.log is not readable after restart: before: mail.log 0:0 -rw-r--r-- readable=True; runner 2000:2000; after restart: mail.log 0:0 -rw-r----- readable=False; runner 2000:2000",
+      "cause": "mail.log is not readable after restart: before: mail.log 0:0 -rw-r--r-- readable=True; runner 2000:2000; after restart: mail.log 0:0 -rw-r----- readable=False; runner 2000:2000",
+      "interface": "/var/log/mail volume",
+      "observations": [],
+      "permissions": "ro mount",
+      "security_boundaries": "internal network, no published port; log volume mounted read-only",
+      "apply_behavior": "read only",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "log-access",
+      "name": "access logs",
+      "central": false,
+      "variant": "after-rotation",
+      "status": "nicht unterstützt",
+      "evidence": "nicht verifiziert",
+      "duration_seconds": 8.077,
+      "error": "mail.log is not readable after rotation: before: mail.log 0:0 -rw-r----- readable=False; runner 2000:2000; after rotation: mail.log 0:0 -rw-r----- readable=False; runner 2000:2000",
+      "cause": "mail.log is not readable after rotation: before: mail.log 0:0 -rw-r----- readable=False; runner 2000:2000; after rotation: mail.log 0:0 -rw-r----- readable=False; runner 2000:2000",
+      "interface": "/var/log/mail volume",
+      "observations": [],
+      "permissions": "ro mount",
+      "security_boundaries": "internal network, no published port; log volume mounted read-only",
+      "apply_behavior": "read only",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "log-access",
+      "name": "access logs",
+      "central": false,
+      "variant": "docker-logs",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "duration_seconds": 0.0,
+      "error": "Docker logs need the Docker API; socket in the runner: False. Supervisor output such as the DMS welcome line with the release exists only there",
+      "cause": "Docker logs need the Docker API; socket in the runner: False. Supervisor output such as the DMS welcome line with the release exists only there",
+      "interface": "Docker API",
+      "observations": [],
+      "permissions": "Docker socket",
+      "security_boundaries": "internal network, no published port; log volume mounted read-only",
+      "apply_behavior": "read only",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "channels",
+      "name": "assess socket-bound channels",
+      "central": false,
+      "variant": "setup",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "duration_seconds": 0.003,
+      "error": "'setup' is not available in the runner; Docker socket present: False. Alternative: managed files",
+      "cause": "'setup' is not available in the runner; Docker socket present: False. Alternative: managed files",
+      "interface": "setup CLI",
+      "observations": [],
+      "permissions": "no Docker socket in the runner",
+      "security_boundaries": "no execution channel into DMS",
+      "apply_behavior": "recreation is applied externally (run.sh plays the operator)",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "channels",
+      "name": "assess socket-bound channels",
+      "central": false,
+      "variant": "doveadm",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "duration_seconds": 0.002,
+      "error": "'doveadm' is not available in the runner; Docker socket present: False. Quota usage: IMAP GETQUOTAROOT needs the mailbox password; training: Rspamd controller, not tested",
+      "cause": "'doveadm' is not available in the runner; Docker socket present: False. Quota usage: IMAP GETQUOTAROOT needs the mailbox password; training: Rspamd controller, not tested",
+      "interface": "doveadm CLI",
+      "observations": [],
+      "permissions": "no Docker socket in the runner",
+      "security_boundaries": "no execution channel into DMS",
+      "apply_behavior": "recreation is applied externally (run.sh plays the operator)",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "channels",
+      "name": "assess socket-bound channels",
+      "central": false,
+      "variant": "postqueue",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "duration_seconds": 0.002,
+      "error": "'postqueue' is not available in the runner; Docker socket present: False. No alternative tested",
+      "cause": "'postqueue' is not available in the runner; Docker socket present: False. No alternative tested",
+      "interface": "postqueue CLI",
+      "observations": [],
+      "permissions": "no Docker socket in the runner",
+      "security_boundaries": "no execution channel into DMS",
+      "apply_behavior": "recreation is applied externally (run.sh plays the operator)",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "channels",
+      "name": "assess socket-bound channels",
+      "central": false,
+      "variant": "postsuper",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "duration_seconds": 0.004,
+      "error": "'postsuper' is not available in the runner; Docker socket present: False. No alternative tested",
+      "cause": "'postsuper' is not available in the runner; Docker socket present: False. No alternative tested",
+      "interface": "postsuper CLI",
+      "observations": [],
+      "permissions": "no Docker socket in the runner",
+      "security_boundaries": "no execution channel into DMS",
+      "apply_behavior": "recreation is applied externally (run.sh plays the operator)",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "channels",
+      "name": "assess socket-bound channels",
+      "central": false,
+      "variant": "recreate-mechanism",
+      "status": "nicht unterstützt",
+      "evidence": "nicht realisierbar",
+      "duration_seconds": 0.0,
+      "error": "Docker socket present: False; no other interface of DMS recreates its container. Alternative: deployment export applied by the operator",
+      "cause": "Docker socket present: False; no other interface of DMS recreates its container. Alternative: deployment export applied by the operator",
+      "interface": "Docker API",
+      "observations": [],
+      "permissions": "no Docker socket in the runner",
+      "security_boundaries": "no execution channel into DMS",
+      "apply_behavior": "recreation is applied externally (run.sh plays the operator)",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "channels",
+      "name": "assess socket-bound channels",
+      "central": false,
+      "variant": "external-recreate",
+      "status": "nicht unterstützt",
+      "evidence": "nicht verifiziert",
+      "duration_seconds": 48.649,
+      "error": "no signal tells a recreate from a restart; changed on restart: ['mail.log-readable', 'postfix-starts-in-mail.log', 'versions-in-mail.log']; changed on recreate: []; mail.log readable before/after restart/after recreate: True/False/False; versions: [\"Dovecot v2.4.1-4\", \"daemon started -- version 3.10.13\"]",
+      "cause": "no signal tells a recreate from a restart; changed on restart: ['mail.log-readable', 'postfix-starts-in-mail.log', 'versions-in-mail.log']; changed on recreate: []; mail.log readable before/after restart/after recreate: True/False/False; versions: [\"Dovecot v2.4.1-4\", \"daemon started -- version 3.10.13\"]",
+      "interface": "SMTP, IMAP, TLS, log volume",
+      "observations": [],
+      "permissions": "no Docker socket in the runner",
+      "security_boundaries": "no execution channel into DMS",
+      "apply_behavior": "recreation is applied externally (run.sh plays the operator)",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": []
+    },
+    {
+      "operation": "channels",
+      "name": "assess socket-bound channels",
+      "central": false,
+      "variant": "deployment-setting",
+      "status": "erfolgreich",
+      "evidence": "nachgewiesen",
+      "duration_seconds": 0.0,
+      "error": null,
+      "cause": null,
+      "interface": "SMTP EHLO SIZE",
+      "observations": [
+        "POSTFIX_MESSAGE_SIZE_LIMIT applied by external recreate: EHLO SIZE 10240000 -> 20480000",
+        "a mailbox created before the recreate still logged in"
+      ],
+      "permissions": "no Docker socket in the runner",
+      "security_boundaries": "no execution channel into DMS",
+      "apply_behavior": "recreation is applied externally (run.sh plays the operator)",
+      "compatible_dms_versions": [
+        "17.0.0"
+      ],
+      "limitations": [
+        "only this setting is observable this way; every exported setting needs its own probe"
+      ]
+    }
+  ],
+  "run_notes": [
+    "M2b nosymfollow host mount; RENAME_EXCHANGE CAS; 2026-11-28",
+    "S6b 2026-11-28: Operation 7 mit GATE_ENABLE_RSPAMD=1 erneut ausgeführt (erfolgreich); log-access um die Fälle after-restart und after-rotation erweitert (ein Lauf, beide Fälle nacheinander): mail.log ist nach Neustart und Rotation root:root 0640 und für den Manager nicht lesbar. Die übrigen Operationen wurden nicht neu bewertet; der Verdikt-Block gilt unverändert aus dem früheren Lauf."
+  ]
+}

@@ -1,0 +1,102 @@
+{% import "components/ui.html" as ui %}
+<div id="view-body" class="view-body">
+  {% call ui.page_heading("Changes") %}{{ ui.status_badge(change_set.status, change_set.status_label) }}{% endcall %}
+  <div id="view-notices">{{ ui.notice(notice) }}</div>
+  <p><a href="/ui/changes">All changes</a></p>
+  <section class="panel" aria-labelledby="changes-title" id="diff">
+    <h2 id="changes-title">Changes</h2>
+    {% call ui.grid(["Setting", "Before", "After", "Action"], "Staged changes", empty=not rows, empty_message="This change set has no changes.") %}
+      {% for row in rows %}
+      <tr>
+        <th scope="row">{{ row.title }}{% if notes.get(row.key) %}<p class="text-muted">{{ notes[row.key] }}</p>{% endif %}{% if row.apply_class in ["service_reload", "container_recreate"] %}<p class="text-muted">{{ row.effect }}</p>{% endif %}</th>
+        <td>{% if row.sensitive %}(secret){% else %}{{ row.old|show }}{% endif %}</td>
+        <td>{% if row.sensitive %}(secret; changed){% else %}{{ row.new|show }}{% endif %}</td>
+        <td>{% if editable and access.stage and row.id %}{{ ui.button("Discard", hx_post="/ui/changes/" ~ change_set.id ~ "/discard-item", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"item_id": row.id}|tojson|forceescape) }}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    {% endcall %}
+  </section>
+  <details class="ui-disclosure">
+    <summary>Technical details</summary>
+    <section class="panel" aria-labelledby="cs-title">
+      <h2 id="cs-title">Change set {{ change_set.id }}</h2>
+      <dl class="key-value">
+        <dt>Created by</dt><dd>{{ change_set.creator }}</dd>
+        <dt>Created</dt><dd>{{ change_set.created_at|local_time }}</dd>
+        <dt>Base revision</dt><dd>{{ change_set.base_revision if change_set.base_revision is not none else "none (actual state not yet adopted)" }}</dd>
+        <dt>Validation</dt><dd>{{ ui.status_badge(change_set.validation_status) }}</dd>
+      </dl>
+      {% for row in rows %}
+      <dl class="key-value">
+        <dt>Logical key</dt><dd class="u-mono">{{ row.key }}</dd>
+        <dt>Apply class</dt><dd>{{ row.apply_class|ui_text }}</dd>
+        <dt>Effect</dt><dd>{{ row.effect }}</dd>
+        <dt>Components</dt><dd>{% if package and package.plan %}{{ components.get(row.key, [])|join(", ") or "none" }}{% else %}Determined by the plan{% endif %}</dd>
+      </dl>
+      {% endfor %}
+      {{ ui.diff(diff) }}
+    </section>
+  </details>
+  {% if dependencies or conflicts %}
+  <section class="panel" aria-labelledby="dep-title">
+    <h2 id="dep-title">Dependencies and conflicts</h2>
+    {% call ui.grid(["Key", "Requires", "Satisfied", "Reason"], "Dependencies", empty=not dependencies, empty_message="No dependencies.") %}
+      {% for dep in dependencies %}
+      <tr><th scope="row" class="u-mono">{{ dep.key }}</th><td class="u-mono">{{ dep.requires_key }}</td><td>{{ ui.status_badge("ok" if dep.satisfied else "failed", "Yes" if dep.satisfied else "No") }}</td><td>{{ dep.reason }}</td></tr>
+      {% endfor %}
+    {% endcall %}
+    {% call ui.grid(["Type", "Key", "Other change set", "Description"], "Conflicts", empty=not conflicts, empty_message="No conflicts.") %}
+      {% for conflict in conflicts %}
+      <tr><th scope="row">{{ conflict.kind }}</th><td class="u-mono">{{ conflict.key or "" }}</td><td>{{ conflict.other_change_set_id or "" }}</td><td>{{ conflict.detail }}</td></tr>
+      {% endfor %}
+    {% endcall %}
+    {% if editable and access.stage and conflicts %}
+    {{ ui.button("Rebase to the latest revision", hx_post="/ui/changes/" ~ change_set.id ~ "/rebase", hx_target="#view-body", hx_swap="outerHTML") }}
+    {% endif %}
+  </section>
+  {% endif %}
+  {% if package %}
+  <section class="panel" aria-labelledby="pre-title">
+    <h2 id="pre-title">Preflight result {{ ui.status_badge("ok" if package.ready else "failed", "passed" if package.ready else "rejected") }}</h2>
+    {% if package.preflight %}
+    <p>Apply classes: {{ package.preflight.apply_classes|join(", ") or "none" }}</p>
+    {% if package.preflight.findings %}
+    <ul>{% for finding in package.preflight.findings %}<li><strong>{{ finding.code }}</strong>: {{ finding|ui_error }}{% if finding.keys %} <span class="u-mono">({{ finding.keys|join(", ") }})</span>{% endif %}</li>{% endfor %}</ul>
+    {% else %}<p>No findings.</p>{% endif %}
+    {% if package.preflight.split_offer %}
+    <div class="ui-notification" role="status">
+      <strong>Mixed apply classes</strong>
+      <span>{{ package.preflight.split_offer.message }} Container recreate: {{ package.preflight.split_offer.container_recreate_keys|join(", ") }}. Other: {{ package.preflight.split_offer.other_keys|join(", ") }}.</span>
+      {% if access.stage %}{{ ui.button("Split change set", kind="primary", hx_post="/ui/changes/" ~ change_set.id ~ "/split", hx_target="#view-body", hx_swap="outerHTML") }}{% endif %}
+    </div>
+    {% endif %}
+    {% endif %}
+    {% if package.conflicts %}<ul>{% for conflict in package.conflicts %}<li>{{ conflict.kind }}: {{ conflict.detail }}</li>{% endfor %}</ul>{% endif %}
+    {% if not package.ready and (next_steps.adopt or next_steps.domains) %}
+    <h3>Next step</h3>
+    <ul>
+      {% if next_steps.adopt %}<li>Adopt the actual state: use "Confirm adoption" on <a href="/ui/drift">Configuration Drift</a>, then check again.</li>{% endif %}
+      {% for domain in next_steps.domains %}<li>Domain {{ domain }}: <a href="/ui/mailboxes">add a mailbox</a> in this domain to this change set, then check again. An alias alone does not create the domain here.</li>{% endfor %}
+    </ul>
+    {% endif %}
+    {% if package.plan and package.plan.requires_risk_confirmation %}
+    <div class="ui-notification ui-notification-error" role="status"><strong>Risk: no verified DMS backup</strong><span>{{ package.plan.risk_reasons|join("; ") }}</span></div>
+    {% endif %}
+  </section>
+  {% endif %}
+  <div class="button-row">
+    {% if access.apply and editable %}
+    {% set rejected = package and not package.ready %}
+    {{ ui.button("Check again" if rejected else "Continue", kind="default" if rejected else "primary", pending_label="Checking changes…", data_request_notice=True, hx_request='{"timeout": ' ~ prepare_timeout_ms ~ '}', hx_post="/ui/changes/" ~ change_set.id ~ "/prepare", hx_target="#view-body", hx_swap="outerHTML show:top", hx_disabled_elt="this", hx_sync="this:drop") }}
+    {% endif %}
+    {% if can_discard %}{{ ui.button("Discard change set", kind="danger", data_dialog_open="discard-change-set-dialog") }}{% endif %}
+  </div>
+  {% if can_discard %}
+  {% call ui.dialog("discard-change-set-dialog", "Discard change set") %}
+    <form hx-post="/ui/changes/{{ change_set.id }}/discard" hx-target="#view-body" hx-swap="outerHTML">
+      <div class="ui-modal-body"><p>Discard change set {{ change_set.id }} with {{ change_set.items|length }} staged change(s)? This cannot be undone. DMS remains unchanged.</p></div>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Discard change set", kind="danger", type="submit") }}</footer>
+    </form>
+  {% endcall %}
+  {% endif %}
+</div>

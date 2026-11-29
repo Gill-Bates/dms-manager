@@ -1,0 +1,100 @@
+/*
+ * app/static/css/login.css
+ * Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+ */
+
+.login-page .auth-main {
+  min-height: 100dvh;
+  padding:
+    max(var(--space-5), env(safe-area-inset-top))
+    max(var(--space-4), env(safe-area-inset-right))
+    max(var(--space-5), env(safe-area-inset-bottom))
+    max(var(--space-4), env(safe-area-inset-left));
+}
+
+.login-brand {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-5);
+  text-align: center;
+}
+
+.login-mark {
+  width: 4rem;
+  border-radius: var(--radius-lg);
+  font-family: var(--font-display);
+  font-size: 2rem;
+  font-weight: 700;
+}
+
+.login-name {
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: -0.05em;
+}
+
+.login-tagline {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+
+/* At least 16px, or iOS Safari zooms into the focused field. */
+.login-form .ui-input {
+  min-height: 3rem;
+  font-size: 1rem;
+}
+
+.login-form .ui-input[aria-invalid="true"] {
+  border-color: var(--color-danger-fg);
+}
+
+.login-form .auth-submit .ui-button {
+  min-height: 3rem;
+}
+
+.login-trap {
+  position: absolute;
+  left: -100vw;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.login-preferences {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-5);
+  color: var(--color-text-muted);
+}
+
+.login-shake {
+  animation: login-shake 0.42s ease-in-out;
+}
+
+@keyframes login-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+
+  15%,
+  45%,
+  75% {
+    transform: translateX(-0.625rem);
+  }
+
+  30%,
+  60%,
+  90% {
+    transform: translateX(0.625rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-shake {
+    animation: none;
+  }
+}

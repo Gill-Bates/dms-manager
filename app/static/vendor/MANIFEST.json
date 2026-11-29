@@ -1,0 +1,174 @@
+{
+  "description": "Vendored frontend libraries (Requirement 6.5): served locally, no CDN, no build step. Each entry names the npm tarball (integrity) it was taken from.",
+  "not_vendored": {},
+  "modifications": [
+    "bootstrap, chartjs: the trailing sourceMappingURL comment was removed (the map files are not shipped)",
+    "material-icons: material-icons.css is reduced to the filled family with the woff2 font only",
+    "fonts: <family>.css contains only the latin @font-face blocks of the fontsource weights shipped here",
+    "swagger-ui: the trailing sourceMappingURL comment of swagger-ui.css was removed (the map files are not shipped); NOTICE and the third-party notice swagger-ui-bundle.js.LICENSE.txt ship with the bundle",
+    "GridStack: added the core browser bundle and CSS for interactive per-user dashboard arrangement"
+  ],
+  "libraries": [
+    {
+      "directory": "bootstrap",
+      "name": "Bootstrap",
+      "version": "5.3.9",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "source": "npm:bootstrap@5.3.9",
+      "source_integrity": "sha512-20cU0rcfw8WdxtVbmfU+xT2EjvVTw9Ror/h1Qvd7DXCujRg8OO9mdBCsmTHdJFf3BuadmBNJtgIuUXsBqSkk/w==",
+      "homepage": "https://getbootstrap.com/",
+      "files": {
+        "LICENSE": "bc0cd18d94c028f1c0b62ec9fdaddcb9921c1e07c29cf52dc7df8cca9daf2488",
+        "bootstrap.bundle.min.js": "ba6170d422f7d715ae9ae061f879fb73752f3eeec8108fb75069dcbc0bac30c2",
+        "bootstrap.min.css": "06395d93f5adbc0593ed84544eb043fa32ab8619c6b7195e803e119f5b9f3672"
+      }
+    },
+    {
+      "directory": "htmx",
+      "name": "htmx",
+      "version": "2.0.11",
+      "license": "0BSD",
+      "license_file": "LICENSE",
+      "source": "npm:htmx.org@2.0.11",
+      "source_integrity": "sha512-Thx/WtpeOQqSrqBCw/A1cwGJGg4UrVa3+sW0GmrM3p4gJgO89ecH4qtbnyzDDWFvBTqjnIMCgELTNt636dtamA==",
+      "homepage": "https://htmx.org/",
+      "files": {
+        "LICENSE": "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38",
+        "htmx.min.js": "d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717"
+      }
+    },
+    {
+      "directory": "chartjs",
+      "name": "Chart.js",
+      "version": "4.4.1",
+      "license": "MIT",
+      "license_file": "LICENSE.md",
+      "source": "npm:chart.js@4.4.1",
+      "source_integrity": "sha512-C74QN1bxwV1v2PEujhmKjOZ7iUM4w6BWs23Md/6aOZZSlwMzeCIDGuZay++rBgChYru7/+QFeoQW0fQoP534Dg==",
+      "homepage": "https://www.chartjs.org/",
+      "files": {
+        "LICENSE.md": "5a0877ad6d818529be4f33009d0942cdf7e2ed7656156f4aba7308459a546030",
+        "chart.umd.js": "0ee28337f25838a7a5d6b1e8b2b02279ab10e80e17c217a99893a7a717f2ba05"
+      }
+    },
+    {
+      "directory": "material-icons",
+      "name": "Material Icons",
+      "version": "1.13.14",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "source": "npm:material-icons@1.13.14",
+      "source_integrity": "sha512-kZOfc7xCC0rAT8Q3DQixYAeT+tBqZnxkseQtp2bxBxz7q5pMAC+wmit7vJn1g/l7wRU+HEPq23gER4iPjGs5Cg==",
+      "homepage": "https://github.com/marella/material-icons",
+      "files": {
+        "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "material-icons.css": "7ecf380d203fbfe40ed4989ce45f3700402b017dc722b32a9be21cd7dbc710ac",
+        "material-icons.woff2": "8265f64786397d6b832d1ca0aafdf149ad84e72759fffa9f7272e91a0fb015d1"
+      }
+    },
+    {
+      "directory": "inter",
+      "name": "Inter (latin subset)",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "license_file": "LICENSE",
+      "source": "npm:@fontsource/inter@5.3.0",
+      "source_integrity": "sha512-RofMylZmjlJEfELXeNHFWBRcSs75rGU/6bV2S2jfnvv/3rPXPGe0LgUJTklcHZ9lM4OZmAVFhcJPnACfb91A3g==",
+      "homepage": "https://fontsource.org/fonts/inter",
+      "files": {
+        "LICENSE": "3b0a5fca3d17942cde889069889dedbbbd075e9b599968c82a95f4d944e9b345",
+        "inter-latin-400-normal.woff2": "8909904ab6c872eb994093482a88a28eca2cd95912d7b6fecd72103b0dc07edc",
+        "inter-latin-500-normal.woff2": "f3779f1efccc4bdcdf9c0a02ab95bf6bd092ed09c48c08cedc725889edd1d19f",
+        "inter-latin-600-normal.woff2": "f9a06e79cd3a2a20951c0f0e28f66dd0e6d3fda73911d640a2125c8fcb78f21a",
+        "inter-latin-700-normal.woff2": "6f56409fd3d64bb85f7d070bce20749db2d66b6d63cec586cc22d1c761be2491",
+        "inter.css": "5f8e702e592bc4715d27f9aa45cc3129780dae0a64ebdbccada57b0ca81a3b92"
+      }
+    },
+    {
+      "directory": "plus-jakarta-sans",
+      "name": "Plus Jakarta Sans (latin subset)",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "license_file": "LICENSE",
+      "source": "npm:@fontsource/plus-jakarta-sans@5.3.0",
+      "source_integrity": "sha512-9WRw3G74Ve4cyPApAZSXLPY5DiLOZXDn7Q7dIBjFBpA0Pj56ljDItEdy2UUajjJxRuTg2HkMLO5C3K2nAQORWg==",
+      "homepage": "https://fontsource.org/fonts/plus-jakarta-sans",
+      "files": {
+        "LICENSE": "e07fd1167c2aaaa6fb965dd66e1e73b13c9c95b76b2d648b6e938780f30b37af",
+        "plus-jakarta-sans-latin-400-normal.woff2": "221a4135d06a4b33abbd535e9a0da4e565d19545ddd9267c4e678a916d54d9b6",
+        "plus-jakarta-sans-latin-500-normal.woff2": "bad081c8dbc15aed6c5e4cde5461914f7b3bdc295b7a7aed177e4beddb79bffa",
+        "plus-jakarta-sans-latin-600-normal.woff2": "8872bb5c9111df9bd3162c2394aee6354d782b13408a4dd5bbf65c48207206e6",
+        "plus-jakarta-sans-latin-700-normal.woff2": "2050755bf475817c96ac7d914c7f07cc3c2d11ff4b3fb4747b8d41de584aad17",
+        "plus-jakarta-sans.css": "5411cb5264d909c88c07898e373fde86a2caec4d4c21e8b79a11ac574019592a"
+      }
+    },
+    {
+      "directory": "jetbrains-mono",
+      "name": "JetBrains Mono (latin subset)",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "license_file": "LICENSE",
+      "source": "npm:@fontsource/jetbrains-mono@5.3.0",
+      "source_integrity": "sha512-fqDfB5I9f1p1TV486aUgB9t8zP84P0O1FtQR5Ol9vjwPy+S+EIGlVYm1cvj2W5shcZMTg2nZFdVMoH5wFu8a1A==",
+      "homepage": "https://fontsource.org/fonts/jetbrains-mono",
+      "files": {
+        "LICENSE": "403581b69dac5cff4079205e01c6b467e56af449ecbd7247693ddb1baafa005b",
+        "jetbrains-mono-latin-400-normal.woff2": "14425ba9c695763c1547f48a206b7aa60350a33ae23de09f0407877f3fcd89eb",
+        "jetbrains-mono-latin-500-normal.woff2": "cb182feeed4d798ff6961d3c79f7026279448fca0676438aaecb21f3fc39553a",
+        "jetbrains-mono-latin-700-normal.woff2": "d0d4e818808f2a0ba39b2b09d1989366f63494e295f003c7ef436697378507e8",
+        "jetbrains-mono.css": "71b3c5e736d380197026e27e230701a41c5533e4abaea8fffdd5820ffb7e1859"
+      }
+    },
+    {
+      "directory": "swagger-ui",
+      "name": "Swagger UI",
+      "version": "5.36.0",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "source": "npm:swagger-ui-dist@5.36.0",
+      "source_integrity": "sha512-Lt6/Kb0gXmLdiabLhvso4VdJP9V7qJWB0zh0gzeXUV3+CMOTzMmvpJRSXN7EAjfwixwmoi9ezDbLHiexC7lA9A==",
+      "homepage": "https://swagger.io/tools/swagger-ui/",
+      "files": {
+        "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "NOTICE": "0d20d1adef18aee3f40dd258172155521ce702ac445cb5f7b7d60ed32dad2fb2",
+        "swagger-ui-bundle.js": "b164c5a22535e40dae08c00271674a67e437ec195098c55fcedf8ffac7ac3c88",
+        "swagger-ui-bundle.js.LICENSE.txt": "37eb6e7e59aed57b2c1acf076574b818ea07b74265717e0bd67b59e0baf9abbb",
+        "swagger-ui.css": "a01738a00758ba669eb582273b80dd1d982b45069101af52c12fd68d27889eae"
+      }
+    },
+    {
+      "directory": "gridstack",
+      "name": "GridStack",
+      "version": "14.0.0",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "source": "npm:gridstack@14.0.0",
+      "source_integrity": "sha512-jkoGugExoCUHNbC3IMQEHUtf3+quii8BI+tTsP8h0bpHjf3Jr3KdCUbHpmqGz3VVHEb5tqciL6foBLum8/32FQ==",
+      "homepage": "https://gridstackjs.com/",
+      "files": {
+        "LICENSE": "28d28a6e0b5c6ebca8759b162a644c31cea28aab591060c0d95c7737d8456764",
+        "gridstack-all.js": "27ae971fd981c0341affc051c793d7e5417f4a785bbfef7dd88ff7f1139d8dcf",
+        "gridstack.min.css": "74efc82159c5e8d28cb2cebd9f912be9d728bb07fa83896a6b62f4a843207126"
+      }
+    },
+    {
+      "directory": "ibm-plex-sans",
+      "name": "IBM Plex Sans",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "license_file": "LICENSE",
+      "source": "npm:@fontsource/ibm-plex-sans@5.3.0",
+      "source_integrity": "sha512-CbE4CbbEEZJX860XyUiRpsksXIQR8Rp2XDva2VO53NJox9tVNtusrysd2x5YkUEY3ErQ66W1IiiQL8/wihhw5w==",
+      "homepage": "https://fonts.google.com/specimen/IBM+Plex+Sans",
+      "files": {
+        "LICENSE": "d0283623ef57e722fd0eb688a8041589670c608ab780cd3612d06ba6f153d3fd",
+        "ibm-plex-sans-latin-400-normal.woff2": "3b646991d30055a93a4ecc499713d4347953a74a947ecab435ab72070cbdab0e",
+        "ibm-plex-sans-latin-500-normal.woff2": "0717336fb31fcdcde4b8deb3675bb4a0f7f6d484864afcd6751ac29975962203",
+        "ibm-plex-sans-latin-600-normal.woff2": "8960851d691c054ed38e259bdcf1a6190d157b4203ed5bb32c632a863fb8ec2f",
+        "ibm-plex-sans-latin-700-normal.woff2": "42e7b0c143c19df9d99fd896e76b48f846edf0902d200bc29796b34d12c33aa7",
+        "ibm-plex-sans.css": "5a91796ec40aafa81a7af16e7ed079ad56a551006378059dca0d1c69ea3d84f6"
+      }
+    }
+  ]
+}

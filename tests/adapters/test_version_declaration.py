@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+#
+# tests/adapters/test_version_declaration.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Operator version declaration with behaviour probes: confirmation, write lock and visible reason."""
+
+from __future__ import annotations
+
+import socketserver
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+
+import pytest
+
+from app.adapters import version_declaration
+from app.adapters.version_declaration import (
+    DIGEST_ENV,
+    REVIEWED_RELEASES,
+    VERSION_ENV,
+    Declaration,
+    NetworkBehaviourProbe,
+    ProbeError,
+    ProbeReadings,
+    VersionAttestation,
+    declaration_from_environment,
+)
+
+SLOW_PROBE_LIMIT = 0.5
+REVIEWED = Declaration("17.0.0", REVIEWED_RELEASES["17.0.0"])
+GOOD = ProbeReadings("IMAP4rev1 STARTTLS", "8bitmime,size,starttls")
+
+
+def _probe(readings: ProbeReadings) -> Callable[[], ProbeReadings]:
+    return lambda: readings
+
+
+def _failing() -> ProbeReadings:
+    message = "unreachable"
+    raise ProbeError(message)
+
+
+def test_the_declaration_needs_version_and_digest_from_the_deployment_input() -> None:
+    assert declaration_from_environment({VERSION_ENV: " 17.0.0 ", DIGEST_ENV: "SHA256:AB"}) == Declaration(
+        "17.0.0", "sha256:ab"
+    )
+    assert declaration_from_environment({VERSION_ENV: "17.0.0"}) is None
+    assert declaration_from_environment({}) is None
+
+
+def test_a_reviewed_pair_with_matching_probes_confirms_the_declared_version() -> None:
+    attestation = VersionAttestation(REVIEWED, _probe(GOOD))
+    result = attestation()
+    assert (result.version, result.confirmed) == ("17.0.0", True)
+    assert attestation.lock_reason is None
+
+
+@pytest.mark.parametrize(
+    ("declaration", "probe"),
+    [
+        (None, _probe(GOOD)),
+        (Declaration("16.0.1", REVIEWED.image_digest), _probe(GOOD)),
+        (Declaration("17.0.0", "sha256:" + "0" * 64), _probe(GOOD)),
+        (Declaration("17.0.0", "latest"), _probe(GOOD)),
+        (REVIEWED, _probe(ProbeReadings("POP3", "size,starttls,8bitmime"))),
+        (REVIEWED, _probe(ProbeReadings("IMAP4rev1", "size"))),
+        (REVIEWED, _failing),
+        (REVIEWED, None),
+    ],
+    ids=[
+        "undeclared",
+        "wrong-version",
+        "wrong-digest",
+        "malformed-digest",
+        "imap-differs",
+        "smtp-differs",
+        "unreachable",
+        "no-probe",
+    ],
+)
+def test_a_missing_or_contradicted_declaration_leaves_the_version_unconfirmed_with_a_reason(
+    declaration: Declaration | None, probe: Callable[[], ProbeReadings] | None
+) -> None:
+    attestation = VersionAttestation(declaration, probe)
+    result = attestation()
+    assert (result.version, result.confirmed) == (None, False)
+    assert attestation.lock_reason
+
+
+def test_the_probes_are_not_repeated_within_the_cache_time_and_a_changed_answer_locks_again() -> None:
+    now = [0.0]
+    answers = [GOOD, ProbeReadings("IMAP4rev1", "size")]
+    calls: list[int] = []
+
+    def probe() -> ProbeReadings:
+        calls.append(1)
+        return answers[len(calls) - 1]
+
+    attestation = VersionAttestation(REVIEWED, probe, cache_seconds=10, monotonic=lambda: now[0])
+    assert attestation().confirmed
+    now[0] = 5.0
+    assert attestation().confirmed
+    assert calls == [1]
+    now[0] = 11.0
+    assert not attestation().confirmed
+    assert calls == [1, 1]
+
+
+class _Smtp(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        self.wfile.write(b"220 dms.test ESMTP\r\n")
+        for line in self.rfile:
+            command = line.strip().upper()
+            if command.startswith(b"EHLO"):
+                self.wfile.write(b"250-dms.test\r\n250-SIZE 1000\r\n250-STARTTLS\r\n250 8BITMIME\r\n")
+            elif command == b"QUIT":
+                self.wfile.write(b"221 bye\r\n")
+                return
+            else:
+                self.wfile.write(b"250 ok\r\n")
+
+
+class _Imap(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        self.wfile.write(b"* OK IMAP4rev1 ready\r\n")
+        for line in self.rfile:
+            tag, _, command = line.decode().strip().partition(" ")
+            if command.upper() == "CAPABILITY":
+                self.wfile.write(f"* CAPABILITY IMAP4rev1 STARTTLS\r\n{tag} OK done\r\n".encode())
+            elif command.upper() == "LOGOUT":
+                self.wfile.write(f"* BYE\r\n{tag} OK bye\r\n".encode())
+                return
+
+
+@contextmanager
+def _serve(handler: type[socketserver.StreamRequestHandler]) -> Iterator[int]:
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_the_network_probe_reads_imap_capability_and_smtp_features(monkeypatch: pytest.MonkeyPatch) -> None:
+    with _serve(_Imap) as imap_port, _serve(_Smtp) as smtp_port:
+        monkeypatch.setattr(version_declaration, "IMAP_PORT", imap_port)
+        monkeypatch.setattr(version_declaration, "SMTP_PORT", smtp_port)
+        readings = NetworkBehaviourProbe("127.0.0.1", timeout=5)()
+        attestation = VersionAttestation(REVIEWED, NetworkBehaviourProbe("127.0.0.1", timeout=5))
+        assert attestation().confirmed
+    assert "IMAP4rev1" in readings.imap_capabilities
+    assert {"starttls", "size", "8bitmime"} <= set(readings.smtp_features.split(","))
+
+
+def test_an_unreachable_dms_is_a_probe_error_and_locks_writing(monkeypatch: pytest.MonkeyPatch) -> None:
+    with _serve(_Imap) as closed_port:
+        pass
+    monkeypatch.setattr(version_declaration, "IMAP_PORT", closed_port)
+    with pytest.raises(ProbeError):
+        NetworkBehaviourProbe("127.0.0.1", timeout=1)()
+    assert not VersionAttestation(REVIEWED, NetworkBehaviourProbe("127.0.0.1", timeout=1))().confirmed
+
+
+def test_a_probe_slower_than_the_cache_time_still_runs_once_for_all_callers_of_one_detection() -> None:
+    calls: list[int] = []
+
+    def slow_failing() -> ProbeReadings:
+        calls.append(1)
+        time.sleep(0.15)
+        return _failing()
+
+    attestation = VersionAttestation(REVIEWED, slow_failing, cache_seconds=0.1)
+    assert not attestation().confirmed
+    assert attestation.lock_reason is not None
+    assert not attestation().confirmed
+    assert calls == [1]
+
+
+class _Silent(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        time.sleep(2)
+
+
+def test_the_probe_of_a_silent_host_ends_within_its_overall_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    with _serve(_Imap) as imap_port, _serve(_Silent) as smtp_port:
+        monkeypatch.setattr(version_declaration, "IMAP_PORT", imap_port)
+        monkeypatch.setattr(version_declaration, "SMTP_PORT", smtp_port)
+        started = time.monotonic()
+        with pytest.raises(ProbeError):
+            NetworkBehaviourProbe("127.0.0.1", timeout=1.5, deadline=0.4)()
+        elapsed = time.monotonic() - started
+    assert elapsed < 1.0
+
+
+def test_a_background_attestation_never_probes_on_the_caller_thread_and_refresh_probes_once() -> None:
+    threads: list[threading.Thread] = []
+
+    def probe() -> ProbeReadings:
+        threads.append(threading.current_thread())
+        return GOOD
+
+    attestation = VersionAttestation(REVIEWED, probe, cache_seconds=0.05, background=True)
+    attestation()
+    assert attestation.lock_reason is not None or attestation().confirmed
+    deadline = time.monotonic() + 2
+    while not attestation().confirmed and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert attestation().confirmed
+    assert attestation.lock_reason is None
+    assert threading.current_thread() not in threads
+    before = len(threads)
+    attestation.refresh()
+    # The expired cache may let a background probe join meanwhile; only the caller-thread probe is counted.
+    assert [thread for thread in threads[before:] if thread is threading.current_thread()] == [
+        threading.current_thread()
+    ]
+
+
+def test_a_background_attestation_serves_the_cached_answer_while_the_probe_is_slow() -> None:
+    release = threading.Event()
+    slow = [False]
+
+    def probe() -> ProbeReadings:
+        if slow[0]:
+            release.wait(2)
+        return GOOD
+
+    attestation = VersionAttestation(REVIEWED, probe, cache_seconds=0.01, background=True)
+    attestation.refresh()
+    slow[0] = True
+    time.sleep(0.03)
+    started = time.monotonic()
+    assert attestation().confirmed
+    assert time.monotonic() - started < SLOW_PROBE_LIMIT
+    release.set()

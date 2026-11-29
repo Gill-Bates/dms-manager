@@ -1,0 +1,73 @@
+{% import "components/ui.html" as ui %}
+<div id="view-body" class="view-body">
+  {{ ui.notice(notice) }}
+  {% call ui.page_heading("Mailboxes", "Mailboxes, quotas and passwords. Changes are staged and take effect only after review and apply.") %}
+    {% if access.stage %}{{ ui.link_button("Create mailbox", "/ui/mailboxes/new", kind="primary") }}{% endif %}
+  {% endcall %}
+  {{ ui.capability(status) }}
+  {{ ui.actual_as_of(actual_as_of) }}
+  {% if problem %}
+    {{ ui.problem_panel("Mailbox list", problem) }}
+  {% else %}
+  {% call ui.grid(["Address", "Quota", "Storage usage", "Change", "Actions"], "Mailboxes", empty=(not rows and not created), empty_message="No mailboxes.") %}
+    {% for row in rows %}
+    <tr>
+      <th scope="row">{{ row.address|e }}</th>
+      <td>{% if row.limit_bytes %}{{ (row.limit_bytes // 1048576)|e }} MiB{% else %}unlimited{% endif %}{% if row.quota_staged is not none %} → <strong>{{ (row.quota_staged // 1048576 if row.quota_staged else "unlimited")|e }}</strong> {{ ui.status_badge("pending", "Staged") }}{% endif %}</td>
+      <td>{% if row.used_state == "known" and row.used_bytes is not none %}{{ (row.used_bytes // 1048576)|e }} MiB{% else %}<span title="Usage cannot be read: no verified integration path.">{{ ui.status_badge("unknown", "Unknown") }}</span><span class="u-visually-hidden"> (usage cannot be read: no verified integration path)</span>{% endif %}</td>
+      <td>
+        {% if row.removal_staged %}{{ ui.status_badge("pending", "Removal staged") }}{% endif %}
+        {% if row.password_staged %}{{ ui.status_badge("pending", "Password change staged") }}{% endif %}
+        {% if not row.removal_staged and not row.password_staged and row.quota_staged is none %}<span class="text-muted">–</span>{% endif %}
+      </td>
+      <td>
+        {% if access.stage and not row.removal_staged %}
+        <div class="button-row">
+          {{ ui.dialog_open("quota-dialog", "Quota", data_fill_address=row.address, aria_label="Change quota for " ~ row.address) }}
+          {{ ui.dialog_open("password-dialog", "Password", data_fill_address=row.address, aria_label="Change password for " ~ row.address) }}
+          {{ ui.dialog_open("remove-mailbox-dialog", "Remove", kind="danger", data_fill_address=row.address, aria_label="Remove mailbox " ~ row.address) }}
+        </div>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    {% for address in created %}
+    <tr><th scope="row">{{ address|e }}</th><td>–</td><td>–</td><td>{{ ui.status_badge("pending", "Creation staged") }}</td><td></td></tr>
+    {% endfor %}
+  {% endcall %}
+  {% endif %}
+
+  {% if access.stage %}
+  {% call ui.dialog("quota-dialog", "Change quota") %}
+    <form hx-post="/ui/mailboxes/quota" hx-target="#view-body" hx-swap="outerHTML">
+      <div class="ui-modal-body">
+        <input type="hidden" name="address">
+        <p>Mailbox <strong data-fill-text="address"></strong></p>
+        {{ ui.field("Quota in MiB", "quota_mib", input_type="number", id_prefix="quota", hint="Empty or 0: unlimited.") }}
+      </div>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.stage_button() }}</footer>
+    </form>
+  {% endcall %}
+  {% call ui.dialog("password-dialog", "Change password") %}
+    <form hx-post="/ui/mailboxes/password" hx-target="#view-body" hx-swap="outerHTML">
+      <div class="ui-modal-body">
+        <input type="hidden" name="address">
+        <p>Mailbox <strong data-fill-text="address"></strong></p>
+        {{ ui.field("New password", "password", input_type="password", required=True, id_prefix="pw", autocomplete="new-password") }}
+      </div>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.stage_button() }}</footer>
+    </form>
+  {% endcall %}
+  {% call ui.dialog("remove-mailbox-dialog", "Remove mailbox") %}
+    <form hx-post="/ui/mailboxes/remove" hx-target="#view-body" hx-swap="outerHTML">
+      <div class="ui-modal-body">
+        <input type="hidden" name="address">
+        <p>The mailbox <strong data-fill-text="address"></strong> will be staged for removal.</p>
+        <p><strong>Mail data:</strong> The review shows whether apply deletes or retains mailbox data. DMS remains unchanged until apply.</p>
+        {{ ui.field("Enter the address to confirm", "confirm_address", required=True, id_prefix="remove", autocomplete="off") }}
+      </div>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Stage removal", kind="danger", type="submit") }}</footer>
+    </form>
+  {% endcall %}
+  {% endif %}
+</div>

@@ -1,0 +1,102 @@
+{
+  "apply_class": "runtime_change",
+  "capabilities": [
+    "alias_management"
+  ],
+  "classification": "configuration",
+  "compensating_actions": [
+    {
+      "condition": "the alias did not exist before",
+      "operation": "delete-alias",
+      "safe": true
+    }
+  ],
+  "errors": {
+    "functional": [
+      "alias_loop",
+      "target_not_allowed"
+    ],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "set-alias",
+  "parameters": {
+    "$defs": {
+      "AliasKind": {
+        "enum": [
+          "address",
+          "catch_all",
+          "regex"
+        ],
+        "title": "AliasKind",
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "$ref": "#/$defs/AliasKind",
+        "default": "address"
+      },
+      "source": {
+        "maxLength": 512,
+        "minLength": 1,
+        "title": "Source",
+        "type": "string"
+      },
+      "targets": {
+        "items": {
+          "maxLength": 254,
+          "pattern": "^[a-z0-9._%+\\-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "minItems": 1,
+        "title": "Targets",
+        "type": "array"
+      }
+    },
+    "required": [
+      "source",
+      "targets"
+    ],
+    "title": "SetAliasParams",
+    "type": "object"
+  },
+  "required_role": "administrator",
+  "result": {
+    "description": "Result of a changing operation without payload.",
+    "properties": {
+      "applied": {
+        "title": "Applied",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "applied"
+    ],
+    "title": "Acknowledged",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution",
+    "runs only on behalf of the Apply_Engine inside a confirmed apply",
+    "secrets and target hashes never appear in results, errors or logs"
+  ],
+  "semantics": "Create an alias or replace its targets.",
+  "timeout_seconds": 30
+}

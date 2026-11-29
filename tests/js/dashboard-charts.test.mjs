@@ -1,0 +1,85 @@
+//
+// tests/js/dashboard-charts.test.mjs
+// Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+//
+
+// Contract of the chart data logic in app/static/js/dashboard-charts.js: gaps stay gaps, never zeros.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import vm from "node:vm";
+
+const SOURCE = readFileSync(new URL("../../app/static/js/dashboard-charts.js", import.meta.url), "utf8");
+const context = vm.createContext({});
+vm.runInContext(SOURCE, context);
+const { chartModel, summarize, readConfig, REFRESH_MS } = context.DmsDashboardCharts;
+
+// Values built inside the vm context have another Array prototype; compare plain copies.
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+function point(ts, value, gap = false) {
+	return { ts, value, gap, partial: null, coverage: { valid: 12, expected: 12 } };
+}
+
+test("a gap point becomes null, not zero", () => {
+	const model = chartModel([
+		{ state: "simuliert", simulated: true, points: [point("2026-01-01T00:00:00Z", 5), point("2026-01-01T01:00:00Z", null, true)] },
+	]);
+	assert.deepEqual(plain(model.series[0]), [5, null]);
+	assert.equal(model.gaps, 1);
+	assert.equal(model.points, 2);
+});
+
+test("a real zero stays a zero", () => {
+	const model = chartModel([{ points: [point("2026-01-01T00:00:00Z", 0)] }]);
+	assert.deepEqual(plain(model.series[0]), [0]);
+	assert.equal(model.gaps, 0);
+});
+
+test("series are aligned on the union of their timestamps", () => {
+	const model = chartModel([
+		{ points: [point("2026-01-01T00:00:00Z", 1), point("2026-01-01T01:00:00Z", 2)] },
+		{ points: [point("2026-01-01T01:00:00Z", 7), point("2026-01-01T02:00:00Z", 8)] },
+	]);
+	assert.deepEqual(plain(model.stamps), ["2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z", "2026-01-01T02:00:00Z"]);
+	assert.deepEqual(plain(model.series[0]), [1, 2, null]);
+	assert.deepEqual(plain(model.series[1]), [null, 7, 8]);
+});
+
+test("an unavailable answer without points is summarised with its reason", () => {
+	const model = chartModel([{ state: "nicht verfügbar", reason: "kein Weg", points: [] }]);
+	assert.equal(model.points, 0);
+	assert.match(summarize(model), /kein Weg/);
+});
+
+test("the summary names points and gaps without a simulation mark", () => {
+	const model = chartModel([{ simulated: true, points: [point("2026-01-01T00:00:00Z", null, true)] }]);
+	const text = summarize(model);
+    assert.doesNotMatch(text, /simulat|demo/i);
+    assert.match(text, /1 data points/);
+    assert.match(text, /1 gaps/);
+});
+
+test("configuration comes from data attributes and the refresh is at least live.js's minimum", () => {
+	const container = { dataset: { chartUrl: "/api/v1/metrics/timeseries", chartMetrics: "a, b", chartLabels: "A,B" } };
+	assert.deepEqual(plain(readConfig(container)), { url: "/api/v1/metrics/timeseries", metrics: ["a", "b"], labels: ["A", "B"] });
+	assert.ok(REFRESH_MS >= 5000);
+});
+
+test("the summary names the selected range and the incomplete points, and a range is validated", () => {
+	const api = context.DmsDashboardCharts;
+	const partial = { ts: "2026-01-01T01:00:00Z", value: 4, gap: false, partial: 4, coverage: { valid: 1, expected: 3 } };
+	const model = chartModel([{ state: "verfügbar", points: [point("2026-01-01T00:00:00Z", 5), partial] }]);
+	assert.deepEqual(plain(model.partial[0]), [null, { valid: 1, expected: 3 }]);
+	assert.match(summarize(model, "30d"), /last 30 days.*1 points rest on incomplete/);
+	assert.match(summarize(chartModel([{ state: "nicht verfügbar", reason: "kein Weg", points: [] }]), "1y"), /kein Weg/);
+	assert.equal(api.validRange("90d"), "90d");
+	assert.equal(api.validRange("2d"), "24h");
+	assert.deepEqual(plain(api.RANGES), ["24h", "7d", "30d", "90d", "1y"]);
+});
+test("mixed-source points are counted and named in the summary", () => {
+	const mixed = { ts: "2026-01-01T01:00:00Z", value: null, gap: false, partial: null, mixed: true };
+	const model = chartModel([{ state: "verfügbar", points: [point("2026-01-01T00:00:00Z", 5), mixed] }]);
+	assert.equal(model.mixed, 1);
+	assert.match(summarize(model, "7d"), /1 points combine several sources/);
+});

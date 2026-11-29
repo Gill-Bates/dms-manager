@@ -1,0 +1,35 @@
+{% import "components/ui.html" as ui %}
+<div id="view-body" class="view-body">
+  {{ ui.notice(notice) }}
+  {{ ui.page_heading("Mail queue", "Queued messages and delivery issues.") }}
+  {{ ui.capability(status) }}
+  {% if problem %}
+    {{ ui.problem_panel("Mail queue", problem) }}
+    <p class="text-muted">Deletion, redelivery, hold and release require a verified integration path.</p>
+  {% else %}
+  <form hx-post="/ui/queue/confirm-delete" hx-target="#view-body" hx-swap="outerHTML" aria-label="Select queue entries">
+    {% call ui.grid(["Select", "Queue ID", "Age (s)"], "Queued messages", empty=(not entries), empty_message="The queue is empty.") %}
+      {% for entry in entries %}
+      <tr>
+        <td>{% if access.operate %}<input class="ui-checkbox" type="checkbox" name="entry" value="{{ entry.entry_id|e }}" aria-label="Select message {{ entry.entry_id|e }}">{% endif %}</td>
+        <th scope="row" class="u-mono">{{ entry.entry_id|e }}</th>
+        <td>{{ entry.age_seconds|local_number }}</td>
+      </tr>
+      {% endfor %}
+    {% endcall %}
+    {% if access.operate %}<div class="button-row">{{ ui.button("Delete selected…", kind="danger", type="submit") }}</div>{% endif %}
+  </form>
+  {% endif %}
+  {% if delete_entries %}
+  <dialog class="ui-modal" id="queue-delete-dialog" aria-labelledby="queue-delete-dialog-title" data-auto-open>
+    <header class="ui-modal-header"><h2 id="queue-delete-dialog-title">Delete messages</h2></header>
+    <form hx-post="/ui/queue/delete" hx-target="#view-body" hx-swap="outerHTML">
+      <div class="ui-modal-body">
+        <p><strong>{{ delete_entries|length|e }}</strong> {{ "Message" if delete_entries|length == 1 else "Messages" }} will be deleted from the queue. This cannot be undone.</p>
+        {% for entry in delete_entries %}<input type="hidden" name="entry" value="{{ entry|e }}">{% endfor %}
+      </div>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Delete permanently", kind="danger", type="submit") }}</footer>
+    </form>
+  </dialog>
+  {% endif %}
+</div>

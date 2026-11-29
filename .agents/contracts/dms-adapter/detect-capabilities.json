@@ -1,0 +1,92 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "service_status"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "detect-capabilities",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "Capability": {
+        "description": "A function of the mail server whose availability is detected and gated per DMS version.",
+        "enum": [
+          "version_detection",
+          "service_status",
+          "service_profile",
+          "mailbox_management",
+          "credential_change",
+          "alias_management",
+          "quota_target",
+          "quota_usage",
+          "domain_listing",
+          "dkim_status",
+          "rspamd",
+          "spam_statistics",
+          "spam_training",
+          "mail_queue",
+          "log_access",
+          "config_state_read",
+          "config_change_detection",
+          "deployment_export",
+          "deployment_state_read"
+        ],
+        "title": "Capability",
+        "type": "string"
+      },
+      "CapabilityState": {
+        "properties": {
+          "capability": {
+            "$ref": "#/$defs/Capability"
+          },
+          "state": {
+            "pattern": "^(available|unavailable|unknown)$",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "capability",
+          "state"
+        ],
+        "title": "CapabilityState",
+        "type": "object"
+      }
+    },
+    "items": {
+      "$ref": "#/$defs/CapabilityState"
+    },
+    "type": "array"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Determine which capabilities are available from status queries or observed behaviour.",
+  "timeout_seconds": 30
+}

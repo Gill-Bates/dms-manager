@@ -1,0 +1,519 @@
+#!/usr/bin/env python3
+#
+# app/adapters/contract.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""DMS_Adapter_Contract: one definition per Freigegebene_Operation (Requirement 39.4, 11).
+
+The contract fixes names, parameter schemas, semantics and limits. It names no DMS parameter, file
+format, path or command; that mapping stays in the version-specific adapter implementations (39.5).
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from functools import cache, partial
+from typing import Annotated, Any
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+from app.schemas.capabilities import Capability
+from app.schemas.domain import (
+    Address,
+    Alias,
+    AliasKind,
+    DkimStatus,
+    Domain,
+    DomainName,
+    Mailbox,
+    SettingValue,
+    check_alias_source,
+)
+from app.settings.registry import ApplyClass, SettingsRegistry, UnknownSettingError, default_registry
+
+SCHEMA_VERSION = 1
+MIN_DMS_VERSION = "17"
+
+TECHNICAL_ERRORS = ("interface_unreachable", "timeout", "unexpected_response", "unsupported_operation")
+
+
+class Classification(StrEnum):
+    READ = "read"
+    CONFIGURATION = "configuration"
+    OPERATIONAL_ACTION = "operational_action"
+
+
+class Role(StrEnum):
+    READ_ONLY = "read_only"
+    OPERATOR = "operator"
+    ADMINISTRATOR = "administrator"
+
+
+class OperationStatus(StrEnum):
+    """Result status of every operation (Requirement 11.5)."""
+
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    UNSUPPORTED = "unsupported"
+    # The handler may keep running: a write that timed out has an undetermined state, so it is never retried blindly.
+    TIMED_OUT = "timed_out"
+
+
+class ParameterError(ValueError):
+    """A parameter violates the schema; ``parameter`` names it (Requirement 11.4)."""
+
+    def __init__(self, operation: str, parameter: str, reason: str) -> None:
+        super().__init__(f"{operation}: parameter {parameter}: {reason}")
+        self.operation = operation
+        self.parameter = parameter
+        self.reason = reason
+
+
+class UnknownOperationError(KeyError):
+    """The operation is not a Freigegebene_Operation."""
+
+
+class Params(BaseModel):
+    """Base of all parameter schemas: no unknown parameters."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class NoParams(Params):
+    pass
+
+
+class AddressParams(Params):
+    address: Address
+
+
+class CreateMailboxParams(Params):
+    address: Address
+    password_hash: str = Field(min_length=1, max_length=512, repr=False)
+    quota_bytes: int | None = Field(default=None, ge=0)
+
+
+class SetPasswordParams(Params):
+    address: Address
+    password_hash: str = Field(min_length=1, max_length=512, repr=False)
+
+
+class AliasSourceParams(Params):
+    source: str = Field(min_length=1, max_length=512)
+    kind: AliasKind = AliasKind.ADDRESS
+
+    @model_validator(mode="after")
+    def _source_matches_kind(self) -> AliasSourceParams:
+        check_alias_source(self.kind, self.source)
+        return self
+
+
+class SetAliasParams(AliasSourceParams):
+    targets: list[Address] = Field(min_length=1, max_length=100)
+
+
+class DeleteAliasParams(AliasSourceParams):
+    pass
+
+
+class SetQuotaParams(Params):
+    address: Address
+    limit_bytes: int | None = Field(default=None, ge=0, description="None means no limit")
+
+
+@cache
+def _key_registry() -> SettingsRegistry:
+    return default_registry()
+
+
+class ReadStateParams(Params):
+    keys: list[str] = Field(min_length=1, max_length=500, description="Logical_Keys")
+
+    @field_validator("keys")
+    @classmethod
+    def _keys_are_registered(cls, keys: list[str]) -> list[str]:
+        registry = _key_registry()
+        for key in keys:
+            try:
+                registry.lookup(key)
+            except UnknownSettingError:
+                message = f"{key!r} is not a registered Logical_Key"
+                raise ValueError(message) from None
+        return keys
+
+
+class DetectChangeParams(Params):
+    baseline_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class DomainParams(Params):
+    domain: DomainName
+
+
+class ReadLogsParams(Params):
+    category: str = Field(pattern=r"^(smtp|imap|spam|security)$")
+    max_lines: int = Field(default=200, ge=1, le=2000)
+
+
+class QueueEntriesParams(Params):
+    entry_ids: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9]{1,32}$")]] = Field(
+        min_length=1, max_length=500
+    )
+
+
+class TrainParams(Params):
+    address: Address
+    verdict: str = Field(pattern=r"^(spam|ham)$")
+
+
+class ExportDeploymentParams(Params):
+    settings: dict[str, bool | int | str | list[str]] = Field(min_length=1, max_length=200, description="Logical_Keys")
+
+
+class VersionResult(BaseModel):
+    version: str | None = None
+    confirmed: bool = Field(description="True only when the version was observed at runtime")
+
+
+class CapabilityState(BaseModel):
+    capability: Capability
+    state: str = Field(pattern=r"^(available|unavailable|unknown)$")
+
+
+class ServiceState(BaseModel):
+    service: str
+    state: str = Field(pattern=r"^(active|inactive|unknown)$")
+
+
+class ChangeDetectionResult(BaseModel):
+    changed: bool | None = Field(description="None means not observable")
+
+
+class SpamStatistics(BaseModel):
+    scanned: int | None = Field(ge=0)
+    actions: dict[str, int]
+
+
+class LogLines(BaseModel):
+    lines: list[str]
+
+
+class QuotaUsage(BaseModel):
+    address: Address
+    used_bytes: int | None = Field(ge=0)
+
+
+class QueueEntry(BaseModel):
+    entry_id: str
+    age_seconds: int = Field(ge=0)
+
+
+class Acknowledged(BaseModel):
+    """Result of a changing operation without payload."""
+
+    applied: bool
+
+
+class ExportBundle(BaseModel):
+    reference: str = Field(description="Reference to the generated and validated export")
+
+
+class OperationDefinition(BaseModel):
+    """The contract of one Freigegebene_Operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
+
+    name: str = Field(pattern=r"^[a-z]+(-[a-z]+)*$")
+    classification: Classification
+    semantics: str
+    parameters: type[Params]
+    result: Any
+    capabilities: list[Capability]
+    functional_errors: list[str] = Field(default_factory=list)
+    required_role: Role
+    security: list[str]
+    timeout_seconds: int = Field(ge=1, le=600)
+    apply_class: ApplyClass
+    min_dms_version: str = MIN_DMS_VERSION
+    idempotent: bool
+    compensating_actions: list[dict[str, Any]] = Field(default_factory=list)
+
+    def validate_parameters(self, raw: dict[str, Any]) -> Params:
+        """Validate before execution; the error names the offending parameter (Requirement 11.3, 11.4)."""
+        try:
+            return self.parameters.model_validate(raw)
+        except ValidationError as exc:
+            error = exc.errors()[0]
+            parameter = ".".join(str(part) for part in error["loc"]) or "(parameters)"
+            raise ParameterError(self.name, parameter, error["msg"]) from exc
+
+    def export(self) -> dict[str, Any]:
+        """Machine-readable form for ``dms-adapter/<operation>.json``."""
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "name": self.name,
+            "classification": self.classification.value,
+            "semantics": self.semantics,
+            "parameters": self.parameters.model_json_schema(),
+            "result": TypeAdapter(self.result).json_schema(),
+            "result_status": [status.value for status in OperationStatus],
+            "capabilities": [capability.value for capability in self.capabilities],
+            "errors": {"functional": self.functional_errors, "technical": list(TECHNICAL_ERRORS)},
+            "required_role": self.required_role.value,
+            "security": self.security,
+            "timeout_seconds": self.timeout_seconds,
+            "apply_class": self.apply_class.value,
+            "min_dms_version": self.min_dms_version,
+            "idempotent": self.idempotent,
+            "compensating_actions": self.compensating_actions,
+        }
+
+
+_READ_SECURITY = ["fixed argument list without shell interpretation", "parameters validated before execution"]
+_WRITE_SECURITY = [
+    *_READ_SECURITY,
+    "runs only on behalf of the Apply_Engine inside a confirmed apply",
+    "secrets and target hashes never appear in results, errors or logs",
+]
+_ACTION_SECURITY = [*_READ_SECURITY, "separate permission check and confirmation before execution"]
+_NO_CHANNEL = "no integration channel without a container socket is proven; the operation reports unsupported"
+
+_read = partial(
+    OperationDefinition,
+    classification=Classification.READ,
+    required_role=Role.READ_ONLY,
+    security=_READ_SECURITY,
+    timeout_seconds=15,
+    apply_class=ApplyClass.OPERATIONAL_ACTION,
+    idempotent=True,
+)
+_change = partial(
+    OperationDefinition,
+    classification=Classification.CONFIGURATION,
+    result=Acknowledged,
+    required_role=Role.ADMINISTRATOR,
+    security=_WRITE_SECURITY,
+    timeout_seconds=30,
+    apply_class=ApplyClass.RUNTIME_CHANGE,
+)
+_unsupported_read = partial(
+    _read, security=[*_READ_SECURITY, _NO_CHANNEL], timeout_seconds=30, apply_class=ApplyClass.UNSUPPORTED
+)
+_unsupported_action = partial(
+    OperationDefinition,
+    classification=Classification.OPERATIONAL_ACTION,
+    result=Acknowledged,
+    required_role=Role.OPERATOR,
+    security=[*_ACTION_SECURITY, _NO_CHANNEL],
+    timeout_seconds=30,
+    apply_class=ApplyClass.UNSUPPORTED,
+    idempotent=False,
+)
+
+OPERATIONS: tuple[OperationDefinition, ...] = (
+    _read(
+        name="detect-version",
+        semantics="Determine the DMS release version from a runtime observation; unknown stays unknown.",
+        parameters=NoParams,
+        result=VersionResult,
+        capabilities=[Capability.VERSION_DETECTION],
+        timeout_seconds=10,
+    ),
+    _read(
+        name="detect-capabilities",
+        semantics="Determine which capabilities are available from status queries or observed behaviour.",
+        parameters=NoParams,
+        result=list[CapabilityState],
+        capabilities=[Capability.SERVICE_STATUS],
+        timeout_seconds=30,
+    ),
+    _read(
+        name="read-service-status",
+        semantics="Report the operational state of each managed service; an unobserved service is unknown.",
+        parameters=NoParams,
+        result=list[ServiceState],
+        capabilities=[Capability.SERVICE_STATUS],
+    ),
+    _read(
+        name="read-state",
+        semantics="Read the actual value of Logical_Keys and translate it back; untranslatable values are unknown.",
+        parameters=ReadStateParams,
+        result=list[SettingValue],
+        capabilities=[Capability.CONFIG_STATE_READ],
+        timeout_seconds=30,
+    ),
+    _read(
+        name="list-domains",
+        semantics="List the domains derived from mailboxes and aliases.",
+        parameters=NoParams,
+        result=list[Domain],
+        capabilities=[Capability.DOMAIN_LISTING],
+    ),
+    _read(
+        name="list-mailboxes",
+        semantics="List all mailboxes with their target quota.",
+        parameters=NoParams,
+        result=list[Mailbox],
+        capabilities=[Capability.MAILBOX_MANAGEMENT],
+    ),
+    _read(
+        name="list-aliases",
+        semantics="List all aliases, forwardings and catch-alls.",
+        parameters=NoParams,
+        result=list[Alias],
+        capabilities=[Capability.ALIAS_MANAGEMENT],
+    ),
+    _read(
+        name="detect-config-change",
+        semantics="Compare the current configuration with a baseline fingerprint and report an external change.",
+        parameters=DetectChangeParams,
+        result=ChangeDetectionResult,
+        capabilities=[Capability.CONFIG_CHANGE_DETECTION],
+    ),
+    _read(
+        name="read-dkim-status",
+        semantics="Report the DKIM state of a domain without private key material.",
+        parameters=DomainParams,
+        result=DkimStatus,
+        capabilities=[Capability.DKIM_STATUS],
+    ),
+    _read(
+        name="read-spam-statistics",
+        semantics="Read scan counters of the spam filter without addresses or content.",
+        parameters=NoParams,
+        result=SpamStatistics,
+        capabilities=[Capability.SPAM_STATISTICS],
+    ),
+    _read(
+        name="read-logs",
+        semantics="Read a bounded number of log lines of one category.",
+        parameters=ReadLogsParams,
+        result=LogLines,
+        capabilities=[Capability.LOG_ACCESS],
+        timeout_seconds=30,
+        required_role=Role.OPERATOR,
+    ),
+    _read(
+        name="read-deployment-state",
+        semantics="Read the running configuration of the mail server container as logical settings.",
+        parameters=NoParams,
+        result=list[SettingValue],
+        capabilities=[Capability.DEPLOYMENT_STATE_READ],
+    ),
+    _change(
+        name="create-mailbox",
+        semantics="Create a mailbox with a target password hash and optional quota.",
+        parameters=CreateMailboxParams,
+        capabilities=[Capability.MAILBOX_MANAGEMENT],
+        functional_errors=["mailbox_exists", "domain_not_allowed"],
+        idempotent=False,
+    ),
+    _change(
+        name="set-mailbox-password",
+        semantics="Replace the target password hash of a mailbox.",
+        parameters=SetPasswordParams,
+        capabilities=[Capability.CREDENTIAL_CHANGE],
+        functional_errors=["mailbox_not_found"],
+        idempotent=True,
+    ),
+    _change(
+        name="delete-mailbox",
+        semantics="Remove a mailbox entry.",
+        parameters=AddressParams,
+        capabilities=[Capability.MAILBOX_MANAGEMENT],
+        functional_errors=["mailbox_not_found"],
+        idempotent=True,
+    ),
+    _change(
+        name="set-alias",
+        semantics="Create an alias or replace its targets.",
+        parameters=SetAliasParams,
+        capabilities=[Capability.ALIAS_MANAGEMENT],
+        functional_errors=["alias_loop", "target_not_allowed"],
+        idempotent=True,
+        compensating_actions=[
+            {"operation": "delete-alias", "safe": True, "condition": "the alias did not exist before"}
+        ],
+    ),
+    _change(
+        name="delete-alias",
+        semantics="Remove an alias.",
+        parameters=DeleteAliasParams,
+        capabilities=[Capability.ALIAS_MANAGEMENT],
+        functional_errors=["alias_not_found"],
+        idempotent=True,
+    ),
+    _change(
+        name="set-quota-target",
+        semantics="Set or remove the target quota of a mailbox.",
+        parameters=SetQuotaParams,
+        capabilities=[Capability.QUOTA_TARGET],
+        functional_errors=["mailbox_not_found"],
+        idempotent=True,
+    ),
+    _change(
+        name="export-deployment",
+        semantics="Generate and validate a deployment export for settings that need a container recreate.",
+        parameters=ExportDeploymentParams,
+        result=ExportBundle,
+        capabilities=[Capability.DEPLOYMENT_EXPORT],
+        functional_errors=["setting_not_managed", "dependency_violated"],
+        security=[*_WRITE_SECURITY, "changes only settings listed in the Settings_Registry"],
+        apply_class=ApplyClass.CONTAINER_RECREATE,
+        idempotent=True,
+    ),
+    _unsupported_read(
+        name="read-quota-usage",
+        semantics="Read the used quota of a mailbox.",
+        parameters=AddressParams,
+        result=QuotaUsage,
+        capabilities=[Capability.QUOTA_USAGE],
+    ),
+    _unsupported_read(
+        name="list-queue",
+        semantics="List entries of the mail queue.",
+        parameters=NoParams,
+        result=list[QueueEntry],
+        capabilities=[Capability.MAIL_QUEUE],
+    ),
+    _unsupported_action(
+        name="train-spam",
+        semantics="Train the spam filter with a mailbox message as spam or ham.",
+        parameters=TrainParams,
+        capabilities=[Capability.SPAM_TRAINING],
+    ),
+    _unsupported_action(
+        name="delete-queue-entries",
+        semantics="Delete entries of the mail queue.",
+        parameters=QueueEntriesParams,
+        capabilities=[Capability.MAIL_QUEUE],
+    ),
+)
+
+_DUPLICATE_OPERATIONS = "duplicate operation names"
+_BY_NAME = {operation.name: operation for operation in OPERATIONS}
+if len(_BY_NAME) != len(OPERATIONS):
+    raise ValueError(_DUPLICATE_OPERATIONS)
+
+
+def operation(name: str) -> OperationDefinition:
+    """Return the contract of a Freigegebene_Operation or raise UnknownOperationError."""
+    try:
+        return _BY_NAME[name]
+    except KeyError:
+        raise UnknownOperationError(name) from None
+
+
+def export_operations() -> dict[str, dict[str, Any]]:
+    """Map ``<operation>.json`` file names to their exports."""
+    return {f"{op.name}.json": op.export() for op in OPERATIONS}

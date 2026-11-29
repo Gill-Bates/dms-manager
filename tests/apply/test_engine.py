@@ -1,0 +1,900 @@
+#!/usr/bin/env python3
+#
+# tests/apply/test_engine.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Apply_Engine: Property 5 (immutable Desired_State_Snapshots) and the apply, recovery and protocol tests."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from app.adapters.base import Availability
+from app.adapters.capability_matrix import FunctionSupport
+from app.adapters.contract import OPERATIONS, VersionResult
+from app.adapters.simulated import SimulatedDmsAdapter
+from app.apply.engine import ApplyEngine
+from app.apply.model import (
+    STEP_DONE,
+    STEP_FAILED,
+    ApplyBusyError,
+    ApplyConfirmation,
+    ApplyError,
+    ConfirmationVoidError,
+    Verification,
+)
+from app.auth.roles import Role
+from app.db.sqlite.connection import Database
+from app.db.sqlite.migrations import migrate
+from app.db.sqlite.repositories import ExecutionJournalRepository, SettingsRepository
+from app.schemas.capabilities import Capability
+from app.schemas.domain import AliasKind, ObservationState, SettingValue
+from app.services.ports import Actor, PermissionChecker, PermissionDeniedError
+from app.services.staging import PERMISSION_APPLY
+from app.settings.registry import KEY_METRICS_AGGREGATE_DAYS, KEY_METRICS_RAW_DAYS
+from tests.apply.support import (
+    PHRASE,
+    FaultyAdapter,
+    FlakyAudit,
+    SimulatedCrashError,
+    World,
+    WorldOptions,
+    build_world,
+)
+from tests.services.doubles import ADMIN, NoBackup, seed_alias
+
+EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+QUOTA_ANNA = "mailbox.anna@example.org.quota"
+QUOTA_BOB = "mailbox.bob@example.org.quota"
+ALIAS_SALES = "alias.sales@example.org.targets"
+ALIAS_INFO = "alias.info@example.org.targets"
+NEW_QUOTA = 4096
+RAW_DAYS = 60
+AGGREGATE_DAYS = 400
+EXTERNAL_QUOTA = 77
+OPERATOR = Actor("operator", "10.0.0.2")
+STORED_ROWS = (
+    "SELECT * FROM execution_journals",
+    "SELECT * FROM audit_log",
+    "SELECT * FROM apply_runs",
+    "SELECT * FROM config_snapshots",
+    "SELECT * FROM desired_state_snapshots",
+)
+ALLOWED_APPLY_CHECKS = 2
+CONFIGURATION_OPERATIONS = {op.name for op in OPERATIONS if op.classification.value == "configuration"}
+
+
+@pytest.fixture
+def world() -> World:
+    prepared = build_world()
+    prepared.initialize()
+    return prepared
+
+
+def written(adapter: Any) -> list[str]:
+    """The configuration operations the adapter executed."""
+    return [name for name in adapter.executed if name in CONFIGURATION_OPERATIONS]
+
+
+def confirmation_for(engine: ApplyEngine, change_set: int) -> ApplyConfirmation:
+    """Prepare with this engine and confirm what it showed."""
+    package = engine.prepare(ADMIN, change_set)
+    assert package.plan is not None, package.preflight
+    return ApplyConfirmation(
+        content_digest=package.change_set.content_digest,
+        base_revision=package.change_set.base_revision,
+        plan_id=package.plan.plan_id,
+    )
+
+
+def revert_alias_after_apply(adapter: FaultyAdapter) -> None:
+    """An external writer puts the alias back right after the Apply wrote it."""
+
+    def revert(operation: str) -> None:
+        if operation == "set-alias":
+            adapter.state.aliases[(AliasKind.ADDRESS.value, "sales@example.org")] = ["bob@example.org"]
+
+    adapter.after_run = revert
+
+
+def faulty_world(**options: Any) -> tuple[World, FaultyAdapter]:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter, WorldOptions(**options))
+    prepared.initialize()
+    return prepared, adapter
+
+
+@EXAMPLES
+@given(steps=st.lists(st.sampled_from(["apply", "fail", "adopt", "export"]), max_size=6))
+def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_verified_applies_create_one(
+    steps: list[str],
+) -> None:
+    world, adapter = faulty_world(management_backup=lambda: None)
+    expected_origins = ["bootstrap"]
+    for number, step in enumerate(steps, start=1):
+        before = world.snapshots()
+        quota = 100 + number
+        if step == "apply":
+            outcome = world.apply({QUOTA_ANNA: quota})
+            assert outcome.status == "erfolgreich"
+            expected_origins.append("apply")
+            assert world.snapshots()[-1]["change_set_id"] == outcome.change_set_id
+            assert outcome.snapshot_revision == len(expected_origins)
+        elif step == "fail":
+            adapter.fail.add("set-quota-target")
+            outcome = world.apply({QUOTA_BOB: quota})
+            adapter.fail.clear()
+            assert outcome.status == "fehlgeschlagen"
+        elif step == "adopt":
+            adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = quota
+            preview = world.drift.preview_baseline(ADMIN)
+            world.drift.adopt_actual_state(ADMIN, preview.digest)
+            expected_origins.append("adopt")
+        else:
+            outcome = world.apply({"spam.greylisting.enabled": bool(number % 2)}, risk=True)
+            assert outcome.status == "awaiting_external_apply"
+        after = world.snapshots()
+        assert after[: len(before)] == before
+        assert [row["origin"] for row in after] == expected_origins
+        assert [row["revision"] for row in after] == list(range(1, len(after) + 1))
+    world.database.close()
+
+
+def test_a_confirmed_apply_executes_verifies_journals_and_creates_exactly_one_snapshot(world: World) -> None:
+    change_set = world.stage(
+        {"mailbox.carl@example.org.exists": True, QUOTA_ANNA: NEW_QUOTA, ALIAS_SALES: ["anna@example.org"]},
+        {"carl@example.org": PHRASE},
+    )
+    _, confirmation = world.review(change_set)
+
+    outcome = world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "erfolgreich"
+    assert [step.verification for step in outcome.steps] == [Verification.VERIFIED] * 3
+    assert world.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == NEW_QUOTA
+    assert "carl@example.org" in world.adapter.state.mailboxes
+    snapshots = world.snapshots()
+    assert [row["origin"] for row in snapshots] == ["bootstrap", "apply"]
+    assert snapshots[-1]["change_set_id"] == change_set
+    assert snapshots[-1]["base_revision"] == 1
+    payload = json.loads(snapshots[-1]["payload"])["values"]
+    assert payload[QUOTA_ANNA] == NEW_QUOTA
+    assert payload["mailbox.carl@example.org.exists"] is True
+    assert world.status(change_set) == "erfolgreich"
+
+
+def test_a_retention_only_change_set_has_no_dms_step_and_stores_the_manager_setting(world: World) -> None:
+    change_set = world.stage({KEY_METRICS_RAW_DAYS: RAW_DAYS, KEY_METRICS_AGGREGATE_DAYS: AGGREGATE_DAYS})
+    package, confirmation = world.review(change_set)
+    assert package.plan is not None
+    assert package.plan.steps == []
+
+    outcome = world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "erfolgreich"
+    assert outcome.steps == []
+    assert written(world.adapter) == []
+    settings_repo = SettingsRepository(world.database)
+    assert int(settings_repo.get(KEY_METRICS_RAW_DAYS)) == RAW_DAYS
+    assert int(settings_repo.get(KEY_METRICS_AGGREGATE_DAYS)) == AGGREGATE_DAYS
+    assert [row["origin"] for row in world.snapshots()] == ["bootstrap", "apply"]
+
+
+def test_the_configuration_snapshot_exists_before_the_first_operation_runs(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    seen: list[int] = []
+    original = world.adapter.run_operation
+
+    def spy(call: Any) -> Any:
+        if call.operation == "set-quota-target":
+            seen.append(len(world.database.query_all("SELECT id FROM config_snapshots")))
+        return original(call)
+
+    monkeypatch.setattr(world.adapter, "run_operation", spy)
+    world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert seen == [1]
+    row = world.database.query_one("SELECT content_before FROM config_snapshots")
+    assert row is not None
+    stored = json.loads(row["content_before"])
+    assert stored["values"][QUOTA_ANNA] == 0
+    assert stored["source"] == "simulated"
+
+
+def test_audit_and_the_planned_operation_are_persisted_before_each_side_effect(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    seen: list[tuple[int, int]] = []
+    original = world.adapter.run_operation
+
+    def spy(call: Any) -> Any:
+        if call.operation == "set-quota-target":
+            planned = world.database.query_all(
+                "SELECT * FROM execution_journals WHERE step = 'execute' AND result = 'geplant'"
+            )
+            audited = world.database.query_all("SELECT * FROM audit_log WHERE action = 'apply.operation'")
+            seen.append((len(planned), len(audited)))
+        return original(call)
+
+    monkeypatch.setattr(world.adapter, "run_operation", spy)
+    world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert seen == [(1, 1)]
+    results = [row["result"] for row in world.journal(change_set) if row["step"] == "execute"]
+    assert results == ["geplant", STEP_DONE]
+
+
+def test_the_confirmer_is_audited_apart_from_the_creator() -> None:
+    world = build_world(options=WorldOptions(users={OPERATOR.name: Role.OPERATOR}))
+    world.initialize()
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA}, actor=OPERATOR)
+    _, confirmation = world.review(change_set, ADMIN)
+
+    world.engine.apply(ADMIN, change_set, confirmation)
+
+    rows = world.database.query_all("SELECT * FROM audit_log WHERE action = 'apply.finalize'")
+    assert [row["actor"] for row in rows] == ["admin"]
+    assert "creator:operator" in rows[0]["target"]
+    creator = world.database.query_one("SELECT creator FROM change_sets WHERE id = ?", (change_set,))
+    assert creator is not None
+    assert creator["creator"] == "operator"
+
+
+def test_the_journal_audit_and_stored_plan_contain_no_secret(world: World) -> None:
+    change_set = world.stage({}, {"anna@example.org": PHRASE})
+    _, confirmation = world.review(change_set)
+    outcome = world.engine.apply(ADMIN, change_set, confirmation)
+    assert outcome.status == "erfolgreich"
+    target_hash = world.adapter.state.mailboxes["anna@example.org"]["password_hash"]
+
+    for query in STORED_ROWS:
+        dump = json.dumps([[str(value) for value in row] for row in world.database.query_all(query)])
+        assert PHRASE not in dump
+        assert target_hash not in dump
+
+
+def test_runtime_changes_use_only_contract_operations_inside_a_grant(world: World) -> None:
+    world.adapter.executed.clear()
+    world.apply({QUOTA_ANNA: NEW_QUOTA, ALIAS_SALES: ["anna@example.org"]})
+
+    assert written(world.adapter) == ["set-quota-target", "set-alias"]
+    assert set(world.adapter.executed) <= {op.name for op in OPERATIONS}
+
+
+def test_a_password_change_is_verified_through_the_credential_check(world: World) -> None:
+    outcome = world.apply({}, {"anna@example.org": PHRASE})
+
+    assert outcome.status == "erfolgreich"
+    assert outcome.steps[0].verification is Verification.VERIFIED
+
+
+def test_without_a_credential_check_a_password_change_cannot_be_verified_and_ends_partial() -> None:
+    prepared = build_world()
+    prepared.initialize()
+    engine = ApplyEngine(prepared.dependencies, replace(prepared.options, credential_check=None))
+    change_set = prepared.stage({}, {"anna@example.org": PHRASE})
+
+    outcome = engine.apply(ADMIN, change_set, confirmation_for(engine, change_set))
+
+    assert outcome.status == "teilweise"
+    assert outcome.steps[0].verification is Verification.NOT_OBSERVABLE
+    assert len(prepared.snapshots()) == 1
+
+
+def test_an_apply_is_impossible_without_an_initialized_desired_state() -> None:
+    uninitialized = build_world()
+    change_set = uninitialized.stage({QUOTA_ANNA: NEW_QUOTA})
+    before = uninitialized.adapter.state.snapshot()
+
+    package = uninitialized.engine.prepare(ADMIN, change_set)
+
+    assert not package.ready
+    assert package.preflight is not None
+    assert "not_initialized" in package.preflight.codes()
+    assert uninitialized.adapter.state.snapshot() == before
+    with pytest.raises(ApplyError) as caught:
+        uninitialized.engine.apply(
+            ADMIN, change_set, ApplyConfirmation(content_digest="x", base_revision=None, plan_id="y")
+        )
+    assert caught.value.code == "status_conflict"
+
+
+def test_an_apply_without_the_permission_is_denied_and_audited() -> None:
+    guest = Actor("guest")
+    restricted = build_world(options=WorldOptions(users={"guest": Role.READ_ONLY}))
+    restricted.initialize()
+    change_set = restricted.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = restricted.review(change_set)
+
+    with pytest.raises(PermissionDeniedError):
+        restricted.engine.apply(guest, change_set, confirmation)
+
+    rows = restricted.database.query_all("SELECT * FROM audit_log WHERE action = 'apply.confirm'")
+    assert [row["result"] for row in rows] == ["verweigert"]
+    assert written(restricted.adapter) == []
+
+
+def test_only_a_reviewed_change_set_can_be_applied(world: World) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+
+    with pytest.raises(ApplyError) as caught:
+        world.engine.apply(ADMIN, change_set, ApplyConfirmation(content_digest="x", base_revision=1, plan_id="y"))
+
+    assert caught.value.code == "status_conflict"
+    assert written(world.adapter) == []
+
+
+def _assert_void(world: World, change_set: int, before: dict[str, Any]) -> None:
+    assert world.adapter.state.snapshot() == before
+    assert world.status(change_set) == "vorgemerkt"
+    assert len(world.snapshots()) == 1
+    row = world.database.query_one("SELECT state FROM apply_runs ORDER BY id DESC LIMIT 1")
+    assert row["state"] == "finished"  # the lock is released
+
+
+def test_a_changed_change_set_voids_the_confirmation(world: World) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    before = world.adapter.state.snapshot()
+    tampered = confirmation.model_copy(update={"content_digest": "0" * 64})
+
+    with pytest.raises(ConfirmationVoidError):
+        world.engine.apply(ADMIN, change_set, tampered)
+
+    _assert_void(world, change_set, before)
+
+
+def test_an_edit_after_the_review_returns_the_set_and_the_old_confirmation_is_refused(world: World) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    world.staging.stage_change(ADMIN, change_set, QUOTA_BOB, 7)
+
+    with pytest.raises(ApplyError) as caught:
+        world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert caught.value.code == "status_conflict"
+    assert world.status(change_set) == "vorgemerkt"
+    assert written(world.adapter) == []
+
+
+def test_a_changed_capability_voids_the_confirmation(world: World) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    before = world.adapter.state.snapshot()
+    world.adapter.set_capability(Capability.QUOTA_TARGET, Availability.UNAVAILABLE)
+
+    with pytest.raises(ConfirmationVoidError):
+        world.engine.apply(ADMIN, change_set, confirmation)
+
+    _assert_void(world, change_set, before)
+
+
+def test_a_changed_support_verdict_voids_the_confirmation(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    before = world.adapter.state.snapshot()
+    detection = world.detector.detect()
+    outcome = detection.capabilities[Capability.QUOTA_TARGET]
+    other = next(support for support in FunctionSupport if support != outcome.support)
+    changed = {**detection.capabilities, Capability.QUOTA_TARGET: outcome.model_copy(update={"support": other})}
+    monkeypatch.setattr(world.detector, "detect", lambda: detection.model_copy(update={"capabilities": changed}))
+
+    with pytest.raises(ConfirmationVoidError):
+        world.engine.apply(ADMIN, change_set, confirmation)
+
+    _assert_void(world, change_set, before)
+
+
+def test_a_changed_adapter_version_voids_the_confirmation() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    versioned = build_world(adapter)
+    versioned.initialize()
+    change_set = versioned.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = versioned.review(change_set)
+    before = adapter.state.snapshot()
+    adapter.version = VersionResult(version="17.0.0", confirmed=True)
+
+    with pytest.raises(ConfirmationVoidError) as caught:
+        versioned.engine.apply(ADMIN, change_set, confirmation)
+
+    assert "anderer Plan" in caught.value.reason
+    _assert_void(versioned, change_set, before)
+
+
+def test_a_withdrawn_permission_voids_the_confirmation_before_execute() -> None:
+    class RevokingPermissions:
+        def __init__(self, inner: PermissionChecker) -> None:
+            self._inner = inner
+            self.calls = 0
+
+        def require(self, actor: Actor, permission: str) -> None:
+            if permission == PERMISSION_APPLY:
+                self.calls += 1
+                if self.calls > ALLOWED_APPLY_CHECKS:
+                    raise PermissionDeniedError(actor.name, permission)
+            self._inner.require(actor, permission)
+
+    prepared = build_world(options=WorldOptions(wrap_permissions=RevokingPermissions))
+    prepared.initialize()
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = prepared.review(change_set)
+    before = prepared.adapter.state.snapshot()
+
+    with pytest.raises(ConfirmationVoidError) as caught:
+        prepared.engine.apply(ADMIN, change_set, confirmation)
+
+    assert "Berechtigung" in caught.value.reason
+    _assert_void(prepared, change_set, before)
+
+
+def test_an_external_change_after_the_review_stops_the_apply_as_conflicted(world: World) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    world.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = EXTERNAL_QUOTA
+
+    outcome = world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "konfliktbehaftet"
+    assert QUOTA_ANNA in outcome.message
+    assert written(world.adapter) == []
+    assert world.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == EXTERNAL_QUOTA  # nothing was overwritten
+    assert len(world.snapshots()) == 1
+    entries = [row for row in world.journal(change_set) if row["step"] == "conflict_detection"]
+    assert [row["result"] for row in entries] == ["external_change"]
+
+    world.staging.rebase_change_set(ADMIN, change_set)
+    _, again = world.review(change_set)
+    assert world.engine.apply(ADMIN, change_set, again).status == "erfolgreich"
+    assert world.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == NEW_QUOTA
+
+
+def test_a_newer_desired_state_revision_makes_the_base_revision_stale(world: World) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    world.adapter.state.mailboxes["bob@example.org"]["quota_bytes"] = 5
+    world.drift.adopt_actual_state(ADMIN, world.drift.preview_baseline(ADMIN).digest)
+
+    outcome = world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "konfliktbehaftet"
+    assert "Ausgangsrevision" in outcome.message
+    assert written(world.adapter) == []
+    world.staging.rebase_change_set(ADMIN, change_set)
+    _, again = world.review(change_set)
+    assert world.engine.apply(ADMIN, change_set, again).status == "erfolgreich"
+    assert [row["origin"] for row in world.snapshots()] == ["bootstrap", "adopt", "apply"]
+
+
+def test_a_second_apply_against_the_same_instance_is_rejected_while_one_runs() -> None:
+    prepared, adapter = faulty_world()
+    adapter.gate = "set-quota-target"
+    first = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+    second = prepared.stage({QUOTA_BOB: NEW_QUOTA})
+    _, confirm_first = prepared.review(first)
+    _, confirm_second = prepared.review(second)
+    results: dict[str, Any] = {}
+    thread = threading.Thread(target=lambda: results.update(first=prepared.engine.apply(ADMIN, first, confirm_first)))
+
+    thread.start()
+    assert adapter.entered.wait(10)
+    with pytest.raises(ApplyBusyError):
+        prepared.engine.apply(ADMIN, second, confirm_second)
+    running = prepared.database.query_all("SELECT * FROM apply_runs WHERE state = 'running'")
+    adapter.release.set()
+    thread.join(10)
+
+    assert len(running) == 1
+    assert results["first"].status == "erfolgreich"
+    assert prepared.status(second) == "in_pruefung"  # untouched, not lost
+    assert adapter.state.mailboxes["bob@example.org"]["quota_bytes"] is None
+    refused = prepared.database.query_all("SELECT result FROM audit_log WHERE action = 'apply.lock'")
+    assert "abgewiesen: apply_busy" in [row["result"] for row in refused]
+
+
+def test_a_partial_apply_is_detected_leaves_the_snapshot_alone_and_is_not_repeated() -> None:
+    prepared, adapter = faulty_world()
+    adapter.fail.add("set-alias")
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA, ALIAS_SALES: ["anna@example.org"]})
+    _, confirmation = prepared.review(change_set)
+    before = prepared.snapshots()
+
+    outcome = prepared.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "teilweise"
+    assert outcome.reconciliation_offer
+    assert [(s.operation, s.status) for s in outcome.steps] == [
+        ("set-quota-target", "verifiziert"),
+        ("set-alias", "fehlgeschlagen"),
+    ]
+    assert adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == NEW_QUOTA
+    assert prepared.snapshots() == before
+    assert any(row["step"] == "refresh" for row in prepared.journal(change_set))
+    adapter.fail.clear()
+    with pytest.raises(ApplyError) as caught:
+        prepared.engine.apply(ADMIN, change_set, confirmation)
+    assert caught.value.code == "status_conflict"
+    assert adapter.executed.count("set-quota-target") == 1
+
+
+def test_an_apply_whose_first_step_fails_is_failed_not_partial() -> None:
+    prepared, adapter = faulty_world()
+    adapter.fail.add("set-quota-target")
+
+    outcome = prepared.apply({QUOTA_ANNA: NEW_QUOTA, ALIAS_SALES: ["anna@example.org"]})
+
+    assert outcome.status == "fehlgeschlagen"
+    assert [s.status for s in outcome.steps] == ["fehlgeschlagen", "nicht_ausgefuehrt"]
+    assert adapter.state.aliases == {}
+    assert len(prepared.snapshots()) == 1
+
+
+def test_a_step_that_applied_but_does_not_verify_counts_as_partial() -> None:
+    prepared, adapter = faulty_world()
+
+    def revert(operation: str) -> None:
+        if operation == "set-alias":
+            adapter.state.aliases[(AliasKind.ADDRESS.value, "sales@example.org")] = ["bob@example.org"]
+
+    adapter.after_run = revert
+    outcome = prepared.apply({ALIAS_SALES: ["anna@example.org"]})
+
+    assert outcome.status == "teilweise"
+    assert outcome.steps[0].verification is Verification.MISMATCH
+    assert len(prepared.snapshots()) == 1
+
+
+def test_reverification_repeats_only_the_verify_phase() -> None:
+    prepared, adapter = faulty_world()
+    revert_alias_after_apply(adapter)
+    outcome = prepared.apply({ALIAS_SALES: ["anna@example.org"]})
+    assert outcome.status == "teilweise"
+    executed = written(adapter)
+    executions = [r for r in prepared.journal(outcome.change_set_id) if r["step"] == "execute"]
+
+    first = prepared.engine.reverify(ADMIN, outcome.change_set_id)
+    adapter.state.aliases[(AliasKind.ADDRESS.value, "sales@example.org")] = ["anna@example.org"]
+    second = prepared.engine.reverify(ADMIN, outcome.change_set_id)
+
+    assert not first.all_verified
+    assert second.all_verified
+    assert written(adapter) == executed
+    assert [r for r in prepared.journal(outcome.change_set_id) if r["step"] == "execute"] == executions
+    assert [r for r in prepared.journal(outcome.change_set_id) if r["step"] == "reverify"]
+    assert prepared.status(outcome.change_set_id) == "teilweise"  # a repeated check alone does not complete the Apply
+
+
+def _apply_two_aliases_failing_the_second(prepared: World, adapter: FaultyAdapter) -> int:
+    """info@ is written and verified (step 0); the following set-alias for sales@ fails, so the Apply is partial."""
+
+    def fail_from_now_on(operation: str) -> None:
+        if operation == "set-alias":
+            adapter.fail.add("set-alias")
+
+    adapter.after_run = fail_from_now_on
+    outcome = prepared.apply({ALIAS_INFO: ["anna@example.org"], ALIAS_SALES: ["anna@example.org"]})
+    adapter.after_run = None
+    assert outcome.status == "teilweise"
+    return outcome.change_set_id
+
+
+def test_a_safe_compensating_action_runs_only_after_confirmation() -> None:
+    prepared, adapter = faulty_world()
+    change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
+    before = written(adapter)
+
+    with pytest.raises(ApplyError) as caught:
+        prepared.engine.compensate(ADMIN, change_set, 0, confirmed=False)
+    assert caught.value.code == "confirmation_required"
+    assert written(adapter) == before
+
+    outcome = prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+
+    assert outcome.status == STEP_DONE
+    assert outcome.operation == "delete-alias"
+    assert (AliasKind.ADDRESS.value, "info@example.org") not in adapter.state.aliases
+    assert [r["result"] for r in prepared.journal(change_set) if r["step"] == "compensate"] == ["geplant", STEP_DONE]
+
+
+def test_a_compensating_action_is_refused_when_another_writer_changed_the_alias_since() -> None:
+    prepared, adapter = faulty_world()
+    change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
+    adapter.state.aliases[(AliasKind.ADDRESS.value, "info@example.org")] = ["bob@example.org"]
+    executed = list(adapter.executed)
+
+    with pytest.raises(ApplyError) as caught:
+        prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+
+    assert caught.value.code == "compensation_conflict"
+    assert adapter.executed == executed
+    assert adapter.state.aliases[(AliasKind.ADDRESS.value, "info@example.org")] == ["bob@example.org"]
+
+
+def test_a_compensating_action_is_refused_when_the_alias_existed_before() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    seed_alias(adapter.inner, "sales@example.org", ["bob@example.org"])
+    prepared.initialize()
+    revert_alias_after_apply(adapter)
+    change_set = prepared.apply({ALIAS_SALES: ["anna@example.org"]}).change_set_id
+
+    with pytest.raises(ApplyError) as caught:
+        prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+
+    assert caught.value.code == "compensation_not_safe"
+    assert (AliasKind.ADDRESS.value, "sales@example.org") in adapter.state.aliases
+
+
+def test_a_step_that_never_ran_is_not_compensated_even_if_the_alias_now_exists() -> None:
+    prepared, adapter = faulty_world()
+    adapter.fail.add("set-alias")
+    change_set = prepared.apply({ALIAS_SALES: ["anna@example.org"]}).change_set_id
+    adapter.state.aliases[(AliasKind.ADDRESS.value, "sales@example.org")] = ["bob@example.org"]  # created externally
+    executed = list(adapter.executed)
+
+    with pytest.raises(ApplyError) as caught:
+        prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+
+    assert caught.value.code == "compensation_not_safe"
+    assert adapter.executed == executed
+    assert adapter.state.aliases[(AliasKind.ADDRESS.value, "sales@example.org")] == ["bob@example.org"]
+
+
+def test_a_value_that_became_unknown_is_a_conflict_not_an_overwrite(monkeypatch: pytest.MonkeyPatch) -> None:
+    prepared, adapter = faulty_world()
+    assert prepared.apply({QUOTA_ANNA: NEW_QUOTA}).status == "erfolgreich"
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA + 1})
+    _, confirmation = prepared.review(change_set)
+    writes_before = written(adapter)
+    read = adapter.read_state
+
+    def read_with_unknown_quota(keys: list[str]) -> dict[str, SettingValue]:
+        answers = dict(read(keys))
+        answers[QUOTA_ANNA] = SettingValue(key=QUOTA_ANNA, state=ObservationState.UNKNOWN)
+        return answers
+
+    monkeypatch.setattr(adapter, "read_state", read_with_unknown_quota)
+
+    outcome = prepared.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "konfliktbehaftet"
+    assert [row["result"] for row in prepared.journal(change_set) if row["step"] == "conflict_detection"] == [
+        "unknown_actual_state"
+    ]
+    assert written(adapter) == writes_before
+    assert adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == NEW_QUOTA
+
+
+def test_a_crash_between_the_side_effect_and_its_result_is_recovered_at_the_next_start() -> None:
+    prepared, adapter = faulty_world()
+    adapter.crash_after.add("set-alias")
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA, ALIAS_SALES: ["anna@example.org"]})
+    _, confirmation = prepared.review(change_set)
+    with pytest.raises(SimulatedCrashError):
+        prepared.engine.apply(ADMIN, change_set, confirmation)
+    prepared.database.execute("UPDATE apply_runs SET state = 'running', finished_at = NULL")
+    other = prepared.stage({QUOTA_BOB: 5})
+    _, other_confirmation = prepared.review(other)
+    executed = list(adapter.executed)
+
+    with pytest.raises(ApplyBusyError):
+        prepared.engine.apply(ADMIN, other, other_confirmation)
+    restarted = prepared.new_engine()
+    recovered = restarted.recover_interrupted()
+
+    assert recovered == [change_set]
+    assert prepared.status(change_set) == "teilweise"  # the alias exists: the operation was executed
+    assert [op for op in adapter.executed if op in CONFIGURATION_OPERATIONS] == [
+        op for op in executed if op in CONFIGURATION_OPERATIONS
+    ]  # recovery repeats nothing
+    run = prepared.database.query_one("SELECT state FROM apply_runs WHERE change_set_id = ?", (change_set,))
+    assert run["state"] == "interrupted"
+    journal = prepared.journal(change_set)
+    unconfirmed = [r for r in journal if r["operation"] == "01:set-alias" and r["result"] == "geplant"]
+    assert unconfirmed
+    assert any(r["step"] == "refresh" for r in journal)
+    assert len(prepared.snapshots()) == 1
+    assert restarted.recover_interrupted() == []
+    _, retry = prepared.review(other)
+    assert restarted.apply(ADMIN, other, retry).status == "erfolgreich"  # the lock is free again
+
+
+def test_a_crash_before_any_operation_ran_marks_the_apply_failed() -> None:
+    prepared, adapter = faulty_world()
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = prepared.review(change_set)
+    adapter.on_run = lambda operation: (
+        (_ for _ in ()).throw(SimulatedCrashError) if operation == "set-quota-target" else None
+    )
+    with pytest.raises(SimulatedCrashError):
+        prepared.engine.apply(ADMIN, change_set, confirmation)
+    prepared.database.execute("UPDATE apply_runs SET state = 'running', finished_at = NULL")
+
+    assert prepared.new_engine().recover_interrupted() == [change_set]
+
+    assert prepared.status(change_set) == "fehlgeschlagen"
+    assert adapter.state.mailboxes["anna@example.org"]["quota_bytes"] is None
+
+
+def test_an_unexpected_exception_mid_apply_is_reconciled_instead_of_leaving_the_set_in_application() -> None:
+    prepared, adapter = faulty_world()
+    adapter.crash_after.clear()
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = prepared.review(change_set)
+
+    def explode(operation: str) -> None:
+        if operation == "set-quota-target":
+            raise RuntimeError
+
+    adapter.on_run = explode
+    executed = list(adapter.executed)
+
+    with pytest.raises(RuntimeError):
+        prepared.engine.apply(ADMIN, change_set, confirmation)
+
+    assert prepared.status(change_set) in {"teilweise", "fehlgeschlagen"}
+    assert prepared.database.query_one("SELECT state FROM apply_runs")["state"] == "interrupted"
+    assert len(prepared.snapshots()) == 1  # only the pre-apply configuration snapshot
+    assert [op for op in adapter.executed if op in CONFIGURATION_OPERATIONS] == [
+        op for op in executed if op in CONFIGURATION_OPERATIONS
+    ]  # nothing is retried
+
+
+def test_sigterm_stops_a_running_apply_after_the_current_operation_and_closes_sqlite(tmp_path: Path) -> None:
+    database = Database(tmp_path / "state.db")
+    migrate(database, NoBackup())
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter, WorldOptions(database=database))
+    prepared.initialize()
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA, ALIAS_SALES: ["anna@example.org"]})
+    _, confirmation = prepared.review(change_set)
+    adapter.on_run = lambda operation: prepared.engine.request_stop() if operation == "set-quota-target" else None
+
+    outcome = prepared.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "teilweise"
+    assert "SIGTERM" in outcome.message
+    assert [s.status for s in outcome.steps] == ["verifiziert", "nicht_ausgefuehrt"]
+    assert adapter.state.aliases == {}
+    later = prepared.stage({QUOTA_BOB: 5})
+    with pytest.raises(ApplyError) as caught:
+        prepared.engine.apply(ADMIN, later, confirmation_for(prepared.engine, later))
+    assert caught.value.code == "shutting_down"
+    assert prepared.engine.shutdown(close_database=True)
+    reopened = sqlite3.connect(tmp_path / "state.db")
+    assert reopened.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    assert reopened.execute("SELECT state FROM apply_runs").fetchone() == ("interrupted",)
+    reopened.close()
+
+
+def test_when_the_planned_entry_cannot_be_persisted_the_side_effect_does_not_happen() -> None:
+    prepared = build_world()
+    prepared.initialize()
+    flaky = FlakyAudit(prepared.database, lambda event: event.action == "apply.operation")
+    engine = ApplyEngine(replace(prepared.dependencies, audit=flaky), prepared.options)
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+
+    outcome = engine.apply(ADMIN, change_set, confirmation_for(engine, change_set))
+
+    assert flaky.failures == 1
+    assert outcome.status == "fehlgeschlagen"
+    assert written(prepared.adapter) == []
+    assert prepared.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] is None
+    assert len(prepared.snapshots()) == 1
+
+
+def test_a_journal_failure_before_the_side_effect_prevents_it(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = ExecutionJournalRepository.append
+
+    def failing(self: ExecutionJournalRepository, entry: Any) -> int:
+        if entry.result == "geplant":
+            message = "disk full"
+            raise sqlite3.OperationalError(message)
+        return original(self, entry)
+
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    monkeypatch.setattr(ExecutionJournalRepository, "append", failing)
+
+    outcome = world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "fehlgeschlagen"
+    assert written(world.adapter) == []
+    assert world.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] is None
+    assert len(world.snapshots()) == 1
+
+
+def test_a_journal_failure_after_the_side_effect_treats_the_apply_as_interrupted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = ExecutionJournalRepository.append
+
+    def failing(self: ExecutionJournalRepository, entry: Any) -> int:
+        if entry.result == STEP_DONE:
+            message = "disk full"
+            raise sqlite3.OperationalError(message)
+        return original(self, entry)
+
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA, ALIAS_SALES: ["anna@example.org"]})
+    _, confirmation = world.review(change_set)
+    monkeypatch.setattr(ExecutionJournalRepository, "append", failing)
+
+    outcome = world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "teilweise"
+    assert "unterbrochen" in outcome.message
+    assert world.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == NEW_QUOTA  # the effect happened
+    assert written(world.adapter) == ["set-quota-target"]  # and nothing ran after the failed protocol write
+    assert len(world.snapshots()) == 1
+    assert world.database.query_one("SELECT state FROM apply_runs")["state"] == "interrupted"
+
+
+def test_a_journal_failure_after_a_failed_operation_with_an_effect_re_reads_the_actual_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepared, adapter = faulty_world()
+    original = ExecutionJournalRepository.append
+
+    def failing(self: ExecutionJournalRepository, entry: Any) -> int:
+        if entry.result == STEP_FAILED:
+            message = "disk full"
+            raise sqlite3.OperationalError(message)
+        return original(self, entry)
+
+    def effect_despite_failure(operation: str) -> None:
+        if operation == "set-quota-target":
+            adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = NEW_QUOTA
+
+    adapter.fail.add("set-quota-target")
+    adapter.on_run = effect_despite_failure
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = prepared.review(change_set)
+    monkeypatch.setattr(ExecutionJournalRepository, "append", failing)
+
+    outcome = prepared.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "teilweise"  # the adapter said failed, the re-read shows the effect
+    assert "unterbrochen" in outcome.message
+    assert len(prepared.snapshots()) == 1
+
+
+def test_an_audit_failure_while_finalizing_leaves_no_snapshot_and_an_interrupted_apply() -> None:
+    prepared = build_world()
+    prepared.initialize()
+    flaky = FlakyAudit(prepared.database, lambda event: event.action == "apply.finalize")
+    engine = ApplyEngine(replace(prepared.dependencies, audit=flaky), prepared.options)
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+
+    outcome = engine.apply(ADMIN, change_set, confirmation_for(engine, change_set))
+
+    assert outcome.status == "teilweise"
+    assert len(prepared.snapshots()) == 1  # the snapshot was part of the failed transaction
+    assert prepared.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == NEW_QUOTA
+    assert prepared.database.query_one("SELECT state FROM apply_runs")["state"] == "interrupted"
+
+
+def test_an_unreadable_mail_inventory_blocks_only_change_sets_with_mail_objects() -> None:
+    prepared, adapter = faulty_world()
+    settings_only = prepared.stage({"spam.greylisting.enabled": False})
+    mail_objects = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+    adapter.fail.add("list-mailboxes")
+
+    def codes(change_set: int) -> list[str]:
+        return [finding.code for finding in prepared.engine.prepare(ADMIN, change_set).preflight.findings]
+
+    assert "inventory_unavailable" not in codes(settings_only)
+    assert "inventory_unavailable" in codes(mail_objects)

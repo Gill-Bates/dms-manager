@@ -1,0 +1,118 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "config_state_read"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-state",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "keys": {
+        "description": "Logical_Keys",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 500,
+        "minItems": 1,
+        "title": "Keys",
+        "type": "array"
+      }
+    },
+    "required": [
+      "keys"
+    ],
+    "title": "ReadStateParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "ObservationState": {
+        "description": "Whether a value was observed; a value that cannot be observed stays Unknown (Requirement 39.8, 44.12).",
+        "enum": [
+          "known",
+          "unknown",
+          "not_observable"
+        ],
+        "title": "ObservationState",
+        "type": "string"
+      },
+      "SettingValue": {
+        "additionalProperties": false,
+        "description": "The value of one setting, addressed by its Logical_Key.",
+        "properties": {
+          "key": {
+            "description": "Logical_Key, for example spam.greylisting.enabled",
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/ObservationState",
+            "default": "known"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Value"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "SettingValue",
+        "type": "object"
+      }
+    },
+    "items": {
+      "$ref": "#/$defs/SettingValue"
+    },
+    "type": "array"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Read the actual value of Logical_Keys and translate it back; untranslatable values are unknown.",
+  "timeout_seconds": 30
+}

@@ -1,0 +1,8 @@
+*
+!app/
+!.agents/contracts/
+!pyproject.toml
+!uv.lock
+**/__pycache__
+**/*.pyc
+docker/docker-compose-dev.yml

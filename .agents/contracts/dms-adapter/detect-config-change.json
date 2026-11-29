@@ -1,0 +1,70 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "config_change_detection"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "detect-config-change",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "baseline_fingerprint": {
+        "pattern": "^[a-f0-9]{64}$",
+        "title": "Baseline Fingerprint",
+        "type": "string"
+      }
+    },
+    "required": [
+      "baseline_fingerprint"
+    ],
+    "title": "DetectChangeParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "properties": {
+      "changed": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "None means not observable",
+        "title": "Changed"
+      }
+    },
+    "required": [
+      "changed"
+    ],
+    "title": "ChangeDetectionResult",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Compare the current configuration with a baseline fingerprint and report an external change.",
+  "timeout_seconds": 15
+}

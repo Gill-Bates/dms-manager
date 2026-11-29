@@ -1,0 +1,66 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "version_detection"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "detect-version",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "properties": {
+      "confirmed": {
+        "description": "True only when the version was observed at runtime",
+        "title": "Confirmed",
+        "type": "boolean"
+      },
+      "version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Version"
+      }
+    },
+    "required": [
+      "confirmed"
+    ],
+    "title": "VersionResult",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Determine the DMS release version from a runtime observation; unknown stays unknown.",
+  "timeout_seconds": 10
+}

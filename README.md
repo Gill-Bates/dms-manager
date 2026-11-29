@@ -1,2 +1,95 @@
-# dms-gui
-A modern, lightweight management UI and REST API for Docker Mailserver (DMS)
+<h2 align="center">DMS Manager</h2>
+
+<p align="center">
+  <b>Manage Docker Mailserver without touching its config files.</b> A lightweight web GUI and
+  REST API for domains, mailboxes and aliases, with a reviewed plan before every change.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License"></a>
+  <img src="https://img.shields.io/badge/Python-3.14%2B-3776AB?logo=python&logoColor=white" alt="Python 3.14+">
+  <img src="https://img.shields.io/badge/Status-in%20development-orange" alt="Status: in development">
+</p>
+
+<p align="center">
+  <a href="https://gill-bates.github.io/dms-manager/"><img src="https://img.shields.io/badge/Documentation-2ea44f?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Documentation"></a>
+  <a href="https://gill-bates.github.io/dms-manager/first-start/"><img src="https://img.shields.io/badge/First%20Start-0a7bbb?style=for-the-badge&logo=docker&logoColor=white" alt="First Start"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-f2a900?style=for-the-badge" alt="Changelog"></a>
+</p>
+
+---
+
+## What is DMS Manager?
+
+DMS Manager sits next to an unmodified [Docker Mailserver](https://github.com/docker-mailserver/docker-mailserver)
+(DMS) container. Management API and web GUI run as one FastAPI application with SQLite storage.
+Changes reach DMS through an apply engine and versioned DMS adapters.
+
+> [!NOTE]
+> Version 0.1.0 is in development. There is no published image or release yet; the stack is built
+> from source.
+
+---
+
+## ✨ Highlights
+
+- **Reviewed changes:** a pending change becomes a plan with its apply class and dependencies,
+  which you confirm before anything is written.
+- **Configuration drift:** differences between the desired and the actual DMS state are shown,
+  with restore, keep or adopt per item.
+- **REST API** under `/api/v1/` next to the GUI, with roles (`admin`, `operator`, `viewer`).
+- **Dashboard:** mailbox quota usage and long-term metrics from an in-process time-series store.
+- **Backup and restore:** encrypted management backups from the GUI and the API.
+- **Automatic first start:** the `dms-bootstrap` job prepares an empty DMS (postmaster mailbox, TLS
+  files, directory ownership) before the first start.
+- **Hardened containers:** read-only root file system, all capabilities dropped, non-root manager.
+
+---
+
+## 🚀 Quick start
+
+Try the GUI with demo data on the simulated adapter. No DMS and no persistent database needed.
+
+```sh
+uv sync
+DMS_MANAGER_DEMO_PASSWORD='<at-least-12-characters>' uv run --no-sync python -m app.prototype
+```
+
+Open `http://127.0.0.1:8000/` and log in as `admin`, `operator` or `viewer` with that password.
+`uv sync` needs access to the private Git libraries listed in `uv.lock`.
+
+The full stack with a real DMS starts with `docker compose up -d --build`; see
+[First Start](https://gill-bates.github.io/dms-manager/first-start/) for the required settings,
+the host mount and the postmaster credentials.
+
+> [!WARNING]
+> Reachable beyond localhost? Terminate TLS in a reverse proxy and set the trusted proxies.
+> [Reverse proxy](https://gill-bates.github.io/dms-manager/reverse-proxy/)
+
+---
+
+## 📚 Documentation
+
+Full documentation (German): **<https://gill-bates.github.io/dms-manager/>**
+[First Start](https://gill-bates.github.io/dms-manager/first-start/) ·
+[Prototype](https://gill-bates.github.io/dms-manager/prototype/) ·
+[Reverse proxy](https://gill-bates.github.io/dms-manager/reverse-proxy/) ·
+[Backup and update](https://gill-bates.github.io/dms-manager/features/backup-restore/) ·
+[Dashboard metrics](https://gill-bates.github.io/dms-manager/dashboard-metrics/) ·
+[Architecture](https://gill-bates.github.io/dms-manager/development/architecture/) ·
+[Changelog](CHANGELOG.md)
+
+Problems or missing features: open an [issue](https://github.com/Gill-Bates/dms-manager/issues/new/choose).
+
+---
+
+> [!IMPORTANT]
+> **Disclaimer:** This is an independent open-source project. It is not affiliated with or
+> endorsed by the Docker Mailserver project.
+
+---
+
+## License
+
+Released under the [Apache License 2.0](LICENSE). Third-party components retain their
+respective licenses, see [Licenses and dependencies](https://gill-bates.github.io/dms-manager/licenses/).

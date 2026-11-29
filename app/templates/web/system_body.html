@@ -1,0 +1,60 @@
+{% import "components/ui.html" as ui %}
+<div id="view-body" class="view-body">
+  {{ ui.notice(notice) }}
+  {{ ui.page_heading("System", "DMS version, service health, resources, compatibility and backups.") }}
+  <section class="panel" aria-labelledby="version-title">
+    <h2 id="version-title">Versions and compatibility</h2>
+    {% call ui.grid(["Property", "Value"], "Versions") %}
+      <tr><th scope="row">DMS Manager</th><td>{{ app_version|e }}</td></tr>
+      {% if detection %}
+      <tr><th scope="row">DMS version</th><td>{{ (detection.version or "unknown")|e }} {% if detection.version_confirmed %}{{ ui.status_badge("verified", "confirmed") }}{% else %}{{ ui.status_badge("unknown", "not confirmed") }}{% endif %}</td></tr>
+      <tr><th scope="row">Compatibility</th><td>{{ detection.status.value|ui_text|e }}</td></tr>
+      <tr><th scope="row">Configuration writes</th><td>{{ ui.status_badge("active" if detection.writes_enabled else "disabled", "Enabled" if detection.writes_enabled else "Blocked") }} {{ detection.reason|ui_text|e }}</td></tr>
+      {% endif %}
+    {% endcall %}
+  </section>
+  <section class="panel" aria-labelledby="health-title">
+    <h2 id="health-title">Service health</h2>
+    {{ ui.capability(services_status) }}
+    {% if problem %}
+      {{ ui.problem_panel("Service health", problem) }}
+    {% else %}
+    {% call ui.grid(["Service", "State"], "Service status", empty=(not service_states)) %}
+      {% for name, state in service_states.items() %}<tr><th scope="row">{{ name|e }}</th><td>{{ ui.service_state(state) }}</td></tr>{% endfor %}
+    {% endcall %}
+    {% endif %}
+    <p><a href="/ui/system/services">System → Services (Preview)</a></p>
+  </section>
+  {{ ui.unsupported("Resources", resource_reason, "not_observable") }}
+  <section class="panel" aria-labelledby="backup-title">
+    <h2 id="backup-title">Management data backup</h2>
+    {% if backup_configured %}
+      <p>The encrypted management backup does not contain DMS data.</p>
+      {% if access.operate %}
+      <form hx-post="/ui/system/backup" hx-target="#view-body" hx-swap="outerHTML" aria-label="Create management backup">
+        <div class="button-row">{{ ui.button("Create management backup", kind="primary", type="submit") }}</div>
+      </form>
+      {% endif %}
+      {% if access.settings %}
+      <form hx-post="/ui/system/backup/restore" hx-target="#view-body" hx-swap="outerHTML" aria-label="Restore management backup">
+        {{ ui.field("Backup file", "file", required=True, hint="File name in the backup directory. A safety backup of the current data is taken first.") }}
+        {{ ui.checkbox("I confirm that the current management data is replaced.", "confirmed") }}
+        {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="restore", autocomplete="current-password") }}
+        <div class="button-row">{{ ui.button("Restore management backup", kind="danger", type="submit") }}</div>
+      </form>
+      {% endif %}
+    {% else %}
+      <p>{{ ui.status_badge("unavailable", "Not configured") }} No backup directory and encryption key are configured.</p>
+    {% endif %}
+  </section>
+  <section class="panel" aria-labelledby="coverage-title">
+    <h2 id="coverage-title">Backup coverage</h2>
+    <p>Recovery coverage of the mail server: {{ ui.status_badge("unavailable", backup_coverage.recovery_coverage) }} Only the data below is saved; the rest needs an operator procedure.</p>
+    <h3>Management app (saved)</h3>
+    <p>{{ backup_coverage.app_included | join(", ") }}</p>
+    <h3>DMS configuration (saved by the DMS backup)</h3>
+    <ul>{% for kind, text in backup_coverage.dms_backed_up.items() %}<li>{{ text }}</li>{% endfor %}</ul>
+    <h3>DMS data not saved</h3>
+    <ul>{% for item in backup_coverage.dms_not_backed_up %}<li><strong>{{ item.kind }}</strong>: {{ item.procedure }} ({{ "tested" if item.tested else "not tested" }})</li>{% endfor %}</ul>
+  </section>
+</div>

@@ -1,0 +1,467 @@
+# .github/workflows/ci.yml
+# PR gate: Ruff, lock check, pytest, contracts, frontend lint and tests, Playwright, workflow lint and source scan.
+# Related workflows: docs-build.yml builds the documentation site, security.yml scans dependencies and the image,
+# docker-build.yml builds the multi-arch image. No step uses continue-on-error; every failure fails the run.
+name: ci
+run-name: ci-${{ github.run_number }}
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+  # A release workflow can call this as its gate.
+  workflow_call:
+    secrets:
+      RELEASE_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  manifest:
+    name: pyproject.toml is the only manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # These files were folded into pyproject.toml; a returning copy gives two sources of truth.
+      - name: Reject reintroduced manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          for stale in VERSION requirements.txt docs/requirements-docs.txt; do
+            if [ -e "$stale" ]; then
+              echo "ERROR: $stale is back, pyproject.toml is the single manifest" >&2
+              failed=1
+            fi
+          done
+          [ "$failed" -eq 0 ]
+
+      - name: Version is release-shaped
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          echo "pyproject.toml version: ${version}"
+          echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+
+  workflows:
+    name: Workflow lint (actionlint + shellcheck)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # actionlint skips the shellcheck pass over run blocks when the binary is missing.
+      - name: shellcheck is available
+        shell: bash
+        run: command -v shellcheck && shellcheck --version
+
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/actionlint-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint-bin" actionlint
+          echo "$RUNNER_TEMP/actionlint-bin" >> "$GITHUB_PATH"
+
+      - name: Run shellcheck on the repository scripts
+        shell: bash
+        run: shellcheck -x tools/run-limited.sh tools/integration-gate/run.sh tools/provisioning-integration/run.sh
+
+      - name: actionlint
+        shell: bash
+        run: actionlint -color
+
+  source-scan:
+    name: Source secrets + misconfiguration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install checksum-verified Trivy
+        uses: ./.github/actions/install-trivy
+
+      # Vulnerabilities are not scanned here; only authored sources, not installs or vendored assets.
+      - name: Trivy source scan
+        env:
+          SOURCE_SCAN_LOG: ${{ runner.temp }}/source-trivy.log
+        shell: bash
+        run: |
+          set -euo pipefail
+          scan_status=0
+          trivy fs \
+            --scanners secret,misconfig \
+            --skip-dirs .git,.venv,node_modules,.hypothesis,.worktrees,site,app/static/vendor \
+            --exit-code 1 \
+            --severity CRITICAL,HIGH \
+            --timeout 5m . > "$SOURCE_SCAN_LOG" 2>&1 || scan_status=$?
+          cat "$SOURCE_SCAN_LOG"
+          if grep -Eq 'No enabled scanners found|Falling back to embedded checks' "$SOURCE_SCAN_LOG"; then
+            echo "ERROR: Trivy did not load the requested scanners and checks bundle." >&2
+            exit 1
+          fi
+          printf '### Trivy source scan\nexit status: %s\n' "$scan_status" >> "$GITHUB_STEP_SUMMARY"
+          exit "$scan_status"
+
+  lint:
+    name: Ruff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          python-version: "3.14"
+
+      # Only the dev group: Ruff needs neither the project nor its private Git dependencies.
+      - name: Install the dev group
+        shell: bash
+        run: uv sync --locked --only-group dev
+
+      # Fails when pyproject.toml and uv.lock drift apart.
+      - name: Lock file matches pyproject.toml
+        shell: bash
+        run: uv lock --check
+
+      - name: Ruff check
+        shell: bash
+        run: uv run --no-sync ruff check --output-format=github .
+
+      - name: Ruff format check
+        shell: bash
+        run: uv run --no-sync ruff format --check --diff .
+
+  tests:
+    name: pytest
+    # Secrets are not passed to fork PRs or Dependabot runs, and the private libraries need one.
+    if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          python-version: "3.14"
+
+      # RELEASE_TOKEN needs read access to Gill-Bates/python-libraries. The credential
+      # helper keeps it out of the URL, the manifest, the lockfile and the log.
+      - name: Install runtime and dev dependencies
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ""
+          GIT_CONFIG_KEY_1: credential.helper
+          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
+          uv sync --locked --group dev
+
+      # The tests are independent, so xdist spreads them over the runner cores.
+      - name: pytest
+        shell: bash
+        run: uv run --no-sync pytest -n auto
+
+      - name: Contract artifacts match the code
+        shell: bash
+        run: uv run --no-sync python tools/check_contracts.py
+
+      - name: List runtime dependency licenses
+        shell: bash
+        run: uv run --no-sync python tools/list_licenses.py
+
+  frontend:
+    name: ESLint + Stylelint + node:test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install tooling
+        shell: bash
+        run: npm ci --ignore-scripts
+
+      - name: Lint (ESLint, Stylelint)
+        shell: bash
+        run: npm run lint
+
+      - name: node:test
+        shell: bash
+        run: npm test
+
+  e2e:
+    name: Playwright (${{ matrix.browser }})
+    # The test server runs the application, whose private libraries need RELEASE_TOKEN.
+    if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    env:
+      DMS_MANAGER_BROWSERS: ${{ matrix.browser }}
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          python-version: "3.14"
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install runtime dependencies
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ""
+          GIT_CONFIG_KEY_1: credential.helper
+          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
+          uv sync --locked --no-dev
+      - name: Install tooling
+        shell: bash
+        run: npm ci --ignore-scripts
+      - name: Resolve Playwright version
+        id: playwright
+        shell: bash
+        run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/playwright'].version")" >> "$GITHUB_OUTPUT"
+      # Only the browser download is cached; the --with-deps step below still installs the system packages.
+      - name: Cache Playwright browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ matrix.browser }}
+      - name: Install ${{ matrix.browser }}
+        shell: bash
+        run: npx playwright install --with-deps "$DMS_MANAGER_BROWSERS"
+      # The specs start the prototype (simulated adapter) through playwright.config.mjs.
+      - name: Playwright specs
+        shell: bash
+        run: npx playwright test
+      - name: Upload Playwright report and traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: playwright-${{ matrix.browser }}
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+  # Real-image tests of the DMS adapter (Gate 17.0.0 passed). The tests mount the managed directory with
+  # nosymfollow (model M2b), which needs root: the runner user has passwordless sudo.
+  dms-integration:
+    name: DMS integration
+    if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          python-version: "3.14"
+      - name: Install runtime and dev dependencies
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ""
+          GIT_CONFIG_KEY_1: credential.helper
+          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
+          uv sync --locked --group dev
+      - name: Adapter tests against the official DMS image
+        shell: bash
+        run: uv run --no-sync pytest -m dms_integration tests/integration --ignore=tests/integration/test_dms_backup_restore.py
+
+  # Restores a DMS_Backup into a separate throwaway DMS container (Gate 17.0.0 passed).
+  dms-backup-restore:
+    name: DMS_Backup restore
+    if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          python-version: "3.14"
+      - name: Install runtime and dev dependencies
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ""
+          GIT_CONFIG_KEY_1: credential.helper
+          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
+          uv sync --locked --group dev
+      - name: Back up and restore against the official DMS image
+        shell: bash
+        run: uv run --no-sync pytest -m dms_integration tests/integration/test_dms_backup_restore.py
+  # Opt-in: pulls the official DMS image and starts it once. Set the repository variable
+  # DMS_PROVISIONING_IT to 'true' to run it; it never touches a gate or production volume.
+  provisioning-integration:
+    name: First provisioning against DMS
+    if: ${{ vars.DMS_PROVISIONING_IT == 'true' && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          python-version: "3.14"
+      - name: Install runtime and dev dependencies
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ""
+          GIT_CONFIG_KEY_1: credential.helper
+          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
+          uv sync --locked --group dev
+      - name: Provisioning integration
+        shell: bash
+        run: tools/provisioning-integration/run.sh

@@ -1,0 +1,439 @@
+.dashboard-grid {
+  --dashboard-cell-height: 14rem;
+  --tile-unit: min(13rem, calc(var(--dashboard-cell-height) - var(--space-4)));
+  --tile-chart-min-height: min(12rem, calc(var(--dashboard-cell-height) - 5rem));
+
+  margin: 0 0 var(--space-5);
+}
+
+.dashboard-grid-stacked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-flow: row;
+  gap: var(--space-3);
+  height: auto !important;
+  margin-inline: 0;
+}
+
+/* GridStack positions items inline; the narrow grid keeps tile order and sizing in document flow. */
+.dashboard-grid-stacked > .grid-stack-item {
+  position: static !important;
+  width: auto !important;
+  height: auto !important;
+  transform: none !important;
+}
+
+.dashboard-grid-stacked > .grid-stack-item > .grid-stack-item-content {
+  position: relative !important;
+  inset: auto !important;
+  margin: 0 !important;
+  overflow: visible !important;
+}
+
+.dashboard-grid-editing {
+  min-height: 14rem;
+}
+
+.dashboard-grid > .grid-stack-item > .grid-stack-item-content {
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+}
+
+.dashboard-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.dashboard-widgets {
+  width: min(40rem, calc(100vw - 1rem));
+}
+
+/* Only the body scrolls, so the title and the Close button stay in view. */
+.dashboard-widgets[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dashboard-widgets .ui-modal-header,
+.dashboard-widgets .ui-modal-footer {
+  flex: none;
+  padding-block: var(--space-3);
+}
+
+.dashboard-widgets .ui-modal-header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.dashboard-widgets .ui-modal-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+
+  /* Contains the visually hidden labels, which would otherwise stretch the dialog. */
+  position: relative;
+}
+
+.dashboard-widgets .ui-field {
+  margin-block: 0;
+}
+
+.tile {
+  height: 100%;
+  min-height: 0;
+  border: 1px solid var(--color-divider);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-panel);
+  color: var(--color-text);
+}
+
+.tile .card-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+
+.tile-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.tile .card-title {
+  margin: 0;
+  color: var(--color-text);
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.tile-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.tile-value {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 2.25rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.05em;
+}
+
+.tile-caption,
+.tile-empty,
+.tile-source {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+
+.tile-source {
+  margin-top: auto;
+  padding-inline-end: var(--space-3);
+  font-size: 0.75rem;
+}
+
+.tile-placeholder,
+.tile .card-body > [data-quota-empty] {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.tile-placeholder {
+  padding: var(--space-4);
+}
+
+.tile-placeholder .material-icons {
+  font-size: 2rem;
+}
+
+.tile-list {
+  margin: 0;
+  padding-left: var(--space-5);
+  font-size: 0.875rem;
+}
+
+.tile-services summary {
+  min-height: 1.5rem;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.tile-services[open] .tile-list {
+  margin-top: var(--space-2);
+}
+
+.tile-chart {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Chart.js sizes the canvas from this frame; a minimum height keeps the layout stable between updates. */
+.tile-chart-frame {
+  position: relative;
+  min-width: 0;
+  min-height: var(--tile-chart-min-height, 12rem);
+}
+
+.arrange-list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--color-divider);
+  border-radius: var(--radius-md);
+  list-style: none;
+}
+
+.arrange-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+.arrange-row + .arrange-row {
+  border-top: 1px solid var(--color-divider);
+}
+
+.arrange-name {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.arrange-name .ui-checkbox {
+  flex: none;
+}
+
+.arrange-name label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.arrange-title {
+  font-weight: 400;
+}
+
+.arrange-move-controls {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.arrange-move-controls .arrange-move {
+  width: var(--control-height);
+  padding: 0;
+}
+
+@media (width <= 36rem) {
+  .arrange-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .arrange-move-controls {
+    grid-area: 1 / 2;
+    justify-self: end;
+  }
+
+  .arrange-name {
+    grid-area: 1 / 1;
+  }
+}
+
+.dashboard-widgets [data-dashboard-pointer-hint] {
+  margin-block: 0 var(--space-3);
+}
+
+/* Keeps the canvas inside its card when a browser does not apply Chart.js' CSSOM sizing under the strict CSP. */
+.tile-chart-frame canvas {
+  display: block;
+  max-width: 100%;
+}
+
+.quota-usage-frame {
+  min-height: 16rem;
+}
+
+.quota-table {
+  width: 100%;
+  margin-top: var(--space-2);
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.quota-table th,
+.quota-table td {
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--color-divider);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.quota-level {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-success-bg);
+  color: var(--color-success-fg);
+  font-weight: 600;
+}
+
+.quota-level-warning {
+  background: var(--color-warning-bg);
+  color: var(--color-warning-fg);
+}
+
+.quota-level-critical {
+  background: var(--color-danger-bg);
+  color: var(--color-danger-fg);
+}
+
+.quota-level-unlimited,
+.quota-level-unknown {
+  background: var(--color-neutral-bg);
+  color: var(--color-neutral-fg);
+}
+
+/* The grip is out of flow: edit controls never change a tile's measured height. */
+.dashboard-drag-handle {
+  position: absolute;
+  z-index: 2;
+  top: -0.375rem;
+  left: 50%;
+  display: flex;
+  width: 4rem;
+  height: 1.5rem;
+  align-items: center;
+  justify-content: center;
+  transform: translateX(-50%);
+  color: var(--color-text-muted);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.dashboard-drag-handle[hidden] {
+  display: none;
+}
+
+.dashboard-drag-handle .material-icons {
+  border-radius: var(--radius-sm);
+  padding-inline: var(--space-2);
+  font-size: 1rem;
+  line-height: 1;
+  transform: rotate(90deg);
+}
+
+.dashboard-grid-editing > .grid-stack-item:hover .tile,
+.dashboard-grid-editing > .grid-stack-item:focus-within .tile {
+  border-color: var(--color-text-muted);
+}
+
+.dashboard-drag-handle:hover,
+.dashboard-grid-editing > .grid-stack-item:focus-within .dashboard-drag-handle {
+  color: var(--color-action-primary-bg);
+}
+
+.dashboard-drag-handle:hover .material-icons {
+  background: var(--color-surface-raised);
+}
+
+.dashboard-grid-editing > .grid-stack-item.ui-draggable-dragging .tile,
+.dashboard-grid-editing > .grid-stack-item.ui-resizable-resizing .tile {
+  border-color: var(--color-action-primary-bg);
+}
+
+.dashboard-grid-editing > .grid-stack-item.ui-draggable-dragging .dashboard-drag-handle {
+  color: var(--color-action-primary-bg);
+  cursor: grabbing;
+}
+
+/* Replaces GridStack's rotated arrow image with a corner grip that follows the card radius. */
+.dashboard-grid-editing > .grid-stack-item > .ui-resizable-se {
+  width: 1.5rem;
+  height: 1.5rem;
+  background-image: none;
+  color: var(--color-text-muted);
+  cursor: nwse-resize;
+  transform: none;
+}
+
+.dashboard-grid-editing > .grid-stack-item > .ui-resizable-se::after {
+  position: absolute;
+  right: 0.25rem;
+  bottom: 0.25rem;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-right: 2px solid currentcolor;
+  border-bottom: 2px solid currentcolor;
+  border-bottom-right-radius: var(--radius-md);
+  content: "";
+}
+
+.dashboard-grid-editing > .grid-stack-item:hover > .ui-resizable-se,
+.dashboard-grid-editing > .grid-stack-item:focus-within > .ui-resizable-se,
+.dashboard-grid-editing > .grid-stack-item.ui-resizable-resizing > .ui-resizable-se {
+  color: var(--color-action-primary-bg);
+}
+
+@media (pointer: coarse) {
+  /* A 2rem touch target sits mostly above the card so it stays inside the card padding. */
+  .dashboard-drag-handle {
+    top: -1.25rem;
+    height: 2rem;
+  }
+
+  .dashboard-grid-editing > .grid-stack-item > .ui-resizable-se {
+    width: 2rem;
+    height: 2rem;
+  }
+}
+
+.dashboard-editing-label {
+  margin-inline-end: var(--space-2);
+  color: var(--color-action-primary-bg);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.dashboard-editing-label[hidden] {
+  display: none;
+}
+
+.dashboard-toolbar [data-dashboard-widgets],
+.dashboard-toolbar [data-dashboard-reset] {
+  border-color: transparent;
+  background: transparent;
+}
+
+.dashboard-toolbar [data-dashboard-widgets]:hover,
+.dashboard-toolbar [data-dashboard-reset]:hover {
+  background: var(--color-surface-raised);
+}
+
+.tile-range { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block-end: var(--space-2); }
+.tile-range-button { padding: var(--space-1) 0.625rem; border: 1px solid var(--color-divider); border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); font: inherit; cursor: pointer; }
+.tile-range-button[aria-pressed="true"] { background: var(--color-action-primary-bg); color: var(--color-action-primary-fg); border-color: transparent; }
+.tile-range-button:focus-visible { outline: 2px solid var(--color-action-primary-bg); outline-offset: 2px; }

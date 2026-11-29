@@ -1,0 +1,72 @@
+{
+  "apply_class": "unsupported",
+  "capabilities": [
+    "spam_training"
+  ],
+  "classification": "operational_action",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": false,
+  "min_dms_version": "17",
+  "name": "train-spam",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "address": {
+        "maxLength": 254,
+        "pattern": "^[a-z0-9._%+\\-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+        "title": "Address",
+        "type": "string"
+      },
+      "verdict": {
+        "pattern": "^(spam|ham)$",
+        "title": "Verdict",
+        "type": "string"
+      }
+    },
+    "required": [
+      "address",
+      "verdict"
+    ],
+    "title": "TrainParams",
+    "type": "object"
+  },
+  "required_role": "operator",
+  "result": {
+    "description": "Result of a changing operation without payload.",
+    "properties": {
+      "applied": {
+        "title": "Applied",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "applied"
+    ],
+    "title": "Acknowledged",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution",
+    "separate permission check and confirmation before execution",
+    "no integration channel without a container socket is proven; the operation reports unsupported"
+  ],
+  "semantics": "Train the spam filter with a mailbox message as spam or ham.",
+  "timeout_seconds": 30
+}

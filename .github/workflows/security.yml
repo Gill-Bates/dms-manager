@@ -1,0 +1,155 @@
+# .github/workflows/security.yml
+# Vulnerability scans for the Python dependencies, the Node dev dependencies and the container image.
+name: security
+run-name: security-${{ github.run_number }}
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+    paths:
+      - pyproject.toml
+      - uv.lock
+      - package.json
+      - package-lock.json
+      - docker/Dockerfile
+      - .github/workflows/security.yml
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+
+jobs:
+  python-dependencies:
+    name: Python dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install checksum-verified Trivy
+        uses: ./.github/actions/install-trivy
+
+      # Only the lock file is scanned: the resolved set, not the sources. The report proves the scan listed
+      # Python packages from uv.lock; a clean verdict without that proof fails.
+      - name: Trivy scan of uv.lock
+        env:
+          TRIVY_REPORT: ${{ runner.temp }}/uv-lock-trivy.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          scan_dir="$(mktemp -d)"
+          cp uv.lock "$scan_dir/"
+          scan_status=0
+          trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 5m \
+            --list-all-pkgs --format json --output "$TRIVY_REPORT" "$scan_dir" || scan_status=$?
+          python3 tools/trivy_report.py "$TRIVY_REPORT" \
+            --class lang-pkgs --target uv.lock --package fastapi --scan-status "$scan_status"
+
+      - name: Upload Trivy report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: trivy-uv-lock
+          path: ${{ runner.temp }}/uv-lock-trivy.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  node-dev-dependencies:
+    name: Node dev dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+
+      - name: npm audit
+        shell: bash
+        run: npm audit --audit-level=high
+
+  image:
+    name: Container image
+    # The build needs RELEASE_TOKEN, which fork and Dependabot runs do not get.
+    if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install checksum-verified Trivy
+        uses: ./.github/actions/install-trivy
+
+      - name: Build the image
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          DOCKER_BUILDKIT: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
+          docker build --file docker/Dockerfile --secret id=release_token,env=RELEASE_TOKEN --tag dms-manager:scan .
+
+      # The scanned image is the one built above: its ID is read from the local daemon and must match the report.
+      - name: Trivy image scan
+        env:
+          TRIVY_REPORT: ${{ runner.temp }}/image-trivy.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_id="$(docker image inspect --format '{{.Id}}' dms-manager:scan)"
+          scan_status=0
+          trivy image --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 10m \
+            --list-all-pkgs --format json --output "$TRIVY_REPORT" dms-manager:scan || scan_status=$?
+          python3 tools/trivy_report.py "$TRIVY_REPORT" \
+            --artifact-type container_image --artifact-name dms-manager:scan --image-id "$image_id" \
+            --class os-pkgs --class lang-pkgs --package libc6 --package fastapi --scan-status "$scan_status"
+
+      - name: Upload Trivy report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: trivy-image
+          path: ${{ runner.temp }}/image-trivy.json
+          if-no-files-found: warn
+          retention-days: 7

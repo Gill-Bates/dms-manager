@@ -1,0 +1,311 @@
+{
+  "description": "Version-independent business objects. Setting values are addressed by Logical_Keys; values that cannot be observed are Unknown.",
+  "models": {
+    "Alias": {
+      "$defs": {
+        "AliasKind": {
+          "enum": [
+            "address",
+            "catch_all",
+            "regex"
+          ],
+          "title": "AliasKind",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "description": "An alias, forwarding or catch-all with one or more targets.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AliasKind",
+          "default": "address"
+        },
+        "source": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "maxLength": 254,
+            "pattern": "^[a-z0-9._%+\\-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "title": "Targets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "source",
+        "targets"
+      ],
+      "title": "Alias",
+      "type": "object"
+    },
+    "DkimStatus": {
+      "$defs": {
+        "DkimState": {
+          "enum": [
+            "absent",
+            "present",
+            "unknown"
+          ],
+          "title": "DkimState",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "description": "DKIM state of a domain; only the public fingerprint is part of the model, never private key material.",
+      "properties": {
+        "domain": {
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+          "title": "Domain",
+          "type": "string"
+        },
+        "public_key_fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Public Key Fingerprint"
+        },
+        "selector": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._-]{1,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selector"
+        },
+        "state": {
+          "$ref": "#/$defs/DkimState",
+          "default": "unknown"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DkimStatus",
+      "type": "object"
+    },
+    "Domain": {
+      "additionalProperties": false,
+      "description": "A mail domain; it exists through its mailboxes and aliases.",
+      "properties": {
+        "name": {
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Domain",
+      "type": "object"
+    },
+    "Mailbox": {
+      "$defs": {
+        "ObservationState": {
+          "description": "Whether a value was observed; a value that cannot be observed stays Unknown (Requirement 39.8, 44.12).",
+          "enum": [
+            "known",
+            "unknown",
+            "not_observable"
+          ],
+          "title": "ObservationState",
+          "type": "string"
+        },
+        "Quota": {
+          "additionalProperties": false,
+          "description": "Target limit and observed usage of a mailbox; usage is Unknown unless it was observed.",
+          "properties": {
+            "limit_bytes": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "None means no limit",
+              "title": "Limit Bytes"
+            },
+            "used_bytes": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Used Bytes"
+            },
+            "used_state": {
+              "$ref": "#/$defs/ObservationState",
+              "default": "unknown"
+            }
+          },
+          "title": "Quota",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "A mailbox; its password is never part of the model, only a change request carries a target hash.",
+      "properties": {
+        "address": {
+          "maxLength": 254,
+          "pattern": "^[a-z0-9._%+\\-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+          "title": "Address",
+          "type": "string"
+        },
+        "quota": {
+          "$ref": "#/$defs/Quota",
+          "default": {
+            "limit_bytes": null,
+            "used_bytes": null,
+            "used_state": "unknown"
+          }
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "title": "Mailbox",
+      "type": "object"
+    },
+    "Quota": {
+      "$defs": {
+        "ObservationState": {
+          "description": "Whether a value was observed; a value that cannot be observed stays Unknown (Requirement 39.8, 44.12).",
+          "enum": [
+            "known",
+            "unknown",
+            "not_observable"
+          ],
+          "title": "ObservationState",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Target limit and observed usage of a mailbox; usage is Unknown unless it was observed.",
+      "properties": {
+        "limit_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None means no limit",
+          "title": "Limit Bytes"
+        },
+        "used_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Used Bytes"
+        },
+        "used_state": {
+          "$ref": "#/$defs/ObservationState",
+          "default": "unknown"
+        }
+      },
+      "title": "Quota",
+      "type": "object"
+    },
+    "SettingValue": {
+      "$defs": {
+        "ObservationState": {
+          "description": "Whether a value was observed; a value that cannot be observed stays Unknown (Requirement 39.8, 44.12).",
+          "enum": [
+            "known",
+            "unknown",
+            "not_observable"
+          ],
+          "title": "ObservationState",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "description": "The value of one setting, addressed by its Logical_Key.",
+      "properties": {
+        "key": {
+          "description": "Logical_Key, for example spam.greylisting.enabled",
+          "maxLength": 320,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ObservationState",
+          "default": "known"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "title": "SettingValue",
+      "type": "object"
+    }
+  },
+  "schema_version": 1,
+  "title": "Canonical_Domain_Model"
+}

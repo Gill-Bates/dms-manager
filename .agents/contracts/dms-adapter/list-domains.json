@@ -1,0 +1,65 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "domain_listing"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "list-domains",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "Domain": {
+        "additionalProperties": false,
+        "description": "A mail domain; it exists through its mailboxes and aliases.",
+        "properties": {
+          "name": {
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "Domain",
+        "type": "object"
+      }
+    },
+    "items": {
+      "$ref": "#/$defs/Domain"
+    },
+    "type": "array"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "List the domains derived from mailboxes and aliases.",
+  "timeout_seconds": 15
+}

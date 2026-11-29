@@ -1,0 +1,72 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "log_access"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-logs",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "category": {
+        "pattern": "^(smtp|imap|spam|security)$",
+        "title": "Category",
+        "type": "string"
+      },
+      "max_lines": {
+        "default": 200,
+        "maximum": 2000,
+        "minimum": 1,
+        "title": "Max Lines",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "category"
+    ],
+    "title": "ReadLogsParams",
+    "type": "object"
+  },
+  "required_role": "operator",
+  "result": {
+    "properties": {
+      "lines": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Lines",
+        "type": "array"
+      }
+    },
+    "required": [
+      "lines"
+    ],
+    "title": "LogLines",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Read a bounded number of log lines of one category.",
+  "timeout_seconds": 30
+}

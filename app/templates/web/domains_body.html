@@ -1,0 +1,105 @@
+{% import "components/ui.html" as ui %}
+{% set check_map = {"korrekt": "ok", "abweichend": "deviating", "fehlend": "missing", "Zeitüberschreitung": "timeout", "nicht abfragbar": "unavailable"} %}
+<div id="view-body" class="view-body">
+  {{ ui.notice(notice) }}
+  {{ ui.page_heading("Domains", "Domains, DKIM status, DNS and TLS checks.") }}
+  {% set domain_tabs = [("domain-overview", "Domains", "language")] %}
+  {% if access.operate %}{% set domain_tabs = domain_tabs + [("domain-dns", "DNS check", "dns"), ("domain-tls", "TLS check", "verified_user")] %}{% endif %}
+  {{ ui.tabs("domain-tabs", "Domain management", domain_tabs) }}
+  <div class="tab-content ui-tab-content">
+  {% call ui.tab_panel("domain-overview", active=True) %}
+  {{ ui.capability(status) }}
+  {{ ui.actual_as_of(actual_as_of) }}
+  {% if problem %}
+    {{ ui.problem_panel("Domain list", problem) }}
+  {% else %}
+  {% call ui.grid(["Domain", "DKIM", "Change", "Actions"], "Managed domains", empty=(not rows and not created), empty_message="No domains.") %}
+    {% for row in rows %}
+    <tr>
+      <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} {{ ui.status_badge("pending", "not yet effective in DMS") }}{% endif %}</th>
+      <td>{% if row.dkim %}{{ ui.status_badge({"present": "ok", "absent": "missing"}.get(row.dkim, "unknown"), "DKIM: " ~ row.dkim) }}{% else %}{{ ui.status_badge("unsupported") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}</td>
+      <td>{% if row.removal_staged %}{{ ui.status_badge("pending", "Removal staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
+      <td>
+        {% if access.stage and not row.removal_staged %}
+        <form hx-post="/ui/domains/remove" hx-target="#view-body" hx-swap="outerHTML">
+          <input type="hidden" name="domain" value="{{ row.name|e }}">
+          <button class="ui-button ui-button-danger" type="submit" aria-label="Stage removal of domain {{ row.name|e }}">Stage removal</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    {% for name in created %}
+    <tr><th scope="row">{{ name|e }}</th><td>–</td><td>{{ ui.status_badge("pending", "Staged") }}</td><td></td></tr>
+    {% endfor %}
+  {% endcall %}
+  {% endif %}
+
+  {% if access.stage %}
+  <section class="panel" aria-labelledby="domain-add-title">
+    <h2 id="domain-add-title">Create domain</h2>
+    {% call ui.hx_form("/ui/domains/add", "Create domain", "domain-add") %}
+      {{ ui.field("Domain", "domain", required=True, id_prefix="add", hint="DMS knows no empty domain: the mailbox postmaster@<domain> is staged with it unless it already exists. DMS changes only after review and apply.", autocomplete="off") }}
+      <div class="ui-field">
+        <label for="domain-postmaster-password">Postmaster password <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span></label>
+        <div class="mailbox-password">
+          <button class="ui-button" type="button" data-password-generate="domain-postmaster-password" hidden>Generate</button>
+          <input class="ui-input" id="domain-postmaster-password" name="password" type="password" required minlength="{{ min_password|e }}" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="domain-postmaster-password-hint">
+          <button class="ui-button" type="button" data-password-toggle="domain-postmaster-password" aria-pressed="false" aria-controls="domain-postmaster-password" hidden>Show password</button>
+        </div>
+        <small id="domain-postmaster-password-hint" class="text-muted">For the mailbox postmaster@&lt;domain&gt;; at least {{ min_password|e }} characters with 3 of: uppercase, lowercase, digit, special character; no common password. Ignored when postmaster already exists. Note it before submitting: only the hash is staged.</small>
+        <span class="u-visually-hidden" role="status" data-password-status></span>
+      </div>
+      <div class="button-row">{{ ui.stage_button() }}</div>
+    {% endcall %}
+  </section>
+  {% endif %}
+  {% endcall %}
+
+  {% if access.operate %}
+  {% call ui.tab_panel("domain-dns") %}
+  <section class="panel" aria-labelledby="dns-title">
+    <h2 id="dns-title">DNS check</h2>
+    <p class="text-muted">Query MX, SPF, DKIM and DMARC through DNS. This operational action requires your confirmation.</p>
+    {% call ui.hx_form("/ui/domains/dns-check", "DNS check", "dns-check") %}
+      {{ ui.field("Domain", "domain", required=True, id_prefix="dns") }}
+      {{ ui.field("Expected MX hosts", "mx_hosts", id_prefix="dns", hint="Optional; separate hosts with spaces.") }}
+      {{ ui.field("Expected SPF record", "spf", id_prefix="dns") }}
+      {{ ui.field("Expected DMARC record", "dmarc", id_prefix="dns") }}
+      {{ ui.checkbox("I confirm these DNS queries", "confirmed", id_prefix="dns") }}
+      <div class="button-row">{{ ui.button("Check", type="submit") }}</div>
+    {% endcall %}
+    {% if dns_report %}
+    {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "DNS check results for " ~ dns_report.domain) %}
+      {% for item in dns_report.items %}
+      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td>{{ (item.expected or "–")|e }}</td><td>{{ (item.actual or "–")|e }}</td></tr>
+      {% endfor %}
+    {% endcall %}
+    {% endif %}
+  </section>
+  {% endcall %}
+
+  {% call ui.tab_panel("domain-tls") %}
+  <section class="panel" aria-labelledby="tls-title">
+    <h2 id="tls-title">TLS check</h2>
+    {% call ui.hx_form("/ui/domains/tls-check", "TLS check", "tls-check") %}
+      {{ ui.field("Domain", "domain", required=True, id_prefix="tls") }}
+      {{ ui.field("Service", "service", value="smtp", id_prefix="tls") }}
+      {{ ui.field("Host", "host", required=True, id_prefix="tls") }}
+      {{ ui.field("Port", "port", value="465", input_type="number", required=True, id_prefix="tls") }}
+      {{ ui.select_field("Mode", "mode", [("implicit", "Implicit TLS"), ("smtp-starttls", "SMTP STARTTLS"), ("imap-starttls", "IMAP STARTTLS")], id_prefix="tls") }}
+      {{ ui.checkbox("I confirm connecting to this endpoint", "confirmed", id_prefix="tls") }}
+      <div class="button-row">{{ ui.button("Check", type="submit") }}</div>
+    {% endcall %}
+    {% if tls_report %}
+    {% call ui.grid(["Service", "Endpoint", "Status", "Valid until", "Days", "Hostname"], "TLS check results for " ~ tls_report.domain) %}
+      {% for item in tls_report.items %}
+      <tr><th scope="row">{{ item.service|e }}</th><td class="u-mono">{{ item.host|e }}:{{ item.port|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td>{{ item.not_after|local_time }}</td><td>{{ item.days_remaining|local_number }}</td><td>{{ ("matches" if item.hostname_match else "does not match") if item.hostname_match is not none else "–" }}</td></tr>
+      {% endfor %}
+    {% endcall %}
+    {% endif %}
+  </section>
+  {% endcall %}
+  {% endif %}
+  </div>
+</div>

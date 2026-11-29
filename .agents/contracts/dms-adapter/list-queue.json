@@ -1,0 +1,68 @@
+{
+  "apply_class": "unsupported",
+  "capabilities": [
+    "mail_queue"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "list-queue",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "QueueEntry": {
+        "properties": {
+          "age_seconds": {
+            "minimum": 0,
+            "title": "Age Seconds",
+            "type": "integer"
+          },
+          "entry_id": {
+            "title": "Entry Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "age_seconds"
+        ],
+        "title": "QueueEntry",
+        "type": "object"
+      }
+    },
+    "items": {
+      "$ref": "#/$defs/QueueEntry"
+    },
+    "type": "array"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution",
+    "no integration channel without a container socket is proven; the operation reports unsupported"
+  ],
+  "semantics": "List entries of the mail queue.",
+  "timeout_seconds": 30
+}

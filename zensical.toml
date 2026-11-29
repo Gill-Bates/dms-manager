@@ -1,0 +1,109 @@
+# Documentation site of DMS Manager.
+# Build: zensical build --config-file zensical.toml --strict --clean
+[project]
+site_name = "DMS Manager Dokumentation"
+site_description = "Verwaltungsoberfläche und REST-API für Docker Mailserver (DMS)"
+site_author = "Gill-Bates"
+site_url = "https://gill-bates.github.io/dms-manager/"
+repo_name = "Gill-Bates/dms-manager"
+repo_url = "https://github.com/Gill-Bates/dms-manager"
+edit_uri = "edit/main/docs/"
+docs_dir = "docs"
+site_dir = "site"
+use_directory_urls = true
+copyright = "Copyright &copy; 2026 Gill-Bates | Lizenziert unter Apache-2.0"
+extra_css = ["stylesheets/extra.css"]
+# AGENTS.md files are repository notes, not site content.
+exclude_docs = """
+AGENTS.md
+**/AGENTS.md
+"""
+nav = [
+  { "Start" = "index.md" },
+  { "Erster Start" = "first-start.md" },
+  { "Zeit und Zahlen" = "browser-locale.md" },
+  { "Bestandsaufnahme" = "inventory.md" },
+  { "Lizenzen und Abhängigkeiten" = "licenses.md" },
+  { "Dashboard-Kennzahlen" = "dashboard-metrics.md" },
+  { "Reverse Proxy" = "reverse-proxy.md" },
+  { "Prototyp" = "prototype.md" },
+  { "Sicherung und Update" = "features/backup-restore.md" },
+  { "Architektur" = "development/architecture.md" },
+  { "ADR-001" = "development/adr-001.md" },
+  { "ADR-003" = "development/adr-003-in-process-tsdb.md" },
+  { "DMS-Versionsdeklaration" = "development/version-declaration.md" },
+  { "Integrationswege (Task 22)" = "development/integration-paths.md" },
+  { "Roadmap und Risiken" = "development/roadmap.md" },
+  { "Ergebnisindex" = "development/results.md" },
+]
+
+[project.theme]
+variant = "classic"
+language = "de"
+font.text = "IBM Plex Sans"
+font.code = "Roboto Mono"
+features = [
+  "navigation.instant",
+  "navigation.tracking",
+  "navigation.tabs",
+  "navigation.sections",
+  "navigation.expand",
+  "navigation.top",
+  "navigation.footer",
+  "navigation.prune",
+  "search.suggest",
+  "search.highlight",
+  "search.share",
+  "content.code.copy",
+  "content.code.annotate",
+  "content.tabs.link",
+]
+palette = [
+  { media = "(prefers-color-scheme: light)", scheme = "default", toggle = { icon = "material/brightness-7", name = "Zum dunklen Design wechseln" } },
+  { media = "(prefers-color-scheme: dark)", scheme = "slate", toggle = { icon = "material/brightness-4", name = "Zum hellen Design wechseln" } },
+]
+icon.repo = "fontawesome/brands/github"
+icon.edit = "material/pencil"
+icon.view = "material/eye"
+
+[project.plugins.search]
+separator = '[\s\-\.]+'
+
+[project.plugins.minify]
+minify_html = true
+
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+toc.toc_depth = 3
+pymdownx.betterem.smart_enable = "all"
+pymdownx.caret = {}
+pymdownx.details = {}
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.mark = {}
+pymdownx.smartsymbols = {}
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+pymdownx.tabbed.alternate_style = true
+pymdownx.tasklist.custom_checkbox = true
+pymdownx.tilde = {}
+
+[project.extra]
+homepage = "https://gill-bates.github.io/dms-manager/"
+generator = false
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/Gill-Bates"

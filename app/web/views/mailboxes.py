@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+#
+# app/web/views/mailboxes.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Mailbox view: list, quotas, staging of create, quota, password and removal (Requirement 32.3, 17)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from http import HTTPStatus
+from typing import Any
+
+from fastapi import APIRouter, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from app.services.mail_objects import PasswordPolicy
+from app.services.staging import StagingError
+from app.settings.registry import (
+    KEY_DOMAIN_EXISTS,
+    KEY_MAILBOX_CREDENTIAL,
+    KEY_MAILBOX_EXISTS,
+    KEY_MAILBOX_QUOTA,
+    logical_key,
+    template_value,
+)
+from app.web.support import (
+    Ctx,
+    FormValues,
+    attempt,
+    draft,
+    first,
+    fragment,
+    open_items,
+    page,
+    raw_value,
+    read_view,
+    stage_secret,
+    stage_value,
+)
+
+router = APIRouter()
+BODY = "web/mailboxes_body.html"
+NEW_BODY = "web/mailbox_new_body.html"
+LIST_URL = "/ui/mailboxes"
+NEW_ASSETS = {
+    "page_styles": ["/static/css/mailbox-create.css"],
+    "page_scripts": ["/static/js/mailbox-create.js"],
+}
+MIB = 1024 * 1024
+
+
+def _context(ctx: Ctx) -> dict[str, Any]:
+    view, problem = read_view(lambda: ctx.services.views.mailboxes(ctx.actor))
+    staged = open_items(ctx)
+    boxes = [] if view is None else sorted(view.data, key=lambda box: box.address)
+    rows = []
+    for box in boxes:
+        quota = staged.get(logical_key(KEY_MAILBOX_QUOTA, box.address))
+        removal = staged.get(logical_key(KEY_MAILBOX_EXISTS, box.address))
+        rows.append(
+            {
+                "address": box.address,
+                "limit_bytes": box.quota.limit_bytes,
+                "used_state": box.quota.used_state.value,
+                "used_bytes": box.quota.used_bytes,
+                "removal_staged": removal is not None and removal.new_value is False,
+                "quota_staged": None if quota is None else quota.new_value,
+                "password_staged": logical_key(KEY_MAILBOX_CREDENTIAL, box.address) in staged,
+            }
+        )
+    known = {box.address for box in boxes}
+    created = sorted(
+        address
+        for key, item in staged.items()
+        if (address := template_value(KEY_MAILBOX_EXISTS, key)) is not None
+        and item.new_value is True
+        and address not in known
+    )
+    return {"rows": rows, "created": created, "problem": problem, "status": None if view is None else view.status}
+
+
+def _quota_bytes(text: str) -> int | None:
+    if not text:
+        return None
+    mebibytes = int(text)
+    if mebibytes < 0:
+        message = "The quota cannot be negative."
+        raise ValueError(message)
+    return mebibytes * MIB
+
+
+@router.get("/mailboxes")
+def show(ctx: Ctx) -> HTMLResponse:
+    return page(ctx, BODY, title="Mailboxes", active="mailboxes", **_context(ctx))
+
+
+def _answer(ctx: Ctx, work: Callable[[], str], title: str) -> HTMLResponse:
+    notice = attempt(work, title)
+    return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", **_context(ctx))
+
+
+def _domain_options(ctx: Ctx) -> tuple[list[str], str | None]:
+    """The managed and newly staged domains without those staged for removal, or why none can be read."""
+    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor))
+    if view is None:
+        return [], None if problem is None else problem.reason
+    names = {item.name for item in view.data}
+    for key, item in open_items(ctx).items():
+        name = template_value(KEY_DOMAIN_EXISTS, key)
+        if name is not None:
+            if item.new_value is True:
+                names.add(name)
+            else:
+                names.discard(name)
+    return sorted(names), None
+
+
+def _new_context(ctx: Ctx) -> dict[str, Any]:
+    domains, domain_problem = _domain_options(ctx)
+    return {"domains": domains, "domain_problem": domain_problem, "min_password": PasswordPolicy.min_length}
+
+
+@router.get("/mailboxes/new")
+def new(ctx: Ctx) -> Response:
+    if not ctx.access.stage:
+        return RedirectResponse(LIST_URL, status_code=HTTPStatus.SEE_OTHER)
+    return page(ctx, NEW_BODY, title="Create mailbox", active="mailboxes", **NEW_ASSETS, **_new_context(ctx))
+
+
+def _submitted_address(values: dict[str, list[str]]) -> str:
+    if "local_part" not in values:
+        return first(values, "address").lower()
+    local, domain = first(values, "local_part"), first(values, "domain")
+    if not local or "@" in local:
+        message = "Enter only the part of the address before the @."
+        raise ValueError(message)
+    if not domain:
+        message = "Select a domain."
+        raise ValueError(message)
+    return f"{local}@{domain}".lower()
+
+
+def stage_creation(ctx: Ctx, address: str, password: str, quota: int | None) -> None:
+    key = logical_key(KEY_MAILBOX_EXISTS, address)
+    was_staged = key in open_items(ctx)
+    item = stage_value(ctx, key, True)
+    try:
+        stage_secret(ctx, address, password)
+    except StagingError:
+        # A refused password must not leave a creation without credential in the Change_Set.
+        if not was_staged:
+            ctx.services.staging.discard_change(ctx.actor, draft(ctx).id, item.id)
+        raise
+    if quota is not None:
+        stage_value(ctx, logical_key(KEY_MAILBOX_QUOTA, address), quota)
+
+
+@router.post("/mailboxes/create")
+def create(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    def work() -> str:
+        address = _submitted_address(values)
+        quota = _quota_bytes(first(values, "quota_mib"))
+        stage_creation(ctx, address, raw_value(values, "password"), quota)
+        return f"Creation of mailbox {address} is staged; DMS remains unchanged until apply."
+
+    notice = attempt(work, "Staged")
+    staged = notice.kind == "success"
+    if not staged or first(values, "after") == "new":
+        return fragment(ctx, NEW_BODY, notice, stage_changed=staged, **_new_context(ctx))
+    response = fragment(ctx, BODY, notice, stage_changed=True, **_context(ctx))
+    response.headers["HX-Push-Url"] = LIST_URL
+    return response
+
+
+@router.post("/mailboxes/quota")
+def quota(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    address = first(values, "address").lower()
+
+    def work() -> str:
+        limit = _quota_bytes(first(values, "quota_mib"))
+        stage_value(ctx, logical_key(KEY_MAILBOX_QUOTA, address), 0 if limit is None else limit)
+        return f"The quota for {address} is staged."
+
+    return _answer(ctx, work, "Staged")
+
+
+@router.post("/mailboxes/password")
+def password(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    address = first(values, "address").lower()
+
+    def work() -> str:
+        stage_secret(ctx, address, raw_value(values, "password"))
+        return f"The password change for {address} is staged; the password is never displayed."
+
+    return _answer(ctx, work, "Staged")
+
+
+@router.post("/mailboxes/remove")
+def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Staging after the confirmation dialog; the address typed in the dialog must match."""
+    address = first(values, "address").lower()
+
+    def work() -> str:
+        if first(values, "confirm_address").lower() != address:
+            message = "Enter the mailbox address to confirm."
+            raise ValueError(message)
+        stage_value(ctx, logical_key(KEY_MAILBOX_EXISTS, address), False)
+        return f"Removal of mailbox {address} is staged; review and apply determine what happens to its mail data."
+
+    return _answer(ctx, work, "Staged")

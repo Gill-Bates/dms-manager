@@ -1,0 +1,42 @@
+<dialog class="ui-modal dashboard-widgets" id="dashboard-widgets" aria-labelledby="dashboard-widgets-title">
+  <header class="ui-modal-header">
+    <h2 id="dashboard-widgets-title">Edit widgets</h2>
+    <button class="ui-icon-button" type="button" data-dialog-close aria-label="Close dialog"><span class="material-icons" aria-hidden="true">close</span></button>
+  </header>
+  <div class="ui-modal-body">
+    <p class="text-muted" data-dashboard-pointer-hint hidden>
+      Drag tiles by the grip at their top edge and resize them at the lower right corner on larger screens. Use these controls with a keyboard or on smaller screens.
+    </p>
+    {{ ui.notice(notice) }}
+    <ol class="arrange-list" id="arrange-form" data-layout-url="/api/v1/me/dashboard-layout" data-layout-version="{{ layout_version }}" aria-label="Dashboard widgets">
+      {% for item in items %}
+      {% set tile = item.tile %}{% set entry = item.entry %}
+      <li class="arrange-row" data-arrange-row="{{ tile.id }}">
+        <div class="ui-check arrange-name">
+          <input class="ui-checkbox" type="checkbox" id="visible-{{ tile.id }}" name="visible" value="{{ tile.id }}"{% if not entry.hidden %} checked{% endif %} data-arrange-visible>
+          <label for="visible-{{ tile.id }}"><strong class="arrange-title">{{ tile.title|ui_text }}</strong><span class="u-visually-hidden">: visible</span></label>
+        </div>
+        <div class="ui-field">
+          <label class="u-visually-hidden" for="w-{{ tile.id }}">Width of {{ tile.title|ui_text }}</label>
+          <select class="ui-select" id="w-{{ tile.id }}" name="w_{{ tile.id }}" data-arrange-width>
+            {% for choice in range(1, grid_columns + 1) %}<option value="{{ choice }}"{% if choice == entry.w %} selected{% endif %}>{{ choice }} of {{ grid_columns }} columns</option>{% endfor %}
+          </select>
+        </div>
+        <div class="ui-field">
+          <label class="u-visually-hidden" for="h-{{ tile.id }}">Height of {{ tile.title|ui_text }}</label>
+          <select class="ui-select" id="h-{{ tile.id }}" name="h_{{ tile.id }}" data-arrange-height>
+            {% for choice in height_choices %}<option value="{{ choice }}"{% if choice == entry.h %} selected{% endif %}>{{ choice }} {{ "row" if choice == 1 else "rows" }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="arrange-move-controls">
+          <button class="ui-button arrange-move" type="button" name="move" value="{{ tile.id }}:up" data-arrange-move="up" aria-label="Move up: {{ tile.title|ui_text }}"{% if loop.first %} disabled{% endif %}><span class="material-icons" aria-hidden="true">arrow_upward</span></button>
+          <button class="ui-button arrange-move" type="button" name="move" value="{{ tile.id }}:down" data-arrange-move="down" aria-label="Move down: {{ tile.title|ui_text }}"{% if loop.last %} disabled{% endif %}><span class="material-icons" aria-hidden="true">arrow_downward</span></button>
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+  </div>
+  <footer class="ui-modal-footer">
+    <button class="ui-button" type="button" data-dialog-close>Close</button>
+  </footer>
+</dialog>

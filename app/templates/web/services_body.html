@@ -1,0 +1,15 @@
+{% import "components/ui.html" as ui %}
+<div id="view-body" class="view-body">
+  {% call ui.page_heading("System → Services", "Service profile for the DMS container.") %}{{ ui.status_badge("concept-preview") }}{% endcall %}
+  <p class="text-muted">Preview: this view is not connected to a real DMS container. It cannot start, stop or toggle services. Service-profile changes require change sets and remain unverified until the gate passes.</p>
+  {% call ui.grid(["Service", "Description", "Default", "State"], "Service profile") %}
+    {% for item in definitions %}
+    <tr>
+      <th scope="row">{{ item.name|e }}</th>
+      <td>{{ item.description|e }}</td>
+      <td>{{ "Enabled" if item.default else "Disabled" }}</td>
+      <td>{{ ui.service_state(service_states.get(item.name)) }}</td>
+    </tr>
+    {% endfor %}
+  {% endcall %}
+</div>

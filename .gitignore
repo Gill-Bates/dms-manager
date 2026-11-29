@@ -1,0 +1,38 @@
+# Kiro
+/.kiro/*
+/.agents/*
+!/.agents/contracts/
+# Python caches
+__pycache__/
+/.hypothesis/*
+
+# Documentation build output and caches
+/site/
+/.cache/
+# Node dev tooling installs and Playwright output
+/node_modules/
+/test-results/
+/playwright-report/
+# Python environments and tool caches
+/.venv/
+.pytest_cache/
+.ruff_cache/
+# Local environment files; docker/mailserver.env stays versioned
+.env
+.env.*
+# Git worktrees created by workflow runs
+/.worktrees/
+# Root-level stdout report from the integration-gate usage command
+/report.json
+
+*.backup
+# Runtime database and the private initial administrator credential.
+/data/
+# Local dev stack of the maintainer, not part of the repository
+/docker/docker-compose-dev.yml
+# Bind-mount data of local compose stacks under docker/: certificates, secrets, mail and databases
+/docker/data/
+/docker/backups/
+/docker/config/
+/docker/bootstrap-secrets/
+/docker/dms-*/

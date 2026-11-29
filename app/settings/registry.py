@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+#
+# app/settings/registry.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Settings_Registry: the typed directory of all managed settings (Requirement 39.12, 45.1).
+
+Entries are addressed by Logical_Keys of the Canonical_Domain_Model. A key that is not listed here is
+rejected (Requirement 39.13). No entry names a DMS parameter, file or command; that translation belongs
+to the version-specific DMS_Adapter.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from enum import StrEnum
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.schemas.capabilities import Capability
+from app.schemas.domain import SettingScalar
+
+SCHEMA_VERSION = 1
+STAGE_PERMISSION = "config.stage"
+_MIN_DMS_VERSION = "17"
+
+_PLACEHOLDERS = {
+    "address": r"[a-z0-9._%+\-]{1,64}@[a-z0-9.\-]+",
+    "alias": r"@?[a-z0-9._%+\-]*@[a-z0-9.\-]+",
+    "domain": r"[a-z0-9.\-]+",
+    "pattern": r"\S{1,512}",
+}
+
+KEY_DOMAIN_EXISTS = "domain.<domain>.exists"
+KEY_MAILBOX_EXISTS = "mailbox.<address>.exists"
+KEY_MAILBOX_CREDENTIAL = "mailbox.<address>.password_hash"
+KEY_MAILBOX_QUOTA = "mailbox.<address>.quota"
+KEY_ALIAS_TARGETS = "alias.<alias>.targets"
+KEY_REGEX_ALIAS_TARGETS = "regex-alias.<pattern>.targets"
+KEY_METRICS_RAW_DAYS = "metrics.retention.raw_days"
+KEY_METRICS_AGGREGATE_DAYS = "metrics.retention.aggregate_days"
+# Read by the Manager itself; an apply stores them without a DMS step.
+MANAGER_INTERNAL_KEYS = frozenset({KEY_METRICS_RAW_DAYS, KEY_METRICS_AGGREGATE_DAYS})
+_TEMPLATE_PLACEHOLDER = re.compile(r"<([a-z]+)>")
+
+
+def logical_key(template: str, value: str) -> str:
+    """Fill the placeholder of a single-placeholder Logical_Key template such as ``mailbox.<address>.exists``."""
+    return _TEMPLATE_PLACEHOLDER.sub(lambda _: value, template, count=1)
+
+
+def template_value(template: str, key: str) -> str | None:
+    """The placeholder value when ``key`` is an instance of the single-placeholder ``template``, else None."""
+    head, tail = _TEMPLATE_PLACEHOLDER.split(template, maxsplit=1)[::2]
+    if len(key) > len(head) + len(tail) and key.startswith(head) and key.endswith(tail):
+        return key[len(head) : len(key) - len(tail)]
+    return None
+
+
+class SettingType(StrEnum):
+    BOOLEAN = "boolean"
+    INTEGER = "integer"
+    ENUM = "enum"
+    STRING = "string"
+    STRING_LIST = "string_list"
+
+
+class ApplyClass(StrEnum):
+    """Wirkungsweg of a setting or operation (Requirement 45.1)."""
+
+    RUNTIME_CHANGE = "runtime_change"
+    SERVICE_RELOAD = "service_reload"
+    CONTAINER_RECREATE = "container_recreate"
+    OPERATIONAL_ACTION = "operational_action"
+    UNSUPPORTED = "unsupported"
+
+
+class UnknownSettingError(KeyError):
+    """The key is not managed by the registry."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self.key = key
+
+
+class SettingValueError(ValueError):
+    """A value violates the definition of its setting."""
+
+    def __init__(self, key: str, reason: str) -> None:
+        super().__init__(f"{key}: {reason}")
+        self.key = key
+        self.reason = reason
+
+
+class Condition(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    key: str
+    equals: SettingScalar
+
+
+class Dependency(BaseModel):
+    """If ``when`` holds, ``requires`` must hold as well."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    when: Condition
+    requires: Condition
+    reason: str
+
+
+class DependencyViolation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    key: str
+    requires_key: str
+    reason: str
+
+
+class SettingDefinition(BaseModel):
+    """One managed setting; ``key`` is a Logical_Key or a template with ``<placeholder>`` segments."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    key: str
+    type: SettingType
+    description: str
+    default: SettingScalar | None = None
+    allowed_values: list[str] | None = None
+    minimum: int | None = None
+    maximum: int | None = None
+    max_length: int | None = None
+    dependencies: list[Dependency] = Field(default_factory=list)
+    required_permission: str = STAGE_PERMISSION
+    sensitive: bool = False
+    capabilities: list[Capability] = Field(default_factory=list)
+    apply_class: ApplyClass
+    readable_actual: bool
+    min_dms_version: str = _MIN_DMS_VERSION
+
+    @model_validator(mode="after")
+    def _consistent(self) -> SettingDefinition:
+        if self.type is SettingType.ENUM and not self.allowed_values:
+            raise ValueError(_ENUM_WITHOUT_VALUES)
+        if self.default is not None:
+            self.validate_value(self.default)
+        return self
+
+    def validate_value(self, value: object) -> SettingScalar:
+        """Return the value when it matches the definition, else raise SettingValueError."""
+        if self.type is SettingType.BOOLEAN:
+            return _expect(self.key, value, bool, "a boolean")
+        if self.type is SettingType.INTEGER:
+            number = _expect(self.key, value, int, "an integer")
+            if self.minimum is not None and number < self.minimum:
+                raise SettingValueError(self.key, f"must be at least {self.minimum}")
+            if self.maximum is not None and number > self.maximum:
+                raise SettingValueError(self.key, f"must be at most {self.maximum}")
+            return number
+        if self.type is SettingType.ENUM:
+            text = _expect(self.key, value, str, "a string")
+            if text not in (self.allowed_values or []):
+                raise SettingValueError(self.key, f"must be one of {', '.join(self.allowed_values or [])}")
+            return text
+        if self.type is SettingType.STRING:
+            text = _expect(self.key, value, str, "a string")
+            if not text or (self.max_length is not None and len(text) > self.max_length):
+                limit = "" if self.max_length is None else f" of at most {self.max_length} characters"
+                raise SettingValueError(self.key, f"must be a non-empty string{limit}")
+            return text
+        items = _expect(self.key, value, list, "a list of strings")
+        if not all(isinstance(item, str) and item for item in items):
+            raise SettingValueError(self.key, "must be a list of non-empty strings")
+        return items
+
+
+_ENUM_WITHOUT_VALUES = "an enum setting needs allowed_values"
+
+
+def _expect[T](key: str, value: object, expected: type[T], description: str) -> T:
+    # bool is a subclass of int: an integer setting must not accept True.
+    if not isinstance(value, expected) or (expected is int and isinstance(value, bool)):
+        raise SettingValueError(key, f"must be {description}")
+    return value
+
+
+def _template_pattern(template: str) -> re.Pattern[str]:
+    pieces: list[str] = []
+    position = 0
+    for match in _TEMPLATE_PLACEHOLDER.finditer(template):
+        pieces.append(re.escape(template[position : match.start()]))
+        pieces.append(f"(?P<{match.group(1)}>{_PLACEHOLDERS[match.group(1)]})")
+        position = match.end()
+    pieces.append(re.escape(template[position:]))
+    return re.compile("".join(pieces))
+
+
+class SettingsRegistry:
+    """Lookup, validation and dependency checks over a fixed set of definitions."""
+
+    def __init__(self, definitions: tuple[SettingDefinition, ...]) -> None:
+        keys = [definition.key for definition in definitions]
+        if len(set(keys)) != len(keys):
+            raise ValueError(_DUPLICATE_KEYS)
+        self._definitions = {definition.key: definition for definition in definitions}
+        self._templates = [
+            (_template_pattern(definition.key), definition)
+            for definition in definitions
+            if _TEMPLATE_PLACEHOLDER.search(definition.key)
+        ]
+
+    @property
+    def definitions(self) -> tuple[SettingDefinition, ...]:
+        return tuple(self._definitions.values())
+
+    def lookup(self, key: str) -> tuple[SettingDefinition, dict[str, str]]:
+        """Return the definition of a Logical_Key and the values of its placeholders."""
+        if key in self._definitions:
+            return self._definitions[key], {}
+        for pattern, definition in self._templates:
+            match = pattern.fullmatch(key)
+            if match:
+                return definition, match.groupdict()
+        raise UnknownSettingError(key)
+
+    def validate(self, key: str, value: object) -> SettingScalar:
+        """Validate a value for a Logical_Key; unmanaged keys are rejected (Requirement 39.13)."""
+        definition, _ = self.lookup(key)
+        return definition.validate_value(value)
+
+    def check_dependencies(self, values: Mapping[str, SettingScalar]) -> list[DependencyViolation]:
+        """Report violated dependencies of the given effective values (Requirement 40.5)."""
+        violations: list[DependencyViolation] = []
+        for key in values:
+            definition, _ = self.lookup(key)
+            for dependency in definition.dependencies:
+                if values.get(dependency.when.key, _MISSING) != dependency.when.equals:
+                    continue
+                if values.get(dependency.requires.key, _MISSING) != dependency.requires.equals:
+                    violations.append(
+                        DependencyViolation(key=key, requires_key=dependency.requires.key, reason=dependency.reason)
+                    )
+        return violations
+
+    def export_schema(self) -> dict[str, Any]:
+        """Machine-readable form for ``settings/settings-schema.json`` (Requirement 10.5)."""
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "title": "Settings_Schema",
+            "settings": [definition.model_dump(mode="json", exclude_none=True) for definition in self.definitions],
+        }
+
+
+_DUPLICATE_KEYS = "duplicate setting keys"
+_MISSING = object()
+
+
+def _service(name: str, purpose: str, *, default: bool, depends: list[Dependency] | None = None) -> SettingDefinition:
+    return SettingDefinition(
+        key=f"services.{name}.enabled",
+        type=SettingType.BOOLEAN,
+        description=f"Desired state of the {purpose} service.",
+        default=default,
+        dependencies=depends or [],
+        capabilities=[Capability.SERVICE_PROFILE],
+        apply_class=ApplyClass.CONTAINER_RECREATE,
+        readable_actual=False,
+    )
+
+
+def _requires_rspamd(key: str, reason: str) -> Dependency:
+    return Dependency(
+        when=Condition(key=key, equals=True),
+        requires=Condition(key="services.rspamd.enabled", equals=True),
+        reason=reason,
+    )
+
+
+SERVICE_DEFINITIONS: tuple[SettingDefinition, ...] = (
+    _service("rspamd", "Rspamd spam filter", default=True),
+    _service("opendkim", "OpenDKIM signing", default=False),
+    _service("opendmarc", "OpenDMARC verification", default=False),
+    _service("policyd_spf", "SPF policy", default=False),
+    _service("amavis", "Amavis content filter", default=False),
+    _service("spamassassin", "SpamAssassin", default=False),
+    _service("postgrey", "Postgrey greylisting", default=False),
+    _service("clamav", "ClamAV virus scanner", default=False),
+    _service("fail2ban", "Fail2ban", default=False),
+    _service("imap", "IMAP access", default=True),
+    _service("pop3", "POP3 access", default=False),
+    _service("managesieve", "ManageSieve", default=False),
+    _service("fetchmail", "Fetchmail", default=False),
+    _service("getmail", "Getmail", default=False),
+)
+
+DEFINITIONS: tuple[SettingDefinition, ...] = (
+    *SERVICE_DEFINITIONS,
+    SettingDefinition(
+        key="dkim.signing.engine",
+        type=SettingType.ENUM,
+        description="Component that signs outgoing mail with DKIM.",
+        default="rspamd",
+        allowed_values=["opendkim", "rspamd"],
+        dependencies=[
+            Dependency(
+                when=Condition(key="dkim.signing.engine", equals="opendkim"),
+                requires=Condition(key="services.opendkim.enabled", equals=True),
+                reason="DKIM signing by OpenDKIM needs the OpenDKIM service",
+            ),
+            Dependency(
+                when=Condition(key="dkim.signing.engine", equals="rspamd"),
+                requires=Condition(key="services.rspamd.enabled", equals=True),
+                reason="DKIM signing by Rspamd needs the Rspamd service",
+            ),
+        ],
+        capabilities=[Capability.SERVICE_PROFILE, Capability.DKIM_STATUS],
+        apply_class=ApplyClass.CONTAINER_RECREATE,
+        readable_actual=False,
+    ),
+    SettingDefinition(
+        key="spam.greylisting.enabled",
+        type=SettingType.BOOLEAN,
+        description="Greylisting of unknown senders by the spam filter.",
+        default=True,
+        dependencies=[_requires_rspamd("spam.greylisting.enabled", "greylisting is a function of Rspamd")],
+        capabilities=[Capability.RSPAMD],
+        apply_class=ApplyClass.CONTAINER_RECREATE,
+        readable_actual=True,
+    ),
+    SettingDefinition(
+        key="spam.learning.auto.enabled",
+        type=SettingType.BOOLEAN,
+        description=(
+            "Automatic spam learning. Off initially: the mail server learns into one database shared by all mailboxes."
+        ),
+        default=False,
+        dependencies=[_requires_rspamd("spam.learning.auto.enabled", "automatic learning is a function of Rspamd")],
+        capabilities=[Capability.RSPAMD],
+        apply_class=ApplyClass.CONTAINER_RECREATE,
+        readable_actual=False,
+    ),
+    SettingDefinition(
+        key=KEY_DOMAIN_EXISTS,
+        type=SettingType.BOOLEAN,
+        description="Whether a domain is managed; true creates it, false removes it.",
+        capabilities=[Capability.DOMAIN_LISTING],
+        apply_class=ApplyClass.RUNTIME_CHANGE,
+        readable_actual=False,
+    ),
+    SettingDefinition(
+        key=KEY_MAILBOX_EXISTS,
+        type=SettingType.BOOLEAN,
+        description="Whether a mailbox exists; true creates it, false removes it.",
+        capabilities=[Capability.MAILBOX_MANAGEMENT],
+        apply_class=ApplyClass.RUNTIME_CHANGE,
+        readable_actual=True,
+    ),
+    SettingDefinition(
+        key=KEY_MAILBOX_CREDENTIAL,
+        type=SettingType.STRING,
+        description="Target password hash of a mailbox; write-only, never shown in a diff or response.",
+        max_length=512,
+        sensitive=True,
+        capabilities=[Capability.CREDENTIAL_CHANGE],
+        apply_class=ApplyClass.RUNTIME_CHANGE,
+        readable_actual=False,
+    ),
+    SettingDefinition(
+        key=KEY_MAILBOX_QUOTA,
+        type=SettingType.INTEGER,
+        description="Target quota of a mailbox in bytes; 0 means no limit.",
+        default=0,
+        minimum=0,
+        capabilities=[Capability.QUOTA_TARGET],
+        apply_class=ApplyClass.RUNTIME_CHANGE,
+        readable_actual=True,
+    ),
+    SettingDefinition(
+        key=KEY_ALIAS_TARGETS,
+        type=SettingType.STRING_LIST,
+        description="Target addresses of an alias, forwarding or catch-all (@domain); an empty list removes it.",
+        capabilities=[Capability.ALIAS_MANAGEMENT],
+        apply_class=ApplyClass.RUNTIME_CHANGE,
+        readable_actual=True,
+    ),
+    SettingDefinition(
+        key=KEY_REGEX_ALIAS_TARGETS,
+        type=SettingType.STRING_LIST,
+        description="Target addresses of a regular-expression alias; an empty list removes it.",
+        capabilities=[Capability.ALIAS_MANAGEMENT],
+        apply_class=ApplyClass.RUNTIME_CHANGE,
+        readable_actual=True,
+    ),
+    SettingDefinition(
+        key=KEY_METRICS_RAW_DAYS,
+        type=SettingType.INTEGER,
+        description=(
+            "Days the Manager keeps raw dashboard samples (30 d range reads them); "
+            "applied at the next hourly maintenance."
+        ),
+        default=30,
+        minimum=30,
+        maximum=366,
+        required_permission="settings.manage",
+        apply_class=ApplyClass.RUNTIME_CHANGE,
+        readable_actual=False,
+    ),
+    SettingDefinition(
+        key=KEY_METRICS_AGGREGATE_DAYS,
+        type=SettingType.INTEGER,
+        description=(
+            "Days the Manager keeps hourly and daily aggregates (1 y range); applied at the next hourly maintenance."
+        ),
+        default=366,
+        minimum=366,
+        maximum=1830,
+        required_permission="settings.manage",
+        apply_class=ApplyClass.RUNTIME_CHANGE,
+        readable_actual=False,
+    ),
+)
+
+
+def default_registry() -> SettingsRegistry:
+    """The registry of all settings the application manages."""
+    return SettingsRegistry(DEFINITIONS)

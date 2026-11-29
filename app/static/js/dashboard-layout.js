@@ -1,0 +1,657 @@
+//
+// app/static/js/dashboard-layout.js
+// Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+//
+
+// Per-user dashboard editing: GridStack pointers, a keyboard editor, and explicit save or cancel.
+"use strict";
+(function initializeDashboardLayout(root) {
+	const GRID_COLUMNS = 12;
+	const CELL_HEIGHT = 224;
+	const GRID_MARGIN = 8;
+	const METRIC_REFRESH_MS = 15000;
+	const PARK_ROW = 10000;
+	const MAX_LAYOUT_ROW = 1000;
+	const MIN_POINTER_GRID_WIDTH = 768;
+	const MIN_VIEW_CELL_HEIGHT = 160;
+
+	function flow(entries) {
+		let x = 0;
+		let y = 0;
+		let rowHeight = 0;
+		return entries.map((entry) => {
+			if (x + entry.w > GRID_COLUMNS) {
+				x = 0;
+				y += rowHeight;
+				rowHeight = 0;
+			}
+			const placement = { id: entry.id, x, y, w: entry.w, h: entry.h, hidden: Boolean(entry.hidden) };
+			if (!entry.hidden) {
+				x += entry.w;
+				rowHeight = Math.max(rowHeight, entry.h);
+			}
+			return placement;
+		});
+	}
+
+	function move(entries, id, direction) {
+		const result = entries.slice();
+		const position = result.findIndex((entry) => entry.id === id);
+		const target = position + (direction === "up" ? -1 : 1);
+		if (position < 0 || target < 0 || target >= result.length) {
+			return result;
+		}
+		[result[position], result[target]] = [result[target], result[position]];
+		return result;
+	}
+
+	root.DmsDashboardLayout = { flow, move, GRID_COLUMNS };
+	const doc = root.document;
+	if (!doc || !doc.body) {
+		return;
+	}
+
+	const gridElement = doc.getElementById("dashboard-grid");
+	const editor = doc.getElementById("arrange-form");
+	const editButton = doc.querySelector("[data-dashboard-edit]");
+	const widgetButton = doc.querySelector("[data-dashboard-widgets]");
+	const resetButton = doc.querySelector("[data-dashboard-reset]");
+	const cancelButton = doc.querySelector("[data-dashboard-cancel]");
+	const doneButton = doc.querySelector("[data-dashboard-done]");
+	const widgetDialog = doc.getElementById("dashboard-widgets");
+	const status = doc.querySelector("[data-dashboard-status]");
+	const editingLabel = doc.querySelector("[data-dashboard-editing]");
+	if (!gridElement || !editor) {
+		return;
+	}
+	const MAX_TILE_ROWS = Number(gridElement.dataset.maxTileRows);
+
+	const slots = [...gridElement.querySelectorAll(":scope > .grid-stack-item")];
+	const byId = new Map(slots.map((slot) => [slot.dataset.tileSlot, slot]));
+	const tileOrder = slots.map((slot) => slot.dataset.tileSlot);
+	const defaults = new Map(slots.map((slot) => [slot.dataset.tileSlot, {
+		id: slot.dataset.tileSlot,
+		x: Number(slot.dataset.defaultX),
+		y: Number(slot.dataset.defaultY),
+		w: Number(slot.dataset.defaultW),
+		h: Number(slot.dataset.defaultH),
+		hidden: false,
+	}]));
+	let grid;
+	let savedLayout = [];
+	let draft = new Map();
+	let editing = false;
+	let applyingLayout = false;
+	let saving = false;
+	let resetRequested = false;
+	let fitting = false;
+	let stacked = false;
+	let fitFrame = 0;
+	const fitRows = new Map();
+
+	function announce(message) {
+		if (status) {
+			status.textContent = message;
+		}
+	}
+
+	function compare(a, b) {
+		return a.y - b.y || a.x - b.x || Number(a.hidden) - Number(b.hidden) || tileOrder.indexOf(a.id) - tileOrder.indexOf(b.id);
+	}
+
+	function orderedLayout() {
+		return [...draft.values()].sort(compare).map((entry) => ({ ...entry }));
+	}
+
+	function visualPosition(entry) {
+		return { x: entry.x, y: entry.y, w: entry.w, h: entry.h };
+	}
+
+	function applyLayout(entries) {
+		const normalized = new Map(tileOrder.map((id) => [id, { ...defaults.get(id) }]));
+		for (const candidate of entries) {
+			const base = normalized.get(candidate.id);
+			if (!base) {
+				continue;
+			}
+			const values = [candidate.x, candidate.y, candidate.w, candidate.h];
+			if (!values.every(Number.isInteger) || candidate.x < 0 || candidate.y < 0 || candidate.w < 1 || candidate.w > GRID_COLUMNS || candidate.h < 1 || candidate.h > MAX_TILE_ROWS) {
+				continue;
+			}
+			base.x = candidate.x;
+			base.y = candidate.y;
+			base.w = candidate.w;
+			base.h = candidate.h;
+			base.hidden = Boolean(candidate.hidden);
+		}
+		draft = normalized;
+		applyingLayout = true;
+		grid.batchUpdate();
+		try {
+			for (let index = 0; index < tileOrder.length; index += 1) {
+				const entry = draft.get(tileOrder[index]);
+				const slot = byId.get(entry.id);
+				if (slot.gridstackNode) {
+					grid.update(slot, { x: 0, y: PARK_ROW + index * MAX_TILE_ROWS, w: 1, h: 1 });
+				} else if (!entry.hidden) {
+					slot.hidden = false;
+					grid.makeWidget(slot, { x: 0, y: PARK_ROW + index * MAX_TILE_ROWS, w: 1, h: 1, id: entry.id });
+				}
+			}
+			for (const entry of orderedLayout()) {
+				const slot = byId.get(entry.id);
+				if (entry.hidden) {
+					if (slot.gridstackNode) {
+						grid.removeWidget(slot, false, false);
+					}
+					slot.hidden = true;
+					continue;
+				}
+				slot.hidden = false;
+				grid.update(slot, visualPosition(entry));
+			}
+		} finally {
+			grid.batchUpdate(false);
+			applyingLayout = false;
+		}
+		if (stacked) {
+			orderedLayout().forEach((entry, index) => {
+				const slot = byId.get(entry.id);
+				const position = gridElement.children[index];
+				if (position !== slot) {
+					gridElement.insertBefore(slot, position || null);
+				}
+			});
+		}
+		refreshEditor();
+		scheduleFit();
+	}
+
+	function syncDraftFromGrid() {
+		if (!grid || stacked) {
+			return;
+		}
+		for (const slot of grid.getGridItems()) {
+			const id = slot.dataset.tileSlot;
+			const node = slot.gridstackNode;
+			const previous = draft.get(id);
+			if (previous && node) {
+				const h = fitRows.get(id) === node.h ? previous.h : node.h;
+			draft.set(id, {
+				...previous,
+				x: node.x,
+				y: editing ? node.y : previous.y,
+				w: node.w,
+				h: editing ? h : previous.h,
+				hidden: false,
+			});
+			}
+		}
+	}
+
+	function requiredRows(slot) {
+		const tile = slot.querySelector(".tile");
+		const content = slot.querySelector(".grid-stack-item-content");
+		if (!tile || !content) {
+			return 1;
+		}
+		const saved = ["position", "width", "height", "flex", "transition"].map((name) => [
+			name,
+			content.style.getPropertyValue(name),
+			content.style.getPropertyPriority(name),
+		]);
+		const width = content.getBoundingClientRect().width;
+		try {
+			content.style.setProperty("transition", "none", "important");
+			content.style.setProperty("position", "absolute", "important");
+			content.style.setProperty("width", `${width}px`, "important");
+			content.style.setProperty("height", "auto", "important");
+			content.style.setProperty("flex", "0 0 auto", "important");
+			tile.style.height = "auto";
+			tile.style.minHeight = "0";
+			tile.style.flexShrink = "0";
+			const height = Math.ceil(tile.getBoundingClientRect().height);
+			return Math.min(MAX_TILE_ROWS, Math.max(1, Math.ceil((height + GRID_MARGIN * 2) / CELL_HEIGHT)));
+		} finally {
+			for (const [name, value, priority] of saved) {
+				if (value) content.style.setProperty(name, value, priority);
+				else content.style.removeProperty(name);
+			}
+			for (const name of ["height", "min-height", "flex-shrink"]) {
+				tile.style.removeProperty(name);
+			}
+			for (const element of [content, tile]) {
+				if (!element.getAttribute("style")) {
+					element.removeAttribute("style");
+				}
+			}
+		}
+	}
+
+	function fitLayout() {
+		if (!grid || fitting || stacked) {
+			return;
+		}
+		fitting = true;
+		grid.batchUpdate();
+		try {
+			const slots = grid.getGridItems();
+			for (const slot of slots) {
+				const entry = draft.get(slot.dataset.tileSlot);
+				if (!entry || !slot.gridstackNode) {
+					continue;
+				}
+				const needed = requiredRows(slot);
+				const h = editing ? Math.max(entry.h, needed) : needed;
+				fitRows.set(entry.id, h);
+				if (slot.gridstackNode.h !== h) {
+					grid.update(slot, { h });
+				}
+			}
+			if (!editing) {
+				grid.compact("list");
+				fitViewport(slots);
+			}
+		} finally {
+			grid.batchUpdate(false);
+			fitting = false;
+		}
+		syncDraftFromGrid();
+		if (editing) {
+			refreshEditor();
+		}
+	}
+
+	function fitViewport(slots) {
+		const content = doc.querySelector(".page-content");
+		if (!content || !slots.length) {
+			return;
+		}
+		const gridRect = gridElement.getBoundingClientRect();
+		const contentRect = content.getBoundingClientRect();
+		const bottomPadding = Number.parseFloat(root.getComputedStyle(content).paddingBottom) || 0;
+		const available = content.clientHeight - (gridRect.top - contentRect.top) - bottomPadding;
+		const visibleRows = slots.filter((slot) => !slot.hidden).map((slot) => {
+			const node = slot.gridstackNode;
+			return node ? node.y + node.h : 0;
+		});
+		const rows = visibleRows.length ? Math.max(...visibleRows) : 0;
+		if (!rows || available <= 0) {
+			return;
+		}
+		const target = Math.floor((available - GRID_MARGIN * 2) / rows) - GRID_MARGIN;
+		if (target < CELL_HEIGHT && target >= MIN_VIEW_CELL_HEIGHT) {
+			grid.cellHeight(target);
+			gridElement.style.setProperty("--dashboard-cell-height", `${target}px`);
+		} else {
+			grid.cellHeight(CELL_HEIGHT);
+			gridElement.style.removeProperty("--dashboard-cell-height");
+			if (!gridElement.getAttribute("style")) {
+				gridElement.removeAttribute("style");
+			}
+		}
+		grid.batchUpdate();
+		try {
+			for (const slot of slots) {
+				const node = slot.gridstackNode;
+				if (!node || slot.hidden) {
+					continue;
+				}
+				const needed = requiredRows(slot);
+				if (node.h < needed) {
+					fitRows.set(slot.dataset.tileSlot, needed);
+					grid.update(slot, { h: needed });
+				}
+			}
+			grid.compact("list");
+		} finally {
+			grid.batchUpdate(false);
+		}
+	}
+
+	function scheduleFit() {
+		if (fitFrame) {
+			return;
+		}
+		fitFrame = root.requestAnimationFrame(() => {
+			fitFrame = 0;
+			updatePointerMode();
+			fitLayout();
+		});
+	}
+
+	function updatePointerMode() {
+		if (!grid) {
+			return;
+		}
+		stacked = gridElement.clientWidth < MIN_POINTER_GRID_WIDTH;
+		gridElement.classList.toggle("dashboard-grid-stacked", stacked);
+		const pointerEditing = editing && !stacked;
+		grid.enableMove(pointerEditing);
+		grid.enableResize(pointerEditing);
+		for (const handle of gridElement.querySelectorAll("[data-dashboard-drag-handle]")) {
+			handle.hidden = !pointerEditing;
+		}
+		widgetDialog.querySelector("[data-dashboard-pointer-hint]").hidden = pointerEditing;
+		if (editing) {
+			announce(pointerEditing ? "Drag a tile by its grip to move it and drag its lower right corner to resize it." : "Use Edit widgets to arrange tiles at this width.");
+		}
+	}
+
+	function refreshMoveButtons() {
+		const rows = [...editor.querySelectorAll("[data-arrange-row]")];
+		rows.forEach((row, index) => {
+			row.querySelector('[data-arrange-move="up"]').disabled = index === 0;
+			row.querySelector('[data-arrange-move="down"]').disabled = index === rows.length - 1;
+		});
+	}
+
+	function refreshEditor() {
+		const rowById = new Map([...editor.querySelectorAll("[data-arrange-row]")].map((row) => [row.dataset.arrangeRow, row]));
+		let position = editor.firstElementChild;
+		for (const entry of orderedLayout()) {
+			const row = rowById.get(entry.id);
+			if (!row) {
+				continue;
+			}
+			row.querySelector("[data-arrange-visible]").checked = !entry.hidden;
+			row.querySelector("[data-arrange-width]").value = String(entry.w);
+			row.querySelector("[data-arrange-height]").value = String(entry.h);
+			if (position !== row) {
+				editor.insertBefore(row, position);
+			}
+			position = row.nextElementSibling;
+		}
+		refreshMoveButtons();
+	}
+
+	function setEditing(value) {
+		if (value) {
+			applyLayout(savedLayout);
+		}
+		editing = value;
+		if (value) {
+			resetRequested = false;
+		}
+		gridElement.classList.toggle("dashboard-grid-editing", value);
+		updatePointerMode();
+		editButton.hidden = value;
+		editingLabel.hidden = !value;
+		widgetButton.hidden = !value;
+		resetButton.hidden = !value;
+		cancelButton.hidden = !value;
+		doneButton.hidden = !value;
+		if (value) {
+			doneButton.focus();
+		} else {
+			editButton.focus();
+		}
+	}
+
+	function keyboardMove(id, direction) {
+		resetRequested = false;
+		const shifted = move(orderedLayout(), id, direction);
+		applyLayout(flow(shifted));
+		const row = editor.querySelector(`[data-arrange-row="${CSS.escape(id)}"]`);
+		const preferred = row.querySelector(`[data-arrange-move="${direction}"]`);
+		const fallback = row.querySelector(`[data-arrange-move="${direction === "up" ? "down" : "up"}"]`);
+		(preferred.disabled ? fallback : preferred).focus();
+		announce(`Moved ${row.querySelector(".arrange-title").textContent.trim()}. Select Done to save the layout.`);
+	}
+
+	function defaultLayout() {
+		return tileOrder.map((id) => ({ ...defaults.get(id) }));
+	}
+
+	function resetDraft() {
+		applyLayout(defaultLayout());
+		resetRequested = true;
+		announce("The default layout is restored in this editing session. Select Done to save it.");
+	}
+
+	function currentLayout() {
+		syncDraftFromGrid();
+		return tileOrder.map((id) => ({ ...draft.get(id) }));
+	}
+
+	async function saveLayout() {
+		const layout = currentLayout();
+		const resetting = resetRequested;
+		const invalid = layout.find((entry) => entry.y + entry.h > MAX_LAYOUT_ROW);
+		if (invalid) {
+			announce(`Could not save the layout: ${invalid.id} extends beyond the supported dashboard area.`);
+			return;
+		}
+		saving = true;
+		doneButton.disabled = true;
+		announce("Saving dashboard layout.");
+		const csrf = { "X-CSRF-Token": root.dmsCsrfToken?.() ?? "" };
+		try {
+			const response = await root.fetch(editor.dataset.layoutUrl, {
+				method: resetting ? "DELETE" : "PUT",
+				credentials: "same-origin",
+				headers: resetting ? csrf : { "Content-Type": "application/json", ...csrf },
+				...(resetting ? {} : { body: JSON.stringify({ version: Number(editor.dataset.layoutVersion), layout }) }),
+			});
+			if (!response.ok) {
+				let detail = `Request failed with status ${response.status}.`;
+				try {
+					const payload = await response.json();
+					detail = typeof payload.message === "string" ? payload.message : detail;
+				} catch {
+					// Keep the status code when the server returned a non-JSON error.
+				}
+				throw new Error(detail);
+			}
+			savedLayout = resetting ? defaultLayout() : (await response.json()).layout.map((entry) => ({ ...entry }));
+			applyLayout(savedLayout);
+			resetRequested = false;
+			setEditing(false);
+			announce(resetting ? "Default layout restored." : "Dashboard layout saved.");
+		} catch (error) {
+			announce(`The layout could not be saved. ${error.message} Correct the layout and retry.`);
+		} finally {
+			saving = false;
+			doneButton.disabled = false;
+		}
+	}
+
+	function cancelEditing() {
+		if (saving) {
+			return;
+		}
+		if (widgetDialog?.open) {
+			widgetDialog.close();
+		}
+		applyLayout(savedLayout);
+		resetRequested = false;
+		setEditing(false);
+		announce("Unsaved dashboard changes discarded.");
+	}
+
+	function controlChanged(event) {
+		const row = event.target.closest("[data-arrange-row]");
+		if (!row) {
+			return;
+		}
+		const old = draft.get(row.dataset.arrangeRow);
+		if (!old) {
+			return;
+		}
+		const checkbox = event.target.closest("[data-arrange-visible]");
+		const width = event.target.closest("[data-arrange-width]");
+		const height = event.target.closest("[data-arrange-height]");
+		if (checkbox) {
+			draft.set(old.id, { ...old, hidden: !checkbox.checked });
+		} else if (width || height) {
+			const key = width ? "w" : "h";
+			const value = Number(event.target.value);
+			if (!Number.isInteger(value) || value < 1 || value > (width ? GRID_COLUMNS : MAX_TILE_ROWS)) {
+				return;
+			}
+			draft.set(old.id, { ...old, [key]: value });
+		}
+		applyLayout(orderedLayout());
+		announce(`${row.querySelector(".arrange-title").textContent.trim()} updated. Select Done to save the layout.`);
+	}
+
+	function initialize() {
+		savedLayout = slots.map((slot) => ({
+			id: slot.dataset.tileSlot,
+			x: Number(slot.getAttribute("gs-x")),
+			y: Number(slot.getAttribute("gs-y")),
+			w: Number(slot.getAttribute("gs-w")),
+			h: Number(slot.getAttribute("gs-h")),
+			hidden: slot.hasAttribute("hidden"),
+		}));
+		for (const slot of slots) {
+			slot.hidden = false;
+		}
+		// Bootstrap gutters distort GridStack's temporary 1px probe used to calculate pointer coordinates.
+		gridElement.classList.remove("row", "g-3");
+		gridElement.classList.add("grid-stack");
+		grid = root.GridStack.init({
+			column: GRID_COLUMNS,
+			cellHeight: CELL_HEIGHT,
+			margin: GRID_MARGIN,
+			mode: "float",
+			animate: false,
+			disableDrag: true,
+			disableResize: true,
+			alwaysShowResizeHandle: true,
+			handle: "[data-dashboard-drag-handle]",
+		}, gridElement);
+		grid.on("change", () => {
+			if (editing && !applyingLayout && !fitting && !stacked) {
+				resetRequested = false;
+				syncDraftFromGrid();
+				refreshEditor();
+			}
+		});
+		grid.on("dragstop", () => {
+			resetRequested = false;
+			syncDraftFromGrid();
+		});
+		grid.on("resizestop", (event, slot) => {
+			resetRequested = false;
+			const target = slot?.dataset?.tileSlot ? slot : event.target?.closest?.(".grid-stack-item");
+			const entry = target && draft.get(target.dataset.tileSlot);
+			if (entry?.hidden === false && target.gridstackNode) {
+				draft.set(entry.id, { ...entry, h: target.gridstackNode.h });
+				fitRows.delete(entry.id);
+			}
+			syncDraftFromGrid();
+			scheduleFit();
+		});
+		applyLayout(savedLayout);
+		editButton.hidden = false;
+		if (root.ResizeObserver) {
+			new root.ResizeObserver(scheduleFit).observe(gridElement);
+		}
+		const contentObserver = new root.MutationObserver((mutations) => {
+			const tileContentChanged = mutations.some((mutation) => {
+				if (mutation.type === "characterData") {
+					return Boolean(mutation.target.parentElement?.closest(".tile"));
+				}
+				return Boolean(mutation.target.closest(".tile"));
+			});
+			if (tileContentChanged) {
+				scheduleFit();
+			}
+		});
+		for (const slot of slots) {
+			contentObserver.observe(slot, { subtree: true, childList: true, characterData: true });
+		}
+		editButton.addEventListener("click", () => setEditing(true));
+		resetButton.addEventListener("click", resetDraft);
+		cancelButton.addEventListener("click", cancelEditing);
+		doneButton.addEventListener("click", saveLayout);
+		editor.addEventListener("change", controlChanged);
+		editor.addEventListener("click", (event) => {
+			const button = event.target.closest("[data-arrange-move]");
+			if (button && !button.disabled) {
+				keyboardMove(button.closest("[data-arrange-row]").dataset.arrangeRow, button.dataset.arrangeMove);
+			}
+		});
+		doc.addEventListener("keydown", (event) => {
+			if (!editing || event.key !== "Escape" || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || widgetDialog.open || event.target.closest?.("input, select, textarea, [contenteditable]")) {
+				return;
+			}
+			event.preventDefault();
+			cancelEditing();
+		});
+	}
+
+	// Without GridStack the widget dialog is the only editor and every change is saved at once.
+	function initializeWithoutGrid() {
+		widgetButton.hidden = false;
+		async function saveRows() {
+			const rows = [...editor.querySelectorAll("[data-arrange-row]")];
+			const layout = flow(rows.map((row) => ({
+				id: row.dataset.arrangeRow,
+				w: Number(row.querySelector("[data-arrange-width]").value),
+				h: Number(row.querySelector("[data-arrange-height]").value),
+				hidden: !row.querySelector("[data-arrange-visible]").checked,
+			})));
+			let response;
+			try {
+				response = await root.fetch(editor.dataset.layoutUrl, {
+					method: "PUT",
+					credentials: "same-origin",
+					headers: { "Content-Type": "application/json", "X-CSRF-Token": root.dmsCsrfToken?.() ?? "" },
+					body: JSON.stringify({ version: Number(editor.dataset.layoutVersion), layout }),
+				});
+			} catch {
+				announce("The layout could not be saved because the server cannot be reached. Retry the change.");
+				return;
+			}
+			if (!response.ok) {
+				announce("The layout could not be saved. Correct the layout and retry.");
+				return;
+			}
+			for (const entry of layout) {
+				const slot = byId.get(entry.id);
+				slot.hidden = entry.hidden;
+				slot.className = slot.className.replace(/col-lg-\d+/, `col-lg-${entry.w}`);
+				gridElement.append(slot);
+			}
+			refreshMoveButtons();
+			announce("Dashboard layout saved.");
+		}
+		editor.addEventListener("change", () => void saveRows());
+		editor.addEventListener("click", (event) => {
+			const button = event.target.closest("[data-arrange-move]");
+			if (!button || button.disabled) {
+				return;
+			}
+			const row = button.closest("[data-arrange-row]");
+			const up = button.dataset.arrangeMove === "up";
+			const sibling = up ? row.previousElementSibling : row.nextElementSibling;
+			if (sibling) {
+				if (up) {
+					sibling.before(row);
+				} else {
+					sibling.after(row);
+				}
+			}
+			refreshMoveButtons();
+			const other = row.querySelector(`[data-arrange-move="${up ? "down" : "up"}"]`);
+			(button.disabled ? other : button).focus();
+			void saveRows();
+		});
+		refreshMoveButtons();
+	}
+
+	function startMetricRefresh() {
+		const live = root.DmsLive && root.DmsLive.client;
+		if (live) {
+			live.every(METRIC_REFRESH_MS, () => doc.body.dispatchEvent(new root.CustomEvent("dms-dashboard-poll")));
+		}
+	}
+	if (root.GridStack) {
+		initialize();
+	} else {
+		initializeWithoutGrid();
+	}
+	startMetricRefresh();
+})(typeof window === "undefined" ? globalThis : window);

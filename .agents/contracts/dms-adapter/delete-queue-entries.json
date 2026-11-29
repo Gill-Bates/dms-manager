@@ -1,0 +1,70 @@
+{
+  "apply_class": "unsupported",
+  "capabilities": [
+    "mail_queue"
+  ],
+  "classification": "operational_action",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": false,
+  "min_dms_version": "17",
+  "name": "delete-queue-entries",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "entry_ids": {
+        "items": {
+          "pattern": "^[A-Za-z0-9]{1,32}$",
+          "type": "string"
+        },
+        "maxItems": 500,
+        "minItems": 1,
+        "title": "Entry Ids",
+        "type": "array"
+      }
+    },
+    "required": [
+      "entry_ids"
+    ],
+    "title": "QueueEntriesParams",
+    "type": "object"
+  },
+  "required_role": "operator",
+  "result": {
+    "description": "Result of a changing operation without payload.",
+    "properties": {
+      "applied": {
+        "title": "Applied",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "applied"
+    ],
+    "title": "Acknowledged",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution",
+    "separate permission check and confirmation before execution",
+    "no integration channel without a container socket is proven; the operation reports unsupported"
+  ],
+  "semantics": "Delete entries of the mail queue.",
+  "timeout_seconds": 30
+}

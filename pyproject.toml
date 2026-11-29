@@ -1,0 +1,116 @@
+[project]
+name = "dms-manager"
+version = "0.1.0"
+requires-python = ">=3.14"
+license = "Apache-2.0"
+# Runtime dependencies in fixed versions. Purpose and delimitation from the standard library: docs/licenses.md.
+dependencies = [
+    "gillbates-logging",
+    "gillbates-shutdown-handler",
+    "cryptography==50.0.2",
+    "dnspython==2.9.2",
+    "fastapi==0.165.0",
+    "jinja2==3.1.6",
+    "passlib==1.9.5",
+    "pydantic==2.14.4",
+    "uvicorn==0.55.0",
+]
+[dependency-groups]
+# Development toolchain, pinned on purpose; none of it ships in the runtime image.
+dev = [
+    "httpx2==2.16.2",
+    "hypothesis==6.170.23",
+    "pytest==9.2.0",
+    "pytest-xdist==3.8.0",
+    "pyyaml==6.0.4",
+    "ruff==0.17.6",
+]
+docs = [
+    "zensical==0.1.4",
+]
+# Same pin as the runtime dependency: the gate container installs only this group (`uv sync --only-group integration-gate`).
+integration-gate = ["passlib==1.9.5"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["dms_integration: runs against the official DMS image; select with -m dms_integration; locally start through tools/run-limited.sh, CI runs it directly"]
+# The real-image tests are opt-in: select them with -m dms_integration (a later -m replaces this one).
+addopts = "-m 'not dms_integration'"
+pythonpath = [".", "tools"]
+
+# --------------------------------------------------------------------------- #
+# Ruff: lint (with the Bandit rule family "S") and format for every Python file
+# --------------------------------------------------------------------------- #
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+extend-exclude = ["app/static/vendor", ".worktrees"]
+
+[tool.ruff.lint]
+select = [
+    "A",     # builtins shadowing
+    "ARG",   # unused arguments
+    "ASYNC", # blocking calls inside async def
+    "B",     # bugbear
+    "BLE",   # blind except
+    "C4",    # comprehensions
+    "DTZ",   # naive datetimes
+    "E",     # pycodestyle errors
+    "ERA",   # commented-out code
+    "F",     # pyflakes
+    "FURB",  # modern stdlib idioms
+    "G",     # logging format
+    "I",     # import sorting
+    "ISC",   # implicit string concatenation
+    "LOG",   # logging misuse
+    "N",     # pep8-naming
+    "PERF",  # performance traps
+    "PIE",   # misc lints
+    "PL",    # pylint subset
+    "PTH",   # pathlib
+    "RET",   # return simplifications
+    "RSE",   # raise cleanups
+    "RUF",   # ruff-specific
+    "S",     # bandit
+    "SIM",   # simplifications
+    "SLF",   # private member access
+    "T20",   # stray print()
+    "TRY",   # exception antipatterns
+    "UP",    # pyupgrade
+    "W",     # pycodestyle warnings
+]
+ignore = [
+    "ISC001",  # formatter-owned
+    "RUF001",  # German text uses typographic characters
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's dependency markers in defaults are the framework contract, not mutable defaults.
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.File",
+    "fastapi.Form",
+    "fastapi.Security",
+    "fastapi.Header",
+    "fastapi.Cookie",
+    "fastapi.Body",
+    "fastapi.Path",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Assertions are the direct contract checks in pytest cases.
+"tests/**/*.py" = ["S101"]
+# Repository tooling writes to stdout.
+"tools/*.py" = ["T20"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.uv.sources]
+gillbates-logging = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/logging", rev = "gillbates-logging-v0.10.0" }
+gillbates-shutdown-handler = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/shutdown-handler", rev = "gillbates-shutdown-handler-v0.10.0" }

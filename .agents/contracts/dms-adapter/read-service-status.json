@@ -1,0 +1,67 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "service_status"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-service-status",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "ServiceState": {
+        "properties": {
+          "service": {
+            "title": "Service",
+            "type": "string"
+          },
+          "state": {
+            "pattern": "^(active|inactive|unknown)$",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "state"
+        ],
+        "title": "ServiceState",
+        "type": "object"
+      }
+    },
+    "items": {
+      "$ref": "#/$defs/ServiceState"
+    },
+    "type": "array"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Report the operational state of each managed service; an unobserved service is unknown.",
+  "timeout_seconds": 15
+}

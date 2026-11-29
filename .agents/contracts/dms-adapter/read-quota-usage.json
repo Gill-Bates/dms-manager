@@ -1,0 +1,79 @@
+{
+  "apply_class": "unsupported",
+  "capabilities": [
+    "quota_usage"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-quota-usage",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "address": {
+        "maxLength": 254,
+        "pattern": "^[a-z0-9._%+\\-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+        "title": "Address",
+        "type": "string"
+      }
+    },
+    "required": [
+      "address"
+    ],
+    "title": "AddressParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "properties": {
+      "address": {
+        "maxLength": 254,
+        "pattern": "^[a-z0-9._%+\\-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+        "title": "Address",
+        "type": "string"
+      },
+      "used_bytes": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Used Bytes"
+      }
+    },
+    "required": [
+      "address",
+      "used_bytes"
+    ],
+    "title": "QuotaUsage",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution",
+    "no integration channel without a container socket is proven; the operation reports unsupported"
+  ],
+  "semantics": "Read the used quota of a mailbox.",
+  "timeout_seconds": 30
+}

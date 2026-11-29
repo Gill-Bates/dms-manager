@@ -1,0 +1,258 @@
+# .github/workflows/docs-build.yml
+# Builds the Zensical site and publishes it to GitHub Pages.
+# Related workflows: none.
+name: docs-build
+run-name: docs-build-${{ github.run_number }}
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/docs-build.yml
+      - LICENSE
+      - docs/**
+      - pyproject.toml
+      - uv.lock
+      - zensical.toml
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/docs-build.yml
+      - LICENSE
+      - docs/**
+      - pyproject.toml
+      - uv.lock
+      - zensical.toml
+  workflow_dispatch:
+  schedule:
+    - cron: "23 7 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\nPIP_CACHE_DIR=%s/pip-cache\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: repo/pyproject.toml
+
+      - name: Install the docs dependency group
+        working-directory: repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/docs-venv"
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --upgrade "pip>=25.1"
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --group pyproject.toml:docs
+
+      - name: Check installed dependencies
+        working-directory: repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip check
+
+      - name: Prepare isolated site source
+        working-directory: repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zensical-source"
+          cp -a zensical.toml docs "$RUNNER_TEMP/zensical-source/"
+          cp LICENSE "$RUNNER_TEMP/zensical-source/docs/LICENSE"
+
+      - name: Build and smoke-check the site
+        id: site_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/zensical-source"
+          test -s docs/index.md
+          test -s docs/inventory.md
+          test -s docs/licenses.md
+          "$RUNNER_TEMP/docs-venv/bin/zensical" build --config-file zensical.toml --strict --clean
+          test -s site/index.html
+          test -s site/inventory/index.html
+          test -s site/licenses/index.html
+          test -s site/stylesheets/extra.css
+
+      - name: Check generated links
+        id: link_check
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          # Exclude a rate-limited badge host and this site's URL before first publication.
+          args: >-
+            --verbose --no-progress
+            --exclude https://img.shields.io/
+            --exclude https://gill-bates.github.io/dms-manager/
+            "./site/**/*.html"
+          fail: true
+          failIfEmpty: true
+          format: markdown
+          jobSummary: false
+          lycheeVersion: v0.24.2
+          output: ${{ runner.temp }}/lychee-results.md
+          workingDirectory: ${{ runner.temp }}/zensical-source
+
+      - name: Summarize site gates
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.site_build.outcome }}
+          LINK_OUTCOME: ${{ steps.link_check.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'Zensical build: %s\nGenerated link check: %s\n' \
+            "$BUILD_OUTCOME" "$LINK_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Pages artifact
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/zensical-source/site
+
+  security-scan:
+    # The dependency scan is independent from the build; both must pass before publication.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\nPIP_CACHE_DIR=%s/pip-cache\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      # The scan action creates scratch files in GITHUB_WORKSPACE; keep the checkout in a child directory.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: repo/pyproject.toml
+
+      - name: Install the docs dependency group
+        working-directory: repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/docs-venv"
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --upgrade "pip>=25.1"
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --group pyproject.toml:docs
+
+      - name: Check installed dependencies
+        working-directory: repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip check
+
+      - name: Freeze installed docs dependencies
+        working-directory: repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docs-dependencies"
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip freeze --all \
+            > "$RUNNER_TEMP/docs-dependencies/requirements.txt"
+          test -s "$RUNNER_TEMP/docs-dependencies/requirements.txt"
+
+      - name: Scan docs dependencies
+        id: trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: ${{ runner.temp }}/docs-dependencies
+          scanners: vuln
+          version: v0.70.0
+          format: json
+          output: ${{ runner.temp }}/docs-dependencies-trivy.json
+          cache-dir: ${{ runner.temp }}/trivy-cache
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          list-all-pkgs: true
+          # Source secret and IaC scans belong to a separate source-level CI gate.
+
+      - name: Verify Trivy coverage
+        id: coverage
+        if: always()
+        env:
+          TRIVY_REPORT: ${{ runner.temp }}/docs-dependencies-trivy.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$TRIVY_REPORT"
+          jq --exit-status \
+            '(.Results // []) | any(.[]; (.Target | endswith("requirements.txt")) and ((.Packages // []) | length > 0))' \
+            "$TRIVY_REPORT"
+
+      - name: Summarize dependency scan
+        if: always()
+        env:
+          SCAN_OUTCOME: ${{ steps.trivy.outcome }}
+          COVERAGE_OUTCOME: ${{ steps.coverage.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'Docs dependency vulnerability scan: %s\nTrivy coverage proof: %s\n' \
+            "$SCAN_OUTCOME" "$COVERAGE_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs:
+      - build
+      - security-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

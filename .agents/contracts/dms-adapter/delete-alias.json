@@ -1,0 +1,83 @@
+{
+  "apply_class": "runtime_change",
+  "capabilities": [
+    "alias_management"
+  ],
+  "classification": "configuration",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [
+      "alias_not_found"
+    ],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "delete-alias",
+  "parameters": {
+    "$defs": {
+      "AliasKind": {
+        "enum": [
+          "address",
+          "catch_all",
+          "regex"
+        ],
+        "title": "AliasKind",
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "kind": {
+        "$ref": "#/$defs/AliasKind",
+        "default": "address"
+      },
+      "source": {
+        "maxLength": 512,
+        "minLength": 1,
+        "title": "Source",
+        "type": "string"
+      }
+    },
+    "required": [
+      "source"
+    ],
+    "title": "DeleteAliasParams",
+    "type": "object"
+  },
+  "required_role": "administrator",
+  "result": {
+    "description": "Result of a changing operation without payload.",
+    "properties": {
+      "applied": {
+        "title": "Applied",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "applied"
+    ],
+    "title": "Acknowledged",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution",
+    "runs only on behalf of the Apply_Engine inside a confirmed apply",
+    "secrets and target hashes never appear in results, errors or logs"
+  ],
+  "semantics": "Remove an alias.",
+  "timeout_seconds": 30
+}

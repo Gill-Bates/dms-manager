@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+#
+# tests/test_app_startup.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Start-up contract: session key requirement, health endpoint and locally served assets."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import stat
+import threading
+import time
+from http import HTTPStatus
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import __main__ as entry_point
+from app.adapters import registry
+from app.adapters.registry import MANAGED_DIR_ENV
+from app.adapters.v17 import DmsAdapterV17
+from app.adapters.version_declaration import DIGEST_ENV, HOST_ENV, REVIEWED_RELEASES, VERSION_ENV, ProbeReadings
+from app.auth.bootstrap import CREDENTIAL_FILE
+from app.container import BACKUP_DIR_ENV, DATABASE_ENV, build_in_memory_services, build_services_from_environment
+from app.main import create_app
+from app.security.crypto import KEY_ENV as BACKUP_KEY_ENV
+from app.services.backup_actions import BackupActions
+from app.services.tiles import TileState
+from app.startup import SESSION_KEY_ENV, SESSION_KEY_FILE_ENV, StartupError
+
+APP_DIR = Path(__file__).resolve().parents[1] / "app"
+VENDOR_DIR = APP_DIR / "static" / "vendor"
+KEY = "k8Qz3vN7xW1bT5mY9pL2cD6hJ4sR0aFe"
+PRIVATE_CREDENTIAL_MODE = 0o600
+READY_WITHIN_SECONDS = 2.0
+_EXTERNAL_URL = re.compile(
+    r"""(?:\bsrc|\baction|\bdata-[\w-]+|<link\b[^>]*?\bhref)\s*=\s*["']?\s*(?:https?:)?//|url\(\s*["']?\s*(?:https?:)?//|@import\s+["']?(?:https?:)?//|srcset\s*=\s*["']?[^"'>]*(?:https?:)?//""",
+    re.IGNORECASE,
+)
+
+
+def test_start_without_session_key_fails() -> None:
+    with pytest.raises(StartupError, match=SESSION_KEY_ENV):
+        create_app({})
+
+
+def test_start_with_short_or_ambiguous_key_fails(tmp_path: Path) -> None:
+    with pytest.raises(StartupError, match="at least"):
+        create_app({SESSION_KEY_ENV: "short"})
+    key_file = tmp_path / "key"
+    key_file.write_text(KEY)
+    with pytest.raises(StartupError, match="only one"):
+        create_app({SESSION_KEY_ENV: KEY, SESSION_KEY_FILE_ENV: str(key_file)})
+
+
+def test_start_with_missing_or_empty_key_file_fails(tmp_path: Path) -> None:
+    with pytest.raises(StartupError, match="cannot read"):
+        create_app({SESSION_KEY_FILE_ENV: str(tmp_path / "missing")})
+    empty = tmp_path / "empty"
+    empty.write_text("\n")
+    with pytest.raises(StartupError, match="at least"):
+        create_app({SESSION_KEY_FILE_ENV: str(empty)})
+
+
+def test_inline_key_is_stripped_before_the_length_check() -> None:
+    with pytest.raises(StartupError, match="no session signing key"):
+        create_app({SESSION_KEY_ENV: " " * 40})
+    with pytest.raises(StartupError, match="at least"):
+        create_app({SESSION_KEY_ENV: " short" + " " * 40})
+    assert create_app({SESSION_KEY_ENV: f"  {KEY}\n"}).state.session_key == KEY.encode()
+
+
+def test_session_key_from_environment_or_secret_file(tmp_path: Path) -> None:
+    assert create_app({SESSION_KEY_ENV: KEY}).state.session_key == KEY.encode()
+    key_file = tmp_path / "key"
+    key_file.write_text(KEY + "\n")
+    assert create_app({SESSION_KEY_FILE_ENV: str(key_file)}).state.session_key == KEY.encode()
+
+
+def test_health_answers_without_authentication_and_without_details() -> None:
+    client = TestClient(create_app({SESSION_KEY_ENV: KEY}))
+    response = client.get("/health")
+    assert response.status_code == HTTPStatus.OK
+    assert response.json() == {"status": "ok"}
+    assert KEY not in response.text
+
+
+class LifecycleFailureError(Exception):
+    pass
+
+
+@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize("failing", ["start", "run_sampler", "run_drift"])
+def test_shutdown_runs_when_the_start_or_a_background_task_fails(
+    failing: str, owned: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    services = build_in_memory_services()
+    stopped: list[str] = []
+
+    def fail_start() -> None:
+        raise LifecycleFailureError(failing)
+
+    async def fail_task(_stop: object) -> None:
+        raise LifecycleFailureError(failing)
+
+    monkeypatch.setattr(services, failing, fail_start if failing == "start" else fail_task)
+    monkeypatch.setattr(services, "shutdown", lambda: stopped.append("services") or True)
+    monkeypatch.setattr(services.engine, "shutdown", lambda: stopped.append("engine") or True)
+    app = create_app({SESSION_KEY_ENV: KEY}, services)
+    app.state.owns_services = owned
+
+    with pytest.raises(LifecycleFailureError, match=failing), TestClient(app):
+        pass
+
+    assert stopped == ["services" if owned else "engine"]
+
+
+def test_preset_data_paths_create_no_default_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv(entry_point.DATA_DIR_ENV, str(data_dir))
+    monkeypatch.setenv(DATABASE_ENV, str(tmp_path / "manager.sqlite"))
+    monkeypatch.setenv(BACKUP_DIR_ENV, str(tmp_path / "backups"))
+    monkeypatch.setattr(entry_point.uvicorn, "run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(entry_point.LineLog, "setup", lambda *_args, **_kwargs: None)
+    entry_point.main()
+    assert not data_dir.exists()
+
+
+def test_services_from_environment_configures_backup_actions(tmp_path: Path) -> None:
+    services = build_services_from_environment(
+        {
+            DATABASE_ENV: str(tmp_path / "manager.sqlite"),
+            BACKUP_DIR_ENV: str(tmp_path / "backups"),
+            BACKUP_KEY_ENV: base64.b64encode(b"b" * 32).decode("ascii"),
+        }
+    )
+    try:
+        assert isinstance(services.backup, BackupActions)
+        assert services.backup.configured
+    finally:
+        services.shutdown()
+
+
+def test_persistent_start_creates_and_reprints_the_pending_admin_password(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    database_path = tmp_path / "manager.sqlite"
+    credentials_path = tmp_path / CREDENTIAL_FILE
+    environment = {
+        DATABASE_ENV: str(database_path),
+        BACKUP_DIR_ENV: str(tmp_path / "backups"),
+        BACKUP_KEY_ENV: base64.b64encode(b"b" * 32).decode("ascii"),
+    }
+    services = build_services_from_environment(environment)
+    try:
+        services.start()
+        initial_output = capsys.readouterr().out
+        assert "Username: admin" in initial_output
+        password_line = next(line for line in initial_output.splitlines() if "Password: " in line)
+        password = password_line.split("Password: ", 1)[1]
+        user = services.database.query_one("SELECT must_change_password FROM app_users WHERE name = 'admin'")
+        assert user["must_change_password"] == 1
+        assert stat.S_IMODE(credentials_path.stat().st_mode) == PRIVATE_CREDENTIAL_MODE
+    finally:
+        services.shutdown()
+
+    restarted = build_services_from_environment(environment)
+    try:
+        restarted.start()
+        assert capsys.readouterr().out.count(password) == 1
+        assert restarted.database.query_one("SELECT COUNT(*) AS n FROM app_users")["n"] == 1
+    finally:
+        restarted.shutdown()
+
+
+def test_in_memory_services_do_not_create_an_initial_administrator() -> None:
+    services = build_in_memory_services()
+    try:
+        services.start()
+        assert services.database.query_one("SELECT COUNT(*) AS n FROM app_users")["n"] == 0
+    finally:
+        services.shutdown()
+
+
+def test_templates_and_stylesheets_reference_no_external_assets() -> None:
+    static = [f for f in (APP_DIR / "static").rglob("*") if f.suffix in {".css", ".js"}]
+    files = [*(APP_DIR / "templates").rglob("*.html"), *static]
+    own = [f for f in files if VENDOR_DIR not in f.parents or f.suffix == ".css"]
+    templates = [f for f in own if f.suffix == ".html"]
+    assert templates, "no template found: the check would pass without looking at anything"
+    offenders = [str(f.relative_to(APP_DIR)) for f in own if _EXTERNAL_URL.search(f.read_text(encoding="utf-8"))]
+    assert offenders == []
+
+
+def test_vendored_libraries_carry_version_license_and_intact_files() -> None:
+    manifest = json.loads((VENDOR_DIR / "MANIFEST.json").read_text(encoding="utf-8"))
+    libraries = manifest["libraries"]
+    assert {lib["directory"] for lib in libraries} >= {
+        "bootstrap",
+        "htmx",
+        "chartjs",
+        "gridstack",
+        "material-icons",
+        "inter",
+    }
+    for lib in libraries:
+        directory = VENDOR_DIR / lib["directory"]
+        assert lib["version"]
+        assert lib["license"]
+        assert (directory / lib["license_file"]).is_file()
+        for name, digest in lib["files"].items():
+            assert hashlib.sha256((directory / name).read_bytes()).hexdigest() == digest, f"{lib['directory']}/{name}"
+        on_disk = {p.name for p in directory.iterdir() if p.is_file()}
+        assert on_disk == set(lib["files"]), lib["directory"]
+
+
+def test_vendored_assets_are_served_locally() -> None:
+    client = TestClient(create_app({SESSION_KEY_ENV: KEY}))
+    assert client.get("/static/vendor/htmx/htmx.min.js").status_code == HTTPStatus.OK
+    assert client.get("/static/vendor/gridstack/gridstack-all.js").status_code == HTTPStatus.OK
+    assert client.get("/static/vendor/gridstack/gridstack.min.css").status_code == HTTPStatus.OK
+
+
+@pytest.mark.parametrize("weak", ["k" * 40, "ab" * 20, "012345678" * 5])
+def test_a_long_key_with_too_little_variety_is_refused(weak: str) -> None:
+    with pytest.raises(StartupError, match="distinct"):
+        create_app({SESSION_KEY_ENV: weak})
+
+
+def _real_environment(tmp_path: Path, **extra: str) -> dict[str, str]:
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    return {
+        DATABASE_ENV: str(tmp_path / "manager.sqlite"),
+        BACKUP_DIR_ENV: str(tmp_path / "backups"),
+        BACKUP_KEY_ENV: base64.b64encode(b"b" * 32).decode("ascii"),
+        MANAGED_DIR_ENV: str(managed),
+        **extra,
+    }
+
+
+def test_without_a_managed_volume_the_adapter_stays_simulated(tmp_path: Path) -> None:
+    environment = _real_environment(tmp_path)
+    del environment[MANAGED_DIR_ENV]
+    services = build_services_from_environment(environment)
+    try:
+        assert services.adapter.simulated
+    finally:
+        services.shutdown()
+
+
+def test_a_managed_volume_without_a_declaration_selects_the_real_adapter_with_writing_locked(tmp_path: Path) -> None:
+    services = build_services_from_environment(_real_environment(tmp_path))
+    try:
+        services.start()
+        detection = services.detector.detect()
+        assert isinstance(services.adapter, DmsAdapterV17)
+        assert not services.adapter.simulated
+        assert not detection.writes_enabled
+        assert not detection.version_confirmed
+        assert "Versionsdeklaration" in detection.reason
+    finally:
+        services.shutdown()
+
+
+def test_a_confirmed_declaration_releases_writing_and_marks_only_the_real_functions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe = ProbeReadings("IMAP4rev1", "size,starttls,8bitmime")
+    monkeypatch.setattr(registry, "NetworkBehaviourProbe", lambda _host: lambda: probe)
+    environment = _real_environment(
+        tmp_path,
+        **{VERSION_ENV: "17.0.0", DIGEST_ENV: REVIEWED_RELEASES["17.0.0"], HOST_ENV: "dms.invalid"},
+    )
+    services = build_services_from_environment(environment)
+    try:
+        services.start()
+        detection = services.detector.detect()
+        assert detection.version == "17.0.0"
+        assert detection.version_confirmed
+        assert detection.writes_enabled
+        tiles = services.dashboard.tile_states()
+        assert tiles["mailboxes"].state is TileState.AVAILABLE
+        assert tiles["dms-status"].state is TileState.AVAILABLE
+        assert tiles["spam-rate"].state is TileState.UNAVAILABLE
+        assert tiles["traffic-24h"].state is not TileState.AVAILABLE
+        assert not any(tile.state is TileState.SIMULATED for tile in tiles.values())
+    finally:
+        services.shutdown()
+
+
+def test_a_declaration_the_probes_contradict_locks_writing_and_names_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe = ProbeReadings("POP3", "size")
+    monkeypatch.setattr(registry, "NetworkBehaviourProbe", lambda _host: lambda: probe)
+    environment = _real_environment(
+        tmp_path,
+        **{VERSION_ENV: "17.0.0", DIGEST_ENV: REVIEWED_RELEASES["17.0.0"], HOST_ENV: "dms.invalid"},
+    )
+    services = build_services_from_environment(environment)
+    try:
+        services.start()
+        detection = services.detector.detect()
+        assert not detection.writes_enabled
+        assert "Verhaltensproben" in detection.reason
+    finally:
+        services.shutdown()
+
+
+def test_a_hanging_dms_host_does_not_delay_the_start_and_writing_unlocks_after_the_background_detection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    probe = ProbeReadings("IMAP4rev1", "size,starttls,8bitmime")
+
+    def hanging() -> ProbeReadings:
+        assert release.wait(timeout=30)
+        return probe
+
+    monkeypatch.setattr(registry, "NetworkBehaviourProbe", lambda _host: hanging)
+    environment = _real_environment(
+        tmp_path,
+        **{
+            VERSION_ENV: "17.0.0",
+            DIGEST_ENV: REVIEWED_RELEASES["17.0.0"],
+            HOST_ENV: "dms.invalid",
+            SESSION_KEY_ENV: KEY,
+        },
+    )
+    app = create_app(environment)
+    started = time.monotonic()
+    try:
+        with TestClient(app) as client:
+            assert time.monotonic() - started < READY_WITHIN_SECONDS
+            assert client.get("/health").status_code == HTTPStatus.OK
+            pending = app.state.services.detector.current()
+            assert not pending.writes_enabled
+            assert not pending.version_confirmed
+            assert pending.reason == "Erkennung läuft"
+            release.set()
+            deadline = time.monotonic() + 10
+            while app.state.services.detector.last is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            detection = app.state.services.detector.current()
+            assert detection.version_confirmed
+            assert detection.writes_enabled
+    finally:
+        release.set()

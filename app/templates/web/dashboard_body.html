@@ -1,0 +1,46 @@
+{% import "components/ui.html" as ui %}
+{% import "components/tile.html" as tiles %}
+<div id="view-body" class="view-body">
+  {% call ui.page_heading("Dashboard", "Metrics, trends from the last 24 hours, and pending changes.") %}
+    <div class="dashboard-toolbar" role="group" aria-label="Dashboard layout controls">
+      <button class="ui-button" type="button" data-dashboard-control data-dashboard-edit hidden>
+        <span class="material-icons" aria-hidden="true">tune</span> Edit dashboard
+      </button>
+      <span class="dashboard-editing-label" data-dashboard-editing hidden>Editing layout</span>
+      <button class="ui-button" type="button" data-dashboard-control data-dashboard-widgets data-dialog-open="dashboard-widgets" hidden>
+        <span class="material-icons" aria-hidden="true">widgets</span> Edit widgets
+      </button>
+      <button class="ui-button" type="button" data-dashboard-control data-dashboard-reset hidden>
+        <span class="material-icons" aria-hidden="true">restart_alt</span> Reset layout
+      </button>
+      <button class="ui-button" type="button" data-dashboard-control data-dashboard-cancel hidden>Cancel</button>
+      <button class="ui-button ui-button-primary" type="button" data-dashboard-control data-dashboard-done hidden>
+        <span class="material-icons" aria-hidden="true">check</span> Done
+      </button>
+      <span class="u-visually-hidden" data-dashboard-status role="status"></span>
+    </div>
+  {% endcall %}
+  {% if problem %}
+    {{ ui.unsupported("Dashboard", problem.reason, problem.state) }}
+  {% else %}
+  {% if is_default %}<p class="text-muted">Using the default layout.</p>{% endif %}
+  <section class="row g-3 dashboard-grid" id="dashboard-grid" data-max-tile-rows="{{ height_choices|last }}" aria-label="Dashboard tiles">
+    {% for item in items %}
+    {% set defaults = item_defaults[item.tile.id] %}
+    <div class="col-12 col-lg-{{ item.entry.w }} grid-stack-item" data-tile-slot="{{ item.tile.id }}"
+         data-default-x="{{ defaults.x }}" data-default-y="{{ defaults.y }}"
+         data-default-w="{{ defaults.w }}" data-default-h="{{ defaults.h }}"
+         gs-id="{{ item.tile.id }}" gs-x="{{ item.entry.x }}" gs-y="{{ item.entry.y }}" gs-w="{{ item.entry.w }}" gs-h="{{ item.entry.h }}" gs-max-h="{{ height_choices|last }}"
+         {% if item.entry.hidden %}hidden{% endif %}>
+      <div class="grid-stack-item-content">
+        <div class="dashboard-drag-handle" data-dashboard-drag-handle title="Move {{ item.tile.title|ui_text }}" aria-hidden="true" hidden>
+          <span class="material-icons">drag_indicator</span>
+        </div>
+        {{ tiles.card(item) }}
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+  {% include "web/dashboard_arrange.html" %}
+  {% endif %}
+</div>

@@ -1,0 +1,90 @@
+{
+  "apply_class": "container_recreate",
+  "capabilities": [
+    "deployment_export"
+  ],
+  "classification": "configuration",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [
+      "setting_not_managed",
+      "dependency_violated"
+    ],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "export-deployment",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "settings": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ]
+        },
+        "description": "Logical_Keys",
+        "maxProperties": 200,
+        "minProperties": 1,
+        "title": "Settings",
+        "type": "object"
+      }
+    },
+    "required": [
+      "settings"
+    ],
+    "title": "ExportDeploymentParams",
+    "type": "object"
+  },
+  "required_role": "administrator",
+  "result": {
+    "properties": {
+      "reference": {
+        "description": "Reference to the generated and validated export",
+        "title": "Reference",
+        "type": "string"
+      }
+    },
+    "required": [
+      "reference"
+    ],
+    "title": "ExportBundle",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution",
+    "runs only on behalf of the Apply_Engine inside a confirmed apply",
+    "secrets and target hashes never appear in results, errors or logs",
+    "changes only settings listed in the Settings_Registry"
+  ],
+  "semantics": "Generate and validate a deployment export for settings that need a container recreate.",
+  "timeout_seconds": 30
+}

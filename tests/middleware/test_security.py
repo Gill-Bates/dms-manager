@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+#
+# tests/middleware/test_security.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Web security: CSRF, Content-Security-Policy, security headers, body limit, rate limit, CSP reports."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterator
+from http import HTTPStatus
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+from app.auth.cookies import SESSION_COOKIE
+from app.main import ALLOWED_ORIGINS_ENV, MAX_BODY_ENV, TRUSTED_PROXIES_ENV, create_app
+from app.middleware import rate_limit
+from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER, csrf_token_for
+from app.middleware.rate_limit import (
+    DEFAULT_RULES,
+    RateLimitConfigError,
+    RateRule,
+    SlidingWindowLimiter,
+    group_of,
+    rules_from_environment,
+)
+from app.middleware.security_headers import enforced_policy, report_only_policy
+from app.startup import StartupError
+
+KEY = "k8Qz3vN7xW1bT5mY9pL2cD6hJ4sR0aFe"
+ORIGIN = "http://testserver"
+SESSION = "session-value-of-the-client"
+EXPECTED_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "same-origin",
+    "x-frame-options": "DENY",
+}
+SMALL_BODY = 64
+RATE_WINDOW = 60
+TRACK_LIMIT = 50
+TEXT_PLAIN = {"Content-Type": "text/plain"}
+
+
+def build(extra_env: dict[str, str] | None = None) -> FastAPI:
+    app = create_app({"DMS_MANAGER_SESSION_KEY": KEY, **(extra_env or {})})
+
+    async def echo(request: Request) -> dict[str, int]:
+        return {"bytes": len(await request.body())}
+
+    async def boom() -> None:
+        message = "unexpected failure"
+        raise RuntimeError(message)
+
+    def connection(request: Request) -> dict[str, str | None]:
+        return {"scheme": request.url.scheme, "host": request.url.hostname, "client": request.client.host}
+
+    for path in ("/echo", "/api/v1/echo", "/login"):
+        app.add_api_route(path, echo, methods=["POST"])
+    app.add_api_route("/page", lambda: {"page": True}, methods=["GET"])
+    app.add_api_route("/boom", boom, methods=["GET"])
+    app.add_api_route("/connection", connection, methods=["GET"])
+    return app
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    with TestClient(build(), raise_server_exceptions=False) as test_client:
+        yield test_client
+
+
+def signed_in(client: TestClient, session: str = SESSION) -> str:
+    client.cookies.set(SESSION_COOKIE, session)
+    token = csrf_token_for(KEY.encode(), session)
+    client.cookies.set(CSRF_COOKIE, token)
+    return token
+
+
+def directives(policy: str) -> dict[str, list[str]]:
+    parsed = {}
+    for part in policy.split(";"):
+        name, *values = part.split()
+        parsed[name] = values
+    return parsed
+
+
+# CSRF (Requirements 25.1 and 25.2)
+
+
+def test_a_session_request_without_a_token_is_refused_with_403(client: TestClient) -> None:
+    signed_in(client)
+    for headers in ({"Origin": ORIGIN}, {"Origin": ORIGIN, CSRF_HEADER: ""}, {"Origin": ORIGIN, CSRF_HEADER: "forged"}):
+        response = client.post("/echo", content=b"x", headers=headers)
+        assert response.status_code == HTTPStatus.FORBIDDEN
+        body = response.json()
+        assert body["code"] == "csrf_failed"
+        assert body["correlation_id"]
+
+
+def test_a_token_that_differs_from_the_cookie_or_the_session_is_refused(client: TestClient) -> None:
+    token = signed_in(client)
+    other_session_token = csrf_token_for(KEY.encode(), "someone-elses-session")
+    client.cookies.set(CSRF_COOKIE, other_session_token)
+    assert client.post("/echo", headers={"Origin": ORIGIN, CSRF_HEADER: token}).status_code == HTTPStatus.FORBIDDEN
+    assert (
+        client.post("/echo", headers={"Origin": ORIGIN, CSRF_HEADER: other_session_token}).status_code
+        == HTTPStatus.FORBIDDEN
+    )
+    client.cookies.set(CSRF_COOKIE, token)
+    assert client.post("/echo", headers={"Origin": ORIGIN, CSRF_HEADER: token}).status_code == HTTPStatus.OK
+
+
+def test_a_token_made_with_another_key_is_refused(client: TestClient) -> None:
+    signed_in(client)
+    forged = csrf_token_for(b"x" * 40, SESSION)
+    client.cookies.set(CSRF_COOKIE, forged)
+    response = client.post("/echo", headers={"Origin": ORIGIN, CSRF_HEADER: forged})
+    assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_a_valid_token_and_a_matching_origin_pass(client: TestClient) -> None:
+    token = signed_in(client)
+    response = client.post("/echo", content=b"abc", headers={"Origin": ORIGIN, CSRF_HEADER: token})
+    assert response.status_code == HTTPStatus.OK
+    assert response.json() == {"bytes": 3}
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://evil.example",
+        "null",
+        "http://testserver.evil.example",
+        "https://other",
+        "http://[",
+        "http://testserver:invalid",
+        "ftp://testserver",
+        "http://testserver/path",
+        "http://testserver?query",
+        "http://testserver#fragment",
+        "https://testserver",
+        "http://testserver:8080",
+    ],
+)
+def test_a_foreign_origin_is_refused_even_with_a_valid_token(client: TestClient, origin: str) -> None:
+    token = signed_in(client)
+    response = client.post("/echo", headers={"Origin": origin, CSRF_HEADER: token})
+    assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_a_session_request_without_origin_is_refused_even_with_a_matching_referer(client: TestClient) -> None:
+    token = signed_in(client)
+    assert client.post("/echo", headers={CSRF_HEADER: token}).status_code == HTTPStatus.FORBIDDEN
+    assert (
+        client.post("/echo", headers={CSRF_HEADER: token, "Referer": f"{ORIGIN}/page?x=1"}).status_code
+        == HTTPStatus.FORBIDDEN
+    )
+    assert (
+        client.post("/echo", headers={CSRF_HEADER: token, "Referer": "http://evil.example/p"}).status_code
+        == HTTPStatus.FORBIDDEN
+    )
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_non_ascii_csrf_cookie_is_rejected_or_replaced_without_a_server_error(
+    client: TestClient, method: str
+) -> None:
+    token = signed_in(client)
+    headers = {
+        "Cookie": f"{SESSION_COOKIE}={SESSION}; {CSRF_COOKIE}=\u00e9".encode("latin-1"),
+        "Origin": ORIGIN,
+        CSRF_HEADER: token,
+    }
+    response = client.request(method, "/page" if method == "GET" else "/echo", headers=headers)
+    expected = HTTPStatus.OK if method == "GET" else HTTPStatus.FORBIDDEN
+    assert response.status_code == expected
+    if method == "GET":
+        assert f"{CSRF_COOKIE}={token}" in response.headers["set-cookie"]
+
+
+def test_an_allowed_origin_from_the_configuration_passes() -> None:
+    with TestClient(build({ALLOWED_ORIGINS_ENV: "https://manager.example.org, https://other.example"})) as client:
+        token = signed_in(client)
+        headers = {CSRF_HEADER: token, "Origin": "https://manager.example.org"}
+        assert client.post("/echo", headers=headers).status_code == HTTPStatus.OK
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+def test_every_state_changing_method_is_checked(client: TestClient, method: str) -> None:
+    signed_in(client)
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.add_api_route("/any", lambda: {"ok": True}, methods=[method])
+    assert client.request(method, "/any", headers={"Origin": ORIGIN}).status_code == HTTPStatus.FORBIDDEN
+
+
+def test_a_request_without_a_session_needs_no_token(client: TestClient) -> None:
+    assert client.post("/login", content=b"x").status_code == HTTPStatus.OK
+    assert client.post("/api/v1/echo", headers={"Authorization": "Bearer dmsk_x"}).status_code == HTTPStatus.OK
+
+
+def test_a_login_from_a_foreign_origin_is_refused(client: TestClient) -> None:
+    assert client.post("/login", headers={"Origin": "http://evil.example"}).status_code == HTTPStatus.FORBIDDEN
+    assert client.post("/login", headers={"Origin": ORIGIN}).status_code == HTTPStatus.OK
+
+
+def test_safe_methods_need_no_token_and_hand_out_the_cookie(client: TestClient) -> None:
+    client.cookies.set(SESSION_COOKIE, SESSION)
+    response = client.get("/page")
+    assert response.status_code == HTTPStatus.OK
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith(f"{CSRF_COOKIE}={csrf_token_for(KEY.encode(), SESSION)}")
+    assert "SameSite=Strict" in cookie
+    assert "HttpOnly" not in cookie
+    assert "Secure" not in cookie
+    assert CSRF_COOKIE not in client.get("/page").headers.get("set-cookie", "")
+
+
+def test_the_token_cookie_is_secure_over_https() -> None:
+    with TestClient(build(), base_url="https://testserver") as client:
+        client.cookies.set(SESSION_COOKIE, SESSION)
+        assert "Secure" in client.get("/page").headers["set-cookie"]
+
+
+@pytest.mark.parametrize("trust", ["192.0.2.10", "192.0.2.0/24"])
+def test_a_trusted_proxy_preserves_the_external_host_scheme_client_and_csrf(trust: str) -> None:
+    with TestClient(build({TRUSTED_PROXIES_ENV: trust}), client=("192.0.2.10", 50000)) as client:
+        token = signed_in(client)
+        client.cookies.delete(CSRF_COOKIE)
+        headers = {"Host": "manager.example.org", "X-Forwarded-Proto": "https", "X-Forwarded-For": "198.51.100.8"}
+        response = client.get("/connection", headers=headers)
+        assert response.json() == {"scheme": "https", "host": "manager.example.org", "client": "198.51.100.8"}
+        assert "Secure" in response.headers["set-cookie"]
+        headers.update(
+            {
+                "Origin": "https://manager.example.org",
+                CSRF_HEADER: token,
+                "Cookie": f"{SESSION_COOKIE}={SESSION}; {CSRF_COOKIE}={token}",
+            }
+        )
+        assert client.post("/echo", headers=headers).status_code == HTTPStatus.OK
+        headers["Origin"] = "https://evil.example.org"
+        assert client.post("/echo", headers=headers).status_code == HTTPStatus.FORBIDDEN
+
+
+def test_the_origin_scheme_must_match_the_request_scheme() -> None:
+    with TestClient(build(), base_url="https://testserver") as client:
+        token = signed_in(client)
+        for origin, status in [
+            ("http://testserver", HTTPStatus.FORBIDDEN),
+            ("https://testserver", HTTPStatus.OK),
+            ("https://testserver:443", HTTPStatus.OK),
+        ]:
+            assert client.post("/echo", headers={"Origin": origin, CSRF_HEADER: token}).status_code == status
+    with TestClient(build(), base_url="https://testserver") as client:
+        assert client.post("/login", headers={"Origin": "http://testserver"}).status_code == HTTPStatus.FORBIDDEN
+        assert client.post("/login", headers={"Origin": "https://testserver"}).status_code == HTTPStatus.OK
+
+
+@pytest.mark.parametrize("trust", ["", "192.0.2.11"])
+def test_an_untrusted_peer_cannot_spoof_the_scheme_or_client_ip(trust: str) -> None:
+    with TestClient(build({TRUSTED_PROXIES_ENV: trust}), client=("192.0.2.10", 50000)) as client:
+        headers = {"X-Forwarded-Proto": "https", "X-Forwarded-For": "198.51.100.8"}
+        response = client.get("/connection", headers=headers)
+        assert response.json() == {"scheme": "http", "host": "testserver", "client": "192.0.2.10"}
+
+
+def test_the_forwarded_client_chain_stops_at_the_nearest_untrusted_peer() -> None:
+    with TestClient(build({TRUSTED_PROXIES_ENV: "192.0.2.0/24"}), client=("192.0.2.10", 50000)) as client:
+        response = client.get("/connection", headers={"X-Forwarded-For": "203.0.113.1, 198.51.100.8, 192.0.2.11"})
+        assert response.json()["client"] == "198.51.100.8"
+
+
+@pytest.mark.parametrize("trust", ["*", "caddy", "192.0.2.999", "192.0.2.10/99"])
+def test_invalid_proxy_trust_configuration_prevents_startup(trust: str) -> None:
+    with pytest.raises(StartupError, match=TRUSTED_PROXIES_ENV):
+        build({TRUSTED_PROXIES_ENV: trust})
+
+
+def test_the_report_endpoint_is_exempt_from_the_token(client: TestClient) -> None:
+    signed_in(client)
+    response = client.post("/csp-report", json={"csp-report": {}}, headers={"Content-Type": "application/csp-report"})
+    assert response.status_code == HTTPStatus.NO_CONTENT
+
+
+# Content-Security-Policy and security headers (Requirements 25.3, 25.7, 25.8)
+
+
+def assert_secure_headers(response_headers: dict[str, str]) -> None:
+    for name, value in EXPECTED_HEADERS.items():
+        assert response_headers[name] == value
+    enforced = directives(response_headers["content-security-policy"])
+    assert "'unsafe-inline'" not in enforced["script-src"]
+    assert "'unsafe-eval'" not in enforced["script-src"]
+    assert "'unsafe-inline'" not in enforced["style-src"]
+    assert enforced["script-src"] == ["'self'"]
+    assert enforced["style-src"] == ["'self'"]
+    assert enforced["frame-ancestors"] == ["'none'"]
+    assert "content-security-policy-report-only" in response_headers
+
+
+def test_the_enforced_policy_has_no_unsafe_script_or_style_sources() -> None:
+    parsed = directives(enforced_policy())
+    assert set(parsed["script-src"]) == {"'self'"}
+    assert set(parsed["style-src"]) == {"'self'"}
+    for values in parsed.values():
+        assert "'unsafe-eval'" not in values
+        assert "'unsafe-inline'" not in values
+    assert "*" not in {value for values in parsed.values() for value in values}
+
+
+def test_the_report_only_policy_is_the_enforced_one_plus_the_report_endpoint() -> None:
+    assert report_only_policy("/csp-report") == f"{enforced_policy()}; report-uri /csp-report"
+    assert directives(report_only_policy())["report-uri"] == ["/csp-report"]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "kwargs", "status"),
+    [
+        ("GET", "/health", {}, HTTPStatus.OK),
+        ("GET", "/static/vendor/MANIFEST.json", {}, HTTPStatus.OK),
+        ("GET", "/does-not-exist", {}, HTTPStatus.NOT_FOUND),
+        ("POST", "/echo", {"content": b"x", "headers": {"Origin": "http://evil.example"}}, HTTPStatus.OK),
+        ("GET", "/boom", {}, HTTPStatus.INTERNAL_SERVER_ERROR),
+        (
+            "POST",
+            "/csp-report",
+            {"content": b"x", "headers": {"Content-Type": "text/plain"}},
+            HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+        ),
+    ],
+)
+def test_every_answer_carries_the_security_headers(
+    client: TestClient, method: str, path: str, kwargs: dict, status: int
+) -> None:
+    if method == "POST" and path == "/echo":
+        client.cookies.set(SESSION_COOKIE, SESSION)  # a refused 403 from the CSRF layer
+        status = HTTPStatus.FORBIDDEN
+    response = client.request(method, path, **kwargs)
+    assert response.status_code == status
+    assert_secure_headers(response.headers)
+
+
+def test_the_answers_of_the_limit_middleware_carry_the_headers() -> None:
+    env = {MAX_BODY_ENV: str(SMALL_BODY), "DMS_MANAGER_RATE_LIMIT_HEALTH": "1/60"}
+    with TestClient(build(env)) as client:
+        too_large = client.post("/echo", content=b"x" * (SMALL_BODY + 1))
+        assert too_large.status_code == HTTPStatus.CONTENT_TOO_LARGE
+        assert_secure_headers(too_large.headers)
+        assert client.get("/health").status_code == HTTPStatus.OK
+        limited = client.get("/health")
+        assert limited.status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert_secure_headers(limited.headers)
+
+
+def test_an_unhandled_error_answers_500_without_internals(client: TestClient) -> None:
+    response = client.get("/boom")
+    assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert "unexpected failure" not in response.text
+    assert response.json()["code"] == "internal_error"
+
+
+# Body limit (Requirement 25.6)
+
+
+def test_a_declared_body_above_the_limit_gets_413_without_being_read() -> None:
+    with TestClient(build({MAX_BODY_ENV: str(SMALL_BODY)})) as client:
+        response = client.post("/echo", content=b"x" * (SMALL_BODY + 1))
+        assert response.status_code == HTTPStatus.CONTENT_TOO_LARGE
+        assert response.json()["code"] == "body_too_large"
+        assert client.post("/echo", content=b"x" * SMALL_BODY).status_code == HTTPStatus.OK
+
+
+def test_a_chunked_body_above_the_limit_gets_413() -> None:
+    def chunks(total: int) -> Iterator[bytes]:
+        for _ in range(total // 16):
+            yield b"y" * 16
+
+    with TestClient(build({MAX_BODY_ENV: str(SMALL_BODY)})) as client:
+        assert client.post("/echo", content=chunks(SMALL_BODY * 4)).status_code == HTTPStatus.CONTENT_TOO_LARGE
+        assert client.post("/echo", content=chunks(SMALL_BODY)).status_code == HTTPStatus.OK
+
+
+def test_the_default_limit_is_one_mebibyte(client: TestClient) -> None:
+    assert client.post("/echo", content=b"x" * 1024 * 1024).status_code == HTTPStatus.OK
+    assert client.post("/echo", content=b"x" * (1024 * 1024 + 1)).status_code == HTTPStatus.CONTENT_TOO_LARGE
+
+
+def test_an_overlong_content_length_gets_413(client: TestClient) -> None:
+    response = client.post("/echo", content=b"x", headers={"Content-Length": "9" * 5000})
+    assert response.status_code == HTTPStatus.CONTENT_TOO_LARGE
+
+
+def test_a_malformed_content_length_is_a_client_error(client: TestClient) -> None:
+    response = client.post("/echo", content=b"x", headers={"Content-Length": "12abc"})
+    assert response.status_code in {HTTPStatus.BAD_REQUEST, HTTPStatus.UNPROCESSABLE_ENTITY}
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nope"])
+def test_an_invalid_body_limit_setting_stops_the_start(value: str) -> None:
+    with pytest.raises(StartupError):
+        create_app({"DMS_MANAGER_SESSION_KEY": KEY, MAX_BODY_ENV: value})
+
+
+# Rate limit (Requirement 25.5)
+
+
+def test_requests_above_the_limit_get_429_with_retry_after() -> None:
+    with TestClient(build({"DMS_MANAGER_RATE_LIMIT_API": "3/60"})) as client:
+        statuses = [client.post("/api/v1/echo").status_code for _ in range(5)]
+        assert statuses == [200, 200, 200, 429, 429]
+        limited = client.post("/api/v1/echo")
+        assert limited.json()["code"] == "rate_limited"
+        assert 1 <= int(limited.headers["retry-after"]) <= RATE_WINDOW
+        assert client.get("/health").status_code == HTTPStatus.OK  # another endpoint group
+
+
+def test_the_login_group_is_limited_apart_from_the_rest() -> None:
+    with TestClient(build({"DMS_MANAGER_RATE_LIMIT_LOGIN": "2/60"})) as client:
+        assert [client.post("/login").status_code for _ in range(3)] == [200, 200, 429]
+        assert client.get("/page").status_code == HTTPStatus.OK
+
+
+def test_the_limit_is_kept_per_client() -> None:
+    app = build({"DMS_MANAGER_RATE_LIMIT_API": "1/60"})
+    with TestClient(app, client=("10.0.0.1", 1000)) as first, TestClient(app, client=("10.0.0.2", 1000)) as second:
+        assert first.post("/api/v1/echo").status_code == HTTPStatus.OK
+        assert first.post("/api/v1/echo").status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert second.post("/api/v1/echo").status_code == HTTPStatus.OK
+
+
+class Ticker:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_the_window_slides() -> None:
+    ticker = Ticker()
+    limiter = SlidingWindowLimiter({"api": RateRule(2, 10)}, ticker)
+    assert limiter.check("a", "api") is None
+    ticker.now += 4
+    assert limiter.check("a", "api") is None
+    assert limiter.check("a", "api") == pytest.approx(6)
+    ticker.now += 6
+    assert limiter.check("a", "api") is None
+    assert limiter.check("a", "api") == pytest.approx(4)
+
+
+def test_the_tracked_clients_stay_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rate_limit, "MAX_TRACKED_KEYS", TRACK_LIMIT)
+    ticker = Ticker()
+    limiter = SlidingWindowLimiter({"api": RateRule(5, 60)}, ticker)
+    for index in range(500):
+        limiter.check(f"client-{index}", "api")
+    assert limiter.tracked_keys() <= TRACK_LIMIT + TRACK_LIMIT // 10 + 1
+
+
+@pytest.mark.parametrize(
+    ("path", "group"),
+    [
+        ("/login", "login"),
+        ("/api/v1/auth/login", "login"),
+        ("/api/v1/mailboxes", "api"),
+        ("/health", "health"),
+        ("/csp-report", "csp-report"),
+        ("/static/app.css", "static"),
+        ("/mailboxes", "ui"),
+        ("/ui/login", "ui"),
+    ],
+)
+def test_paths_map_to_endpoint_groups(path: str, group: str) -> None:
+    assert group_of(path) == group
+    assert group in DEFAULT_RULES
+
+
+def test_submitting_the_login_form_counts_as_a_login_attempt() -> None:
+    assert group_of("/ui/login", "POST") == "login"
+
+
+@pytest.mark.parametrize("value", ["", "10", "0/60", "10/0", "-1/5", "a/b", "10/-3", "10/nan", "10/inf", "10/-inf"])
+def test_an_invalid_rate_setting_is_rejected(value: str) -> None:
+    with pytest.raises(RateLimitConfigError):
+        rules_from_environment({"DMS_MANAGER_RATE_LIMIT_API": value})
+    with pytest.raises(StartupError):
+        create_app({"DMS_MANAGER_SESSION_KEY": KEY, "DMS_MANAGER_RATE_LIMIT_API": value})
+
+
+def test_a_rate_setting_replaces_only_its_group() -> None:
+    rules = rules_from_environment({"DMS_MANAGER_RATE_LIMIT_CSP_REPORT": "5/10"})
+    assert rules["csp-report"] == RateRule(5, 10)
+    assert rules["api"] == DEFAULT_RULES["api"]
+
+
+# Report endpoint of the Report-Only policy
+
+
+def test_a_violation_report_is_logged_without_query_strings_or_samples(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    report = {
+        "csp-report": {
+            "document-uri": f"{ORIGIN}/dashboard?token=secret-in-query",
+            "violated-directive": "style-src-attr",
+            "effective-directive": "style-src-attr",
+            "blocked-uri": "inline",
+            "script-sample": "alert('sample must not be logged')",
+        }
+    }
+    with caplog.at_level(logging.WARNING):
+        response = client.post("/csp-report", json=report, headers={"Content-Type": "application/csp-report"})
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    text = " ".join(record.getMessage() for record in caplog.records)
+    assert "style-src-attr" in text
+    assert "/dashboard" in text
+    assert "secret-in-query" not in text
+    assert "sample must not be logged" not in text
+
+
+def test_a_report_in_the_reporting_api_format_is_understood(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = [{"type": "csp-violation", "body": {"effectiveDirective": "script-src-elem", "blockedURL": "inline"}}]
+    with caplog.at_level(logging.WARNING):
+        response = client.post("/csp-report", json=body, headers={"Content-Type": "application/reports+json"})
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    assert "script-src-elem" in " ".join(record.getMessage() for record in caplog.records)
+
+
+def test_the_report_endpoint_refuses_other_content_and_large_bodies(client: TestClient) -> None:
+    as_json = {"Content-Type": "application/json"}
+    wrong_type = client.post("/csp-report", content=b"x", headers={"Content-Type": "text/html"})
+    assert wrong_type.status_code == HTTPStatus.UNSUPPORTED_MEDIA_TYPE
+    assert client.post("/csp-report", content=b"not json", headers=as_json).status_code == HTTPStatus.BAD_REQUEST
+    big = b"[" + b"0," * 20000 + b"0]"
+    assert client.post("/csp-report", content=big, headers=as_json).status_code == HTTPStatus.CONTENT_TOO_LARGE
+
+
+@pytest.mark.parametrize(
+    ("uri", "logged"),
+    [
+        ("https://user:pw@cdn.example.org:8443/lib.js?token=q1#frag", "https://cdn.example.org:8443/lib.js"),
+        ("//user:pw@cdn.example.org/lib.js?token=q1", "//cdn.example.org/lib.js"),
+        ("/dashboard?token=q1#frag", "/dashboard"),
+        ("https://[broken", "[unparsable]"),
+    ],
+)
+def test_a_reported_url_is_logged_without_credentials_query_or_fragment(
+    client: TestClient, caplog: pytest.LogCaptureFixture, uri: str, logged: str
+) -> None:
+    report = {"csp-report": {"effective-directive": "script-src-elem", "blocked-uri": uri, "document-uri": uri}}
+    with caplog.at_level(logging.WARNING):
+        response = client.post("/csp-report", json=report, headers={"Content-Type": "application/csp-report"})
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    text = " ".join(record.getMessage() for record in caplog.records)
+    assert f"blocked={logged} document={logged}" in text
+    for secret in ("user", "pw", "q1", "frag"):
+        assert secret not in text

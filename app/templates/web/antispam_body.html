@@ -1,0 +1,76 @@
+{% import "components/ui.html" as ui %}
+{% macro setting_card(ui, setting, access, rspamd_state) %}
+{% set setting_id = setting.key|replace(".", "-") %}
+<section class="panel" aria-labelledby="{{ setting_id }}-title">
+  <h2 id="{{ setting_id }}-title">{{ setting.label|e }}</h2>
+  <p class="text-muted">{{ setting.hint|e }}</p>
+  <p>Last approved: {{ ("Yes" if setting.approved else "No") if setting.approved is not none else "Default" }}
+    {% if setting.staged is not none %}· {{ ui.status_badge("pending", "staged: " ~ ("Yes" if setting.staged else "No")) }}{% endif %}</p>
+  {% if access.stage and rspamd_state != "inactive" %}
+  <form class="form-panel" hx-post="/ui/antispam/settings" hx-target="#view-body" hx-swap="outerHTML" aria-label="{{ setting.label|e }} stage">
+    <input type="hidden" name="key" value="{{ setting.key|e }}">
+    {{ ui.select_field("New value", "value", [("true", "Enable"), ("false", "Disable")], id_prefix=setting_id) }}
+    <div class="button-row">{{ ui.stage_button(kind="default") }}</div>
+  </form>
+  {% endif %}
+</section>
+{% endmacro %}
+<div id="view-body" class="view-body">
+  {{ ui.notice(notice) }}
+  {{ ui.page_heading("Antispam", "Rspamd statistics, settings, training and filter rules.") }}
+  {% if rspamd_state == "inactive" %}
+  <section class="panel unsupported-panel" aria-labelledby="rspamd-off-title">
+    <h2 id="rspamd-off-title">Antispam {{ ui.status_badge("unavailable", "Unavailable") }}</h2>
+    <p><strong>unavailable: Rspamd is disabled</strong></p>
+    <p>Rspamd is disabled in the DMS container. Enable it before using statistics, settings or training.</p>
+  </section>
+  {% endif %}
+
+  {% set antispam_tabs = [("antispam-filtering", "Filtering", "filter_alt"), ("antispam-learning", "Learning", "school")] %}
+  {% if rspamd_state != "inactive" %}
+  {% set antispam_tabs = [("antispam-statistics", "Statistics", "query_stats")] + antispam_tabs %}
+  {% endif %}
+  {{ ui.tabs("antispam-tabs", "Antispam topics", antispam_tabs) }}
+  <div class="tab-content ui-tab-content">
+  {% if rspamd_state != "inactive" %}
+  {% call ui.tab_panel("antispam-statistics", active=True) %}
+  <section class="panel" aria-labelledby="stats-title">
+    <h2 id="stats-title">Rspamd statistics</h2>
+    {% if rspamd_state == "unknown" %}<p>{{ ui.status_badge("unknown", "Service status unknown") }}</p>{% endif %}
+    {% if stats_problem %}
+      {{ ui.problem_panel("Statistics", stats_problem) }}
+    {% elif statistics %}
+      {{ ui.capability(statistics.status) }}
+      {% call ui.grid(["Metric", "Value"], "Spam filter statistics") %}
+        <tr><th scope="row">Scanned messages</th><td>{{ (statistics.data.scanned if statistics.data.scanned is not none else "Unknown")|e }}</td></tr>
+        {% for action, count in statistics.data.actions.items() %}<tr><th scope="row">Action {{ action|e }}</th><td>{{ count|e }}</td></tr>{% endfor %}
+      {% endcall %}
+    {% endif %}
+  </section>
+  {% endcall %}
+  {% endif %}
+
+  {% call ui.tab_panel("antispam-filtering", active=(rspamd_state == "inactive")) %}
+  {% for setting in settings if setting.key == "spam.greylisting.enabled" %}
+    {{ setting_card(ui, setting, access, rspamd_state) }}
+  {% endfor %}
+  {% if rspamd_state != "inactive" %}
+    {{ ui.unsupported("Allow lists, block lists and scores", "not supported: no integration path has been verified", "unsupported") }}
+    {% if filter_problem %}{{ ui.unsupported("Filter rules", filter_problem.reason, filter_problem.state) }}{% endif %}
+  {% endif %}
+  {% endcall %}
+
+  {% call ui.tab_panel("antispam-learning") %}
+  {% for setting in settings if setting.key == "spam.learning.auto.enabled" %}
+    {{ setting_card(ui, setting, access, rspamd_state) }}
+  {% endfor %}
+  {% if rspamd_state != "inactive" %}
+    {% if training and training.evidence != "nachgewiesen" %}
+      {{ ui.unsupported("Bayes training and learning status", "not supported: no integration path has been verified (Evidence: " ~ (training.evidence|ui_text) ~ ")", "unsupported") }}
+    {% elif training %}
+      {{ ui.unsupported("Bayes training", "The integration path is verified; controls will be added in a later version.", "info") }}
+    {% endif %}
+  {% endif %}
+  {% endcall %}
+  </div>
+</div>

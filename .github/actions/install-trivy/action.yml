@@ -1,0 +1,20 @@
+name: Install checksum-verified Trivy
+description: Download a pinned Trivy release, verify its SHA-256 and put it on PATH.
+runs:
+  using: composite
+  steps:
+    - name: Install checksum-verified Trivy
+      shell: bash
+      env:
+        TRIVY_VERSION: "0.70.0"
+        TRIVY_SHA256: 8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9
+      run: |
+        set -euo pipefail
+        archive="$RUNNER_TEMP/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+        curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 \
+          --output "$archive" \
+          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+        printf '%s  %s\n' "$TRIVY_SHA256" "$archive" | sha256sum --check --strict
+        mkdir -p "$RUNNER_TEMP/trivy-bin"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/trivy-bin" trivy
+        echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"

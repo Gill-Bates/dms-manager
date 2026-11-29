@@ -1,0 +1,1441 @@
+#!/usr/bin/env python3
+#
+# app/apply/engine.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Apply_Engine: Load, Refresh, Conflict Detection, Preflight, Plan, Review, Execute, Verify, Journal, Finalize.
+
+The engine changes DMS only through the DMS_Adapter, and only inside a confirmed Apply (Requirement 8.5,
+43.1). The confirmation is bound to the Change_Set version, the base revision and the plan; before Execute
+everything is checked again under the Apply lock and any relevant change voids the approval (43.21). Audit
+and the planned operation are persisted before every side effect; if they cannot be, the side effect does
+not happen (43.22). An Apply is not transactional and has no guaranteed rollback: after a failure the
+engine determines the reached state, marks the Apply as partially applied or failed, leaves the last
+Desired_State_Snapshot alone and never repeats on its own (43.14, 43.15).
+
+Against the simulated adapter every phase runs for real; the simulated adapter changes only memory. A real
+adapter additionally needs the Capability_Matrix to release writes, which the integration gate has not done.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import sqlite3
+import threading
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from itertools import takewhile
+from typing import Any, NamedTuple, NoReturn
+
+from app.adapters.base import (
+    ApplyGrant,
+    DmsAdapter,
+    ExecutionNotPermittedError,
+    OperationCall,
+    ParameterError,
+    sanitize_message,
+)
+from app.adapters.capability_detector import CapabilityDetector, DetectionResult
+from app.adapters.contract import OperationStatus, Role
+from app.apply.deployment_export import (
+    DEFAULT_COMPOSE_SERVICE,
+    SOURCE_STAGED,
+    DeploymentExport,
+    DeploymentExportError,
+    build_export,
+    build_variables,
+    export_settings,
+)
+from app.apply.model import (
+    STEP_DONE,
+    STEP_FAILED,
+    STEP_NOT_RUN,
+    STEP_PLANNED,
+    STEP_UNCONFIRMED,
+    STEP_VERIFIED,
+    ApplyBusyError,
+    ApplyConfirmation,
+    ApplyError,
+    ApplyHistory,
+    ApplyOutcome,
+    AwaitingView,
+    ConfirmationVoidError,
+    Conflict,
+    EnvironmentStatus,
+    ExecutionPlan,
+    Finding,
+    JournalWriteError,
+    PlanStep,
+    PreflightResult,
+    RestoreResult,
+    ReviewPackage,
+    StepOutcome,
+    Verification,
+    VerificationReport,
+)
+from app.apply.plan import PlanInputs, build_plan
+from app.apply.preflight import PreflightContext, required_capabilities, run_preflight
+from app.apply.verify import CredentialCheck, LoginVerification, values_equal, verify_step
+from app.db.sqlite.connection import Database
+from app.db.sqlite.repositories import (
+    ApplyRunBusyError,
+    ApplyRunRepository,
+    AuditEvent,
+    ChangeSetRepository,
+    ConfigSnapshotRepository,
+    DeploymentExportRepository,
+    DesiredStateRepository,
+    ExecutionJournalRepository,
+    JournalEntry,
+    Record,
+    SettingsRepository,
+    utc_now,
+)
+from app.services.actual_state import (
+    SOURCE_STATE,
+    ActualState,
+    ActualStateReader,
+    overlay_applied,
+    snapshot_unknown,
+    snapshot_values,
+)
+from app.services.drift import TRIGGER_AFTER_APPLY, TRIGGER_BEFORE_APPLY
+from app.services.mail_objects import MAIL_OBJECT_TEMPLATES, AdapterInventoryProvider, InventoryUnavailableError
+from app.services.ports import Actor, AuditSink, AuditWriteError, PermissionChecker, PermissionDeniedError
+from app.services.staging import (
+    CONFLICT_STALE,
+    PERMISSION_APPLY,
+    STATUS_APPLYING,
+    STATUS_AWAITING_EXTERNAL,
+    STATUS_CONFLICTED,
+    STATUS_FAILED,
+    STATUS_IN_REVIEW,
+    STATUS_PARTIAL,
+    STATUS_STAGED,
+    STATUS_SUCCEEDED,
+    TRANSITIONS,
+    StagingError,
+    StagingService,
+    content_digest,
+)
+from app.settings.registry import (
+    KEY_MAILBOX_CREDENTIAL,
+    MANAGER_INTERNAL_KEYS,
+    ApplyClass,
+    SettingsRegistry,
+    logical_key,
+)
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_ACTOR = Actor("system")
+SNAPSHOT_FILE = "configuration-state.json"
+SNAPSHOT_SCHEMA = 1
+HOOK_BEFORE_APPLY = TRIGGER_BEFORE_APPLY
+HOOK_AFTER_APPLY = TRIGGER_AFTER_APPLY
+KIND_APPLY = "apply"
+KIND_COMPENSATION = "compensation"
+RUN_FINISHED = "finished"
+RUN_INTERRUPTED = "interrupted"
+CONFLICT_EXTERNAL = "external_change"
+CONFLICT_UNKNOWN_ACTUAL = "unknown_actual_state"
+DEFAULT_EXTERNAL_WAIT = timedelta(hours=24)
+_STORE_ERRORS = (AuditWriteError, sqlite3.Error)
+_RUNNING_STATES = {STATUS_APPLYING}
+_REVERIFIABLE = {STATUS_PARTIAL, STATUS_FAILED, STATUS_SUCCEEDED}
+
+
+@dataclass(frozen=True)
+class ApplyDependencies:
+    """The collaborators of the engine; the Auth_Module and Audit_Log bind ``permissions`` and ``audit``."""
+
+    database: Database
+    registry: SettingsRegistry
+    adapter: DmsAdapter
+    detector: CapabilityDetector
+    staging: StagingService
+    permissions: PermissionChecker
+    audit: AuditSink
+
+
+@dataclass(frozen=True)
+class ApplyOptions:
+    """Settings of the engine; the defaults are the conservative ones."""
+
+    instance: str = "default"
+    clock: Callable[[], datetime] = utc_now
+    external_apply_wait: timedelta = DEFAULT_EXTERNAL_WAIT
+    management_backup: Callable[[], Any] | None = None
+    last_verified_dms_backup: Callable[[], datetime | None] = field(default=lambda: None)
+    credential_check: CredentialCheck | None = None
+    login_verification: LoginVerification | None = None
+    drift_hook: Callable[[str], None] | None = None
+    compose_service: str = DEFAULT_COMPOSE_SERVICE
+    progress: Callable[[], None] = lambda: None
+
+
+class _Ref(NamedTuple):
+    """The Execution_Journal a log entry belongs to."""
+
+    journal_id: str
+    change_set_id: int
+
+
+@dataclass
+class _Assessment:
+    record: Record
+    items: list[Record]
+    digest: str
+    actual: ActualState
+    detection: DetectionResult
+    preflight: PreflightResult
+    conflicts: list[Conflict]
+    plan: ExecutionPlan | None
+    latest: Record | None
+
+
+@dataclass
+class _Run:
+    """One locked run: what was done so far."""
+
+    run_id: int
+    journal_id: str
+    plan: ExecutionPlan
+    outcomes: list[StepOutcome] = field(default_factory=list)
+    interrupted: str | None = None
+    export_reference: str | None = None
+
+
+class ApplyEngine:
+    """Runs Applies against one DMS instance, at most one at a time."""
+
+    def __init__(self, dependencies: ApplyDependencies, options: ApplyOptions | None = None) -> None:
+        self._options = options or ApplyOptions()
+        self._db = dependencies.database
+        self._registry = dependencies.registry
+        self._adapter = dependencies.adapter
+        self._detector = dependencies.detector
+        self._staging = dependencies.staging
+        self._permissions = dependencies.permissions
+        self._audit = dependencies.audit
+        clock = self._options.clock
+        self._clock = clock
+        self._reader = ActualStateReader(dependencies.adapter, dependencies.registry, clock)
+        self._change_sets = ChangeSetRepository(dependencies.database, clock)
+        self._desired = DesiredStateRepository(dependencies.database, clock)
+        self._journal = ExecutionJournalRepository(dependencies.database, clock)
+        self._snapshots = ConfigSnapshotRepository(dependencies.database, clock)
+        self._runs = ApplyRunRepository(dependencies.database, clock)
+        self._exports = DeploymentExportRepository(dependencies.database, clock)
+        self._stop = threading.Event()
+        self._active = 0
+        self._active_lock = threading.Condition()
+
+    # Load to Review
+
+    def prepare(self, actor: Actor, change_set_id: int) -> ReviewPackage:
+        """Load, Refresh, Conflict Detection, Preflight and Plan; a clean result moves the set to "in Prüfung"."""
+        self._require(actor, PERMISSION_APPLY, "apply.prepare", change_set_id)
+        record = self._load(change_set_id)
+        if record["status"] not in {STATUS_STAGED, STATUS_IN_REVIEW}:
+            raise self._refused(actor, "apply.prepare", change_set_id, "status_conflict", record["status"])
+        assessment = self._assess(change_set_id, actor)
+        ready = assessment.plan is not None
+        with self._db.transaction():
+            if ready and record["status"] == STATUS_STAGED:
+                self._set_status(change_set_id, STATUS_IN_REVIEW)
+            elif not ready and record["status"] == STATUS_IN_REVIEW:
+                self._set_status(change_set_id, STATUS_STAGED)
+            self._audit.record(self._event(actor, "apply.prepare", "bereit" if ready else "abgewiesen", change_set_id))
+        return ReviewPackage(
+            change_set=self._staging.get_change_set(actor, change_set_id),
+            ready=ready,
+            plan=assessment.plan,
+            preflight=assessment.preflight,
+            conflicts=assessment.conflicts,
+        )
+
+    # Execute to Finalize
+
+    def apply(self, actor: Actor, change_set_id: int, confirmation: ApplyConfirmation) -> ApplyOutcome:
+        """Execute a reviewed Change_Set after the explicit confirmation (Requirement 42.2, 43.21)."""
+        self._require(actor, PERMISSION_APPLY, "apply.confirm", change_set_id)
+        record = self._load(change_set_id)
+        if record["status"] != STATUS_IN_REVIEW:
+            raise self._refused(actor, "apply.confirm", change_set_id, "status_conflict", record["status"])
+        with self._counted():
+            run_id = self._acquire(actor, change_set_id, confirmation.plan_id, KIND_APPLY)
+            try:
+                record = self._recheck(actor, "apply.confirm", change_set_id, {STATUS_IN_REVIEW})
+                return self._apply_locked(actor, record, confirmation, run_id)
+            except ApplyError, PermissionDeniedError:
+                self._release(run_id, RUN_FINISHED, "abgewiesen")
+                raise
+            except BaseException:
+                self._release(run_id, RUN_INTERRUPTED, "unerwarteter Fehler")
+                raise
+
+    def reverify(self, actor: Actor, change_set_id: int) -> VerificationReport:
+        """Repeat only the Verify phase of a finished Apply; nothing is executed again (Requirement 43.19)."""
+        self._require(actor, PERMISSION_APPLY, "apply.reverify", change_set_id)
+        record = self._load(change_set_id)
+        run = self._runs.latest_for(change_set_id)
+        if record["status"] not in _REVERIFIABLE or run is None:
+            raise self._refused(actor, "apply.reverify", change_set_id, "status_conflict", record["status"])
+        plan = ExecutionPlan.model_validate(run["plan"])
+        items = {item["logical_key"]: item for item in self._change_sets.items(change_set_id)}
+        outcomes = []
+        for step in plan.steps:
+            verification, message = self._verify(step, items)
+            outcomes.append(
+                StepOutcome(
+                    index=step.index,
+                    operation=step.operation,
+                    status=STEP_VERIFIED if verification is Verification.VERIFIED else STEP_UNCONFIRMED,
+                    verification=verification,
+                    message=message,
+                )
+            )
+        report = VerificationReport(
+            change_set_id=change_set_id,
+            steps=outcomes,
+            all_verified=all(step.verification is Verification.VERIFIED for step in outcomes),
+        )
+        with self._db.transaction():
+            for step_outcome in outcomes:
+                self._log(record["journal_id"], change_set_id, "reverify", plan.steps[step_outcome.index], step_outcome)
+            self._audit.record(
+                self._event(
+                    actor, "apply.reverify", "verifiziert" if report.all_verified else "abweichend", change_set_id
+                )
+            )
+        return report
+
+    def history_of(self, actor: Actor, change_set_id: int) -> ApplyHistory:
+        """Plan, state of the last run and the result per operation as the journal recorded them; reads only."""
+        view = self._staging.get_change_set(actor, change_set_id)
+        run = self._runs.latest_for(change_set_id)
+        history = ApplyHistory(
+            change_set_id=change_set_id, status=view.status, result=view.result, journal_id=view.journal_id
+        )
+        if run is None or not run.get("plan"):
+            return history
+        plan = ExecutionPlan.model_validate(run["plan"])
+        entries = self._run_entries(change_set_id, view.journal_id) if view.journal_id else []
+        return history.model_copy(
+            update={
+                "run_state": run["state"],
+                "started_at": run["started_at"],
+                "finished_at": run.get("finished_at"),
+                "note": run.get("note"),
+                "plan": plan,
+                "steps": [self._journaled_outcome(step, entries) for step in plan.steps],
+            }
+        )
+
+    def compensate(self, actor: Actor, change_set_id: int, step_index: int, *, confirmed: bool) -> StepOutcome:
+        """Run the compensating action of one step; only a safe one, and only after confirmation (Requirement 43.18)."""
+        self._require(actor, PERMISSION_APPLY, "apply.compensate", change_set_id)
+        record = self._load(change_set_id)
+        run = self._runs.latest_for(change_set_id)
+        if record["status"] not in {STATUS_PARTIAL, STATUS_FAILED} or run is None:
+            raise self._refused(actor, "apply.compensate", change_set_id, "status_conflict", record["status"])
+        plan = ExecutionPlan.model_validate(run["plan"])
+        step = next((candidate for candidate in plan.steps if candidate.index == step_index), None)
+        if (
+            step is None
+            or step.compensation is None
+            or not self._compensation_condition_holds(step)
+            or not self._step_was_executed(record, step)
+        ):
+            raise self._refused(actor, "apply.compensate", change_set_id, "compensation_not_safe", str(step_index))
+        if not confirmed:
+            raise self._refused(actor, "apply.compensate", change_set_id, "confirmation_required", str(step_index))
+        with self._counted():
+            run_id = self._acquire(actor, change_set_id, plan.plan_id, KIND_COMPENSATION)
+            try:
+                record = self._recheck(actor, "apply.compensate", change_set_id, {STATUS_PARTIAL, STATUS_FAILED})
+                unchanged = self._compensation_target_unchanged(step)
+                outcome = self._compensate_locked(actor, record, plan, step) if unchanged else None
+            except BaseException:
+                self._release(run_id, RUN_INTERRUPTED, "unerwarteter Fehler")
+                raise
+            self._release(run_id, RUN_FINISHED, None)
+            if outcome is None:
+                raise self._refused(actor, "apply.compensate", change_set_id, "compensation_conflict", str(step_index))
+            return outcome
+
+    # interruption and shutdown
+
+    def recover_interrupted(self) -> list[int]:
+        """Mark Applies left running by a restart as interrupted and release the lock (Requirement 43.9)."""
+        recovered = []
+        for run in self._runs.running():
+            change_set_id = int(run["change_set_id"])
+            self._conclude_interrupted(run, "die Management_App wurde während des Apply beendet")
+            recovered.append(change_set_id)
+        return recovered
+
+    def request_stop(self) -> None:
+        """SIGTERM: a running Apply stops after the current operation and is recorded as interrupted."""
+        self._stop.set()
+
+    def shutdown(self, *, timeout: float | None = 30.0, close_database: bool = False) -> bool:
+        """Stop, wait for a running Apply and optionally close SQLite; True when nothing was still running."""
+        self._stop.set()
+        with self._active_lock:
+            idle = self._active_lock.wait_for(lambda: self._active == 0, timeout)
+        if close_database and idle:
+            self._db.close()
+        return idle
+
+    # Deployment_Export lifecycle (42.13 to 42.16)
+
+    def export_of(self, change_set_id: int) -> DeploymentExport | None:
+        """The export of a Change_Set rebuilt from its stored manifest."""
+        stored = self._exports.get(change_set_id)
+        if stored is None:
+            return None
+        variables = build_variables(
+            self._adapter,
+            stored["manifest"]["settings"],
+            stored["manifest"]["sources"],
+            self._registry,
+        )
+        return build_export(stored["reference"], variables, compose_service=self._options.compose_service)
+
+    def awaiting_view(self, change_set_id: int) -> AwaitingView:
+        """Show the wait, drift outside the export and the running state; the status stays (Requirement 42.15)."""
+        record, stored = self._awaiting(change_set_id)
+        exported = stored["manifest"]["settings"]
+        running = self._reader.read_running(exported)
+        matches = self._running_matches(running, exported)
+        wait_until = datetime.fromisoformat(stored["wait_until"])
+        return AwaitingView(
+            change_set_id=change_set_id,
+            status=record["status"],
+            wait_until=stored["wait_until"],
+            wait_exceeded=self._clock() > wait_until,
+            drift_outside_export=self._drift_outside(set(exported)),
+            running_matches_export=matches,
+        )
+
+    def environment_status(self, change_set_id: int) -> list[EnvironmentStatus]:
+        """Per variable: declared, set in the container, adopted by the service; active once confirmed (45.4, 45.5)."""
+        _, stored = self._awaiting(change_set_id)
+        settings = stored["manifest"]["settings"]
+        running = self._reader.read_running(settings)
+        services = self._service_states()
+        statuses = []
+        for variable in stored["manifest"]["variables"]:
+            key = variable["key"]
+            observed = running.values[key]
+            confirmed = observed.known and values_equal(settings[key], observed.value)
+            statuses.append(
+                EnvironmentStatus(
+                    key=key,
+                    variable=variable["name"],
+                    exported_value=variable["value"],
+                    in_container=self._container_text(observed.known, confirmed),
+                    adopted_by_service=self._adopted_text(key, settings[key], services),
+                    active=confirmed,
+                )
+            )
+        return statuses
+
+    def verify_external_apply(
+        self, change_set_id: int, *, actor: Actor, reported_applied: bool = False
+    ) -> ApplyOutcome:
+        """Check the Running_Configuration against the export (Requirement 45.11).
+
+        A match completes the Change_Set. A mismatch changes the status only when the operator reported the
+        export as applied; without that report the Change_Set keeps waiting.
+        """
+        if actor is not SYSTEM_ACTOR:
+            self._require(actor, PERMISSION_APPLY, "apply.verify_external", change_set_id)
+        record, stored = self._awaiting(change_set_id)
+        latest = self._desired.latest()
+        if record["base_revision"] != self._revision(latest):
+            return self._external_result(actor, record, STATUS_CONFLICTED, "die Ausgangsrevision hat sich geändert", [])
+        settings = stored["manifest"]["settings"]
+        running = self._reader.read_running(settings)
+        known_mismatch = [key for key in settings if self._differs(running, key, settings[key])]
+        if not known_mismatch and self._running_matches(running, settings):
+            return self._finalize_external(actor, record, settings)
+        if not reported_applied or not known_mismatch:
+            message = "die Running_Configuration entspricht dem Export noch nicht; das Change_Set wartet weiter"
+            if not known_mismatch and not self._running_observable(running, settings):
+                message = (
+                    "die Running_Configuration ist nicht beobachtbar; das Change_Set bleibt in AwaitingExternalApply"
+                )
+            return ApplyOutcome(
+                change_set_id=change_set_id,
+                status=STATUS_AWAITING_EXTERNAL,
+                journal_id=record["journal_id"] or "",
+                steps=[],
+                message=message,
+            )
+        staged = [key for key, source in stored["manifest"]["sources"].items() if source == SOURCE_STAGED]
+        matched = [key for key in staged if key not in known_mismatch and running.values[key].known]
+        status = STATUS_PARTIAL if matched else STATUS_FAILED
+        return self._external_result(
+            actor, record, status, "Verifikation der Running_Configuration mit Abweichung", sorted(known_mismatch)
+        )
+
+    # restore from a Konfigurations_Snapshot (14.8)
+
+    def restore_snapshot(self, actor: Actor, snapshot_id: int) -> RestoreResult:
+        """Stage the restoration of a snapshot as a Change_Set; it runs through the regular Apply (Requirement 14.8)."""
+        snapshot = self._snapshots.get(snapshot_id)
+        if snapshot is None:
+            raise ApplyError("snapshot_not_found", f"Konfigurations_Snapshot {snapshot_id} existiert nicht")
+        content = bytes(snapshot["content_before"])
+        if snapshot["encrypted"]:
+            raise ApplyError("snapshot_encrypted", "ein verschlüsselter Snapshot kann hier nicht gelesen werden")
+        if hashlib.sha256(content).hexdigest() != snapshot["content_sha256"]:
+            raise ApplyError("snapshot_damaged", "die Prüfsumme des Konfigurations_Snapshot stimmt nicht")
+        if snapshot["file"] != SNAPSHOT_FILE:
+            raise ApplyError("snapshot_not_restorable", f"{snapshot['file']} kann hier nicht wiederhergestellt werden")
+        try:
+            payload = json.loads(content)
+            values: dict[str, Any] = payload["values"]
+            unknown: list[str] = payload["unknown"]
+        except (ValueError, KeyError, TypeError) as error:
+            raise ApplyError("snapshot_damaged", "der Konfigurations_Snapshot hat kein lesbares Schema") from error
+        listed = isinstance(unknown, list) and all(isinstance(key, str) for key in unknown)
+        well_formed = isinstance(values, dict) and listed
+        if payload.get("schema") != SNAPSHOT_SCHEMA or not well_formed:
+            raise ApplyError("snapshot_damaged", "der Konfigurations_Snapshot hat kein lesbares Schema")
+        change_set = self._staging.create_change_set(actor)
+        current = self._reader.read(values)
+        rejected: dict[str, str] = {}
+        needs_password: list[str] = []
+        for key, value in sorted(values.items()):
+            observed = current.values[key]
+            if observed.known and values_equal(observed.value, value):
+                continue
+            try:
+                self._staging.stage_change(actor, change_set.id, key, value)
+            except StagingError as error:
+                rejected[key] = error.code
+                continue
+            if key.endswith(".exists") and key.startswith("mailbox.") and value is True:
+                needs_password.append(self._registry.lookup(key)[1]["address"])
+        return RestoreResult(
+            change_set=self._staging.get_change_set(actor, change_set.id),
+            not_restorable=sorted(unknown),
+            rejected=rejected,
+            needs_password=needs_password,
+        )
+
+    # assessment (Load to Plan)
+
+    def _assess(self, change_set_id: int, actor: Actor) -> _Assessment:
+        record = self._load(change_set_id)
+        items = self._change_sets.items(change_set_id)
+        digest = content_digest(record["base_revision"], items)
+        latest = self._desired.latest()
+        actual = self._reader.read(item["logical_key"] for item in items)
+        conflicts = self._conflicts(record, items, actual, latest)
+        detection = self._detector.detect()
+        preflight = self._with_structure(items, run_preflight(items, self._context(actor, detection, latest, actual)))
+        plan = None
+        if preflight.ok and not conflicts:
+            plan = build_plan(
+                PlanInputs(
+                    change_set_id=change_set_id,
+                    base_revision=record["base_revision"],
+                    content_digest=digest,
+                    items=items,
+                    registry=self._registry,
+                    actual=actual,
+                    desired_values=snapshot_values(latest),
+                    adapter_state=self._adapter_state(detection, items),
+                    simulated=self._adapter.simulated,
+                    last_verified_dms_backup=self._last_dms_backup(),
+                )
+            )
+        return _Assessment(record, items, digest, actual, detection, preflight, conflicts, plan, latest)
+
+    def _with_structure(self, items: list[Record], preflight: PreflightResult) -> PreflightResult:
+        """Check the staged mail objects against a fresh inventory; staging only saw the background snapshot."""
+        if not any(self._registry.lookup(item["logical_key"])[0].key in MAIL_OBJECT_TEMPLATES for item in items):
+            return preflight
+        try:
+            issues = self._staging.structural_issues(items, AdapterInventoryProvider(self._adapter)())
+        except InventoryUnavailableError:
+            finding = Finding(
+                code="inventory_unavailable", message="der Actual_State der Postfächer und Aliase ist nicht lesbar"
+            )
+            return preflight.model_copy(update={"ok": False, "findings": [*preflight.findings, finding]})
+        if not issues:
+            return preflight
+        found = [Finding(code=issue.code.value, message=issue.message, keys=list(issue.keys)) for issue in issues]
+        return preflight.model_copy(update={"ok": False, "findings": [*preflight.findings, *found]})
+
+    def _context(
+        self, actor: Actor, detection: DetectionResult, latest: Record | None, actual: ActualState
+    ) -> PreflightContext:
+        def holds(permission: str) -> bool:
+            try:
+                self._permissions.require(actor, permission)
+            except PermissionDeniedError:
+                return False
+            return True
+
+        return PreflightContext(
+            registry=self._registry,
+            adapter=self._adapter,
+            detection=detection,
+            desired_values=snapshot_values(latest),
+            desired_unknown=snapshot_unknown(latest),
+            initialized=latest is not None,
+            holds=holds,
+            management_backup_available=self._options.management_backup is not None,
+            actual_complete=actual.complete,
+        )
+
+    def _adapter_state(self, detection: DetectionResult, items: list[Record]) -> dict[str, Any]:
+        needed = sorted(required_capabilities(items, self._registry), key=lambda capability: capability.value)
+        return {
+            "simulated": self._adapter.simulated,
+            "version": detection.version or "unbekannt",
+            "version_confirmed": detection.version_confirmed,
+            "writes_allowed": detection.writes_enabled or self._adapter.simulated,
+            "capabilities": {
+                capability.value: {
+                    "state": detection.capabilities[capability].state.value,
+                    "support": detection.capabilities[capability].support.value,
+                }
+                for capability in needed
+            },
+        }
+
+    def _last_dms_backup(self) -> str | None:
+        moment = self._options.last_verified_dms_backup()
+        return None if moment is None else moment.isoformat()
+
+    def _conflicts(
+        self, record: Record, items: list[Record], actual: ActualState, latest: Record | None
+    ) -> list[Conflict]:
+        """The relevant configuration changed since the base revision (Requirement 43.2)."""
+        found = []
+        revision = self._revision(latest)
+        if record["base_revision"] != revision:
+            detail = f"Ausgangsrevision {record['base_revision']} ist veraltet; aktuell ist {revision}"
+            found.append(Conflict(key=None, kind=CONFLICT_STALE, detail=detail))
+        for item in items:
+            key = item["logical_key"]
+            observed = actual.values.get(key)
+            definition, _ = self._registry.lookup(key)
+            if definition.sensitive or observed is None or item["old_value"] is None:
+                continue
+            if observed.source == SOURCE_STATE and not observed.known:
+                detail = (
+                    f"{key} ist im Actual_State derzeit unbekannt; ein früher bekannter Wert wird nicht überschrieben"
+                )
+                found.append(Conflict(key=key, kind=CONFLICT_UNKNOWN_ACTUAL, detail=detail, expected=item["old_value"]))
+                continue
+            if not observed.known:
+                continue
+            if not values_equal(item["old_value"], observed.value):
+                detail = f"{key} wurde seit dem Vormerken außerhalb der Management_App geändert"
+                found.append(
+                    Conflict(
+                        key=key,
+                        kind=CONFLICT_EXTERNAL,
+                        detail=detail,
+                        expected=item["old_value"],
+                        actual=observed.value,
+                    )
+                )
+        return found
+
+    # the locked run
+
+    def _apply_locked(self, actor: Actor, record: Record, confirmation: ApplyConfirmation, run_id: int) -> ApplyOutcome:
+        change_set_id = int(record["id"])
+        self._hook(HOOK_BEFORE_APPLY)
+        assessment = self._assess(change_set_id, actor)
+        if assessment.digest != confirmation.content_digest or record["base_revision"] != confirmation.base_revision:
+            self._void(actor, change_set_id, "das Change_Set wurde nach der Freigabe geändert")
+        if assessment.conflicts:
+            return self._conflicted(actor, assessment, run_id)
+        try:
+            self._permissions.require(actor, PERMISSION_APPLY)
+        except PermissionDeniedError:
+            self._void(actor, change_set_id, "die Berechtigung hat sich geändert")
+        plan = assessment.plan
+        if plan is None:
+            codes = ", ".join(sorted(assessment.preflight.codes()))
+            self._void(actor, change_set_id, f"die Preflight_Validation besteht nicht mehr ({codes})")
+        if plan.plan_id != confirmation.plan_id:
+            self._void(actor, change_set_id, "Zustand, Adapter oder Capabilities haben sich geändert (anderer Plan)")
+        if plan.requires_risk_confirmation and not confirmation.risk_acknowledged:
+            raise self._refused(
+                actor, "apply.confirm", change_set_id, "risk_confirmation_required", ", ".join(plan.risk_reasons)
+            )
+        backup_name = self._management_backup(actor, change_set_id, plan)
+        run = self._begin(actor, assessment, plan, run_id, backup_name)
+        return self._execute(actor, assessment, run)
+
+    def _begin(
+        self, actor: Actor, assessment: _Assessment, plan: ExecutionPlan, run_id: int, backup_name: str | None
+    ) -> _Run:
+        """Konfigurations_Snapshot, status "in Anwendung" and first journal entries, before any side effect (43.10)."""
+        change_set_id = int(assessment.record["id"])
+        before = self._reader.read(plan.logical_keys())
+        journal_id = f"journal-{change_set_id}-{uuid.uuid4().hex[:12]}"
+        with self._db.transaction():
+            self._store_snapshot(change_set_id, before)
+            self._set_status(change_set_id, STATUS_APPLYING, journal_id=journal_id)
+            self._runs.set_plan(run_id, plan.plan_id, plan.model_dump(mode="json"))
+            self._log_raw(_Ref(journal_id, change_set_id), "begin", "konfigurations_snapshot", "erstellt")
+            if backup_name is not None:
+                self._log_raw(_Ref(journal_id, change_set_id), "backup", "management_backup", backup_name)
+            self._audit.record(
+                self._event(
+                    actor,
+                    "apply.execute",
+                    f"plan {plan.plan_id}",
+                    change_set_id,
+                    target=self._creator_target(assessment.record),
+                )
+            )
+        return _Run(run_id, journal_id, plan)
+
+    def _execute(self, actor: Actor, assessment: _Assessment, run: _Run) -> ApplyOutcome:
+        change_set_id = int(assessment.record["id"])
+        items = {item["logical_key"]: item for item in assessment.items}
+        try:
+            self._run_steps(actor, change_set_id, run, items)
+        except JournalWriteError as error:
+            if error.outcome is not None:
+                run.outcomes.append(error.outcome)
+            return self._emergency(change_set_id, run, str(error))
+        except Exception:
+            # Reconcile before propagating: recovery only scans runs still "running" (43.9, 43.14).
+            logger.exception("the apply failed unexpectedly; the Change_Set is marked for reconciliation")
+            self._emergency(change_set_id, run, "unerwarteter Fehler")
+            raise
+        complete = len(run.outcomes) == len(run.plan.steps) and all(
+            self._step_ok(step, outcome) for step, outcome in zip(run.plan.steps, run.outcomes, strict=True)
+        )
+        if complete and run.interrupted is None:
+            if any(step.operation == "export-deployment" for step in run.plan.steps):
+                return self._await_external(actor, assessment, run)
+            return self._finalize_success(actor, assessment, run)
+        return self._conclude_failure(actor, assessment.record, run)
+
+    @staticmethod
+    def _step_ok(step: PlanStep, outcome: StepOutcome) -> bool:
+        if step.operation == "export-deployment":
+            return outcome.status == STEP_DONE
+        return outcome.status == STEP_VERIFIED
+
+    def _run_steps(self, actor: Actor, change_set_id: int, run: _Run, items: dict[str, Record]) -> None:
+        for step in run.plan.steps:
+            if self._stop.is_set():
+                run.interrupted = "SIGTERM: die Management_App wird beendet"
+                return
+            outcome = self._run_step(actor, change_set_id, run, step, items)
+            run.outcomes.append(outcome)
+            if not self._step_ok(step, outcome):
+                return
+
+    def _run_step(
+        self, actor: Actor, change_set_id: int, run: _Run, step: PlanStep, items: dict[str, Record]
+    ) -> StepOutcome:
+        try:
+            with self._db.transaction():
+                self._audit.record(
+                    self._event(actor, "apply.operation", step.operation, change_set_id, target=f"step {step.index}")
+                )
+                self._log_raw(_Ref(run.journal_id, change_set_id), "execute", self._label(step), STEP_PLANNED)
+        except _STORE_ERRORS:
+            logger.warning("the planned entry of step %s could not be written", step.index, exc_info=True)
+            message = "Audit oder Journal nicht schreibbar; die Nebenwirkung unterblieb"
+            return StepOutcome(index=step.index, operation=step.operation, status=STEP_FAILED, message=message)
+        executed, detail, data = self._call(step, change_set_id, run.plan.plan_id, items)
+        try:
+            self._log_raw(
+                _Ref(run.journal_id, change_set_id),
+                "execute",
+                self._label(step),
+                STEP_DONE if executed else STEP_FAILED,
+                None if executed else detail,
+            )
+        except _STORE_ERRORS as error:
+            message = "das Ergebnis der Operation konnte nicht protokolliert werden"
+            done = StepOutcome(
+                index=step.index, operation=step.operation, status=STEP_DONE if executed else STEP_FAILED
+            )
+            raise JournalWriteError(message, done) from error
+        if not executed:
+            return StepOutcome(index=step.index, operation=step.operation, status=STEP_FAILED, message=detail)
+        if step.operation == "export-deployment":
+            run.export_reference = data.reference
+            return StepOutcome(index=step.index, operation=step.operation, status=STEP_DONE)
+        verification, text = self._verify(step, items)
+        outcome = StepOutcome(
+            index=step.index,
+            operation=step.operation,
+            status=STEP_VERIFIED if verification is Verification.VERIFIED else STEP_DONE,
+            verification=verification,
+            message=text,
+        )
+        try:
+            self._log(run.journal_id, change_set_id, "verify", step, outcome)
+        except _STORE_ERRORS as error:
+            message = "das Ergebnis der Verifikation konnte nicht protokolliert werden"
+            raise JournalWriteError(message, outcome) from error
+        return outcome
+
+    def _call(
+        self, step: PlanStep, change_set_id: int, plan_id: str, items: dict[str, Record]
+    ) -> tuple[bool, str, Any]:
+        """Run one operation inside the Apply; returns (executed, sanitized detail, result data)."""
+        parameters = dict(step.parameters)
+        secrets: tuple[str, ...] = ()
+        if "password_hash" in step.secret_parameters:
+            secret = self._secret_for(items, step.credential_address or "")
+            parameters["password_hash"] = secret
+            secrets = (secret or "",)
+        call = OperationCall(
+            operation=step.operation,
+            parameters=parameters,
+            role=Role.ADMINISTRATOR,
+            grant=ApplyGrant(change_set_id=change_set_id, plan_id=plan_id),
+        )
+        try:
+            result = self._adapter.run_operation(call)
+        except (ParameterError, ExecutionNotPermittedError) as error:
+            return False, sanitize_message(str(error), secrets), None
+        if result.status is OperationStatus.SUCCEEDED:
+            return True, "", result.data
+        code = result.functional_error or result.technical_error or result.status.value
+        return False, sanitize_message(f"{code}: {result.message}", secrets), None
+
+    @staticmethod
+    def _secret_for(items: dict[str, Record], address: str) -> str | None:
+        item = items.get(logical_key(KEY_MAILBOX_CREDENTIAL, address))
+        return None if item is None else item["new_value"]
+
+    def _verify(self, step: PlanStep, items: dict[str, Record]) -> tuple[Verification, str]:
+        return verify_step(
+            step,
+            self._reader,
+            credential_check=self._options.credential_check,
+            secret_for=lambda address: self._secret_for(items, address),
+            login=self._options.login_verification,
+        )
+
+    # ends of a run
+
+    def _finalize_success(self, actor: Actor, assessment: _Assessment, run: _Run) -> ApplyOutcome:
+        """All steps verified: exactly one new Desired_State_Snapshot and "erfolgreich" (Requirement 43.13)."""
+        record = assessment.record
+        change_set_id = int(record["id"])
+        try:
+            with self._db.transaction():
+                latest = self._desired.latest()
+                revision = self._desired.append(
+                    "apply",
+                    actor.name,
+                    self._payload_after(latest, assessment.items),
+                    base_revision=record["base_revision"],
+                    change_set_id=change_set_id,
+                )
+                settings = SettingsRepository(self._db)
+                for item in assessment.items:
+                    if item["logical_key"] in MANAGER_INTERNAL_KEYS:
+                        settings.set(item["logical_key"], item["new_value"])
+                self._log_raw(
+                    _Ref(run.journal_id, change_set_id), "finalize", "desired_state_snapshot", f"revision {revision}"
+                )
+                self._set_status(change_set_id, STATUS_SUCCEEDED, result="erfolgreich verifiziert")
+                self._audit.record(
+                    self._event(
+                        actor, "apply.finalize", STATUS_SUCCEEDED, change_set_id, target=self._creator_target(record)
+                    )
+                )
+                self._runs.finish(run.run_id, RUN_FINISHED)
+        except _STORE_ERRORS:
+            logger.warning("finalizing the apply failed", exc_info=True)
+            return self._emergency(change_set_id, run, "der Abschluss konnte nicht protokolliert werden")
+        self._hook(HOOK_AFTER_APPLY)
+        return ApplyOutcome(
+            change_set_id=change_set_id,
+            status=STATUS_SUCCEEDED,
+            journal_id=run.journal_id,
+            steps=run.outcomes,
+            snapshot_revision=revision,
+            message="alle Änderungen verifiziert",
+            run_id=run.run_id,
+        )
+
+    def _payload_after(self, latest: Record | None, items: list[Record]) -> dict[str, Any]:
+        applied = {item["logical_key"] for item in items}
+        values = overlay_applied(snapshot_values(latest), items, self._registry)
+        return {"values": values, "unknown": sorted(snapshot_unknown(latest) - applied)}
+
+    def _await_external(self, actor: Actor, assessment: _Assessment, run: _Run) -> ApplyOutcome:
+        """Container_Recreate in v1: the export is the result; no snapshot, AwaitingExternalApply (42.13, 42.16)."""
+        record = assessment.record
+        change_set_id = int(record["id"])
+        recreate = [
+            item
+            for item in assessment.items
+            if self._registry.lookup(item["logical_key"])[0].apply_class is ApplyClass.CONTAINER_RECREATE
+        ]
+        try:
+            settings, sources = export_settings(recreate, snapshot_values(assessment.latest), self._registry)
+            variables = build_variables(self._adapter, settings, sources, self._registry)
+            export = build_export(run.export_reference or "", variables, compose_service=self._options.compose_service)
+        except DeploymentExportError as error:
+            run.outcomes[-1] = StepOutcome(
+                index=run.outcomes[-1].index, operation="export-deployment", status=STEP_FAILED, message=str(error)
+            )
+            return self._conclude_failure(actor, record, run)
+        manifest = {
+            "settings": settings,
+            "sources": sources,
+            "variables": [variable.model_dump() for variable in variables],
+        }
+        try:
+            with self._db.transaction():
+                self._exports.save(
+                    change_set_id,
+                    reference=export.reference,
+                    base_revision=record["base_revision"],
+                    wait_until=self._clock() + self._options.external_apply_wait,
+                    manifest=manifest,
+                )
+                self._log_raw(_Ref(run.journal_id, change_set_id), "export", "deployment_export", export.reference)
+                self._set_status(change_set_id, STATUS_AWAITING_EXTERNAL, result="wartet auf die externe Anwendung")
+                self._audit.record(
+                    self._event(
+                        actor,
+                        "apply.export",
+                        "AwaitingExternalApply",
+                        change_set_id,
+                        target=self._creator_target(record),
+                    )
+                )
+                self._runs.finish(run.run_id, RUN_FINISHED)
+        except _STORE_ERRORS:
+            logger.warning("recording the deployment export failed", exc_info=True)
+            return self._emergency(change_set_id, run, "der Export konnte nicht protokolliert werden")
+        return ApplyOutcome(
+            change_set_id=change_set_id,
+            status=STATUS_AWAITING_EXTERNAL,
+            journal_id=run.journal_id,
+            steps=run.outcomes,
+            message="Deployment_Export erzeugt; die Änderung gilt erst nach der verifizierten externen Anwendung",
+            run_id=run.run_id,
+            deployment_export=export,
+        )
+
+    def _conclude_failure(self, actor: Actor, record: Record, run: _Run) -> ApplyOutcome:
+        """Re-read the state, detect partial execution, mark the Apply and offer reconciliation (Requirement 43.14)."""
+        change_set_id = int(record["id"])
+        after = self._reader.read(run.plan.logical_keys())
+        outcomes = self._padded(run)
+        applied = [
+            step.index
+            for step, outcome in zip(run.plan.steps, outcomes, strict=True)
+            if self._applied(step, outcome, after)
+        ]
+        status = STATUS_PARTIAL if applied else STATUS_FAILED
+        reason = run.interrupted or next((o.message for o in outcomes if o.status == STEP_FAILED or o.message), "")
+        message = f"{status}: {len(applied)} von {len(run.plan.steps)} Schritten angewendet; {reason}".strip("; ")
+        try:
+            with self._db.transaction():
+                self._log_raw(
+                    _Ref(run.journal_id, change_set_id),
+                    "refresh",
+                    "actual_state",
+                    f"neu ermittelt, angewendet: {applied}",
+                )
+                for step, outcome in zip(run.plan.steps, outcomes, strict=True):
+                    if outcome.status in {STEP_NOT_RUN, STEP_UNCONFIRMED}:
+                        self._log_raw(_Ref(run.journal_id, change_set_id), "journal", self._label(step), outcome.status)
+                self._set_status(change_set_id, status, result=message)
+                self._audit.record(
+                    self._event(actor, "apply.finalize", status, change_set_id, target=self._creator_target(record))
+                )
+                self._runs.finish(run.run_id, RUN_INTERRUPTED if run.interrupted else RUN_FINISHED, reason or None)
+        except _STORE_ERRORS:
+            logger.warning("concluding the failed apply failed", exc_info=True)
+            return self._emergency(change_set_id, run, "der Abschluss konnte nicht protokolliert werden")
+        self._hook(HOOK_AFTER_APPLY)
+        return ApplyOutcome(
+            change_set_id=change_set_id,
+            status=status,
+            journal_id=run.journal_id,
+            steps=outcomes,
+            reconciliation_offer=True,
+            message=message,
+            run_id=run.run_id,
+        )
+
+    def _padded(self, run: _Run) -> list[StepOutcome]:
+        outcomes = list(run.outcomes)
+        outcomes.extend(
+            StepOutcome(
+                index=step.index, operation=step.operation, status=STEP_NOT_RUN, verification=Verification.NOT_RUN
+            )
+            for step in run.plan.steps[len(outcomes) :]
+        )
+        return outcomes
+
+    @staticmethod
+    def _applied(step: PlanStep, outcome: StepOutcome, after: ActualState) -> bool:
+        if outcome.status in {STEP_DONE, STEP_VERIFIED}:
+            return True
+        if not step.expected:
+            return False
+        return all(
+            after.values[key].known and values_equal(expected, after.values[key].value)
+            for key, expected in step.expected.items()
+        )
+
+    def _emergency(self, change_set_id: int, run: _Run, message: str) -> ApplyOutcome:
+        """A protocol write failed after a side effect: record the Apply as interrupted without audit (43.22)."""
+        # The re-read needs only the adapter, so it works while the database refuses writes (43.14).
+        after = self._reader.read(run.plan.logical_keys())
+        executed = any(
+            self._applied(step, outcome, after) for step, outcome in zip(run.plan.steps, self._padded(run), strict=True)
+        )
+        status = STATUS_PARTIAL if executed else STATUS_FAILED
+        try:
+            self._change_sets.set_status(change_set_id, status, result=f"unterbrochen: {message}")
+            self._runs.finish(run.run_id, RUN_INTERRUPTED, message)
+        except sqlite3.Error:
+            logger.exception("the interrupted apply could not be recorded; the next start will recover it")
+        return ApplyOutcome(
+            change_set_id=change_set_id,
+            status=status,
+            journal_id=run.journal_id,
+            steps=self._padded(run),
+            reconciliation_offer=True,
+            message=f"unterbrochen, neu abzugleichen: {message}",
+            run_id=run.run_id,
+        )
+
+    def _conclude_interrupted(self, run: Record, reason: str) -> None:
+        """Recovery of one run found "running" at start: mark, release, re-read; operations are not repeated."""
+        change_set_id = int(run["change_set_id"])
+        record = self._load(change_set_id)
+        plan = ExecutionPlan.model_validate(run["plan"]) if run["plan"] else None
+        if run["kind"] != KIND_APPLY or plan is None or record["status"] not in _RUNNING_STATES:
+            with self._db.transaction():
+                self._runs.finish(int(run["id"]), RUN_INTERRUPTED, reason)
+                self._audit.record(
+                    self._event(SYSTEM_ACTOR, "apply.recovery", f"unterbrochen: {reason}", change_set_id)
+                )
+            return
+        journal_id = record["journal_id"] or ""
+        entries = self._run_entries(change_set_id, journal_id)
+        outcomes = list(
+            takewhile(
+                lambda outcome: outcome.status != STEP_NOT_RUN,
+                (self._journaled_outcome(step, entries) for step in plan.steps),
+            )
+        )
+        self._conclude_failure(SYSTEM_ACTOR, record, _Run(int(run["id"]), journal_id, plan, outcomes, reason))
+
+    def _run_entries(self, change_set_id: int, journal_id: str) -> list[Record]:
+        return [entry for entry in self._journal.entries(change_set_id) if entry["journal_id"] == journal_id]
+
+    def _journaled_outcome(self, step: PlanStep, entries: list[Record]) -> StepOutcome:
+        results = [
+            entry["result"]
+            for entry in entries
+            if entry["step"] == "execute" and entry["operation"] == self._label(step)
+        ]
+        verified = any(
+            entry["step"] == "verify"
+            and entry["operation"] == self._label(step)
+            and entry["result"] == Verification.VERIFIED.value
+            for entry in entries
+        )
+        if STEP_DONE in results:
+            status, verification = (
+                (STEP_VERIFIED, Verification.VERIFIED) if verified else (STEP_DONE, Verification.NOT_OBSERVABLE)
+            )
+        elif STEP_FAILED in results:
+            status, verification = STEP_FAILED, Verification.NOT_RUN
+        elif STEP_PLANNED in results:
+            status, verification = STEP_UNCONFIRMED, Verification.NOT_RUN
+        else:
+            status, verification = STEP_NOT_RUN, Verification.NOT_RUN
+        return StepOutcome(index=step.index, operation=step.operation, status=status, verification=verification)
+
+    # compensation
+
+    @staticmethod
+    def _compensation_condition_holds(step: PlanStep) -> bool:
+        """The contract's safe condition: the alias did not exist before, and that was observed."""
+        return bool(step.logical_keys) and all(step.before.get(key) == [] for key in step.logical_keys)
+
+    def _compensation_target_unchanged(self, step: PlanStep) -> bool:
+        """Read under the Apply lock: a target no longer holding what the step wrote now belongs to another writer."""
+        current = self._reader.read(step.logical_keys)
+        return all(
+            current.values[key].known and values_equal(step.expected.get(key), current.values[key].value)
+            for key in step.logical_keys
+        )
+
+    def _step_was_executed(self, record: Record, step: PlanStep) -> bool:
+        """Only a step the journal records as executed is compensated; a planned-only or unrun step may be foreign."""
+        journal_id = record["journal_id"] or ""
+        entries = self._run_entries(int(record["id"]), journal_id)
+        return self._journaled_outcome(step, entries).status in {STEP_DONE, STEP_VERIFIED}
+
+    def _compensate_locked(self, actor: Actor, record: Record, plan: ExecutionPlan, step: PlanStep) -> StepOutcome:
+        change_set_id = int(record["id"])
+        journal_id = record["journal_id"] or ""
+        compensation = step.compensation or {}
+        label = f"{step.index:02d}:{compensation['operation']}"
+        try:
+            with self._db.transaction():
+                self._audit.record(self._event(actor, "apply.compensate", compensation["operation"], change_set_id))
+                self._log_raw(_Ref(journal_id, change_set_id), "compensate", label, STEP_PLANNED)
+        except _STORE_ERRORS as error:
+            message = "Audit oder Journal nicht schreibbar; die Kompensation unterblieb"
+            raise ApplyError("journal_write_failed", message) from error
+        call = OperationCall(
+            operation=compensation["operation"],
+            parameters=compensation["parameters"],
+            role=Role.ADMINISTRATOR,
+            grant=ApplyGrant(change_set_id=change_set_id, plan_id=plan.plan_id),
+        )
+        result = self._adapter.run_operation(call)
+        done = result.status is OperationStatus.SUCCEEDED
+        text = (
+            "" if done else sanitize_message(f"{result.functional_error or result.technical_error}: {result.message}")
+        )
+        outcome = StepOutcome(
+            index=step.index,
+            operation=compensation["operation"],
+            status=STEP_DONE if done else STEP_FAILED,
+            message=text,
+        )
+        try:
+            self._log_raw(_Ref(journal_id, change_set_id), "compensate", label, outcome.status, text or None)
+        except _STORE_ERRORS as error:
+            message = "das Ergebnis der Kompensation konnte nicht protokolliert werden"
+            raise JournalWriteError(message) from error
+        return outcome
+
+    # AwaitingExternalApply
+
+    def _awaiting(self, change_set_id: int) -> tuple[Record, Record]:
+        record = self._load(change_set_id)
+        stored = self._exports.get(change_set_id)
+        if record["status"] != STATUS_AWAITING_EXTERNAL or stored is None:
+            raise ApplyError("status_conflict", f"Change_Set {change_set_id} wartet nicht auf eine externe Anwendung")
+        return record, stored
+
+    @staticmethod
+    def _differs(running: ActualState, key: str, expected: Any) -> bool:
+        observed = running.values[key]
+        return observed.known and not values_equal(expected, observed.value)
+
+    @staticmethod
+    def _running_observable(running: ActualState, settings: dict[str, Any]) -> bool:
+        return all(running.values[key].known for key in settings)
+
+    @staticmethod
+    def _running_matches(running: ActualState, settings: dict[str, Any]) -> bool | None:
+        verdicts = []
+        for key, expected in settings.items():
+            observed = running.values[key]
+            verdicts.append(None if not observed.known else values_equal(expected, observed.value))
+        if any(verdict is False for verdict in verdicts):
+            return False
+        return None if any(verdict is None for verdict in verdicts) else True
+
+    def _drift_outside(self, exported: set[str]) -> list[str]:
+        """Settings that differ from the last approved state and are not part of the export (Requirement 42.15)."""
+        desired = {key: value for key, value in snapshot_values(self._desired.latest()).items() if key not in exported}
+        actual = self._reader.read(desired)
+        return sorted(
+            key
+            for key, value in desired.items()
+            if actual.values[key].known and not values_equal(value, actual.values[key].value)
+        )
+
+    def _service_states(self) -> dict[str, str]:
+        result = self._adapter.run_operation(OperationCall(operation="read-service-status", role=Role.READ_ONLY))
+        if result.status is not OperationStatus.SUCCEEDED:
+            return {}
+        return {entry.service: entry.state for entry in result.data}
+
+    @staticmethod
+    def _container_text(known: bool, confirmed: bool) -> str:
+        if confirmed:
+            return "bestätigt"
+        return "abweichend" if known else "unbekannt"
+
+    @staticmethod
+    def _adopted_text(key: str, expected: Any, services: dict[str, str]) -> str:
+        if not key.startswith("services."):
+            return "nicht beobachtbar"
+        state = services.get(key.split(".")[1], "unknown")
+        if state == "unknown":
+            return "unbekannt"
+        return "übernommen" if (state == "active") == bool(expected) else "nicht übernommen"
+
+    def _finalize_external(self, actor: Actor, record: Record, settings: dict[str, Any]) -> ApplyOutcome:
+        change_set_id = int(record["id"])
+        items = self._change_sets.items(change_set_id)
+        journal_id = record["journal_id"] or ""
+        with self._db.transaction():
+            # BEGIN IMMEDIATE serializes concurrent finalizers; the loser sees the new status here.
+            current = self._load(change_set_id)
+            latest = self._desired.latest()
+            if current["status"] != STATUS_AWAITING_EXTERNAL or current["base_revision"] != self._revision(latest):
+                raise ApplyError("status_conflict", f"Change_Set {change_set_id} wurde bereits abgeschlossen")
+            revision = self._desired.append(
+                "apply",
+                actor.name,
+                self._payload_after(latest, items),
+                base_revision=record["base_revision"],
+                change_set_id=change_set_id,
+            )
+            for key in sorted(settings):
+                self._log_raw(_Ref(journal_id, change_set_id), "verify", f"running:{key}", Verification.VERIFIED.value)
+            self._log_raw(_Ref(journal_id, change_set_id), "finalize", "desired_state_snapshot", f"revision {revision}")
+            self._set_status(change_set_id, STATUS_SUCCEEDED, result="externe Anwendung verifiziert")
+            self._audit.record(
+                self._event(
+                    actor, "apply.finalize", STATUS_SUCCEEDED, change_set_id, target=self._creator_target(record)
+                )
+            )
+        self._hook(HOOK_AFTER_APPLY)
+        return ApplyOutcome(
+            change_set_id=change_set_id,
+            status=STATUS_SUCCEEDED,
+            journal_id=journal_id,
+            steps=[],
+            snapshot_revision=revision,
+            message="die Running_Configuration bestätigt den Export",
+        )
+
+    def _external_result(self, actor: Actor, record: Record, status: str, reason: str, keys: list[str]) -> ApplyOutcome:
+        change_set_id = int(record["id"])
+        journal_id = record["journal_id"] or ""
+        message = f"{status}: {reason}" + (f" ({', '.join(keys)})" if keys else "")
+        with self._db.transaction():
+            # Same guard as in `_finalize_external`: a stale failure must not overwrite a completed Change_Set.
+            current = self._load(change_set_id)
+            if current["status"] != STATUS_AWAITING_EXTERNAL or current["base_revision"] != record["base_revision"]:
+                raise ApplyError("status_conflict", f"Change_Set {change_set_id} wurde bereits abgeschlossen")
+            self._log_raw(_Ref(journal_id, change_set_id), "verify", "running_configuration", status, reason)
+            self._set_status(change_set_id, status, result=message)
+            self._audit.record(
+                self._event(actor, "apply.finalize", status, change_set_id, target=self._creator_target(record))
+            )
+        return ApplyOutcome(
+            change_set_id=change_set_id,
+            status=status,
+            journal_id=journal_id,
+            steps=[],
+            reconciliation_offer=status in {STATUS_PARTIAL, STATUS_FAILED},
+            message=message,
+        )
+
+    # bookkeeping
+
+    def _load(self, change_set_id: int) -> Record:
+        record = self._change_sets.get(change_set_id)
+        if record is None:
+            raise ApplyError("change_set_not_found", f"Change_Set {change_set_id} existiert nicht")
+        return record
+
+    def _set_status(
+        self, change_set_id: int, new_status: str, *, result: str | None = None, journal_id: str | None = None
+    ) -> None:
+        current = self._load(change_set_id)["status"]
+        if new_status not in TRANSITIONS.get(current, frozenset()):
+            raise ApplyError("invalid_transition", f"Übergang von {current} nach {new_status} ist nicht vorgesehen")
+        self._change_sets.set_status(change_set_id, new_status, result=result, journal_id=journal_id)
+
+    def _require(self, actor: Actor, permission: str, action: str, change_set_id: int | None = None) -> None:
+        try:
+            self._permissions.require(actor, permission)
+        except PermissionDeniedError:
+            known = change_set_id is not None and self._change_sets.get(change_set_id) is not None
+            self._audit.record(self._event(actor, action, "verweigert", change_set_id if known else None))
+            raise
+
+    def _refused(self, actor: Actor, action: str, change_set_id: int, code: str, detail: str) -> ApplyError:
+        self._audit.record(self._event(actor, action, f"abgewiesen: {code}", change_set_id))
+        return ApplyError(code, f"{code}: {detail}")
+
+    @staticmethod
+    def _event(
+        actor: Actor, action: str, result: str, change_set_id: int | None, *, target: str | None = None
+    ) -> AuditEvent:
+        """The confirmer is the actor; the creator of the Change_Set is named in the target (Requirement 26.2)."""
+        return AuditEvent(
+            actor=actor.name,
+            action=action,
+            result=result,
+            target=target or (f"change_set:{change_set_id}" if change_set_id is not None else None),
+            source_ip=actor.source_ip,
+            change_set_id=change_set_id,
+        )
+
+    @staticmethod
+    def _revision(latest: Record | None) -> int | None:
+        return None if latest is None else int(latest["revision"])
+
+    @staticmethod
+    def _creator_target(record: Record) -> str:
+        return f"change_set:{record['id']};creator:{record['creator']}"
+
+    def _void(self, actor: Actor, change_set_id: int, reason: str) -> NoReturn:
+        with self._db.transaction():
+            self._set_status(change_set_id, STATUS_STAGED)
+            self._audit.record(self._event(actor, "apply.void", reason, change_set_id))
+        raise ConfirmationVoidError(reason)
+
+    def _conflicted(self, actor: Actor, assessment: _Assessment, run_id: int) -> ApplyOutcome:
+        record = assessment.record
+        change_set_id = int(record["id"])
+        journal_id = f"journal-{change_set_id}-{uuid.uuid4().hex[:12]}"
+        message = "; ".join(conflict.detail for conflict in assessment.conflicts)
+        with self._db.transaction():
+            self._set_status(change_set_id, STATUS_APPLYING, journal_id=journal_id)
+            for conflict in assessment.conflicts:
+                self._log_raw(
+                    _Ref(journal_id, change_set_id),
+                    "conflict_detection",
+                    conflict.key or "base_revision",
+                    conflict.kind,
+                    conflict.detail,
+                )
+            self._set_status(change_set_id, STATUS_CONFLICTED, result=message)
+            self._audit.record(
+                self._event(actor, "apply.conflict", message, change_set_id, target=self._creator_target(record))
+            )
+            self._runs.finish(run_id, RUN_FINISHED, "konfliktbehaftet")
+        return ApplyOutcome(
+            change_set_id=change_set_id,
+            status=STATUS_CONFLICTED,
+            journal_id=journal_id,
+            steps=[],
+            message=message,
+            run_id=run_id,
+        )
+
+    def _management_backup(self, actor: Actor, change_set_id: int, plan: ExecutionPlan) -> str | None:
+        """The Management_Backup before Execute of a Container_Recreate Apply (Requirement 46.8)."""
+        if not plan.requires_management_backup:
+            return None
+        backup = self._options.management_backup
+        if backup is None:
+            raise self._refused(
+                actor, "apply.confirm", change_set_id, "management_backup_unavailable", "kein Backup-Dienst"
+            )
+        try:
+            result = backup()
+        except Exception as error:
+            logger.warning("the Management_Backup before the apply failed", exc_info=True)
+            raise self._refused(
+                actor, "apply.confirm", change_set_id, "management_backup_failed", type(error).__name__
+            ) from error
+        path = getattr(result, "path", None)
+        return getattr(path, "name", "erstellt")
+
+    def _store_snapshot(self, change_set_id: int, state: ActualState) -> None:
+        """The Konfigurations_Snapshot of the affected configuration; secrets are not part of it (Requirement 43.10)."""
+        values = {key: value for key, value in state.known().items() if not self._sensitive(key)}
+        unknown = [key for key in state.unknown_keys() if not self._sensitive(key)]
+        payload = {
+            "schema": SNAPSHOT_SCHEMA,
+            "captured_at": state.read_at.isoformat(),
+            "source": "simulated" if state.simulated else "adapter",
+            "values": values,
+            "unknown": unknown,
+        }
+        content = json.dumps(payload, sort_keys=True).encode()
+        self._snapshots.add(change_set_id, SNAPSHOT_FILE, content, hashlib.sha256(content).hexdigest(), encrypted=False)
+
+    def _sensitive(self, key: str) -> bool:
+        return self._registry.lookup(key)[0].sensitive
+
+    def _log_raw(self, ref: _Ref, kind: str, operation: str, result: str, error: str | None = None) -> None:
+        self._journal.append(JournalEntry(ref.journal_id, ref.change_set_id, kind, operation, result, error))
+        self._options.progress()
+
+    def _log(self, journal_id: str, change_set_id: int, kind: str, step: PlanStep, outcome: StepOutcome) -> None:
+        error = None if outcome.verification is Verification.VERIFIED else (outcome.message or None)
+        result = outcome.verification.value if kind in {"verify", "reverify"} else outcome.status
+        self._log_raw(_Ref(journal_id, change_set_id), kind, self._label(step), result, error)
+
+    @staticmethod
+    def _label(step: PlanStep) -> str:
+        return f"{step.index:02d}:{step.operation}"
+
+    def _recheck(self, actor: Actor, action: str, change_set_id: int, allowed: set[str]) -> Record:
+        """Read the Change_Set again once the lock is held; a status changed meanwhile refuses the run."""
+        record = self._load(change_set_id)
+        if record["status"] not in allowed:
+            raise self._refused(actor, action, change_set_id, "status_conflict", record["status"])
+        return record
+
+    def _acquire(self, actor: Actor, change_set_id: int, plan_id: str, kind: str) -> int:
+        if self._stop.is_set():
+            raise ApplyError("shutting_down", "die Management_App wird beendet")
+        try:
+            with self._db.transaction():
+                run_id = self._runs.start(
+                    self._options.instance, change_set_id, kind=kind, plan_id=plan_id, confirmer=actor.name
+                )
+                self._audit.record(self._event(actor, "apply.lock", "erworben", change_set_id))
+        except ApplyRunBusyError:
+            self._audit.record(self._event(actor, "apply.lock", "abgewiesen: apply_busy", change_set_id))
+            raise ApplyBusyError from None
+        return run_id
+
+    def _release(self, run_id: int, state: str, note: str | None) -> None:
+        """Release the Apply lock if the run still holds it; never raises."""
+        try:
+            run = self._runs.get(run_id)
+            if run is not None and run["state"] == "running":
+                self._runs.finish(run_id, state, note)
+        except sqlite3.Error:
+            logger.exception("releasing the apply lock failed")
+
+    @contextmanager
+    def _counted(self) -> Iterator[None]:
+        with self._active_lock:
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._active_lock:
+                self._active -= 1
+                self._active_lock.notify_all()
+
+    def _hook(self, trigger: str) -> None:
+        """Ask the drift detection for a check before and after an Apply (Requirement 44.10); failures are logged."""
+        if self._options.drift_hook is None:
+            return
+        try:
+            self._options.drift_hook(trigger)
+        except Exception:
+            logger.warning("the drift check %s failed", trigger, exc_info=True)
+
+
+__all__ = ["SYSTEM_ACTOR", "ApplyDependencies", "ApplyEngine", "ApplyOptions"]

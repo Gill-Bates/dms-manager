@@ -1,0 +1,62 @@
+{% import "components/ui.html" as ui %}
+<div id="view-body" class="view-body">
+  {{ ui.notice(notice) }}
+  {{ ui.page_heading("Aliases", "Forwarding, catch-all and regular-expression aliases with their recipients.") }}
+  {% set alias_tabs = [("alias-list", "Aliases", "alt_route")] %}
+  {% if access.stage %}{% set alias_tabs = alias_tabs + [("alias-create", "Create alias", "add_circle")] %}{% endif %}
+  {{ ui.tabs("alias-page-tabs", "Alias management", alias_tabs) }}
+  <div class="tab-content ui-tab-content">
+  {% call ui.tab_panel("alias-list", active=True) %}
+  {{ ui.capability(status) }}
+  {{ ui.actual_as_of(actual_as_of) }}
+  {% set kind_names = {"address": "Address", "catch_all": "Catch-all", "regex": "Regex"} %}
+  {% if problem %}
+    {{ ui.problem_panel("Alias list", problem) }}
+  {% else %}
+  {% call ui.grid(["Source", "Type", "Recipients", "Change", "Actions"], "Aliases", empty=(not rows), empty_message="No aliases.") %}
+    {% for row in rows %}
+    <tr>
+      <th scope="row" class="u-mono">{{ row.source|e }}</th>
+      <td>{{ kind_names.get(row.kind, row.kind)|e }}</td>
+      <td>{{ row.targets|join(", ")|e }}</td>
+      <td>
+        {% if row.removal_staged %}{{ ui.status_badge("pending", "Removal staged") }}
+        {% elif row.targets_staged %}{{ ui.status_badge("pending", "Recipients staged") }} {{ row.targets_staged|join(", ")|e }}
+        {% else %}<span class="text-muted">–</span>{% endif %}
+      </td>
+      <td>
+        {% if access.stage and not row.removal_staged %}
+        <form hx-post="/ui/aliases/remove" hx-target="#view-body" hx-swap="outerHTML">
+          <input type="hidden" name="source" value="{{ row.source|e }}">
+          <input type="hidden" name="kind" value="{{ row.kind|e }}">
+          <button class="ui-button ui-button-danger" type="submit" aria-label="Stage removal of alias {{ row.source|e }}">Stage removal</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  {% endcall %}
+  {% endif %}
+  {% endcall %}
+  {% if access.stage %}
+  {% call ui.tab_panel("alias-create") %}
+  <section class="panel" aria-labelledby="alias-set-title">
+    <h2 id="alias-set-title">Create or update alias</h2>
+    {% call ui.hx_form("/ui/aliases/set", "Create or update alias", "alias-set") %}
+      {{ ui.tabs("alias-form-tabs", "Alias details", [("alias-address", "Address", "alternate_email"), ("alias-recipients", "Recipients", "group")]) }}
+      <div class="tab-content ui-tab-content">
+      {% call ui.tab_panel("alias-address", active=True) %}
+      {{ ui.field("Source", "source", required=True, id_prefix="alias", hint="An address, @domain.example for catch-all, or a regular expression.", autocomplete="off") }}
+      {{ ui.select_field("Type", "kind", [("address", "Address / forwarding"), ("catch_all", "Catch-all"), ("regex", "Regular expression")], id_prefix="alias") }}
+      {% endcall %}
+      {% call ui.tab_panel("alias-recipients") %}
+      {{ ui.textarea_field("Recipients", "targets", id_prefix="alias", hint="One or more addresses separated by spaces, commas or line breaks.", required=True) }}
+      {% endcall %}
+      </div>
+      <div class="button-row">{{ ui.stage_button() }}</div>
+    {% endcall %}
+  </section>
+  {% endcall %}
+  {% endif %}
+  </div>
+</div>

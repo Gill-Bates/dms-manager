@@ -1,0 +1,69 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "spam_statistics"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-spam-statistics",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "properties": {
+      "actions": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Actions",
+        "type": "object"
+      },
+      "scanned": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Scanned"
+      }
+    },
+    "required": [
+      "scanned",
+      "actions"
+    ],
+    "title": "SpamStatistics",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Read scan counters of the spam filter without addresses or content.",
+  "timeout_seconds": 15
+}

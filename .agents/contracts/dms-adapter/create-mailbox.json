@@ -1,0 +1,89 @@
+{
+  "apply_class": "runtime_change",
+  "capabilities": [
+    "mailbox_management"
+  ],
+  "classification": "configuration",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [
+      "mailbox_exists",
+      "domain_not_allowed"
+    ],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": false,
+  "min_dms_version": "17",
+  "name": "create-mailbox",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "address": {
+        "maxLength": 254,
+        "pattern": "^[a-z0-9._%+\\-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+        "title": "Address",
+        "type": "string"
+      },
+      "password_hash": {
+        "maxLength": 512,
+        "minLength": 1,
+        "title": "Password Hash",
+        "type": "string"
+      },
+      "quota_bytes": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Quota Bytes"
+      }
+    },
+    "required": [
+      "address",
+      "password_hash"
+    ],
+    "title": "CreateMailboxParams",
+    "type": "object"
+  },
+  "required_role": "administrator",
+  "result": {
+    "description": "Result of a changing operation without payload.",
+    "properties": {
+      "applied": {
+        "title": "Applied",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "applied"
+    ],
+    "title": "Acknowledged",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution",
+    "runs only on behalf of the Apply_Engine inside a confirmed apply",
+    "secrets and target hashes never appear in results, errors or logs"
+  ],
+  "semantics": "Create a mailbox with a target password hash and optional quota.",
+  "timeout_seconds": 30
+}

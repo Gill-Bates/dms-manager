@@ -1,0 +1,122 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "mailbox_management"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "list-mailboxes",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "Mailbox": {
+        "additionalProperties": false,
+        "description": "A mailbox; its password is never part of the model, only a change request carries a target hash.",
+        "properties": {
+          "address": {
+            "maxLength": 254,
+            "pattern": "^[a-z0-9._%+\\-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
+            "title": "Address",
+            "type": "string"
+          },
+          "quota": {
+            "$ref": "#/$defs/Quota",
+            "default": {
+              "limit_bytes": null,
+              "used_bytes": null,
+              "used_state": "unknown"
+            }
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "title": "Mailbox",
+        "type": "object"
+      },
+      "ObservationState": {
+        "description": "Whether a value was observed; a value that cannot be observed stays Unknown (Requirement 39.8, 44.12).",
+        "enum": [
+          "known",
+          "unknown",
+          "not_observable"
+        ],
+        "title": "ObservationState",
+        "type": "string"
+      },
+      "Quota": {
+        "additionalProperties": false,
+        "description": "Target limit and observed usage of a mailbox; usage is Unknown unless it was observed.",
+        "properties": {
+          "limit_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "None means no limit",
+            "title": "Limit Bytes"
+          },
+          "used_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Used Bytes"
+          },
+          "used_state": {
+            "$ref": "#/$defs/ObservationState",
+            "default": "unknown"
+          }
+        },
+        "title": "Quota",
+        "type": "object"
+      }
+    },
+    "items": {
+      "$ref": "#/$defs/Mailbox"
+    },
+    "type": "array"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "List all mailboxes with their target quota.",
+  "timeout_seconds": 15
+}

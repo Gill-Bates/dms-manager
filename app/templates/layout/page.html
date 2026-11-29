@@ -1,0 +1,30 @@
+{% extends "layout/shell.html" %}
+{% block title %}{{ page_title|e }} · DMS Manager{% endblock %}
+{% block page_title %}{{ page_title|e }}{% endblock %}
+{% block navigation %}{% include "layout/navigation.html" %}{% endblock %}
+{% block topbar %}
+  {{ topbar_content|default("")|e }}
+  {% if user %}
+  {% if simulated %}
+  {% import "components/ui.html" as ui %}
+  <span id="dms-offline">{{ ui.status_badge("pending", "DMS offline") }}</span>
+  {% endif %}
+  <div id="pending-changes" hx-get="/ui/fragments/pending-changes" hx-trigger="dms-changes-pending from:body, dms-live-sync from:body, pending-changed from:body" hx-swap="innerHTML">
+    {% include "layout/pending.html" %}
+  </div>
+  <span class="app-user">{{ user.name|e }}</span>
+  {% endif %}
+{% endblock %}
+{% block notices %}
+  {% if notifications %}
+  <section class="notification-list" aria-label="Notifications">
+    {% for notification in notifications %}
+    <div class="ui-notification" role="status">
+      <strong>{{ notification.title|e }}</strong>
+      <span>{{ notification.message|e }}</span>
+    </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+{% endblock %}
+{% block content %}{{ page_content|default("")|e }}{% endblock %}

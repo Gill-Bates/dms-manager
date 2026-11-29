@@ -1,0 +1,26 @@
+# Set DMS_MANAGER_DOMAIN and DMS_MANAGER_UPSTREAM for Caddy, or replace the defaults. The manager needs this
+# proxy's peer address in DMS_MANAGER_TRUSTED_PROXIES, or its CSRF check rejects every write (docs/reverse-proxy.md).
+{$DMS_MANAGER_DOMAIN:dms.example.org} {
+	reverse_proxy {$DMS_MANAGER_UPSTREAM:127.0.0.1:8000}
+
+	# Compression would delay the live update stream.
+	@compressible not path /ui/events*
+	encode @compressible zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	# Matches the application's default request body limit.
+	request_body {
+		max_size 1MiB
+	}
+
+	log {
+		output file /var/log/caddy/dms-manager.log {
+			roll_size 10mb
+		}
+		format json
+	}
+}

@@ -1,0 +1,34 @@
+{% import "components/ui.html" as ui %}
+<div id="apply-progress" class="view-body" hx-get="/ui/changes/{{ change_set_id }}/progress" hx-trigger="dms-apply-progress from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:replace">
+  <section class="panel" aria-labelledby="state-title">
+    <h2 id="state-title">Status {{ ui.status_badge(history.status) }}</h2>
+    <dl class="key-value">
+      <dt>Result</dt><dd>{{ history.result|ui_text if history.result else "no result yet" }}</dd>
+      <dt>Journal</dt><dd class="u-mono">{{ history.journal_id or "not created yet" }}</dd>
+      <dt>Run</dt><dd>{{ history.run_state or "No run" }}{% if history.started_at %}, started {{ history.started_at|local_time }}{% endif %}{% if history.finished_at %}, finished {{ history.finished_at|local_time }}{% endif %}</dd>
+    </dl>
+    {% if history.status == "awaiting_external_apply" %}
+    <div class="ui-notification" role="status"><strong>Awaiting external apply: not effective yet</strong><span>The change is exported but has not been applied. It is not successful and does not create a new desired-state revision.</span></div>
+    {% endif %}
+  </section>
+  <section class="panel" aria-labelledby="result-title">
+    <h2 id="result-title">Progress and operation results</h2>
+    {% call ui.grid(["No.", "Operation", "Status", "Verification"], "Operation results", empty=not history.steps, empty_message="No operations have run.") %}
+      {% for step in history.steps %}
+      <tr>
+        <th scope="row" class="u-nowrap">{{ step.index + 1 }}</th><td class="u-mono">{{ step.operation }}</td>
+        <td>{{ step.status|ui_text }}</td>
+        <td>{{ ui.status_badge({"verifiziert": "verified", "abweichend": "deviating", "nicht_beobachtbar": "not_observable", "nicht_ausgefuehrt": "not_run"}.get(step.verification.value, "unknown"), step.verification.value|ui_text) }}</td>
+      </tr>
+      {% endfor %}
+    {% endcall %}
+    {% if history.status in ["teilweise", "fehlgeschlagen", "konfliktbehaftet"] %}
+    <div class="ui-notification ui-notification-error" role="status">
+      <strong>Partial failure and recovery</strong>
+      <span>Apply has finished and will not be repeated. Inspect the actual state in <a href="/ui/drift">Configuration Drift</a>; a retry requires a new change set (restore desired state). Verification can be repeated without executing changes.</span>
+      {% if access.apply %}{{ ui.button("Verify again", hx_post="/ui/changes/" ~ change_set_id ~ "/reverify", hx_target="#view-body", hx_swap="outerHTML") }}{% endif %}
+    </div>
+    {% endif %}
+    {% if outcome and outcome.reconciliation_offer %}<p><a class="ui-button" href="/ui/drift">Open reconciliation in Configuration Drift</a></p>{% endif %}
+  </section>
+</div>

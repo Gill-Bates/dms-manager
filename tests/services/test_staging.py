@@ -1,0 +1,639 @@
+#!/usr/bin/env python3
+#
+# tests/services/test_staging.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Staging service: Property 3 (staging never changes DMS), restart, diff, stale base revision, permissions, audit."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from passlib.hash import sha512_crypt
+
+from app.adapters.simulated import SimulatedDmsAdapter
+from app.audit.service import AuditLog
+from app.auth.roles import Role
+from app.db.sqlite.connection import Database
+from app.db.sqlite.migrations import migrate
+from app.db.sqlite.repositories import AuditLogRepository, DesiredStateRepository
+from app.db.sqlite.schema import CHANGE_SET_STATUSES
+from app.services import staging as staging_module
+from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
+from app.services.staging import (
+    CONFLICT_DEPENDENCY,
+    CONFLICT_OVERLAP,
+    CONFLICT_STALE,
+    MASKED_TEXT,
+    STATUS_LABELS,
+    VALIDATION_INVALID,
+    VALIDATION_VALID,
+    StagingError,
+    StagingOptions,
+    StagingService,
+)
+from app.settings.registry import default_registry
+from tests.services.doubles import (
+    ADMIN,
+    AuditThenFail,
+    FailingAudit,
+    NoBackup,
+    RealSecurity,
+    build_staging,
+    fresh_database,
+    seed_mailboxes,
+)
+from tests.strategies import keys_for, values_for
+
+PHRASE = "Correct horse battery staple 1"
+STAGED_CHANGES = 7
+SECOND_REVISION = 2
+NEW_QUOTA = 200
+EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+REGISTRY = default_registry()
+STORED_ROWS = ("SELECT * FROM change_items", "SELECT * FROM change_sets", "SELECT * FROM audit_log")
+
+
+@pytest.fixture
+def adapter() -> SimulatedDmsAdapter:
+    simulated = SimulatedDmsAdapter()
+    seed_mailboxes(simulated, ["anna@example.org", "bob@example.org"])
+    return simulated
+
+
+@pytest.fixture
+def db() -> Database:
+    return fresh_database()
+
+
+@pytest.fixture
+def service(db: Database, adapter: SimulatedDmsAdapter) -> StagingService:
+    return build_staging(db, adapter)
+
+
+def audit_rows(database: Database) -> list[dict[str, object]]:
+    return AuditLogRepository(database).query()
+
+
+# Property 3: staging never changes DMS
+
+STEPS = st.lists(
+    st.sampled_from(["stage", "edit", "discard_item", "discard_all", "operation", "password"]), max_size=14
+)
+STAGEABLE = [definition for definition in REGISTRY.definitions if not definition.sensitive]
+
+
+@EXAMPLES
+@given(steps=STEPS, data=st.data())
+def test_property_3_staging_edit_and_discard_never_change_the_simulated_dms(
+    steps: list[str], data: st.DataObject
+) -> None:
+    adapter = SimulatedDmsAdapter()
+    seed_mailboxes(adapter, ["anna@example.org", "bob@example.org"])
+    database = fresh_database()
+    service = build_staging(database, adapter)
+    before = adapter.state.snapshot()
+    change_set = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    assert len(service.get_change_set(ADMIN, change_set.id).items) == 1
+    assert adapter.state.snapshot() == before
+    for step in steps:
+        try:
+            if step == "stage":
+                definition = data.draw(st.sampled_from(STAGEABLE))
+                service.stage_change(
+                    ADMIN, change_set.id, data.draw(keys_for(definition)), data.draw(values_for(definition))
+                )
+            elif step == "edit" and (items := service.get_change_set(ADMIN, change_set.id).items):
+                item = data.draw(st.sampled_from(items))
+                definition, _ = REGISTRY.lookup(item.logical_key)
+                if not definition.sensitive:
+                    service.edit_change(ADMIN, change_set.id, item.id, data.draw(values_for(definition)))
+            elif step == "discard_item" and (items := service.get_change_set(ADMIN, change_set.id).items):
+                service.discard_change(ADMIN, change_set.id, data.draw(st.sampled_from(items)).id)
+            elif step == "discard_all":
+                service.discard_change_set(ADMIN, change_set.id)
+                change_set = service.create_change_set(ADMIN)
+            elif step == "operation":
+                with pytest.raises(StagingError):
+                    service.stage_operation(
+                        ADMIN, change_set.id, data.draw(st.sampled_from(["train-spam", "create-mailbox"]))
+                    )
+            elif step == "password":
+                service.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
+        except StagingError:
+            pass
+        assert adapter.state.snapshot() == before
+    service.discard_change_set(ADMIN, change_set.id)
+    assert adapter.state.snapshot() == before
+    database.close()
+
+
+def test_staging_reads_dms_only_through_read_operations(service: StagingService, adapter: SimulatedDmsAdapter) -> None:
+    change_set = service.create_change_set(ADMIN)
+    adapter.executed.clear()
+    service.stage_change(ADMIN, change_set.id, "mailbox.carl@example.org.exists", True)
+    service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    assert set(adapter.executed) <= {"list-mailboxes", "list-aliases"}
+
+
+# Registry validation, Operational_Actions, secrets
+
+
+def test_a_setting_outside_the_registry_is_rejected(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    with pytest.raises(StagingError) as caught:
+        service.stage_change(ADMIN, change_set.id, "spam.unknown.enabled", True)
+    assert caught.value.code == "unmanaged_setting"
+    assert service.get_change_set(ADMIN, change_set.id).items == []
+
+
+def test_a_value_of_the_wrong_type_is_rejected(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    with pytest.raises(StagingError) as caught:
+        service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", "yes")
+    assert caught.value.code == "invalid_value"
+
+
+def test_an_operational_action_is_rejected_and_nothing_is_staged(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    for name in ("train-spam", "delete-queue-entries"):
+        with pytest.raises(StagingError) as caught:
+            service.stage_operation(ADMIN, change_set.id, name)
+        assert caught.value.code == "operational_action"
+    with pytest.raises(StagingError) as unknown:
+        service.stage_operation(ADMIN, change_set.id, "run-shell")
+    assert unknown.value.code == "unknown_operation"
+    with pytest.raises(StagingError) as direct:
+        service.stage_operation(ADMIN, change_set.id, "create-mailbox")
+    assert direct.value.code == "operation_not_stageable"
+    assert service.get_change_set(ADMIN, change_set.id).items == []
+
+
+def test_a_password_hash_cannot_be_staged_directly(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    with pytest.raises(StagingError) as caught:
+        service.stage_change(ADMIN, change_set.id, "mailbox.anna@example.org.password_hash", "$6$x$y")
+    assert caught.value.code == "sensitive_setting"
+
+
+def test_a_password_is_checked_against_the_policy_and_the_mailbox_must_exist(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    with pytest.raises(StagingError) as weak:
+        service.stage_password(ADMIN, change_set.id, "anna@example.org", "short")
+    assert weak.value.code == "password_policy"
+    assert "short" not in weak.value.message
+    with pytest.raises(StagingError) as missing:
+        service.stage_password(ADMIN, change_set.id, "nobody@example.org", PHRASE)
+    assert missing.value.code == "mailbox_not_found"
+
+
+def test_only_the_target_hash_is_stored_and_no_output_shows_it(
+    service: StagingService, db: Database, adapter: SimulatedDmsAdapter
+) -> None:
+    untouched = adapter.state.snapshot()
+    change_set = service.create_change_set(ADMIN)
+    item = service.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
+    stored = db.query_one("SELECT new_value FROM change_items WHERE id = ?", (item.id,))
+    assert stored is not None
+    target_hash = json.loads(stored["new_value"])
+    assert target_hash.startswith("$6$")
+    assert sha512_crypt.verify(PHRASE, target_hash)
+    outputs = [
+        service.get_change_set(ADMIN, change_set.id).model_dump_json(),
+        json.dumps([entry.model_dump() for entry in service.diff(ADMIN, change_set.id)]),
+        json.dumps([state.model_dump() for state in service.setting_states(ADMIN, item.logical_key)]),
+        item.model_dump_json(),
+        json.dumps([dict(row) for row in db.query_all("SELECT * FROM audit_log")]),
+    ]
+    for output in outputs:
+        assert target_hash not in output
+        assert PHRASE not in output
+    for query in STORED_ROWS:
+        for row in db.query_all(query):
+            assert PHRASE not in json.dumps(dict(row), default=str)
+    assert [entry.text for entry in service.diff(ADMIN, change_set.id)] == [
+        f"mailbox.anna@example.org.password_hash: {MASKED_TEXT}"
+    ]
+    assert adapter.state.snapshot() == untouched
+
+
+def test_staging_a_password_again_replaces_the_hash(service: StagingService, db: Database) -> None:
+    change_set = service.create_change_set(ADMIN)
+    first = service.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
+    second = service.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE + "!")
+    assert first.id == second.id
+    assert len(service.get_change_set(ADMIN, change_set.id).items) == 1
+    stored = db.query_one("SELECT new_value FROM change_items WHERE id = ?", (second.id,))
+    assert stored is not None
+    replaced = json.loads(stored["new_value"])
+    assert sha512_crypt.verify(PHRASE + "!", replaced)
+    assert not sha512_crypt.verify(PHRASE, replaced)
+    outputs = [
+        json.dumps([dict(row) for row in db.query_all("SELECT * FROM audit_log")]),
+        json.dumps([entry.model_dump() for entry in service.diff(ADMIN, change_set.id)]),
+        service.get_change_set(ADMIN, change_set.id).model_dump_json(),
+    ]
+    assert all(replaced not in text and PHRASE not in text and PHRASE + "!" not in text for text in outputs)
+
+
+# Restart, diff, stale base revision
+
+
+def test_change_sets_survive_a_restart(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    adapter = SimulatedDmsAdapter()
+    seed_mailboxes(adapter, ["anna@example.org"])
+    first_db = Database(path)
+    migrate(first_db, NoBackup())
+    first = build_staging(first_db, adapter)
+    change_set = first.create_change_set(ADMIN)
+    first.stage_change(ADMIN, change_set.id, "mailbox.anna@example.org.quota", 4096)
+    first.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    first.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
+    before = first.get_change_set(ADMIN, change_set.id)
+    first_db.close()
+    second_db = Database(path)
+    migrate(second_db, NoBackup())
+    second = build_staging(second_db, adapter)
+    after = second.get_change_set(ADMIN, change_set.id)
+    assert after == before
+    assert [view.id for view in second.list_change_sets(ADMIN)] == [change_set.id]
+    second_db.close()
+
+
+def test_the_diff_shows_old_and_new_values_and_the_kind_of_change(
+    service: StagingService, adapter: SimulatedDmsAdapter
+) -> None:
+    adapter.state.aliases[("address", "info@example.org")] = ["anna@example.org"]
+    adapter.state.aliases[("address", "old@example.org")] = ["bob@example.org"]
+    change_set = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, change_set.id, "mailbox.anna@example.org.quota", 1024)
+    service.stage_change(ADMIN, change_set.id, "mailbox.carl@example.org.exists", True)
+    service.stage_change(ADMIN, change_set.id, "mailbox.bob@example.org.exists", False)
+    service.stage_change(ADMIN, change_set.id, "alias.info@example.org.targets", ["bob@example.org"])
+    service.stage_change(ADMIN, change_set.id, "alias.sales@example.org.targets", ["anna@example.org"])
+    service.stage_change(ADMIN, change_set.id, "alias.old@example.org.targets", [])
+    service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    entries = {entry.logical_key: entry for entry in service.diff(ADMIN, change_set.id)}
+    assert (
+        entries["mailbox.anna@example.org.quota"].old_value,
+        entries["mailbox.anna@example.org.quota"].new_value,
+    ) == (
+        0,
+        1024,
+    )
+    assert entries["mailbox.carl@example.org.exists"].change == "angelegt"
+    assert entries["mailbox.bob@example.org.exists"].change == "entfernt"
+    assert entries["alias.info@example.org.targets"].change == "geändert"
+    assert entries["alias.info@example.org.targets"].old_value == ["anna@example.org"]
+    assert entries["alias.sales@example.org.targets"].change == "angelegt"
+    assert entries["alias.old@example.org.targets"].change == "entfernt"
+    greylisting = entries["spam.greylisting.enabled"]
+    assert (greylisting.old_value, greylisting.new_value) == (True, False)
+    assert greylisting.text == "spam.greylisting.enabled: true → false"
+    assert len(entries) == STAGED_CHANGES
+
+
+def test_an_unknown_actual_value_is_shown_as_unknown_not_invented(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, change_set.id, "spam.learning.auto.enabled", True)
+    (entry,) = service.diff(ADMIN, change_set.id)
+    assert entry.old_value is None
+    assert entry.text == "spam.learning.auto.enabled: unbekannt → true"
+
+
+def test_a_stale_base_revision_is_a_conflict_until_the_change_set_is_rebased(
+    service: StagingService, db: Database
+) -> None:
+    desired = DesiredStateRepository(db)
+    change_set = service.create_change_set(ADMIN)
+    assert change_set.base_revision is None
+    assert service.conflicts(ADMIN, change_set.id) == []
+    desired.append("bootstrap", "admin", {"values": {"spam.greylisting.enabled": True}})
+    conflicts = service.conflicts(ADMIN, change_set.id)
+    assert [conflict.kind for conflict in conflicts] == [CONFLICT_STALE]
+    rebased = service.rebase_change_set(ADMIN, change_set.id)
+    assert rebased.base_revision == 1
+    assert service.conflicts(ADMIN, change_set.id) == []
+    desired.append("adopt", "admin", {"values": {}}, base_revision=1)
+    assert [c.kind for c in service.conflicts(ADMIN, change_set.id)] == [CONFLICT_STALE]
+    assert service.create_change_set(ADMIN).base_revision == SECOND_REVISION
+
+
+def test_parallel_change_sets_conflict_over_overlapping_keys_and_shared_dependencies(service: StagingService) -> None:
+    first = service.create_change_set(ADMIN)
+    second = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, first.id, "spam.greylisting.enabled", False)
+    service.stage_change(ADMIN, second.id, "spam.greylisting.enabled", True)
+    kinds = {(c.kind, c.key, c.other_change_set_id) for c in service.conflicts(ADMIN, first.id)}
+    assert (CONFLICT_OVERLAP, "spam.greylisting.enabled", second.id) in kinds
+    third = service.create_change_set(ADMIN)
+    fourth = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, third.id, "dkim.signing.engine", "opendkim")
+    service.stage_change(ADMIN, fourth.id, "services.opendkim.enabled", True)
+    shared = service.conflicts(ADMIN, third.id)
+    assert any(c.kind == CONFLICT_DEPENDENCY and c.other_change_set_id == fourth.id for c in shared)
+    service.discard_change_set(ADMIN, fourth.id)
+    assert not [c for c in service.conflicts(ADMIN, third.id) if c.other_change_set_id == fourth.id]
+
+
+def test_a_mailbox_change_and_its_removal_in_other_change_sets_conflict(service: StagingService) -> None:
+    first = service.create_change_set(ADMIN)
+    second = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, first.id, "mailbox.anna@example.org.quota", 10)
+    service.stage_change(ADMIN, second.id, "mailbox.anna@example.org.exists", False)
+    assert any(c.kind == CONFLICT_DEPENDENCY for c in service.conflicts(ADMIN, first.id))
+
+
+def test_an_alias_target_and_the_removal_of_that_mailbox_conflict(service: StagingService) -> None:
+    removal = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, removal.id, "mailbox.anna@example.org.exists", False)
+    for key in ("alias.sales@example.org.targets", "regex-alias./^sales-.*@example\\.org$/.targets"):
+        alias = service.create_change_set(ADMIN)
+        service.stage_change(ADMIN, alias.id, key, ["anna@example.org"])
+        assert any(
+            c.kind == CONFLICT_DEPENDENCY and c.other_change_set_id == removal.id
+            for c in service.conflicts(ADMIN, alias.id)
+        )
+
+
+def test_dependencies_report_a_violated_service_dependency(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, change_set.id, "dkim.signing.engine", "opendkim")
+    (dependency,) = service.dependencies(ADMIN, change_set.id)
+    assert (dependency.key, dependency.requires_key, dependency.satisfied) == (
+        "dkim.signing.engine",
+        "services.opendkim.enabled",
+        False,
+    )
+    assert service.get_change_set(ADMIN, change_set.id).validation_status == VALIDATION_INVALID
+    service.stage_change(ADMIN, change_set.id, "services.opendkim.enabled", True)
+    assert service.dependencies(ADMIN, change_set.id)[0].satisfied is True
+    assert service.get_change_set(ADMIN, change_set.id).validation_status == VALIDATION_VALID
+
+
+# Lifecycle, editing, discarding
+
+
+def test_editing_a_reviewed_change_set_voids_the_review_and_changes_the_digest(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    item = service.stage_change(ADMIN, change_set.id, "mailbox.anna@example.org.quota", 100)
+    service.transition(ADMIN, change_set.id, "in_pruefung")
+    reviewed = service.get_change_set(ADMIN, change_set.id)
+    assert reviewed.status == "in_pruefung"
+    service.edit_change(ADMIN, change_set.id, item.id, NEW_QUOTA)
+    edited = service.get_change_set(ADMIN, change_set.id)
+    assert edited.status == "vorgemerkt"
+    assert edited.content_digest != reviewed.content_digest
+    assert edited.items[0].new_value == NEW_QUOTA
+
+
+def test_discarding_one_change_or_the_whole_set_touches_only_the_staging_area(
+    service: StagingService, adapter: SimulatedDmsAdapter
+) -> None:
+    before = adapter.state.snapshot()
+    change_set = service.create_change_set(ADMIN)
+    first = service.stage_change(ADMIN, change_set.id, "mailbox.anna@example.org.quota", 100)
+    service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    service.discard_change(ADMIN, change_set.id, first.id)
+    assert [item.logical_key for item in service.get_change_set(ADMIN, change_set.id).items] == [
+        "spam.greylisting.enabled"
+    ]
+    discarded = service.discard_change_set(ADMIN, change_set.id)
+    assert discarded.status == "verworfen"
+    assert adapter.state.snapshot() == before
+    with pytest.raises(StagingError) as caught:
+        service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True)
+    assert caught.value.code == "status_conflict"
+
+
+def test_the_same_key_cannot_be_staged_twice_and_an_item_belongs_to_one_set(service: StagingService) -> None:
+    first = service.create_change_set(ADMIN)
+    second = service.create_change_set(ADMIN)
+    item = service.stage_change(ADMIN, first.id, "spam.greylisting.enabled", False)
+    with pytest.raises(StagingError) as twice:
+        service.stage_change(ADMIN, first.id, "spam.greylisting.enabled", True)
+    assert twice.value.code == "already_staged"
+    with pytest.raises(StagingError) as foreign:
+        service.edit_change(ADMIN, second.id, item.id, True)
+    assert foreign.value.code == "item_not_found"
+
+
+def test_only_lifecycle_transitions_are_possible(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    with pytest.raises(StagingError) as skipped:
+        service.transition(ADMIN, change_set.id, "erfolgreich")
+    assert skipped.value.code == "invalid_transition"
+    service.transition(ADMIN, change_set.id, "in_pruefung")
+    assert service.transition(ADMIN, change_set.id, "vorgemerkt").status == "vorgemerkt"
+
+
+def test_an_empty_change_set_cannot_be_moved_into_an_execution_status(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    service.transition(ADMIN, change_set.id, "in_pruefung")
+    with pytest.raises(StagingError) as caught:
+        service.transition(ADMIN, change_set.id, "in_anwendung")
+    assert caught.value.code == "transition_reserved"
+    assert service.get_change_set(ADMIN, change_set.id).status == "in_pruefung"
+
+
+@pytest.mark.parametrize("target", ["erfolgreich", "teilweise", "fehlgeschlagen", "awaiting_external_apply"])
+def test_the_result_statuses_are_reserved_for_the_apply_engine(
+    service: StagingService, db: Database, target: str
+) -> None:
+    change_set = service.create_change_set(ADMIN)
+    db.execute("UPDATE change_sets SET status = 'in_anwendung' WHERE id = ?", (change_set.id,))
+    with pytest.raises(StagingError) as caught:
+        service.transition(ADMIN, change_set.id, target)
+    assert caught.value.code == "transition_reserved"
+    assert service.get_change_set(ADMIN, change_set.id).status == "in_anwendung"
+
+
+def test_a_change_set_awaiting_external_apply_is_discarded_only_with_the_apply_permission() -> None:
+    database = fresh_database()
+    RealSecurity(database, {"clerk": Role.OPERATOR})
+    service = build_staging(database)
+    clerk = Actor("clerk")
+    change_set = service.create_change_set(clerk)
+    database.execute("UPDATE change_sets SET status = 'awaiting_external_apply' WHERE id = ?", (change_set.id,))
+    with pytest.raises(PermissionDeniedError):
+        service.discard_change_set(clerk, change_set.id)
+    assert service.get_change_set(ADMIN, change_set.id).status == "awaiting_external_apply"
+    assert service.discard_change_set(ADMIN, change_set.id).status == "verworfen"
+
+
+def test_every_status_of_the_schema_has_a_label_and_the_other_way_round() -> None:
+    assert set(STATUS_LABELS) == set(CHANGE_SET_STATUSES)
+    assert staging_module.STATUS_STAGED in CHANGE_SET_STATUSES
+
+
+def test_setting_states_name_the_last_approved_value_and_the_staged_one(service: StagingService, db: Database) -> None:
+    DesiredStateRepository(db).append("bootstrap", "admin", {"values": {"spam.greylisting.enabled": True}})
+    change_set = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    states = {(s.label, s.change_set_id): s.value for s in service.setting_states(ADMIN, "spam.greylisting.enabled")}
+    assert states == {("zuletzt freigegeben", None): True, ("vorgemerkt", change_set.id): False}
+
+
+# Permissions and audit
+
+
+def test_a_missing_permission_stops_the_action_and_is_audited() -> None:
+    database = fresh_database()
+    RealSecurity(database, {"viewer": Role.READ_ONLY})
+    service = build_staging(database)
+    viewer = Actor("viewer", "10.0.0.9")
+    with pytest.raises(PermissionDeniedError):
+        service.create_change_set(viewer)
+    assert service.list_change_sets(viewer) == []
+    (row,) = audit_rows(database)
+    assert (row["actor"], row["action"], row["result"], row["source_ip"]) == (
+        "viewer",
+        "changeset.create",
+        "verweigert",
+        "10.0.0.9",
+    )
+    with pytest.raises(PermissionDeniedError):
+        build_staging(database).list_change_sets(Actor("blind"))
+
+
+def test_every_action_is_audited_with_actor_target_and_change_set(service: StagingService, db: Database) -> None:
+    change_set = service.create_change_set(ADMIN)
+    item = service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    service.edit_change(ADMIN, change_set.id, item.id, True)
+    service.discard_change(ADMIN, change_set.id, item.id)
+    service.discard_change_set(ADMIN, change_set.id)
+    rows = audit_rows(db)
+    assert [row["action"] for row in rows] == [
+        "changeset.create",
+        "changeset.stage",
+        "changeset.edit",
+        "changeset.discard_change",
+        "changeset.discard",
+    ]
+    assert {row["change_set_id"] for row in rows} == {change_set.id}
+    assert {row["result"] for row in rows} == {"erfolgreich"}
+    assert rows[1]["target"] == "spam.greylisting.enabled"
+    assert all(row["actor"] == "admin" and row["source_ip"] == "10.0.0.1" for row in rows)
+
+
+def test_a_rejected_request_is_audited_with_its_reason(service: StagingService, db: Database) -> None:
+    change_set = service.create_change_set(ADMIN)
+    with pytest.raises(StagingError):
+        service.stage_change(ADMIN, change_set.id, "spam.unknown.enabled", True)
+    with pytest.raises(StagingError):
+        service.stage_operation(ADMIN, change_set.id, "train-spam")
+    with pytest.raises(StagingError):
+        service.stage_change(ADMIN, 999, "spam.greylisting.enabled", True)
+    results = [row["result"] for row in audit_rows(db)[1:]]
+    assert results == [
+        "abgewiesen: unmanaged_setting",
+        "abgewiesen: operational_action",
+        "abgewiesen: change_set_not_found",
+    ]
+
+
+def test_when_the_audit_entry_cannot_be_written_the_action_is_aborted(adapter: SimulatedDmsAdapter) -> None:
+    database = fresh_database()
+    working = build_staging(database, adapter)
+    change_set = working.create_change_set(ADMIN)
+    broken = build_staging(database, adapter, audit=FailingAudit())
+    with pytest.raises(AuditWriteError):
+        broken.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    with pytest.raises(AuditWriteError):
+        broken.create_change_set(ADMIN)
+    assert working.get_change_set(ADMIN, change_set.id).items == []
+    assert len(working.list_change_sets(ADMIN)) == 1
+
+
+def test_the_audit_table_holds_the_entry_of_the_same_transaction(adapter: SimulatedDmsAdapter) -> None:
+    database = fresh_database()
+    service = build_staging(database, adapter, audit=AuditLog(database))
+    service.create_change_set(ADMIN)
+    assert len(audit_rows(database)) == 1
+
+
+def test_a_failure_after_the_audit_entry_rolls_back_the_entry_and_the_change(adapter: SimulatedDmsAdapter) -> None:
+    database = fresh_database()
+    working = build_staging(database, adapter)
+    change_set = working.create_change_set(ADMIN)
+    audited = len(audit_rows(database))
+    broken = build_staging(database, adapter, audit=AuditThenFail(database))
+    with pytest.raises(AuditWriteError):
+        broken.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    with pytest.raises(AuditWriteError):
+        broken.create_change_set(ADMIN)
+    assert len(audit_rows(database)) == audited
+    assert working.get_change_set(ADMIN, change_set.id).items == []
+    assert len(working.list_change_sets(ADMIN)) == 1
+
+
+def test_a_remembered_password_exists_only_for_a_committed_stage(adapter: SimulatedDmsAdapter) -> None:
+    database = fresh_database()
+    remembered: list[tuple[str, str, str]] = []
+    options = StagingOptions(remember_password=lambda *args: remembered.append(args))
+    change_set = build_staging(database, adapter).create_change_set(ADMIN)
+    broken = build_staging(database, adapter, audit=AuditThenFail(database), options=options)
+    with pytest.raises(AuditWriteError):
+        broken.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
+    assert remembered == []
+    build_staging(database, adapter, options=options).stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
+    assert [(address, plain) for address, _, plain in remembered] == [("anna@example.org", PHRASE)]
+
+
+def test_an_unknown_identity_holds_no_permission_for_any_action() -> None:
+    database = fresh_database()
+    service = build_staging(database)
+    change_set = service.create_change_set(ADMIN)
+    item = service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    stranger = Actor("stranger", "10.0.0.66")
+    refused = [
+        lambda: service.create_change_set(stranger),
+        lambda: service.stage_change(stranger, change_set.id, "spam.greylisting.enabled", True),
+        lambda: service.edit_change(stranger, change_set.id, item.id, True),
+        lambda: service.get_change_set(stranger, change_set.id),
+        lambda: service.rebase_change_set(stranger, change_set.id),
+        lambda: service.transition(stranger, change_set.id, "in_pruefung"),
+    ]
+    for action in refused:
+        with pytest.raises(PermissionDeniedError):
+            action()
+    view = service.get_change_set(ADMIN, change_set.id)
+    assert (view.status, [(i.id, i.new_value) for i in view.items]) == (
+        staging_module.STATUS_STAGED,
+        [(item.id, False)],
+    )
+
+
+def test_the_permission_is_checked_inside_the_write_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    database = fresh_database()
+    depth: list[int] = [0]
+    seen: list[tuple[str, str, int]] = []
+    original = database.transaction
+
+    @contextlib.contextmanager
+    def counted() -> Iterator[object]:
+        with original() as connection:
+            depth[0] += 1
+            try:
+                yield connection
+            finally:
+                depth[0] -= 1
+
+    class RecordingChecker:
+        # A check outside BEGIN IMMEDIATE would miss a revocation committed before the write.
+        def require(self, actor: Actor, permission: str) -> None:
+            seen.append((actor.name, permission, depth[0]))
+
+    monkeypatch.setattr(database, "transaction", counted)
+    service = build_staging(database, permissions=RecordingChecker())
+    service.create_change_set(ADMIN)
+    assert [entry[2] for entry in seen] == [1]

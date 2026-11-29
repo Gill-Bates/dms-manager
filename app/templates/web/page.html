@@ -1,0 +1,4 @@
+{% extends "layout/page.html" %}
+{% block styles %}{% for href in page_styles|default([]) %}<link rel="stylesheet" href="{{ href|e }}">{% endfor %}{% endblock %}
+{% block content %}{% include body_template %}{% endblock %}
+{% block scripts %}{% for src in page_scripts|default([]) %}<script src="{{ src|e }}"></script>{% endfor %}{% endblock %}
