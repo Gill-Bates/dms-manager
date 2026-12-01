@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -80,6 +81,42 @@ def service(db: Database, adapter: SimulatedDmsAdapter) -> StagingService:
 
 def audit_rows(database: Database) -> list[dict[str, object]]:
     return AuditLogRepository(database).query()
+
+
+def test_atomic_refusal_does_not_reference_a_reused_change_set_id(
+    tmp_path: Path, adapter: SimulatedDmsAdapter, request: pytest.FixtureRequest
+) -> None:
+    database = Database(tmp_path / "state.db")
+    request.addfinalizer(database.close)
+    migrate(database, NoBackup())
+    other_database = Database(tmp_path / "state.db", busy_timeout_ms=0)
+    request.addfinalizer(other_database.close)
+    other = build_staging(other_database, adapter)
+    audit = AuditLog(database)
+    calls = 0
+    reused_id = None
+
+    class CompetingAudit:
+        def record(self, event):
+            nonlocal calls, reused_id
+            if event.result == "rejected: unmanaged_setting":
+                calls += 1
+                if calls > 1:
+                    try:
+                        reused_id = other.create_change_set(ADMIN).id
+                    except sqlite3.OperationalError as error:
+                        assert "locked" in str(error)
+            audit.record(event)
+
+    service = build_staging(database, adapter, audit=CompetingAudit())
+    with pytest.raises(StagingError), service.atomic_changes():
+        transient_id = service.create_change_set(ADMIN).id
+        service.stage_change(ADMIN, transient_id, "unknown.setting", True)
+    if reused_id is None:
+        reused_id = other.create_change_set(ADMIN).id
+    assert reused_id == transient_id
+    refusal = next(row for row in audit_rows(database) if row["result"] == "rejected: unmanaged_setting")
+    assert refusal["change_set_id"] is None
 
 
 # Property 3: staging never changes DMS
@@ -281,7 +318,7 @@ def test_the_diff_shows_old_and_new_values_and_the_kind_of_change(
     service.stage_change(ADMIN, change_set.id, "alias.info@example.org.targets", ["bob@example.org"])
     service.stage_change(ADMIN, change_set.id, "alias.sales@example.org.targets", ["anna@example.org"])
     service.stage_change(ADMIN, change_set.id, "alias.old@example.org.targets", [])
-    service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+    service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True)
     entries = {entry.logical_key: entry for entry in service.diff(ADMIN, change_set.id)}
     assert (
         entries["mailbox.anna@example.org.quota"].old_value,
@@ -290,15 +327,15 @@ def test_the_diff_shows_old_and_new_values_and_the_kind_of_change(
         0,
         1024,
     )
-    assert entries["mailbox.carl@example.org.exists"].change == "angelegt"
-    assert entries["mailbox.bob@example.org.exists"].change == "entfernt"
-    assert entries["alias.info@example.org.targets"].change == "geändert"
+    assert entries["mailbox.carl@example.org.exists"].change == "added"
+    assert entries["mailbox.bob@example.org.exists"].change == "removed"
+    assert entries["alias.info@example.org.targets"].change == "changed"
     assert entries["alias.info@example.org.targets"].old_value == ["anna@example.org"]
-    assert entries["alias.sales@example.org.targets"].change == "angelegt"
-    assert entries["alias.old@example.org.targets"].change == "entfernt"
+    assert entries["alias.sales@example.org.targets"].change == "added"
+    assert entries["alias.old@example.org.targets"].change == "removed"
     greylisting = entries["spam.greylisting.enabled"]
-    assert (greylisting.old_value, greylisting.new_value) == (True, False)
-    assert greylisting.text == "spam.greylisting.enabled: true → false"
+    assert (greylisting.old_value, greylisting.new_value) == (False, True)
+    assert greylisting.text == "spam.greylisting.enabled: false → true"
     assert len(entries) == STAGED_CHANGES
 
 
@@ -307,7 +344,7 @@ def test_an_unknown_actual_value_is_shown_as_unknown_not_invented(service: Stagi
     service.stage_change(ADMIN, change_set.id, "spam.learning.auto.enabled", True)
     (entry,) = service.diff(ADMIN, change_set.id)
     assert entry.old_value is None
-    assert entry.text == "spam.learning.auto.enabled: unbekannt → true"
+    assert entry.text == "spam.learning.auto.enabled: unknown → true"
 
 
 def test_a_stale_base_revision_is_a_conflict_until_the_change_set_is_rebased(
@@ -386,12 +423,12 @@ def test_dependencies_report_a_violated_service_dependency(service: StagingServi
 def test_editing_a_reviewed_change_set_voids_the_review_and_changes_the_digest(service: StagingService) -> None:
     change_set = service.create_change_set(ADMIN)
     item = service.stage_change(ADMIN, change_set.id, "mailbox.anna@example.org.quota", 100)
-    service.transition(ADMIN, change_set.id, "in_pruefung")
+    service.transition(ADMIN, change_set.id, "in_review")
     reviewed = service.get_change_set(ADMIN, change_set.id)
-    assert reviewed.status == "in_pruefung"
+    assert reviewed.status == "in_review"
     service.edit_change(ADMIN, change_set.id, item.id, NEW_QUOTA)
     edited = service.get_change_set(ADMIN, change_set.id)
-    assert edited.status == "vorgemerkt"
+    assert edited.status == "staged"
     assert edited.content_digest != reviewed.content_digest
     assert edited.items[0].new_value == NEW_QUOTA
 
@@ -408,7 +445,7 @@ def test_discarding_one_change_or_the_whole_set_touches_only_the_staging_area(
         "spam.greylisting.enabled"
     ]
     discarded = service.discard_change_set(ADMIN, change_set.id)
-    assert discarded.status == "verworfen"
+    assert discarded.status == "discarded"
     assert adapter.state.snapshot() == before
     with pytest.raises(StagingError) as caught:
         service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True)
@@ -430,31 +467,31 @@ def test_the_same_key_cannot_be_staged_twice_and_an_item_belongs_to_one_set(serv
 def test_only_lifecycle_transitions_are_possible(service: StagingService) -> None:
     change_set = service.create_change_set(ADMIN)
     with pytest.raises(StagingError) as skipped:
-        service.transition(ADMIN, change_set.id, "erfolgreich")
+        service.transition(ADMIN, change_set.id, "succeeded")
     assert skipped.value.code == "invalid_transition"
-    service.transition(ADMIN, change_set.id, "in_pruefung")
-    assert service.transition(ADMIN, change_set.id, "vorgemerkt").status == "vorgemerkt"
+    service.transition(ADMIN, change_set.id, "in_review")
+    assert service.transition(ADMIN, change_set.id, "staged").status == "staged"
 
 
 def test_an_empty_change_set_cannot_be_moved_into_an_execution_status(service: StagingService) -> None:
     change_set = service.create_change_set(ADMIN)
-    service.transition(ADMIN, change_set.id, "in_pruefung")
+    service.transition(ADMIN, change_set.id, "in_review")
     with pytest.raises(StagingError) as caught:
-        service.transition(ADMIN, change_set.id, "in_anwendung")
+        service.transition(ADMIN, change_set.id, "applying")
     assert caught.value.code == "transition_reserved"
-    assert service.get_change_set(ADMIN, change_set.id).status == "in_pruefung"
+    assert service.get_change_set(ADMIN, change_set.id).status == "in_review"
 
 
-@pytest.mark.parametrize("target", ["erfolgreich", "teilweise", "fehlgeschlagen", "awaiting_external_apply"])
+@pytest.mark.parametrize("target", ["succeeded", "partial", "failed", "awaiting_external_apply"])
 def test_the_result_statuses_are_reserved_for_the_apply_engine(
     service: StagingService, db: Database, target: str
 ) -> None:
     change_set = service.create_change_set(ADMIN)
-    db.execute("UPDATE change_sets SET status = 'in_anwendung' WHERE id = ?", (change_set.id,))
+    db.execute("UPDATE change_sets SET status = 'applying' WHERE id = ?", (change_set.id,))
     with pytest.raises(StagingError) as caught:
         service.transition(ADMIN, change_set.id, target)
     assert caught.value.code == "transition_reserved"
-    assert service.get_change_set(ADMIN, change_set.id).status == "in_anwendung"
+    assert service.get_change_set(ADMIN, change_set.id).status == "applying"
 
 
 def test_a_change_set_awaiting_external_apply_is_discarded_only_with_the_apply_permission() -> None:
@@ -467,7 +504,7 @@ def test_a_change_set_awaiting_external_apply_is_discarded_only_with_the_apply_p
     with pytest.raises(PermissionDeniedError):
         service.discard_change_set(clerk, change_set.id)
     assert service.get_change_set(ADMIN, change_set.id).status == "awaiting_external_apply"
-    assert service.discard_change_set(ADMIN, change_set.id).status == "verworfen"
+    assert service.discard_change_set(ADMIN, change_set.id).status == "discarded"
 
 
 def test_every_status_of_the_schema_has_a_label_and_the_other_way_round() -> None:
@@ -480,7 +517,7 @@ def test_setting_states_name_the_last_approved_value_and_the_staged_one(service:
     change_set = service.create_change_set(ADMIN)
     service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
     states = {(s.label, s.change_set_id): s.value for s in service.setting_states(ADMIN, "spam.greylisting.enabled")}
-    assert states == {("zuletzt freigegeben", None): True, ("vorgemerkt", change_set.id): False}
+    assert states == {("last approved", None): True, ("staged", change_set.id): False}
 
 
 # Permissions and audit
@@ -498,7 +535,7 @@ def test_a_missing_permission_stops_the_action_and_is_audited() -> None:
     assert (row["actor"], row["action"], row["result"], row["source_ip"]) == (
         "viewer",
         "changeset.create",
-        "verweigert",
+        "denied",
         "10.0.0.9",
     )
     with pytest.raises(PermissionDeniedError):
@@ -520,7 +557,7 @@ def test_every_action_is_audited_with_actor_target_and_change_set(service: Stagi
         "changeset.discard",
     ]
     assert {row["change_set_id"] for row in rows} == {change_set.id}
-    assert {row["result"] for row in rows} == {"erfolgreich"}
+    assert {row["result"] for row in rows} == {"success"}
     assert rows[1]["target"] == "spam.greylisting.enabled"
     assert all(row["actor"] == "admin" and row["source_ip"] == "10.0.0.1" for row in rows)
 
@@ -535,9 +572,9 @@ def test_a_rejected_request_is_audited_with_its_reason(service: StagingService, 
         service.stage_change(ADMIN, 999, "spam.greylisting.enabled", True)
     results = [row["result"] for row in audit_rows(db)[1:]]
     assert results == [
-        "abgewiesen: unmanaged_setting",
-        "abgewiesen: operational_action",
-        "abgewiesen: change_set_not_found",
+        "rejected: unmanaged_setting",
+        "rejected: operational_action",
+        "rejected: change_set_not_found",
     ]
 
 
@@ -601,7 +638,7 @@ def test_an_unknown_identity_holds_no_permission_for_any_action() -> None:
         lambda: service.edit_change(stranger, change_set.id, item.id, True),
         lambda: service.get_change_set(stranger, change_set.id),
         lambda: service.rebase_change_set(stranger, change_set.id),
-        lambda: service.transition(stranger, change_set.id, "in_pruefung"),
+        lambda: service.transition(stranger, change_set.id, "in_review"),
     ]
     for action in refused:
         with pytest.raises(PermissionDeniedError):

@@ -8,22 +8,24 @@
 
 Every read goes through the DMS_Adapter. The answer carries the capability status with its reason: the
 evidence of the Capability_Matrix, the availability the adapter observes and whether the adapter is
-simulated. A function without a proven integration path is answered as "nicht unterstützt" with the
+simulated. A function without a proven integration path is answered as "unsupported" with the
 reason and is never replaced by invented values.
 """
 
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
 from app.adapters.base import Availability, DmsAdapter, OperationCall
 from app.adapters.capability_matrix import CapabilityMatrix, Evidence
-from app.adapters.contract import OperationStatus, Role
+from app.adapters.contract import OperationStatus, QueueReading, QueueReadingState, QueueUnknownReason, Role
 from app.auth.roles import PERMISSION_OPERATIONAL_ACTION
 from app.schemas.capabilities import Capability
 from app.services.ports import Actor, PermissionChecker
@@ -32,13 +34,22 @@ from app.services.staging import PERMISSION_VIEW
 LOG_CATEGORIES = ("smtp", "imap", "spam", "security")
 MAX_LOG_PAGE = 500
 MAX_LOG_LINES = 2000
-_MASK = "[maskiert]"
-_SECRET_PAIR = re.compile(
-    r'(?i)\b(password|passwd|pass|pwd|secret|token|sasl_passwd|api[_-]?key)("?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|\S+)'
+_MASK = "[masked]"
+# A key counts as secret when a secret word sits anywhere in its name (access_token, db_password, client_secret).
+_SENSITIVE_KEY = (
+    r"[\w.-]{0,40}(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|credential|session[_-]?id)"
+    r"[\w.-]{0,40}"
+    r"|pass|pwd"
 )
+_SECRET_PAIR = re.compile(rf'(?i)\b({_SENSITIVE_KEY})("?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|\S+)')
 _CRYPT_HASH = re.compile(r"\$[0-9A-Za-z_-]+\$[^\s]+")
-_AUTH_PAYLOAD = re.compile(r"(?i)\b(AUTH\s+(?:PLAIN|LOGIN)\s+|Authorization:\s*(?:Bearer|Basic)\s+)\S+")
-_REASON_NO_PATH = "kein Integrationsweg nachgewiesen"
+_AUTH_PAYLOAD = re.compile(
+    r"(?i)\b(AUTH\s+(?:PLAIN|LOGIN)\s+|Authorization:\s*(?:Bearer|Basic|Token|Digest|Negotiate|NTLM)\s+)\S+"
+)
+_REASON_NO_PATH = "no integration path has been verified"
+QUEUE_REFRESH_SECONDS = 30
+QUEUE_STALE_AFTER_SECONDS = 90
+_QUEUE_CACHE_SECONDS = 10
 
 
 class CapabilityStatus(BaseModel):
@@ -77,6 +88,31 @@ class View:
 
 
 @dataclass(frozen=True)
+class QueueStatus:
+    """The mail queue as shown to a reader: counts of the combined queue, never entry data.
+
+    ``known`` and ``zero`` carry integer counts; ``unknown`` (reason set) and ``unsupported`` carry none,
+    so an unreadable source is never 0. ``measured_at`` is the end of the last complete read, also kept
+    while the state is unknown. ``stale`` marks counts older than ``stale_after_seconds``.
+    """
+
+    state: QueueReadingState
+    reason: QueueUnknownReason | None
+    stale: bool
+    measured_at: datetime | None
+    age_seconds: int | None
+    refresh_interval_seconds: int
+    stale_after_seconds: int
+    total: int | None
+    deferred: int | None
+    active: int | None
+    hold: int | None
+    capability: CapabilityStatus
+    simulated: bool
+    scope: str = "combined"
+
+
+@dataclass(frozen=True)
 class LogPage:
     category: str
     page: int
@@ -97,6 +133,19 @@ def _masked_value(value: str) -> str:
     return f'"{_MASK}"' if value.startswith('"') else _MASK
 
 
+def _queue_reading(state: QueueReadingState, reason: QueueUnknownReason | None = None) -> QueueReading:
+    return QueueReading(state=state, reason=reason, measured_at=None, total=None, deferred=None, active=None, hold=None)
+
+
+def _queue_counts_consistent(reading: QueueReading) -> bool:
+    """A counted reading needs a time and a total; a zero reading only zeros; anything else carries no counts."""
+    if reading.state is QueueReadingState.ZERO:
+        return reading.measured_at is not None and (reading.total, reading.deferred, reading.active) == (0, 0, 0)
+    if reading.state is QueueReadingState.KNOWN:
+        return reading.measured_at is not None and reading.total is not None and reading.total > 0
+    return reading.total is None
+
+
 class DmsViewService:
     """Reads of the Actual_State and of the capability status; the one place the API areas read DMS."""
 
@@ -106,12 +155,18 @@ class DmsViewService:
         matrix: CapabilityMatrix,
         permissions: PermissionChecker,
         adapter_role: Callable[[Actor], Role],
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._adapter = adapter
         self._matrix = matrix
         self._permissions = permissions
         self._adapter_role = adapter_role
         self._evidence = {entry.id: entry.evidence for entry in matrix.functions}
+        self._clock = clock
+        self._queue_lock = threading.Lock()
+        self._queue_read_at: datetime | None = None
+        self._queue_reading: QueueReading | None = None
+        self._queue_last_good: datetime | None = None
 
     @property
     def simulated(self) -> bool:
@@ -152,7 +207,65 @@ class DmsViewService:
         return self._read(actor, "read-quota-usage", Capability.QUOTA_USAGE, {"address": address})
 
     def queue(self, actor: Actor) -> View:
-        return self._read(actor, "list-queue", Capability.MAIL_QUEUE)
+        return self._read(actor, "list-queue", Capability.MAIL_QUEUE_READ)
+
+    def queue_status(self, actor: Actor) -> QueueStatus:
+        """Counts, measurement time and an explicit state; a failing read is unknown, never 0.
+
+        The adapter is asked at most every few seconds. An unsupported capability is a state of its own.
+        """
+        self._permissions.require(actor, PERMISSION_VIEW)
+        now = self._clock()
+        with self._queue_lock:
+            fresh = (
+                self._queue_read_at is not None and (now - self._queue_read_at).total_seconds() < _QUEUE_CACHE_SECONDS
+            )
+            if not fresh or self._queue_reading is None:
+                self._queue_reading = self._read_queue(actor)
+                self._queue_read_at = now
+                measured = self._queue_reading.measured_at
+                if measured is not None:
+                    self._queue_last_good = measured
+            reading, last_good = self._queue_reading, self._queue_last_good
+        return self._queue_status(reading, last_good, now)
+
+    def forget_queue_reading(self) -> None:
+        """Drops the cached queue reading so the next call asks the adapter again (simulated test server)."""
+        with self._queue_lock:
+            self._queue_read_at = None
+
+    def _read_queue(self, actor: Actor) -> QueueReading:
+        try:
+            view = self._read(actor, "list-queue", Capability.MAIL_QUEUE_READ)
+        except NotSupportedError:
+            return _queue_reading(QueueReadingState.UNSUPPORTED)
+        except DmsUnavailableError as error:
+            reason = QueueUnknownReason.TIMEOUT if error.code == "timeout" else QueueUnknownReason.UNREACHABLE
+            return _queue_reading(QueueReadingState.UNKNOWN, reason)
+        data = view.data
+        if isinstance(data, QueueReading) and _queue_counts_consistent(data):
+            return data
+        return _queue_reading(QueueReadingState.UNKNOWN, QueueUnknownReason.PROTOCOL)
+
+    def _queue_status(self, reading: QueueReading, last_good: datetime | None, now: datetime) -> QueueStatus:
+        counted = reading.state in (QueueReadingState.KNOWN, QueueReadingState.ZERO)
+        measured = reading.measured_at if counted else last_good
+        age = None if measured is None else max(0, int((now - measured).total_seconds()))
+        return QueueStatus(
+            state=reading.state,
+            reason=reading.reason if reading.state is QueueReadingState.UNKNOWN else None,
+            stale=counted and age is not None and age > QUEUE_STALE_AFTER_SECONDS,
+            measured_at=measured,
+            age_seconds=age,
+            refresh_interval_seconds=QUEUE_REFRESH_SECONDS,
+            stale_after_seconds=QUEUE_STALE_AFTER_SECONDS,
+            total=reading.total if counted else None,
+            deferred=reading.deferred if counted else None,
+            active=reading.active if counted else None,
+            hold=reading.hold if counted else None,
+            capability=self.capability_status(Capability.MAIL_QUEUE_READ),
+            simulated=self.simulated,
+        )
 
     def train(self, actor: Actor, address: str, verdict: str) -> View:
         """Spam or ham training is an Operational_Action; without a proven channel it is refused unexecuted."""
@@ -160,12 +273,12 @@ class DmsViewService:
 
     def delete_queue_entries(self, actor: Actor, entry_ids: list[str]) -> View:
         """Deleting queue entries is an Operational_Action; without a proven channel it is refused unexecuted."""
-        return self._action(actor, "delete-queue-entries", {"entry_ids": entry_ids}, Capability.MAIL_QUEUE)
+        return self._action(actor, "delete-queue-entries", {"entry_ids": entry_ids}, Capability.MAIL_QUEUE_WRITE)
 
     def filter_rules(self, actor: Actor) -> View:
         """No operation and no capability exists for filter rules (Requirement 19.4)."""
         self._permissions.require(actor, PERMISSION_VIEW)
-        raise NotSupportedError(None, f"Filterregeln: {_REASON_NO_PATH}")
+        raise NotSupportedError(None, f"Filter rules: {_REASON_NO_PATH}")
 
     def logs(
         self, actor: Actor, category: str, *, page: int = 1, page_size: int = 100, contains: str | None = None

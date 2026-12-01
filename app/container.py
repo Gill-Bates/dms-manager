@@ -6,9 +6,8 @@
 
 """Composition root: the services of the Management_App wired on one database and one DMS_Adapter.
 
-Only the simulated adapter exists, so everything built here is a prototype against simulated data; the
-adapter and every answer derived from it carry the simulation mark. No real DMS directory, socket or
-command is reachable from this module (Requirement 47.11).
+Without a real adapter the services run on the simulated one; the adapter and every answer derived from
+it carry the simulation mark. A real adapter is built only from the environment (Requirement 47.11).
 """
 
 from __future__ import annotations
@@ -25,13 +24,16 @@ from app.adapters.base import DmsAdapter
 from app.adapters.capability_detector import CapabilityDetector
 from app.adapters.capability_matrix import CapabilityMatrix, load_matrix
 from app.adapters.contract import Role as AdapterRole
+from app.adapters.imap_login import HOST_ENV as DMS_HOST_ENV
 from app.adapters.imap_login import ImapLoginVerifier
 from app.adapters.imap_login import config_from_environment as imap_login_config
 from app.adapters.imap_quota import ImapQuotaUsageReader, config_from_environment, mailbox_lister
+from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.adapters.registry import build_real_adapter
 from app.adapters.simulated import CounterQueryError, CounterSnapshot, SimulatedDmsAdapter
 from app.adapters.v17.logcursor import SqliteCursorStore
-from app.apply.engine import ApplyDependencies, ApplyEngine, ApplyOptions
+from app.adapters.version_declaration import SHIPPED_RELEASE
+from app.apply.engine import DEFAULT_HANDLER_END_WAIT, ApplyDependencies, ApplyEngine, ApplyOptions
 from app.apply.verify import LoginVerification
 from app.audit.service import AuditLog, AuditService
 from app.auth.bootstrap import CREDENTIAL_FILE
@@ -42,6 +44,8 @@ from app.db.sqlite.migrations import migrate
 from app.db.sqlite.repositories import CapabilityRepository, ConfigSnapshotRepository
 from app.metrics.takeover import import_metric_samples
 from app.metrics.tsdb import MetricStore
+from app.provisioning.state import config_state
+from app.runtime_defaults import CONFIG_DIR_ENV, MANAGED_DIR_ENV, TLS_DIR_ENV, with_internal_defaults
 from app.schemas.capabilities import Capability
 from app.security.crypto import KeyFormatError, MissingKeyError, load_keyring
 from app.security.dms_password_hash import DEFAULT_ROUNDS, Sha512CryptHasher
@@ -51,6 +55,7 @@ from app.services.backup_actions import BackupActions
 from app.services.compatibility import CompatibilityService
 from app.services.dashboard import DashboardDependencies, DashboardService
 from app.services.dashboard_layout import DashboardLayoutService
+from app.services.deployment_probe import SMTP_PORT, ProbeEndpoints, SocketDeploymentProbe
 from app.services.diagnostics import DiagnosticsDependencies, DiagnosticsService
 from app.services.dms_views import DmsViewService
 from app.services.dns_resolver import DnspythonResolver
@@ -59,22 +64,28 @@ from app.services.export_import import ExportImportService, TransferDependencies
 from app.services.mail_objects import DomainLifecycle
 from app.services.metrics_sampler import CounterSource, MetricsSampler, SamplerOptions, available_capabilities
 from app.services.notifications import ChangeNotifications
+from app.services.onboarding import OnboardingOptions, OnboardingService
+from app.services.onboarding_activation import ActivationOptions, ActivationService
+from app.services.onboarding_verification import CheckName
 from app.services.pending_passwords import PendingPasswords
 from app.services.ports import Actor
 from app.services.quota_usage import QuotaUsageSource
+from app.services.setting_status import SettingStatus, setting_statuses
 from app.services.staging import StagingDependencies, StagingOptions, StagingService
 from app.services.theme_preference import ThemePreferenceService
 from app.services.timeseries import TimeseriesService
 from app.services.tls_probe import SocketTlsProbe
 from app.settings.registry import default_registry
-from app.startup import StartupError
+from app.startup import SECRETS_DIR_ENV, StartupError
 
 logger = logging.getLogger(__name__)
 DATABASE_ENV = "DMS_MANAGER_DATABASE"
 TSDB_DIRECTORY = "tsdb"
 BACKUP_DIR_ENV = "DMS_MANAGER_BACKUP_DIR"
+SMTP_PORT_ENV = "DMS_MANAGER_SMTP_PORT"
 APP_VERSION = __version__
 DEFAULT_BACKUP_DIR = "backups"
+MAX_PORT = 65535
 
 
 @dataclass(frozen=True)
@@ -85,6 +96,7 @@ class ServiceOptions:
     dms_hash_rounds: int = DEFAULT_ROUNDS
     sampler: SamplerOptions = field(default_factory=SamplerOptions)
     drift: DriftOptions = field(default_factory=DriftOptions)
+    handler_end_wait: float = DEFAULT_HANDLER_END_WAIT
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -116,6 +128,8 @@ class Services:
     snapshot: ActualSnapshotStore
     bootstrap_password_file: Path | None = None
     quota_usage: QuotaUsageSource | None = None
+    onboarding: OnboardingService | None = None
+    activation: ActivationService | None = None
 
     metric_store: MetricStore | None = None
 
@@ -126,6 +140,11 @@ class Services:
         self.sampler.attach_store(store)
         self.timeseries.attach_store(store)
         self.dashboard.use_metric_store(store)
+
+    def setting_statuses(self, actor: Actor) -> list[SettingStatus]:
+        """Availability of every managed setting for the active adapter and the current detection."""
+        self.auth.require(actor, "config.view")
+        return setting_statuses(self.staging.registry, self.detector.current(), simulated=bool(self.adapter.simulated))
 
     def start(self) -> None:
         """Mark Applies a restart left running as interrupted (Requirement 43.9); detection is ``run_detection``."""
@@ -259,6 +278,7 @@ def build_services(
         ApplyDependencies(database, registry, dms, detector, staging, auth, audit_log),
         ApplyOptions(
             clock=options.clock,
+            handler_end_wait=options.handler_end_wait,
             management_backup=None if backup is None else backup.create_management_backup,
             credential_check=credential_check,
             login_verification=None
@@ -326,6 +346,7 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
 
     The migration needs an encrypted backup first (Requirement 41.3), so a missing or malformed key stops the start.
     """
+    environ = with_internal_defaults(environ)
     path = environ[DATABASE_ENV]
     try:
         keyring = load_keyring(environ)
@@ -338,7 +359,8 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
     )
     migrate(database, backup)
     real_adapter = build_real_adapter(environ, ConfigSnapshotRepository(database), keyring)
-    login_config = imap_login_config(environ) if real_adapter is not None else None
+    productive = real_adapter is not None and not isinstance(real_adapter, IncompatibleDmsAdapter)
+    login_config = imap_login_config(environ) if productive else None
     services = build_services(
         database,
         ServiceParts(
@@ -349,12 +371,82 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         ),
         bootstrap_password_file=Path(path).parent / CREDENTIAL_FILE,
     )
-    if real_adapter is not None:
+    if productive:
         metric_store = MetricStore(Path(path).parent / TSDB_DIRECTORY)
         services.use_metric_store(metric_store)
         backup.attach_metrics(metric_store)
+    config_dir = environ.get(CONFIG_DIR_ENV, "").strip()
+    if config_dir:
+        # Without a readable config root the wizard is not offered (fail closed).
+        services.onboarding = OnboardingService(
+            database, services.auth, services.audit_log, lambda: config_state(Path(config_dir))
+        ).with_options(OnboardingOptions(key_ring=lambda: keyring, tls_dir=_optional_path(environ, TLS_DIR_ENV)))
+        managed_dir = environ.get(MANAGED_DIR_ENV, "").strip()
+        if managed_dir:
+            services.activation = ActivationService(
+                database,
+                services.auth,
+                services.audit_log,
+                services.onboarding,
+                ActivationOptions(
+                    artifact_dir=Path(managed_dir),
+                    staging=services.staging,
+                    deployment_probe=_deployment_probe(environ),
+                    not_measured=_NOT_MEASURED,
+                    endpoint=environ.get(DMS_HOST_ENV, "").strip() or "the mail server",
+                    declared_version=SHIPPED_RELEASE.version,
+                    declared_digest=SHIPPED_RELEASE.digest,
+                    tls_dir=_optional_path(environ, TLS_DIR_ENV),
+                    manager_secrets_dir=_optional_path(environ, SECRETS_DIR_ENV),
+                    config_dir=Path(config_dir),
+                ),
+            )
     quota_config = config_from_environment(environ)
-    if real_adapter is not None and quota_config is not None:
+    if productive and quota_config is not None:
         services.quota_usage = ImapQuotaUsageReader(quota_config, mailbox_lister(real_adapter), background=True)
         services.dashboard.use_quota_usage(services.quota_usage)
     return services
+
+
+# Image version, digest and an approved target are not observable without the Docker socket.
+_NOT_MEASURED = frozenset({CheckName.VERSION, CheckName.IMAGE_DIGEST, CheckName.TARGET_STATE})
+
+
+def _deployment_probe(environ: Mapping[str, str]) -> SocketDeploymentProbe | None:
+    login = imap_login_config(environ)
+    if login is None:
+        return None
+    return SocketDeploymentProbe(
+        ProbeEndpoints(
+            login.host,
+            _smtp_port(environ),
+            login.port,
+            tls_dir=_optional_path(environ, TLS_DIR_ENV),
+        )
+    )
+
+
+def _smtp_port(environ: Mapping[str, str]) -> int:
+    text = environ.get(SMTP_PORT_ENV, "").strip()
+    if not text:
+        return SMTP_PORT
+    try:
+        port = int(text)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= MAX_PORT:
+        message = f"{SMTP_PORT_ENV} must be a port number between 1 and {MAX_PORT}"
+        raise StartupError(message)
+    return port
+
+
+def check_database_setting(environ: Mapping[str, str]) -> None:
+    """Refuse a database setting that is present but blank instead of starting without the Management_API."""
+    if DATABASE_ENV in environ and not environ[DATABASE_ENV].strip():
+        message = f"{DATABASE_ENV} is set but empty: name the database file or remove the variable"
+        raise StartupError(message)
+
+
+def _optional_path(environ: Mapping[str, str], name: str) -> Path | None:
+    value = environ.get(name, "").strip()
+    return Path(value) if value else None

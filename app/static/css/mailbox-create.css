@@ -10,12 +10,6 @@
   border: 0;
 }
 
-.mailbox-email legend {
-  float: none;
-  margin-bottom: var(--space-2);
-  font-size: inherit;
-  font-weight: 600;
-}
 
 .mailbox-address {
   display: grid;
@@ -32,22 +26,25 @@
 .mailbox-domain-trigger {
   width: 100%;
   justify-content: space-between;
-  border-color: var(--color-border-strong);
+}
+
+.mailbox-domain-trigger[aria-invalid="true"] {
+  border-color: var(--color-danger-fg);
 }
 
 .mailbox-domain-trigger span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
 
 .mailbox-domain-popup {
   position: absolute;
-  z-index: 20;
+  z-index: var(--z-dropdown);
   inset-inline: 0;
   top: calc(100% + var(--space-1));
   padding: var(--space-2);
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
   box-shadow: var(--shadow-overlay);
@@ -71,13 +68,19 @@
 }
 
 .mailbox-domain-list li[aria-selected="true"] {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
-.mailbox-domain-list li:hover,
 .mailbox-domain-list li.is-active {
   background: var(--color-action-primary-bg);
   color: var(--color-action-primary-fg);
+}
+
+@media (hover: hover) {
+  .mailbox-domain-list li:hover {
+    background: var(--color-action-primary-bg);
+    color: var(--color-action-primary-fg);
+  }
 }
 
 .mailbox-password {
@@ -86,20 +89,9 @@
   gap: var(--space-2);
 }
 
-.mailbox-password .ui-input {
+.mailbox-password-input {
   flex: 1 1 12rem;
-  width: auto;
-}
-
-.mailbox-back {
-  display: inline-flex;
-  min-height: var(--control-height);
-  align-items: center;
-  text-decoration: none;
-}
-
-.mailbox-back:hover {
-  text-decoration: underline;
+  min-width: 0;
 }
 
 @media (width <= 30rem) {

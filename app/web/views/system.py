@@ -16,7 +16,8 @@ from fastapi.responses import HTMLResponse
 from app.container import APP_VERSION
 from app.services.dms_backup import coverage as backup_coverage
 from app.settings.registry import SERVICE_DEFINITIONS
-from app.web.support import Ctx, FormValues, attempt, first, fragment, page, read_view
+from app.web.forms import confirmation as confirmed_flag
+from app.web.support import Ctx, FormValues, attempt, first, fragment, page, raw_value, read_view
 
 router = APIRouter()
 BODY = "web/system_body.html"
@@ -75,12 +76,11 @@ def create_backup(ctx: Ctx) -> HTMLResponse:
 def restore_backup(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Restores the named Management_Backup after the explicit confirmation; a safety backup is taken first."""
     file = first(values, "file")
-    confirmed = bool(first(values, "confirmed"))
-    reauth_password = first(values, "reauth_password") or None
+    reauth_password = raw_value(values, "reauth_password") or None
 
     def work() -> str:
         protocol = ctx.services.backup.restore(
-            ctx.principal, file, confirmed=confirmed, reauth_password=reauth_password
+            ctx.principal, file, confirmed=confirmed_flag(values, "confirmed"), reauth_password=reauth_password
         )
         if protocol.result != "restored":
             return (

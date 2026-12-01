@@ -6,11 +6,12 @@
   "scripts": {
     "lint": "npm run lint:js && npm run lint:css",
     "lint:js": "eslint --no-error-on-unmatched-pattern -c tools/eslint.config.mjs app/static/js tests/js tests/layout/browser playwright.config.mjs tools",
-    "lint:css": "stylelint --config tools/stylelint.config.mjs \"app/static/css/*.css\" --allow-empty-input",
+    "lint:css": "stylelint --config tools/stylelint.config.mjs \"app/static/css/**/*.css\"",
     "test": "node --test tests/js/*.test.mjs",
     "test:browser": "playwright test"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.65.1",
     "eslint": "10.16.0",

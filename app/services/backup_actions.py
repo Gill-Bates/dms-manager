@@ -7,7 +7,7 @@
 """Permission and audit around the Management_Backup (Requirements 28.1, 26.1, 46.12).
 
 The Backup_Service itself knows no caller. This wrapper checks the permission, writes the audit entry and
-answers "nicht konfiguriert" while no backup key exists; there is no plaintext fallback.
+answers "not configured" while no backup key exists; there is no plaintext fallback.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ RESULT_FAILED = "failed"
 RESULT_PARTIAL = "partial"
 CODE_UNAVAILABLE = "backup_unavailable"
 CODE_MAINTENANCE = "restore_in_progress"
-RESULT_STARTED = "gestartet"
+RESULT_STARTED = "started"
 
 
 class RestoreGuard(PermissionChecker, Protocol):
@@ -56,10 +56,10 @@ class BackupActions:
         self._permissions.require(actor, PERMISSION_SETTINGS)
         if self._backup is None:
             self._record(actor, RESULT_FAILED)
-            message = "Es ist kein Sicherungsschlüssel konfiguriert; ohne Schlüssel gibt es keine Sicherung."
+            message = "No backup key is configured; without a key there is no backup."
             raise BackupError(CODE_UNAVAILABLE, message)
         if not self._maintenance.acquire(blocking=False):
-            raise BackupError(CODE_MAINTENANCE, "Eine Wiederherstellung oder Sicherung läuft; bitte später erneut.")
+            raise BackupError(CODE_MAINTENANCE, "A restore or backup is running; try again later.")
         try:
             try:
                 result = self._backup.create_management_backup()
@@ -68,7 +68,7 @@ class BackupActions:
                 raise
             except (CryptoError, OSError) as error:
                 self._record(actor, RESULT_FAILED)
-                raise BackupError("backup_failed", "Die Sicherung ist fehlgeschlagen.") from error
+                raise BackupError("backup_failed", "The backup failed.") from error
             self._record(actor, RESULT_SUCCESS, result.path.name)
         finally:
             self._maintenance.release()
@@ -82,12 +82,12 @@ class BackupActions:
         self._permissions.require(actor, PERMISSION_SETTINGS)
         if self._backup is None:
             self._record(actor, RESULT_FAILED, file, ACTION_RESTORE)
-            raise BackupError(CODE_UNAVAILABLE, "Es ist kein Sicherungsschlüssel konfiguriert.")
+            raise BackupError(CODE_UNAVAILABLE, "No backup key is configured.")
         if not confirmed:
-            raise BackupError("confirmation_required", "Die Wiederherstellung muss bestätigt werden.")
+            raise BackupError("confirmation_required", "The restore must be confirmed.")
         self._permissions.reauthenticate(principal, reauth_password, action=ACTION_RESTORE, target=file)
         if not self._maintenance.acquire(blocking=False):
-            raise BackupError(CODE_MAINTENANCE, "Eine Sicherung oder Wiederherstellung läuft bereits.")
+            raise BackupError(CODE_MAINTENANCE, "A backup or restore is already running.")
         try:
             # Fail closed: when the start cannot be audited, nothing is replaced.
             self._record(actor, RESULT_STARTED, file, ACTION_RESTORE)
@@ -98,7 +98,7 @@ class BackupActions:
                 raise
             except (CryptoError, OSError) as error:
                 self._record(actor, RESULT_FAILED, file, ACTION_RESTORE)
-                raise BackupError("restore_failed", "Die Wiederherstellung ist fehlgeschlagen.") from error
+                raise BackupError("restore_failed", "The restore failed.") from error
             self._record(
                 actor, RESULT_SUCCESS if protocol.result == "restored" else RESULT_PARTIAL, file, ACTION_RESTORE
             )

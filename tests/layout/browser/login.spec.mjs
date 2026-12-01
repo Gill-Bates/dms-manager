@@ -5,7 +5,9 @@
 
 // Behaviour of the login page. Only two real refusals: five from one address would lock out the other specs.
 import { expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, DEMO_LOGIN, cspViolations, overflowsHorizontally, setTheme, unsafeHeaders, watchCsp } from "./support.mjs";
+import { CONTROL_URL, DEMO_LOGIN, cspViolations, overflowsHorizontally, reportScreenshot, setTheme, unsafeHeaders, watchCsp } from "./support.mjs";
+// The spec changes server state (accounts, queue, sources, stored layout); each test starts from the server baseline.
+test.use({ pristine: true });
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -29,7 +31,7 @@ for (const [device, viewport] of [["desktop", { width: 1280, height: 800 }], ["m
 			await expect(page.locator("#contact_reference")).not.toBeInViewport();
 			expect(await overflowsHorizontally(page)).toBe(false);
 			expect(problems).toEqual([]);
-			await page.screenshot({ path: `.agents/reports/login/${device}-${theme}.png`, fullPage: true });
+			await reportScreenshot(page, { path: `.agents/reports/login/${device}-${theme}.png`, fullPage: true });
 		});
 	}
 }
@@ -44,7 +46,7 @@ test("wrong password and filled honeypot show the same error and keep the user n
 	await expect(page.locator("#password")).toHaveValue("");
 	await expect(page.locator("#name")).toHaveValue("admin");
 	await expect(page.locator("#password")).toHaveAttribute("aria-invalid", "true");
-	await page.screenshot({ path: ".agents/reports/login/error.png" });
+	await reportScreenshot(page, { path: ".agents/reports/login/error.png" });
 	const first = await alert.textContent();
 
 	await page.locator("#contact_reference").evaluate((field) => {
@@ -110,7 +112,7 @@ for (const theme of ["light", "dark"]) {
 		await expect(page.locator("#new_password-strength")).toHaveAttribute("data-level", "6");
 		expect(await overflowsHorizontally(page)).toBe(false);
 		expect(await cspViolations(page)).toEqual([]);
-		await page.screenshot({ path: `.agents/reports/login/change-password-${theme}.png`, fullPage: true });
+		await reportScreenshot(page, { path: `.agents/reports/login/change-password-${theme}.png`, fullPage: true });
 	});
 }
 

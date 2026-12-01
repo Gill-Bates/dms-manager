@@ -19,6 +19,7 @@ from typing import Any
 
 from app.adapters.base import Availability, DmsAdapter, NotTranslatableError
 from app.adapters.capability_detector import DetectionResult
+from app.adapters.capability_matrix import FunctionSupport
 from app.apply.deployment_export import DeploymentExportError, build_variables, export_settings
 from app.apply.model import (
     CODE_BASELINE_UNKNOWN,
@@ -72,23 +73,26 @@ class PreflightContext:
     actual_complete: bool = True
 
 
+_EVIDENCED = frozenset({FunctionSupport.SUPPORTED, FunctionSupport.RESTRICTED})
+
+
 def run_preflight(items: list[Record], context: PreflightContext) -> PreflightResult:
     """All findings of the Change_Set; the result is ``ok`` exactly when there are none."""
     findings: list[Finding] = []
     if not context.initialized:
-        message = "DMS-Schreiben ist gesperrt: der Desired_State ist nicht initialisiert"
+        message = "DMS writing is blocked: the desired state is not initialized"
         findings.append(Finding(code=CODE_NOT_INITIALIZED, message=message))
     if not items:
-        findings.append(Finding(code=CODE_EMPTY, message="das Change_Set enthält keine Änderung"))
+        findings.append(Finding(code=CODE_EMPTY, message="the change set contains no change"))
     if not context.actual_complete:
-        message = "der Actual_State ist nicht vollständig lesbar; ohne ihn wird nichts angewendet"
+        message = "the actual state is not fully readable; nothing is applied without it"
         findings.append(Finding(code=CODE_UNREADABLE_STATE, message=message))
     resolved = _resolve(items, context, findings)
     classes = sorted({definition.apply_class.value for definition, _ in resolved.values()})
     _check_permissions(resolved, context, findings)
     _check_capabilities(resolved, context, findings)
-    if items and not (context.detection.writes_enabled or context.adapter.simulated):
-        message = f"Schreiboperationen sind gesperrt: {context.detection.reason}"
+    if _touches_dms(items, context.registry) and not (context.detection.writes_enabled or context.adapter.simulated):
+        message = f"Write operations are blocked: {context.detection.reason}"
         findings.append(Finding(code=CODE_WRITES_LOCKED, message=message))
     _check_dependencies(items, resolved, context, findings)
     _check_baseline(resolved, context, findings)
@@ -96,6 +100,18 @@ def run_preflight(items: list[Record], context: PreflightContext) -> PreflightRe
     split = _check_mixed(resolved, findings)
     _check_recreate(items, resolved, context, findings)
     return PreflightResult(ok=not findings, findings=findings, apply_classes=classes, split_offer=split)
+
+
+def _touches_dms(items: list[Record], registry: SettingsRegistry) -> bool:
+    """True when a staged key is not a Manager-owned one; those need no DMS compatibility."""
+    for item in items:
+        try:
+            definition, _ = registry.lookup(item["logical_key"])
+        except UnknownSettingError:
+            return True
+        if definition.key not in MANAGER_INTERNAL_KEYS:
+            return True
+    return False
 
 
 def _resolve(
@@ -109,11 +125,11 @@ def _resolve(
         try:
             definition, placeholders = context.registry.lookup(key)
         except UnknownSettingError:
-            message = f"{key} ist nicht in der Settings_Registry geführt"
+            message = f"{key} is not tracked in the settings registry"
             findings.append(Finding(code=CODE_UNMANAGED, message=message, keys=[key]))
             continue
         if definition.apply_class in {ApplyClass.OPERATIONAL_ACTION, ApplyClass.UNSUPPORTED}:
-            message = f"{key}: die Apply_Klasse {definition.apply_class.value} ist in einem Change_Set nicht ausführbar"
+            message = f"{key}: apply class {definition.apply_class.value} cannot be executed in a change set"
             findings.append(Finding(code=CODE_UNSUPPORTED, message=message, keys=[key]))
             continue
         carried_domain = definition.key == KEY_DOMAIN_EXISTS and item["new_value"] is True
@@ -150,7 +166,7 @@ def _translatable(
     except SettingValueError as error:
         findings.append(Finding(code=CODE_INVALID_VALUE, message=f"{key}: {error.reason}", keys=[key]))
     except NotTranslatableError as error:
-        message = f"{key}: die erkannte DMS-Version kennt dafür keinen nachgewiesenen Weg ({error.reason})"
+        message = f"{key}: the detected DMS version has no verified path for it ({error.reason})"
         findings.append(Finding(code=CODE_NOT_TRANSLATABLE, message=message, keys=[key]))
     else:
         return True
@@ -162,7 +178,7 @@ def _check_permissions(
 ) -> None:
     for key, (definition, _) in resolved.items():
         if not context.holds(definition.required_permission):
-            message = f"{key}: die Berechtigung {definition.required_permission} fehlt"
+            message = f"{key}: the permission {definition.required_permission} is missing"
             findings.append(Finding(code=CODE_PERMISSION, message=message, keys=[key]))
 
 
@@ -170,12 +186,16 @@ def _check_capabilities(
     resolved: Mapping[str, tuple[SettingDefinition, dict[str, str]]], context: PreflightContext, findings: list[Finding]
 ) -> None:
     for key, (definition, _) in resolved.items():
-        for capability in _needed_capabilities(definition):
+        for capability in needed_capabilities(definition):
             outcome = context.detection.capabilities.get(capability)
             state = Availability.UNKNOWN if outcome is None else outcome.state
             if state is not Availability.AVAILABLE:
-                message = f"{key}: die Capability {capability.value} ist {state.value}"
+                message = f"{key}: capability {capability.value} is {state.value}"
                 detail = {"capability": capability.value, "state": state.value}
+                findings.append(Finding(code=CODE_CAPABILITY, message=message, keys=[key], detail=detail))
+            elif not context.adapter.simulated and outcome is not None and outcome.support not in _EVIDENCED:
+                message = f"{key}: capability {capability.value} is {outcome.support.value} for this DMS version"
+                detail = {"capability": capability.value, "state": state.value, "support": outcome.support.value}
                 findings.append(Finding(code=CODE_CAPABILITY, message=message, keys=[key], detail=detail))
 
 
@@ -195,7 +215,7 @@ def _check_dependencies(
             staged.add(key)
     for violation in context.registry.check_dependencies(values):
         if violation.key in staged or violation.requires_key in staged:
-            message = f"{violation.key} braucht {violation.requires_key}: {violation.reason}"
+            message = f"{violation.key} requires {violation.requires_key}: {violation.reason}"
             keys = [violation.key, violation.requires_key]
             findings.append(Finding(code=CODE_DEPENDENCY, message=message, keys=keys))
 
@@ -214,7 +234,7 @@ def _check_baseline(
     for key in sorted(set(resolved) & context.desired_unknown):
         if resolved[key][0].key in MANAGER_INTERNAL_KEYS:
             continue
-        message = f"{key}: der Wert ist in der Initialübernahme als unbekannt markiert; die Änderung bleibt gesperrt"
+        message = f"{key}: the value is marked unknown in the initial adoption; the change stays blocked"
         findings.append(Finding(code=CODE_BASELINE_UNKNOWN, message=message, keys=[key]))
 
 
@@ -230,7 +250,7 @@ def _check_passwords(items: list[Record], registry: SettingsRegistry, findings: 
         ):
             address = registry.lookup(key)[1]["address"]
             if logical_key(KEY_MAILBOX_CREDENTIAL, address) not in keys:
-                message = f"{address}: für ein neues Postfach fehlt das vorgemerkte Passwort"
+                message = f"{address}: the staged password is missing for a new mailbox"
                 findings.append(Finding(code=CODE_MISSING_CREDENTIAL, message=message, keys=[key]))
 
 
@@ -243,8 +263,8 @@ def _check_mixed(
         return None
     classes = sorted({d.apply_class.value for d, _ in resolved.values()})
     message = (
-        f"das Change_Set mischt Container_Recreate mit anderen Apply_Klassen ({', '.join(classes)}); "
-        "bitte in ein Change_Set nur mit Container_Recreate und eines mit den übrigen Änderungen aufteilen"
+        f"the change set mixes Container_Recreate with other apply classes ({', '.join(classes)}); "
+        "split it into one change set with only Container_Recreate and one with the remaining changes"
     )
     findings.append(Finding(code=CODE_MIXED, message=message, keys=[*recreate, *other], detail={"classes": classes}))
     return SplitOffer(container_recreate_keys=recreate, other_keys=other, message=message)
@@ -262,7 +282,7 @@ def _check_recreate(
     if not recreate:
         return
     if not context.management_backup_available:
-        message = "vor einer Neuerstellung des DMS_Container muss eine Sicherung der Verwaltungsdaten möglich sein"
+        message = "a management data backup must be possible before the DMS container is recreated"
         findings.append(Finding(code=CODE_NO_BACKUP, message=message))
     try:
         settings, sources = export_settings(recreate, context.desired_values, context.registry)
@@ -283,11 +303,11 @@ def required_capabilities(items: list[Record], registry: SettingsRegistry) -> se
             definition, _ = registry.lookup(item["logical_key"])
         except UnknownSettingError:
             continue
-        needed.update(_needed_capabilities(definition))
+        needed.update(needed_capabilities(definition))
     return needed
 
 
-def _needed_capabilities(definition: SettingDefinition) -> list[Capability]:
+def needed_capabilities(definition: SettingDefinition) -> list[Capability]:
     needed = list(definition.capabilities)
     if definition.apply_class is ApplyClass.CONTAINER_RECREATE:
         needed.append(Capability.DEPLOYMENT_EXPORT)

@@ -50,7 +50,7 @@ def _role(name: str) -> Role:
     try:
         return Role(name)
     except ValueError:
-        message = f"Unbekannte Rolle: {name}"
+        message = f"Unknown role: {name}"
         raise ApiError(HTTPStatus.UNPROCESSABLE_ENTITY, "unknown_role", message) from None
 
 
@@ -60,7 +60,7 @@ def _moment(text: str | None) -> datetime | None:
     try:
         return datetime.fromisoformat(text)
     except ValueError:
-        message = "Der Zeitpunkt ist kein ISO-8601-Datum mit Zeitzone."
+        message = "The timestamp is not an ISO 8601 date with a time zone."
         raise ApiError(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_time", message) from None
 
 
@@ -69,7 +69,7 @@ def _zoned_moment(text: str | None) -> datetime | None:
     if moment is None:
         return None
     if moment.tzinfo is None:
-        message = "Der Zeitpunkt ist kein ISO-8601-Datum mit Zeitzone."
+        message = "The timestamp is not an ISO 8601 date with a time zone."
         raise ApiError(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_time", message)
     return moment.astimezone(UTC)
 
@@ -95,8 +95,8 @@ def set_role(user_id: int, body: UserRoleChange, services: ServicesDep, principa
 
 @router.put("/users/{user_id}/active", tags=["users"], status_code=HTTPStatus.NO_CONTENT, summary="(De)activate")
 def set_active(user_id: int, body: UserActive, services: ServicesDep, principal: PrincipalDep) -> None:
-    """The last active Administrator cannot be deactivated."""
-    services.auth.set_user_active(principal, user_id, active=body.active)
+    """The last active Administrator cannot be deactivated; reactivation needs re-authentication."""
+    services.auth.set_user_active(principal, user_id, active=body.active, reauth_password=body.reauth_password)
 
 
 @router.put("/users/{user_id}/password", tags=["users"], status_code=HTTPStatus.NO_CONTENT, summary="Change a password")
@@ -120,10 +120,10 @@ def list_roles(services: ServicesDep, actor: ActorDep) -> RoleList:
 
 @router.put("/roles/{role}/permissions", tags=["users"], status_code=HTTPStatus.NO_CONTENT, summary="Set permissions")
 def set_permissions(role: str, body: RolePermissions, services: ServicesDep, principal: PrincipalDep) -> None:
-    """Only Operator and Lesezugriff are configurable; the Administrator always holds every permission."""
+    """Only Operator and Read_Only are configurable; the Administrator always holds every permission."""
     chosen = _role(role)
     if chosen not in CONFIGURABLE_ROLES:
-        message = "Nur Operator und Lesezugriff sind konfigurierbar."
+        message = "Only Operator and Read_Only are configurable."
         raise ApiError(HTTPStatus.UNPROCESSABLE_ENTITY, "role_not_configurable", message)
     services.auth.set_role_permissions(
         principal, chosen, frozenset(body.permissions), reauth_password=body.reauth_password

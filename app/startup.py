@@ -8,11 +8,17 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 
+from .provisioning.legacy import detect_legacy_state
+
 SESSION_KEY_ENV = "DMS_MANAGER_SESSION_KEY"
 SESSION_KEY_FILE_ENV = "DMS_MANAGER_SESSION_KEY_FILE"
+SECRETS_DIR_ENV = "DMS_MANAGER_SECRETS_DIR"
+SESSION_KEY_NAME = "session-key"
+_LOG = logging.getLogger(__name__)
 MIN_SESSION_KEY_LENGTH = 32
 MIN_DISTINCT_KEY_CHARACTERS = 10
 _MAX_KEY_FILE_BYTES = 4096
@@ -42,6 +48,10 @@ class StartupError(RuntimeError):
         return cls(f"{SESSION_KEY_FILE_ENV} points to a file larger than {_MAX_KEY_FILE_BYTES} bytes")
 
     @classmethod
+    def undecodable_key_file(cls) -> StartupError:
+        return cls.unreadable_key_file("the file is not valid UTF-8 text")
+
+    @classmethod
     def unreadable_key_file(cls, reason: str) -> StartupError:
         return cls(f"cannot read the session key file named by {SESSION_KEY_FILE_ENV}: {reason}")
 
@@ -50,6 +60,10 @@ def load_session_key(environ: Mapping[str, str]) -> bytes:
     """Read the session signing key from the environment or a secret file; refuse to start without one."""
     inline = environ.get(SESSION_KEY_ENV, "").strip()
     file_name = environ.get(SESSION_KEY_FILE_ENV, "")
+    secrets_dir = environ.get(SECRETS_DIR_ENV, "")
+    if not inline and not file_name and secrets_dir:
+        # Installations that bring the key through the environment keep working; the directory is the fallback.
+        file_name = str(Path(secrets_dir) / SESSION_KEY_NAME)
     if inline and file_name:
         raise StartupError.ambiguous_key()
     if inline:
@@ -72,3 +86,11 @@ def _read_secret_file(path: Path) -> str:
         return path.read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise StartupError.unreadable_key_file(exc.strerror) from exc
+    except UnicodeDecodeError as exc:
+        raise StartupError.undecodable_key_file() from exc
+
+
+def warn_about_legacy_state(environ: Mapping[str, str]) -> None:
+    """Log each leftover of the former two-phase setup once at start; nothing is changed."""
+    for finding in detect_legacy_state(environ):
+        _LOG.warning("%s Affected file: %s. Recovery: %s", finding.cause, finding.path, finding.recovery)

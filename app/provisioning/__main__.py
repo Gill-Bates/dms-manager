@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""`python -m app.provisioning {prepare|provision|status|adopt-managed|credentials [--acknowledge]}`."""
+"""`python -m app.provisioning {prepare|keys|installation-state|quota-master}`: the one-shot preparation job."""
 
 from __future__ import annotations
 
@@ -12,91 +12,71 @@ import argparse
 import logging
 import os
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .adopt import adopt_managed
-from .inputs import InputError, ProvisioningInputs, directories, load_inputs, managed_directory
-from .master import MASTER_USER, MasterMaterial, prepare_secret_dir, store_secret
-from .prepare import MANAGER_GID, MANAGER_UID, owned_directories, prepare
-from .service import (
-    CREDENTIALS_FILE,
-    ProvisioningError,
-    StorageError,
-    acknowledge_credentials,
-    classify,
-    log,
-    note_managed_state,
-    provision,
-    read_credentials,
+from .inputs import InputError, directories, managed_directory
+from .keys import KeysInvalidError, KeysMissingError, installation_is_new, provision_keys
+from .master import (
+    MASTER_USER,
+    MASTERS_FILE,
+    MasterMaterial,
+    QuotaMasterError,
+    prepare_secret_dir,
+    provision_credential,
+    store_secret,
 )
+from .prepare import link_managed_files, owned_directories, prepare, protect_quota_file, provision_rspamd_access
+from .service import ProvisioningError, StorageError, log
+from .state import detect_installation_state, is_first_install
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
 EXIT_OK = 0
 EXIT_INPUT = 2
 EXIT_STATE = 3
 EXIT_STORAGE = 4
 MIN_MASTER_PASSWORD = 24
+QUOTA_FILE_OWNER = 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.provisioning", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("prepare", help="create the manager directories and give them to the manager user")
-    commands.add_parser("provision", help="provision an empty DMS config volume, otherwise change nothing")
-    commands.add_parser("status", help="print fresh, pending, complete or existing without writing")
     commands.add_parser(
-        "adopt-managed",
-        help="move the managed files of an existing installation into the managed directory and link them",
+        "prepare",
+        help="hand the manager directories over, create keys on a new installation and link the managed files",
     )
-    credentials = commands.add_parser("credentials", help="print the initial mailbox credential")
-    credentials.add_argument("--acknowledge", action="store_true", help="remove the credential file after printing")
-    quota_master = commands.add_parser(
+    commands.add_parser("installation-state", help="print fresh, partial or existing without writing")
+    key_step = commands.add_parser(
+        "keys", help="create the session and backup key on a new installation; run it before prepare"
+    )
+    key_step.add_argument("--directory", type=Path, required=True, help="the manager-secrets directory")
+    commands.add_parser(
         "quota-master", help="store the Dovecot master password for the quota read (existing installations)"
-    )
-    quota_master.add_argument(
-        "--password-stdin", action="store_true", required=True, help="read the password from stdin"
-    )
+    ).add_argument("--password-stdin", action="store_true", required=True, help="read the password from stdin")
     arguments = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s dms-provisioning: %(message)s")
     try:
-        readers = {
-            "credentials": lambda: _credentials(acknowledge=arguments.acknowledge),
+        commands_by_name = {
+            "prepare": _prepare_manager,
+            "keys": lambda: _keys(arguments.directory),
+            "installation-state": _installation_state,
             "quota-master": _quota_master,
-            "status": lambda: _status(load_inputs(os.environ)),
-            "adopt-managed": _adopt_managed,
         }
-        if arguments.command in readers:
-            return readers[arguments.command]()
-        inputs = load_inputs(os.environ) if arguments.command == "provision" else None
-        # The managed directory is handed to the manager last: root writes the first files into it before that.
-        _prepare(last=inputs is not None)
-        if inputs is not None and inputs.manager_secrets_dir is not None:
-            _prepare_manager_secrets(inputs.manager_secrets_dir)
-        if inputs is not None:
-            provision(inputs)
-            _prepare(only_managed=True)
+        return commands_by_name[arguments.command]()
     except InputError as error:
         return _fail(EXIT_INPUT, f"invalid input: {error}")
-    except ProvisioningError as error:
+    except (ProvisioningError, QuotaMasterError) as error:
         return _fail(EXIT_STATE, str(error))
     except StorageError as error:
         return _fail(EXIT_STORAGE, str(error))
-    return EXIT_OK
 
 
 def _fail(code: int, message: str) -> int:
     log.error("%s", message)
     return code
-
-
-def _prepare(*, last: bool = False, only_managed: bool = False) -> None:
-    managed = managed_directory(os.environ)
-    owned = owned_directories(os.environ)
-    selected = [d for d in owned if (d == managed) == only_managed] if last or only_managed else owned
-    prepare(selected, protected=directories(os.environ))
 
 
 def _prepare_manager_secrets(directory: Path) -> None:
@@ -107,50 +87,75 @@ def _prepare_manager_secrets(directory: Path) -> None:
         raise StorageError(message) from error
 
 
+def _keys(directory: Path, *, strict: bool = True) -> int:
+    """Existing installations may bring their keys through the environment, so a missing key only warns.
+
+    An existing key file the manager cannot use always fails: it is never replaced and the manager would not start.
+    """
+    fresh = installation_is_new(owned_directories(os.environ))
+    try:
+        provision_keys(directory, fresh=fresh)
+    except KeysInvalidError:
+        raise
+    except KeysMissingError as error:
+        if strict:
+            return _fail(EXIT_STATE, str(error))
+        log.warning("%s", error)
+    return EXIT_OK
+
+
+def _prepare_manager() -> int:
+    """Hand over the manager directories, keys and quota master credential, then link the managed files.
+
+    Needs no domain, hostname or certificate. The first-install evidence is taken before anything is written and
+    the credential is created before the directories are handed over, so a rerun after an interruption sees it.
+    """
+    config_dir, _, manager_secrets = directories(os.environ)
+    first_install = is_first_install(owned_directories(os.environ), manager_secrets, config_dir)
+    _prepare_manager_secrets(manager_secrets)
+    # The credential comes first: a contradiction aborts before any other file is created.
+    _quota_master_credential(manager_secrets, first_install=first_install)
+    _keys(manager_secrets, strict=False)
+    owned = owned_directories(os.environ)
+    prepare(owned, protected=(config_dir, manager_secrets))
+    managed = managed_directory(os.environ)
+    if managed in owned:
+        protect_quota_file(managed, uid=QUOTA_FILE_OWNER)
+    link_managed_files(config_dir)
+    if managed in owned:
+        log.info("Rspamd controller access: %s", provision_rspamd_access(manager_secrets, managed, config_dir))
+    return EXIT_OK
+
+
+def _quota_master_credential(directory: Path, *, first_install: bool) -> None:
+    masters_file = managed_directory(os.environ) / MASTERS_FILE
+    try:
+        created = provision_credential(directory, first_install=first_install, masters_file=masters_file)
+    except OSError as error:
+        message = f"cannot write the quota master credential to {directory}: {error.strerror or error}"
+        raise StorageError(message) from error
+    if created:
+        log.info("created the quota master credential for %s in %s", MASTER_USER, directory)
+    elif not first_install:
+        log.info("no quota master credential is generated on an installation that is not a first one")
+
+
+def _installation_state() -> int:
+    config_dir, _, manager_secrets = directories(os.environ)
+    sys.stdout.write(f"{detect_installation_state(owned_directories(os.environ), manager_secrets, config_dir)}\n")
+    return EXIT_OK
+
+
 def _quota_master() -> int:
     password = sys.stdin.readline().rstrip("\r\n")
     if len(password) < MIN_MASTER_PASSWORD:
         return _fail(EXIT_INPUT, f"the master password needs at least {MIN_MASTER_PASSWORD} characters")
-    directory = directories(os.environ)[3]
+    directory = directories(os.environ)[2]
     try:
         store_secret(directory, MasterMaterial(b"", MASTER_USER, password))
     except OSError as error:
         return _fail(EXIT_STORAGE, f"cannot write the credential to {directory}: {error.strerror or error}")
     log.info("stored the quota master credential for %s in %s", MASTER_USER, directory)
-    return EXIT_OK
-
-
-def _status(inputs: ProvisioningInputs) -> int:
-    state = classify(inputs)
-    sys.stdout.write(f"{state}\n")
-    if state in {"complete", "existing"}:
-        note_managed_state(inputs)
-    return EXIT_OK
-
-
-def _adopt_managed() -> int:
-    owner = (MANAGER_UID, MANAGER_GID) if os.geteuid() == 0 else None
-    adopt_managed(directories(os.environ)[0], managed_directory(os.environ), owner=owner)
-    return EXIT_OK
-
-
-def _credentials(*, acknowledge: bool) -> int:
-    secrets_dir = directories(os.environ)[2]
-    stored = read_credentials(secrets_dir)
-    if stored is None:
-        log.error("no pending credential in %s (already acknowledged or not provisioned)", secrets_dir)
-        return EXIT_STATE
-    try:
-        sys.stdout.write(f"username: {stored[0]}\npassword: {stored[1]}\n")
-        sys.stdout.flush()
-    except OSError as error:
-        log.error("cannot print the credential, %s kept: %s", CREDENTIALS_FILE, error.strerror or error)
-        return EXIT_STORAGE
-    if acknowledge:
-        acknowledge_credentials(secrets_dir)
-        log.info("%s removed", CREDENTIALS_FILE)
-    else:
-        log.info("kept; rerun with --acknowledge after storing the password to remove it")
     return EXIT_OK
 
 

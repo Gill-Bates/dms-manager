@@ -12,7 +12,7 @@ from http import HTTPStatus
 
 import pytest
 
-from tests.api.support import ApiWorld, build_world
+from tests.api.support import LOGIN, ApiWorld, build_world
 from tests.web.test_views import OTHER_CREDENTIAL, Browser
 
 MISMATCH = "The passwords do not match."
@@ -30,6 +30,16 @@ def pending() -> tuple[ApiWorld, Browser]:
 def _must_change(world: ApiWorld) -> int:
     row = world.services.database.query_one("SELECT must_change_password FROM app_users WHERE name = 'root'")
     return row["must_change_password"]
+
+
+def _sign_in_status(browser: Browser, password: str) -> int:
+    browser.client.cookies.clear()
+    return browser.sign_in("root", password).status_code
+
+
+def _assert_credential_unchanged(browser: Browser) -> None:
+    assert _sign_in_status(browser, OTHER_CREDENTIAL) == HTTPStatus.UNAUTHORIZED
+    assert _sign_in_status(browser, LOGIN) == HTTPStatus.SEE_OTHER
 
 
 def test_page_asks_for_the_new_password_twice(pending: tuple[ApiWorld, Browser]) -> None:
@@ -52,6 +62,7 @@ def test_a_mismatching_confirmation_is_refused_and_changes_nothing(pending: tupl
     assert 'aria-invalid="true"' in answer.text
     assert OTHER_CREDENTIAL not in answer.text
     assert _must_change(world) == 1
+    _assert_credential_unchanged(browser)
 
 
 def test_a_missing_confirmation_is_refused(pending: tuple[ApiWorld, Browser]) -> None:
@@ -60,6 +71,7 @@ def test_a_missing_confirmation_is_refused(pending: tuple[ApiWorld, Browser]) ->
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert MISMATCH in answer.text
     assert _must_change(world) == 1
+    _assert_credential_unchanged(browser)
 
 
 def test_a_policy_violation_is_shown_at_the_new_password_field(pending: tuple[ApiWorld, Browser]) -> None:
@@ -69,6 +81,7 @@ def test_a_policy_violation_is_shown_at_the_new_password_field(pending: tuple[Ap
     assert 'id="new_password-error"' in answer.text
     assert "The password has 8 to 256 characters" in answer.text
     assert _must_change(world) == 1
+    _assert_credential_unchanged(browser)
 
 
 def test_a_matching_confirmation_is_accepted_and_the_next_sign_in_reaches_the_dashboard(
@@ -79,7 +92,7 @@ def test_a_matching_confirmation_is_accepted_and_the_next_sign_in_reaches_the_da
     assert answer.status_code == HTTPStatus.NO_CONTENT
     assert answer.headers["HX-Redirect"] == "/ui/login"
     assert _must_change(world) == 0
-    browser.client.cookies.clear()
+    assert _sign_in_status(browser, LOGIN) == HTTPStatus.UNAUTHORIZED
     again = browser.sign_in("root", OTHER_CREDENTIAL)
     assert again.status_code == HTTPStatus.SEE_OTHER
     assert again.headers["location"] == "/ui/dashboard"

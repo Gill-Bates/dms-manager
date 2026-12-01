@@ -8,7 +8,7 @@
       <th scope="row">{{ item.id }}</th><td>{{ item.creator }}</td>
       <td>{{ ui.status_badge(item.status, item.status_label) }}</td>
       <td>{{ item.items|length|local_number }}</td><td>{{ item.updated_at|local_time }}</td>
-      <td><div class="button-row">{{ ui.icon_link("visibility", "Review change set " ~ item.id, "/ui/changes/" ~ item.id) }}{{ ui.link_button("Apply Status", "/ui/changes/" ~ item.id ~ "/apply") }}</div></td>
+      <td><div class="button-row">{{ ui.icon_link("visibility", "Review change set " ~ item.id, "/ui/changes/" ~ item.id, size="compact") }}{{ ui.link_button("Apply Status", "/ui/changes/" ~ item.id ~ "/apply", size="compact") }}</div></td>
     </tr>
     {% endfor %}
   {% endcall %}

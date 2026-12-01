@@ -45,7 +45,7 @@ class _RegexScanner:
             if (problem := self._step(self._pattern[self._index])) is not None:
                 return problem
         if self._groups:
-            return RegexProblem(self._groups[-1], "'(' nicht geschlossen")
+            return RegexProblem(self._groups[-1], "'(' is not closed")
         return None
 
     def _step(self, char: str) -> RegexProblem | None:
@@ -68,11 +68,11 @@ class _RegexScanner:
         self._quantified = quantified
 
     def _stacked(self) -> RegexProblem | None:
-        return RegexProblem(self._index, "Quantoren dürfen nicht aufeinander folgen") if self._quantified else None
+        return RegexProblem(self._index, "quantifiers must not follow each other") if self._quantified else None
 
     def _escape(self, _char: str) -> RegexProblem | None:
         if self._index + 1 >= len(self._pattern):
-            return RegexProblem(self._index, "Backslash am Ende des Ausdrucks")
+            return RegexProblem(self._index, "Backslash at the end of the expression")
         self._advance(2, repeatable=True)
         return None
 
@@ -85,14 +85,14 @@ class _RegexScanner:
 
     def _open(self, _char: str) -> RegexProblem | None:
         if self._pattern.startswith("(?", self._index):
-            return RegexProblem(self._index, "'(?' ist in POSIX-Ausdrücken nicht definiert")
+            return RegexProblem(self._index, "'(?' is not defined in POSIX expressions")
         self._groups.append(self._index)
         self._advance(1, repeatable=False)
         return None
 
     def _close(self, _char: str) -> RegexProblem | None:
         if not self._groups:
-            return RegexProblem(self._index, "')' ohne öffnende Klammer")
+            return RegexProblem(self._index, "')' without an opening parenthesis")
         self._groups.pop()
         self._advance(1, repeatable=True)
         return None
@@ -105,7 +105,7 @@ class _RegexScanner:
         if (stacked := self._stacked()) is not None:
             return stacked
         if not self._repeatable:
-            return RegexProblem(self._index, f"'{char}' ohne vorangehendes Element")
+            return RegexProblem(self._index, f"'{char}' without a preceding element")
         # POSIX leaves stacked duplication symbols undefined; backends disagree on a** or a?+.
         self._advance(1, repeatable=False, quantified=True)
         return None
@@ -134,25 +134,25 @@ def _bracket_end(pattern: str, start: int) -> int | RegexProblem:
         if pattern[index] == "[" and index + 1 < len(pattern) and pattern[index + 1] in ":.=":
             close = pattern.find(pattern[index + 1] + "]", index + 2)
             if close == -1:
-                return RegexProblem(index, "Zeichenklasse nicht geschlossen")
+                return RegexProblem(index, "character class is not closed")
             index = close + 2
         else:
             index += 1
     if index >= len(pattern):
-        return RegexProblem(start, "'[' nicht geschlossen")
+        return RegexProblem(start, "'[' is not closed")
     return index + 1
 
 
 def _interval_end(pattern: str, index: int, *, repeatable: bool) -> int | RegexProblem:
     match = _INTERVAL.match(pattern, index)
     if match is None:
-        return RegexProblem(index, "ungültiges Intervall")
+        return RegexProblem(index, "invalid interval")
     if not repeatable:
-        return RegexProblem(index, "Intervall ohne vorangehendes Element")
+        return RegexProblem(index, "interval without a preceding element")
     low = int(match.group(1))
     high = int(match.group(3)) if match.group(3) else low
     if match.group(2) is not None and not match.group(3):
         high = _MAX_REGEX_INTERVAL
     if high < low or high > _MAX_REGEX_INTERVAL:
-        return RegexProblem(index, "ungültige Grenzen im Intervall")
+        return RegexProblem(index, "invalid bounds in the interval")
     return match.end()

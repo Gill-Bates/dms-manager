@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""State and value of the dashboard tile "Quota-Verbrauch je Postfach" from a QuotaUsageSnapshot.
+"""State and value of the dashboard tile "Quota usage per mailbox" from a QuotaUsageSnapshot.
 
 The tile holds raw numbers only; the browser formats bytes, percentages and the observation time.
 """
@@ -23,9 +23,9 @@ TILE_ID = "quota-usage"
 TOP_N = 10
 WARNING_RATIO = 0.80
 CRITICAL_RATIO = 0.95
-REASON_NO_SOURCE = "Quota-Quelle nicht angebunden"
-REASON_UNREADABLE = "Quota-Daten nicht lesbar"
-REASON_NO_DETAIL = "Quota-Daten nicht verfügbar"
+REASON_NO_SOURCE = "The quota source is not connected"
+REASON_UNREADABLE = "Quota data could not be read"
+REASON_NO_DETAIL = "Quota data is not available"
 _RATIO_DIGITS = 6
 
 LEVEL_OK = "ok"
@@ -88,5 +88,5 @@ def quota_tile(source: QuotaUsageSource | None, *, simulated: bool) -> tuple[Til
     if not snapshot.available:
         return TileStatus(TILE_ID, TileState.UNAVAILABLE, snapshot.reason or REASON_NO_DETAIL), None
     if simulated:
-        return TileStatus(TILE_ID, TileState.SIMULATED, "Demodaten des simulierten Adapters"), tile_value(snapshot)
+        return TileStatus(TILE_ID, TileState.SIMULATED, "Sample data from the simulated adapter"), tile_value(snapshot)
     return TileStatus(TILE_ID, TileState.AVAILABLE, ""), tile_value(snapshot)

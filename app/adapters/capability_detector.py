@@ -8,9 +8,9 @@
 
 The detector asks the adapter and compares the answer with the Capability_Matrix. It reads nothing else:
 no banner, log line, label, environment value, image tag or file of the configuration volume is a source
-of a version. The integration gate showed that no safe version detection exists yet (Operation 1), so
-the matrix records version detection as unconfirmed and write access as locked; the detector never
-lifts that on its own. A capability counts as available or unavailable only on the basis of a status
+of a version. The adapter's version declaration (Operation 1) decides: the matrix confirms version
+detection and releases write access only for a confirmed, supported release; the detector never
+lifts a lock on its own. A capability counts as available or unavailable only on the basis of a status
 query or observed behaviour; a value derived from configuration alone is Unknown.
 """
 
@@ -37,8 +37,10 @@ from app.schemas.capabilities import Capability
 
 logger = logging.getLogger(__name__)
 
-VERSION_UNKNOWN_TEXT = "unbekannt"
-DETECTION_PENDING_REASON = "Erkennung läuft"
+VERSION_UNKNOWN_TEXT = "unknown"
+DETECTION_PENDING_REASON = "Detection in progress"
+REFRESH_FAILED_REASON = "the DMS version check could not be completed"
+LOCK_REASON_FAILED_REASON = "the reason for the version lock could not be determined"
 _OBSERVED_BASES = {EvidenceBasis.STATUS_QUERY, EvidenceBasis.OBSERVED_BEHAVIOUR}
 
 
@@ -146,22 +148,28 @@ class CapabilityDetector:
         with self._guard:
             return self._detect()
 
-    def _refresh_adapter(self) -> None:
-        """Ask a real adapter to probe DMS now; the cached answers its views give are for page requests only."""
+    def _refresh_adapter(self) -> str | None:
+        """Ask a real adapter to probe DMS now; returns the lock reason when that failed, else None."""
         refresh = getattr(self._adapter, "refresh_version", None)
         if refresh is None:
-            return
+            return None
         try:
             refresh()
         except Exception:
             logger.warning("refreshing the adapter's version check failed", exc_info=True)
+            return REFRESH_FAILED_REASON
+        return None
 
-    def _detect(self) -> DetectionResult:
-        self._refresh_adapter()
+    def _detect(self, *, refreshed: bool = False, refresh_failure: str | None = None) -> DetectionResult:
+        if not refreshed:
+            refresh_failure = self._refresh_adapter()
         version, confirmed = self._observe_version()
+        if refresh_failure is not None:
+            # A failed explicit refresh voids the earlier proof, whatever the adapter still caches.
+            version, confirmed = None, False
         observations = self._observe_capabilities()
         compatibility = evaluate(self._matrix, version if confirmed else None)
-        lock = self._version_lock()
+        lock = refresh_failure or self._version_lock()
         outcomes = {
             capability: self._outcome(observations.get(capability), compatibility.functions[capability])
             for capability in Capability
@@ -197,10 +205,14 @@ class CapabilityDetector:
         if previous is None:
             return self._detect()
         marker = self._probe()
-        self._refresh_adapter()
+        refresh_failure = self._refresh_adapter()
         version, confirmed = self._observe_version()
-        changed = marker != self._last_marker or (version if confirmed else None) != previous.version
-        return self._detect() if changed else None
+        changed = (
+            refresh_failure is not None
+            or marker != self._last_marker
+            or (version if confirmed else None) != previous.version
+        )
+        return self._detect(refreshed=True, refresh_failure=refresh_failure) if changed else None
 
     def _observe_version(self) -> tuple[str | None, bool]:
         try:
@@ -223,7 +235,7 @@ class CapabilityDetector:
             return explain()
         except Exception:
             logger.warning("version lock reason of the adapter failed", exc_info=True)
-            return None
+            return LOCK_REASON_FAILED_REASON
 
     def _observe_capabilities(self) -> dict[Capability, CapabilityObservation]:
         try:

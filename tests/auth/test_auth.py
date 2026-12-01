@@ -9,7 +9,10 @@
 from __future__ import annotations
 
 import base64
+import errno
+import os
 import sqlite3
+import threading
 from datetime import timedelta
 from pathlib import Path
 
@@ -19,7 +22,7 @@ from hypothesis import strategies as st
 
 from app.audit.service import AuditLog
 from app.auth import bootstrap as bootstrap_credentials
-from app.auth import passwords
+from app.auth import passwords, service
 from app.auth.bootstrap import CREDENTIAL_FILE
 from app.auth.cookies import SESSION_COOKIE, session_cookie_options
 from app.auth.roles import (
@@ -35,8 +38,10 @@ from app.auth.service import (
     AuthErrorCode,
     AuthOptions,
     AuthService,
+    BootstrapCredentialError,
     Principal,
 )
+from app.container import build_services
 from app.db.sqlite.repositories import UserRepository
 from app.services.diagnostics import PERMISSION_OPERATIONAL_ACTION as DIAGNOSTICS_PERMISSION
 from app.services.drift import PERMISSION_DECIDE
@@ -134,11 +139,207 @@ def test_malformed_initial_credentials_are_not_loaded(tmp_path: Path, content: s
     assert bootstrap_credentials.load(path) is None
 
 
+def test_the_credential_file_is_stored_and_its_directory_is_synced_after_the_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / CREDENTIAL_FILE
+    real_fsync = bootstrap_credentials.os.fsync
+    synced_directory_with_file_in_place: list[bool] = []
+
+    def recording_fsync(descriptor: int) -> None:
+        if os.fstat(descriptor).st_ino == tmp_path.stat().st_ino:
+            synced_directory_with_file_in_place.append(path.exists())
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(bootstrap_credentials.os, "fsync", recording_fsync)
+    assert bootstrap_credentials.store(path, "admin", "Tujoza47!")
+    assert synced_directory_with_file_in_place == [True]
+    assert bootstrap_credentials.load(path) == ("admin", "Tujoza47!")
+
+
+def test_a_failing_directory_sync_is_reported_as_a_failed_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing_sync(directory: Path) -> None:
+        raise OSError(errno.EIO, "I/O error", str(directory))
+
+    monkeypatch.setattr(bootstrap_credentials, "_sync_directory", failing_sync)
+    assert not bootstrap_credentials.store(tmp_path / CREDENTIAL_FILE, "admin", "Tujoza47!")
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def _bootstrap_service(database, tmp_path: Path, audit=None) -> AuthService:
+    return AuthService(
+        database,
+        audit or AuditLog(database),
+        AuthOptions(passwords=FAST),
+        FakeClock(),
+        bootstrap_password_file=tmp_path / CREDENTIAL_FILE,
+    )
+
+
+def test_a_credential_that_cannot_be_stored_leaves_no_administrator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    database = fresh_database()
+    with monkeypatch.context() as broken:
+        broken.setattr(bootstrap_credentials, "store", lambda *_args: False)
+        with pytest.raises(BootstrapCredentialError):
+            _bootstrap_service(database, tmp_path).ensure_initial_administrator()
+    assert UserRepository(database).list_all() == []
+    assert capsys.readouterr().out == ""
+    assert _bootstrap_service(database, tmp_path).ensure_initial_administrator() is True
+    assert UserRepository(database).get_by_name("admin") is not None
+    database.close()
+
+
+def test_a_failing_commit_after_storing_leaves_no_administrator_and_no_credential_file(tmp_path: Path) -> None:
+    database = fresh_database()
+    with pytest.raises(AuditWriteError):
+        _bootstrap_service(database, tmp_path, FailingAudit()).ensure_initial_administrator()
+    assert UserRepository(database).list_all() == []
+    assert not (tmp_path / CREDENTIAL_FILE).exists()
+    database.close()
+
+
+def test_a_restart_before_the_password_display_still_shows_the_stored_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    database = fresh_database()
+
+    def crash(*_args: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(bootstrap_credentials, "display", crash)
+        with pytest.raises(KeyboardInterrupt):
+            _bootstrap_service(database, tmp_path).ensure_initial_administrator()
+    assert UserRepository(database).get_by_name("admin") is not None
+    assert _bootstrap_service(database, tmp_path).ensure_initial_administrator() is False
+    assert "Password: " in capsys.readouterr().out
+    database.close()
+
+
+def test_an_existing_installation_starts_without_touching_an_unwritable_credential_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = fresh_database()
+    UserRepository(database).create("owner", "$argon2id$existing", Role.ADMINISTRATOR)
+    directory = tmp_path / "locked"
+    directory.mkdir(mode=0o500)
+    directory.chmod(0o500)
+
+    def refuse(*_args: object) -> bool:
+        message = "the credential store must not be used for an existing installation"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(bootstrap_credentials, "store", refuse)
+    services = build_services(database, bootstrap_password_file=directory / CREDENTIAL_FILE)
+    try:
+        services.start()
+        assert services.auth.ensure_initial_administrator() is False
+    finally:
+        directory.chmod(0o700)
+    assert list(directory.iterdir()) == []
+    assert [row["name"] for row in UserRepository(database).list_all()] == ["owner"]
+    database.close()
+
+
 def failing_logins(world: World, name: str, count: int, ip: str = IP) -> None:
     for _ in range(count):
         with pytest.raises(AuthError) as caught:
             world.auth.login(name, "wrong password!", source_ip=ip)
         assert caught.value.code is AuthErrorCode.INVALID_CREDENTIALS
+
+
+def _after_verification(monkeypatch: pytest.MonkeyPatch, password: str, action) -> None:
+    """Run `action` once, right after `password` verified and before the caller opens its write transaction."""
+    real = service.verify_password
+    pending = [action]
+
+    def verify(candidate: str, stored: str) -> bool:
+        verified = real(candidate, stored)
+        if verified and candidate == password and pending:
+            pending.pop()()
+        return verified
+
+    monkeypatch.setattr(service, "verify_password", verify)
+
+
+@pytest.mark.parametrize("meanwhile", ["password_changed", "deactivated"])
+def test_a_login_verified_before_a_credential_change_creates_no_session(
+    world: World, monkeypatch: pytest.MonkeyPatch, meanwhile: str
+) -> None:
+    carol = world.add_user("carol", "operator")
+
+    def change() -> None:
+        if meanwhile == "password_changed":
+            world.auth.change_password(world.admin, carol, OTHER_LOGIN, reauth_password=GOOD_LOGIN)
+        else:
+            world.auth.set_user_active(world.admin, carol, active=False)
+
+    _after_verification(monkeypatch, GOOD_LOGIN, change)
+    with pytest.raises(AuthError) as refused:
+        world.auth.login("carol", GOOD_LOGIN, source_ip=IP)
+    assert refused.value.code is AuthErrorCode.INVALID_CREDENTIALS
+    assert world.database.query_one("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?", (carol,))["n"] == 0
+    assert any(row["result"] == "failed" for row in world.audit_rows("login"))
+    if meanwhile == "password_changed":
+        assert world.auth.login("carol", OTHER_LOGIN, source_ip=IP).principal.name == "carol"
+
+
+def test_a_login_verified_before_the_lock_was_reached_is_refused(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.add_user("carol", "operator")
+    sessions = "SELECT COUNT(*) AS n FROM sessions"
+    successes = "SELECT COUNT(*) AS n FROM login_attempts WHERE success = 1"
+    before = (world.database.query_one(sessions)["n"], world.database.query_one(successes)["n"])
+    _after_verification(monkeypatch, GOOD_LOGIN, lambda: failing_logins(world, "carol", THRESHOLD))
+    with pytest.raises(AuthError) as locked:
+        world.auth.login("carol", GOOD_LOGIN, source_ip=IP)
+    assert locked.value.code is AuthErrorCode.LOCKED
+    assert (world.database.query_one(sessions)["n"], world.database.query_one(successes)["n"]) == before
+
+
+def test_parallel_wrong_logins_that_all_passed_the_lock_check_still_lock_the_account(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add_user("carol", "operator")
+    parallel = THRESHOLD + 2
+    gate = threading.Barrier(parallel)
+    real = service.verify_password
+
+    def verify(candidate: str, stored: str) -> bool:
+        if candidate == WRONG:
+            gate.wait(timeout=30)  # every request has passed the lock check before any failure is recorded
+        return real(candidate, stored)
+
+    monkeypatch.setattr(service, "verify_password", verify)
+    codes: list[AuthErrorCode] = []
+
+    def attempt() -> None:
+        try:
+            world.auth.login("carol", WRONG, source_ip=IP)
+        except AuthError as error:
+            codes.append(error.code)
+
+    threads = [threading.Thread(target=attempt) for _ in range(parallel)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert codes == [AuthErrorCode.INVALID_CREDENTIALS] * parallel
+    with pytest.raises(AuthError) as locked:
+        world.auth.login("carol", GOOD_LOGIN, source_ip=IP)
+    assert locked.value.code is AuthErrorCode.LOCKED
+
+
+def test_a_reauthentication_verified_before_the_lock_was_reached_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _after_verification(monkeypatch, GOOD_LOGIN, lambda: failing_logins(world, "root", THRESHOLD))
+    with pytest.raises(AuthError) as locked:
+        world.auth.reauthenticate(world.admin, GOOD_LOGIN, action="user.create", target=None)
+    assert locked.value.code is AuthErrorCode.LOCKED
 
 
 # passwords (Requirements 24.1, 24.6)
@@ -211,7 +412,23 @@ def test_verification_accepts_exactly_the_hashed_password(password: str) -> None
 
 @pytest.mark.parametrize(
     "candidate",
-    ["Short1!", "x" * 300, "Has\x00control chars1", "root", "only lowercase letters", "Password1!"],
+    [
+        "Short1!",
+        "x" * 300,
+        "Has\x00control chars1",
+        "Has\x85c1 control1!",
+        "Has\x7fdelete1!",
+        "Has\u202ebidi override1!",
+        "Has\u2066bidi isolate1!",
+        "Has\u2069bidi pop1!",
+        "Has\u200bzero width space1!",
+        "Has\ufeffno break1!",
+        "Has\u00adsoft hyphen1!",
+        "Has\ncontrol chars1",
+        "root",
+        "only lowercase letters",
+        "Password1!",
+    ],
 )
 def test_a_password_that_breaks_the_policy_is_rejected(world: World, candidate: str) -> None:
     name = "root" if candidate == "root" else "carol"
@@ -221,6 +438,22 @@ def test_a_password_that_breaks_the_policy_is_rejected(world: World, candidate: 
 
 
 # sessions (24.2 to 24.4)
+
+
+@pytest.mark.parametrize("joiner", ["\u200c", "\u200d"])
+def test_zero_width_joiners_remain_allowed_in_a_new_password(world: World, joiner: str) -> None:
+    candidate = f"Has{joiner}joiner Ok1!"
+    world.auth.create_user(world.admin, "carol", candidate, Role.OPERATOR, reauth_password=GOOD_LOGIN)
+    assert world.login("carol", candidate).name == "carol"
+
+
+def test_a_password_hashed_before_the_unicode_policy_still_logs_in(world: World) -> None:
+    legacy = "Old\u202epassword1!"
+    stored = passwords.hash_password(legacy, FAST)
+    world.database.execute("UPDATE app_users SET pwd_hash = ? WHERE name = 'root'", (stored,))
+    assert world.login("root", legacy).name == "root"
+    with pytest.raises(passwords.PasswordPolicyError):
+        passwords.check_password_policy(legacy)
 
 
 def test_every_login_issues_a_new_session_id(world: World) -> None:
@@ -404,9 +637,9 @@ def test_login_outcomes_are_audited(world: World) -> None:
     with pytest.raises(AuthError):
         world.auth.login("carol", GOOD_LOGIN, source_ip=IP)
     results = [row["result"] for row in world.audit_rows("login")]
-    assert "fehlgeschlagen" in results
-    assert "gesperrt" in results
-    assert "erfolgreich" in results  # the administrator's own login of the fixture
+    assert "failed" in results
+    assert "locked" in results
+    assert "success" in results  # the administrator's own login of the fixture
 
 
 # roles and permissions (Requirements 23.1, 23.7, 23.8)
@@ -481,7 +714,7 @@ def test_an_action_without_the_permission_is_denied_changes_nothing_and_is_audit
     with pytest.raises(PermissionDeniedError):
         world.auth.create_user(carol, "mallory", GOOD_LOGIN, Role.ADMINISTRATOR, reauth_password=GOOD_LOGIN)
     assert world.database.query_one("SELECT COUNT(*) AS n FROM app_users")["n"] == before
-    denied = [row for row in world.audit_rows("user.create") if row["result"] == "verweigert"]
+    denied = [row for row in world.audit_rows("user.create") if row["result"] == "denied"]
     assert [row["actor"] for row in denied] == ["carol"]
 
 
@@ -538,7 +771,7 @@ def test_a_critical_change_without_reauthentication_has_no_effect_and_is_audited
     assert caught.value.code is AuthErrorCode.REAUTH_REQUIRED
     assert snapshot(prepared) == before
     last = prepared.audit_rows()[-1]
-    assert last["result"] == "abgewiesen: reauth_required"
+    assert last["result"] == "rejected: reauth_required"
     assert last["actor"] == "root"
 
 
@@ -549,7 +782,7 @@ def test_a_critical_change_with_a_wrong_password_has_no_effect_and_is_audited(pr
         CRITICAL[action](prepared, WRONG)
     assert caught.value.code is AuthErrorCode.REAUTH_FAILED
     assert snapshot(prepared) == before
-    assert prepared.audit_rows()[-1]["result"] == "abgewiesen: reauth_failed"
+    assert prepared.audit_rows()[-1]["result"] == "rejected: reauth_failed"
 
 
 @pytest.mark.parametrize("action", sorted(CRITICAL))
@@ -557,7 +790,7 @@ def test_a_critical_change_with_the_right_password_takes_effect_and_is_audited(p
     before = snapshot(prepared)
     CRITICAL[action](prepared, GOOD_LOGIN)
     assert snapshot(prepared) != before
-    assert prepared.audit_rows()[-1]["result"] == "erfolgreich"
+    assert prepared.audit_rows()[-1]["result"] == "success"
 
 
 def test_repeated_wrong_reauthentication_runs_into_the_lockout(world: World) -> None:
@@ -698,7 +931,7 @@ def test_an_api_key_stores_role_expiry_and_last_use(world: World) -> None:
     expiry = world.clock() + timedelta(days=1)
     created = world.auth.create_api_key(world.admin, Role.READ_ONLY, expires_at=expiry, reauth_password=GOOD_LOGIN)
     [record] = world.auth.list_api_keys(world.admin)
-    assert record["role"] == "lesezugriff"
+    assert record["role"] == "read_only"
     assert record["expires_at"] == expiry.isoformat()
     assert record["last_used_at"] is None
     world.clock.advance(hours=1)
@@ -784,7 +1017,7 @@ def test_a_permission_lost_after_the_first_check_stops_the_change(
     with pytest.raises(PermissionDeniedError):
         world.auth.create_api_key(world.admin, Role.OPERATOR, reauth_password=GOOD_LOGIN)
     assert world.database.query_one("SELECT COUNT(*) AS n FROM api_keys")["n"] == 0
-    assert ("apikey.create", "verweigert") in {(row["action"], row["result"]) for row in world.audit_rows()}
+    assert ("apikey.create", "denied") in {(row["action"], row["result"]) for row in world.audit_rows()}
 
 
 def test_the_listing_of_users_never_contains_a_hash(world: World) -> None:
@@ -830,7 +1063,7 @@ def test_a_duplicate_name_is_a_conflict_and_audited(world: World) -> None:
     with pytest.raises(AuthError) as caught:
         world.auth.create_user(world.admin, "CAROL", GOOD_LOGIN, Role.OPERATOR, reauth_password=GOOD_LOGIN)
     assert caught.value.code is AuthErrorCode.CONFLICT
-    assert world.audit_rows("user.create")[-1]["result"] == "abgewiesen: conflict"
+    assert world.audit_rows("user.create")[-1]["result"] == "rejected: conflict"
 
 
 @pytest.mark.parametrize("name", ["", " ", "a b", "x:y", "apikey:1", "system", "ANONYMOUS", "n" * 65, "a/b"])

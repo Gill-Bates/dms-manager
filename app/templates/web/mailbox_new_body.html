@@ -10,7 +10,7 @@
     <p>No managed domain is available. See <a href="/ui/domains">Domains</a>.</p>
   {% else %}
   <form class="form-panel mailbox-form" id="mailbox-create" aria-label="Create mailbox"
-        hx-post="/ui/mailboxes/create" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find .mailbox-submit">
+        hx-post="/ui/mailboxes/create" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
     {{ ui.tabs("mailbox-create-tabs", "Mailbox details", [("mailbox-address", "Address", "alternate_email"), ("mailbox-settings", "Mailbox settings", "tune")]) }}
     <div class="tab-content ui-tab-content">
     {% call ui.tab_panel("mailbox-address", active=True) %}
@@ -35,7 +35,9 @@
       <label for="create-password">Password <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span></label>
       <div class="mailbox-password">
         <button class="ui-button" type="button" data-password-generate="create-password" hidden>Generate</button>
-        <input class="ui-input" id="create-password" name="password" type="password" required minlength="{{ min_password|e }}" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="create-password-hint">
+        <div class="mailbox-password-input">
+          <input class="ui-input" id="create-password" name="password" type="password" required minlength="{{ min_password|e }}" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="create-password-hint">
+        </div>
         <button class="ui-button" type="button" data-password-toggle="create-password" aria-pressed="false" aria-controls="create-password" hidden>Show password</button>
       </div>
       <small id="create-password-hint" class="text-muted">At least {{ min_password|e }} characters with 3 of: uppercase, lowercase, digit, special character; no common password. Note it before submitting: only the hash is staged.</small>
@@ -46,10 +48,10 @@
     </div>
     <hr>
     <div class="button-row">
-      <button class="ui-button ui-button-primary mailbox-submit" type="submit" name="after" value="list"><span class="material-icons" aria-hidden="true">layers</span> Stage changes</button>
-      <button class="ui-button ui-button-primary mailbox-submit" type="submit" name="after" value="new"><span class="material-icons" aria-hidden="true">layers</span> Stage changes &amp; New</button>
+      {{ ui.stage_button(name="after", value="list") }}
+      {{ ui.button("Stage changes & New", kind="primary", type="submit", icon="layers", name="after", value="new") }}
     </div>
   </form>
   {% endif %}
-  <p><a class="mailbox-back" href="/ui/mailboxes"><span class="material-icons" aria-hidden="true">chevron_left</span>Back to the list</a></p>
+  <p>{{ ui.link_button("Back to the list", "/ui/mailboxes", kind="ghost") }}</p>
 </div>

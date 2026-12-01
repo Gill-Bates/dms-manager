@@ -117,6 +117,27 @@ def _has_samples(services: Services) -> bool:
     return bool(services.database.query_all("SELECT 1 FROM metric_samples LIMIT 1"))
 
 
+def _is_partial_demo(services: Services, adapter: SimulatedDmsAdapter) -> bool:
+    """True only for what an interrupted seed leaves: demo objects and simulated samples without a baseline."""
+    if services.drift.is_initialized():
+        return False
+    mailboxes = demo_mailboxes()
+    state = adapter.state
+    if not set(state.mailboxes) <= set(mailboxes) or not {s for _, s in state.aliases} <= set(demo_aliases(mailboxes)):
+        return False
+    foreign = services.database.query_all("SELECT 1 FROM metric_samples WHERE source != ? LIMIT 1", (SOURCE,))
+    return not foreign and bool(state.mailboxes or state.aliases or _has_samples(services))
+
+
+def _discard_partial_demo(services: Services, adapter: SimulatedDmsAdapter) -> None:
+    """Remove the objects and samples a seed created; only the simulated adapter and simulated samples are touched."""
+    adapter.state.mailboxes.clear()
+    adapter.state.aliases.clear()
+    adapter.state.logs.clear()
+    adapter.reset_counters()
+    services.database.execute("DELETE FROM metric_samples WHERE source = ?", (SOURCE,))
+
+
 def _bucket_start(moment: datetime, interval: timedelta) -> datetime:
     step = int(interval.total_seconds())
     stamp = int(moment.timestamp())
@@ -148,7 +169,7 @@ _COUNTERS = {
 
 def demo_samples(now: datetime, interval: timedelta) -> tuple[list[MetricSample], dict[str, int]]:
     """The demo time series of the last 24 full hours plus the running hour, and the final counter state.
-    Failed queries in one hour produce a Messlücke through the same ``compute_deltas`` the sampler uses.
+    Failed queries in one hour produce a measurement gap through the same ``compute_deltas`` the sampler uses.
     """
     per_hour = int(timedelta(hours=1) / interval)
     last = _bucket_start(now, interval) - interval
@@ -183,20 +204,12 @@ def demo_samples(now: datetime, interval: timedelta) -> tuple[list[MetricSample]
     return samples, totals
 
 
-def seed_demo(
-    services: Services, actor: Actor, now: datetime | None = None, interval: timedelta | None = None
-) -> SeedResult | None:
-    """Create the demo objects, the 24-hour series and the Demo-Baseline; None when the database is not empty."""
-    adapter = services.adapter
-    if not isinstance(adapter, SimulatedDmsAdapter):
-        message = "demo data exist only for the simulated adapter"
-        raise SeedError(message)
-    if not _is_empty(services, adapter):
-        return None
-    moment = (now or datetime.now(UTC)).astimezone(UTC)
-    interval = interval or SamplerOptions().interval
+def _create_demo(
+    services: Services, actor: Actor, adapter: SimulatedDmsAdapter, moment: datetime, interval: timedelta
+) -> SeedResult:
     mailboxes = demo_mailboxes()
     aliases = demo_aliases(mailboxes)
+    samples, totals = demo_samples(moment, interval)
     for index, address in enumerate(mailboxes):
         adapter.state.mailboxes[address] = {
             "password_hash": PLACEHOLDER_HASH,
@@ -208,7 +221,6 @@ def seed_demo(
         for line in lines:
             adapter.append_log(category, line)
     adapter.simulate_recreate()
-    samples, totals = demo_samples(moment, interval)
     adapter.advance_counters(**totals)
     with services.database.transaction():
         repository = MetricSampleRepository(services.database)
@@ -216,13 +228,38 @@ def seed_demo(
             repository.upsert(sample)
     preview = services.drift.preview_baseline(actor)
     revision = services.drift.confirm_initialization(actor, preview.digest).revision
-    services.audit_log.record(
-        AuditEvent(
-            actor.name,
-            ACTION_SEED,
-            "erfolgreich",
-            f"{BASELINE_LABEL}: {len(DEMO_DOMAINS)} Domains, {len(mailboxes)} Postfächer, "
-            f"{len(aliases)} Aliase (simuliert)",
-        )
-    )
     return SeedResult(len(DEMO_DOMAINS), len(mailboxes), len(aliases), len(samples), revision)
+
+
+def seed_demo(
+    services: Services, actor: Actor, now: datetime | None = None, interval: timedelta | None = None
+) -> SeedResult | None:
+    """Create the demo objects, the 24-hour series and the Demo-Baseline; None when the database is not empty."""
+    adapter = services.adapter
+    if not isinstance(adapter, SimulatedDmsAdapter):
+        message = "demo data exist only for the simulated adapter"
+        raise SeedError(message)
+    if _is_partial_demo(services, adapter):
+        _discard_partial_demo(services, adapter)
+    if not _is_empty(services, adapter):
+        return None
+    moment = (now or datetime.now(UTC)).astimezone(UTC)
+    interval = interval or SamplerOptions().interval
+    try:
+        # Baseline marker and audit entry commit together; the simulated adapter state is not transactional.
+        with services.database.transaction():
+            result = _create_demo(services, actor, adapter, moment, interval)
+            services.audit_log.record(
+                AuditEvent(
+                    actor.name,
+                    ACTION_SEED,
+                    "success",
+                    f"{BASELINE_LABEL}: {result.domains} domains, {result.mailboxes} mailboxes, "
+                    f"{result.aliases} aliases (simulated)",
+                )
+            )
+    except BaseException:
+        # Without the committed marker the demo is rolled back so the next call starts clean.
+        _discard_partial_demo(services, adapter)
+        raise
+    return result

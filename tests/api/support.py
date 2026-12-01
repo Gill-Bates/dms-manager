@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi.testclient import TestClient
 from httpx2 import Response
@@ -31,6 +33,7 @@ FAST_ROUNDS = 1000
 API = "/api/v1"
 OPEN_STATUS = 200
 SIMULATED_HEADER = "x-dms-simulated"
+FORM = "application/x-www-form-urlencoded"
 
 
 def fast_options() -> ServiceOptions:
@@ -127,3 +130,36 @@ def build_world(
     for name, role in (users or {}).items():
         world.add_user(name, role)
     return world
+
+
+class SignedInBrowser:
+    """A signed-in browser: the session cookie, and for HTMX actions the Origin and CSRF token."""
+
+    def __init__(self, world: ApiWorld, name: str = "root") -> None:
+        self.world = world
+        self.client = TestClient(world.app, base_url=ORIGIN, raise_server_exceptions=False)
+        answer = self.sign_in(name)
+        assert answer.status_code == HTTPStatus.SEE_OTHER
+
+    def sign_in(self, name: str, password: str = LOGIN) -> Response:
+        return self.client.post(
+            "/ui/login",
+            content=urlencode({"name": name, "password": password}),
+            headers={"Origin": ORIGIN, "content-type": FORM},
+            follow_redirects=False,
+        )
+
+    def get(self, path: str, **headers: str) -> Response:
+        return self.client.get(path, headers=headers)
+
+    def post(self, path: str, **fields: str) -> Response:
+        return self.client.post(
+            path,
+            content=urlencode(fields, doseq=True),
+            headers={
+                "Origin": ORIGIN,
+                "content-type": FORM,
+                "HX-Request": "true",
+                CSRF_HEADER: self.client.cookies.get(CSRF_COOKIE, ""),
+            },
+        )

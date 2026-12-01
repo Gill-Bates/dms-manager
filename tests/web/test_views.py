@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta, timezone
 from http import HTTPStatus
 from urllib.parse import urlencode
@@ -16,16 +17,19 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import __version__
+from app.adapters.base import Availability
+from app.adapters.contract import QueueReading, QueueReadingState
+from app.audit.service import AuditLog
 from app.auth.cookies import SESSION_COOKIE
 from app.auth.roles import Role
 from app.auth.service import LOCKOUT_THRESHOLD
-from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
+from app.db.sqlite.repositories import AuditEvent
+from app.schemas.capabilities import Capability
 from app.services.mail_objects import PasswordPolicy
 from app.services.theme_preference import ThemeChoice
 from app.web.locale_format import local_number, local_time
-from tests.api.support import LOGIN, ORIGIN, ApiWorld, build_world
+from tests.api.support import FORM, LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
 
-FORM = "application/x-www-form-urlencoded"
 CREDENTIAL = "Passw0rd-long-enough-1"
 OTHER_CREDENTIAL = "a-long-enough-pass-2"
 WRONG_CREDENTIAL = "nope"
@@ -42,36 +46,8 @@ PAGES = (
 )
 
 
-class Browser:
-    """A signed-in browser: the session cookie, and for HTMX actions the Origin and CSRF token."""
-
-    def __init__(self, world: ApiWorld, name: str = "root") -> None:
-        self.client = TestClient(world.app, base_url=ORIGIN, raise_server_exceptions=False)
-        answer = self.sign_in(name)
-        assert answer.status_code == HTTPStatus.SEE_OTHER
-
-    def sign_in(self, name: str, password: str = LOGIN):
-        return self.client.post(
-            "/ui/login",
-            content=urlencode({"name": name, "password": password}),
-            headers={"Origin": ORIGIN, "content-type": FORM},
-            follow_redirects=False,
-        )
-
-    def get(self, path: str, **headers: str):
-        return self.client.get(path, headers=headers)
-
-    def post(self, path: str, **fields: str):
-        return self.client.post(
-            path,
-            content=urlencode(fields, doseq=True),
-            headers={
-                "Origin": ORIGIN,
-                "content-type": FORM,
-                "HX-Request": "true",
-                CSRF_HEADER: self.client.cookies.get(CSRF_COOKIE, ""),
-            },
-        )
+class Browser(SignedInBrowser):
+    """The signed-in browser of the view tests."""
 
 
 @pytest.fixture
@@ -107,6 +83,24 @@ def test_login_refuses_wrong_credentials(world: ApiWorld) -> None:
     )
     assert answer.status_code == HTTPStatus.UNAUTHORIZED
     assert "Sign-in failed" in answer.text
+
+
+def test_legacy_audit_results_render_in_english_without_changing_stored_rows(world: ApiWorld) -> None:
+    legacy_results = ("gesperrt", "abgewiesen: reauth_required", "erfolgreich", "verweigert", "gestartet")
+    for result in legacy_results:
+        AuditLog(world.services.database).record(AuditEvent("legacy", "login", result))
+
+    answer = Browser(world).get("/ui/administration")
+
+    assert answer.status_code == HTTPStatus.OK
+    assert "Locked" in answer.text
+    assert "Rejected: reauth_required" in answer.text
+    assert "Success" in answer.text
+    assert "Denied" in answer.text
+    assert "Started" in answer.text
+    assert "gestartet" not in answer.text
+    stored = [row["result"] for row in world.rows("SELECT result FROM audit_log WHERE actor = 'legacy' ORDER BY id")]
+    assert stored == list(legacy_results)
 
 
 @pytest.mark.parametrize("path", PAGES)
@@ -176,6 +170,9 @@ def test_domain_form_asks_for_the_postmaster_password_with_its_assets(world: Api
     assert "/static/js/mailbox-create.js" in page
     assert "/static/css/mailbox-create.css" in page
     for body in (page, refused):
+        assert 'class="ui-modal ui-modal-form" id="domain-add-dialog"' in body
+        assert 'data-dialog-open="domain-add-dialog"' in body
+        assert 'id="domain-add" hx-post="/ui/domains/add"' in body
         assert "postmaster@&lt;domain&gt; is staged" in body
         assert f'name="password" type="password" required minlength="{PasswordPolicy.min_length}"' in body
 
@@ -196,6 +193,7 @@ def test_mailbox_removal_needs_the_address_and_names_the_mail_data(world: ApiWor
     refused = browser.post("/ui/mailboxes/remove", address="anna@example.org", confirm_address="other@example.org")
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "Removal staged</span>" not in browser.get("/ui/mailboxes").text
+    assert world.rows("SELECT * FROM change_items") == []
     accepted = browser.post("/ui/mailboxes/remove", address="anna@example.org", confirm_address="anna@example.org")
     assert accepted.status_code == HTTPStatus.OK
     assert "Removal staged</span>" in accepted.text
@@ -258,17 +256,79 @@ def test_antispam_setting_is_staged_with_the_learning_warning(world: ApiWorld) -
     assert "staged: Yes" in answer.text
 
 
-def test_queue_is_unsupported_and_deletion_names_the_count(world: ApiWorld) -> None:
+def _queue_page(world: ApiWorld) -> str:
+    answer = Browser(world).get("/ui/queue")
+    assert answer.status_code == HTTPStatus.OK
+    return answer.text
+
+
+def _figures(html: str) -> dict[str, str]:
+    found = re.findall(r'data-queue-figure="(\w+)".*?data-queue-value>\s*(?:<span[^>]*>)?([^<]+)', html, re.DOTALL)
+    return {name: value.strip() for name, value in found}
+
+
+def test_queue_page_shows_the_counts_with_descriptions_and_the_measurement_time(world: ApiWorld) -> None:
+    world.adapter.state.queue = (7, 4, 2, 1)
+    html = _queue_page(world)
+    assert 'data-queue-state="known"' in html
+    assert _figures(html) == {"total": "7", "deferred": "4", "active": "2", "hold": "1"}
+    assert re.search(r"Last successful measurement: <time", html)
+    for text in ("Waiting messages", "Delivery failed for now", "Messages being delivered right now", "held back"):
+        assert text in html
+
+
+def test_queue_page_shows_a_real_zero_as_its_own_state(world: ApiWorld) -> None:
+    html = _queue_page(world)
+    assert 'data-queue-state="zero"' in html
+    assert set(_figures(html).values()) == {"0"}
+    assert "Unknown" not in html[html.index("data-queue-page") :].split("</main>")[0]
+
+
+def test_queue_page_shows_an_unreadable_queue_as_unknown_never_zero(world: ApiWorld) -> None:
+    world.adapter.state.queue = None
+    html = _queue_page(world)
+    assert 'data-queue-state="unknown"' in html
+    assert set(_figures(html).values()) == {"Unknown"}
+    assert "No successful measurement yet." in html
+
+
+def test_queue_page_shows_unsupported_without_counts(world: ApiWorld) -> None:
+    world.adapter.set_capability(Capability.MAIL_QUEUE_READ, Availability.UNAVAILABLE)
+    html = _queue_page(world)
+    assert 'data-queue-state="unsupported"' in html
+    assert set(_figures(html).values()) == {"Unsupported"}
+
+
+def test_queue_page_marks_old_counts_as_stale_and_keeps_the_time(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = datetime.now(UTC) - timedelta(minutes=10)
+    reading = QueueReading(
+        state=QueueReadingState.KNOWN, reason=None, measured_at=old, total=3, deferred=3, active=0, hold=0
+    )
+    monkeypatch.setattr(world.services.views, "_read_queue", lambda _actor: reading)
+    html = _queue_page(world)
+    assert 'data-queue-state="stale"' in html
+    assert 'data-queue-stale="true"' in html
+    assert _figures(html)["total"] == "3"
+    assert "Outdated" in html
+    assert old.strftime("%Y-%m-%dT%H:%M") in html
+
+
+def test_queue_page_refreshes_politely_and_offers_no_write_action(world: ApiWorld) -> None:
+    world.adapter.state.queue = (2, 2, 0, 0)
     browser = Browser(world)
-    assert "Not supported" in browser.get("/ui/queue").text
-    dialog = browser.post("/ui/queue/confirm-delete", entry=["AB12", "CD34", "EF56"])
-    assert dialog.status_code == HTTPStatus.OK
-    assert "data-auto-open" in dialog.text
-    assert "<strong>3</strong> Messages" in dialog.text
-    refused = browser.post("/ui/queue/delete", entry=["AB12"])
-    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "Not supported" in refused.text
-    assert browser.post("/ui/queue/confirm-delete").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    html = browser.get("/ui/queue").text
+    assert 'hx-trigger="every 30s' in html
+    assert 'role="status" aria-live="polite"' in html
+    queue_part = html[html.index("data-queue-page") :]
+    assert "<form" not in queue_part.split("</main>")[0]
+    for word in ("Delete", "Retry", "Release", 'type="checkbox"', "queue/delete"):
+        assert word not in queue_part.split("</main>")[0]
+    assert browser.post("/ui/queue/delete", entry=["AB12"]).status_code in (
+        HTTPStatus.NOT_FOUND,
+        HTTPStatus.METHOD_NOT_ALLOWED,
+    )
 
 
 def test_logs_filter_and_fragment(world: ApiWorld) -> None:
@@ -281,6 +341,24 @@ def test_logs_filter_and_fragment(world: ApiWorld) -> None:
     assert "login" not in fragment.text.split("Log lines")[1]
 
 
+def test_logs_page_beyond_the_last_page_redirects_to_the_last_page(world: ApiWorld) -> None:
+    world.adapter.state.logs["smtp"] = [f"connect from {number}" for number in range(150)]
+    browser = Browser(world)
+    beyond = browser.client.get("/ui/logs?category=smtp&q=connect&page=999", follow_redirects=False)
+    assert beyond.status_code == HTTPStatus.SEE_OTHER
+    assert beyond.headers["location"] == "/ui/logs?category=smtp&q=connect&page=2"
+    last = browser.get("/ui/logs?category=smtp&q=connect&page=2").text
+    assert "page 2 of 2" in last and '<th scope="row">101</th>' in last
+    empty = browser.client.get("/ui/logs?category=imap&page=5", follow_redirects=False)
+    assert empty.headers["location"] == "/ui/logs?category=imap&q=&page=1"
+
+
+def test_brand_link_leads_to_the_start_page_it_names(world: ApiWorld) -> None:
+    text = Browser(world).get("/ui/dashboard").text
+    brand = re.search(r'<a class="app-brand" href="([^"]+)"', text)
+    assert brand is not None and brand.group(1) == "/ui/dashboard"
+
+
 def test_services_subview_is_a_concept_preview(world: ApiWorld) -> None:
     page = Browser(world).get("/ui/system/services").text
     assert "Preview" in page
@@ -290,7 +368,7 @@ def test_services_subview_is_a_concept_preview(world: ApiWorld) -> None:
 def test_administration_creates_a_user_with_reauthentication(world: ApiWorld) -> None:
     browser = Browser(world)
     created = browser.post(
-        "/ui/administration/users", name="newuser", password=CREDENTIAL, role="lesezugriff", reauth_password=LOGIN
+        "/ui/administration/users", name="newuser", password=CREDENTIAL, role="read_only", reauth_password=LOGIN
     )
     assert created.status_code == HTTPStatus.OK
     assert "newuser" in created.text
@@ -298,10 +376,11 @@ def test_administration_creates_a_user_with_reauthentication(world: ApiWorld) ->
         "/ui/administration/users",
         name="other",
         password=OTHER_CREDENTIAL,
-        role="lesezugriff",
+        role="read_only",
         reauth_password=WRONG_CREDENTIAL,
     )
     assert wrong.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.rows("SELECT name FROM app_users WHERE name = 'other'") == []
 
 
 def test_pending_changes_can_be_discarded_from_the_indicator(world: ApiWorld) -> None:
@@ -390,3 +469,17 @@ def test_timestamps_and_numbers_are_emitted_machine_readable_for_the_browser() -
     assert 'data-number-style="percent"' in rate
     assert 'data-fraction="1"' in rate
     assert rate.endswith(">12.3 %</span>")
+
+
+def test_antispam_shows_the_availability_of_each_setting_and_disables_an_unsupported_one(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    page = Browser(world).get("/ui/antispam").text
+    assert 'id="spam-greylisting-enabled-availability"' in page
+    assert "Availability: available" in page
+
+    world.adapter.set_capability(Capability.RSPAMD, Availability.UNAVAILABLE)
+    world.services.detector.detect()
+    world.refresh()
+    blocked = Browser(world).get("/ui/antispam").text
+    assert "Availability: unsupported" in blocked
+    assert 'aria-describedby="spam-greylisting-enabled-availability"' in blocked

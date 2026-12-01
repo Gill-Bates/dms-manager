@@ -27,7 +27,7 @@
   "result": {
     "properties": {
       "confirmed": {
-        "description": "True only when the version was observed at runtime",
+        "description": "True only when the operator-declared version and image digest are a reviewed pair and the SMTP/IMAP behaviour probes match; the probes show plausibility, not the release identity",
         "title": "Confirmed",
         "type": "boolean"
       },
@@ -61,6 +61,6 @@
     "fixed argument list without shell interpretation",
     "parameters validated before execution"
   ],
-  "semantics": "Determine the DMS release version from a runtime observation; unknown stays unknown.",
+  "semantics": "Determine the DMS release version from the operator declaration and behaviour probes; unknown stays unknown.",
   "timeout_seconds": 10
 }

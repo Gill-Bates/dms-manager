@@ -1,0 +1,168 @@
+{
+  "DMS-A11Y-001": {
+    "append": ":root{--color-text:#fdfdfd}",
+    "file": "app/static/css/tokens.css"
+  },
+  "DMS-BTN-001": {
+    "append": ".ui-button{min-height:60px}",
+    "file": "app/static/css/components.css"
+  },
+  "DMS-BTN-003": {
+    "append": ".ui-table .ui-button{padding:1px}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-CASC-001": {
+    "append": "tokens.css|components.css",
+    "file": "app/templates/base.html",
+    "mode": "swap"
+  },
+  "DMS-CASC-003": {
+    "append": "@layer demo{.demo{color:var(--color-text)}}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-CHART-005": {
+    "append": "const demoColor = \"#ff0000\";",
+    "file": "app/static/js/dashboard-charts.js"
+  },
+  "DMS-COLOR-002": {
+    "append": ":root{--color-border:#aaaaaa;--color-border-strong:#aaaaaa}",
+    "file": "app/static/css/tokens.css"
+  },
+  "DMS-COLOR-003": {
+    "append": ".demo{--bs-body-color:red}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-ELEV-001": {
+    "append": ".demo{box-shadow:0 1px 2px rgba(0,0,0,.5)}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-ELEV-002": {
+    "append": ".demo{z-index:9999}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-ELEV-004": {
+    "append": ":root{--z-modal:1;--z-skip-link:0}",
+    "file": "app/static/css/tokens.css"
+  },
+  "DMS-EXT-003": {
+    "append": "<div style=\"color:red\"></div>",
+    "file": "app/templates/web/domains_body.html"
+  },
+  "DMS-FOCUS-001": {
+    "append": ".demo:focus{outline:none}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-FORM-002": {
+    "append": ".login-form .ui-input{min-height:50px}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-MODAL-004": {
+    "append": ".ui-modal{padding:1px}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-MOTION-001": {
+    "append": ".demo{transition:color 1s}",
+    "file": "app/static/css/mailbox-create.css"
+  },
+  "DMS-OWN-001": {
+    "append": ".demo{color:var(--color-text)}",
+    "file": "app/static/css/zz-demo.css",
+    "mode": "create"
+  },
+  "DMS-PAGE-002": {
+    "append": ".ui-card{padding:3px}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-PRIN-005": {
+    "append": ".demo{font-family:Comic Sans MS}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-REF-001": {
+    "append": "Owner: `tools/does-not-exist.py`.",
+    "file": "DESIGN.md"
+  },
+  "DMS-RESP-002": {
+    "append": "@media (max-width:500px){.demo{color:var(--color-text)}}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-SCROLL-003": {
+    "append": ".demo{overflow-y:auto}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-SIZE-001": {
+    "append": ".ui-input{min-height:60px}",
+    "file": "app/static/css/components.css"
+  },
+  "DMS-SIZE-003": {
+    "append": ".demo{border-radius:7px}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-SPACE-001": {
+    "append": ".demo{margin:13px}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-TAB-001": {
+    "append": ".ju-tabs .nav-link{padding:1px}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-THEME-002": {
+    "append": "[data-bs-theme=dark] .demo{color:var(--color-text)}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-THEME-003": {
+    "append": "[data-theme=dark] .demo{color:var(--color-text)}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-THEME-004": {
+    "append": "[data-theme=\"dark\"]{--color-text:#eeeeee;--color-text:#dddddd}",
+    "file": "app/static/css/tokens.css"
+  },
+  "DMS-THEME-006": {
+    "append": "[data-theme=\"dark\"]{color-scheme:light}",
+    "file": "app/static/css/tokens.css"
+  },
+  "DMS-TOK-001": {
+    "append": ":root{--space-99:3rem}",
+    "file": "app/static/css/components.css"
+  },
+  "DMS-TOK-002": {
+    "append": ".demo{color:#123456}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-TOK-004": {
+    "append": ".demo{color:var(--color-does-not-exist)}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-TOK-007": {
+    "append": ".demo{color:red !important}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-TYPE-001": {
+    "append": ".demo{font-size:17px}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-TYPE-002": {
+    "append": ".demo{font-size:9px}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-TYPE-005": {
+    "append": ".demo-title{letter-spacing:.2em}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-VAR-001": {
+    "append": ".ui-demo--wide{color:var(--color-text)}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-VAR-002": {
+    "append": "<div class=\"ui-demo-variant\"></div>",
+    "file": "app/templates/web/domains_body.html"
+  },
+  "DMS-VP-001": {
+    "append": ".demo{height:100vh}",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-VP-002": {
+    "append": ".demo{top:env(safe-area-inset-top)}",
+    "file": "app/static/css/login.css"
+  }
+}

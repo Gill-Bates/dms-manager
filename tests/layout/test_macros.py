@@ -4,22 +4,34 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Shared Jinja2 components for tables, forms, dialogs and notices: escaping, names, states (Requirement 31.5)."""
+"""Shared Jinja2 components for tables, forms, dialogs and notices: escaping, names, states (Requirement 31.5).
+
+The markup is read through an HTML parser, so a test depends on the semantic structure and never on attribute order.
+"""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
+from html_structure import Document, accessible_text
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 COLUMNS = 2
+BUTTONS = 3
 TEMPLATES = Path(__file__).resolve().parents[2] / "app" / "templates"
 
 
 def render(source: str, **context: object) -> str:
     environment = Environment(loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape(("html", "xml")))
     return environment.from_string('{% import "components/ui.html" as ui %}' + source).render(**context)
+
+
+def parse(source: str, **context: object) -> Document:
+    """Renders a template fragment and requires that every id is unique and every id reference resolves."""
+    document = Document(render(source, **context))
+    assert document.duplicate_ids() == []
+    assert document.unresolved_references() == []
+    return document
 
 
 def test_attribute_values_of_buttons_and_fields_are_escaped() -> None:
@@ -31,55 +43,190 @@ def test_attribute_values_of_buttons_and_fields_are_escaped() -> None:
     assert 'onclick="alert(1)"' not in rendered
     assert "<script>" not in rendered
     assert "&#34;" in rendered
-    assert re.search(r"<input[^>]* required[ >]", rendered)
+    document = Document(rendered)
+    button = document.one("button")
+    assert button.get("hx-post") == '/x" onclick="alert(1)'
+    assert not button.has("onclick")
+    field = document.one("input")
+    assert field.get("autocomplete") == '"><script>'
+    assert field.has("required")
+    assert not document.find_all("script")
 
 
 def test_every_button_has_an_explicit_type() -> None:
-    rendered = render('{{ ui.button("A") }}{{ ui.button("B", type="submit") }}{{ ui.dialog_open("d", "C") }}')
-    assert len(re.findall(r"<button\b", rendered)) == len(
-        re.findall(r'<button[^>]* type="(?:button|submit)"', rendered)
-    )
+    document = Document(render('{{ ui.button("A") }}{{ ui.button("B", type="submit") }}{{ ui.dialog_open("d", "C") }}'))
+    buttons = document.find_all("button")
+    assert len(buttons) == BUTTONS
+    assert {button.get("type") for button in buttons} == {"button", "submit"}
+    assert all(button.get("type") in {"button", "submit"} for button in buttons)
 
 
 def test_grid_has_caption_column_headers_and_its_own_empty_state() -> None:
-    rendered = render('{% call ui.grid(["A", "B"], "Titel", empty=True, empty_message="Nichts da.") %}{% endcall %}')
-    assert "<caption>Titel</caption>" in rendered
-    assert rendered.count('scope="col"') == COLUMNS
-    assert "Nichts da." in rendered
-    assert "<tbody>" in rendered
+    document = parse('{% call ui.grid(["A", "B"], "Titel", empty=True, empty_message="Nichts da.") %}{% endcall %}')
+    table = document.one("table")
+    assert [child.tag for child in table.children if child.tag == "caption"] == ["caption"]
+    assert document.one("caption").text == "Titel"
+    headers = document.find_all("th")
+    assert len(headers) == COLUMNS
+    assert all(header.get("scope") == "col" for header in headers)
+    assert document.one("div", **{"class": "empty-state"}).text == "Nichts da."
+    assert document.find_all("tbody")
+    assert document.one("td").get("colspan") == str(COLUMNS)
+    region = document.one("div", role="region")
+    assert accessible_text(document, region) == "Titel"
+    assert region.has("tabindex")
 
 
 def test_dialog_is_a_native_modal_with_an_accessible_name() -> None:
-    rendered = render('{% call ui.dialog("confirm", "Entfernen") %}<p>x</p>{% endcall %}')
-    assert '<dialog class="ui-modal" id="confirm" aria-labelledby="confirm-title">' in rendered
-    assert 'id="confirm-title"' in rendered
+    document = parse('{% call ui.dialog("confirm", "Entfernen") %}<p>x</p>{% endcall %}')
+    dialog = document.one("dialog")
+    assert dialog.get("id") == "confirm"
+    assert "ui-modal" in dialog.classes
+    assert dialog.get("aria-labelledby") == "confirm-title"
+    title = document.by_id("confirm-title")
+    assert title is not None
+    assert title.tag == "h2"
+    assert title in dialog.descendants()
+    assert accessible_text(document, dialog) == "Entfernen"
+
+
+def test_modal_macro_is_named_by_its_title_and_has_a_closing_control() -> None:
+    document = parse('{{ ui.modal("info-dialog", "Hinweis", "<b>body</b>") }}')
+    dialog = document.one("dialog")
+    assert accessible_text(document, dialog) == "Hinweis"
+    assert document.find_all("b") == []
+    close = [button for button in document.find_all("button") if button in dialog.descendants()]
+    assert [button.get("type") for button in close] == ["submit"]
+    assert close[0].parent is not None
+    assert close[0].parent.get("method") == "dialog"
 
 
 def test_htmx_form_has_a_named_notice_region_and_blocks_a_double_submit() -> None:
-    rendered = render('{% call ui.hx_form("/ui/x", "Action", "my-form") %}<p>x</p>{% endcall %}')
-    assert 'id="my-form"' in rendered
-    assert 'id="my-form-notice"' in rendered
-    assert "hx-disabled-elt" in rendered
-    assert 'aria-label="Action"' in rendered
+    document = parse('{% call ui.hx_form("/ui/x", "Action", "my-form") %}<p>x</p>{% endcall %}')
+    form = document.one("form")
+    assert form.get("id") == "my-form"
+    assert form.get("aria-label") == "Action"
+    assert form.has("hx-disabled-elt")
+    notice = document.by_id("my-form-notice")
+    assert notice is not None
+    assert notice.parent is form
 
 
 def test_notice_uses_alert_for_errors_and_status_otherwise() -> None:
     error = render('{{ ui.notice({"kind": "error", "title": "T", "text": "<b>x</b>"}) }}')
     ok = render('{{ ui.notice({"kind": "success", "title": "T", "text": "x"}) }}')
-    assert 'role="alert"' in error
     assert "&lt;b&gt;" in error
-    assert 'role="status"' in ok
+    error_document = Document(error)
+    assert error_document.one("div", role="alert").text == "T <b>x</b>"
+    assert not error_document.find_all("b")
+    assert Document(ok).one("div", role="status").text == "T x"
+    assert not Document(ok).find_all("div", role="alert")
     assert render("{{ ui.notice(none) }}").strip() == ""
 
 
 def test_checkbox_label_is_bound_to_its_input_and_ids_stay_unique() -> None:
-    rendered = render('{{ ui.checkbox("Ja", "flag", id_prefix="a") }}{{ ui.checkbox("Ja", "flag", id_prefix="b") }}')
-    assert 'for="a-flag"' in rendered
-    assert 'id="b-flag"' in rendered
-    assert rendered.count('id="a-flag"') == 1
+    document = parse('{{ ui.checkbox("Ja", "flag", id_prefix="a") }}{{ ui.checkbox("Ja", "flag", id_prefix="b") }}')
+    inputs = document.find_all("input", type="checkbox")
+    assert [item.get("id") for item in inputs] == ["a-flag", "b-flag"]
+    for control, label in zip(inputs, document.find_all("label"), strict=True):
+        assert label.get("for") == control.get("id")
+        assert label.text == "Ja"
+
+
+def test_field_label_hint_and_error_are_bound_to_the_input() -> None:
+    document = parse(
+        '{{ ui.field("Name", "name", hint="Hilfe", error="Pflichtfeld", required=True, id_prefix="f") }}'
+        '{{ ui.select_field("Art", "kind", [("a", "A")], hint="Wahl", id_prefix="f") }}'
+        '{{ ui.textarea_field("Text", "body", hint="Notiz", id_prefix="f") }}'
+    )
+    name = document.one("input", name="name")
+    assert document.one("label", **{"for": name.get("id")}).text.startswith("Name")
+    assert name.get("aria-invalid") == "true"
+    described = [document.by_id(target) for target in (name.get("aria-describedby") or "").split()]
+    assert [item.text for item in described if item is not None] == ["Pflichtfeld", "Hilfe"]
+    assert name.has("required")
+    for tag, hint in (("select", "Wahl"), ("textarea", "Notiz")):
+        control = document.one(tag)
+        assert document.one("label", **{"for": control.get("id")})
+        target = document.by_id(control.get("aria-describedby") or "")
+        assert target is not None
+        assert target.text == hint
+
+
+def test_tabs_are_controlled_panels_named_by_their_tab() -> None:
+    document = parse(
+        '{{ ui.tabs("sections", "Sections", [("one", "One", "home"), ("two", "Two", "info")], active="two") }}'
+        '{% call ui.tab_panel("one") %}a{% endcall %}{% call ui.tab_panel("two", active=True) %}b{% endcall %}'
+    )
+    tablist = document.one("ul", role="tablist")
+    assert tablist.get("aria-label") == "Sections"
+    tabs = document.find_all("button", role="tab")
+    assert [tab.get("aria-selected") for tab in tabs] == ["false", "true"]
+    assert [tab.get("tabindex") for tab in tabs] == ["-1", None]
+    for tab, name in zip(tabs, ("One", "Two"), strict=True):
+        panel = document.by_id(tab.get("aria-controls") or "")
+        assert panel is not None
+        assert panel.get("role") == "tabpanel"
+        assert panel.get("aria-labelledby") == tab.get("id")
+        assert tab.name_text == name
+
+
+def test_card_is_named_by_its_title_only_when_it_has_an_id() -> None:
+    document = parse('{% call ui.card("Mails", title_id="mails-title") %}x{% endcall %}')
+    card = document.one("section")
+    assert accessible_text(document, card) == "Mails"
+    untitled = Document(render('{% call ui.card("Mails") %}x{% endcall %}')).one("section")
+    assert not untitled.has("aria-labelledby")
+
+
+def test_chart_exposes_an_image_role_with_a_text_alternative() -> None:
+    document = parse('{{ ui.chart("Traffic", "last day", plot="<i>x</i>", accessible_data="12 mails") }}')
+    figure = document.one("figure")
+    image = document.one("div", role="img")
+    assert image.get("aria-label") == "Traffic: last day"
+    assert image in figure.descendants()
+    assert not document.find_all("i")
+    assert document.one("div", **{"class": "ui-chart-alt"}).text == "12 mails"
 
 
 def test_unsupported_panel_names_the_reason_with_a_badge() -> None:
-    rendered = render('{{ ui.unsupported("Queue", "kein Weg nachgewiesen") }}')
-    assert "Not supported" in rendered
-    assert "kein Weg nachgewiesen" in rendered
+    document = parse('{{ ui.unsupported("Queue", "kein Weg nachgewiesen") }}')
+    panel = document.one("section")
+    assert panel.get("aria-label") == "Queue"
+    assert "Not supported" in panel.text
+    assert "kein Weg nachgewiesen" in panel.text
+    assert document.find_all("span", **{"class": "ui-status ui-status-neutral"})
+
+
+def test_form_dialog_is_a_modal_with_close_controls_and_an_error_slot() -> None:
+    document = parse(
+        '{% call ui.form_dialog("add-dialog", "Add thing", "/ui/things/add", "thing-add") %}<p>fields</p>{% endcall %}'
+    )
+    dialog = document.one("dialog")
+    assert dialog.get("id") == "add-dialog"
+    assert dialog.get("aria-labelledby") == "add-dialog-title"
+    assert dialog.has("data-backdrop-close")
+    assert dialog.has("data-reset-on-close")
+    assert accessible_text(document, dialog) == "Add thing"
+    heading = document.by_id("add-dialog-title")
+    assert heading is not None
+    assert heading.tag == "h2"
+    assert heading.text == "Add thing"
+    form = document.one("form")
+    assert form.get("id") == "thing-add"
+    assert form.get("hx-post") == "/ui/things/add"
+    assert form.get("hx-target") == "#view-body"
+    assert accessible_text(document, form) == "Add thing"
+    assert form in dialog.descendants()
+    close_icon = document.one("button", **{"aria-label": "Close dialog"})
+    assert close_icon.has("data-dialog-close")
+    assert close_icon.get("type") == "button"
+    cancel = [button for button in document.find_all("button") if button.text == "Cancel"]
+    assert len(cancel) == 1
+    assert cancel[0].has("data-dialog-close")
+    assert form.get("hx-disabled-elt")
+    assert document.find_all("div", **{"data-form-error": True})
+    assert [button.get("type") for button in document.find_all("button") if button.get("type") == "submit"] == [
+        "submit"
+    ]
+    assert document.one("p").text == "fields"

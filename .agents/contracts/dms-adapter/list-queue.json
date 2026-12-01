@@ -1,7 +1,7 @@
 {
-  "apply_class": "unsupported",
+  "apply_class": "operational_action",
   "capabilities": [
-    "mail_queue"
+    "mail_queue_read"
   ],
   "classification": "read",
   "compensating_actions": [],
@@ -26,30 +26,120 @@
   "required_role": "read_only",
   "result": {
     "$defs": {
-      "QueueEntry": {
-        "properties": {
-          "age_seconds": {
-            "minimum": 0,
-            "title": "Age Seconds",
-            "type": "integer"
-          },
-          "entry_id": {
-            "title": "Entry Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "entry_id",
-          "age_seconds"
+      "QueueReadingState": {
+        "enum": [
+          "known",
+          "zero",
+          "unknown",
+          "unsupported"
         ],
-        "title": "QueueEntry",
-        "type": "object"
+        "title": "QueueReadingState",
+        "type": "string"
+      },
+      "QueueUnknownReason": {
+        "enum": [
+          "permission",
+          "missing",
+          "unreachable",
+          "timeout",
+          "protocol",
+          "truncated"
+        ],
+        "title": "QueueUnknownReason",
+        "type": "string"
       }
     },
-    "items": {
-      "$ref": "#/$defs/QueueEntry"
+    "description": "Counts of the combined mail queue (incoming, maildrop, active, deferred, hold); no entry data.\n\n``known``: a complete stream with at least one message, counts are integers. ``zero``: a complete\nstream without any entry, all counts are 0. ``unknown`` and ``unsupported``: no counts, never 0.\n``hold`` is null when the source does not report it. Staleness is not part of a reading: the service\nderives it from ``measured_at``.",
+    "properties": {
+      "active": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Active"
+      },
+      "deferred": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Deferred"
+      },
+      "hold": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Null when not reported",
+        "title": "Hold"
+      },
+      "measured_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "End of the last complete read; null without a read",
+        "title": "Measured At"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/QueueUnknownReason"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Only with state unknown"
+      },
+      "state": {
+        "$ref": "#/$defs/QueueReadingState"
+      },
+      "total": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "All waiting messages, one per message, not per recipient",
+        "title": "Total"
+      }
     },
-    "type": "array"
+    "required": [
+      "state",
+      "measured_at",
+      "total",
+      "deferred",
+      "active",
+      "hold"
+    ],
+    "title": "QueueReading",
+    "type": "object"
   },
   "result_status": [
     "succeeded",
@@ -61,8 +151,9 @@
   "security": [
     "fixed argument list without shell interpretation",
     "parameters validated before execution",
-    "no integration channel without a container socket is proven; the operation reports unsupported"
+    "counts only: all entry fields except the queue name are discarded while parsing",
+    "an incomplete or unreachable read is unknown, never zero"
   ],
-  "semantics": "List entries of the mail queue.",
-  "timeout_seconds": 30
+  "semantics": "Read the message counts of the mail queue; counts only, no addresses, ids or message data, and no operation that changes the queue.",
+  "timeout_seconds": 10
 }

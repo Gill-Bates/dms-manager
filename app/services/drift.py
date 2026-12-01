@@ -90,9 +90,9 @@ ORIGIN_BOOTSTRAP = "bootstrap"
 ORIGIN_ADOPT = "adopt"
 KIND_CONFIGURATION = "configuration"
 KIND_OPERATIONAL = "operational"
-CAUSE_AWAITING_EXPORT = "Deployment_Export wartet auf die externe Anwendung"
-CAUSE_UNMANAGED = "Eintrag existiert in DMS, ist aber nicht im Desired_State geführt"
-CAUSE_EXTERNAL_FILE = "Datei im verwalteten Volume wurde außerhalb des Manager-Schreibwegs geändert"
+CAUSE_AWAITING_EXPORT = "Deployment export awaits external apply"
+CAUSE_UNMANAGED = "Present in DMS but absent from desired state"
+CAUSE_EXTERNAL_FILE = "File in the managed volume was changed outside the manager write path"
 VOLUME_KEY_PREFIX = "managed-volume:"
 # The gate found no signal that tells a recreated DMS container from a restarted one.
 UNOBSERVABLE_RECREATION = "dms-container.recreation"
@@ -257,13 +257,13 @@ class DriftService:
         self._seen_external: frozenset[str] | None = None
 
     def is_initialized(self) -> bool:
-        """Without a Desired_State_Snapshot the state is "nicht initialisiert" and DMS writes stay locked (41.14)."""
+        """Without a Desired_State_Snapshot the state is "not initialized" and DMS writes stay locked (41.14)."""
         return self._desired.latest() is not None
 
     def check(self, trigger: str) -> DriftReport | None:
         """Compare Desired_State and Actual_State; None while a check already runs for this instance (44.11)."""
         if trigger not in TRIGGERS:
-            message = f"unbekannter Auslöser {trigger}"
+            message = f"unknown trigger {trigger}"
             raise DriftError("unknown_trigger", message)
         if not self._busy.acquire(blocking=False):
             return None
@@ -421,11 +421,11 @@ class DriftService:
 
         def work() -> Deviation:
             if not text:
-                raise DriftError("reason_required", "Keep_Drift braucht eine Begründung")
+                raise DriftError("reason_required", "Keep_Drift requires a reason")
             report = self._check(TRIGGER_RECONCILIATION)
             item = next((i for i in report.configuration_drift + report.operational_drift if i.key == key), None)
             if item is None:
-                raise DriftError("no_drift", f"für {key} liegt keine Abweichung vor")
+                raise DriftError("no_drift", f"there is no drift for {key}")
             self._drift.add_decision(key, item.desired, item.actual, text, actor.name)
             if key.startswith(VOLUME_KEY_PREFIX):
                 accepted.extend(self._volume_change_names([key]))
@@ -442,12 +442,12 @@ class DriftService:
 
         def work() -> RestoreResult:
             if not self.is_initialized():
-                raise DriftError("not_initialized", "ohne Desired_State_Snapshot gibt es nichts wiederherzustellen")
+                raise DriftError("not_initialized", "without a Desired_State_Snapshot there is nothing to restore")
             report = self._check(TRIGGER_RECONCILIATION)
             wanted = None if keys is None else set(keys)
             candidates, skipped = self._restore_candidates(report, wanted)
             if not candidates:
-                raise DriftError("nothing_to_restore", "keine wiederherstellbare Abweichung")
+                raise DriftError("nothing_to_restore", "no restorable drift")
             change_set = self._staging.create_change_set(actor)
             staged: list[str] = []
             for key, value in candidates:
@@ -458,7 +458,7 @@ class DriftService:
                 else:
                     staged.append(key)
             if not staged:
-                raise DriftError("nothing_staged", "keine Abweichung ließ sich in ein Change_Set übernehmen")
+                raise DriftError("nothing_staged", "no drift could be taken over into a change set")
             return RestoreResult(change_set_id=change_set.id, staged=staged, skipped=skipped)
 
         # Match check's lock order; the outer transaction makes staging and its audit atomic.
@@ -625,7 +625,7 @@ class DriftService:
                 continue
             if item.key.startswith(VOLUME_KEY_PREFIX):
                 skipped[item.key] = (
-                    "extern geänderte Datei; Restore stellt sie nicht her, nur Adopt oder Keep_Drift entscheidet sie"
+                    "externally changed file; restore does not recreate it, only Adopt or Keep_Drift decides it"
                 )
                 continue
             definition, _ = self._registry.lookup(item.key)
@@ -636,10 +636,10 @@ class DriftService:
             elif definition.key in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
                 candidates.append((item.key, []))
             else:
-                skipped[item.key] = "kein Soll-Wert, der sich wiederherstellen ließe"
+                skipped[item.key] = "no target value that could be restored"
         for item in report.operational_drift:
             if wanted is None or item.key in wanted:
-                skipped[item.key] = "Operational_Drift ist keine Konfiguration; der Dienst ist zu prüfen"
+                skipped[item.key] = "Operational_Drift is not configuration; the service needs to be checked"
         return candidates, skipped
 
     def _take_over(self, actor: Actor, origin: str, digest: str) -> TakeoverResult:
@@ -648,20 +648,18 @@ class DriftService:
         def work() -> TakeoverResult:
             latest = self._desired.latest()
             if origin == ORIGIN_BOOTSTRAP and latest is not None:
-                raise DriftError("already_initialized", "es gibt bereits einen Desired_State_Snapshot")
+                raise DriftError("already_initialized", "a Desired_State_Snapshot already exists")
             if origin == ORIGIN_ADOPT and latest is None:
-                raise DriftError("not_initialized", "Adopt braucht einen vorhandenen Desired_State_Snapshot")
+                raise DriftError("not_initialized", "Adopt requires an existing Desired_State_Snapshot")
             if self._runs.running():
-                raise DriftError("apply_running", "während eines laufenden Apply wird kein Zustand übernommen")
+                raise DriftError("apply_running", "no state is taken over while an apply is running")
             actual = self._read(latest)
             self._remember(actual)
             if not actual.complete:
-                raise DriftError("actual_incomplete", "der Actual_State ist nicht vollständig lesbar")
+                raise DriftError("actual_incomplete", "the actual state is not fully readable")
             changes = self._external_changes()
             if self._confirmation_digest(actual, changes) != digest:
-                raise DriftError(
-                    "state_changed", "der Actual_State hat sich seit der Anzeige geändert; bitte neu prüfen"
-                )
+                raise DriftError("state_changed", "the actual state has changed since it was displayed; check again")
             payload = payload_from_actual(actual, self._registry)
             accepted.extend(change.name for change in changes)
             revision = self._desired.append(
@@ -689,9 +687,9 @@ class DriftService:
                 # Checked under the write lock, so a revocation committed meanwhile is honoured.
                 self._permissions.require(actor, PERMISSION_DECIDE)
                 outcome = work()
-                self._audit.record(AuditEvent(actor.name, action, "erfolgreich", target, actor.source_ip))
+                self._audit.record(AuditEvent(actor.name, action, "success", target, actor.source_ip))
         except PermissionDeniedError:
-            self._audit.record(AuditEvent(actor.name, action, "verweigert", target, actor.source_ip))
+            self._audit.record(AuditEvent(actor.name, action, "denied", target, actor.source_ip))
             raise
         except DriftError as error:
             self._audit.record(AuditEvent(actor.name, action, f"abgewiesen: {error.code}", target, actor.source_ip))

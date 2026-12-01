@@ -18,10 +18,10 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from app.schemas.capabilities import Capability
-from app.schemas.domain import SettingScalar
+from app.schemas.domain import Address, RegexAliasTarget, SettingScalar
 
 SCHEMA_VERSION = 1
 STAGE_PERMISSION = "config.stage"
@@ -69,7 +69,7 @@ class SettingType(StrEnum):
 
 
 class ApplyClass(StrEnum):
-    """Wirkungsweg of a setting or operation (Requirement 45.1)."""
+    """How a setting or operation takes effect (Requirement 45.1)."""
 
     RUNTIME_CHANGE = "runtime_change"
     SERVICE_RELOAD = "service_reload"
@@ -174,10 +174,30 @@ class SettingDefinition(BaseModel):
         items = _expect(self.key, value, list, "a list of strings")
         if not all(isinstance(item, str) and item for item in items):
             raise SettingValueError(self.key, "must be a list of non-empty strings")
+        validator = _TARGET_VALIDATORS.get(self.key)
+        if validator is not None and not all(_accepts(validator, item) for item in items):
+            raise SettingValueError(self.key, "must be a list of valid target addresses")
         return items
 
 
 _ENUM_WITHOUT_VALUES = "an enum setting needs allowed_values"
+_ADDRESS_TARGET = TypeAdapter(Address)
+_REGEX_TARGET = TypeAdapter(RegexAliasTarget)
+# A regex alias target may also carry back-references; a plain alias target may not.
+_TARGET_VALIDATORS: dict[str, tuple[TypeAdapter[str], ...]] = {
+    KEY_ALIAS_TARGETS: (_ADDRESS_TARGET,),
+    KEY_REGEX_ALIAS_TARGETS: (_ADDRESS_TARGET, _REGEX_TARGET),
+}
+
+
+def _accepts(validators: tuple[TypeAdapter[str], ...], item: object) -> bool:
+    for validator in validators:
+        try:
+            validator.validate_python(item, strict=True)
+        except ValidationError:
+            continue
+        return True
+    return False
 
 
 def _expect[T](key: str, value: object, expected: type[T], description: str) -> T:
@@ -316,7 +336,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
                 reason="DKIM signing by Rspamd needs the Rspamd service",
             ),
         ],
-        capabilities=[Capability.SERVICE_PROFILE, Capability.DKIM_STATUS],
+        capabilities=[Capability.SERVICE_PROFILE],
         apply_class=ApplyClass.CONTAINER_RECREATE,
         readable_actual=False,
     ),
@@ -324,7 +344,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         key="spam.greylisting.enabled",
         type=SettingType.BOOLEAN,
         description="Greylisting of unknown senders by the spam filter.",
-        default=True,
+        default=False,
         dependencies=[_requires_rspamd("spam.greylisting.enabled", "greylisting is a function of Rspamd")],
         capabilities=[Capability.RSPAMD],
         apply_class=ApplyClass.CONTAINER_RECREATE,

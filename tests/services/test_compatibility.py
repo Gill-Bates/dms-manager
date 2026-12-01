@@ -13,6 +13,7 @@ import pytest
 from app.adapters.base import OperationResult
 from app.adapters.capability_matrix import CompatibilityStatus, FunctionSupport, load_matrix
 from app.adapters.contract import OperationStatus
+from app.adapters.registry import REAL_ADAPTERS
 from app.schemas.capabilities import Capability
 from app.services.compatibility import (
     RSPAMD_LEARNING_TOPIC,
@@ -42,7 +43,7 @@ def test_a_version_that_is_not_listed_is_unsupported_and_lists_every_function_as
     assert report.writes_enabled is False
     assert len(report.affected_functions) == len(Capability)
     assert all(f.support is FunctionSupport.UNVERIFIED for f in report.affected_functions)
-    assert all("nicht in der Capability_Matrix" in f.reasons[0] for f in report.affected_functions)
+    assert all("not in the capability matrix" in f.reasons[0] for f in report.affected_functions)
 
 
 def test_the_listed_version_is_restricted_and_names_what_is_not_proven() -> None:
@@ -50,13 +51,13 @@ def test_the_listed_version_is_restricted_and_names_what_is_not_proven() -> None
     assert report.status is CompatibilityStatus.RESTRICTED
     assert report.writes_enabled is True
     by_capability = {f.capability: f for f in report.affected_functions}
-    assert by_capability[Capability.MAIL_QUEUE].support is FunctionSupport.UNSUPPORTED
+    assert by_capability[Capability.MAIL_QUEUE_WRITE].support is FunctionSupport.UNSUPPORTED
     assert Capability.VERSION_DETECTION in by_capability
     assert all(f.reasons for f in report.affected_functions)
 
 
-def test_no_real_adapter_exists_for_any_version_yet() -> None:
-    report = CompatibilityService(MATRIX).check(LISTED)
+def test_an_explicit_adapter_mapping_overrides_the_registry() -> None:
+    report = CompatibilityService(MATRIX, adapter_versions={"simulated": frozenset()}).check("99.0.0")
     assert report.adapter.real_adapter_for_target is False
     assert report.adapter.implementations == ["simulated"]
     covered = CompatibilityService(MATRIX, adapter_versions={"adapter-17": frozenset({LISTED})}).check(LISTED)
@@ -70,6 +71,7 @@ def test_an_empty_target_version_counts_as_unknown() -> None:
 def test_a_state_migration_is_not_claimed_without_a_documented_rule() -> None:
     (migration,) = CompatibilityService(MATRIX).check("18.0.0", LISTED).state_migrations
     assert migration.topic == RSPAMD_LEARNING_TOPIC
+    assert migration.description == "Rspamd learning data (for example Redis to Valkey)"
     assert migration.need is MigrationNeed.NOT_VERIFIED
 
 
@@ -91,8 +93,8 @@ def test_diagnostics_hold_operation_version_interface_and_a_sanitized_message() 
     entry = service.record_failure(failed(message="failed for $6$salt$hashvalue"), None)
     assert entry is not None
     assert entry.operation == "create-mailbox"
-    assert entry.dms_version == "unbekannt"
-    assert entry.backend_interface != "nicht verifiziert"
+    assert entry.dms_version == "unknown"
+    assert entry.backend_interface != "unverified"
     assert "hashvalue" not in entry.message
     assert entry.error_code == "interface_unreachable"
 
@@ -113,14 +115,22 @@ def test_diagnostics_skip_successes_mark_simulation_and_stay_bounded() -> None:
 def test_an_operation_outside_the_matrix_reports_an_unverified_interface() -> None:
     entry = CompatibilityService(MATRIX).record_failure(failed("no-such-operation"), LISTED)
     assert entry is not None
-    assert entry.backend_interface == "nicht verifiziert"
+    assert entry.backend_interface == "unverified"
     queue = CompatibilityService(MATRIX).record_failure(failed("list-queue"), LISTED)
     assert queue is not None
     assert queue.backend_interface == next(
-        f.backend_interface for f in MATRIX.functions if f.id is Capability.MAIL_QUEUE
+        f.backend_interface for f in MATRIX.functions if f.id is Capability.MAIL_QUEUE_READ
     )
 
 
 @pytest.mark.parametrize("version", ["", "18"])
 def test_unlisted_targets_never_enable_writes(version: str) -> None:
     assert CompatibilityService(MATRIX).check(version).writes_enabled is False
+
+
+def test_the_default_adapter_registry_knows_the_real_adapter_of_the_released_version() -> None:
+    released = next(iter(REAL_ADAPTERS))
+    report = CompatibilityService(MATRIX).check(released)
+
+    assert report.adapter.real_adapter_for_target is True
+    assert CompatibilityService(MATRIX).check("17.9.9").adapter.real_adapter_for_target is False

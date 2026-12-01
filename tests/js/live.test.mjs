@@ -244,3 +244,46 @@ test("without EventSource the client polls from the start", async () => {
 	await env.advance(5000);
 	assert.deepEqual(env.dom, ["dms-live-sync"]);
 });
+test("a suspended client keeps its subscribers and resumes with a new stream and a resync", async () => {
+	const env = createEnvironment();
+	const client = createLiveClient(env.deps);
+	const seen = [];
+	client.subscribe(["dashboard.changed"], (events) => seen.push(events[0].type));
+	client.start();
+	env.sources[0].emit("system.heartbeat");
+	client.suspend();
+	assert.equal(env.sources[0].closed, true);
+	assert.equal(env.timers.size, 0);
+	client.resume();
+	assert.equal(env.sources.length, 2);
+	env.dom.length = 0;
+	env.sources[1].emit("dashboard.changed");
+	assert.deepEqual(seen, ["dashboard.changed"]);
+	assert.ok(env.dom.includes("dms-live-sync"));
+});
+test("resume restarts a ticker and the polling fallback that suspend stopped", async () => {
+	const env = createEnvironment({ withEventSource: false });
+	const client = createLiveClient(env.deps);
+	let runs = 0;
+	client.every(5000, () => {
+		runs += 1;
+	});
+	client.start();
+	client.suspend();
+	await env.advance(20000);
+	assert.equal(runs, 0);
+	client.resume();
+	env.dom.length = 0;
+	await env.advance(5000);
+	assert.equal(runs, 1);
+	assert.deepEqual(env.dom, ["dms-live-sync"]);
+});
+test("a closed client cannot be resumed", () => {
+	const env = createEnvironment();
+	const client = createLiveClient(env.deps);
+	client.start();
+	client.close();
+	client.suspend();
+	client.resume();
+	assert.equal(env.sources.length, 1);
+});

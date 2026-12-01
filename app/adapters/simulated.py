@@ -21,6 +21,7 @@ import re
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -39,7 +40,9 @@ from app.adapters.base import (
     TechnicalError,
     default_timeout,
 )
+from app.adapters.binding import bind
 from app.adapters.contract import (
+    OPERATION_EXPORT_DEPLOYMENT,
     Acknowledged,
     AddressParams,
     CapabilityState,
@@ -53,6 +56,9 @@ from app.adapters.contract import (
     LogLines,
     NoParams,
     Params,
+    QueueReading,
+    QueueReadingState,
+    QueueUnknownReason,
     ReadLogsParams,
     ReadStateParams,
     ServiceState,
@@ -62,7 +68,8 @@ from app.adapters.contract import (
     SpamStatistics,
     VersionResult,
 )
-from app.adapters.formats.quotas import QUOTA_PATTERN
+from app.adapters.formats.quotas import quota_bytes, quota_text
+from app.adapters.v17.definitions import SERVICE_ENV, STARTING_PROPOSAL_ENV
 from app.schemas.capabilities import Capability
 from app.schemas.domain import (
     Alias,
@@ -96,46 +103,11 @@ TARGET_VIRTUAL = "file:postfix-virtual.cf"
 TARGET_REGEXP = "file:postfix-regexp.cf"
 _PRESENT = "present"
 _ABSENT = "absent"
-_QUOTA_UNITS = {"B": 1, "k": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
 _SERVICE_KEY = re.compile(r"^services\.([a-z0-9_]+)\.enabled$")
 
-# Variables of the DMS-17 starting proposal; "simulated" means the mapping is not verified.
-SERVICE_ENV: dict[str, str] = {
-    "rspamd": "ENABLE_RSPAMD",
-    "opendkim": "ENABLE_OPENDKIM",
-    "opendmarc": "ENABLE_OPENDMARC",
-    "policyd_spf": "ENABLE_POLICYD_SPF",
-    "amavis": "ENABLE_AMAVIS",
-    "spamassassin": "ENABLE_SPAMASSASSIN",
-    "postgrey": "ENABLE_POSTGREY",
-    "clamav": "ENABLE_CLAMAV",
-    "fail2ban": "ENABLE_FAIL2BAN",
-    "imap": "ENABLE_IMAP",
-    "pop3": "ENABLE_POP3",
-    "managesieve": "ENABLE_MANAGESIEVE",
-    "fetchmail": "ENABLE_FETCHMAIL",
-    "getmail": "ENABLE_GETMAIL",
-}
 SETTING_ENV: dict[str, str] = {
     "spam.greylisting.enabled": "RSPAMD_GREYLISTING",
     "spam.learning.auto.enabled": "RSPAMD_LEARN",
-}
-STARTING_PROPOSAL_ENV: dict[str, str] = {
-    "ENABLE_RSPAMD": "1",
-    "ENABLE_RSPAMD_VALKEY": "1",
-    "ENABLE_AMAVIS": "0",
-    "ENABLE_SPAMASSASSIN": "0",
-    "ENABLE_OPENDKIM": "0",
-    "ENABLE_OPENDMARC": "0",
-    "ENABLE_POLICYD_SPF": "0",
-    "ENABLE_POSTGREY": "0",
-    "ENABLE_CLAMAV": "0",
-    "ENABLE_FETCHMAIL": "0",
-    "ENABLE_GETMAIL": "0",
-    "ENABLE_POP3": "0",
-    "ENABLE_MANAGESIEVE": "1",
-    "RSPAMD_GREYLISTING": "1",
-    "RSPAMD_LEARN": "0",
 }
 _DEFAULT_AVAILABLE = (
     Capability.SERVICE_STATUS,
@@ -152,8 +124,13 @@ _DEFAULT_AVAILABLE = (
     Capability.CONFIG_CHANGE_DETECTION,
     Capability.DEPLOYMENT_EXPORT,
     Capability.DEPLOYMENT_STATE_READ,
+    Capability.MAIL_QUEUE_READ,
 )
-_DEFAULT_UNAVAILABLE = (Capability.QUOTA_USAGE, Capability.SPAM_TRAINING, Capability.MAIL_QUEUE)
+_DEFAULT_UNAVAILABLE = (
+    Capability.QUOTA_USAGE,
+    Capability.SPAM_TRAINING,
+    Capability.MAIL_QUEUE_WRITE,
+)
 
 
 class CounterQueryError(RuntimeError):
@@ -184,6 +161,10 @@ class SimulatedState:
     logs: dict[str, list[str]] = field(default_factory=dict)
     counters: dict[str, int] = field(default_factory=lambda: {"scanned": 0, "spam": 0, "inbound": 0, "outbound": 0})
     exports: int = 0
+    # Simulated queue counts (total, deferred, active, hold); None simulates an unreadable queue.
+    queue: tuple[int, int, int, int] | None = (0, 0, 0, 0)
+    # Age of the simulated queue measurement; the browser suite uses it to show an outdated reading.
+    queue_age_seconds: int = 0
 
     def configuration(self) -> dict[str, Any]:
         """Everything a Configuration operation or an external writer can change."""
@@ -219,24 +200,12 @@ def _as_list(value: SettingScalar) -> list[str]:
     return list(value) if isinstance(value, list) else [str(value)]
 
 
-def _bind[P: Params](model: type[P], function: Callable[[P], Any]) -> Handler:
-    """Adapt a typed handler to the executor's Handler signature."""
-
-    def run(params: Params) -> Any:
-        if not isinstance(params, model):
-            message = f"expected {model.__name__}"
-            raise TypeError(message)
-        return function(params)
-
-    return run
-
-
 def _env(variable: str, value: SettingScalar) -> DmsRepr:
     return DmsRepr(target=TARGET_ENV, name=variable, value="1" if value else "0")
 
 
 _ENCODERS: dict[str, Callable[[dict[str, str], SettingScalar], DmsRepr]] = {
-    KEY_MAILBOX_QUOTA: lambda ph, v: DmsRepr(target=TARGET_QUOTAS, name=ph["address"], value=_quota_text(_as_int(v))),
+    KEY_MAILBOX_QUOTA: lambda ph, v: DmsRepr(target=TARGET_QUOTAS, name=ph["address"], value=quota_text(_as_int(v))),
     KEY_MAILBOX_EXISTS: lambda ph, v: DmsRepr(
         target=TARGET_ACCOUNTS, name=ph["address"], value=_PRESENT if v else _ABSENT
     ),
@@ -265,16 +234,6 @@ _FILE_SLOTS = {
     KEY_ALIAS_TARGETS: (TARGET_VIRTUAL, "alias"),
     KEY_REGEX_ALIAS_TARGETS: (TARGET_REGEXP, "pattern"),
 }
-
-
-def _quota_text(limit: int) -> str:
-    return "0" if limit == 0 else f"{limit}B"
-
-
-def _quota_bytes(text: str) -> int | None:
-    if not QUOTA_PATTERN.fullmatch(text):
-        return None
-    return 0 if text == "0" else int(text[:-1]) * _QUOTA_UNITS[text[-1]]
 
 
 def _known(key: str, value: SettingScalar) -> SettingValue:
@@ -375,7 +334,7 @@ class SimulatedDmsAdapter:
         if representation.target == TARGET_ENV:
             return _known(key, text == "1") if text in {"0", "1"} else _unknown(key)
         if template == KEY_MAILBOX_QUOTA:
-            limit = _quota_bytes(text)
+            limit = quota_bytes(text)
             return _unknown(key) if limit is None else _known(key, limit)
         if template == KEY_MAILBOX_EXISTS and text in {_PRESENT, _ABSENT}:
             return _known(key, text == _PRESENT)
@@ -385,6 +344,9 @@ class SimulatedDmsAdapter:
 
     def run_operation(self, call: OperationCall) -> OperationResult:
         return self._executor.run(call)
+
+    def wait_for_writers(self, timeout: float) -> bool:
+        return self._executor.wait_for_writers(timeout)
 
     def set_capability(self, capability: Capability, availability: Availability) -> None:
         self._capabilities[capability] = availability
@@ -465,7 +427,7 @@ class SimulatedDmsAdapter:
         entry = self.state.mailboxes.get(placeholders["address"])
         if entry is None:
             return _unknown(key)
-        text = _quota_text(entry["quota_bytes"] or 0)
+        text = quota_text(entry["quota_bytes"] or 0)
         return self.from_dms(key, DmsRepr(target=TARGET_QUOTAS, name=placeholders["address"], value=text))
 
     def _handlers(self) -> dict[str, Handler]:
@@ -481,26 +443,52 @@ class SimulatedDmsAdapter:
 
     def _raw_handlers(self) -> dict[str, Handler]:
         return {
-            "detect-version": _bind(NoParams, lambda _p: self.detect_version()),
-            "detect-capabilities": _bind(NoParams, self._detect_capabilities),
-            "read-service-status": _bind(NoParams, self._read_service_status),
-            "read-state": _bind(ReadStateParams, self._read_state_operation),
-            "list-domains": _bind(NoParams, self._list_domains),
-            "list-mailboxes": _bind(NoParams, self._list_mailboxes),
-            "list-aliases": _bind(NoParams, self._list_aliases),
-            "detect-config-change": _bind(DetectChangeParams, self._detect_config_change),
-            "read-dkim-status": _bind(DomainParams, self._read_dkim_status),
-            "read-spam-statistics": _bind(NoParams, self._read_spam_statistics),
-            "read-logs": _bind(ReadLogsParams, self._read_logs),
-            "read-deployment-state": _bind(NoParams, self._read_deployment_state),
-            "create-mailbox": _bind(CreateMailboxParams, self._create_mailbox),
-            "set-mailbox-password": _bind(SetPasswordParams, self._set_password),
-            "delete-mailbox": _bind(AddressParams, self._delete_mailbox),
-            "set-alias": _bind(SetAliasParams, self._set_alias),
-            "delete-alias": _bind(DeleteAliasParams, self._delete_alias),
-            "set-quota-target": _bind(SetQuotaParams, self._set_quota),
-            "export-deployment": _bind(ExportDeploymentParams, self._export_deployment),
+            "detect-version": bind(NoParams, lambda _p: self.detect_version()),
+            "detect-capabilities": bind(NoParams, self._detect_capabilities),
+            "read-service-status": bind(NoParams, self._read_service_status),
+            "read-state": bind(ReadStateParams, self._read_state_operation),
+            "list-domains": bind(NoParams, self._list_domains),
+            "list-mailboxes": bind(NoParams, self._list_mailboxes),
+            "list-aliases": bind(NoParams, self._list_aliases),
+            "detect-config-change": bind(DetectChangeParams, self._detect_config_change),
+            "read-dkim-status": bind(DomainParams, self._read_dkim_status),
+            "read-spam-statistics": bind(NoParams, self._read_spam_statistics),
+            "read-logs": bind(ReadLogsParams, self._read_logs),
+            "list-queue": bind(NoParams, self._list_queue),
+            "read-deployment-state": bind(NoParams, self._read_deployment_state),
+            "create-mailbox": bind(CreateMailboxParams, self._create_mailbox),
+            "set-mailbox-password": bind(SetPasswordParams, self._set_password),
+            "delete-mailbox": bind(AddressParams, self._delete_mailbox),
+            "set-alias": bind(SetAliasParams, self._set_alias),
+            "delete-alias": bind(DeleteAliasParams, self._delete_alias),
+            "set-quota-target": bind(SetQuotaParams, self._set_quota),
+            OPERATION_EXPORT_DEPLOYMENT: bind(ExportDeploymentParams, self._export_deployment),
         }
+
+    def _list_queue(self, _params: NoParams) -> QueueReading:
+        with self._lock:
+            counts = self.state.queue
+        if counts is None:
+            return QueueReading(
+                state=QueueReadingState.UNKNOWN,
+                reason=QueueUnknownReason.UNREACHABLE,
+                measured_at=None,
+                total=None,
+                deferred=None,
+                active=None,
+                hold=None,
+            )
+        total, deferred, active, hold = counts
+        measured_at = datetime.now(UTC) - timedelta(seconds=self.state.queue_age_seconds)
+        return QueueReading(
+            state=QueueReadingState.ZERO if total == 0 else QueueReadingState.KNOWN,
+            reason=None,
+            measured_at=measured_at,
+            total=total,
+            deferred=deferred,
+            active=active,
+            hold=hold,
+        )
 
     def _detect_capabilities(self, _params: NoParams) -> list[CapabilityState]:
         return [CapabilityState(capability=c, state=state.value) for c, state in self._capabilities.items()]

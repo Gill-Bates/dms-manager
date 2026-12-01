@@ -7,6 +7,13 @@ on:
   push:
     branches:
       - main
+    paths:
+      - pyproject.toml
+      - uv.lock
+      - package.json
+      - package-lock.json
+      - docker/Dockerfile
+      - .github/workflows/security.yml
   pull_request:
     branches:
       - main
@@ -47,13 +54,13 @@ jobs:
           persist-credentials: false
 
       - name: Install checksum-verified Trivy
-        uses: ./.github/actions/install-trivy
+        uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       # Only the lock file is scanned: the resolved set, not the sources. The report proves the scan listed
       # Python packages from uv.lock; a clean verdict without that proof fails.
       - name: Trivy scan of uv.lock
         env:
-          TRIVY_REPORT: ${{ runner.temp }}/uv-lock-trivy.json
+          SCAN_REPORT: ${{ runner.temp }}/uv-lock-trivy.json
         shell: bash
         run: |
           set -euo pipefail
@@ -61,8 +68,8 @@ jobs:
           cp uv.lock "$scan_dir/"
           scan_status=0
           trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 5m \
-            --list-all-pkgs --format json --output "$TRIVY_REPORT" "$scan_dir" || scan_status=$?
-          python3 tools/trivy_report.py "$TRIVY_REPORT" \
+            --list-all-pkgs --format json --output "$SCAN_REPORT" "$scan_dir" || scan_status=$?
+          python3 tools/trivy_report.py "$SCAN_REPORT" \
             --class lang-pkgs --target uv.lock --package fastapi --scan-status "$scan_status"
 
       - name: Upload Trivy report
@@ -118,30 +125,49 @@ jobs:
           persist-credentials: false
 
       - name: Install checksum-verified Trivy
-        uses: ./.github/actions/install-trivy
+        uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
-      - name: Build the image
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Require RELEASE_TOKEN
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          DOCKER_BUILDKIT: "1"
         shell: bash
         run: |
           set -euo pipefail
           : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
-          docker build --file docker/Dockerfile --secret id=release_token,env=RELEASE_TOKEN --tag dms-manager:scan .
+
+      # Reads the amd64 layers docker-build.yml cached for the same inputs; never writes that cache.
+      - name: Dockerfile check before the build
+        run: docker build --check -f docker/Dockerfile .
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: dms-manager:scan
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+          cache-from: type=gha,scope=docker-build-amd64
+          secrets: |
+            release_token=${{ secrets.RELEASE_TOKEN }}
 
       # The scanned image is the one built above: its ID is read from the local daemon and must match the report.
       - name: Trivy image scan
         env:
-          TRIVY_REPORT: ${{ runner.temp }}/image-trivy.json
+          SCAN_REPORT: ${{ runner.temp }}/image-trivy.json
         shell: bash
         run: |
           set -euo pipefail
           image_id="$(docker image inspect --format '{{.Id}}' dms-manager:scan)"
           scan_status=0
           trivy image --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 10m \
-            --list-all-pkgs --format json --output "$TRIVY_REPORT" dms-manager:scan || scan_status=$?
-          python3 tools/trivy_report.py "$TRIVY_REPORT" \
+            --list-all-pkgs --format json --output "$SCAN_REPORT" dms-manager:scan || scan_status=$?
+          python3 tools/trivy_report.py "$SCAN_REPORT" \
             --artifact-type container_image --artifact-name dms-manager:scan --image-id "$image_id" \
             --class os-pkgs --class lang-pkgs --package libc6 --package fastapi --scan-status "$scan_status"
 

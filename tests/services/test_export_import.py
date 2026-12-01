@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 #
+# Source file tests/services/test_export_import.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-# Tests for the export/import service
+# Tests for the management configuration export and import
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
 """Property 8 and the rules of export and import (Requirements 28.5, 28.6)."""
@@ -89,9 +91,7 @@ def rows(setup: Setup, query: str) -> list[dict[str, Any]]:
     return [dict(row) for row in setup.services.database.query_all(query)]
 
 
-# ---------------------------------------------------------------------------------------------
-# Property 8: Export/Import-Round-Trip der Verwaltungsdaten
-# ---------------------------------------------------------------------------------------------
+# Property 8: export/import round trip of the management data
 
 
 @st.composite
@@ -165,11 +165,6 @@ def test_property_8_an_exported_server_imports_into_an_empty_one_with_the_same_c
     assert exported == document.normalized()
 
 
-# ---------------------------------------------------------------------------------------------
-# Rules
-# ---------------------------------------------------------------------------------------------
-
-
 def one_mailbox(address: str = "carol@alpha.example.org", quota: int | None = 2048) -> ExportDocument:
     return ExportDocument(dms_objects=DmsObjects(mailboxes=[MailboxEntry(address=address, quota_bytes=quota)]))
 
@@ -181,11 +176,11 @@ def test_an_import_creates_a_persistent_change_set_with_a_preview_and_changes_no
     plan = setup.services.transfer.import_dms_objects(setup.actor, one_mailbox())
 
     assert [(item.key, item.change) for item in plan.changes] == [
-        ("mailbox.carol@alpha.example.org.exists", "angelegt"),
-        ("mailbox.carol@alpha.example.org.quota", "angelegt"),
+        ("mailbox.carol@alpha.example.org.exists", "added"),
+        ("mailbox.carol@alpha.example.org.quota", "added"),
     ]
     stored = setup.services.staging.get_change_set(setup.actor, plan.change_set_id or 0)
-    assert stored.status == "vorgemerkt"
+    assert stored.status == "staged"
     assert {item.logical_key for item in stored.items} == {item.key for item in plan.changes}
     assert setup.adapter.state.snapshot() == before
     assert rows(setup, SNAPSHOTS) == []
@@ -219,7 +214,7 @@ def test_existing_objects_are_read_again_and_only_differences_are_staged() -> No
     same = setup.services.transfer.import_dms_objects(setup.actor, one_mailbox(quota=1024))
 
     assert [(item.key, item.change) for item in changed.changes] == [
-        ("mailbox.carol@alpha.example.org.quota", "geändert")
+        ("mailbox.carol@alpha.example.org.quota", "changed")
     ]
     assert changed.open_prerequisites == []
     assert changed.apply_blocked is False
@@ -262,11 +257,6 @@ def test_a_duplicate_entry_makes_the_document_invalid() -> None:
         )
 
 
-# ---------------------------------------------------------------------------------------------
-# Export
-# ---------------------------------------------------------------------------------------------
-
-
 def test_the_export_carries_no_password_and_keeps_the_two_parts_apart() -> None:
     setup = build()
     setup.adapter.state.mailboxes["anna@alpha.example.org"] = {"password_hash": "$6$secret$hash", "quota_bytes": 5}
@@ -303,10 +293,6 @@ def test_exports_and_imports_are_audited() -> None:
     assert "import.preview" in actions
 
 
-# ---------------------------------------------------------------------------------------------
-# Roles and settings
-# ---------------------------------------------------------------------------------------------
-
 LESEZUGRIFF = Role.READ_ONLY
 READ_AND_STAGE = ["config.stage", "config.view"]
 SESSION_MINUTES = 90
@@ -334,7 +320,7 @@ def test_roles_and_settings_take_the_regular_re_authentication_path() -> None:
     result = setup.services.transfer.import_management_data(
         setup.admin, management(READ_AND_STAGE, SESSION_MINUTES), reauth_password=LOGIN
     )
-    assert result.changed == ["role:lesezugriff", "setting:session.lifetime_minutes"]
+    assert result.changed == ["role:read_only", "setting:session.lifetime_minutes"]
     assert setup.services.auth.permissions_of(LESEZUGRIFF) == frozenset(READ_AND_STAGE)
     assert rows(setup, CHANGE_SETS) == []
 
@@ -365,7 +351,7 @@ def test_a_missing_permission_stops_the_management_import_without_any_change() -
     [
         ManagementData(role_permissions={"administrator": ["config.view"]}),
         ManagementData(role_permissions={"nobody": ["config.view"]}),
-        ManagementData(role_permissions={"lesezugriff": ["users.manage"]}),
+        ManagementData(role_permissions={"read_only": ["users.manage"]}),
     ],
     ids=["not-configurable", "unknown-role", "not-assignable"],
 )
@@ -399,7 +385,7 @@ def test_a_failing_audit_write_takes_back_every_management_change(monkeypatch: p
     original = AuditLog.record
 
     def record(self: AuditLog, event: Any) -> Any:
-        if event.action == "setting.set" and event.result == "erfolgreich":
+        if event.action == "setting.set" and event.result == "success":
             message = "audit store unavailable"
             raise RuntimeError(message)
         return original(self, event)

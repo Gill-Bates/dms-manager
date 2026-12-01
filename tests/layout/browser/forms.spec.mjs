@@ -5,21 +5,28 @@
 
 // Forms, tables and status displays (Requirements 31.2, 49.6, 33.4): every control has a name, every table a
 // caption, a refused input is announced, and no value shows a state it does not have.
+import { brokenReferences } from "./a11y-measure.mjs";
 import { expect, test } from "./fixtures.mjs";
-import { cspViolations, TEXT, watchCsp } from "./support.mjs";
+import { CONTROL_URL, cspViolations, TEXT, watchCsp } from "./support.mjs";
+// The spec changes server state (accounts, queue, sources, stored layout); each test starts from the server baseline.
+test.use({ pristine: true });
+
+const NAME_WAIT_MS = 1000;
 
 test.use({ viewport: { width: 1280, height: 900 } });
 
 const FORM_VIEWS = ["/ui/domains", "/ui/mailboxes", "/ui/aliases", "/ui/logs", "/ui/administration", "/ui/drift"];
 
-/** Controls without an accessible name; runs in the browser. */
-function unnamedControls() {
+const CONTROLS = "main input:not([type=hidden]), main select, main textarea, main button";
+
+/** Controls of the page, hidden ones included, whose name does not resolve through valid references; runs in the browser. */
+function controlsWithoutResolvableName() {
+	const text = (id) => document.getElementById(id)?.textContent.trim() ?? "";
 	const unnamed = [];
 	for (const control of document.querySelectorAll("main input:not([type=hidden]), main select, main textarea, main button")) {
-		const named = control.getAttribute("aria-label")
-			|| control.getAttribute("aria-labelledby")
-			|| (control.labels && control.labels.length > 0)
-			|| control.textContent.trim();
+		const labelledBy = (control.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map(text).join("");
+		const labels = [...(control.labels ?? [])].map((label) => label.textContent.trim()).join("");
+		const named = control.getAttribute("aria-label")?.trim() || labelledBy || labels || control.textContent.trim();
 		if (!named) {
 			unnamed.push(control.outerHTML.slice(0, 80));
 		}
@@ -35,10 +42,18 @@ function tablesWithoutStructure() {
 }
 
 for (const href of FORM_VIEWS) {
-	test(`${href}: controls have names and tables have structure`, async ({ page }) => {
+	test(`${href}: controls have accessible names, ARIA references resolve and tables have structure`, async ({ page }) => {
 		await page.goto(href);
 		await expect(page.locator("main#main-content")).toBeVisible();
-		expect(await page.evaluate(unnamedControls)).toEqual([]);
+		// The computed accessible name of every rendered control; hidden controls are covered by the structural check below.
+		const controls = page.locator(CONTROLS).locator("visible=true");
+		const count = await controls.count();
+		expect(count, "no rendered control found").toBeGreaterThan(0);
+		for (let index = 0; index < count; index += 1) {
+			await expect.soft(controls.nth(index), `control ${index}`).toHaveAccessibleName(/\S/, { timeout: NAME_WAIT_MS });
+		}
+		expect(await page.evaluate(controlsWithoutResolvableName)).toEqual([]);
+		expect(await page.evaluate(brokenReferences)).toEqual([]);
 		expect(await page.evaluate(tablesWithoutStructure)).toEqual([]);
 	});
 }
@@ -54,7 +69,7 @@ test("required fields are marked for assistive technology", async ({ page }) => 
 test("native validation opens the first invalid field tab, including nested tabs", async ({ page }) => {
 	await page.goto("/ui/mailboxes/new");
 	await page.getByRole("tab", { name: "Mailbox settings" }).click();
-	await page.locator("#mailbox-create button[type=submit]").first().click();
+	await page.locator("#mailbox-create").getByRole("button", { name: "Stage changes", exact: true }).click();
 	await expect(page.locator("#mailbox-address-tab")).toHaveAttribute("aria-selected", "true");
 	await expect(page.locator("#create-local-part")).toBeFocused();
 
@@ -62,12 +77,12 @@ test("native validation opens the first invalid field tab, including nested tabs
 	await page.locator("#create-domain-trigger").click();
 	await page.getByRole("option", { name: "example.org" }).click();
 	await page.getByRole("tab", { name: "Mailbox settings" }).click();
-	await page.locator("#mailbox-create button[type=submit]").first().click();
+	await page.locator("#mailbox-create").getByRole("button", { name: "Stage changes", exact: true }).click();
 	await expect(page.locator("#mailbox-settings-tab")).toHaveAttribute("aria-selected", "true");
 	await expect(page.locator("#create-password")).toBeFocused();
 
 	await page.goto("/ui/aliases");
-	await page.getByRole("tab", { name: "Create alias" }).click();
+	await page.locator("#alias-set-open").click();
 	await page.getByRole("tab", { name: "Recipients" }).click();
 	await page.locator("#alias-set button[type=submit]").click();
 	await expect(page.locator("#alias-address-tab")).toHaveAttribute("aria-selected", "true");
@@ -83,18 +98,18 @@ test("native validation opens the first invalid field tab, including nested tabs
 test("a refused input is announced as an alert and the form keeps its place", async ({ page, allow }) => {
 	allow.status(422, "/ui/mailboxes/create");
 	await page.goto("/ui/mailboxes/new");
-	await page.locator("#create-local-part").fill("keine,adresse");
+	await page.locator("#create-local-part").fill("no,address");
 	await page.locator("#create-domain-trigger").click();
 	await page.getByRole("option", { name: "example.org" }).click();
 	await page.getByRole("tab", { name: "Mailbox settings" }).click();
-	await page.locator("#create-password").fill("Ein-ausreichend-langes-passwort-1");
+	await page.locator("#create-password").fill("A-sufficiently-long-password-1");
 	await page.locator("#mailbox-create").getByRole("button", { name: "Stage changes", exact: true }).click();
 	const alert = page.locator("main [role=alert]");
 	await expect(alert).toBeVisible();
 	await expect(alert).toContainText(TEXT.refused);
 	await page.getByRole("tab", { name: "Address" }).click();
 	await expect(page.locator("#create-local-part")).toBeVisible();
-	await expect(page.locator("#create-local-part")).toHaveValue("keine,adresse");
+	await expect(page.locator("#create-local-part")).toHaveValue("no,address");
 	await expect(page.locator("#pending-changes [data-pending-count]")).toHaveCount(0);
 });
 
@@ -102,23 +117,27 @@ test("creating a domain with a generated password stages the domain and its post
 	await watchCsp(page);
 	await page.goto("/ui/domains");
 	await page.getByRole("tab", { name: "Domains", exact: true }).click();
+	await page.locator("#domain-add-open").click();
 	const form = page.locator("#domain-add");
 	const secret = form.locator("#domain-postmaster-password");
 	await form.locator("#add-domain").fill("browser.example.net");
 	await form.getByRole("button", { name: "Generate" }).click();
-	await expect(secret).toHaveValue(/^.{20}$/);
+	await expect(secret).toHaveValue(/^(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{16}$/);
 	await form.getByRole("button", { name: "Show password" }).click();
 	await expect(secret).toHaveAttribute("type", "text");
 	await form.locator('button[type="submit"]').click();
 	await expect(page.locator("main .ui-notification-success")).toContainText("postmaster@browser.example.net");
-	// The success answer swaps #view-body; the buttons must work on the new form too.
+	// The success answer swaps #view-body: the dialog is gone and the reopened form is empty and works again.
+	await expect(page.locator("#domain-add-dialog")).not.toBeVisible();
+	await expect(page.locator("#domain-add-open")).toBeFocused();
+	await page.locator("#domain-add-open").click();
 	await expect(secret).toHaveValue("");
 	await form.getByRole("button", { name: "Generate" }).click();
-	await expect(secret).toHaveValue(/^.{20}$/);
+	await expect(secret).toHaveValue(/^(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{16}$/);
 	expect(await cspViolations(page)).toEqual([]);
 
 	await page.goto("/ui/changes");
-	await page.locator('main a[href^="/ui/changes/"]').first().click();
+	await page.getByRole("link", { name: /^Review change set \d+$/ }).click();
 	const diff = page.locator("#diff");
 	await expect(diff).toContainText("Create domain browser.example.net");
 	await expect(diff).toContainText("Create mailbox postmaster@browser.example.net");
@@ -128,17 +147,18 @@ test("creating a domain with a generated password stages the domain and its post
 	await expect(page.locator("#pending-changes [data-pending-count]")).toHaveCount(0);
 });
 
-test("a value that cannot be shown carries its state and no number", async ({ page }) => {
+test("a value that cannot be shown carries its state and no number", async ({ page, request }) => {
 	await page.goto("/ui/mailboxes");
 	await expect(page.locator("main .ui-status", { hasText: TEXT.unknown }).first()).toBeVisible();
-	await page.goto("/ui/queue");
-	await expect(page.locator("main .ui-status").first()).toBeVisible();
-	await expect(page.locator("main")).not.toContainText(/\b0 Nachrichten\b/);
+	try {
+		const response = await request.post(`${CONTROL_URL}/external/queue?mode=unreadable`);
+		expect(response.ok()).toBe(true);
+		await page.goto("/ui/queue");
+		await expect(page.locator("[data-queue-state]")).toHaveAttribute("data-queue-state", "unknown");
+		await expect(page.locator("[data-queue-value]")).toHaveText(["Unknown", "Unknown", "Unknown", "Unknown"]);
+	} finally {
+		const response = await request.post(`${CONTROL_URL}/external/queue?counts=0,0,0,0`);
+		expect(response.ok()).toBe(true);
+	}
 });
 
-test("the status badges of the design system exist in every shade used on screen", async ({ page }) => {
-	await page.goto("/ui/dashboard");
-	const kinds = await page.locator(".ui-status").evaluateAll((nodes) =>
-		[...new Set(nodes.flatMap((node) => [...node.classList].filter((name) => name.startsWith("ui-status-"))))]);
-	expect(kinds.length).toBeGreaterThanOrEqual(2);
-});

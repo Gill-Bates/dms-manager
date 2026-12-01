@@ -135,7 +135,7 @@ def test_property_9_the_identity_of_an_existing_object_is_no_duplicate_on_change
     removable = [m for m in mailboxes if m != mailbox]
     if removable:
         service.stage_change(ADMIN, change_set.id, f"mailbox.{removable[0]}.exists", False)
-    assert service.get_change_set(ADMIN, change_set.id).validation_status == "gueltig"
+    assert service.get_change_set(ADMIN, change_set.id).validation_status == "valid"
 
 
 @EXAMPLES
@@ -194,7 +194,8 @@ def test_a_quota_is_never_matched_to_a_mailbox_by_substring(existing: str, candi
 def test_an_address_without_valid_syntax_is_rejected() -> None:
     service, _adapter, change_set = staged_service([at("anna")])
     assert reject(service, change_set, "mailbox.new@localhost.exists", True).code == IssueCode.INVALID_ADDRESS
-    assert reject(service, change_set, "alias.x@example.org.targets", ["nope"]).code == IssueCode.INVALID_ADDRESS
+    # The registry refuses a malformed alias target before the mail-object checks run.
+    assert reject(service, change_set, "alias.x@example.org.targets", ["nope"]).code == "invalid_value"
 
 
 def test_a_mailbox_in_an_unmanaged_domain_needs_the_proven_domain_lifecycle() -> None:
@@ -279,7 +280,7 @@ def test_an_invalid_regex_alias_is_rejected_naming_the_position() -> None:
     error = reject(service, change_set, "regex-alias.^a(.targets", [at("anna")])
     assert error.code == IssueCode.REGEX_INVALID
     assert error.detail["position"] == INVALID_REGEX_POSITION
-    assert "Position 3" in error.message
+    assert "position 3" in error.message
     service.stage_change(ADMIN, change_set.id, r"regex-alias.^sales-.*@example\.org$.targets", [at("anna")])
 
 
@@ -305,6 +306,15 @@ def test_regex_problems_carry_the_position(pattern: str, position: int) -> None:
     problem = check_postfix_regex(pattern)
     assert problem is not None
     assert problem.position == position
+
+
+def test_regex_problem_reasons_are_english() -> None:
+    trailing_escape = check_postfix_regex("a\\")
+    leading_quantifier = check_postfix_regex("*a")
+    assert trailing_escape is not None
+    assert trailing_escape.reason == "Backslash at the end of the expression"
+    assert leading_quantifier is not None
+    assert leading_quantifier.reason == "'*' without a preceding element"
 
 
 @pytest.mark.parametrize(
@@ -337,7 +347,7 @@ def test_a_self_entry_is_a_loop_unless_the_adapter_confirmed_it() -> None:
     }
     service, _adapter, change_set = staged_service([anna, at("ops")], aliases, confirmed_catch_all_self_entries=True)
     service.stage_change(ADMIN, change_set.id, f"alias.{anna}.targets", [anna])
-    assert service.get_change_set(ADMIN, change_set.id).validation_status == "gueltig"
+    assert service.get_change_set(ADMIN, change_set.id).validation_status == "valid"
 
 
 def test_a_self_entry_without_a_catch_all_stays_forbidden_even_when_confirmed() -> None:
@@ -399,12 +409,12 @@ def test_without_an_actual_state_the_mail_object_is_not_staged() -> None:
 @pytest.mark.parametrize(
     ("password", "fragment"),
     [
-        ("short", "mindestens"),
-        ("x" * 300, "höchstens"),
-        ("with\x00control-chars", "Steuerzeichen"),
-        ("anna", "Adresse"),
-        ("Password123", "verbreitet"),
-        ("only lowercase letters", "3 von 4"),
+        ("short", "at least"),
+        ("x" * 300, "at most"),
+        ("with\x00control-chars", "control characters"),
+        ("anna", "address"),
+        ("Password123", "too common"),
+        ("only lowercase letters", "3 of 4"),
     ],
 )
 def test_the_password_policy_names_each_violation(password: str, fragment: str) -> None:

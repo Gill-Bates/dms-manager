@@ -17,7 +17,7 @@ from hypothesis import strategies as st
 
 from app.adapters.base import Availability
 from app.adapters.capability_detector import CapabilityDetector
-from app.adapters.capability_matrix import load_matrix
+from app.adapters.capability_matrix import FunctionSupport, load_matrix
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.apply.model import (
     CODE_BASELINE_UNKNOWN,
@@ -128,7 +128,7 @@ def test_the_rejection_of_a_mixed_change_set_leaves_the_simulated_dms_unchanged(
     assert "container_recreate" in package.preflight.findings[0].message
     assert world.adapter.state.snapshot() == before
     assert not {"set-quota-target", "export-deployment"} & set(world.adapter.executed[len(executed_before) :])
-    assert world.status(change_set) == "vorgemerkt"
+    assert world.status(change_set) == "staged"
 
 
 def test_an_empty_change_set_and_an_uninitialized_state_are_rejected() -> None:
@@ -187,6 +187,21 @@ def test_a_capability_without_an_observation_counts_as_unknown_and_blocks() -> N
     result = run_preflight([item("alias.sales@example.org.targets", ["anna@example.org"])], context(adapter))
 
     assert any(f.code == CODE_CAPABILITY and f.detail["state"] == "unknown" for f in result.findings)
+
+
+def test_a_capability_without_matrix_evidence_blocks_the_write_of_a_real_adapter() -> None:
+    inner = SimulatedDmsAdapter()
+    real_like = FaultyAdapter(inner, simulated=False)
+    base = context(real_like)
+    open_but_unproven = {
+        capability: outcome.model_copy(update={"state": Availability.AVAILABLE, "support": FunctionSupport.UNVERIFIED})
+        for capability, outcome in base.detection.capabilities.items()
+    }
+    detection = base.detection.model_copy(update={"writes_enabled": True, "capabilities": open_but_unproven})
+    result = run_preflight([item("mailbox.anna@example.org.quota", 5)], replace(base, detection=detection))
+    finding = next(f for f in result.findings if f.code == CODE_CAPABILITY)
+    assert finding.detail["support"] == FunctionSupport.UNVERIFIED.value
+    assert CODE_WRITES_LOCKED not in result.codes()
 
 
 def test_writes_stay_locked_for_an_adapter_that_is_not_simulated() -> None:
@@ -263,7 +278,7 @@ def test_prepare_needs_the_apply_permission_and_audits_the_denial() -> None:
         restricted.engine.prepare(Actor("guest"), change_set)
 
     rows = restricted.database.query_all("SELECT * FROM audit_log WHERE action = 'apply.prepare'")
-    assert [row["result"] for row in rows] == ["verweigert"]
+    assert [row["result"] for row in rows] == ["denied"]
 
 
 def test_a_clean_change_set_moves_to_review_and_a_changed_one_returns(world: World) -> None:
@@ -273,6 +288,25 @@ def test_a_clean_change_set_moves_to_review_and_a_changed_one_returns(world: Wor
 
     assert package.ready
     assert package.plan is not None
-    assert world.status(change_set) == "in_pruefung"
+    assert world.status(change_set) == "in_review"
     world.staging.stage_change(ADMIN, change_set, "mailbox.bob@example.org.quota", 7)
-    assert world.status(change_set) == "vorgemerkt"
+    assert world.status(change_set) == "staged"
+
+
+def test_a_manager_internal_setting_is_not_blocked_by_the_dms_write_lock() -> None:
+    real_like = FaultyAdapter(SimulatedDmsAdapter(), simulated=False)
+
+    result = run_preflight([item("metrics.retention.raw_days", 60)], context(real_like))
+
+    assert CODE_WRITES_LOCKED not in result.codes()
+    assert result.ok
+
+
+def test_a_manager_internal_setting_does_not_release_the_lock_for_a_dms_setting_in_the_same_change_set() -> None:
+    real_like = FaultyAdapter(SimulatedDmsAdapter(), simulated=False)
+
+    result = run_preflight(
+        [item("metrics.retention.raw_days", 60), item("mailbox.anna@example.org.quota", 5)], context(real_like)
+    )
+
+    assert CODE_WRITES_LOCKED in result.codes()

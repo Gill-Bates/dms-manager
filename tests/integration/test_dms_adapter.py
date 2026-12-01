@@ -25,9 +25,9 @@ from passlib.hash import sha512_crypt
 
 from app.adapters.base import ApplyGrant, OperationCall
 from app.adapters.contract import OperationStatus, Role
-from app.adapters.registry import MANAGED_DIR_ENV, build_real_adapter
+from app.adapters.registry import MANAGED_DIR_ENV, PROTECTION_ENV, build_real_adapter
 from app.adapters.v17 import MANAGED_FILES, DmsAdapterV17
-from app.adapters.version_declaration import HOST_ENV, REVIEWED_RELEASES
+from app.adapters.version_declaration import HOST_ENV, PENDING_REASON, REVIEWED_RELEASES
 from app.apply.model import ApplyConfirmation
 from app.container import ServiceOptions, ServiceParts, Services, build_services
 from app.db.sqlite.connection import Database
@@ -165,13 +165,25 @@ def _environment(stack: Stack, **overrides: str) -> dict[str, str]:
         "DMS_MANAGER_DMS_IMAGE_DIGEST": DIGEST,
         HOST_ENV: stack.address,
         MANAGED_DIR_ENV: str(stack.managed),
+        # The throwaway stack is not prepared by dms-prepare (root-owned sticky managed/ and quota file).
+        PROTECTION_ENV: "off",
     }
     return {**values, **overrides}
 
 
-def _adapter(stack: Stack, database: Database, keyring: KeyRing, **overrides: str) -> DmsAdapterV17:
+def _adapter(
+    stack: Stack, database: Database, keyring: KeyRing, *, confirm: bool = True, **overrides: str
+) -> DmsAdapterV17:
+    """The real adapter after its real version check finished; ``confirm`` asserts that DMS confirmed it."""
     adapter = build_real_adapter(_environment(stack, **overrides), ConfigSnapshotRepository(database), keyring)
     assert isinstance(adapter, DmsAdapterV17)
+    # The registry attests in the background; wait for the real probes before the first operation.
+    adapter.refresh_version()
+    reason = adapter.version_lock_reason()
+    assert reason != PENDING_REASON
+    if confirm:
+        assert (adapter.detect_version().version, adapter.detect_version().confirmed) == (VERSION, True), reason
+        assert reason is None
     return adapter
 
 
@@ -300,7 +312,7 @@ def test_a_wrong_version_declaration_locks_writing_and_leaves_the_files_untouche
     stack: Stack, database: Database, keyring: KeyRing
 ) -> None:
     before = {name: (stack.managed / name).read_bytes() for name in MANAGED_FILES}
-    adapter = _adapter(stack, database, keyring, DMS_MANAGER_DMS_IMAGE_DIGEST="sha256:" + "0" * 64)
+    adapter = _adapter(stack, database, keyring, confirm=False, DMS_MANAGER_DMS_IMAGE_DIGEST="sha256:" + "0" * 64)
     assert adapter.version_lock_reason()
     result = _call(adapter, database, "create-mailbox", address="locked@example.test", password_hash=_hash(LOGIN_A))
     assert result.status is OperationStatus.UNSUPPORTED
@@ -346,9 +358,9 @@ def test_a_change_is_applied_successfully_only_after_the_read_back_and_an_unprov
     change_set = services.staging.create_change_set(ADMIN)
     services.staging.stage_change(ADMIN, change_set.id, "alias.news@example.test.targets", ["known@example.test"])
     outcome = services.engine.apply(ADMIN, change_set.id, _confirmation(services, change_set.id))
-    assert outcome.status == "erfolgreich", outcome.message
+    assert outcome.status == "succeeded", outcome.message
     assert outcome.snapshot_revision is not None
-    assert {step.verification.value for step in outcome.steps} == {"verifiziert"}
+    assert {step.verification.value for step in outcome.steps} == {"verified"}
     stack.wait_for(lambda: "news@example.test" in stack.run_in_dms("setup", "alias", "list").stdout, "the alias")
 
 
@@ -390,7 +402,7 @@ def test_a_mailbox_is_created_and_deleted_through_plan_preflight_apply_and_verif
     services.staging.stage_password(ADMIN, created.id, address, LOGIN_A)
     services.staging.stage_change(ADMIN, created.id, f"mailbox.{address}.quota", QUOTA_BYTES)
     outcome = services.engine.apply(ADMIN, created.id, _confirmation(services, created.id))
-    assert outcome.status == "erfolgreich", outcome.message
+    assert outcome.status == "succeeded", outcome.message
     stack.wait_for(lambda: address in stack.run_in_dms("setup", "email", "list").stdout, "the new mailbox")
     stack.wait_for(
         lambda: stack.run_in_dms("doveadm", "auth", "test", address, LOGIN_A).returncode == 0, "a working login"
@@ -398,5 +410,5 @@ def test_a_mailbox_is_created_and_deleted_through_plan_preflight_apply_and_verif
     removed = services.staging.create_change_set(ADMIN)
     services.staging.stage_change(ADMIN, removed.id, f"mailbox.{address}.exists", False)
     outcome = services.engine.apply(ADMIN, removed.id, _confirmation(services, removed.id))
-    assert outcome.status == "erfolgreich", outcome.message
+    assert outcome.status == "succeeded", outcome.message
     stack.wait_for(lambda: address not in stack.run_in_dms("setup", "email", "list").stdout, "the removal")

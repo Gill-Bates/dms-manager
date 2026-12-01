@@ -7,8 +7,8 @@
 """Read-only sources of DmsAdapterV17 proven by the gate: the Rspamd controller (operation 7) and the shared log volume.
 
 The controller password is a secret read from a file at every call (a Docker or Compose secret); it never
-appears in the compose files, in logs, in results or in error messages. The log files are opened read-only
-and only masked, bounded excerpts leave the adapter; counters are integers.
+appears in the compose files, in logs, in results or in error messages. The log files are opened read-only;
+read() returns the selected lines unchanged, bounded by max_lines, and counters are integers.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from app.adapters.base import TechnicalError
 from app.adapters.contract import SpamStatistics
 from app.adapters.stale_cache import CachedRspamd
 from app.adapters.v17.logcursor import CursorState, CursorStore, IncrementalLogCounter
+from app.adapters.v17.queue import QueueSource
 
 PASSWORD_FILE_ENV = "DMS_MANAGER_RSPAMD_PASSWORD_FILE"  # noqa: S105 - the name of the variable, not a secret
 RSPAMD_HOST_ENV = "DMS_MANAGER_RSPAMD_HOST"
@@ -50,6 +51,7 @@ _CATEGORY_PATTERNS = {
 class V17Sources:
     rspamd: RspamdController | CachedRspamd | None = None
     logs: MailLogs | None = None
+    queue: QueueSource | None = None
 
 
 class RspamdController:

@@ -9,7 +9,7 @@
 	const doc = root.document;
 	// Without look-alike characters, because the password may have to be typed by hand.
 	const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_.!#%+=";
-	const LENGTH = 20;
+	const LENGTH = 16;
 	const CHARACTER_CLASSES = [/[A-Z]/, /[a-z]/, /[0-9]/, /[^A-Za-z0-9]/];
 	const REQUIRED_CLASSES = 3;
 
@@ -27,10 +27,14 @@
 		return password;
 	}
 
-	// A random draw can miss two classes, which the server-side policy would refuse.
+	// Require a digit, a special character, and the server's minimum three character classes.
 	function generatePassword() {
 		let password = randomPassword();
-		while (CHARACTER_CLASSES.filter((pattern) => pattern.test(password)).length < REQUIRED_CLASSES) {
+		while (
+			!/[0-9]/.test(password)
+			|| !/[^A-Za-z0-9]/.test(password)
+			|| CHARACTER_CLASSES.filter((pattern) => pattern.test(password)).length < REQUIRED_CLASSES
+		) {
 			password = randomPassword();
 		}
 		return password;
@@ -208,6 +212,11 @@
 			setRevealed(event.target, false);
 		}
 	}, true);
+	doc.addEventListener("reset", (event) => {
+		if (event.target.querySelector("[data-password-toggle]")) {
+			setRevealed(event.target, false);
+		}
+	});
 	doc.addEventListener("htmx:load", enhance);
 	enhance();
 })(window);

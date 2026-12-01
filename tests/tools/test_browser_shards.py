@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+#
+# tests/tools/test_browser_shards.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""tools/browser_shards.py: the browser gate passes only with a clean result of every required shard."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from browser_shards import EXIT_INCOMPLETE, main, shard_name
+
+BROWSERS = ["chromium", "firefox", "webkit"]
+ARGS = ["--browser", "chromium", "--browser", "firefox", "--browser", "webkit", "--shards", "2"]
+
+
+def write_shard(root: Path, browser: str, index: int, **stats: int) -> None:
+    directory = root / shard_name(browser, index, 2) / "playwright-report"
+    directory.mkdir(parents=True)
+    report: dict[str, Any] = {
+        "config": {
+            "projects": [{"name": f"setup-{browser}"}, {"name": browser}],
+            "shard": {"current": index, "total": 2},
+        },
+        "suites": [{"title": "a.spec.mjs", "suites": [{"specs": [{"tests": [{"projectName": browser}]}]}]}],
+        "stats": {"expected": 5, "unexpected": 0, "flaky": 0, "skipped": 0} | stats,
+        "errors": [],
+    }
+    (directory / "results-8765.json").write_text(json.dumps(report), encoding="utf-8")
+
+
+@pytest.fixture
+def results(tmp_path: Path) -> Path:
+    for browser in BROWSERS:
+        for index in (1, 2):
+            write_shard(tmp_path, browser, index)
+    return tmp_path
+
+
+def test_all_shards_clean_pass(results: Path) -> None:
+    assert main([str(results), *ARGS]) == 0
+
+
+def test_missing_shard_fails(results: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for path in sorted((results / shard_name("webkit", 2, 2)).rglob("*"), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+    (results / shard_name("webkit", 2, 2)).rmdir()
+    assert main([str(results), *ARGS]) == EXIT_INCOMPLETE
+    assert "playwright-webkit-shard-2-of-2: result artifact is missing" in capsys.readouterr().err
+
+
+def _report_path(results: Path, browser: str = "chromium", index: int = 1) -> Path:
+    return results / shard_name(browser, index, 2) / "playwright-report" / "results-8765.json"
+
+
+@pytest.mark.parametrize(
+    ("stats", "message"),
+    [
+        ({"unexpected": 1}, "unexpected tests: 1"),
+        ({"flaky": 1}, "flaky tests: 1"),
+        ({"expected": 0}, "no test passed"),
+    ],
+)
+def test_failed_flaky_or_empty_shard_fails(
+    results: Path, capsys: pytest.CaptureFixture[str], stats: dict[str, int], message: str
+) -> None:
+    path = _report_path(results, "firefox", 2)
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report["stats"].update(stats)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    assert main([str(results), *ARGS]) == EXIT_INCOMPLETE
+    error = capsys.readouterr().err
+    assert f"{shard_name('firefox', 2, 2)}: " in error
+    assert message in error
+
+
+def test_run_level_errors_fail(results: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = _report_path(results, "firefox", 1)
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report["errors"] = [{"message": "x"}]
+    path.write_text(json.dumps(report), encoding="utf-8")
+    assert main([str(results), *ARGS]) == EXIT_INCOMPLETE
+    assert "run-level errors reported: 1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("content", [None, "not json", "[]", '{"stats": 3}'])
+def test_missing_duplicate_or_malformed_report_fails(results: Path, content: str | None) -> None:
+    directory = results / shard_name("chromium", 1, 2) / "playwright-report"
+    if content is None:
+        (directory / "results-9999.json").write_text("{}", encoding="utf-8")
+    else:
+        (directory / "results-8765.json").write_text(content, encoding="utf-8")
+    assert main([str(results), *ARGS]) == EXIT_INCOMPLETE
+
+
+def test_shard_total_must_match(results: Path) -> None:
+    assert main([str(results), "--browser", "chromium", "--shards", "3"]) == EXIT_INCOMPLETE
+
+
+def test_copied_reports_of_another_engine_or_shard_are_rejected(
+    results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = next((results / shard_name("chromium", 1, 2)).rglob("results-*.json"))
+    target = next((results / shard_name("webkit", 2, 2)).rglob("results-*.json"))
+    target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    assert main([str(results), *ARGS]) == EXIT_INCOMPLETE
+    error = capsys.readouterr().err
+    assert "playwright-webkit-shard-2-of-2: report projects" in error
+    assert "report shard is" in error

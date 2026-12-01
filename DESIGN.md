@@ -1,0 +1,742 @@
+# DMS Manager design contract
+
+This contract governs the visual and interaction design of the DMS Manager web GUI: the signed-in shell, the auth pages (login, password change), every page under `/ui`, the shared Jinja macros, the shared JavaScript UI behaviour and every future GUI route. It is binding for every change to `app/templates/`, `app/static/css/` and `app/static/js/`. A change to a shared rule or component updates this document and its owning check in the same change (DMS-CHG-001).
+
+## 1 Scope and design principles
+
+DMS Manager is an administration console for a mail server. Operators scan state, stage changes, review and apply them. The design is modern, light-first, quiet, technical and easy to read.
+
+- **DMS-PRIN-001** The GUI uses one design system: the tokens of section 3, the shell of section 4 and the components of section 5. A page composes them; it does not create its own look.
+- **DMS-PRIN-002** Colour MUST NOT be the only carrier of status, selection or state. A visible word, shape, icon or position carries the same meaning.
+- **DMS-PRIN-003** Status colours are reserved for status: badges, status words, notifications and narrow accent edges. A whole card, tile or page region MUST NOT take a status colour as its background.
+- **DMS-PRIN-004** Decoration does not compete with content: thin, subtle borders, moderate radii, at most the elevation levels of 3.6.
+- **DMS-PRIN-005** IBM Plex Sans is the only UI typeface. JetBrains Mono is used only for technical data (3.2).
+- **DMS-PRIN-006** Light theme is the primary design reference: every component is designed and reviewed in light first. Dark theme is a complete, equal theme with its own tuned values, not an inversion (6.1).
+
+## 2 Normative rules
+
+### 2.1 Normative language
+
+| Word | Meaning |
+| --- | --- |
+| MUST, MUST NOT | A binding requirement. It names its check (section 10), or states why it cannot be automated. |
+| SHOULD, SHOULD NOT | The default. A deviation states its reason in the change that deviates. |
+| MAY | A permitted choice. It needs no exception. |
+| Guideline value | A concrete value this contract recommends. The token that carries it is binding (components read the token); the value MAY change in `tokens.css` together with this contract and the contrast check (DMS-A11Y-001). It never becomes an exception. |
+
+- **DMS-NORM-001** Every numbered `DMS-*` rule is binding unless it is marked informative. MUST, MUST NOT, SHOULD, SHOULD NOT and MAY set the strength of a requirement; a declarative rule without one of these words is a MUST. Text outside a numbered rule explains and adds no requirement. A guideline value is marked as changeable where it is given.
+- **DMS-NORM-002** Rules carry stable IDs `DMS-<AREA>-<nnn>`. Tests, code comments and later changes reference the ID. An ID is never reused for another rule.
+- **DMS-NORM-003** Absolute words (always, every, never, only) hold within the scope the rule names, else within its section. An absolute rule has no exception unless an exception row exists (section 9).
+- **DMS-NORM-004** A numeric requirement states its unit and, where it is measured, the measurement condition. Tolerances are named constants in the owning test.
+
+### 2.2 Precedence
+
+- **DMS-PREC-001** When rules conflict, the higher level wins:
+  1. Security boundaries, functional safety (DMS-SAFE-001) and the accessibility minimum (7.2).
+  2. Global invariants: DMS-DESIGN-001, tokens (section 3), shell (section 4), themes (section 6), CSS ownership (section 8).
+  3. Component contracts (section 5). They refine a global invariant and MUST NOT contradict it.
+  4. Page composition rules (section 8).
+  5. Implementation, tests and code comments. They are evidence, not norms.
+
+  An exception row (section 9) modifies only the rule it names and only within its scope; it does not change the order above. Level 1 rules have no exceptions (DMS-EXC-003).
+- **DMS-PREC-002** A conflict is resolved in the same change by correcting the lower item or adding an exception row. Existing code or a passing test is never a reason to keep a contradiction.
+
+### 2.3 Core rules
+
+**DMS-DESIGN-001 – Global Component Consistency**
+Every shared UI component MUST derive its visual properties from the central design tokens and its documented component variant.
+Page-specific styles MUST NOT override shared typography, spacing, color, border, radius, shadow or control dimensions.
+Intentional differences MUST be implemented as reusable, named component variants.
+
+- **DMS-EXT-001** No parallel design system. A new page or fragment uses the existing shell (`layout/page.html` or `layout/auth.html`), the macros of `components/ui.html` and the components of section 5. It MUST NOT introduce its own palette, type scale, spacing scale, control dimensions or a restyled copy of a shared component.
+- **DMS-EXT-002** Reuse first. An existing component and variant is used where it fits; a new variant follows DMS-VAR-002.
+- **DMS-EXT-003** New presentation goes into the owning stylesheet (section 8), never into an inline `style` attribute or a `<style>` block.
+- **DMS-EXT-004** When a component is migrated to the shared definition, the obsolete local rules for it are removed in the same change. Adding a central rule while the old override stays is incomplete.
+- **DMS-SAFE-001** Functional safety. A design change MUST preserve the DOM hooks that scripts and tests address (`data-*` attributes, IDs), API contracts, Jinja macro signatures, HTMX attributes and targets, form field names and contracts, dialog behaviour (native `<dialog>`, `data-dialog-open`, `data-dialog-close`, `data-backdrop-close`, `data-reset-on-close`), navigation, dashboard GridStack behaviour and saved layouts, data flows, ARIA semantics (roles, names, labels, live regions, focus order) and all other observable behaviour. Internal markup (wrappers, component classes, the inner structure of a card) MAY change when these contracts hold and the affected tests pass. Accessibility and responsive usability MUST NOT get worse. A functional change is allowed only to fix a demonstrated defect and is documented separately from the design change.
+- **DMS-DOD-001** Definition of done at architecture level: a new page can be built from the existing tokens, components, variants and layout primitives without a new visual special rule. Where it cannot, the missing piece is added to the system under DMS-VAR-002 and this contract, not to the page.
+
+## 3 Design tokens
+
+### 3.1 Token rules
+
+- **DMS-TOK-001** `app/static/css/tokens.css` is the only place that defines colour, typography, spacing, radius, elevation, z-index and control-size values. A page stylesheet MAY define a custom property only for its own technical layout geometry (for example `--tile-chart-min-height` in `tiles.css`), never for a design value (DMS-TOK-006).
+- **DMS-TOK-002** A raw colour value (hex, `rgb()`, named colour other than `transparent` and `currentColor`) appears only in token definitions and in `forced-colors` rules that use system colours.
+- **DMS-TOK-003** Components read semantic tokens named for their role (`--color-action-primary-bg`), never palette tokens named for a hue. Only token definitions read raw values.
+- **DMS-TOK-004** A referenced token MUST be defined. A `var()` fallback MUST NOT stand in for a missing token (the undefined `--radius-2` is a defect). Check: style check DMS-GATE-001.
+- **DMS-TOK-005** A component token that carries a shared meaning aliases the shared token (`--card-padding: var(--space-5)`), it does not repeat the value.
+- **DMS-TOK-006** Adding a token: an agent or developer MAY add a semantic token when the value expresses a role that two or more components share, or a role this contract names. Design values (colour, type, spacing, radius, elevation, control size) always come from tokens. Technical layout geometry that exists only for one element (a chart minimum height, an icon box, a grid track size) MAY stay a local value in the component or page rule. A one-off design value, such as a button padding of its own, is a design deviation and not allowed; a token invented per call site is not allowed either. A new token is listed in this section in the same change.
+- **DMS-TOK-007** `!important` MUST NOT be used except under an exception row (section 9).
+
+### 3.2 Typography scale
+
+All sizes are `rem` tokens on a 16 px root. Font families: `--font-sans` (IBM Plex Sans, body and headings), `--font-mono` (JetBrains Mono). `--font-display` is an alias of `--font-sans` and gets no other value.
+
+| Role | Token | Size | Weight | Line height | Use |
+| --- | --- | --- | --- | --- | --- |
+| Page title | `--font-size-page-title` | 1.75rem (28 px) | 600 | 1.25 | One `h1` per page (`page_heading` macro) |
+| Section title | `--font-size-section-title` | 1.25rem (20 px) | 600 | 1.25 | `h2` of a page section or dialog title |
+| Card title | `--font-size-card-title` | 1rem (16 px) | 600 | 1.25 | Card, tile and panel headings |
+| Body | `--font-size-body` | 1rem (16 px) | 400 | 1.5 | Running text, table cells, form values |
+| Label | `--font-size-label` | 0.875rem (14 px) | 600 | 1.4 | Field labels, table headers, KPI labels |
+| Meta | `--font-size-meta` | 0.875rem (14 px) | 400 | 1.4 | Secondary facts, help text, timestamps |
+| Caption | `--font-size-caption` | 0.8125rem (13 px) | 400 | 1.4 | Subordinate detail only: footers, chart axes. Never status words or badge text |
+| KPI value | `--font-size-kpi` | 2rem (32 px) | 600 | 1.1 | Metric values (5.6) |
+
+- **DMS-TYPE-001** Every `font-size`, `font-weight` and `line-height` in a component or page rule reads a token of this table (weights: `--font-weight-regular` 400, `--font-weight-medium` 500, `--font-weight-semibold` 600, `--font-weight-bold` 700; line heights: `--line-height-body`, `--line-height-heading`, `--line-height-tight`, `--line-height-display` 1.1 for the KPI value only). `inherit` and `1em` relative to the parent are allowed. The sizes are binding.
+- **DMS-TYPE-002** Text smaller than the caption size MUST NOT be used. Caption size is used only for information that is subordinate to a neighbouring element; content a user must read to act (status words, form help, error text, table data) uses meta size or larger.
+- **DMS-TYPE-003** Monospace (`--font-mono`, utility `u-mono`, `.log-lines`, `.ui-diff`) is used only for technical data: log lines, file paths, hashes, identifiers, mail addresses in technical lists, configuration values and code. Labels, headings and prose never use it.
+- **DMS-TYPE-004** Numbers that are compared in columns or KPIs use `font-variant-numeric: tabular-nums`.
+- **DMS-TYPE-005** Headings use letter spacing only through the heading rule of the Base section; a page MUST NOT set its own heading letter spacing or text transform. Upper-case eyebrow text is a named variant (`ui-eyebrow`), not a page rule.
+
+### 3.3 Spacing and density
+
+The spacing scale is `--space-1` 4 px, `--space-2` 8 px, `--space-3` 12 px, `--space-4` 16 px, `--space-5` 24 px, `--space-6` 32 px, `--space-7` 48 px. It is binding; no other spacing value is used for margin, padding or gap.
+
+| Role | Token | Value | Binding |
+| --- | --- | --- | --- |
+| Inner detail (icon to label, badge padding) | `--space-1`, `--space-2` | 4, 8 px | MUST |
+| Component internals (field label to control, control gap, table cell) | `--space-3`, `--space-4` | 12, 16 px | MUST |
+| Card padding, default density | `--card-padding` | `--space-5` (24 px) | MUST for the default card variant |
+| Card padding, compact density | `--card-padding-compact` | `--space-4` (16 px) | MUST for `ui-card-compact` |
+| Gap between cards in a grid | `--grid-gap` | `--space-4` (16 px) | SHOULD |
+| Gap between page sections | `--section-gap` | `--space-6` (32 px) | SHOULD |
+
+- **DMS-SPACE-001** Margin, padding and gap read a spacing token or `0`. Literal lengths are allowed only for borders, outlines and geometry that is not spacing (an icon box, a chart minimum height).
+- **DMS-SPACE-002** Two densities exist: default (forms, settings, onboarding, detail views) and compact (dashboard tiles, overview cards, queue figures, table row actions). Density is chosen by a variant class, never by a page selector.
+- **DMS-SPACE-003** Vertical rhythm: a page is a stack of sections separated by `--section-gap`; inside a section, blocks are separated by `--space-4`; a field and its help or error text by `--space-1` to `--space-2`.
+
+### 3.4 Component sizes and radii
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--control-height-compact` | 2.25rem (36 px) | Compact controls (`ui-button-compact`, `ui-input-compact`, segmented options) |
+| `--control-height` | 2.75rem (44 px) | Default controls |
+| `--control-height-large` | 3rem (48 px) | Large controls (`ui-button-large`, `ui-input-large`), auth forms |
+| `--target-min` | 2.75rem (44 px) | Minimum pointer target on coarse pointers |
+| `--radius-sm` | 0.375rem (6 px) | Badges, small inline elements |
+| `--radius-md` | 0.5rem (8 px) | Controls, notifications, segmented controls |
+| `--radius-lg` | 0.75rem (12 px) | Cards, tiles, dialogs, popovers |
+| `--radius-pill` | 999px | Pills and status badges |
+
+- **DMS-SIZE-001** Control height comes from the component variant only. A container (table, dialog, form, page) MUST NOT change the height, padding or font size of a control inside it.
+- **DMS-SIZE-002** Under `(pointer: coarse)` every interactive control has at least `--target-min` in both dimensions, compact variants included. The shared component rule implements this once.
+- **DMS-SIZE-003** A radius reads one of the radius tokens. The values are binding.
+- **DMS-SIZE-004** On every pointer type an interactive target is at least 24 x 24 CSS px, or has equivalent spacing, unless it is an inline link in a sentence (WCAG 2.5.8); DMS-SIZE-002 sets the larger minimum for coarse pointers. Check: target-size measurement of the shared controls (DMS-MEAS-002) in `tests/layout/browser/responsive.spec.mjs`, with and without `hasTouch` (to add).
+
+### 3.5 Surface and colour hierarchy
+
+| Role | Token | Light guideline value | Rule |
+| --- | --- | --- | --- |
+| Canvas (page background) | `--color-canvas` | `#F8FAFC` | Behind everything |
+| Surface (cards, dialogs, popovers, tables) | `--color-surface` | `#FFFFFF` | One level above canvas |
+| Muted surface (table header, hover, secondary areas) | `--color-surface-muted` | `#F1F5F9` | Never for primary content frames |
+| Navigation surface | `--color-sidebar` | `#FFFFFF` or a very light slate | Same token family as content, no dark rail in light theme |
+| Active navigation item | `--color-sidebar-active`, `--color-sidebar-active-text` | `#DBEAFE`, `#1D4ED8` | Background plus text; `aria-current` carries the state |
+| Primary text | `--color-text` | `#0F172A` | |
+| Secondary text | `--color-text-muted` | `#475569` | |
+| Subtle border (cards, dividers, table rules) | `--color-divider` | `#E2E8F0` | Structure only |
+| Control boundary (inputs, checkboxes, segmented controls) | `--color-border` | value that meets 3:1 | Identifies an operable control |
+| Primary action, links, focus | `--color-action-primary-bg`, `--color-focus` | `#1D4ED8` | |
+| Status (success, warning, danger, info, neutral, pending, disabled) | `--color-<status>-bg`, `--color-<status>-fg` | per token | Status only (DMS-PRIN-003) |
+
+- **DMS-COLOR-001** The roles and tokens of this table are binding. The light values are guideline values. Dark theme values are defined per token (6.1).
+- **DMS-COLOR-002** Card frames, dividers and table rules use `--color-divider`. `--color-border` is reserved for control boundaries that must reach 3:1 against the adjacent surface (DMS-A11Y-001). `--color-border-strong` exists only while it carries a distinct role; two tokens with one role and one value are merged.
+- **DMS-COLOR-003** Bootstrap theme variables (`--bs-*`) that a used Bootstrap component reads are mapped from DMS tokens in the Components section of `components.css` (as `.ju-tabs` maps `--bs-nav-pills-*`). A page MUST NOT map them. `base.css` maps `--bs-secondary-color` to `--color-text-muted`, because Bootstrap's `.text-muted` is `!important` and would otherwise bypass the tokens; `base.css` also resets Bootstrap's floated `legend` to the label type.
+
+### 3.6 Elevation and layering
+
+- **DMS-ELEV-001** Two elevation levels exist: `--shadow-panel` (cards, tiles, tables) and `--shadow-overlay` (dialogs, popovers, menus). A third level needs a change of this rule. A component MUST NOT write its own shadow.
+- **DMS-ELEV-002** Stacking uses the z-index tokens `--z-raised` (in-content handles above siblings), `--z-dropdown` (listboxes and popovers anchored in content), `--z-sticky` (sticky topbar) and `--z-skip-link` (the focused skip link). A literal `z-index` MUST NOT appear outside `tokens.css`. Native modal dialogs use the browser top layer and set no z-index.
+- **DMS-ELEV-003** Overlays (`dialog`, popover, listbox) keep within the viewport: `max-inline-size` and `max-block-size` derived from the viewport, internal scrolling of the body, header and actions reachable.
+- **DMS-ELEV-004** The z-index tokens form one ordered scale: `--z-raised` < `--z-dropdown` < `--z-sticky` < `--z-skip-link`. A new layer is a new token placed in that scale in the same change, never a literal number. The skip link, when focused, is above every other layer. Check: token-order assertion in `tests/layout/test_templates.py` (token checks, DMS-GATE-001).
+- **DMS-ELEV-005** An anchored overlay (listbox, popover, tooltip) MUST NOT be clipped by an ancestor: a card, table wrapper or form panel that hosts one does not set `overflow: hidden` or a clipping `contain` on the path to it. Where a scroll container is unavoidable, the overlay renders inside the viewport (top layer or fixed positioning). Check: Playwright case in `tests/layout/browser/forms.spec.mjs` that opens the mailbox combobox listbox in a card at 320 px and 1280 px and asserts it is fully visible and operable (to add).
+
+## 4 Application shell
+
+The shell is defined in `base.html` (head, stylesheet order, sidebar, topbar, main, footer) and `layout/shell.html`, `layout/page.html`, `layout/navigation.html`, `layout/pending.html`; auth pages use `layout/auth.html`.
+
+- **DMS-SHELL-001** Signed-in pages render inside `.app-shell`: sidebar (`.app-sidebar`, navigation `.app-nav`), main column (`.app-main` with `.app-topbar` and `main#main-content.page-content`) and the footer row `.app-footer`. A page MUST NOT add a second navigation pattern, topbar or footer.
+- **DMS-SHELL-002** Scroll architecture: on screens wider than 48rem the document does not scroll; the content region (`main.page-content`) scrolls and the footer is an ordinary row of the flex body. At 48rem and narrower the sidebar stacks above the content and the shell owns scrolling with a sticky topbar. Both behaviours are owned by `layout.css`. A page MUST NOT change `overflow`, `height` or `position` of shell elements.
+- **DMS-SHELL-003** Content width is limited by `--content-max-width`. Wide data (tables, logs, diffs) scrolls inside its own container (`.table-wrap`, `.log-lines`), never the page horizontally.
+- **DMS-SHELL-004** The sidebar uses navigation tokens of 3.5 in both themes. The active entry is marked with `aria-current="page"`, the active-item tokens and a semibold label (a second cue besides colour). Below 48rem the navigation collapses behind the `[data-nav-toggle]` button, which keeps `aria-expanded` in sync.
+- **DMS-SHELL-005** Page header anatomy: `page_heading` macro, one `h1`, optional description (`.page-heading p`, meta size) and an actions group (`.page-actions`). Actions wrap below the title on narrow widths and never overlap it.
+- **DMS-SHELL-006** Auth pages (`.auth-main`, `.auth-card`) keep their standalone, centred layout and use the shared tokens, the large control variant and the theme toggle macro.
+
+### 4.1 Scroll ownership
+
+- **DMS-SCROLL-001** Scroll ownership is an observable guarantee, not a mechanism. With the pointer over page content, wheel, touch and keyboard (Space, PageDown, End) scroll the owner named in DMS-SHELL-002 and no other element; the first and the last content element can be brought fully into view; the footer and the sticky topbar never cover them. The mechanism (flex chain, `min-height: 0`, `overflow`) is free. Check: `tests/layout/browser/shell-layout.spec.mjs`, once per shell mode (above and at 48rem and narrower).
+- **DMS-SCROLL-002** Inner vertical scroll regions are limited to bounded content that is meant to scroll (log lines, diffs, a listbox, a dialog body, a list with its own maximum height). Wide data scrolls horizontally in its own container (DMS-SHELL-003). Vertical regions MUST NOT nest. An ordinary card has no inner vertical scroll; its content makes it grow. Check: shell-layout.spec.mjs walks every shared-layout page and fails on a vertical scroll container inside another one or on a card body that scrolls without a named region class (to add).
+- **DMS-SCROLL-003** An inner vertical region sets `overscroll-behavior: contain` (a horizontal one `overscroll-behavior-x: contain`) so that reaching its end does not scroll the owner behind it. A scroll region without focusable content is reachable by keyboard (`tabindex="0"`) and has an accessible name. Check: static check in `tests/layout/test_templates.py` for the declaration; keyboard reach in `tests/layout/browser/keyboard.spec.mjs` (to add).
+- **DMS-SCROLL-004** While a modal dialog is open, the page behind it does not scroll by wheel, touch or keyboard, and closing it restores the scroll position the owner had when it opened. The mechanism (`html:has(dialog:modal)`, DMS-MODAL-003) is not the proof: the check records the owner's scroll position, attempts the three gestures over the dialog, closes it and asserts the position unchanged. A check that asserts a class or a style alone proves nothing. Check: `tests/layout/browser/dialog.spec.mjs` (to add; iOS Safari is manual acceptance under DMS-EVID-003).
+- **DMS-SCROLL-005** A dynamic update (HTMX swap, live refresh, filter) of a region does not change the scroll position of the region the user is reading and does not move focus. Content whose value did not change is not rewritten, because a rewrite repeats a live-region announcement. After a structural swap the visible anchor is kept as far as possible and focus moves to the logically matching element, else to the nearest stable ancestor control. Check: `tests/js/live.test.mjs` (unchanged answer writes nothing) and a Playwright case in `tests/layout/browser/dashboard.spec.mjs` (scroll position and focus across a live refresh, to add).
+
+- **DMS-SCROLL-006** Registry of permitted scroll regions. A region scrolls only when it has a row in this table; a new region adds its row in the same change (DMS-CHG-001) and meets DMS-SCROLL-002 and DMS-SCROLL-003. The table records what the code does today; a state other than "implemented" is a gap, not a covered rule. Owner: the stylesheet named in the row. Check: a static scan of `overflow`, `overflow-x` and `overflow-y` values `auto` or `scroll` in `app/static/css/*.css` against the selectors of this table (automatable now, to add to `tests/layout/test_templates.py`); the runtime walk of DMS-SCROLL-002 in `shell-layout.spec.mjs` (to add).
+
+| Region | Axis | Selector and owner | Name and keyboard | State |
+| --- | --- | --- | --- | --- |
+| Content owner, wider than 48rem | y | `main.page-content` inside `body:has(> .app-footer)`, `layout.css` | holds focusable content | implemented |
+| Shell owner, 48rem and narrower | y | `.app-shell`, `layout.css` | holds focusable content | implemented |
+| Sidebar navigation | y | `.app-sidebar`, `layout.css`; scrolls only when the navigation is taller than the shell | holds links | implemented |
+| Table wrapper | x | `.table-wrap`, `components.css` (Tables) | `role="region"`, `aria-label`, `tabindex="0"` from the `table` and `grid` macros | implemented; `overscroll-behavior-x: contain` |
+| Tab strip and tab row | x | `.ju-tabs`, `.ui-tab-row`, `components.css` (Tabs) | holds tab buttons | implemented |
+| Dialog body | y | `.ui-modal-body`, `components.css` (Dialogs); `.ui-modal` is `overflow: hidden` with `max-height: min(85dvh, 52rem)`, so header and footer stay in view | holds controls | implemented |
+| Pending-changes popover | y | `.pending-popover` (inline `max-height` and `overflow-y` set by `ui.js`), `layout.css`; `.pending-change-list` does not scroll | holds links | implemented |
+| Domain listbox | y | `.mailbox-domain-list` (`max-height: 14rem`), `mailbox-create.css` | combobox with `aria-activedescendant` (`mailbox-create.js`) | implemented |
+| Legacy chart frame | x, y | `.ui-chart`, `components.css` (Cards, `chart` macro) | `role="img"` | defined with `overscroll-behavior: contain`, no template uses the macro |
+| Log and diff lines | y | none: `.log-lines` wraps (`pre-wrap`) and does not scroll | not applicable | permitted by DMS-SCROLL-002, not implemented |
+
+- **DMS-SCROLL-007** One vertical owner per context. On the page the owner is the content region or the shell (DMS-SHELL-002). While a modal dialog is open it is the only vertical owner: the page owners are locked (DMS-SCROLL-010) and the dialog has at most one vertical scroll region, either the dialog element or its body, never both. An anchored overlay (listbox, popover) scrolls on its own only when its content exceeds its maximum height. Owner: `components.css` (Dialogs) and `layout.css`. Check: the runtime walk of DMS-SCROLL-002 and `dialog.spec.mjs` (to add); no check yet for the single region per dialog.
+- **DMS-SCROLL-008** Programmatic scrolling (`scrollIntoView`, scroll after a swap) uses `block: "nearest"` so that only the nearest owner moves and a visible element does not jump; smooth scrolling is off under `prefers-reduced-motion` (DMS-MOTION-001). Owner: `ui.js`, `ui-tabs.js`, `mailbox-create.js`, `onboarding.js`. Check: a static scan of `app/static/js/*.js` for `scrollIntoView` without `block: "nearest"` (automatable now, to add to `tests/layout/test_templates.py`).
+- **DMS-SCROLL-009** Overscroll. Both page owners (`main.page-content` and `.app-shell`) set `overscroll-behavior-y: contain`; every other vertical region follows DMS-SCROLL-003. The contract claims no suppression of the iOS Safari rubber band or pull-to-refresh: that is a device claim (DMS-EVID-006). Owner: `layout.css`. Check: static check of the declaration on both owners (automatable now, to add); behaviour on iOS is E-IOS manual with no record.
+- **DMS-SCROLL-010** Scroll lock behind a modal. The lock is declarative: while `dialog:modal` matches, `html`, `.page-content` and `.app-shell` are `overflow: hidden`; no script sets `position: fixed` on the body or stores and restores a scroll offset, and the owner is never removed or re-created while the dialog is open, so its position is kept (DMS-SCROLL-004). The rule is defined once, in `base.css`; the page owners are locked by one rule in `layout.css`. Intended but not proven: that iOS Safari also blocks touch scrolling of the page behind the dialog with this lock; the proof is an E-IOS record (DMS-EVID-006) and none exists. Owner: `base.css` and `layout.css`. Check: `dialog.spec.mjs` for the observable behaviour (DMS-SCROLL-004); the single definition by a static check (to add); iOS manual.
+
+### 4.2 Viewport and mobile browsers
+
+- **DMS-VP-001** Full-height layout uses dynamic viewport units (`dvh`); a bare `100vh` MUST NOT size anything that must fit the visible area, because mobile browser toolbars change it. No layout depends on a fixed pixel offset from the viewport edge. Check: static check in `tests/layout/test_templates.py` (a `vh` length is allowed only as the fallback declaration before a `dvh` declaration of the same property; to add).
+- **DMS-VP-002** The viewport meta tag keeps the default `viewport-fit`. `env(safe-area-inset-*)` appears only as an additive term inside `max()`, `calc()` or `padding` of a fixed or sticky element. Adopting `viewport-fit=cover` is one planned change in which every fixed or sticky element (topbar, footer, dialog, toast) adds the insets, verified on a real device. Check: static check in `tests/layout/test_templates.py` for the meta tag; insets on a device are manual acceptance (DMS-EVID-003).
+- **DMS-VP-003** With the on-screen keyboard open, the focused control stays visible by scrolling its scroll owner (the content region, the shell or the dialog body); the footer MAY be covered. The Visual Viewport API MUST NOT be used unless a failure is reproduced on a device and recorded with device, OS, browser version and result; the script then handles only that case and its comment names the record. Check: manual acceptance on an iPhone (focus a field in the lowest form, in a dialog and at 320 px; DMS-EVID-003); Playwright cannot show it.
+- **DMS-VP-004** In landscape on a short viewport (640x360 CSS px) every page and every dialog keeps all content and actions reachable: the dialog body scrolls inside the dialog, the sticky topbar does not hide focused or last content (DMS-FOCUS-002), and nothing is cut off. Check: the separate landscape check of DMS-GATE-004 (`tests/layout/browser/responsive.spec.mjs`, to add).
+- **DMS-VP-005** Text inputs, selects and textareas render at least `--font-size-body` (16 px) on every viewport, so that iOS Safari does not zoom the page on focus. Check: computed font size of every field in `tests/layout/browser/forms.spec.mjs` (to add).
+
+- **DMS-VP-006** Registry of viewport-pinned elements. An element that is `fixed`, `sticky` or placed at a viewport edge has a row here, takes its stacking from the z-index tokens (DMS-ELEV-002) and handles insets under DMS-VP-002. A new pinned element adds its row in the same change. An element at the bottom edge additionally needs an E-IOS record for the on-screen keyboard (DMS-VP-003) before it is added. Native modal dialogs use the top layer and are not listed. Owner: `layout.css`, `base.css` and `utilities.css`. Check: a static scan of `position: fixed` and `position: sticky` in `app/static/css/*.css` against this table (automatable now, to add to `tests/layout/test_templates.py`); no check for insets on a device (E-IOS, DMS-VP-002).
+
+| Element | Positioning | Z layer | Insets today |
+| --- | --- | --- | --- |
+| Skip link `.u-visually-hidden:focus` (`utilities.css`) | `fixed` while focused | `--z-skip-link` | none |
+| Topbar `.app-topbar` (`layout.css`) | `sticky` in the shell owner; `static` at 48rem and narrower when the viewport is 30rem high or lower; at 48rem and narrower the shell reserves `scroll-padding-top` of 2.25 topbar heights for the wrapped bar | `--z-sticky` | none |
+| Sidebar `.app-sidebar` (`layout.css`) | `sticky`, `100dvh` in the base rule; `static` in the signed-in shell | none | none |
+| Footer `.app-footer` (`layout.css`) | ordinary row at the bottom of the body flex column | none | adds `env(safe-area-inset-bottom)` to its padding (zero without `viewport-fit=cover`) |
+| Setup progress rail `.wizard-progress` | `sticky` at `top: 0` inside the content owner, wider than 48rem | none | none |
+| Pending popover, domain listbox popup | absolute, anchored to their control | `--z-dropdown` | none |
+| Dashboard grips | absolute inside a tile, edit mode only | `--z-raised` | none |
+| Login layout `.login-page .auth-main` (`login.css`) | full-height block, not pinned | none | `max()` with all four insets |
+
+## 5 Shared components
+
+### 5.1 Variant naming and variant rules
+
+- **DMS-VAR-001** Class naming: `ui-<component>` for the component, `ui-<component>-<variant>` for a variant and `ui-<component>-<part>` for a part, with single hyphens and full lower-case words. Existing examples: `ui-button-primary`, `ui-button-danger`, `ui-button-icon`, `ui-modal-form`, `ui-notification-error`, `ui-status-success`, `ui-modal-header`. Size variants are `-compact` and `-large`; the default size has no class. BEM double-hyphen modifiers (`--compact`) and abbreviations (`-sm`, `-lg`) are not used. The variant and part names of each component are the ones listed in this section; a class not listed is neither.
+- **DMS-VAR-002** A new variant is justified only when the difference is intentional, reusable (two or more uses, or one use of a role this contract names) and cannot be expressed by an existing variant or by composing existing variants. A variant that differs from an existing one only by a value the existing one could adopt is not added; the existing one is used or changed. A new variant is listed in this section, implemented in the component's section of `components.css` and covered by its check in the same change. An agent MAY add a variant under this rule; it MUST NOT add one to make a single page look different.
+- **DMS-VAR-003** Variants on two axes compose: intent or emphasis (`primary`, `secondary`, `danger`, `ghost`) and size (`compact`, `large`). One class per axis at most.
+- Existing classes outside the `ui-` prefix (`panel`, `table-wrap`, `chart-panel`, `diff-panel`, `form-panel`, `ju-tabs`, `key-value`, `empty-state`, `page-heading`, `tile`) stay where scripts, tests or macros address them (DMS-SAFE-001). They are members of the component family named in this section and get their visual definition only from that component's selector group.
+
+### 5.2 Component catalogue
+
+| Component | Classes (component, parts) | Variants | Macro or template | Owner section in `components.css` |
+| --- | --- | --- | --- | --- |
+| Button | `ui-button` (a pending label adds `ui-request-button` with parts `ui-request-label`, `ui-request-pending`), `ui-icon-button` | `-primary`, `-secondary`, `-danger`, `-ghost`, `-icon`; `-compact`, `-large` | `button`, `stage_button`, `link_button`, `icon_link`, `dialog_open` | Buttons |
+| Field | `ui-field`, `ui-input`, `ui-select`, `ui-textarea`, `ui-check`, `ui-checkbox` | `-compact`, `-large` on `ui-input` and `ui-select` | `field`, `select_field`, `textarea_field`, `checkbox`, `form`, `hx_form` | Fields |
+| Card | `ui-card` (family: `panel`, `table-wrap`, `chart-panel`, `diff-panel`, `form-panel`, `tile`, overview cards, queue figures), parts `-header`, `-title`, `-body`, `-footer` | `-compact`, `-accent`, `-form` | `tile.card`, `chart`, `diff`, `grid`, page templates | Cards |
+| Metric (KPI) | `ui-metric`, parts `-label`, `-value`, `-note` | `-unknown` | `tile.metric_value`, queue figures | Metrics |
+| Table | `ui-table` inside `table-wrap` | none; row actions use `ui-button-compact` | `table`, `grid` | Tables |
+| Status badge | `ui-status` | `-success`, `-warning`, `-danger`, `-info`, `-neutral` | `status_badge`, `service_state`, `capability` | Status |
+| Notification (alert) | `ui-notification`, parts `-title`, `-text` | `-info`, `-success`, `-warning`, `-error` | `notice`, `problem_panel`, `unsupported` | Notifications |
+| Segmented control | `ui-segmented`, part `-option` | `-compact` | dashboard chart range buttons | Segmented controls |
+| Tabs | `ju-tabs` (Bootstrap `nav nav-pills`), `ui-tab-*` parts | none | `tabs`, `tab_panel`; `ui-tabs.js` | Tabs |
+| Dialog | `ui-modal` (native `<dialog>`), parts `-header`, `-body`, `-footer` | intent `-form`, `-confirm`, `-critical`, `-info`; size `-compact`, `-wide` | `modal`, `dialog`, `form_dialog` | Dialogs |
+| Disclosure | `ui-disclosure` (native `<details>`) | none | page templates | Disclosures |
+| Empty state | `empty-state` | none | `grid`, `diff` | Cards |
+| Diff | `diff-panel`, `ui-diff` | none | `diff` | Charts and diffs |
+| Chart | `chart-panel`, `ui-chart`, `ui-chart-alt`, `tile-chart-frame`, canvas with `role="img"` | none | `chart`, `tile.chart_body` | Cards (frame), `tiles.css` (dashboard tile geometry) |
+| Pending changes popover | `topbar-pending`, `pending-popover` | none | `layout/pending.html`; `ui.js` | `layout.css` (Shell) |
+| Theme toggle | `[data-theme-toggle]` button | none | `theme_toggle`; `theme.js` | `layout.css` (Shell) |
+
+### 5.3 Buttons
+
+- **DMS-BTN-001** Height: default `--control-height`, `ui-button-compact` `--control-height-compact`, `ui-button-large` `--control-height-large`. Padding, radius (`--radius-md`), font (body size, medium weight) and icon gap are identical for every emphasis variant of one size.
+- **DMS-BTN-002** Emphasis: default (neutral surface, control boundary), `-primary` (primary action tokens), `-secondary` (muted surface), `-danger` (danger tokens, destructive actions only), `-ghost` (transparent, toolbar and quiet actions). A view SHOULD show at most one primary button per action group.
+- **DMS-BTN-003** Buttons in table rows use `ui-button-compact`. The selector `.ui-table td .ui-button` MUST NOT set dimensions.
+- **DMS-BTN-004** A request button (`ui-request-button`) keeps its label and pending label pair; the pending state is announced through its `role="status"` part and the button is disabled by HTMX `hx-disabled-elt` during the request.
+
+### 5.4 Fields and forms
+
+- **DMS-FORM-001** Field anatomy: visible `<label for>` (label size), control, optional help text (meta size, linked with `aria-describedby`), optional error text below the control (danger foreground, linked, `aria-invalid="true"` on the control). A placeholder never replaces a label. The `field` family of macros produces this anatomy.
+- **DMS-FORM-002** Control heights follow DMS-SIZE-001. The auth forms use `ui-input-large` and `ui-button-large`; a page selector such as `.login-form .ui-input` MUST NOT set control dimensions.
+- **DMS-FORM-003** A form's notice region (`#<form-id>-notice`, `[data-form-error]`) uses the notification component.
+
+### 5.5 Cards
+
+- **DMS-CARD-001** Frame: every member of the card family shares one frame definition: `--color-surface`, 1 px `--color-divider` border, `--radius-lg`, `--shadow-panel`. The frame is declared once in the Cards section of `components.css`; legacy class names MAY be listed in its selector group. No other file defines a card frame, card background, card border or card radius. The shared frame is a visual surface only: the content structure and paddings are component-specific (a table, a chart or a queue figure need not share the inner structure or padding of a form card, DMS-CARD-002 and DMS-CARD-003 apply per component).
+- **DMS-CARD-002** Variants: default (`--card-padding`, 24 px) for forms, settings and detail content; `ui-card-compact` (`--card-padding-compact`, 16 px) for dashboard tiles, overview cards and queue figures; `ui-card-accent` adds a status edge on the inline-start side whose colour comes from a status `-fg` token, for state summaries. The emphasised total in the queue figures uses `ui-card-accent` or a metric variant, not a thicker border.
+  `ui-card-form` limits a simple form workspace to 42rem, capped at its container width, without changing its frame or padding. Panels containing result tables retain their available width.
+- **DMS-CARD-003** Anatomy: optional header (card title and optional status badge and actions in one row that wraps), body, optional footer. A long title wraps; it never pushes actions out of the card.
+- **DMS-CARD-004** Content: a body shows its content, an empty state or an error state; no empty frame remains. Cards in one grid row SHOULD share their height; stacked cards keep their natural height. Dashboard tiles follow the GridStack sizing of `tiles.css` and the viewport-fit criteria in `tests/README.md`.
+- **DMS-CARD-005** Cards SHOULD have no collapse handle in the header: a collapsible header hides the title and actions that identify the card, and the dashboard already offers GridStack widget management for showing and hiding tiles. Hidden content inside a card uses the disclosure component (`ui-disclosure`, native `<details>`), placed in the body. A deviation states its reason in the change (DMS-NORM-001).
+
+### 5.6 Metrics (KPI)
+
+- **DMS-KPI-001** A metric is label (label size), value (`--font-size-kpi`, tabular numbers) and optional note (meta size). `.tile-value` and `.queue-figure-value` use this one definition (both carry `ui-metric-value`); a page MUST NOT set its own KPI size or weight.
+- **DMS-KPI-002** An unknown or unavailable value shows a word (*Unknown*, *Unavailable*), never a fabricated zero; the state is distinguishable without colour. The metric then carries `ui-metric-unknown`, which shows the word muted and italic at the KPI size; a page sets no own style for it.
+
+### 5.7 Tables
+
+- **DMS-TABLE-001** A table is `ui-table` inside `table-wrap`, with a caption, `th` headers (label size, muted surface) and its own empty state. Rules use `--color-divider`. Cell padding uses `--space-3`; the table scrolls horizontally inside `table-wrap`.
+- **DMS-TABLE-002** Anatomy of the data table, as the `table` and `grid` macros render it: `div.table-wrap` (`role="region"`, `aria-label` of the caption, `tabindex="0"`) containing `table.ui-table` with a `caption`, a `thead` of `th scope="col"`, and a `tbody`. A row header is `th scope="row"`. Row actions are `ui-button-compact` (DMS-BTN-003). Below 48rem the table keeps `min-width: 40rem` so the wrapper scrolls horizontally instead of crushing the columns. A caption that duplicates a heading directly above is clipped visually and stays the accessible name. Owner: `components.css` (Tables) and `components/ui.html`. Check: markup contract in `tests/layout/test_macros.py`; horizontal containment at 320 px in `tests/layout/browser/responsive.spec.mjs`.
+- **DMS-TABLE-003** States of a data table. Empty: one row whose single cell spans every column and holds an `empty-state` message that names what is missing (the `empty` argument of `grid`, `empty_message` of `table`). Error or unavailable data is a notification above the table (DMS-NOTE-001), never an empty table that reads as "no entries". There is no loading state: tables are server-rendered and replaced as a whole by HTMX. Owner: `components.css` (Tables, Notifications) and the page templates. Check: `tests/layout/test_macros.py` for the empty row; no check yet for the error-versus-empty distinction on each page.
+- **DMS-TABLE-004** Data in cells. Numeric columns use tabular numbers (DMS-TYPE-004); technical values use the mono type (DMS-TYPE-003); a long value wraps (`overflow-wrap: anywhere`, DMS-RESP-004) or sits behind a `ui-disclosure` in the cell (as the log table does for lines over 120 characters). Header labels use label size. Owner: `components.css` (Tables). Check: static check of the header font-size token (automatable now; the header uses `--font-size-label`); tabular numbers by review (manual).
+- **DMS-TABLE-005** Intended, not implemented: sortable columns, row selection, sticky header, column resizing and client-side filtering. The only data-table features in the code are server-side search and previous/next paging on the log page (links with `hx-get`, "page n of m"). A new feature of this kind changes this contract first (DMS-CHG-001) and follows these minimums: a sort control is a `<button>` inside the `th` with `aria-sort` on the `th` and a visible indicator that does not rely on colour; a selection column uses `ui-checkbox` with a per-row accessible name; the wrapper stays the only scroll region (DMS-SCROLL-006). Owner: `components.css` (Tables). Check: no check yet (no implementation).
+
+### 5.8 Status badges and notifications
+
+- **DMS-STATUS-001** A status badge (`ui-status-<tone>`) shows a word on the tone's `-bg` with its `-fg`, at least 14 px (meta size, `--font-size-meta`), semibold, `--radius-pill`. Its word is always visible. In `forced-colors` it keeps a system-colour border.
+- **DMS-NOTE-001** Every inline alert (info, success, warning, error) uses `ui-notification` with its tone variant: tone `-bg`, tone `-fg` border on the inline-start side or as a 1 px frame, `--radius-md`, `--space-3` / `--space-4` padding, title in semibold. Errors use `role="alert"`, all others `role="status"` (the `notice` macro). No page defines a local alert class.
+
+### 5.9 Segmented control
+
+- **DMS-SEG-001** A group of mutually exclusive toggle buttons (the dashboard chart range buttons, `.tile-range-button`) is `ui-segmented` with `ui-segmented-option` buttons carrying `aria-pressed`. The pressed option uses the primary action tokens; the unpressed uses the muted text on transparent with the control boundary. Focus follows DMS-FOCUS-001.
+
+### 5.10 Tabs
+
+- **DMS-TAB-001** Every tab strip is `ju-tabs` on Bootstrap `nav nav-pills`, behaviour from `ui-tabs.js` and Bootstrap's Tab plugin. Colours are mapped from DMS tokens in the Tabs section. A page MUST NOT style `.nav-link`, `.nav-pills` or `.ju-tabs`.
+  The `ui-tab-subgroup` part sits inside its owning panel, below the primary strip. Its selected tab uses a muted surface, semibold text and an inline-length bottom border; primary tabs retain the filled action colour. Both levels keep the same control height, focus indicator and keyboard behaviour.
+
+### 5.11 Dialogs
+
+- **DMS-MODAL-001** Every dialog is a native `<dialog class="ui-modal">` opened with `showModal()`, with `aria-labelledby` naming its visible `h2` title. Structure: `ui-modal-header` (title, close button `ui-icon-button` with `aria-label`), `ui-modal-body`, `ui-modal-footer` (Cancel or Close plus at most one primary action). The `dialog`, `form_dialog` and `modal` macros produce it.
+- **DMS-MODAL-002** Intent and size are separate axes. Intent: `ui-modal-form` (create, edit, configure), `ui-modal-confirm` (routine confirmation), `ui-modal-critical` (delete, security-relevant change; the consequence is stated in the body and the confirm button is `ui-button-danger`), `ui-modal-info` (information, one Close action). Size: `ui-modal-compact`, default, `ui-modal-wide`, with widths from `--modal-width-compact`, `--modal-width`, `--modal-width-wide`. Header, body and footer padding, title type, border, radius and shadow are the same for every intent and size; a coloured header MUST NOT express intent.
+- **DMS-MODAL-003** Dismissal and focus behaviour stays as implemented in `ui.js` (Escape, close button, `data-backdrop-close` only for untouched forms, `data-reset-on-close`); a design change MUST NOT alter it (DMS-SAFE-001). The page behind an open dialog is inert by the native modal; `html:has(dialog:modal)` prevents background scroll.
+- **DMS-MODAL-004** Page-scoped dialog overrides (for example `.dashboard-widgets .ui-modal-header`) are not allowed; a different dialog layout is an intent or size variant.
+- **DMS-MODAL-005** Focus and the page behind a dialog: when a dialog opens, focus moves into it; while it is open, the page behind it cannot be focused, clicked or reached by keyboard; when it closes, focus returns to the element that opened it while that element is in the DOM and visible, else to `main#main-content`. A proof asserts the observed behaviour; the native `<dialog>` is not assumed. Check: `tests/layout/browser/dialog.spec.mjs` (the existing cases for the page behind the dialog and focus return; the fallback to `main` is to add).
+
+### 5.12 Component states
+
+- **DMS-STATE-001** Every shared interactive component defines each state of this table in light and dark through tokens. A state marked n/a does not apply. A new interactive component adds a row in the same change.
+
+| Component | Default | Hover | Focus | Active / pressed / selected | Disabled | Loading | Error / success |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Button (all emphasis variants) | variant tokens | variant hover token | focus ring | darker variant token | `--color-disabled-*`, no opacity | pending label, `aria-busy`, disabled | n/a |
+| Field | surface, control boundary | boundary unchanged | focus ring | n/a | `--color-disabled-*` | n/a | danger boundary, error text, `aria-invalid`; success n/a |
+| Checkbox | native, `accent-color` primary | n/a | focus ring | checked mark | disabled tokens | n/a | as field |
+| Segmented option | transparent, muted text | muted surface | focus ring | primary tokens, `aria-pressed="true"` | disabled tokens | n/a | n/a |
+| Tab | link colour | muted surface | focus ring | primary fill, `aria-selected` | n/a | n/a | n/a |
+| Navigation item | sidebar text | muted surface | sidebar focus ring | active-item tokens, `aria-current` | n/a | n/a | n/a |
+| Disclosure summary | text | underline | focus ring | open marker | n/a | n/a | n/a |
+| Dialog close button | ghost | muted surface | focus ring | n/a | n/a | n/a | n/a |
+| Theme toggle | ghost | muted surface | focus ring | n/a | disabled while saving | disabled while saving | failure text in `title` and `aria-label` |
+
+### 5.13 Charts
+
+A chart is a drawing on a `canvas` (Chart.js) inside a card-family frame. Its values reach every user through the text alternative, not through the drawing alone.
+
+- **DMS-CHART-001** Every chart has a text alternative that carries the information of the drawing: the canvas has `role="img"` and an `aria-label` naming the chart, and a visible or programmatically associated summary (`data-chart-summary` with `role="status"`, `ui-chart-alt` or a table) states the range, the key values and any gaps. A tooltip is never the only place a value appears. Check: summary logic in `tests/js/dashboard-charts.test.mjs`; presence of the label and summary on each chart in `tests/layout/browser/dashboard.spec.mjs` (to add).
+- **DMS-CHART-002** Pointer inspection does not depend on hover alone. A tooltip opens on hover, on tap and, where the chart offers keyboard inspection, on keyboard focus; the interaction mode inspects the nearest point without requiring the pointer to hit a marker exactly (`interaction: { mode: "index", intersect: false }`), so a touch hit area is not smaller than 24 x 24 CSS px. A chart that offers no keyboard inspection is not a focus stop; its values are in the text alternative (DMS-CHART-001). Check: computed configuration in `tests/js/dashboard-charts.test.mjs`; tap on a point at 390 px in `dashboard.spec.mjs` (to add).
+- **DMS-CHART-003** Missing data is shown as missing. A value that is not available is a gap (`null`), never a fabricated zero (DMS-KPI-002); a real zero stays a zero. A chart without a single valid value collapses to a one-line summary that names the reason instead of an empty plot, and the state does not depend on colour. Check: `tests/js/dashboard-charts.test.mjs` (gap and empty-summary cases).
+- **DMS-CHART-004** Series are not told apart by colour alone. Where more than one series is drawn, each has a second cue that survives greyscale (marker shape, line pattern or a direct label), and a legend entry that is operable is a real button with `aria-pressed`. Status colours are reserved for status (DMS-PRIN-003). Check: configuration assertion in `tests/js/dashboard-charts.test.mjs`; manual acceptance in greyscale for a new multi-series chart.
+- **DMS-CHART-005** Chart colours and text come from tokens read at runtime from the active theme (`getComputedStyle`); chart scripts hold no raw colour value. A series colour reaches 3:1 against the chart surface in both themes, and a theme switch redraws the chart without reload. Canvas text uses `--font-sans` at caption size or larger (DMS-TYPE-002). Check: static scan of `app/static/js/*chart*.js` for raw colour values (to add to `tests/layout/test_templates.py`); theme switch in `tests/layout/browser/responsive.spec.mjs` (to add for a visible chart).
+- **DMS-CHART-006** Drawn data is clipped at the plot area and never covers axes, labels or the card edge, also after a zoom, range change or reset. At 320 px the chart, its range control, legend and tooltip stay inside the card without horizontal page overflow; the chart keeps its minimum height token. Check: Playwright case in `tests/layout/browser/dashboard.spec.mjs` at 320 and 1280 px (to add).
+- **DMS-CHART-007** Chart anatomy, tokens and owner. A dashboard chart is `article.ui-card.tile` > `.tile-body` > `header.ui-card-header.tile-header` (`h3.ui-card-title`) > `.tile-chart[data-chart]` holding the range group (`.tile-range`, `role="group"`, `aria-label="Time range"`), `.tile-chart-frame` with the `canvas` (`role="img"`, `aria-label`) and the summary line (`p.tile-caption[data-chart-summary][role="status"]`). The quota chart is the same frame with a bar chart and a table (`.quota-table`, visually hidden caption) that lists every value. Chart.js draws the legend below the plot. Tokens read at runtime: `--font-sans`, `--color-text-muted` (text), `--color-divider` (grid), `--color-action-primary-bg` and `--color-warning-fg` as series colours (`SERIES_COLORS` in `dashboard-charts.js`), `--tile-chart-min-height` (frame geometry, local in `tiles.css`). Owner: `tiles.css` (frame and geometry), `dashboard-charts.js` and `quota-usage-chart.js` (behaviour), `components/tile.html` and `components/quota_usage.html` (markup). The legacy `chart` macro and `.ui-chart` of `components.css` are defined and used by no page. Check: the `chart tile` cases of `tests/layout/browser/dashboard.spec.mjs`, `tests/layout/browser/quota-usage.spec.mjs` and `tests/js/dashboard-charts.test.mjs`.
+- **DMS-CHART-008** Chart states and the range switch. States: loading (summary "Loading data."), available, with gaps (DMS-CHART-003), no valid value (the frame is hidden through `[data-chart-empty]` and the summary names the reason), load failure (the summary says the series could not be loaded and is retried automatically; the previous drawing stays), and unavailable (the tile shows `.tile-placeholder` with an icon and the reason instead of a chart). The range switch is a group of five mutually exclusive buttons (24 h, 7 d, 30 d, 90 d, 1 y) with `aria-pressed`; the chosen range survives a refresh of the tile; a range change updates the same chart instance without reloading the canvas. The range buttons are `ui-segmented-option` buttons in a `ui-segmented` group (DMS-SEG-001) and keep `.tile-range-button` as their script hook. Owner: `tiles.css`, `dashboard-charts.js`. Check: `tests/layout/browser/dashboard.spec.mjs` (gap, empty, range selector cases) and `tests/js/dashboard-charts.test.mjs`; no check yet for the load-failure state.
+
+### 5.14 Dashboard and tiles
+
+The dashboard has a fixed part and an optional part. Operators scan the fixed part; the optional part is arranged per user.
+
+- **DMS-DASH-001** Anatomy. In order: `page_heading` with the layout toolbar (`.dashboard-toolbar`, `role="group"`), the overview (`#dashboard-overview`: status band `.overview-status` with a state word, a state dot and one next action; four core cards `.overview-cards`; a gaps list `.overview-gaps` when data is missing) and the optional detail tiles (`#dashboard-grid`, GridStack, hidden by default). The status band, the core cards and the heading are fixed and are never part of the GridStack arrangement. The overview refreshes itself through HTMX (`hx-trigger` on the poll, change and live-sync events) and keeps scroll position and focus (DMS-SCROLL-005). Owner: `tiles.css` (page composition), `components/tile.html`, `web/dashboard_body.html`, `web/dashboard_overview.html`. Check: `tests/layout/browser/dashboard.spec.mjs` (Operator overview, overview and tile fragments).
+- **DMS-DASH-002** Core cards. They sit in one auto-fit grid (`.overview-cards`): four columns from 1300 px, two from 640 px, else one. A card is `article.ui-card.ui-card-compact.overview-card` with `aria-labelledby`, a header (title and a quality word), a `dl` of lines and an optional `ui-disclosure` and link. A missing value shows the word *Unknown* (DMS-KPI-002). Status colour is limited to the state dot, the inline-start edge of the band and the value text of a line, always next to a word (DMS-PRIN-002, DMS-PRIN-003). Owner: `tiles.css`. Check: `dashboard.spec.mjs` ("healthy state", "partial state", width cases). The card takes frame, radius and padding from the shared card (DMS-CARD-001); the breakpoints are `81.25rem` (1300 px) and `40rem` (640 px) (DMS-RESP-002).
+- **DMS-DASH-003** Optional tiles. A tile is `article.ui-card.ui-card-compact.tile` with `aria-labelledby`, `data-tile` and `data-tile-state` (`available`, `unavailable`, `simulated`, `unknown`, set by the server). A metric tile shows a value (`.tile-value.ui-metric-value`, `.tile-caption.ui-metric-note`) or a word (`.tile-empty`: *Unknown*, *Not supported*, *Not checked yet*, a reason) and never a fabricated zero; a chart tile follows 5.13. A tile without data shows one line instead of an empty frame (DMS-CARD-004). Metric tiles refresh every 15 seconds through the shared live timer (`live.js`) without moving focus. A hidden tile is not rendered visibly; when no tile is visible and the layout is not being edited, the grid is hidden. Owner: `tiles.css` (geometry and tile typography), `components/tile.html`. Check: `dashboard.spec.mjs` (optional tiles without data, tile geometry through a refresh). The value is a `ui-metric-value` (DMS-KPI-001).
+- **DMS-DASH-004** Grid and edit mode. GridStack runs in float mode on 12 columns with a row height of 224 px (`GRID_COLUMNS`, `CELL_HEIGHT` in `dashboard-layout.js`); width and height are whole columns and rows. Editing is an explicit state: *Edit dashboard* enters it (label *Editing layout*, a `role="status"` region announces changes), *Done* saves the layout with its version (`PUT`, `DELETE` for a reset), *Cancel* and Escape discard it (Escape only when no field and no widgets dialog has focus), *Reset layout* restores the default inside the session until *Done*. A save failure is announced and the draft stays. Pointer drag and resize exist only while the grid is at least 768 px wide (`MIN_POINTER_GRID_WIDTH`); narrower, the grid is one stacked column in document order and fitting never overwrites the saved desktop layout (DMS-RESP-005). Owner: `dashboard-layout.js`, `tiles.css` (`.dashboard-grid*`, exception DMS-EX-001). Check: `tests/js/dashboard-layout.test.mjs` and the `Edit dashboard` cases of `dashboard.spec.mjs`.
+- **DMS-DASH-005** Drag and resize handles. The drag grip (`.dashboard-drag-handle`, top centre, `touch-action: none`) and the resize grip (`.ui-resizable-se`, lower-right corner) are out of flow, so edit controls never change a tile's measured height, and sit on `--z-raised`. Both are pointer-only and `aria-hidden`; they are not focus stops. Size: grip 4 x 1.5 rem and corner 1.5 rem with a fine pointer; `--target-min` under `(pointer: coarse)` (DMS-SIZE-002). Owner: `tiles.css`. Check: `dashboard.spec.mjs` ("grips are touch sized and cover no tile content"); DMS-SIZE-002 on the grips is covered by the same case.
+- **DMS-DASH-006** Keyboard operation. Every pointer action has an equivalent in the widgets dialog (`#dashboard-widgets`): a visibility checkbox, width and height selects and move up and down buttons per tile, each with an accessible name that includes the tile title; the first tile cannot move up and the last cannot move down; focus stays on the control after a move. The dialog follows DMS-MODAL-001 to DMS-MODAL-005. Without GridStack the dialog is the only editor and saves every change at once. Owner: `dashboard-layout.js`, `web/dashboard_arrange.html`. Check: `dashboard.spec.mjs` (keyboard cases of `Edit dashboard`, "without GridStack").
+
+### 5.15 Setup wizard
+
+The setup assistant is a page (`/ui/setup`, `web/onboarding_*.html`), not a modal dialog. It guides a first or interrupted installation through steps; the server decides each state and the page shows it.
+
+- **DMS-WIZ-001** Anatomy. `div.wizard[data-wizard]` holds a progress list (`nav.wizard-progress[aria-label="Setup progress"]` with `ol.wizard-steps`), a status line (`.wizard-status` with a `ui-status-warning` badge *Not production ready*), a notice region and one step card (`section.wizard-card[aria-labelledby="wizard-heading"]`). The card has a header (eyebrow *Step n of m*, `h2#wizard-heading[tabindex="-1"][data-wizard-focus]`, hint), the form (`hx_form`, target `#wizard-step`) and the action row (`.wizard-actions`: one primary action and *Cancel setup* with `hx-confirm`). Views: identity, TLS, baseline profile, recovery package, summary, confirmed, plus *unavailable* and *activation*. Owner: `onboarding.css`, `web/onboarding_*.html`, `onboarding.js`. Check: `tests/layout/browser/onboarding.spec.mjs`.
+- **DMS-WIZ-002** Step states. A step is `data-state="done"`, `"current"` (with `aria-current="step"`) or `"todo"`. The state reaches every user as a word (visually hidden prefix *Done:*, *Current step:*, *Not available yet:*) and as a marker (check mark or number); the colour only reinforces it. Activation stages carry a state word (running, succeeded, failed) in the same way. A failed stage keeps its cause, value and correction visible. Owner: `onboarding.css`. Check: `onboarding.spec.mjs` (stages, failed stage, resume cases); no check yet for the not-colour-only rule on `todo` markers.
+- **DMS-WIZ-003** Layout. Wider than 48rem, the progress list is a rail (15 rem column) that stays sticky at the top of the content owner (DMS-VP-006); narrower, it is a compact strip in which only the current step keeps visible text and the other texts stay in the DOM for assistive technology. Choice cards (TLS mode) use `wizard-choices` of three columns from 48rem. Nothing makes the page scroll horizontally at 320 px. Owner: `onboarding.css`. Check: `onboarding.spec.mjs` ("the summary and progress fit at phone, tablet and desktop widths").
+- **DMS-WIZ-004** Focus and errors. After each step swap focus moves to the step heading (`[data-wizard-focus]`) or to the first invalid field; a refused input is shown as field errors next to the fields, keeps the entries and never echoes a password. Step errors and warnings belong on the notification component (DMS-NOTE-001); focus uses the shared rule (DMS-FOCUS-001). Owner: `onboarding.js`, `onboarding.css`. Check: `onboarding.spec.mjs` ("refuses invalid input with field errors"); no check yet that the focus outline is the shared one.
+- **DMS-WIZ-005** Session and cancel. One administrator holds the session; another sees *Setup is not available* with a deliberate *Take over the session* action; cancelling asks for confirmation and clears the entered data. A failing probe or an unreachable mail server is shown as its own state, never as verified. Owner: `onboarding_step.html`, `onboarding.js`. Check: `onboarding.spec.mjs` ("keeps one active session", "resumes the entered identity").
+
+### 5.16 First-start setup prompt
+
+- **DMS-SETUP-001** The setup prompt is the only first-start dialog: a native `dialog.ui-modal#setup-prompt` titled *New setup detected* (`layout/setup_prompt.html`, `ui.dialog` macro), shown at most once per browser session to a signed-in user while the setup is not complete, and only when no other modal is open. Body: one question. Footer, in this order: *Don't ask me again* (`value="never"`, kept per browser in `localStorage`), *No* (`value="later"`, kept for the browser session in `sessionStorage`) and the primary link *Yes* to `/ui/setup`, which receives the initial focus. Escape counts as *No*. The prompt has no opener control, so the focus return of DMS-MODAL-005 does not apply to it. Owner: `layout/setup_prompt.html`, `setup-prompt.js`, `components.css` (Dialogs). Check: `tests/layout/browser/onboarding.spec.mjs` (prompt cases), `tests/web/test_readiness.py` (markup and gating).
+- **DMS-SETUP-002** Intended, not implemented: the prompt has no close icon button (DMS-MODAL-001) and no `aria-describedby` for its question; the `dialog` macro adds neither. They are gaps against the dialog contract, not part of the first-start contract. Owner: `layout/setup_prompt.html`, `components/ui.html` (`dialog` macro). Check: no check yet.
+
+## 6 Themes and states
+
+### 6.1 Themes
+
+- **DMS-THEME-001** The theme choice is the `data-theme` attribute on `<html>` with the values `system`, `light`, `dark`. The server renders the saved choice (default `system`); `theme.js` resolves `system` with `prefers-color-scheme`, persists the choice (user preference API when signed in, `localStorage` otherwise) and updates the toggle. `system` stays the default choice for users who have not chosen; light is the design reference (DMS-PRIN-006), not a forced default.
+- **DMS-THEME-002** `data-theme` is the only theme mechanism of DMS stylesheets. `theme.js` derives `data-bs-theme` from it for Bootstrap's own components; no DMS stylesheet selects on `data-bs-theme`, and no second theme switch is added.
+- **DMS-THEME-003** Themes change token values only. Components and pages MUST NOT branch on the theme; the same component has the same structure, sizes and states in every theme.
+- **DMS-THEME-004** Each token value of a theme is defined exactly once. The dark values MUST NOT be repeated for the `prefers-color-scheme` case and the explicit `data-theme="dark"` case.
+- **DMS-THEME-005** Every token used by a component has a defined value in light and dark. A theme switch while components are visible updates every component without reload.
+- **DMS-THEME-006** `color-scheme` follows the resolved theme, so native controls, scrollbars and the dialog backdrop match. While the choice is `system`, a change of the operating-system preference (`prefers-color-scheme`) re-resolves the theme and the effective `color-scheme` live, without reload.
+
+### 6.2 Forced colours and reduced motion
+
+- **DMS-THEME-007** In `forced-colors: active`, every boundary or state carried by colour, background or shadow has a system-colour replacement (border with `CanvasText`, `Highlight` for selection and focus). Shared rules live in the forced-colours groups of `base.css`, `layout.css` and `components.css`; a page adds only rules for its own page-specific elements.
+- **DMS-MOTION-001** Non-essential transitions and animations are disabled under `prefers-reduced-motion: reduce`. Shared motion is guarded in `base.css` and `components.css`; a page stylesheet guards its own.
+
+## 7 Responsive behaviour and accessibility
+
+### 7.1 Responsive behaviour
+
+- **DMS-RESP-001** Every page stays usable at a CSS viewport 320 px wide without page-level horizontal scrolling and without clipped or unreachable controls. Content that needs two dimensions (tables, logs, diffs, charts) MAY scroll inside its own container.
+- **DMS-RESP-002** Layout breakpoint: the shell switches at 48rem (DMS-SHELL-002). Page layouts use `rem`-based media queries or container-relative grids (`repeat(auto-fit, minmax(…))`); pixel breakpoints are not added. A component may add a named `rem` threshold where its content breaks; the registered ones are 30rem (`.mailbox-address`), 36rem (`.arrange-row`), 40rem and 81.25rem (`.overview-cards`, mobile-first, ascending `min-width`) and 56.25rem (`.overview-gaps` columns). A component's queries do not overlap the shell's: the wizard rail uses `width > 48rem`, the compact strip `width <= 48rem`.
+- **DMS-RESP-003** With text scaled to 200 % and at browser zoom up to 400 % (reflow at 320 CSS px), no content or function is lost.
+- **DMS-RESP-004** Text, labels and actions wrap; they are not cut off with fixed heights. Truncation with ellipsis is allowed only where the full value stays reachable by a reliable, accessible method that works with touch and keyboard (a detail view, an expandable row, a copy action or a dialog). A `title` attribute MAY supplement that method; it is never the only one.
+- **DMS-RESP-005** GridStack keeps its mobile flow and MUST NOT overwrite saved desktop layouts.
+
+### 7.2 Accessibility
+
+- **DMS-A11Y-001** WCAG 2.2 AA, in tiers, in both themes and every defined state: text 4.5:1 (large text 3:1); functional control borders (`--color-border`: inputs, checkboxes, segmented controls), state indicators and focus indicators 3:1; decorative dividers and card frames (`--color-divider`) carry no information alone and are exempt (DMS-COLOR-002). The disabled state is exempt in WCAG; DMS keeps a stricter project standard for it: `--color-disabled-fg` on `--color-disabled-bg` reaches 4.5:1. Check: `tests/layout/test_templates.py` (token pairs).
+- **DMS-FOCUS-001** Keyboard focus is shown by the one shared `:focus-visible` rule: 3 px outline in `--color-focus`, 3 px offset; in the sidebar `--color-focus-sidebar`. A component MUST NOT remove or replace it with a weaker indicator; a page MUST NOT define its own focus style. A heading that receives focus programmatically (`h1` to `h6` with `tabindex="-1"`) is shrink-wrapped (`width: fit-content`) so that the ring hugs the text, never the full container width. A focused element is not covered by the sticky topbar (`scroll-padding-top`).
+- **DMS-FOCUS-002** A focused element is not hidden by a sticky or overlaid element (WCAG 2.4.11): moving focus by keyboard through every page at 320 px and 1280 px never leaves the focused element's box fully covered by the sticky topbar, the footer, a popover or the pending-changes menu. Check: Tab walk with a geometry test against the sticky rectangles in `tests/layout/browser/keyboard.spec.mjs` (to add).
+- **DMS-A11Y-002** Native elements carry semantics: buttons are `<button type>`, links are `<a href>`, dialogs are `<dialog>`, disclosures are `<details>`. State attributes (`aria-expanded`, `aria-pressed`, `aria-selected`, `aria-current`, `aria-invalid`) follow the visible state at every update.
+- **DMS-A11Y-003** Dynamic results reach assistive technology through live regions: `role="status"` for progress and results, `role="alert"` only for failures. The skip link to `#main-content` stays first in the document.
+- **DMS-A11Y-004** No function depends on hover alone. Content or controls that appear on hover (tooltips, row actions, chart values) are also reachable by keyboard focus and by touch, or their information is available in text on the page. Check: manual acceptance per new hover feature (keyboard and a coarse-pointer run); chart values by DMS-CHART-001.
+
+### 7.3 Measurement
+
+A claim names the configuration that proves it. These terms are separate.
+
+| Term | Definition |
+| --- | --- |
+| CSS viewport | Width x height in CSS pixels, for example 320x640 or 1280x720. |
+| Effective zoom Z | CSS viewport (W/Z) x (H/Z) at device pixel ratio Z, for example "effective 200 % zoom (640x360 CSS px at DPR 2)". A proxy for reflow, not the browser zoom feature; real browser zoom is a separate check. |
+| Text scale | Root font size scaled (for example to 200 %) at an unchanged CSS viewport. |
+| Device pixel ratio | Pixel density only. It proves no reflow, zoom or text claim. |
+| Reflow | No horizontal page scroll at a CSS viewport 320 px wide. |
+| Viewport (unqualified) | Not used alone. The CSS (layout) viewport is the one above. The visual viewport is what the user currently sees: it shrinks with pinch zoom and with the on-screen keyboard on iOS, and it does not reflow the layout. Dynamic viewport units (`dvh`) follow the browser toolbars; `svh` and `lvh` are the smallest and largest case. |
+| Browser zoom | The user's page zoom (a browser feature): the CSS viewport width shrinks by the zoom factor while the device pixel ratio grows by the same factor. Pinch zoom on a touch device changes the visual viewport only and proves no reflow. |
+| Text enlargement | The user's text-size setting (browser default or minimum font size, operating-system text size): `rem` values grow at an unchanged CSS viewport. "Text scale" above is the measured construction of it. |
+| Browser emulation | An automated desktop-engine run (Playwright Chromium, Firefox or WebKit) configured with viewport, pixel ratio, touch, user agent or a device descriptor such as `devices["iPhone 13"]`. It changes parameters of a desktop engine; it is neither the mobile browser nor the hardware. |
+| Simulator | A vendor simulator that runs the real mobile operating-system browser build on a host computer (iOS Simulator with Safari, Android Emulator with Chrome). It is software: touch, hardware keyboards, sensors, performance and thermal behaviour are not those of a device. |
+| Real device | A physical phone or tablet, reported with model, operating-system version and browser version. |
+
+- **DMS-MEAS-001** A check names what its configuration proves. The label "200 % zoom" is allowed only for an effective-zoom construction or the browser zoom feature; a run that only changes the DPR or only the viewport is named by what it changes (`css-640x360`, `text-200`, `dpr-2`). A reflow claim uses a CSS viewport of 320 px (or reduced by Z). Check: review of the spec and profile names in `tests/layout/browser/support.mjs`; no automated check.
+- **DMS-MEAS-002** A rule is measured by the method of this table, in the configuration the rule names (engine, CSS viewport, theme, text scale, input type); a tolerance is a named constant in the owning test (DMS-NORM-004).
+
+| Measured claim | Method |
+| --- | --- |
+| Page-level horizontal overflow | `document.documentElement.scrollWidth` does not exceed `clientWidth`; a clipped control is found by comparing an element's `scrollWidth` with its `clientWidth` where overflow is hidden. |
+| Reachability | The element's box can be scrolled fully into view and is not covered at its centre point (`elementFromPoint`). |
+| Contrast | Computed foreground against the computed effective background of the element in the state under test, in the resolved theme, for every state of 5.12; a token pair alone is the static check, not the rendered proof. |
+| Target size | Bounding box in CSS px under the pointer type of the claim (`hasTouch` and coarse pointer for DMS-SIZE-002). |
+| Visible focus | Computed outline or ring after keyboard navigation (`:focus-visible`), not after a pointer click. |
+| Theme | The resolved theme: Light, Dark, and System with emulated `prefers-color-scheme` light and dark. |
+| Text scale | Root font size raised to 200 % at the stated viewport, then the same overflow and reachability measurements. |
+| Computed component style | `getComputedStyle` of the same component and variant on each page that uses it (DMS-GATE-002). |
+
+- **DMS-MEAS-003** A claim states how its environment was produced with exactly one of the terms above (emulated, simulator, real device) and never with a stronger one. "iPhone", "iOS" or "Safari" in a spec title, project name, report or comment is allowed only for a simulator or real-device run; an emulated run is named for what it configures (for example `webkit-390x844-touch`, "emulated iPhone 13 descriptor"). Owner: `tests/layout/browser/support.mjs` (profile and project names) and every report under DMS-EVID-001. Check: review of spec, project and report titles (manual); a title scan for these words outside a simulator or device record is automatable later (no check yet).
+
+
+## 8 CSS ownership
+
+### 8.1 Responsibilities
+
+The separation of responsibilities is binding; the number of stylesheets is not. A new stylesheet is created only when it improves the separation.
+
+| Responsibility | Owner | Rule |
+| --- | --- | --- |
+| Colours, typography, spacing, radii, elevation, z-index, control sizes | `app/static/css/tokens.css` (`@layer tokens`) | DMS-TOK-001 |
+| Reset, base typography, shared focus indicator, global motion and forced-colours guards | `base.css` | DMS-FOCUS-001 |
+| Single-purpose helpers (`u-*`, `[hidden]`) | `utilities.css` | DMS-PAGE-003 |
+| App shell, sidebar, topbar, footer, page frame, auth layout, pending popover | `layout.css` | Section 4 |
+| Shared components | `components.css`, one section per component of 5.2 | Section 5 |
+| Shared HTML structure | `base.html`, `layout/*.html`, `components/ui.html`, `components/tile.html`, `components/quota_usage.html`, `components/password.html` | DMS-SAFE-001 |
+| Page composition | `tiles.css` (dashboard, GridStack), `queue.css`, `onboarding.css`, `login.css`, `change-password.css`, `mailbox-create.css` | 8.2 |
+| Page stylesheet wiring | `page_styles` and `page_scripts` in `app/web/views/*.py`, rendered by `web/page.html`; auth pages in their own `styles` block | 8.3 |
+| Theme switching | `app/static/js/theme.js` | Section 6 |
+| Shared UI behaviour (dialogs, notices, pending menu, tabs) | `ui.js`, `ui-tabs.js`, `live.js`, `locale-format.js` | DMS-SAFE-001 |
+| Execution of checks | `AGENTS.md`, `tools/run-limited.sh` | Section 10 |
+
+- **DMS-OWN-001** Each topic has one owner per layer. A change edits the owner, not a copy.
+- **DMS-OWN-002** Markup that JavaScript builds uses the same classes and parts as the macro that renders the server-side equivalent.
+
+### 8.2 Page stylesheets
+
+- **DMS-PAGE-001** A page stylesheet contains layout composition and genuinely page-specific properties only. Allowed: grid and flex arrangement of the page's regions, dashboard positioning, domain-specific layout structure (wizard steps, activation stages), the technically required GridStack rules, page-specific elements that are not shared components (with token values), and the exception rows of section 9.
+- **DMS-PAGE-002** Not allowed in a page stylesheet: colours, backgrounds, borders, radii or shadows of a shared component; control heights, paddings or font sizes; card frames or paddings; KPI, heading or label typography; focus styles; selectors that reach into a shared component (`.<page> .ui-button`, `.<page> .ui-input`, `.<page> .ui-modal-header`) to change its appearance; `!important` without an exception row; undefined tokens or `var()` fallbacks for missing tokens.
+- **DMS-PAGE-003** A page MAY place a shared component in its layout (`flex`, `grid-area`, `margin` from spacing tokens, `inline-size`) when the rule changes position or extent only.
+
+### 8.3 Cascade
+
+- **DMS-CASC-001** Stylesheet order is fixed by `base.html`: vendor CSS (Bootstrap, Material Icons, IBM Plex Sans, JetBrains Mono), `tokens.css`, `base.css`, `layout.css`, `components.css`, `utilities.css`, then page stylesheets (dashboard: `gridstack.min.css` before `tiles.css`). Only `tokens.css` uses a cascade layer; the other own stylesheets and the vendor CSS are unlayered, so source order and specificity decide.
+- **DMS-CASC-002** A shared component rule wins over Bootstrap by source order at equal specificity. Conflicts are fixed by ownership, a variant or a modifier class, not by raising specificity or by `!important` (DMS-TOK-007).
+- **DMS-CASC-003** Decided: the planned target is one layer architecture that includes the vendor CSS (Bootstrap, GridStack): one entry stylesheet declares the layer order (`vendor, tokens, base, layout, components, pages, utilities`) and imports the vendor files into `vendor`, so precedence follows the layer and not source order or specificity. It is not implemented. It is introduced as one separate change after the component migration, with the Stylelint and CSS contract checks and the browser matrix of DMS-GATE-004, and that change updates this section, re-verifies DMS-EX-001 (`!important` inverts between layers) and the check for this rule. Until then the current rules stay in force: own component or page rules are not moved into cascade layers while Bootstrap is loaded unlayered, because unlayered vendor rules would override every layered rule. Layering only the own stylesheets, with Bootstrap unlayered, is not an option.
+
+## 9 Exceptions
+
+- **DMS-EXC-001** An exception is a row in the table below with ID (`DMS-EX-<nnn>`), the rule it modifies, scope (file and selector), reason, the check that proves it still holds, the agreement it was granted under and its expiry. A row without a check, an agreement or an expiry is invalid. An exception modifies only the rule it names and only within its scope; every other rule stays in force there. Security boundaries, functional safety and the accessibility minimum stay excluded (DMS-EXC-003).
+- **DMS-EXC-002** An exception is bounded by its scope and sets no precedent. A second surface with the same need gets a shared variant (DMS-VAR-002) instead.
+- **DMS-EXC-003** Security boundaries, DMS-SAFE-001 and the accessibility minimum have no exceptions.
+
+| ID | Exception to | Scope | Reason | Check | Agreement | Expiry |
+| --- | --- | --- | --- | --- | --- | --- |
+| DMS-EX-001 | DMS-TOK-007, DMS-PAGE-002 (`!important`) | `tiles.css`, the GridStack rules that reset GridStack inline geometry for the one-column and static flow (`position`, `inset`, `width`, `height`, `transform`, `margin`, `overflow`) | GridStack writes inline styles that only `!important` can override; the rules apply layout only. | `tests/layout/browser/dashboard.spec.mjs` | Agreement pending: no recorded user instruction names this exception; the user confirms or withdraws it | Until the layer change of DMS-CASC-003 re-verifies it |
+
+- **DMS-EXC-004** Granting. A contract exception, and every tool suppression that stands for one (a Stylelint disable comment, an ignore entry, a skipped, weakened or retried test, a lowered threshold), is added only when the user agreed to that exception before it was added. A user instruction that names the exception is agreement; a general request to make a check pass is not. It is permitted only when the finding is a false positive, or fixing it is impossible or clearly disproportionate because of a constraint outside the change (generated code, a third-party or vendor interface, GridStack inline styles). Without agreement the finding is reported with its cause, why it cannot be fixed and the exception proposed, work that does not depend on it continues, and where no user is reachable the finding is returned as a blocker. Owner: the author of the change; the user grants. Check: review of the change (MP-7); a row names its agreement (DMS-EXC-001).
+- **DMS-EXC-005** Form and scope. An exception names the exact rule, selector or element and file, is scoped as narrowly as the tool allows (one declaration before one rule, one rule before one file, one file before a path) and states its reason at the place of the suppression together with its `DMS-EX-<nnn>` ID. A suppression without a row, and a row whose suppression no longer exists, are both invalid. Owner: the author of the change. Check: GATE reads the rows and their named checks; a static scan of `stylelint-disable` comments against the rows is automatable (to add); review MP-7.
+- **DMS-EXC-006** Expiry. Every row carries an expiry: a date, or the named change that makes the exception obsolete (for example the layer change of DMS-CASC-003). When the date has passed or the condition is met, the next change that touches the scope removes the exception or renews it with a new agreement under DMS-EXC-004; an expired row is not silently kept. Owner: the author of the change. Check: the expiry cell is present (to add to GATE); review MP-7.
+- **DMS-EXC-007** Removal and recording. Removing an exception that no longer applies is a fix and needs no agreement; the row, its suppression and any check written only for it go in the same change, and the ID is retired, not reused (DMS-NORM-002). Widening a scope, or moving a further finding under an existing row, is a new exception. A failing check that the change did not cause is reported as a baseline finding apart from the change (DMS-EVID-001), not suppressed. A new row takes the next free `DMS-EX-<nnn>` and fills every column of the table. Owner: the author of the change. Check: review MP-7.
+
+## 10 Quality gates
+
+- **DMS-CHG-001** A change to a global rule, token or shared component updates this contract and its owning check in the same change. A new rule uses the next free ID of its area and names its check. A removed or weakened rule removes or adjusts its check in the same change. The steps are in 10.4; every rule has its owner, level and check in the rule map of 10.2.
+- **DMS-EVID-001** A report names per claim the check, its configuration (engine, viewport, theme, text scale) and the result. A check that did not run is reported as not run; a skipped check is not a passed check. Known defects that predate a change are reported apart from defects the change introduced.
+- **DMS-EVID-002** Evidence has the levels below and the simulator level E-SIM of DMS-EVID-005. E-UNIT: pytest and Node unit and markup tests. E-ENGINE: a desktop or emulated-device Playwright run in Chromium, Firefox or WebKit. E-IOS: a run on a real iPhone or iPad. E-A11Y: a manual pass with assistive technology (screen reader, keyboard only, browser zoom and text size). A report names the level of every claim. Playwright WebKit is E-ENGINE, not E-IOS.
+- **DMS-EVID-003** E-IOS and E-A11Y are manual. Without a record of device or tool, OS, browser version, date and result, the check is reported as not run and the behaviour as unverified (iOS keyboard, browser toolbar, safe areas, gestures, screen-reader output). An E-ENGINE result never closes an iOS or assistive-technology claim, and automated checks do not replace a screen-reader pass.
+- **DMS-EVID-004** A layer does not report a claim of a higher layer as passed: static checks prove markup, CSS rules and tokens; unit checks prove script logic; browser checks prove computed layout and behaviour. A claim whose check does not exist is an open item (DMS-REF-001), not a covered rule.
+- **DMS-EVID-005** Each kind of evidence supports only the claims in this table, and a report names the kind with its level (DMS-EVID-002). E-SIM is a run in a vendor simulator (term in 7.3). Where the table says a simulator "may support" a claim that a rule closes only with E-IOS (DMS-VP-002, DMS-VP-003, DMS-SCROLL-004, DMS-SCROLL-010), that means reproduce or diagnose it; it does not close the rule (DMS-EVID-006). Owner: the author of the report; the levels are owned by this section. Check: review of the report against this table (manual, DMS-EVID-001); no automated check.
+
+| Evidence kind | Level | May support | Does not support |
+| --- | --- | --- | --- |
+| Static check (Stylelint, template and CSS contract tests, token pairs) | E-UNIT | Markup, declared CSS rules and tokens | Any rendered layout or behaviour |
+| Unit check (pytest, Node) | E-UNIT | Script logic and configuration objects | Rendering, browser behaviour |
+| Computed-style and geometry check in one engine | E-ENGINE | Computed values, box geometry, overflow and reachability in that engine, at the configuration named | Other engines, real touch, toolbars, keyboards |
+| Emulated browser run (viewport, pixel ratio, touch or device descriptor) | E-ENGINE | Layout at that CSS viewport, media and pointer queries, dispatched events | Mobile browser behaviour: dynamic toolbars, on-screen keyboard, safe-area insets, gestures, momentum scrolling, hardware rendering |
+| Simulator run | E-SIM | Behaviour of the real mobile browser build in the simulated device: dynamic viewport, toolbar, on-screen keyboard (software keyboard shown), safe-area values | Hardware: touch precision, performance, hardware keyboards, a particular device or OS patch level |
+| Real-device run | E-IOS for an iPhone or iPad; another device is reported with its model | Every claim about that model, operating system and browser version | Other models, versions or browsers |
+| Manual inspection with assistive technology | E-A11Y | Screen-reader output, keyboard-only use, browser zoom and text size as the user perceives them | Other assistive technology |
+| Manual design inspection (greyscale, visual review) | recorded as DMS-EVID-003 requires | The visual judgement the procedure names | Behaviour |
+
+- **DMS-EVID-006** An emulated run is never evidence of a simulator run or of real hardware, and a simulator run is never evidence of a real device. A Playwright WebKit run is a WebKit build in a desktop engine, not Safari on iOS: it has no Safari toolbar, no iOS keyboard, no safe-area insets (`env()` is 0), no iOS gestures and no momentum scrolling. A rule whose Check names an iPhone acceptance (DMS-VP-002 insets, DMS-VP-003, the iOS part of DMS-SCROLL-004 and DMS-SCROLL-010) is closed only by an E-IOS record; an E-SIM record may reproduce and diagnose it but does not close it. A claim without an environment term counts as emulated; a claim without a record counts as not verified (DMS-EVID-003). Owner: the author of the report. Check: review of reports and spec titles (manual, DMS-MEAS-003); no automated check.
+- **DMS-GATE-001** Style checks (static): Stylelint (`npm run lint:css`, config `tools/stylelint.config.mjs`) and the CSS contract tests in `tests/layout/test_templates.py`: tokens defined once per theme and every referenced token defined; no raw colour outside token definitions; no literal font size, spacing, radius, z-index or shadow outside tokens; no page selector that targets a shared component's visual properties; no `!important` outside exception rows; no `data-bs-theme` selector in own CSS; no inline styles in templates; contrast of the token pairs.
+- **DMS-GATE-002** Component checks: macro markup contracts in `tests/layout/test_macros.py`; computed-style checks in Playwright (`tests/layout/browser/`) that the same component and variant has identical height, padding, radius, border and font on every page that uses it.
+- **DMS-GATE-003** Theme checks: `tests/js/theme.test.mjs` (theme logic) and the theme cases of `tests/layout/browser/responsive.spec.mjs` (switch, reload, system preference); the same card, button and field render with defined token values in light and dark.
+- **DMS-GATE-004** Browser layout checks (`tests/layout/browser/`): no page-level horizontal overflow and no clipped control at 320 px; the shell and design-contract matrix of 3 engines (Chromium, Firefox, WebKit) x 8 widths (320, 360, 375, 768, 1024, 1280, 1440 and 1920 px) x 3 theme choices (Light, Dark, System) = 72 combinations; separate targeted checks for touch input, landscape orientation, text scale 100 % and 200 %, and browser zoom up to 400 %, which the viewport matrix does not replace; keyboard operation and visible focus (`keyboard.spec.mjs`); forms, dialogs, navigation and HTMX flows (`forms.spec.mjs`, `dialog.spec.mjs`, `navigation.spec.mjs`); dashboard viewport fit (`dashboard.spec.mjs`, criteria in `tests/README.md`).
+- **DMS-GATE-005** Visual regression: deliberately chosen reference views per page type (login, dashboard, mail queue, a list page with table, onboarding step, a form dialog) in light and dark at 1280 and 375 px are compared in Playwright. A reference image is accepted only after a human review of the view; an automatically regenerated baseline proves nothing.
+- **DMS-GATE-006** Local heavy runs (complete pytest, Playwright, complete Node runs) on a developer machine go through `tools/run-limited.sh` as `AGENTS.md` defines. GitHub Actions applies no local resource limits and uses the capacity of its runner. In both places a suite runs with more than one worker only when it is shown to be isolated (no shared mutable state). Disposable output (screenshots, traces, reports) is written outside the repository; accepted reference images are repository content.
+- **DMS-GATE-007** A browser check fails on every uncaught page error and console error of the pages it visits. A known harmless message is filtered only in the shared fixture and matched exactly, never by a broad pattern. Check: `tests/layout/browser/fixtures.mjs` (recorded problems fail the spec).
+- **DMS-REF-001** Every file, class and test this contract names exists in the repository, or the gap is tracked outside this contract as an open implementation item until it is implemented.
+
+### 10.1 Check mechanisms and states
+
+- **DMS-MAP-001** Every `DMS-*` rule has exactly one row in the rule map of 10.2 with its owner (the component, template or CSS file that implements it, or the role that applies it), its level, its check and the state of that check. A new rule adds its row in the same change (DMS-CHG-002). The level letters are those of the gate classification in `tools/design_contract_rules.py` (`python3 tools/check_design_contract.py --list-rules`), the machine-readable twin of the map: A fully checked by the static gate, P partly checked by the gate with the rest named, B decided by tests outside the gate (unit, markup and browser layers), M manual, N not a testable requirement. Owner: the author of the change. Check: GATE (GATE-MAP) keeps the ID sets equal; a row per rule, level equality with the gate classification, valid states and resolvable checks and procedures: T-DC.
+- **DMS-MAP-002** A row names its check with the mechanisms below and a state. A state is a claim about the existence of the check, not about a result; results are reported under DMS-EVID-001.
+
+| Mechanism | Meaning |
+| --- | --- |
+| GATE | Static gate: `python3 tools/check_design_contract.py`, a CI step; reads `DESIGN.md`, `app/static/css`, `app/templates` and `app/static/js`. |
+| LINT | `npm run lint:css` with `tools/stylelint.config.mjs`. It extends `stylelint-config-standard` only and enforces no rule of this contract; no row relies on it. |
+| T-TPL, T-MAC, T-SAFE | `tests/layout/test_templates.py` (layout template markup contracts), `tests/layout/test_macros.py` (macro markup, parsed structure, ARIA references) and `tests/layout/test_template_safety.py` (escaping). |
+| T-THEME, T-ARCH, T-FONT | `tests/layout/test_theme_contrast.py` and `tests/layout/test_layout_css_resolution.py` (resolved palettes, effective colour scheme, contrast tiers), `tests/layout/test_css_architecture.py` (parser-based hidden, focus, disabled and cascade responsibilities), `tests/layout/test_typography_assets.py` (font files, tokens, family use). |
+| T-DC | `tests/layout/test_design_contract.py`: tree and mutation tests of the gate by defect class, and the rule-map checks of 10.2. |
+| T-JS, T-WEB | Node tests `tests/js/<name>.test.mjs` and pytest files under `tests/web`. |
+| PW name | The Playwright spec `tests/layout/browser/<name>.spec.mjs`, also in the subfolders `design-contract` and `visual`, in the engines, widths and themes the rule names (DMS-GATE-004). `AXE` is `accessibility.spec.mjs`. |
+| MP-n | A manual procedure of 10.3. |
+
+| State | Meaning |
+| --- | --- |
+| present | The named check exists and covers the rule at its level. |
+| partial | The named check exists and covers part of the rule; the rest is named in the cell. |
+| to add | The named check does not exist yet. The rule is an open implementation item (DMS-REF-001), not a covered rule (DMS-EVID-004). |
+| manual | Only a manual procedure applies. It is complete only as 10.3 defines. |
+| none | No check yet. A visible gap. |
+| n/a | The rule explains, orders or sets a reporting duty; it is not testable. |
+
+- **DMS-MAP-003** A rule of level M, and the manual part of any other rule, names a procedure of 10.3. A procedure states who performs it, when and which evidence it leaves; a manual check that left no evidence is reported as not run (DMS-EVID-003). Owner: the author of the change; a reviewer other than the author performs the procedure. Check: review MP-7.
+- **DMS-MAP-004** When a check named `to add` is written, its row changes to `present` or `partial` in the same change, and the name of an existing check stays stable (DMS-MEAS-001). A check is never narrowed or skipped to turn a row green (DMS-EXC-004). Owner: the author of the change. Check: review MP-7.
+
+### 10.2 Rule map
+
+Owner abbreviations: "all CSS" is every own stylesheet in `app/static/css`; "page css" are the page stylesheets of 8.2; a name in parentheses is the section of `components.css`.
+
+| Rule | Owner | Level | Check | State |
+| --- | --- | --- | --- | --- |
+| DMS-PRIN-001 | all CSS, templates | P | GATE (via DMS-PAGE-002, DMS-TOK-002); fit to the system: MP-1 | partial |
+| DMS-PRIN-002 | templates, components.css | M | MP-2 | manual |
+| DMS-PRIN-003 | components.css, page css | M | MP-2 | manual |
+| DMS-PRIN-004 | components.css | P | GATE (via DMS-SIZE-003, DMS-ELEV-001) | partial |
+| DMS-PRIN-005 | tokens.css | P | GATE (font-family literals); T-FONT (files, tokens, family use); PW typography (rendered families); mono use: MP-1 | partial |
+| DMS-PRIN-006 | tokens.css, components.css | M | MP-1 in both themes | manual |
+| DMS-NORM-001 | contract | N | not a testable requirement | n/a |
+| DMS-NORM-002 | contract | N | GATE (GATE-MAP keeps IDs defined and classified) | present |
+| DMS-NORM-003 | contract | N | not a testable requirement | n/a |
+| DMS-NORM-004 | contract | N | not a testable requirement | n/a |
+| DMS-PREC-001 | contract | N | not a testable requirement | n/a |
+| DMS-PREC-002 | contract | N | not a testable requirement | n/a |
+| DMS-DESIGN-001 | components.css, page css | P | GATE (via DMS-PAGE-002, DMS-TOK-002); T-DC (defect classes with mutation proofs); PW design-contract (computed styles of every component variant across pages) | present |
+| DMS-EXT-001 | templates, all CSS | P | GATE (via DMS-PAGE-002, DMS-TOK-002); parallel systems: MP-1 | partial |
+| DMS-EXT-002 | components.css | M | MP-1 | manual |
+| DMS-EXT-003 | templates | A | GATE (inline style, style block); T-TPL (no inline script or style) | present |
+| DMS-EXT-004 | components.css, page css | M | MP-1 | manual |
+| DMS-SAFE-001 | templates, macros, scripts | B | T-MAC; T-TPL; PW specs of the touched page; pytest suite | partial |
+| DMS-DOD-001 | contract | M | MP-1 | manual |
+| DMS-TOK-001 | tokens.css | A | GATE | present |
+| DMS-TOK-002 | tokens.css | A | GATE | present |
+| DMS-TOK-003 | all CSS | M | PW design-contract (a component resolves its value from the documented custom property); naming: MP-1 | partial |
+| DMS-TOK-004 | tokens.css | A | GATE | present |
+| DMS-TOK-005 | tokens.css | M | MP-1 | manual |
+| DMS-TOK-006 | tokens.css | M | MP-1 | manual |
+| DMS-TOK-007 | all CSS | A | GATE | present |
+| DMS-TYPE-001 | tokens.css, all CSS | A | GATE; PW design-contract (every typography role on every page) | present |
+| DMS-TYPE-002 | all CSS | A | GATE; PW design-contract (every typography role on every page) | present |
+| DMS-TYPE-003 | components.css, templates | M | PW typography (monospace on technical data, sampled); the reverse and the choice of data: MP-1 | partial |
+| DMS-TYPE-004 | components.css | M | MP-1 | manual |
+| DMS-TYPE-005 | base.css, page css | A | GATE | present |
+| DMS-SPACE-001 | all CSS | A | GATE; PW design-contract (no padding or gap outside the token scales) | present |
+| DMS-SPACE-002 | components.css | M | MP-1 | manual |
+| DMS-SPACE-003 | layout.css, page css | M | MP-1 | manual |
+| DMS-SIZE-001 | components.css | P | GATE (static height by size variant); T-DC (control heights not repeated as literals); PW design-contract (computed heights at 320 and 1280 px) | present |
+| DMS-SIZE-002 | components.css (coarse-pointer group) | B | PW responsive (touch profile, to add); static part via DMS-SIZE-001 | to add |
+| DMS-SIZE-003 | tokens.css | A | GATE; PW design-contract (radius and size tokens) | present |
+| DMS-SIZE-004 | components.css | B | PW responsive (target-size measurement, to add) | to add |
+| DMS-COLOR-001 | tokens.css | P | GATE (via DMS-TOK-001, DMS-A11Y-001); T-THEME (resolved palettes) | partial |
+| DMS-COLOR-002 | tokens.css | A | GATE; T-TPL asserts the merged token; T-THEME (divider and control border are separate roles) | present |
+| DMS-COLOR-003 | components.css | A | GATE | present |
+| DMS-ELEV-001 | tokens.css, components.css | A | GATE; PW design-contract (dialog on the overlay and card on the panel elevation) | present |
+| DMS-ELEV-002 | tokens.css | A | GATE | present |
+| DMS-ELEV-003 | components.css (Dialogs) | B | PW dialog (390 px case) | partial |
+| DMS-ELEV-004 | tokens.css | A | GATE (token order) | present |
+| DMS-ELEV-005 | components.css | B | PW forms (listbox case, to add) | to add |
+| DMS-SHELL-001 | layout.css, layout templates | B | PW navigation (landmarks, sidebar) | partial |
+| DMS-SHELL-002 | layout.css | B | PW shell-layout (once per shell mode) | partial |
+| DMS-SHELL-003 | layout.css, components.css | B | PW responsive (tables stay inside their container); PW responsive-matrix (no clipped or overlapping content) | partial |
+| DMS-SHELL-004 | layout.css, ui.js | B | PW navigation; PW responsive (collapse button) | present |
+| DMS-SHELL-005 | layout.css, page_heading macro | B | none | none |
+| DMS-SHELL-006 | layout.css, login.css | B | PW login (fit at device widths) | partial |
+| DMS-SCROLL-001 | layout.css | B | PW shell-layout (once per shell mode) | partial |
+| DMS-SCROLL-002 | layout.css, components.css | B | PW shell-layout (nested-scroll walk, to add) | to add |
+| DMS-SCROLL-003 | layout.css, components.css | P | GATE (declaration); PW responsive (a sideways-scrolling table is a named, keyboard reachable region); PW layout-measure (scroll regions listed); PW keyboard (reach, to add) | partial |
+| DMS-SCROLL-004 | base.css, layout.css | B | PW dialog (scroll lock, to add); iOS part: MP-4 | to add |
+| DMS-SCROLL-005 | ui.js, live.js | B | T-JS live; PW dashboard (tile geometry stays stable through a metrics refresh) | partial |
+| DMS-SCROLL-006 | stylesheet named per row | P | T-TPL (static scan against the registry, to add); PW shell-layout (runtime walk, to add) | to add |
+| DMS-SCROLL-007 | components.css (Dialogs), layout.css | B | PW shell-layout, PW dialog (to add); single region per dialog: none | to add |
+| DMS-SCROLL-008 | ui.js, ui-tabs.js, mailbox-create.js, onboarding.js | A | T-TPL (static scan of scrollIntoView, to add) | to add |
+| DMS-SCROLL-009 | layout.css | A | T-TPL (declaration on both owners, to add); iOS behaviour: MP-4 | to add |
+| DMS-SCROLL-010 | base.css, layout.css | B | PW dialog (to add); T-TPL single definition (to add); iOS: MP-4 | to add |
+| DMS-VP-001 | layout.css, base.css | A | GATE | present |
+| DMS-VP-002 | base.html, layout.css | P | GATE (meta tag, env() form); device insets: MP-4 | partial |
+| DMS-VP-003 | layout.css, ui.js | M | MP-4 | manual |
+| DMS-VP-004 | layout.css, components.css | B | PW reflow (landscape 640x360, open dialog) | present |
+| DMS-VP-005 | components.css (Fields) | B | PW forms (computed font size, to add) | to add |
+| DMS-VP-006 | layout.css, base.css, utilities.css | P | T-TPL (static scan of fixed and sticky, to add); device insets: MP-4 | to add |
+| DMS-VAR-001 | components.css | A | GATE | present |
+| DMS-VAR-002 | components.css | P | GATE (a ui- class must be listed in 5.2); justification: MP-1 | partial |
+| DMS-VAR-003 | components.css | M | MP-1 | manual |
+| DMS-BTN-001 | components.css (Buttons) | P | GATE (static height); PW design-contract (height, padding, radius, font and weight per variant on every page) | present |
+| DMS-BTN-002 | components.css (Buttons) | M | MP-1 | manual |
+| DMS-BTN-003 | components.css (Buttons) | A | GATE | present |
+| DMS-BTN-004 | ui.js, ui.html | B | T-MAC (double-submit block) | partial |
+| DMS-FORM-001 | ui.html field macro | B | T-MAC | present |
+| DMS-FORM-002 | components.css (Fields) | A | GATE; PW design-contract (input and select variants on every page) | present |
+| DMS-FORM-003 | ui.html notice region | M | T-MAC (notice region) as a partial check; MP-1 | partial |
+| DMS-CARD-001 | components.css (Cards) | P | GATE (via DMS-PAGE-002); PW design-contract (one frame across the card family); shared structure: MP-1 | present |
+| DMS-CARD-002 | components.css (Cards) | M | PW design-contract (one padding per card variant); MP-1 | partial |
+| DMS-CARD-003 | components.css (Cards) | M | MP-1 | manual |
+| DMS-CARD-004 | components.css (Cards), tiles.css | B | PW dashboard (readable and unclipped) | partial |
+| DMS-CARD-005 | components.css (Cards) | M | MP-1 | manual |
+| DMS-KPI-001 | components.css (Metrics) | P | GATE (via DMS-TYPE-001); KPI definition: MP-1 | partial |
+| DMS-KPI-002 | tile.html, queue page | B | PW queue (0, Unknown, Unsupported); PW forms (state without number) | present |
+| DMS-TABLE-001 | components.css (Tables), ui.html | B | T-MAC (caption, headers, empty state); PW design-contract (table cell geometry) | present |
+| DMS-TABLE-002 | components.css (Tables), ui.html | B | T-MAC; PW responsive (containment and named scroll region); PW responsive-matrix (320 px) | present |
+| DMS-TABLE-003 | components.css (Tables, Notifications), page templates | B | T-MAC (empty row); error versus empty: none | partial |
+| DMS-TABLE-004 | components.css (Tables) | P | PW design-contract (table cell geometry and header role); header token and tabular numbers: MP-1 | partial |
+| DMS-TABLE-005 | components.css (Tables) | M | MP-1 once the feature exists; none (feature not implemented) | none |
+| DMS-STATUS-001 | components.css (Status), ui.html | B | T-TPL (badge states); PW design-contract (one typography, padding and radius per badge); PW forms (badge shades) | present |
+| DMS-NOTE-001 | components.css (Notifications), ui.html | B | T-MAC (alert versus status); PW design-contract (notification geometry) | partial |
+| DMS-SEG-001 | components.css (Segmented), tiles.css | B | PW dashboard (range selector cases); PW design-contract (segmented option geometry); shared definition: MP-1 | partial |
+| DMS-TAB-001 | components.css (Tabs) | A | GATE | present |
+| DMS-MODAL-001 | components.css (Dialogs), ui.html | B | T-MAC (native dialog, close controls) | present |
+| DMS-MODAL-002 | components.css (Dialogs) | M | MP-1 | manual |
+| DMS-MODAL-003 | ui.js, components.css (Dialogs) | B | PW dialog | present |
+| DMS-MODAL-004 | components.css (Dialogs) | A | GATE | present |
+| DMS-MODAL-005 | ui.js | B | PW dialog; PW keyboard (focus return, page behind) | present |
+| DMS-STATE-001 | components.css | B | PW design-contract (hover, pressed and disabled state values in four theme states; :active and focus not covered) | partial |
+| DMS-CHART-001 | dashboard-charts.js, tile.html | B | T-JS dashboard-charts; PW dashboard (text alternative) | present |
+| DMS-CHART-002 | dashboard-charts.js | B | T-JS dashboard-charts; PW dashboard (tap case, to add) | partial |
+| DMS-CHART-003 | dashboard-charts.js | B | T-JS dashboard-charts; PW dashboard (gap shown as gap) | present |
+| DMS-CHART-004 | dashboard-charts.js | B | T-JS dashboard-charts (cue assertion, to add); greyscale: MP-2 | to add |
+| DMS-CHART-005 | dashboard-charts.js, quota-usage-chart.js | P | GATE (no raw colour in chart scripts); theme redraw: PW (to add) | partial |
+| DMS-CHART-006 | tiles.css | B | PW dashboard (320 and 1280 px, to add) | to add |
+| DMS-CHART-007 | tiles.css, dashboard-charts.js, quota-usage-chart.js, tile.html | B | PW dashboard, PW quota-usage, T-JS dashboard-charts | present |
+| DMS-CHART-008 | tiles.css, dashboard-charts.js | B | PW dashboard, T-JS dashboard-charts; load failure: none | partial |
+| DMS-DASH-001 | tiles.css, tile.html | B | PW dashboard | present |
+| DMS-DASH-002 | tiles.css | B | PW dashboard (open baseline findings) | partial |
+| DMS-DASH-003 | tiles.css, tile.html | B | PW dashboard | present |
+| DMS-DASH-004 | dashboard-layout.js, tiles.css | B | T-JS dashboard-layout; PW dashboard | present |
+| DMS-DASH-005 | tiles.css | B | PW dashboard (touch tablet: grips are touch sized and cover no tile content) | present |
+| DMS-DASH-006 | dashboard-layout.js | B | PW dashboard (keyboard cases) | present |
+| DMS-WIZ-001 | onboarding.css, onboarding.js, onboarding templates | B | PW onboarding | present |
+| DMS-WIZ-002 | onboarding.css | B | PW onboarding; not-colour-only markers: none | partial |
+| DMS-WIZ-003 | onboarding.css | B | PW onboarding (phone, tablet, desktop) | present |
+| DMS-WIZ-004 | onboarding.js, onboarding.css | B | PW onboarding; shared focus outline: none | partial |
+| DMS-WIZ-005 | onboarding.js, onboarding_step.html | B | PW onboarding | present |
+| DMS-SETUP-001 | setup_prompt.html, setup-prompt.js | B | PW onboarding (prompt cases); T-WEB test_readiness | present |
+| DMS-SETUP-002 | setup_prompt.html, ui.html dialog macro | B | none | none |
+| DMS-THEME-001 | theme.js, tokens.css | B | T-JS theme; PW responsive (themes) | present |
+| DMS-THEME-002 | all CSS | A | GATE | present |
+| DMS-THEME-003 | tokens.css | A | GATE; T-THEME (resolved palettes per theme state) | present |
+| DMS-THEME-004 | tokens.css | A | GATE; T-THEME (system dark equals explicit dark by resolved values) | present |
+| DMS-THEME-005 | tokens.css | P | GATE (via DMS-TOK-004); PW responsive (switching, reload, live OS change); PW design-contract (component state values per theme) | present |
+| DMS-THEME-006 | tokens.css, theme.js | A | GATE; T-THEME (effective color-scheme); T-JS theme (live OS change) | present |
+| DMS-THEME-007 | base.css, layout.css, components.css | B | none (no forced-colours check) | none |
+| DMS-MOTION-001 | base.css, components.css | P | GATE (reduced-motion guard present) | present |
+| DMS-RESP-001 | all CSS | B | PW responsive-matrix (3 engines x 8 widths x Light, Dark, System; clipping, overlap, reachability) | present |
+| DMS-RESP-002 | all CSS | A | GATE (pixel breakpoints are baseline findings) | present |
+| DMS-RESP-003 | all CSS | B | PW reflow (text scale 200 %, effective zoom 400 % and 200 %) | present |
+| DMS-RESP-004 | components.css | M | MP-1 | manual |
+| DMS-RESP-005 | tiles.css | B | PW dashboard (small viewports) | partial |
+| DMS-A11Y-001 | tokens.css | P | GATE and T-THEME (token pairs per tier in six theme states); PW responsive (rendered contrast tiers); AXE | present |
+| DMS-FOCUS-001 | base.css | P | GATE (no page focus styles); T-ARCH (shared ring, none weakened); PW keyboard (perceivable focus) | present |
+| DMS-FOCUS-002 | layout.css | B | PW keyboard (uncovered focus indicator) | partial |
+| DMS-A11Y-002 | templates, ui.html | M | AXE (both themes) and PW components-a11y (names and states) as partial checks; T-MAC (ARIA references resolve); MP-3 | partial |
+| DMS-A11Y-003 | templates, live.js | M | MP-3 | manual |
+| DMS-A11Y-004 | components.css, page css | M | MP-5 | manual |
+| DMS-MEAS-001 | support.mjs | M | MP-6 | manual |
+| DMS-MEAS-002 | contract | N | not a testable requirement (method table) | n/a |
+| DMS-MEAS-003 | support.mjs, reports | M | MP-6; title scan: none | manual |
+| DMS-OWN-001 | contract, all CSS | P | GATE | present |
+| DMS-OWN-002 | scripts, ui.html | M | MP-1 | manual |
+| DMS-PAGE-001 | page css | M | MP-1 | manual |
+| DMS-PAGE-002 | page css | A | GATE | present |
+| DMS-PAGE-003 | page css | M | MP-1 | manual |
+| DMS-CASC-001 | base.html | P | GATE (stylesheet order); T-FONT (font stylesheets before the own ones) | present |
+| DMS-CASC-002 | all CSS | P | GATE (via DMS-TOK-007); specificity: MP-1 | partial |
+| DMS-CASC-003 | all CSS | A | GATE; T-ARCH (behaviour rules of the central stylesheets stay unlayered) | present |
+| DMS-EXC-001 | contract | P | GATE (an exception row names an existing check) | present |
+| DMS-EXC-002 | contract | M | MP-7 | manual |
+| DMS-EXC-003 | contract | N | not a testable requirement | n/a |
+| DMS-EXC-004 | author; the user grants | M | MP-7 | manual |
+| DMS-EXC-005 | author | P | GATE (rows and named checks); static scan of stylelint-disable against the rows (to add); MP-7 | partial |
+| DMS-EXC-006 | author | P | GATE (expiry cell, to add); MP-7 | to add |
+| DMS-EXC-007 | author | M | MP-7 | manual |
+| DMS-CHG-001 | contract | P | GATE (GATE-MAP keeps rules and classification in step); MP-7 | partial |
+| DMS-EVID-001 | report author | N | not a testable requirement (reporting rule); MP-6 | n/a |
+| DMS-EVID-002 | contract | N | not a testable requirement (levels) | n/a |
+| DMS-EVID-003 | report author | N | not a testable requirement (record rule) | n/a |
+| DMS-EVID-004 | report author | N | not a testable requirement (layer rule) | n/a |
+| DMS-EVID-005 | report author | M | MP-6 | manual |
+| DMS-EVID-006 | report author | M | MP-6 | manual |
+| DMS-GATE-001 | tools/check_design_contract.py | P | GATE; T-DC (tree and mutation tests); T-THEME; LINT checks syntax hygiene only | present |
+| DMS-GATE-002 | tests/layout/browser | B | T-MAC (markup); PW design-contract (computed styles of every shared component variant across pages) | present |
+| DMS-GATE-003 | tests/js, tests/layout/browser | B | T-JS theme; PW responsive (themes); PW design-contract (theme cases through the public toggle) | present |
+| DMS-GATE-004 | tests/layout/browser | B | PW responsive-matrix (72 combinations, System under both OS preferences); PW reflow (text scale, zoom, touch, landscape); PW keyboard; PW forms; PW dialog; PW navigation; PW dashboard (viewport fit) | present |
+| DMS-GATE-005 | tests/layout/browser | B | PW reference-views and PW wizard-views (written, no approved reference image yet); tools/check_visual_baselines.py (baseline files) | partial |
+| DMS-GATE-006 | AGENTS.md, tools/run-limited.sh | M | MP-6 (report names the wrapper run) | manual |
+| DMS-GATE-007 | fixtures.mjs | B | PW diagnostics (the fixture itself) | present |
+| DMS-REF-001 | contract | P | GATE | present |
+| DMS-MAP-001 | contract, tools/design_contract_rules.py | P | GATE (ID sets equal, GATE-MAP); T-DC (a row per rule, level equality, resolvable checks) | present |
+| DMS-MAP-002 | contract | N | not a testable requirement (vocabulary) | n/a |
+| DMS-MAP-003 | author, reviewer | M | MP-7 | manual |
+| DMS-MAP-004 | author | M | MP-7 | manual |
+| DMS-CHG-002 | author | P | GATE (GATE-MAP); MP-7 | partial |
+| DMS-CHG-003 | components.css, ui.html | M | GATE (class and token rules, partial); MP-7 | partial |
+| DMS-CHG-004 | author | M | MP-6, MP-7 | manual |
+| DMS-CHG-005 | author | M | MP-7 | manual |
+| DMS-CHG-006 | author | M | MP-7 | manual |
+| DMS-EX-001 | tiles.css | A | GATE (applied by DMS-TOK-007); PW dashboard (GridStack geometry) | present |
+
+### 10.3 Manual procedures
+
+| ID | Procedure | Who | When | Evidence |
+| --- | --- | --- | --- | --- |
+| MP-1 | Design review. The reviewer opens every changed view at 1280 and 375 px in the light and the dark theme and walks the rules whose row names MP-1 (principles, token use, variants, anatomy, density, rhythm, wrapping, cascade). An emulated run is enough for this visual judgement. | A reviewer other than the author. | Every change to templates or stylesheets, before merge. | The report lists views, themes, viewports and a verdict per rule ID; each deviation names its fix or its exception ID (DMS-EXC-001). |
+| MP-2 | Colour independence. The reviewer views the changed view in greyscale (browser or operating-system filter) in both themes: status, selection and chart series stay distinguishable. | A reviewer other than the author. | A change to status, selection, chart or wizard markers. | View, filter method, theme and verdict. |
+| MP-3 | Assistive-technology pass (E-A11Y). Keyboard-only walk and a screen-reader pass of the changed view: names, states, order, and a live region announced once. | A person with the tool; an agent cannot perform it. | Before a page type is reported as accessible, and after a change of its structure or live regions. | Tool and version, operating system, browser version, date and result (DMS-EVID-003). Without it: not run. |
+| MP-4 | iPhone acceptance (E-IOS). On a real iPhone or iPad: safe-area insets, a focused field in the lowest form, in a dialog and at 320 px with the keyboard open, scroll lock behind a dialog, overscroll. A simulator run (E-SIM) may precede it and does not close it (DMS-EVID-006). | A person with the device. | Before a rule of the DMS-VP or DMS-SCROLL family that names this procedure is reported as verified, and before a pinned element at the bottom edge is added. | Device model, iOS and Safari version, date, steps and result. Without it: unverified. |
+| MP-5 | Hover review. For every feature that appears on hover, the reviewer confirms a keyboard and touch route to the same information or action (DMS-A11Y-004). | A reviewer other than the author. | A change that adds or alters a hover feature. | List of features with the non-hover route. |
+| MP-6 | Report and title review. The reviewer compares a report, spec title and profile name with DMS-EVID-001 to DMS-EVID-006 and DMS-MEAS-001 to DMS-MEAS-003: check, configuration and level are named, an emulated run does not carry "iPhone", "iOS" or "Safari", a skipped check is not a pass, and heavy local runs name the wrapper. | A reviewer other than the author. | Every report that claims evidence. | The review note in the report; findings are corrected before the report is accepted. |
+| MP-7 | Change and exception review. The reviewer compares the diff with 10.4 and section 9: every changed rule has its map row, check and gate classification; every suppression has a row and an agreement; no check was narrowed to pass. | A reviewer other than the author; the user for an agreement. | Every change that touches this contract, a suppression, an ignore entry or the gate classification. | Review note naming the rule IDs and exception IDs checked; the agreement as a reference to the user's instruction. |
+
+### 10.4 Change procedure
+
+- **DMS-CHG-002** Changing a rule. One change does all of the following, in this order. State the reason (a defect, a need or a contradiction). Edit the rule under its ID when its meaning stays; add a requirement under the next free ID of its area; retire a removed rule's ID without reuse (DMS-NORM-002). Update the rule's row in 10.2, its check and its classification in `tools/design_contract_rules.py`, and the dependent rules, the catalogue of 5.2 and the owner rows of 8.1. Run the narrowest affected checks and report them (DMS-EVID-001). Weakening or removing a rule, or lowering the level of its check, is an exception in the sense of DMS-EXC-004 and needs the user's agreement. Owner: the author of the change. Check: GATE (GATE-MAP keeps rules and classification in step); review MP-7.
+- **DMS-CHG-003** Changing a component. A new or changed component or variant follows DMS-VAR-002: justification, a row in 5.2, the implementation in the owner section, the macro, and its check, in one change. The obsolete local rules go in the same change (DMS-EXT-004). A new token (DMS-TOK-006), scroll region (DMS-SCROLL-006) or pinned element (DMS-VP-006) adds its row in the same change. A page-specific need first asks for a variant. Owner: `components.css` and the component's macro. Check: GATE (class and token rules); review MP-7.
+- **DMS-CHG-004** Changing a check. A check is added, renamed or moved together with its map row (DMS-MAP-004). A check that changes its measuring configuration changes its name (DMS-MEAS-001). A reference image or snapshot is regenerated only after human review (DMS-GATE-005). A finding the change did not cause is reported as a baseline finding and is not hidden by narrowing the check. Owner: the author of the change. Check: review MP-6 and MP-7.
+- **DMS-CHG-005** Contradiction with the implementation. Where the code differs from this contract, the contract is binding and the code is the gap (DMS-PREC-002): the difference is reported as a finding and tracked as an open implementation item (DMS-REF-001). The contract is not edited to match the code unless the code shows the contract to be wrong, and then under DMS-CHG-002; code is not changed in a contract-only change. Owner: the author of the change. Check: review MP-7.
+- **DMS-CHG-006** Supplementary documents. The files under the `docs/design/` folder explain procedures, matrices and worked examples. They add no rule and repeat none beyond a reference by ID; a statement that differs from this contract is wrong and is corrected there. Owner: the author of the change. Check: review MP-7.

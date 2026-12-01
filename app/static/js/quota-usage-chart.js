@@ -139,7 +139,7 @@
 		if (status) {
 			status.textContent = summary;
 		}
-		const heading = container.closest("[data-tile]")?.querySelector(".card-title");
+		const heading = container.closest("[data-tile]")?.querySelector(".ui-card-title");
 		container.querySelector("canvas").setAttribute("aria-label", `${heading ? heading.textContent.trim() : TILE_ID}: ${summary}`);
 	}
 

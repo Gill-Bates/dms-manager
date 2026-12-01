@@ -6,6 +6,8 @@
 // Controls without a permission are not offered (Requirements 32.2, 23.7). The read-only demo user only reads.
 import { expect, test } from "./fixtures.mjs";
 import { signIn } from "./support.mjs";
+// The spec changes server state (accounts, queue, sources, stored layout); each test starts from the server baseline.
+test.use({ pristine: true });
 
 test.use({ viewport: { width: 1280, height: 900 }, storageState: { cookies: [], origins: [] } });
 
@@ -32,11 +34,13 @@ test("the read-only user cannot administer accounts", async ({ page }) => {
 	await expect(page.locator('main form button[type="submit"]')).toHaveCount(0);
 });
 
-// The default tile set of app/services/tiles.py.
-const DASHBOARD_TILES = ["mailboxes", "queue", "spam-rate", "dms-status", "traffic-24h", "pending-changes", "drift", "quota-usage"];
+// The overview cards are always rendered; the three optional tiles of app/services/tiles.py are in the page but hidden.
+const DASHBOARD_TILES = ["spam-rate", "traffic-24h", "quota-usage"];
+const CARDS = ["system", "mail-flow", "open-issues", "mailboxes"];
 
 test("the read-only user has the dashboard but no write control on the drift view", async ({ page }) => {
 	await page.goto("/ui/dashboard");
+	for (const card of CARDS) await expect(page.locator(`#card-${card}`)).toBeVisible();
 	const tiles = page.locator("article[data-tile]");
 	await expect(tiles).toHaveCount(DASHBOARD_TILES.length);
 	expect((await tiles.evaluateAll((nodes) => nodes.map((node) => node.dataset.tile))).sort()).toEqual([...DASHBOARD_TILES].sort());

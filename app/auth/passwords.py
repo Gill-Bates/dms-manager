@@ -26,6 +26,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import unicodedata
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -39,8 +40,10 @@ KEY_BYTES = 32
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 256
 _FIELDS = 4
-_SPACE = 0x20
-_DELETE = 0x7F
+_CONTROL_CATEGORY = "Cc"
+_FORMAT_CATEGORY = "Cf"
+# ZWNJ and ZWJ are needed to spell some scripts and emoji; every other format character is invisible or reorders text.
+_ALLOWED_FORMAT_CHARACTERS = frozenset({"\u200c", "\u200d"})
 _REQUIRED_CHARACTER_CLASSES = 3
 _CHARACTER_CLASSES = tuple(
     re.compile(pattern) for pattern in (r"[A-Z]", r"[a-z]", r"[0-9]", r"""[!@#$%^&*()\-_=+\[\]{};:'",.<>/?|`~]""")
@@ -97,12 +100,15 @@ def has_required_character_classes(password: str) -> bool:
 
 
 def check_password_policy(password: str, *, user_name: str = "") -> None:
-    """Length 8 to 256, three of four character classes, no common password, control character or account name."""
+    """Length 8 to 256, three of four character classes, no common password, hidden character or account name.
+
+    Applies only to a new password; verifying a stored hash never calls it, so older passwords keep working.
+    """
     if not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
         message = f"the password has {MIN_PASSWORD_LENGTH} to {MAX_PASSWORD_LENGTH} characters"
         raise PasswordPolicyError(message)
-    if any(ord(char) < _SPACE or ord(char) == _DELETE for char in password):
-        message = "the password must not contain control characters"
+    if any(_is_hidden(char) for char in password):
+        message = "the password must not contain control or invisible formatting characters"
         raise PasswordPolicyError(message)
     if user_name and password.casefold() == user_name.casefold():
         message = "the password must differ from the account name"
@@ -113,6 +119,11 @@ def check_password_policy(password: str, *, user_name: str = "") -> None:
     if not has_required_character_classes(password):
         message = "the password needs 3 of: uppercase, lowercase, digit, special character"
         raise PasswordPolicyError(message)
+
+
+def _is_hidden(char: str) -> bool:
+    category = unicodedata.category(char)
+    return category == _CONTROL_CATEGORY or (category == _FORMAT_CATEGORY and char not in _ALLOWED_FORMAT_CHARACTERS)
 
 
 def hash_password(password: str, parameters: PasswordParameters | None = None) -> str:

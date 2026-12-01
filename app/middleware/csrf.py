@@ -6,7 +6,7 @@
 
 """CSRF protection: signed double-submit cookie plus Origin check (Requirements 25.1, 25.2).
 
-A state-changing request (not GET, HEAD, OPTIONS) that carries the session cookie needs
+A state-changing request (not GET, HEAD, OPTIONS, TRACE) that carries the session cookie needs
 
 * an `Origin` header whose scheme, host and port match the request (scheme from the connection, resolved
   against trusted proxies before this middleware runs, plus the `Host` header) or an allowed origin, and

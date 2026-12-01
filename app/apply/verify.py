@@ -54,7 +54,7 @@ def verify_step(
     secret_for: SecretLookup,
     login: LoginVerification | None = None,
 ) -> tuple[Verification, str]:
-    """The verification of one step and a short German description of the result."""
+    """The verification of one step and a short description of the result."""
     verdicts: list[Verification] = []
     notes: list[str] = []
     if step.expected:
@@ -63,24 +63,24 @@ def verify_step(
             value = observed.values[key]
             if not value.known:
                 verdicts.append(Verification.NOT_OBSERVABLE)
-                notes.append(f"{key}: nicht beobachtbar")
+                notes.append(f"{key}: not observable")
             elif values_equal(expected, value.value):
                 verdicts.append(Verification.VERIFIED)
             else:
                 verdicts.append(Verification.MISMATCH)
-                notes.append(f"{key}: Ist-Wert weicht vom Soll ab")
+                notes.append(f"{key}: actual value differs from the target")
     if step.credential_address is not None:
         verdict = _credential_verdict(step, credential_check, secret_for, login)
         verdicts.append(verdict)
         if verdict is not Verification.VERIFIED:
-            notes.append(f"{step.credential_address}: Passwort-Hash {verdict.value}")
+            notes.append(f"{step.credential_address}: password hash {verdict.value}")
     if not verdicts:
-        return Verification.NOT_OBSERVABLE, "nichts zu verifizieren"
+        return Verification.NOT_OBSERVABLE, "nothing to verify"
     if Verification.MISMATCH in verdicts:
         return Verification.MISMATCH, "; ".join(notes)
     if Verification.NOT_OBSERVABLE in verdicts:
         return Verification.NOT_OBSERVABLE, "; ".join(notes)
-    return Verification.VERIFIED, "gegen den Actual_State verifiziert"
+    return Verification.VERIFIED, "verified against the Actual_State"
 
 
 def _credential_verdict(
@@ -97,7 +97,7 @@ def _credential_verdict(
         return Verification.VERIFIED if answer else Verification.MISMATCH
     if credential_check is None or target is None:
         return Verification.NOT_OBSERVABLE
-    answer = credential_check(step.credential_address or "", target)
+    answer = credential_check(address, target)
     if answer is None:
         return Verification.NOT_OBSERVABLE
     return Verification.VERIFIED if answer else Verification.MISMATCH

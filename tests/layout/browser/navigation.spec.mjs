@@ -77,15 +77,16 @@ test("every view shows one DMS offline indicator in the top bar and no other sim
 	}
 });
 
-test("concept previews and unsupported functions say so", async ({ page }) => {
+test("the services view identifies as a preview and the queue page renders", async ({ page }) => {
 	await page.goto("/ui/system/services");
 	await expect(page.locator("main")).toContainText(TEXT.conceptPreview);
 	await page.goto("/ui/queue");
-	await expect(page.locator("main")).toContainText(TEXT.unsupported);
+	await expect(page.locator("main h1")).toHaveText("Mail queue");
+	await expect(page.locator("[data-queue-page]")).toBeVisible();
 });
 
-test("a request without a session is sent to the login page", async ({ browser }) => {
-	const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+test("a request without a session is sent to the login page", async ({ newContext }) => {
+	const context = await newContext({ storageState: { cookies: [], origins: [] } });
 	const page = await context.newPage();
 	await page.goto("/ui/dashboard");
 	await expect(page).toHaveURL(/\/ui\/login$/);

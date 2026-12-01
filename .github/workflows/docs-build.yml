@@ -33,13 +33,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: docs-${{ github.workflow }}-${{ github.ref }}
+  # Scheduled scans get their own group so they never replace a queued publication.
+  group: docs-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  # Resolves the docs dependencies once per run; build and scan consume exactly this frozen set.
+  resolve:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
         shell: bash
@@ -61,21 +63,78 @@ jobs:
           cache: pip
           cache-dependency-path: repo/pyproject.toml
 
-      - name: Install the docs dependency group
+      - name: Resolve the docs dependency group
         working-directory: repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/resolve-venv"
+          "$RUNNER_TEMP/resolve-venv/bin/python" -m pip install --upgrade "pip>=25.1"
+          "$RUNNER_TEMP/resolve-venv/bin/python" -m pip install --group pyproject.toml:docs
+          "$RUNNER_TEMP/resolve-venv/bin/python" -m pip check
+
+      - name: Freeze the resolved set
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docs-dependencies"
+          "$RUNNER_TEMP/resolve-venv/bin/python" -m pip freeze --all \
+            > "$RUNNER_TEMP/docs-dependencies/requirements.txt"
+          test -s "$RUNNER_TEMP/docs-dependencies/requirements.txt"
+
+      - name: Upload the resolved dependency set
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: docs-dependencies
+          path: ${{ runner.temp }}/docs-dependencies/requirements.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\nPIP_CACHE_DIR=%s/pip-cache\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Download the resolved dependency set
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: docs-dependencies
+          path: ${{ runner.temp }}/docs-dependencies
+
+      - name: Install exactly the resolved set
         shell: bash
         run: |
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/docs-venv"
-          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --upgrade "pip>=25.1"
-          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --group pyproject.toml:docs
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --no-deps \
+            --requirement "$RUNNER_TEMP/docs-dependencies/requirements.txt"
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip check
 
-      - name: Check installed dependencies
-        working-directory: repo
+      # The build must run on the frozen set that the scan job receives.
+      - name: Installed set equals the resolved set
         shell: bash
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/docs-venv/bin/python" -m pip check
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip freeze --all > "$RUNNER_TEMP/installed-requirements.txt"
+          diff -u "$RUNNER_TEMP/docs-dependencies/requirements.txt" "$RUNNER_TEMP/installed-requirements.txt"
 
       - name: Prepare isolated site source
         working-directory: repo
@@ -93,21 +152,28 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/zensical-source"
           test -s docs/index.md
-          test -s docs/inventory.md
           test -s docs/licenses.md
           "$RUNNER_TEMP/docs-venv/bin/zensical" build --config-file zensical.toml --strict --clean
           test -s site/index.html
-          test -s site/inventory/index.html
           test -s site/licenses/index.html
           test -s site/stylesheets/extra.css
+
+      - name: Mount the site under its base path
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/link-root"
+          ln -sfn "$RUNNER_TEMP/zensical-source/site" "$RUNNER_TEMP/link-root/dms-manager"
 
       - name: Check generated links
         id: link_check
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
+          # Root-relative links carry the /dms-manager/ base path, so the root dir holds a link of that name.
           # Exclude a rate-limited badge host and this site's URL before first publication.
           args: >-
             --verbose --no-progress
+            --root-dir ${{ runner.temp }}/link-root
             --exclude https://img.shields.io/
             --exclude https://gill-bates.github.io/dms-manager/
             "./site/**/*.html"
@@ -137,7 +203,8 @@ jobs:
           path: ${{ runner.temp }}/zensical-source/site
 
   security-scan:
-    # The dependency scan is independent from the build; both must pass before publication.
+    # Scans the exact set the build installed; both must pass before publication.
+    needs: resolve
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -155,39 +222,14 @@ jobs:
           path: repo
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Download the resolved dependency set
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          python-version: "3.14"
-          cache: pip
-          cache-dependency-path: repo/pyproject.toml
+          name: docs-dependencies
+          path: ${{ runner.temp }}/docs-dependencies
 
-      - name: Install the docs dependency group
-        working-directory: repo
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m venv "$RUNNER_TEMP/docs-venv"
-          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --upgrade "pip>=25.1"
-          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --group pyproject.toml:docs
-
-      - name: Check installed dependencies
-        working-directory: repo
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$RUNNER_TEMP/docs-venv/bin/python" -m pip check
-
-      - name: Freeze installed docs dependencies
-        working-directory: repo
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/docs-dependencies"
-          "$RUNNER_TEMP/docs-venv/bin/python" -m pip freeze --all \
-            > "$RUNNER_TEMP/docs-dependencies/requirements.txt"
-          test -s "$RUNNER_TEMP/docs-dependencies/requirements.txt"
-
+      # The scan runs through the CLI action but its verdict is the validated report: coverage and findings
+      # are judged by tools/trivy_report.py. Source secret and IaC scans belong to the source-level CI gate.
       - name: Scan docs dependencies
         id: trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -200,23 +242,31 @@ jobs:
           output: ${{ runner.temp }}/docs-dependencies-trivy.json
           cache-dir: ${{ runner.temp }}/trivy-cache
           exit-code: "1"
-          ignore-unfixed: true
           severity: CRITICAL,HIGH
           list-all-pkgs: true
-          # Source secret and IaC scans belong to a separate source-level CI gate.
 
       - name: Verify Trivy coverage
         id: coverage
         if: always()
         env:
-          TRIVY_REPORT: ${{ runner.temp }}/docs-dependencies-trivy.json
+          SCAN_REPORT: ${{ runner.temp }}/docs-dependencies-trivy.json
+          SCAN_OUTCOME: ${{ steps.trivy.outcome }}
         shell: bash
         run: |
           set -euo pipefail
-          test -s "$TRIVY_REPORT"
-          jq --exit-status \
-            '(.Results // []) | any(.[]; (.Target | endswith("requirements.txt")) and ((.Packages // []) | length > 0))' \
-            "$TRIVY_REPORT"
+          scan_status=0
+          [ "$SCAN_OUTCOME" = "success" ] || scan_status=1
+          python3 repo/tools/trivy_report.py "$SCAN_REPORT" \
+            --class lang-pkgs --target requirements.txt --package zensical --scan-status "$scan_status"
+
+      - name: Upload Trivy report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: trivy-docs-dependencies
+          path: ${{ runner.temp }}/docs-dependencies-trivy.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Summarize dependency scan
         if: always()

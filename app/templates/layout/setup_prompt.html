@@ -1,0 +1,18 @@
+{% import "components/ui.html" as ui %}
+{% autoescape true %}
+{% if setup_prompt and user %}
+{% call ui.dialog("setup-prompt", "New setup detected", intent="confirm", size="compact") %}
+<form method="dialog" data-setup-prompt>
+  <div class="ui-modal-body">
+    <p>Do you want to start the setup wizard now?</p>
+  </div>
+  <footer class="ui-modal-footer">
+    {{ ui.button("Don't ask me again", type="submit", value="never", data_setup_prompt_never=true) }}
+    {{ ui.button("No", type="submit", value="later", data_setup_prompt_no=true) }}
+    {{ ui.link_button("Yes", "/ui/setup", kind="primary", data_setup_prompt_yes=true) }}
+  </footer>
+</form>
+{% endcall %}
+<script src="/static/js/setup-prompt.js"></script>
+{% endif %}
+{% endautoescape %}

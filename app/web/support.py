@@ -12,7 +12,7 @@ The views call the same Service_Layer functions as the Management_API and hold n
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import parse_qs
 
-from fastapi import Depends, Request, Response
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
@@ -31,11 +31,13 @@ from app.auth.cookies import SESSION_COOKIE
 from app.auth.roles import PERMISSION_API_KEYS, PERMISSION_OPERATIONAL_ACTION, PERMISSION_SETTINGS, PERMISSION_USERS
 from app.auth.service import AuthError, Principal
 from app.container import Services
+from app.provisioning.legacy import detect_legacy_state
 from app.services.backup import BackupError
 from app.services.diagnostics import DiagnosticsError
 from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSupportedError
 from app.services.drift import PERMISSION_DECIDE
 from app.services.ports import Actor, PermissionDeniedError
+from app.services.readiness import STATE_LABELS, change_set_state
 from app.services.staging import (
     PERMISSION_APPLY,
     PERMISSION_STAGE,
@@ -64,12 +66,14 @@ PENDING_TRIGGER = "pending-changed"
 OPEN_STATUSES = (STATUS_STAGED, STATUS_IN_REVIEW)
 CHANGES_URL = "/ui/changes"
 PENDING_MENU_LIMIT = 5
+# The largest form (the dashboard arrangement) submits about 40 fields; the body limit alone does not bound the count.
+MAX_FORM_FIELDS = 500
 _REASON_NO_PERMISSION = ERROR_TEXT["permission_denied"]
 
-# Entries of S3 (dashboard) and S4 (review, drift) are listed here so the information architecture is complete.
 NAVIGATION: tuple[tuple[str, str, str, str, str, bool], ...] = (
     # key, heading, label, href, icon, sub
     ("dashboard", "Overview", "Dashboard", "/ui/dashboard", "dashboard", False),
+    ("setup", "", "Setup", "/ui/setup", "rocket_launch", False),
     ("domains", "Management", "Domains", "/ui/domains", "language", False),
     ("mailboxes", "", "Mailboxes", "/ui/mailboxes", "mail", False),
     ("aliases", "", "Aliases", "/ui/aliases", "alt_route", False),
@@ -91,6 +95,11 @@ class LoginRequiredError(Exception):
 
 class PasswordChangeRequiredError(Exception):
     """A valid session is limited to changing its initial password or signing out."""
+
+
+def request_environment(request: Request) -> Mapping[str, str]:
+    """The configuration the application was created with; it holds secrets and never enters a template context."""
+    return request.app.state.environ
 
 
 def login_required_handler(request: Request, _error: Exception) -> Response:
@@ -178,7 +187,10 @@ Ctx = Annotated[WebContext, Depends(web_context)]
 async def form_values(request: Request) -> dict[str, list[str]]:
     """The fields of a form-urlencoded body; HTMX sends this encoding and the middleware bounds its size."""
     body = (await request.body()).decode("utf-8", errors="replace")
-    return parse_qs(body, keep_blank_values=True)
+    try:
+        return parse_qs(body, keep_blank_values=True, max_num_fields=MAX_FORM_FIELDS)
+    except ValueError as error:
+        raise HTTPException(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "the form has too many fields") from error
 
 
 FormValues = Annotated[dict[str, list[str]], Depends(form_values)]
@@ -193,6 +205,12 @@ def first(values: dict[str, list[str]], name: str) -> str:
     return raw_value(values, name).strip()
 
 
+def pending_state(status: str) -> tuple[str, str]:
+    """The configuration state key and label a Change_Set status proves."""
+    state = change_set_state(status)
+    return state.value, STATE_LABELS[state]
+
+
 def pending_summary(ctx: WebContext) -> dict[str, Any] | None:
     """The open Change_Sets of the Staging_Area as the Pending-Changes indicator (Requirement 32.13)."""
     if not ctx.access.view:
@@ -202,6 +220,7 @@ def pending_summary(ctx: WebContext) -> dict[str, Any] | None:
         {
             "id": change_set.id,
             "awaiting": change_set.status == STATUS_AWAITING_EXTERNAL,
+            "state": pending_state(change_set.status),
             "url": f"/ui/changes/{change_set.id}/apply"
             if change_set.status == STATUS_AWAITING_EXTERNAL
             else f"/ui/changes/{change_set.id}",
@@ -237,13 +256,15 @@ def _visible(key: str, access: Access) -> bool:
     return True
 
 
-def navigation(active: str, access: Access | None = None) -> list[dict[str, Any]]:
+def navigation(active: str, access: Access | None = None, *, setup_offered: bool = False) -> list[dict[str, Any]]:
     """The sidebar entries; a heading is rendered only above the first entry the role may see."""
     items: list[dict[str, Any]] = []
     pending_heading = ""
     for key, heading, label, href, icon, sub in NAVIGATION:
         if heading:
             pending_heading = heading
+        if key == "setup" and not setup_offered:
+            continue
         if access is not None and not _visible(key, access):
             continue
         shown = pending_heading
@@ -276,12 +297,17 @@ def render(
 
 def page(ctx: WebContext, template: str, *, title: str, active: str, **context: Any) -> HTMLResponse:
     """A complete page in the layout shell; an HTMX request for the same URL gets the body fragment only."""
+    onboarding = ctx.services.onboarding
+    setup_offered = onboarding is not None and onboarding.may_run(ctx.principal)
     values = {
         "page_title": title,
-        "navigation_items": navigation(active, ctx.access),
+        "navigation_items": navigation(active, ctx.access, setup_offered=setup_offered),
         "user": {"name": ctx.principal.name, "role": ctx.principal.role.value},
         "theme": ctx.services.theme_preferences.get(ctx.principal.user_id).value,
         "pending": pending_summary(ctx),
+        "setup_offered": setup_offered,
+        "setup_prompt": setup_offered and active != "setup",
+        "legacy_findings": detect_legacy_state(request_environment(ctx.request)),
         "body_template": template,
         **context,
     }

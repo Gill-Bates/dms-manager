@@ -22,6 +22,7 @@ SUPPORTED_SCHEMA_VERSIONS = frozenset({2})
 GATED_SEVERITIES = frozenset({"HIGH", "CRITICAL"})
 EXIT_FINDINGS = 1
 EXIT_COVERAGE = 2
+EXIT_CONFIG = 3
 
 
 class CoverageError(ValueError):
@@ -146,6 +147,9 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if not args.classes or not args.package:
+        print("ERROR: configuration: at least one --class and one --package expectation is required", file=sys.stderr)
+        return EXIT_CONFIG
     try:
         results, packages = validate(
             load_report(args.report),

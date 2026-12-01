@@ -8,27 +8,32 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
+import logging
 import re
 import stat
 import threading
 import time
+from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import __main__ as entry_point
 from app.adapters import registry
+from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.adapters.registry import MANAGED_DIR_ENV
-from app.adapters.v17 import DmsAdapterV17
+from app.adapters.v17.adapter import DmsAdapterV17
 from app.adapters.version_declaration import DIGEST_ENV, HOST_ENV, REVIEWED_RELEASES, VERSION_ENV, ProbeReadings
 from app.auth.bootstrap import CREDENTIAL_FILE
 from app.container import BACKUP_DIR_ENV, DATABASE_ENV, build_in_memory_services, build_services_from_environment
-from app.main import create_app
+from app.main import _watched, create_app
 from app.security.crypto import KEY_ENV as BACKUP_KEY_ENV
 from app.services.backup_actions import BackupActions
 from app.services.tiles import TileState
@@ -126,6 +131,7 @@ def test_preset_data_paths_create_no_default_directory(tmp_path: Path, monkeypat
     monkeypatch.setenv(entry_point.DATA_DIR_ENV, str(data_dir))
     monkeypatch.setenv(DATABASE_ENV, str(tmp_path / "manager.sqlite"))
     monkeypatch.setenv(BACKUP_DIR_ENV, str(tmp_path / "backups"))
+    monkeypatch.setattr(entry_point, "build_application", lambda: None)
     monkeypatch.setattr(entry_point.uvicorn, "run", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(entry_point.LineLog, "setup", lambda *_args, **_kwargs: None)
     entry_point.main()
@@ -255,7 +261,9 @@ def test_without_a_managed_volume_the_adapter_stays_simulated(tmp_path: Path) ->
         services.shutdown()
 
 
-def test_a_managed_volume_without_a_declaration_selects_the_real_adapter_with_writing_locked(tmp_path: Path) -> None:
+def test_a_managed_volume_without_a_declaration_uses_the_shipped_release_but_stays_locked_until_probed(
+    tmp_path: Path,
+) -> None:
     services = build_services_from_environment(_real_environment(tmp_path))
     try:
         services.start()
@@ -264,7 +272,35 @@ def test_a_managed_volume_without_a_declaration_selects_the_real_adapter_with_wr
         assert not services.adapter.simulated
         assert not detection.writes_enabled
         assert not detection.version_confirmed
-        assert "Versionsdeklaration" in detection.reason
+    finally:
+        services.shutdown()
+
+
+def test_a_released_version_with_a_foreign_image_digest_locks_writing_and_names_the_combination(
+    tmp_path: Path,
+) -> None:
+    environment = {**_real_environment(tmp_path), VERSION_ENV: "17.0.0", DIGEST_ENV: "sha256:" + "ab" * 32}
+    services = build_services_from_environment(environment)
+    try:
+        services.start()
+        detection = services.detector.detect()
+        assert not detection.writes_enabled
+        assert not detection.version_confirmed
+        assert "not a verified combination" in detection.reason
+    finally:
+        services.shutdown()
+
+
+def test_an_unreleased_declared_release_starts_the_manager_with_no_adapter_and_writing_locked(tmp_path: Path) -> None:
+    environment = {**_real_environment(tmp_path), VERSION_ENV: "18.0.0", DIGEST_ENV: "sha256:" + "ab" * 32}
+    services = build_services_from_environment(environment)
+    try:
+        services.start()
+        detection = services.detector.detect()
+        assert isinstance(services.adapter, IncompatibleDmsAdapter)
+        assert not detection.writes_enabled
+        assert "18.0.0" in detection.reason
+        assert services.quota_usage is None
     finally:
         services.shutdown()
 
@@ -309,7 +345,7 @@ def test_a_declaration_the_probes_contradict_locks_writing_and_names_the_reason(
         services.start()
         detection = services.detector.detect()
         assert not detection.writes_enabled
-        assert "Verhaltensproben" in detection.reason
+        assert "behavior probes" in detection.reason
     finally:
         services.shutdown()
 
@@ -343,7 +379,7 @@ def test_a_hanging_dms_host_does_not_delay_the_start_and_writing_unlocks_after_t
             pending = app.state.services.detector.current()
             assert not pending.writes_enabled
             assert not pending.version_confirmed
-            assert pending.reason == "Erkennung läuft"
+            assert pending.reason == "Detection in progress"
             release.set()
             deadline = time.monotonic() + 10
             while app.state.services.detector.last is None and time.monotonic() < deadline:
@@ -353,3 +389,117 @@ def test_a_hanging_dms_host_does_not_delay_the_start_and_writing_unlocks_after_t
             assert detection.writes_enabled
     finally:
         release.set()
+
+
+def test_a_key_file_that_is_not_utf8_text_is_a_startup_error(tmp_path: Path) -> None:
+    key_file = tmp_path / "key"
+    key_file.write_bytes(b"\xff\xfe" + b"k" * 40)
+    with pytest.raises(StartupError, match="not valid UTF-8"):
+        create_app({SESSION_KEY_FILE_ENV: str(key_file)})
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_database_setting_is_refused_instead_of_starting_without_the_management_api(blank: str) -> None:
+    with pytest.raises(StartupError, match=DATABASE_ENV):
+        create_app({SESSION_KEY_ENV: KEY, DATABASE_ENV: blank})
+
+
+def test_an_absent_database_setting_still_starts_the_reduced_application() -> None:
+    assert create_app({SESSION_KEY_ENV: KEY}).state.services is None
+
+
+def test_the_environment_the_app_was_created_with_is_kept_on_the_app() -> None:
+    environment = {SESSION_KEY_ENV: KEY}
+    assert create_app(environment, build_in_memory_services()).state.environ is environment
+
+
+@pytest.mark.parametrize("port", ["abc", "0", "65536", "-25", "2.5"])
+def test_an_invalid_smtp_port_is_a_startup_error(tmp_path: Path, port: str) -> None:
+    environment = _real_environment(
+        tmp_path,
+        DMS_MANAGER_DMS_CONFIG_DIR=str(tmp_path / "config"),
+        DMS_MANAGER_DMS_HOST="mail.invalid",
+        DMS_MANAGER_SMTP_PORT=port,
+    )
+    with pytest.raises(StartupError, match="DMS_MANAGER_SMTP_PORT"):
+        build_services_from_environment(environment)
+
+
+def _crashing_app(monkeypatch: pytest.MonkeyPatch, task: str, body: object) -> FastAPI:
+    services = build_in_memory_services()
+    monkeypatch.setattr(services, task, body)
+    monkeypatch.setattr(services, "shutdown", lambda: True)
+    monkeypatch.setattr(services.engine, "shutdown", lambda: True)
+    return create_app({SESSION_KEY_ENV: KEY}, services)
+
+
+def _wait_for(condition: Callable[[], bool]) -> bool:
+    deadline = time.monotonic() + READY_WITHIN_SECONDS
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return condition()
+
+
+@pytest.mark.parametrize("task", ["run_sampler", "run_drift", "run_detection"])
+def test_a_crashed_background_task_is_logged_while_the_app_keeps_serving(
+    task: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def crash(*_args: object) -> None:
+        raise LifecycleFailureError(task)
+
+    app = _crashing_app(monkeypatch, task, crash)
+    with (
+        caplog.at_level(logging.ERROR, logger="app.main"),
+        pytest.raises(LifecycleFailureError),
+        TestClient(app) as client,
+    ):
+        assert _wait_for(lambda: any("stopped" in record.getMessage() for record in caplog.records))
+        assert client.get("/health").status_code == HTTPStatus.OK
+    crashed = [record for record in caplog.records if "stopped" in record.getMessage()]
+    assert len(crashed) == 1
+    assert crashed[0].exc_info is not None
+    assert isinstance(crashed[0].exc_info[1], LifecycleFailureError)
+
+
+def test_a_background_task_that_ends_normally_logs_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    finished: list[str] = []
+
+    async def done(*_args: object) -> None:
+        finished.append("detection")
+
+    app = _crashing_app(monkeypatch, "run_detection", done)
+    with caplog.at_level(logging.DEBUG, logger="app.main"), TestClient(app):
+        assert _wait_for(lambda: bool(finished))
+    assert not caplog.records
+
+
+def test_a_cancelled_background_task_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    async def scenario() -> None:
+        task = _watched(asyncio.create_task(asyncio.sleep(60)))
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0)
+
+    with caplog.at_level(logging.DEBUG, logger="app.main"):
+        asyncio.run(scenario())
+    assert not caplog.records
+
+
+def test_shutdown_waits_for_a_capability_detection_that_is_still_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+    started = threading.Event()
+
+    async def slow_detection() -> None:
+        started.set()
+        await asyncio.sleep(0.2)
+        events.append("detection finished")
+
+    app = _crashing_app(monkeypatch, "run_detection", slow_detection)
+    monkeypatch.setattr(app.state.services, "shutdown", lambda: events.append("services shut down") or True)
+    monkeypatch.setattr(app.state.services.engine, "shutdown", lambda: events.append("services shut down") or True)
+    with TestClient(app):
+        assert started.wait(READY_WITHIN_SECONDS)
+    assert events == ["detection finished", "services shut down"]

@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+#
+# tests/web/test_onboarding.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""The onboarding wizard pages: offer, step forms, field errors, recovery export, summary and honest activation text."""
+
+from __future__ import annotations
+
+import re
+from http import HTTPStatus
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.adapters.version_declaration import SHIPPED_RELEASE
+from app.auth.roles import Role
+from app.security.crypto import EncryptionKey, KeyRing, generate_key_text
+from app.services.onboarding import OnboardingOptions, OnboardingService
+from app.services.onboarding_profile import assess_profile
+from tests.api.support import LOGIN, ORIGIN, ApiWorld, build_world
+from tests.web.test_views import OTHER_CREDENTIAL, Browser
+
+SETUP = "/ui/setup"
+HOST = "mail.mailhost-acme.org"
+DOMAIN = "mailhost-acme.org"
+POSTMASTER = f"postmaster@{DOMAIN}"
+POSTMASTER_CREDENTIAL = "Pm-secret-Passw0rd-9"
+RING = KeyRing(EncryptionKey.from_text(generate_key_text()), ())
+
+
+def attach(world: ApiWorld, state: str = "fresh") -> OnboardingService:
+    services = world.services
+    service = OnboardingService(services.database, services.auth, services.audit_log, lambda: state).with_options(
+        OnboardingOptions(key_ring=lambda: RING)
+    )
+    services.onboarding = service
+    return service
+
+
+@pytest.fixture
+def world() -> ApiWorld:
+    built = build_world(users={"operator": Role.OPERATOR})
+    attach(built)
+    return built
+
+
+def identity_fields(**changes: str) -> dict[str, str]:
+    fields = {
+        "hostname": HOST,
+        "mail_domain": DOMAIN,
+        "postmaster_address": POSTMASTER,
+        "postmaster_password": POSTMASTER_CREDENTIAL,
+    }
+    return {**fields, **changes}
+
+
+def to_step(browser: Browser, step: str) -> None:
+    assert browser.get(SETUP).status_code == HTTPStatus.OK
+    actions = {
+        "identity": lambda: browser.post(f"{SETUP}/identity", **identity_fields()),
+        "tls": lambda: browser.post(f"{SETUP}/tls", mode="self_signed", acknowledge_untrusted="1"),
+        "profile": lambda: browser.post(f"{SETUP}/profile"),
+        "recovery": lambda: browser.post(f"{SETUP}/recovery/export"),
+        "recovery_confirm": lambda: browser.post(f"{SETUP}/recovery/confirm", saved="1"),
+    }
+    reached = {
+        "identity": (),
+        "tls": ("identity",),
+        "profile": ("identity", "tls"),
+        "recovery": ("identity", "tls", "profile"),
+        "summary": ("identity", "tls", "profile", "recovery", "recovery_confirm"),
+    }
+    for name in reached[step]:
+        assert actions[name]().status_code == HTTPStatus.OK
+
+
+def test_the_page_needs_a_session(world: ApiWorld) -> None:
+    answer = TestClient(world.app, base_url=ORIGIN).get(SETUP, follow_redirects=False)
+    assert answer.status_code == HTTPStatus.SEE_OTHER
+    assert answer.headers["location"] == "/ui/login"
+
+
+def test_without_the_service_the_wizard_is_not_offered() -> None:
+    answer = Browser(build_world()).get(SETUP)
+    assert answer.status_code == HTTPStatus.OK
+    assert "Setup is not available" in answer.text
+    assert 'name="hostname"' not in answer.text
+
+
+@pytest.mark.parametrize("state", ["existing", "complete"])
+def test_an_existing_installation_gets_no_wizard(state: str) -> None:
+    built = build_world()
+    attach(built, state)
+    browser = Browser(built)
+    page = browser.get(SETUP)
+    assert "Setup is not available" in page.text
+    assert 'name="hostname"' not in page.text
+    refused = browser.post(f"{SETUP}/identity", **identity_fields())
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "not offered" in refused.text
+
+
+def test_the_first_step_is_a_labelled_form_with_a_progress_list(world: ApiWorld) -> None:
+    page = Browser(world).get(SETUP).text
+    for name in ("hostname", "mail_domain", "postmaster_address", "postmaster_password"):
+        assert f'name="{name}"' in page
+        assert f'for="identity-{name}"' in page
+    assert 'aria-current="step"' in page
+    assert "Step 1 of 6" in page
+    assert 'type="password"' in page
+    assert 'name="confirmed_real_values"' not in page
+    assert 'name="reauth_password"' not in page
+    assert "Not production ready" in page
+    assert POSTMASTER_CREDENTIAL not in page
+
+
+def test_validation_errors_are_shown_per_field_and_keep_the_input_but_not_the_password(world: ApiWorld) -> None:
+    answer = Browser(world).post(f"{SETUP}/identity", **identity_fields(hostname="mail.example.org"))
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert 'aria-invalid="true"' in answer.text
+    assert 'value="mail.example.org"' in answer.text
+    assert POSTMASTER_CREDENTIAL not in answer.text
+    assert LOGIN not in answer.text
+
+
+def test_a_valid_identity_leads_to_the_tls_step_with_the_untrusted_warning(world: ApiWorld) -> None:
+    browser = Browser(world)
+    answer = browser.post(f"{SETUP}/identity", **identity_fields())
+    assert answer.status_code == HTTPStatus.OK
+    assert "Step 2 of 6" in answer.text
+    for mode in ("self_signed", "existing", "external"):
+        assert f'value="{mode}"' in answer.text
+    assert "local test" in answer.text.lower()
+    assert POSTMASTER_CREDENTIAL not in answer.text
+
+
+def test_self_signed_tls_needs_the_acknowledgement_and_then_shows_the_warning(world: ApiWorld) -> None:
+    browser = Browser(world)
+    to_step(browser, "tls")
+    refused = browser.post(f"{SETUP}/tls", mode="self_signed")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert 'aria-invalid="true"' in refused.text
+    accepted = browser.post(f"{SETUP}/tls", mode="self_signed", acknowledge_untrusted="1")
+    assert accepted.status_code == HTTPStatus.OK
+    assert "Step 3 of 6" in accepted.text
+
+
+def test_an_invalid_certificate_is_a_field_error_and_the_key_is_not_echoed(world: ApiWorld) -> None:
+    browser = Browser(world)
+    to_step(browser, "tls")
+    answer = browser.post(
+        f"{SETUP}/tls", mode="existing", certificate_pem="not a certificate", private_key_pem="SECRET-KEY-TEXT"
+    )
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "SECRET-KEY-TEXT" not in answer.text
+    assert 'name="certificate_pem"' in answer.text
+
+
+def _managed_state(world: ApiWorld) -> tuple[object, ...]:
+    settings = world.rows("SELECT * FROM settings_values WHERE key NOT LIKE 'onboarding.%'")
+    return (
+        assess_profile(world.services.matrix),
+        settings,
+        world.rows("SELECT * FROM desired_state_snapshots"),
+        world.rows("SELECT * FROM change_sets"),
+        world.rows("SELECT * FROM change_items"),
+    )
+
+
+def test_the_baseline_step_shows_the_summary_without_variables_and_continues_without_acknowledgement(
+    world: ApiWorld,
+) -> None:
+    browser = Browser(world)
+    to_step(browser, "profile")
+    before = _managed_state(world)
+    page = browser.get(SETUP).text
+    assert "Mail server baseline" in page
+    assert "SMTP, IMAP and TLS" in page
+    assert f"Docker Mailserver {SHIPPED_RELEASE.version}" in page
+    for gone in ("ENABLE_", "RSPAMD_", "<table", "<caption", "acknowledge", "not proven", "Not proven", "checkbox"):
+        assert gone not in page
+    advanced = browser.post(f"{SETUP}/profile")
+    assert advanced.status_code == HTTPStatus.OK
+    assert _managed_state(world) == before
+    assert "Recovery package" in advanced.text
+
+
+def test_recovery_export_downloads_the_package_once_confirmed(world: ApiWorld) -> None:
+    browser = Browser(world)
+    to_step(browser, "recovery")
+    page = browser.get(SETUP).text
+    assert "Step 4 of 6" in page or "Step 5 of 6" in page
+    exported = browser.post(f"{SETUP}/recovery/export")
+    assert exported.status_code == HTTPStatus.OK
+    assert exported.headers["content-disposition"].startswith("attachment; filename=")
+    assert "no-store" in exported.headers["cache-control"]
+    assert '"backup_key"' in exported.text
+    assert "dms-manager-recovery-package" in exported.text
+
+
+def test_the_recovery_step_cannot_be_completed_without_the_statement(world: ApiWorld) -> None:
+    browser = Browser(world)
+    to_step(browser, "recovery")
+    browser.post(f"{SETUP}/recovery/export")
+    refused = browser.post(f"{SETUP}/recovery/confirm")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "stored in a safe place" in refused.text
+    assert "backup_key" not in refused.text
+
+
+def test_the_summary_shows_overview_checks_warnings_effects_and_no_secrets(world: ApiWorld) -> None:
+    browser = Browser(world)
+    to_step(browser, "summary")
+    page = browser.get(SETUP).text
+    assert HOST in page
+    assert POSTMASTER in page
+    for heading in ("Configuration overview", "Checks", "Security warnings", "What happens next"):
+        assert heading in page
+    assert "local test" in page.lower()
+    assert POSTMASTER_CREDENTIAL not in page
+    assert "{SHA512-CRYPT}" not in page
+    assert page.count("Set up and start the mail server") == 1
+    assert "data-activate" in page
+    assert "Set up and start the mail server" in page
+    for abolished in ("confirm_review", "reported_applied", "activate-dms", "on the host"):
+        assert abolished not in page
+
+
+def test_cancel_drops_the_input_and_the_wizard_restarts_at_step_one(world: ApiWorld) -> None:
+    browser = Browser(world)
+    to_step(browser, "tls")
+    answer = browser.post(f"{SETUP}/cancel")
+    assert answer.status_code == HTTPStatus.OK
+    assert "Step 1 of 6" in answer.text
+    assert HOST not in browser.get(SETUP).text
+
+
+def test_a_new_browser_session_of_the_same_user_resumes_at_the_stored_step(world: ApiWorld) -> None:
+    to_step(Browser(world), "profile")
+    resumed = Browser(world).get(SETUP).text
+    assert "Step 3 of 6" in resumed
+    assert HOST in resumed
+
+
+def test_a_second_user_sees_the_active_session_and_needs_the_take_over_confirmation(world: ApiWorld) -> None:
+    to_step(Browser(world), "tls")
+    world.services.database.execute("UPDATE app_users SET role = 'administrator' WHERE name = 'operator'")
+    other = Browser(world, "operator")
+    page = other.get(SETUP)
+    assert "already in progress" in page.text
+    assert 'name="hostname"' not in page.text
+
+
+def test_a_role_without_the_rights_is_refused(world: ApiWorld) -> None:
+    answer = Browser(world, "operator").get(SETUP)
+    assert "not authorized" in answer.text.lower() or "Not authorized" in answer.text
+    assert 'name="hostname"' not in answer.text
+
+
+def test_password_and_key_fields_are_never_prefilled_or_autocompleted(world: ApiWorld) -> None:
+    browser = Browser(world)
+    to_step(browser, "tls")
+    page = browser.get(SETUP).text
+    assert POSTMASTER_CREDENTIAL not in page
+    assert OTHER_CREDENTIAL not in page
+    sensitive = [
+        tag
+        for tag in re.findall(r"<(?:input|textarea)\b[^>]*>", page)
+        if 'type="password"' in tag or re.search(r'name="[^"]*(?:password|key)[^"]*"', tag)
+    ]
+    assert sensitive
+    for tag in sensitive:
+        assert not re.search(r'\bvalue="[^"]+"', tag), tag
+        assert re.search(r'autocomplete="(?:off|new-password)"', tag), tag
+
+
+def test_the_dialog_route_is_gone_and_the_page_has_no_dialog(world: ApiWorld) -> None:
+    browser = Browser(world)
+    to_step(browser, "tls")
+    assert browser.get(f"{SETUP}/dialog").status_code == HTTPStatus.NOT_FOUND
+    page = browser.get(SETUP).text
+    assert "<dialog" not in page
+    assert "data-setup-dialog" not in page
+    assert "Resume setup" not in page
+
+
+def test_the_dashboard_links_to_the_setup_page_only(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/dashboard").text
+    assert 'href="/ui/setup"' in page
+    assert "data-setup-open" not in page
+
+
+def test_the_progress_rail_follows_the_server_step(world: ApiWorld) -> None:
+    browser = Browser(world)
+    to_step(browser, "tls")
+    page = browser.get(SETUP).text
+    assert page.count('id="wizard-step"') == 1
+    assert 'data-state="done"' in page
+    assert page.count('aria-current="step"') == 1
+    assert page.count('data-state="current"') == 1
+    assert 'data-state="todo"' in page
+
+
+@pytest.mark.parametrize("asset", ["/static/js/onboarding.js", "/static/css/onboarding.css"])
+def test_the_page_assets_are_served_and_the_page_loads_them(world: ApiWorld, asset: str) -> None:
+    browser = Browser(world)
+    assert browser.get(asset).status_code == HTTPStatus.OK
+    assert asset in browser.get(SETUP).text

@@ -50,7 +50,7 @@ def test_configuration_operations_need_the_administrator_and_a_runtime_or_recrea
 
 def test_channels_without_proof_are_unsupported() -> None:
     unsupported = {op.name for op in OPERATIONS if op.apply_class is ApplyClass.UNSUPPORTED}
-    assert unsupported == {"read-quota-usage", "list-queue", "train-spam", "delete-queue-entries"}
+    assert unsupported == {"read-quota-usage", "train-spam", "delete-queue-entries"}
 
 
 def test_compensating_actions_refer_to_existing_operations_and_are_marked() -> None:
@@ -115,3 +115,22 @@ def test_canonical_aliases_and_adapter_parameters_accept_the_posix_core(source: 
     alias = Alias(source=source, kind=AliasKind.REGEX, targets=["t@example.org"])
     params = operation("set-alias").validate_parameters(alias.model_dump())
     assert params.source == source
+
+
+@pytest.mark.parametrize("target", ["$1@example.org", "user-${2}@$1.example.org", "$9@example.org"])
+def test_a_regex_alias_accepts_postfix_back_references_in_its_targets(target: str) -> None:
+    alias = Alias(source="^user-(.*)@example\\.org$", kind=AliasKind.REGEX, targets=[target])
+    assert alias.targets == [target]
+
+
+@pytest.mark.parametrize("target", ["$0@example.org", "$@example.org", "${1@example.org", "${10}@example.org", "$1"])
+def test_a_regex_alias_rejects_invalid_back_references(target: str) -> None:
+    with pytest.raises(ValidationError):
+        Alias(source="^a$", kind=AliasKind.REGEX, targets=[target])
+
+
+@pytest.mark.parametrize("kind", [AliasKind.ADDRESS, AliasKind.CATCH_ALL])
+def test_back_references_stay_invalid_for_normal_aliases(kind: AliasKind) -> None:
+    source = "a@example.org" if kind is AliasKind.ADDRESS else "@example.org"
+    with pytest.raises(ValidationError):
+        Alias(source=source, kind=kind, targets=["$1@example.org"])

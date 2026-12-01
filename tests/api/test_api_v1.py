@@ -122,7 +122,7 @@ def test_a_schema_violation_is_422_with_a_machine_readable_description_and_no_in
     needle = "sup3r-secret-value"
     answer = admin.post("/change-sets/1/passwords", {"address": "not-an-address", "password": needle, "extra": 1})
 
-    body = assert_unified(answer, HTTPStatus.UNPROCESSABLE_ENTITY, "validation_error")
+    body = assert_unified(answer, HTTPStatus.UNPROCESSABLE_CONTENT, "validation_error")
     errors = body["details"]["errors"]
     assert {tuple(item["loc"]) for item in errors} >= {("body", "address"), ("body", "extra")}
     assert all(set(item) == {"loc", "msg", "type"} for item in errors)
@@ -177,7 +177,7 @@ def test_an_operator_cannot_apply_and_the_set_stays_as_it_was(world: ApiWorld, a
 
     assert_unified(answer, HTTPStatus.FORBIDDEN, "forbidden")
     assert world.adapter.state.snapshot() == snapshot
-    assert admin.get(f"/change-sets/{change_set}").json()["status"] == "in_pruefung"
+    assert admin.get(f"/change-sets/{change_set}").json()["status"] == "in_review"
 
 
 def test_user_administration_without_the_permission_changes_nothing(world: ApiWorld) -> None:
@@ -203,8 +203,8 @@ def test_a_session_call_without_the_csrf_token_is_403_and_changes_nothing(world:
 
 
 def test_the_audit_period_needs_a_time_zone(admin: Api) -> None:
-    assert_unified(admin.get("/audit?since=2026-01-01T00:00:00"), HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_time")
-    assert_unified(admin.get("/audit?until=2026-01-01"), HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_time")
+    assert_unified(admin.get("/audit?since=2026-01-01T00:00:00"), HTTPStatus.UNPROCESSABLE_CONTENT, "invalid_time")
+    assert_unified(admin.get("/audit?until=2026-01-01"), HTTPStatus.UNPROCESSABLE_CONTENT, "invalid_time")
     zoned = admin.get("/audit?since=2026-01-01T00:00:00%2B02:00&until=2099-01-01T00:00:00Z")
     assert zoned.status_code == HTTPStatus.OK
 
@@ -221,7 +221,7 @@ def test_the_audit_is_paged_by_keyset_without_losing_entries(admin: Api) -> None
         if after is None:
             break
     assert paged == [entry["id"] for entry in everything["items"]]
-    assert admin.get("/audit?limit=0").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert admin.get("/audit?limit=0").status_code == HTTPStatus.UNPROCESSABLE_CONTENT
 
 
 def test_a_security_critical_change_needs_the_re_authentication(world: ApiWorld, admin: Api) -> None:
@@ -241,6 +241,29 @@ def test_the_last_administrator_cannot_be_deactivated(admin: Api) -> None:
     assert_unified(admin.put("/users/1/active", {"active": False}), HTTPStatus.CONFLICT, "last_administrator")
 
 
+def test_a_deactivated_user_is_reactivated_only_with_the_re_authentication(admin: Api) -> None:
+    created = admin.post("/users", {"name": "newbie", "password": LOGIN, "role": "operator", "reauth_password": LOGIN})
+    user_id = created.json()["id"]
+    assert admin.put(f"/users/{user_id}/active", {"active": False}).status_code == HTTPStatus.NO_CONTENT
+    without = admin.put(f"/users/{user_id}/active", {"active": True})
+    wrong = admin.put(f"/users/{user_id}/active", {"active": True, "reauth_password": "wrong password!"})
+    right = admin.put(f"/users/{user_id}/active", {"active": True, "reauth_password": LOGIN})
+    assert_unified(without, HTTPStatus.FORBIDDEN, "reauth_required")
+    assert_unified(wrong, HTTPStatus.FORBIDDEN, "reauth_failed")
+    assert right.status_code == HTTPStatus.NO_CONTENT
+
+
+def test_an_unknown_tls_mode_is_a_validation_error_and_the_known_modes_pass_validation(admin: Api) -> None:
+    def post(mode: str) -> Any:
+        endpoint = {"service": "smtp", "host": "mail.example.org", "port": 25, "mode": mode}
+        return admin.post("/diagnostics/tls", {"domain": "example.org", "endpoints": [endpoint]})
+
+    assert_unified(post("invalid"), HTTPStatus.UNPROCESSABLE_CONTENT, "validation_error")
+    for mode in ("implicit", "smtp-starttls", "imap-starttls"):
+        # Unconfirmed, so the request passes validation and stops before any network probe.
+        assert_unified(post(mode), HTTPStatus.UNPROCESSABLE_CONTENT, "confirmation_required")
+
+
 def test_login_sets_a_hardened_session_cookie_and_logout_ends_the_session(world: ApiWorld) -> None:
     api = world.client()
     answer = api.login("root")
@@ -252,6 +275,21 @@ def test_login_sets_a_hardened_session_cookie_and_logout_ends_the_session(world:
 
     assert api.post("/auth/logout").status_code == HTTPStatus.NO_CONTENT
     assert_unified(api.get("/me"), HTTPStatus.UNAUTHORIZED, "unauthenticated")
+
+
+def test_logout_with_an_api_key_and_a_session_cookie_ends_the_session(world: ApiWorld, admin: Api) -> None:
+    key = admin.post("/api-keys", {"role": "operator", "label": "automation", "reauth_password": LOGIN}).json()["key"]
+    session = world.client()
+    session.login("root")
+    stale = dict(session.client.cookies)
+
+    answer = session.post("/auth/logout", headers={"Authorization": f"Bearer {key}"})
+
+    assert answer.status_code == HTTPStatus.NO_CONTENT
+    replay = world.client()
+    for name, value in stale.items():
+        replay.client.cookies.set(name, value)
+    assert_unified(replay.get("/me"), HTTPStatus.UNAUTHORIZED, "unauthenticated")
 
 
 def test_api_bootstrap_session_is_limited_until_password_change(world: ApiWorld) -> None:
@@ -421,7 +459,6 @@ def test_no_answer_contains_a_password_or_a_hash(admin: Api) -> None:
 @pytest.mark.parametrize(
     ("method", "path", "body"),
     [
-        ("GET", "/mail-queue", None),
         ("GET", "/quotas/anna@example.org/usage", None),
         ("POST", "/spam/training", {"address": ANNA, "verdict": "spam"}),
         ("GET", "/filter-rules", None),
@@ -435,16 +472,71 @@ def test_functions_without_an_integration_path_answer_501_not_supported_without_
     answer = admin.request(method, path, json=body)
 
     problem = assert_unified(answer, HTTPStatus.NOT_IMPLEMENTED, "not_supported")
-    assert problem["message"].startswith("nicht unterstützt")
+    assert problem["message"].startswith("unsupported")
     assert world.adapter.executed == executed
 
 
 def test_the_unsupported_answer_names_the_capability_evidence(admin: Api) -> None:
-    details = admin.get("/mail-queue").json()["details"]
-
-    assert details["capability"]["capability"] == "mail_queue"
-    assert details["capability"]["evidence"] == "nicht realisierbar"
+    details = admin.get("/quotas/anna@example.org/usage").json()["details"]
+    assert details["capability"]["capability"] == "quota_usage"
     assert details["simulated"] is True
+
+
+QUEUE_FIELDS = {
+    "simulated",
+    "capability",
+    "state",
+    "reason",
+    "stale",
+    "measured_at",
+    "age_seconds",
+    "refresh_interval_seconds",
+    "stale_after_seconds",
+    "scope",
+    "total",
+    "deferred",
+    "active",
+    "hold",
+}
+
+
+def test_the_mail_queue_answers_counts_with_state_time_and_scope(admin: Api) -> None:
+    body = admin.get("/mail-queue").json()
+    assert set(body) == QUEUE_FIELDS
+    assert body["state"] == "zero"
+    assert (body["total"], body["deferred"], body["active"], body["hold"]) == (0, 0, 0, 0)
+    assert body["scope"] == "combined"
+    assert body["stale"] is False
+    assert body["measured_at"] is not None
+    assert body["capability"]["capability"] == "mail_queue_read"
+    assert body["capability"]["evidence"] == "verified"
+
+
+def test_a_backlog_is_known_with_exact_counts(world: ApiWorld, admin: Api) -> None:
+    world.adapter.state.queue = (5, 3, 1, 1)
+    body = admin.get("/mail-queue").json()
+    assert body["state"] == "known"
+    assert (body["total"], body["deferred"], body["active"], body["hold"]) == (5, 3, 1, 1)
+
+
+def test_an_unreadable_queue_is_unknown_and_never_zero(world: ApiWorld, admin: Api) -> None:
+    world.adapter.state.queue = None
+    body = admin.get("/mail-queue").json()
+    assert body["state"] == "unknown"
+    assert body["reason"] is not None
+    assert (body["total"], body["deferred"], body["active"], body["hold"]) == (None, None, None, None)
+
+
+def test_an_unsupported_queue_read_answers_501_with_the_capability(world: ApiWorld, admin: Api) -> None:
+    world.adapter.set_capability(Capability.MAIL_QUEUE_READ, Availability.UNAVAILABLE)
+    problem = assert_unified(admin.get("/mail-queue"), HTTPStatus.NOT_IMPLEMENTED, "not_supported")
+    assert problem["details"]["capability"]["capability"] == "mail_queue_read"
+
+
+def test_the_mail_queue_offers_no_route_that_changes_it(admin: Api) -> None:
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        answer = admin.request(method, "/mail-queue", json={})
+        assert answer.status_code in {HTTPStatus.METHOD_NOT_ALLOWED, HTTPStatus.NOT_FOUND}, method
 
 
 def test_training_needs_the_operational_action_permission(world: ApiWorld) -> None:
@@ -460,9 +552,10 @@ def test_the_capability_list_names_evidence_and_availability_for_every_capabilit
 
     assert len(items) == len({item["capability"] for item in items})
     by_capability = {item["capability"]: item for item in items}
-    assert by_capability["mail_queue"]["availability"] == "unavailable"
+    assert by_capability["mail_queue_read"]["availability"] == "available"
+    assert by_capability["mail_queue_write"]["availability"] == "unavailable"
     assert by_capability["dkim_status"]["availability"] == "unknown"
-    assert by_capability["version_detection"]["evidence"] == "nachgewiesen"
+    assert by_capability["version_detection"]["evidence"] == "verified"
 
 
 def test_logs_are_masked_filtered_and_limited_to_500_per_page(world: ApiWorld, admin: Api) -> None:
@@ -483,19 +576,32 @@ def test_logs_are_masked_filtered_and_limited_to_500_per_page(world: ApiWorld, a
     assert "dGVzdA" not in text
     assert "abcdefghijklmnop" not in text
     assert filtered["total"] == 1
-    assert "password=[maskiert]" in filtered["lines"][0]
-    assert admin.get("/logs/smtp?page_size=501").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert admin.get("/logs/other").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "password=[masked]" in filtered["lines"][0]
+    assert admin.get("/logs/smtp?page_size=501").status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+    assert admin.get("/logs/other").status_code == HTTPStatus.UNPROCESSABLE_CONTENT
 
 
 @pytest.mark.parametrize(
     ("line", "secret", "kept"),
     [
-        ('request {"user": "anna", "password": "s3 cr\\"et"}', "s3 cr", '"password": "[maskiert]"'),
-        ("GET /api Authorization: Bearer eyJhbGciOi.payload", "eyJhbGciOi", "Bearer [maskiert]"),
-        ("Authorization: Basic YW5uYTpzZWNyZXQ=", "YW5uYTpz", "Basic [maskiert]"),
-        ("C: AUTH PLAIN AGFubmEAc2VjcmV0", "AGFubmEA", "AUTH PLAIN [maskiert]"),
-        ("login password=[maskiert] user=anna", "never-present", "password=[maskiert] user=anna"),
+        ('request {"user": "anna", "password": "s3 cr\\"et"}', "s3 cr", '"password": "[masked]"'),
+        ("GET /api Authorization: Bearer eyJhbGciOi.payload", "eyJhbGciOi", "Bearer [masked]"),
+        ("Authorization: Basic YW5uYTpzZWNyZXQ=", "YW5uYTpz", "Basic [masked]"),
+        ("C: AUTH PLAIN AGFubmEAc2VjcmV0", "AGFubmEA", "AUTH PLAIN [masked]"),
+        ("login password=[masked] user=anna", "never-present", "password=[masked] user=anna"),
+        ("auth ok access_token=DEMO_VALUE user=anna", "DEMO_VALUE", "access_token=[masked] user=anna"),
+        ("refresh_token=DEMO_VALUE", "DEMO_VALUE", "refresh_token=[masked]"),
+        ("secret_key=DEMO_VALUE", "DEMO_VALUE", "secret_key=[masked]"),
+        ("client_secret: DEMO_VALUE", "DEMO_VALUE", "client_secret: [masked]"),
+        ("relay db_password=DEMO_VALUE ok", "DEMO_VALUE", "db_password=[masked] ok"),
+        ("smtp_passphrase=DEMO_VALUE", "DEMO_VALUE", "smtp_passphrase=[masked]"),
+        ("private_key=DEMO_VALUE", "DEMO_VALUE", "private_key=[masked]"),
+        ("X-Api-Key: DEMO_VALUE", "DEMO_VALUE", "X-Api-Key: [masked]"),
+        ("session_id=DEMO_VALUE", "DEMO_VALUE", "session_id=[masked]"),
+        ('{"access_token": "DEMO VALUE", "ok": 1}', "DEMO VALUE", '"access_token": "[masked]"'),
+        ("Proxy-Authorization: Basic DEMO_VALUE", "DEMO_VALUE", "Basic [masked]"),
+        ("Authorization: Token DEMO_VALUE", "DEMO_VALUE", "Token [masked]"),
+        ("bypass=1 compass=north", "never-present", "bypass=1 compass=north"),
     ],
 )
 def test_log_masking_removes_secrets_in_json_bearer_and_sasl_forms(line: str, secret: str, kept: str) -> None:
@@ -535,7 +641,7 @@ def test_stage_review_apply_and_the_drift_view_through_the_api(world: ApiWorld, 
     outcome = admin.post(f"/change-sets/{change_set}/apply", confirmation)
 
     assert outcome.status_code == HTTPStatus.OK, outcome.text
-    assert outcome.json()["status"] == "erfolgreich"
+    assert outcome.json()["status"] == "succeeded"
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == NEW_QUOTA
     assert len(world.rows(SNAPSHOTS_SQL)) == BASELINE_AND_APPLY
     actions = [row["action"] for row in world.rows(AUDIT_SQL)]
@@ -568,7 +674,7 @@ def test_an_unregistered_setting_is_refused_with_422_and_a_duplicate_address_wit
     unmanaged = admin.post(f"/change-sets/{change_set}/changes", {"key": "no.such.key", "value": 1})
     duplicate = admin.post(f"/change-sets/{change_set}/changes", {"key": f"mailbox.{ANNA}.exists", "value": True})
 
-    assert_unified(unmanaged, HTTPStatus.UNPROCESSABLE_ENTITY, "unmanaged_setting")
+    assert_unified(unmanaged, HTTPStatus.UNPROCESSABLE_CONTENT, "unmanaged_setting")
     assert_unified(duplicate, HTTPStatus.CONFLICT, "duplicate_address")
 
 
@@ -582,7 +688,7 @@ def test_discarding_changes_only_touches_the_staging_area(world: ApiWorld, admin
         == EDITED_QUOTA
     )
     assert admin.delete(f"/change-sets/{change_set}/changes/{item}").status_code == HTTPStatus.NO_CONTENT
-    assert admin.delete(f"/change-sets/{change_set}").json()["status"] == "verworfen"
+    assert admin.delete(f"/change-sets/{change_set}").json()["status"] == "discarded"
     assert world.adapter.state.snapshot() == snapshot
 
 
@@ -590,7 +696,7 @@ def test_the_drift_decisions_need_a_confirmed_digest(world: ApiWorld, admin: Api
     baseline = admin.get("/drift/baseline").json()
     stale = admin.post("/drift/initialize", {"digest": "0" * 64})
 
-    assert stale.status_code in {HTTPStatus.CONFLICT, HTTPStatus.UNPROCESSABLE_ENTITY}
+    assert stale.status_code in {HTTPStatus.CONFLICT, HTTPStatus.UNPROCESSABLE_CONTENT}
     assert world.rows(SNAPSHOTS_SQL) == []
     assert admin.post("/drift/initialize", {"digest": baseline["digest"]}).status_code == HTTPStatus.OK
 
@@ -600,26 +706,26 @@ def test_the_compatibility_endpoint_keeps_an_undetected_version_unknown_and_writ
 
     assert body["version"] is None
     assert body["version_confirmed"] is False
-    assert body["status"] == "DMS-Version unbekannt"
+    assert body["status"] == "version_unknown"
     assert body["writes_enabled"] is False
-    assert body["version_detection"] == "bestaetigt"
-    assert set(body["capabilities"]) >= {"mailbox_management", "mail_queue"}
+    assert body["version_detection"] == "confirmed"
+    assert set(body["capabilities"]) >= {"mailbox_management", "mail_queue_read"}
 
 
 def test_a_target_version_that_is_not_listed_is_not_supported(admin: Api) -> None:
     report = admin.get("/compatibility/check?target_version=17.0.1").json()
 
-    assert report["status"] == "nicht unterstützt"
+    assert report["status"] == "unsupported"
     assert report["writes_enabled"] is False
-    assert admin.get("/compatibility/check").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert admin.get("/compatibility/check").status_code == HTTPStatus.UNPROCESSABLE_CONTENT
 
 
 def test_the_system_status_names_what_it_cannot_observe(admin: Api) -> None:
     body = admin.get("/system/status").json()
 
-    assert body["dms_version"] == "unbekannt"
+    assert body["dms_version"] == "unknown"
     assert body["writes_enabled"] is False
-    assert "kein Integrationsweg" in body["resource_usage"]
+    assert "no integration path" in body["resource_usage"]
     assert body["backup_configured"] is False
     assert len(body["services"]["items"]) > 0
 
@@ -652,7 +758,7 @@ def test_a_backup_with_a_key_is_created_encrypted_and_verified(tmp_path: Path) -
 
     assert answer.status_code == HTTPStatus.CREATED, answer.text
     body = answer.json()
-    assert body["label"] == "Sicherung der Verwaltungsdaten"
+    assert body["label"] == "Management data backup"
     assert body["verified"] is True
     assert (tmp_path / "backups" / body["file"]).is_file()
     assert api.get("/system/status").json()["backup_configured"] is True
@@ -664,13 +770,13 @@ def test_a_management_backup_is_restored_after_the_confirmation_with_a_safety_ba
     name = api.post("/backups").json()["file"]
     refused = api.post("/backups/restore", {"file": name})
     answer = api.post("/backups/restore", {"file": name, "confirmed": True, "reauth_password": LOGIN})
-    assert_unified(refused, HTTPStatus.UNPROCESSABLE_ENTITY, "confirmation_required")
+    assert_unified(refused, HTTPStatus.UNPROCESSABLE_CONTENT, "confirmation_required")
     assert answer.status_code == HTTPStatus.OK, answer.text
     body = answer.json()
     assert body["result"] == "restored"
     assert (tmp_path / "backups" / body["safety_backup"]).is_file()
     audited = [row["result"] for row in world.rows(AUDIT_SQL) if row["action"] == "backup.restore"]
-    assert audited == ["gestartet", "success"]
+    assert audited == ["started", "success"]
 
 
 def test_a_restore_with_a_failed_metric_part_answers_partial_and_is_audited_as_partial(tmp_path: Path) -> None:
@@ -687,7 +793,7 @@ def test_a_restore_with_a_failed_metric_part_answers_partial_and_is_audited_as_p
     assert body["result"] == "partial"
     assert any(note.startswith("metrics:") for note in body["notes"])
     audited = [row["result"] for row in world.rows(AUDIT_SQL) if row["action"] == "backup.restore"]
-    assert audited == ["gestartet", "partial"]
+    assert audited == ["started", "partial"]
 
 
 def test_a_restore_needs_a_fresh_re_authentication_and_replaces_nothing_without_it(tmp_path: Path) -> None:
@@ -750,8 +856,8 @@ def test_the_diagnostics_are_operational_actions_that_need_the_confirmation(admi
     refused = admin.post("/diagnostics/dns", {"domain": "example.org"})
     invalid = admin.post("/diagnostics/dns", {"domain": "not a domain", "confirmed": True})
 
-    assert_unified(refused, HTTPStatus.UNPROCESSABLE_ENTITY, "confirmation_required")
-    assert invalid.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert_unified(refused, HTTPStatus.UNPROCESSABLE_CONTENT, "confirmation_required")
+    assert invalid.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
 
 
 def test_the_export_keeps_dms_objects_apart_from_management_data_and_has_no_password(admin: Api) -> None:
@@ -759,7 +865,7 @@ def test_the_export_keeps_dms_objects_apart_from_management_data_and_has_no_pass
 
     assert set(document) == {"format", "format_version", "dms_objects", "management_data"}
     assert {box["address"] for box in document["dms_objects"]["mailboxes"]} == {ANNA, BOB}
-    assert set(document["management_data"]["role_permissions"]) == {"operator", "lesezugriff"}
+    assert set(document["management_data"]["role_permissions"]) == {"operator", "read_only"}
     assert "password" not in json.dumps(document).casefold()
 
 
@@ -788,7 +894,7 @@ def test_the_import_of_dms_objects_only_stages_a_change_set(world: ApiWorld, adm
 def test_the_import_of_management_data_needs_the_permission_and_the_re_authentication(
     world: ApiWorld, admin: Api
 ) -> None:
-    data = {"role_permissions": {"lesezugriff": ["config.view", "config.stage"]}, "session_lifetime_minutes": 60}
+    data = {"role_permissions": {"read_only": ["config.view", "config.stage"]}, "session_lifetime_minutes": 60}
 
     denied = world.signed_in("clerk").post("/import/management-data", {"data": data, "reauth_password": LOGIN})
     unconfirmed = admin.post("/import/management-data", {"data": data})
@@ -796,7 +902,7 @@ def test_the_import_of_management_data_needs_the_permission_and_the_re_authentic
 
     assert_unified(denied, HTTPStatus.FORBIDDEN, "forbidden")
     assert_unified(unconfirmed, HTTPStatus.FORBIDDEN, "reauth_required")
-    assert done.json()["changed"] == ["role:lesezugriff", "setting:session.lifetime_minutes"]
+    assert done.json()["changed"] == ["role:read_only", "setting:session.lifetime_minutes"]
     assert world.services.auth.permissions_of(Role.READ_ONLY) == {"config.view", "config.stage"}
 
 
@@ -900,6 +1006,7 @@ def test_a_sampler_without_a_proven_capability_writes_nothing() -> None:
     world = build_world(parts=ServiceParts(adapter=adapter))
 
     with TestClient(world.app):
+        # Negative check: give the sampler time to write if it wrongly would.
         time.sleep(0.3)
 
     assert world.rows(SAMPLES_SQL) == []
@@ -932,3 +1039,12 @@ def test_the_application_refuses_to_start_without_a_backup_key(tmp_path: Path) -
         create_app(environ)
 
     assert not (tmp_path / "state.db").exists() or (tmp_path / "state.db").stat().st_size == 0
+
+
+def test_the_settings_status_lists_every_setting_with_a_reason(admin: Api) -> None:
+    answer = admin.get("/settings/status")
+
+    assert answer.status_code == HTTPStatus.OK
+    entries = answer.json()
+    assert {"key", "status", "reason", "capabilities", "apply_class"} <= set(entries[0])
+    assert all(entry["reason"] for entry in entries)

@@ -36,6 +36,7 @@ from app.services.provisioning_status import provisioning_status
 from app.services.staging import STATUS_AWAITING_EXTERNAL, ChangeSetView
 from app.settings.registry import KEY_DOMAIN_EXISTS, KEY_MAILBOX_EXISTS, KEY_MAILBOX_QUOTA, template_value
 from app.web.change_text import describe_change, format_quota
+from app.web.forms import confirmation as confirmed_flag
 from app.web.support import (
     CHANGES_URL,
     OPEN_STATUSES,
@@ -315,23 +316,20 @@ def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
 
     def work() -> str:
         staging, actor = ctx.services.staging, ctx.actor
-        change_set = staging.get_change_set(actor, change_set_id)
-        moved = [item for item in change_set.items if item.apply_class == "container_recreate"]
-        if not moved or len(moved) == len(change_set.items):
-            message = "This change set contains only one apply class; there is nothing to split."
-            raise ValueError(message)
-        if any(item.sensitive for item in moved):
-            message = "Secret values cannot be moved. Remove them first."
-            raise ValueError(message)
-        new_id = staging.create_change_set(actor).id
-        try:
+        with staging.atomic_changes():
+            change_set = staging.get_change_set(actor, change_set_id)
+            moved = [item for item in change_set.items if item.apply_class == "container_recreate"]
+            if not moved or len(moved) == len(change_set.items):
+                message = "This change set contains only one apply class; there is nothing to split."
+                raise ValueError(message)
+            if any(item.sensitive for item in moved):
+                message = "Secret values cannot be moved. Remove them first."
+                raise ValueError(message)
+            new_id = staging.create_change_set(actor).id
             for item in moved:
                 staging.stage_change(actor, new_id, item.logical_key, item.new_value)
             for item in moved:
                 staging.discard_change(actor, change_set_id, item.id)
-        except Exception:
-            staging.discard_change_set(actor, new_id)
-            raise
         return f"The container recreation changes are now in change set {new_id}."
 
     notice = _run(work, "Split")
@@ -348,15 +346,15 @@ def _apply(
 ) -> HTMLResponse:
     engine = ctx.services.engine
     history = engine.history_of(ctx.actor, change_set_id)
-    waiting = history.status == STATUS_AWAITING_EXTERNAL
+    external = history.status == STATUS_AWAITING_EXTERNAL and ctx.access.apply
     context = {
         "history": history,
         "change_set_id": change_set_id,
         "package": package,
         "outcome": outcome,
-        "awaiting": engine.awaiting_view(change_set_id) if waiting and ctx.access.apply else None,
-        "export": engine.export_of(change_set_id) if waiting else None,
-        "environment": engine.environment_status(change_set_id) if waiting and ctx.access.apply else [],
+        "awaiting": engine.awaiting_view(change_set_id) if external else None,
+        "export": engine.export_of(change_set_id) if external else None,
+        "environment": engine.environment_status(change_set_id) if external else [],
     }
     if ctx.request.headers.get("HX-Request"):
         return fragment(ctx, APPLY_BODY, notice, stage_changed=True, **context)
@@ -399,7 +397,7 @@ def confirm(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
     result: dict[str, Any] = {}
 
     def work() -> str:
-        if not values.get("plan_read"):
+        if not confirmed_flag(values, "plan_read"):
             message = "Confirm that you have read the complete execution plan first."
             raise ValueError(message)
         base = first(values, "base_revision")
@@ -407,14 +405,14 @@ def confirm(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
             content_digest=first(values, "content_digest"),
             base_revision=None if base in {"", "none"} else int(base),
             plan_id=first(values, "plan_id"),
-            risk_acknowledged=bool(values.get("risk_acknowledged")),
+            risk_acknowledged=confirmed_flag(values, "risk_acknowledged"),
         )
         result["outcome"] = ctx.services.engine.apply(ctx.actor, change_set_id, confirmation)
         return f"Apply finished with status {display_text(result['outcome'].status)}."
 
     notice = _run(work, "Apply")
     outcome = result.get("outcome")
-    if outcome is not None and outcome.status != "erfolgreich" and notice.kind == "success":
+    if outcome is not None and outcome.status != "succeeded" and notice.kind == "success":
         notice = Notice("info", "Apply", notice.text)
     _publish(ctx, "changes.pending", "apply.progress", "drift.changed", "dashboard.changed")
     return _apply(ctx, change_set_id, notice, outcome=outcome)
@@ -426,7 +424,7 @@ def verify_external(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLRes
 
     def work() -> str:
         result["outcome"] = ctx.services.engine.verify_external_apply(
-            change_set_id, actor=ctx.actor, reported_applied=bool(values.get("reported_applied"))
+            change_set_id, actor=ctx.actor, reported_applied=confirmed_flag(values, "reported_applied")
         )
         return f"Status: {display_text(result['outcome'].status)}"
 

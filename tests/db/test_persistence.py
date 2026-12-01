@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import stat
 import threading
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from app.db.sqlite.connection import Database, InsecureDatabaseFileError
+from app.db.sqlite.connection import Database, DatabaseBrokenError, InsecureDatabaseFileError
 from app.db.sqlite.repositories import (
     ApiKeyRepository,
     AuditEvent,
@@ -61,6 +62,24 @@ def test_connection_settings(database: Database, tmp_path: Path) -> None:
     assert stat.S_IMODE((tmp_path / "state.db").stat().st_mode) == PRIVATE_MODE
 
 
+def test_close_folds_the_wal_into_the_database_file_and_may_be_repeated(tmp_path: Path) -> None:
+    path = tmp_path / "wal.db"
+    database = Database(path)
+    database.execute("CREATE TABLE t (v INTEGER)")
+    database.execute("INSERT INTO t VALUES (1)")
+    assert (tmp_path / "wal.db-wal").stat().st_size > 0
+
+    database.close()
+    database.close()
+
+    assert not (tmp_path / "wal.db-wal").exists() or (tmp_path / "wal.db-wal").stat().st_size == 0
+    reopened = sqlite3.connect(path)
+    try:
+        assert reopened.execute("SELECT v FROM t").fetchall() == [(1,)]
+    finally:
+        reopened.close()
+
+
 def test_an_existing_database_file_open_to_group_or_others_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "open.db"
     path.touch()
@@ -70,6 +89,96 @@ def test_an_existing_database_file_open_to_group_or_others_is_refused(tmp_path: 
         Database(path)
 
     assert stat.S_IMODE(path.stat().st_mode) == OPEN_MODE
+
+
+def test_a_failing_commit_is_rolled_back_and_the_connection_stays_usable(tmp_path: Path) -> None:
+    database = Database(tmp_path / "commit.db")
+    try:
+        database.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+        database.execute(
+            "CREATE TABLE child (id INTEGER PRIMARY KEY, "
+            "parent_id INTEGER REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED)"
+        )
+        with pytest.raises(sqlite3.IntegrityError), database.transaction() as conn:
+            conn.execute("INSERT INTO child (parent_id) VALUES (42)")
+
+        assert database.query_all("SELECT * FROM child") == []
+        with database.transaction() as conn:
+            conn.execute("INSERT INTO parent (id) VALUES (1)")
+        assert len(database.query_all("SELECT * FROM parent")) == 1
+    finally:
+        database.close()
+
+
+def test_a_connection_that_cannot_end_a_transaction_is_refused_afterwards(database: Database) -> None:
+    class Failing:
+        in_transaction = True
+
+        def execute(self, *_args: object) -> None:
+            message = "disk I/O error"
+            raise sqlite3.OperationalError(message)
+
+    real = database._conn  # noqa: SLF001 - injected failure of COMMIT and ROLLBACK
+    with pytest.raises(sqlite3.OperationalError), database.transaction():
+        database._conn = Failing()  # type: ignore[assignment]  # noqa: SLF001
+    database._conn = real  # noqa: SLF001
+    real.execute("ROLLBACK")
+
+    with pytest.raises(DatabaseBrokenError):
+        database.query_all("SELECT 1")
+
+
+def test_a_symbolic_link_as_database_path_is_refused(tmp_path: Path) -> None:
+    target = tmp_path / "real.db"
+    target.touch(mode=PRIVATE_MODE)
+    link = tmp_path / "link.db"
+    link.symlink_to(target)
+
+    with pytest.raises(InsecureDatabaseFileError, match="symbolic link"):
+        Database(link)
+
+
+def test_a_database_path_that_is_not_a_regular_file_is_refused(tmp_path: Path) -> None:
+    fifo = tmp_path / "fifo.db"
+    os.mkfifo(fifo, PRIVATE_MODE)
+
+    with pytest.raises(InsecureDatabaseFileError, match="regular file"):
+        Database(fifo)
+
+
+def test_a_database_file_of_another_owner_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "foreign.db"
+    path.touch(mode=PRIVATE_MODE)
+    monkeypatch.setattr(os, "geteuid", lambda: path.stat().st_uid + 1)
+
+    with pytest.raises(InsecureDatabaseFileError, match="owned by"):
+        Database(path)
+
+
+def test_a_directory_writable_by_others_without_sticky_bit_is_refused(tmp_path: Path) -> None:
+    directory = tmp_path / "shared"
+    directory.mkdir()
+    directory.chmod(0o770)
+
+    with pytest.raises(InsecureDatabaseFileError, match="writable by group or others"):
+        Database(directory / "state.db")
+
+
+def test_a_file_replaced_between_the_check_and_the_connect_is_detected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "swap.db"
+    real_connect = sqlite3.connect
+
+    def swapping_connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+        path.unlink()
+        path.touch(mode=PRIVATE_MODE)
+        return real_connect(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(sqlite3, "connect", swapping_connect)
+
+    with pytest.raises(InsecureDatabaseFileError, match="replaced"):
+        Database(path)
 
 
 def test_transaction_commits_together_and_rolls_back_together(database: Database) -> None:
@@ -144,13 +253,13 @@ def test_change_set_status_is_constrained_and_items_keep_values(database: Databa
         change_sets.create("op", None, status="invented")
     identifier = change_sets.create("op", None)
     change_sets.add_item(identifier, "mailbox.a@example.org.quota", "1G", "2G", "live_reload")
-    change_sets.set_status(identifier, "in_pruefung", validation_status="ok")
+    change_sets.set_status(identifier, "in_review", validation_status="ok")
 
     stored = change_sets.get(identifier)
     assert stored is not None
-    assert (stored["status"], stored["validation_status"]) == ("in_pruefung", "ok")
+    assert (stored["status"], stored["validation_status"]) == ("in_review", "ok")
     assert change_sets.items(identifier)[0]["new_value"] == "2G"
-    assert [row["id"] for row in change_sets.list_all("in_pruefung")] == [identifier]
+    assert [row["id"] for row in change_sets.list_all("in_review")] == [identifier]
 
 
 def test_users_keys_sessions_and_settings(database: Database) -> None:
@@ -212,8 +321,8 @@ def test_login_capabilities_layouts_and_metrics(database: Database) -> None:
     assert logins.purge_before(NOW + timedelta(seconds=1)) == EXPECTED_AUDIT_ROWS
 
     capabilities = CapabilityRepository(database)
-    capabilities.record("unbekannt", "nicht verifiziert", {"write": "gesperrt"})
-    assert _found(capabilities.latest())["capabilities"] == {"write": "gesperrt"}
+    capabilities.record("unknown", "unverified", {"write": "locked"})
+    assert _found(capabilities.latest())["capabilities"] == {"write": "locked"}
 
     user = UserRepository(database).create("u", "h", "readonly")
     layouts = DashboardLayoutRepository(database)

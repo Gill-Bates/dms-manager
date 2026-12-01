@@ -6,8 +6,8 @@
 
 """Roles, permissions and their default assignment (Requirements 23.1, 23.7, 23.8).
 
-The four permissions of 23.7 are separate: "Konfiguration vormerken", "Change_Set anwenden",
-"Reconciliation entscheiden" and "Operational_Action ausführen". The default assignment gives the
+The four permissions of 23.7 are separate: "Stage configuration", "Apply Change_Set",
+"Decide reconciliation" and "Run Operational_Action". The default assignment gives the
 Operator staging and Operational_Action and only the Administrator additionally applying and deciding.
 The Administrator always holds every permission (an override cannot lock the last way back in); the
 assignable permissions of the other two roles can be changed by an Administrator after re-authentication.
@@ -30,7 +30,7 @@ PERMISSION_SETTINGS = "settings.manage"
 class Role(StrEnum):
     ADMINISTRATOR = "administrator"
     OPERATOR = "operator"
-    READ_ONLY = "lesezugriff"
+    READ_ONLY = "read_only"
 
 
 ASSIGNABLE_PERMISSIONS = frozenset(

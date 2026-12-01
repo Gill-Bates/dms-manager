@@ -8,8 +8,10 @@
 
 from app.adapters.v17.adapter import (
     IMAP_PORT,
+    IN_PLACE_FILES,
     LOG_COUNTERS,
     MANAGED_FILES,
+    QUOTAS_FILE,
     SECRET_FILES,
     SHA512_CRYPT,
     SUPPORTED_VERSION,
@@ -19,8 +21,10 @@ from app.adapters.v17.adapter import (
 
 __all__ = [
     "IMAP_PORT",
+    "IN_PLACE_FILES",
     "LOG_COUNTERS",
     "MANAGED_FILES",
+    "QUOTAS_FILE",
     "SECRET_FILES",
     "SHA512_CRYPT",
     "SUPPORTED_VERSION",

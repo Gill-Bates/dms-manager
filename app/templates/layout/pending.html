@@ -8,7 +8,7 @@
 <section class="pending-popover" aria-labelledby="pending-changes-title"{% if count %} data-pending-count="{{ count|e }}"{% endif %}>
   <header class="pending-header">
     <h2 id="pending-changes-title" class="pending-title">Pending changes</h2>
-    {% if count %}<span class="pending-count">{{ count|e }}</span>{% endif %}
+    {% if count %}<span class="ui-status ui-status-warning">{{ count|e }}</span>{% endif %}
   </header>
   {% if pending %}
   {% for group in pending.groups %}
@@ -18,7 +18,7 @@
       {% for change in group.changes %}
       <li class="pending-change">
         <span class="pending-change-text">{{ change|e }}</span>
-        <span class="pending-change-state">{{ "Awaiting external apply · not effective yet" if group.awaiting else "Staged · not applied yet" }}</span>
+        <span class="pending-change-state" data-config-state="{{ group.state[0]|e }}">{{ group.state[1]|e }} · {{ "Awaiting external apply · not effective yet" if group.awaiting else "not applied yet" }}</span>
       </li>
       {% endfor %}
     </ul>

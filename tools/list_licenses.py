@@ -14,8 +14,9 @@ import tomllib
 from importlib import metadata
 from pathlib import Path
 
+from packaging.requirements import InvalidRequirement, Requirement
+
 ROOT = Path(__file__).resolve().parents[1]
-_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _LICENSE_CLASSIFIER = "License :: "
 _UNKNOWN = "UNKNOWN"
 _MAX_LICENSE_FIELD = 100
@@ -23,51 +24,54 @@ _MAX_LICENSE_FIELD = 100
 
 class DependencyNameError(ValueError):
     def __init__(self, entry: str) -> None:
-        super().__init__(f"cannot read the dependency name from {entry!r}")
+        super().__init__(f"cannot parse the dependency requirement {entry!r}")
 
 
 def normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def declared_runtime(pyproject: Path) -> list[str]:
-    """Names of the runtime dependencies declared in ``[project].dependencies``."""
+def declared_runtime(pyproject: Path) -> list[Requirement]:
+    """Runtime requirements declared in ``[project].dependencies``, with their extras and markers."""
     with pyproject.open("rb") as handle:
         entries = tomllib.load(handle)["project"]["dependencies"]
-    names = []
+    requirements = []
     for entry in entries:
-        match = _NAME.match(entry)
-        if match is None:
-            raise DependencyNameError(entry)
-        names.append(match.group(0))
-    return names
+        try:
+            requirements.append(Requirement(entry))
+        except InvalidRequirement as error:
+            raise DependencyNameError(entry) from error
+    return requirements
 
 
-def runtime_closure(roots: list[str]) -> dict[str, metadata.Distribution]:
+def _applies(requirement: Requirement, extras: frozenset[str]) -> bool:
+    if requirement.marker is None:
+        return True
+    return any(requirement.marker.evaluate({"extra": extra}) for extra in extras or {""})
+
+
+def runtime_closure(roots: list[Requirement]) -> dict[str, metadata.Distribution]:
     """Installed distributions reachable from the declared runtime dependencies.
 
-    A declared dependency must be installed. A transitive one that is missing is skipped: it is gated by an
-    environment marker or an extra that this environment does not select.
+    Every requirement whose marker holds in this environment, with the extras requested for its parent,
+    must be installed; a missing one raises PackageNotFoundError instead of shrinking the list.
     """
     found: dict[str, metadata.Distribution] = {}
-    pending = [(normalize(name), True) for name in roots]
+    seen_extras: dict[str, frozenset[str]] = {}
+    pending = [r for r in roots if _applies(r, frozenset())]
     while pending:
-        name, required = pending.pop()
-        if name in found:
+        requirement = pending.pop()
+        name = normalize(requirement.name)
+        extras = frozenset(normalize(extra) for extra in requirement.extras)
+        if name in found and extras <= seen_extras[name]:
             continue
-        try:
-            dist = metadata.distribution(name)
-        except metadata.PackageNotFoundError:
-            if required:
-                raise
-            continue
+        dist = found.get(name) or metadata.distribution(name)
         found[name] = dist
-        for requirement in dist.requires or []:
-            if "extra ==" in requirement:
-                continue
-            match = _NAME.match(requirement)
-            if match is not None:
-                pending.append((normalize(match.group(0)), False))
+        seen_extras[name] = seen_extras.get(name, frozenset()) | extras
+        for text in dist.requires or []:
+            child = Requirement(text)
+            if _applies(child, seen_extras[name]):
+                pending.append(child)
     return found
 
 

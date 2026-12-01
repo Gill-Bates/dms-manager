@@ -27,19 +27,20 @@ from app.adapters.capability_matrix import (
 )
 from app.adapters.contract import VersionResult
 from app.adapters.simulated import SimulatedDmsAdapter, SimulationOptions
+from app.adapters.version_declaration import REVIEWED_RELEASES, Declaration, ProbeReadings, VersionAttestation
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import CapabilityRepository
 from app.schemas.capabilities import Capability
+from tests.services.doubles import NoOperationAdapter
 
 MATRIX = load_matrix()
 EXAMPLES = settings(max_examples=100, deadline=None)
 TESTED_VERSION = MATRIX.tested_versions[0].version
+TWO, THREE = 2, 3
 
 
-class FakeAdapter:
-    """A non-simulated adapter whose answers the test controls."""
-
-    simulated = False
+class FakeAdapter(NoOperationAdapter):
+    """A non-simulated adapter whose detection answers the test controls."""
 
     def __init__(
         self,
@@ -80,7 +81,7 @@ def test_default_result_is_version_unknown_with_locked_writes() -> None:
     result = CapabilityDetector(SimulatedDmsAdapter(), MATRIX).detect()
     assert result.version is None
     assert result.version_confirmed is False
-    assert result.version_detection == "bestaetigt"
+    assert result.version_detection == "confirmed"
     assert result.status is CompatibilityStatus.VERSION_UNKNOWN
     assert result.writes_enabled is False
     assert result.simulated is True
@@ -92,7 +93,7 @@ def test_before_the_first_detection_the_current_result_is_pending_unknown_and_lo
     detector = CapabilityDetector(adapter, MATRIX)
     pending = detector.current()
     assert (pending.version, pending.version_confirmed, pending.writes_enabled) == (None, False, False)
-    assert pending.reason == "Erkennung läuft"
+    assert pending.reason == "Detection in progress"
     assert {outcome.state for outcome in pending.capabilities.values()} == {Availability.UNKNOWN}
     assert detector.last is None
     detector.detect()
@@ -239,7 +240,7 @@ def test_the_simulated_adapter_reports_unproven_capabilities_as_unknown() -> Non
     result = CapabilityDetector(SimulatedDmsAdapter(), MATRIX).detect()
     assert result.capabilities[Capability.VERSION_DETECTION].state is Availability.UNKNOWN
     assert result.capabilities[Capability.DKIM_STATUS].state is Availability.UNKNOWN
-    assert result.capabilities[Capability.MAIL_QUEUE].state is Availability.UNAVAILABLE
+    assert result.capabilities[Capability.MAIL_QUEUE_WRITE].state is Availability.UNAVAILABLE
     assert result.capabilities[Capability.MAILBOX_MANAGEMENT].state is Availability.AVAILABLE
 
 
@@ -255,7 +256,7 @@ def test_the_result_is_stored_in_dms_capabilities(database: Database) -> None:
     assert stored["compat_status"] == result.status.value
     assert stored["capabilities"]["writes_enabled"] is False
     assert stored["capabilities"]["simulated"] is True
-    assert stored["capabilities"]["capabilities"]["mail_queue"]["state"] == "unavailable"
+    assert stored["capabilities"]["capabilities"]["mail_queue_write"]["state"] == "unavailable"
 
 
 def test_a_changed_restart_marker_triggers_a_new_detection() -> None:
@@ -289,3 +290,102 @@ def test_without_a_restart_probe_a_restart_is_not_noticed() -> None:
     detector.detect()
     assert detector.poll() is None
     assert detector.last is not None
+
+
+def test_a_detection_event_probes_the_version_once() -> None:
+    class Counting(FakeAdapter):
+        probes = 0
+
+        def refresh_version(self) -> None:
+            self.probes += 1
+
+    adapter = Counting()
+    detector = CapabilityDetector(adapter, MATRIX)
+    detector.detect()
+    assert adapter.probes == 1
+    assert detector.poll() is None
+    assert adapter.probes == TWO
+    adapter.version = VersionResult(version="19.0.0", confirmed=True)
+    assert detector.poll() is not None
+    assert adapter.probes == THREE
+
+
+class _AttestedAdapter(FakeAdapter):
+    """A real-adapter stand-in wired to a VersionAttestation like DmsAdapterV17 does."""
+
+    def __init__(self, attestation: VersionAttestation) -> None:
+        super().__init__()
+        self.attestation = attestation
+
+    def detect_version(self) -> VersionResult:
+        return self.attestation()
+
+    def refresh_version(self) -> None:
+        self.attestation.refresh()
+
+    def version_lock_reason(self) -> str | None:
+        return self.attestation.lock_reason
+
+
+def test_a_failed_refresh_after_a_successful_attestation_locks_writing_and_marks_the_version_unverified() -> None:
+    readings = [ProbeReadings("IMAP4rev1", "size,starttls,8bitmime")]
+
+    def probe() -> ProbeReadings:
+        if not readings:
+            message = "unexpected probe failure"
+            raise RuntimeError(message)
+        return readings.pop()
+
+    declaration = Declaration(TESTED_VERSION, REVIEWED_RELEASES[TESTED_VERSION])
+    detector = CapabilityDetector(_AttestedAdapter(VersionAttestation(declaration, probe)), MATRIX)
+    assert detector.detect().writes_enabled is True
+    failed = detector.detect()
+    assert (failed.writes_enabled, failed.version_confirmed, failed.version) == (False, False, None)
+    assert failed.status is CompatibilityStatus.VERSION_UNKNOWN
+
+
+def test_a_failing_adapter_refresh_never_keeps_the_previous_confirmed_answer() -> None:
+    class Stale(FakeAdapter):
+        fail = True
+
+        def refresh_version(self) -> None:
+            if self.fail:
+                message = "refresh failed"
+                raise RuntimeError(message)
+
+    adapter = Stale(VersionResult(version=TESTED_VERSION, confirmed=True))
+    detector = CapabilityDetector(adapter, MATRIX)
+    result = detector.detect()
+    assert (result.writes_enabled, result.version_confirmed, result.version) == (False, False, None)
+    assert result.reason
+    adapter.fail = False
+    assert detector.detect().writes_enabled is True
+
+
+def test_a_failing_refresh_found_by_a_poll_replaces_a_confirmed_result() -> None:
+    class Flaky(FakeAdapter):
+        fail = False
+
+        def refresh_version(self) -> None:
+            if self.fail:
+                message = "refresh failed"
+                raise RuntimeError(message)
+
+    adapter = Flaky(VersionResult(version=TESTED_VERSION, confirmed=True))
+    detector = CapabilityDetector(adapter, MATRIX)
+    assert detector.detect().writes_enabled is True
+    adapter.fail = True
+    renewed = detector.poll()
+    assert renewed is not None
+    assert (renewed.writes_enabled, renewed.version_confirmed) == (False, False)
+
+
+def test_an_error_while_deriving_the_lock_reason_counts_as_locked_with_a_reason() -> None:
+    class Broken(FakeAdapter):
+        def version_lock_reason(self) -> str | None:
+            message = "reason failed"
+            raise RuntimeError(message)
+
+    result = CapabilityDetector(Broken(VersionResult(version=TESTED_VERSION, confirmed=True)), MATRIX).detect()
+    assert result.writes_enabled is False
+    assert result.reason

@@ -6,15 +6,13 @@
   {% if access.audit %}{% set admin_tabs = admin_tabs + [("admin-activity", "Activity", "history")] %}{% endif %}
   {% set user_tabs = [("admin-user-list", "User list", "people")] %}
   {% if access.users %}{% set user_tabs = user_tabs + [("admin-user-create", "Create user", "person_add"), ("admin-user-role", "Change role", "manage_accounts")] %}{% endif %}
-  <div class="ui-tab-row">
-    {{ ui.tabs("administration-tabs", "Administration settings", admin_tabs) }}
-    <div class="ui-tab-subgroup" data-ui-tab-owner="admin-users-tab">
-      <span class="ui-tab-divider" aria-hidden="true"></span>
-      {{ ui.tabs("admin-user-tabs", "User management", user_tabs) }}
-    </div>
-  </div>
+  {{ ui.tabs("administration-tabs", "Administration settings", admin_tabs) }}
   <div class="tab-content ui-tab-content">
   {% call ui.tab_panel("admin-users", active=True) %}
+  <div class="ui-tab-subgroup" data-ui-tab-owner="admin-users-tab">
+    <p class="ui-eyebrow">User management</p>
+    {{ ui.tabs("admin-user-tabs", "User management", user_tabs) }}
+  </div>
   <div class="tab-content ui-tab-content">
   {% call ui.tab_panel("admin-user-list", active=True) %}
   <section class="panel" aria-labelledby="users-title">
@@ -30,7 +28,7 @@
         <td>{{ ui.status_badge("active" if user.active else "disabled", "Active" if user.active else "Disabled") }}</td>
         <td>
           {% if access.users %}
-          {{ ui.dialog_open("user-active-dialog", "Disable" if user.active else "Enable", data_fill_user_id=user.id, data_fill_active=("false" if user.active else "true"), data_fill_user_name=user.name, aria_label=("Disable " if user.active else "Enable ") ~ user.name) }}
+          {{ ui.dialog_open("user-active-dialog", "Disable" if user.active else "Enable", size="compact", data_fill_user_id=user.id, data_fill_active=("false" if user.active else "true"), data_fill_user_name=user.name, aria_label=("Disable " if user.active else "Enable ") ~ user.name) }}
           {% endif %}
         </td>
       </tr>
@@ -38,7 +36,7 @@
     {% endcall %}
     {% endif %}
     {% if access.users %}
-    {% call ui.dialog("user-active-dialog", "Change user state") %}
+    {% call ui.dialog("user-active-dialog", "Change user state", intent="confirm", size="compact") %}
       <form hx-post="/ui/administration/users/active" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']">
         <div class="ui-modal-body">
           <input type="hidden" name="user_id">
@@ -54,7 +52,7 @@
   {% endcall %}
   {% if access.users %}
   {% call ui.tab_panel("admin-user-create") %}
-  <section class="panel" aria-labelledby="user-create-title">
+  <section class="panel ui-card-form" aria-labelledby="user-create-title">
     <h2 id="user-create-title">Create user</h2>
     {% call ui.hx_form("/ui/administration/users", "Create user", "user-create") %}
       {{ ui.field("Name", "name", required=True, id_prefix="user", autocomplete="off") }}
@@ -66,13 +64,13 @@
   </section>
   {% endcall %}
   {% call ui.tab_panel("admin-user-role") %}
-  <section class="panel" aria-labelledby="user-role-title">
+  <section class="panel ui-card-form" aria-labelledby="user-role-title">
     <h2 id="user-role-title">Change role</h2>
     {% call ui.hx_form("/ui/administration/users/role", "Change role", "user-role-form") %}
       {{ ui.select_field("User", "user_id", user_options, id_prefix="role") }}
       {{ ui.select_field("New role", "role", roles, id_prefix="role") }}
       {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="role", autocomplete="current-password") }}
-      <div class="button-row">{{ ui.button("Change role", type="submit") }}</div>
+      <div class="button-row">{{ ui.button("Change role", kind="primary", type="submit") }}</div>
     {% endcall %}
   </section>
   {% endcall %}
@@ -105,13 +103,13 @@
   {% endcall %}
 
   {% call ui.tab_panel("admin-security") %}
-  <section class="panel" aria-labelledby="security-title">
+  <section class="panel ui-card-form" aria-labelledby="security-title">
     <h2 id="security-title">Security settings</h2>
     {% if access.settings %}
     {% call ui.hx_form("/ui/administration/session-lifetime", "Session duration", "session-lifetime") %}
       {{ ui.field("Session duration in hours", "hours", input_type="number", required=True, id_prefix="session", min="1", max="168") }}
       {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="session", autocomplete="current-password") }}
-      <div class="button-row">{{ ui.button("Save", type="submit") }}</div>
+      <div class="button-row">{{ ui.button("Save", kind="primary", type="submit") }}</div>
     {% endcall %}
     {% else %}
       <p class="text-muted">You do not have permission to change security or system settings.</p>
@@ -123,7 +121,7 @@
   <section class="panel" aria-labelledby="audit-title">
     <h2 id="audit-title">Recent audit events</h2>
     {% call ui.grid(["Time", "Actor", "Action", "Target", "Result"], "Audit log", empty=(not audit), empty_message="No entries.") %}
-      {% for entry in audit %}<tr><td>{{ entry["ts_utc"]|e }}</td><td>{{ entry["actor"]|e }}</td><td>{{ entry["action"]|e }}</td><td>{{ (entry["target"] or "–")|e }}</td><td>{{ ("Success" if entry["result"] == "erfolgreich" else entry["result"]|ui_text)|e }}</td></tr>{% endfor %}
+      {% for entry in audit %}<tr><td>{{ entry["ts_utc"]|e }}</td><td>{{ entry["actor"]|e }}</td><td>{{ entry["action"]|e }}</td><td>{{ (entry["target"] or "–")|e }}</td><td>{{ entry["result"]|ui_text|e }}</td></tr>{% endfor %}
     {% endcall %}
   </section>
   {% endcall %}

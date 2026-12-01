@@ -8,10 +8,10 @@
 
 Mailbox, password, alias and quota target are written into the four managed files through
 ManagedVolume (lock file, ledger hash, compare-and-swap); reads parse the same files. Everything
-else the contract lists (logs, deployment state and export, DKIM, Rspamd, queue, quota usage,
-training) has no handler and answers unsupported. The release is declared by the operator, not read
-from DMS (13.5): the version provider says whether the declaration is confirmed, and every
-configuration operation stays locked until it is confirmed for the supported release.
+else the contract lists (deployment state and export, DKIM, quota usage, training) has no
+handler and answers unsupported; logs, Rspamd and the queue have one only when their source exists. The release
+is declared by the operator, not read from DMS (13.5); every configuration operation stays locked
+until the version provider confirms the declaration for the supported release.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from app.adapters.base import (
     OperationResult,
     TechnicalError,
 )
+from app.adapters.binding import bind
 from app.adapters.contract import (
     Acknowledged,
     AddressParams,
@@ -66,8 +67,8 @@ from app.adapters.formats import (
     VirtualAliasEntry,
 )
 from app.adapters.formats.base import ConfigFile, Entry, LineFormat
-from app.adapters.formats.quotas import QUOTA_PATTERN
-from app.adapters.simulated import SERVICE_ENV, _bind
+from app.adapters.formats.quotas import quota_bytes, quota_text
+from app.adapters.v17.definitions import SERVICE_ENV
 from app.adapters.v17.logcursor import CursorStore
 from app.adapters.v17.sources import V17Sources, junk_count
 from app.config.manager import ConfigManagerError
@@ -102,12 +103,20 @@ MANAGED_FILES = (
     QUOTAS_FORMAT.file_name,
 )
 SECRET_FILES = frozenset({ACCOUNTS_FORMAT.file_name})
+QUOTAS_FILE = QUOTAS_FORMAT.file_name
+
+
+def _validate_quotas(text: str) -> None:
+    QUOTAS_FORMAT.parse(text)
+
+
+# DMS 17 creates this file as root when `-f` fails on it, so it is a protected file written in place.
+IN_PLACE_FILES: dict[str, Callable[[str], None]] = {QUOTAS_FILE: _validate_quotas}
 IMAP_PORT = 143
 SHA512_CRYPT = re.compile(r"^\{SHA512-CRYPT\}\$6\$[^\s|]+$", re.ASCII)
 _NO_EXPLANATION: Any = object()
 _PRESENT = "present"
 _ABSENT = "absent"
-_QUOTA_UNITS = {"B": 1, "k": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
 _TARGET_SPLIT = re.compile(r"[ ,]+")
 _FILE_CAPABILITIES = (
     Capability.MAILBOX_MANAGEMENT,
@@ -118,11 +127,11 @@ _FILE_CAPABILITIES = (
     Capability.CONFIG_STATE_READ,
     Capability.CONFIG_CHANGE_DETECTION,
 )
-# Gate result 17.0.0: no proven way, so the capability is reported unavailable.
+# Gate result 17.0.0: no proven way, so the capability is reported unavailable. Reading the queue is set separately.
 _UNPROVEN_CAPABILITIES = (
     Capability.QUOTA_USAGE,
     Capability.SPAM_TRAINING,
-    Capability.MAIL_QUEUE,
+    Capability.MAIL_QUEUE_WRITE,
     Capability.RSPAMD,
     Capability.SPAM_STATISTICS,
     Capability.LOG_ACCESS,
@@ -152,16 +161,6 @@ def _scheme_tagged(password_hash: str) -> str:
     return f"{{SHA512-CRYPT}}{password_hash}" if password_hash.startswith("$6$") else password_hash
 
 
-def _quota_text(limit: int) -> str:
-    return "0" if limit == 0 else f"{limit}B"
-
-
-def _quota_bytes(text: str) -> int | None:
-    if not QUOTA_PATTERN.fullmatch(text):
-        return None
-    return 0 if text == "0" else int(text[:-1]) * _QUOTA_UNITS[text[-1]]
-
-
 def _known(key: str, value: SettingScalar) -> SettingValue:
     return SettingValue(key=key, state=ObservationState.KNOWN, value=value)
 
@@ -176,6 +175,14 @@ def _targets(text: str) -> list[str]:
 
 def _domain_of(address: str) -> str:
     return address.rsplit("@", 1)[1]
+
+
+def _managed_source(source: str) -> str:
+    """A virtual alias source that is an address or ``@domain``; a bare local name is not managed."""
+    if "@" not in source:
+        message = f"{VIRTUAL_FORMAT.file_name}: the local alias name {source!r} has no domain and is not managed"
+        raise TechnicalError("unexpected_response", message)
+    return source
 
 
 def _append[E: Entry](file: ConfigFile[E], entry: E) -> ConfigFile[E]:
@@ -198,7 +205,7 @@ def _edited[E: Entry](file: ConfigFile[E], match: Callable[[E], bool], new: E) -
                 done = True
             continue
         items.append(item)
-    updated = replace(file, items=tuple(items), trailing_newline=file.trailing_newline)
+    updated = replace(file, items=tuple(items))
     return updated if done else _append(updated, new)
 
 
@@ -222,6 +229,7 @@ class DmsAdapterV17:
         sources = sources or V17Sources()
         self._rspamd = sources.rspamd
         self._logs = sources.logs
+        self._queue = sources.queue
         self._volume = volume
         self._version = version
         self._probe = probe
@@ -255,6 +263,9 @@ class DmsAdapterV17:
         with self._volume.change_set(call.grant.change_set_id):
             return self._executor.run(call)
 
+    def wait_for_writers(self, timeout: float) -> bool:
+        return self._executor.wait_for_writers(timeout)
+
     def version_lock_reason(self) -> str | None:
         """Why writing is locked because of the version declaration; None when it is confirmed."""
         explain = getattr(self._version, "lock_reason", _NO_EXPLANATION)
@@ -262,7 +273,7 @@ class DmsAdapterV17:
             return explain
         if self._availability()[Capability.VERSION_DETECTION] is Availability.AVAILABLE:
             return None
-        return f"die DMS-Version ist nicht bestätigt oder nicht {SUPPORTED_VERSION}"
+        return f"the DMS version is not confirmed or not {SUPPORTED_VERSION}"
 
     def fingerprint(self) -> str:
         return self._volume.fingerprint()
@@ -276,6 +287,8 @@ class DmsAdapterV17:
         return self._volume.accept_external_changes(names)
 
     def read_state(self, keys: list[str]) -> dict[str, SettingValue]:
+        if not self._version_confirmed():
+            return {key: _unknown(key) for key in keys}
         files = self._load()
         return {key: self._read_one(key, files) for key in keys}
 
@@ -302,7 +315,7 @@ class DmsAdapterV17:
             return DmsRepr(target=_FILE[ACCOUNTS_FORMAT], name=placeholders["address"], value=tagged)
         if template == KEY_MAILBOX_QUOTA:
             limit = checked if isinstance(checked, int) and not isinstance(checked, bool) else 0
-            return DmsRepr(target=_FILE[QUOTAS_FORMAT], name=placeholders["address"], value=_quota_text(limit))
+            return DmsRepr(target=_FILE[QUOTAS_FORMAT], name=placeholders["address"], value=quota_text(limit))
         if template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
             target_list = list(checked) if isinstance(checked, list) else [str(checked)]
             regex = template == KEY_REGEX_ALIAS_TARGETS
@@ -318,7 +331,7 @@ class DmsAdapterV17:
         if expected is None or (representation.target, representation.name) != expected:
             return _unknown(key)
         if template == KEY_MAILBOX_QUOTA:
-            limit = _quota_bytes(text)
+            limit = quota_bytes(text)
             return _unknown(key) if limit is None else _known(key, limit)
         if template == KEY_MAILBOX_EXISTS and text in {_PRESENT, _ABSENT}:
             return _known(key, text == _PRESENT)
@@ -338,8 +351,7 @@ class DmsAdapterV17:
         return None if slot is None else (_FILE[slot[0]], placeholders[slot[1]])
 
     def _availability(self) -> dict[Capability, Availability]:
-        version = self._version()
-        confirmed = version.confirmed and version.version == SUPPORTED_VERSION
+        confirmed = self._version_confirmed()
         table = dict.fromkeys(Capability, Availability.UNKNOWN)
         table.update(dict.fromkeys(_UNPROVEN_CAPABILITIES, Availability.UNAVAILABLE))
         proven = Availability.AVAILABLE if confirmed else Availability.UNKNOWN
@@ -351,9 +363,18 @@ class DmsAdapterV17:
             table[Capability.SPAM_STATISTICS] = proven
         if self._logs is not None and self._logs.readable():
             table[Capability.LOG_ACCESS] = proven
+        # Reading the queue is proven for 17.0.0 only through the configured showq socket; writing never is.
+        table[Capability.MAIL_QUEUE_READ] = proven if self._queue is not None else Availability.UNAVAILABLE
         return table
 
+    def _version_confirmed(self) -> bool:
+        version = self._version()
+        return version.confirmed and version.version == SUPPORTED_VERSION
+
     def _load(self) -> _Files:
+        # The file formats are those of the reviewed release; parsing them under another one proves nothing.
+        if not self._version_confirmed():
+            raise TechnicalError("version_unconfirmed", "DMS version not confirmed; the configuration is not read")
         try:
             return _Files(
                 ACCOUNTS_FORMAT.parse(self._volume.read(ACCOUNTS_FORMAT.file_name)),
@@ -386,29 +407,32 @@ class DmsAdapterV17:
 
     def _handlers(self) -> dict[str, Handler]:
         return {
-            "detect-version": _bind(NoParams, lambda _p: self.detect_version()),
-            "detect-capabilities": _bind(NoParams, self._detect_capabilities),
-            "read-service-status": _bind(NoParams, self._read_service_status),
-            "read-state": _bind(ReadStateParams, lambda p: list(self.read_state(p.keys).values())),
-            "list-domains": _bind(NoParams, lambda _p: [Domain(name=d) for d in sorted(self._load().domains())]),
-            "list-mailboxes": _bind(NoParams, self._list_mailboxes),
-            "list-aliases": _bind(NoParams, self._list_aliases),
-            "detect-config-change": _bind(DetectChangeParams, self._detect_config_change),
-            "create-mailbox": _bind(CreateMailboxParams, self._create_mailbox),
-            "set-mailbox-password": _bind(SetPasswordParams, self._set_password),
-            "delete-mailbox": _bind(AddressParams, self._delete_mailbox),
-            "set-alias": _bind(SetAliasParams, self._set_alias),
-            "delete-alias": _bind(DeleteAliasParams, self._delete_alias),
-            "set-quota-target": _bind(SetQuotaParams, self._set_quota),
+            "detect-version": bind(NoParams, lambda _p: self.detect_version()),
+            "detect-capabilities": bind(NoParams, self._detect_capabilities),
+            "read-service-status": bind(NoParams, self._read_service_status),
+            "read-state": bind(ReadStateParams, lambda p: list(self.read_state(p.keys).values())),
+            "list-domains": bind(NoParams, lambda _p: [Domain(name=d) for d in sorted(self._load().domains())]),
+            "list-mailboxes": bind(NoParams, self._list_mailboxes),
+            "list-aliases": bind(NoParams, self._list_aliases),
+            "detect-config-change": bind(DetectChangeParams, self._detect_config_change),
+            "create-mailbox": bind(CreateMailboxParams, self._create_mailbox),
+            "set-mailbox-password": bind(SetPasswordParams, self._set_password),
+            "delete-mailbox": bind(AddressParams, self._delete_mailbox),
+            "set-alias": bind(SetAliasParams, self._set_alias),
+            "delete-alias": bind(DeleteAliasParams, self._delete_alias),
+            "set-quota-target": bind(SetQuotaParams, self._set_quota),
             **self._source_handlers(),
         }
 
     def _source_handlers(self) -> dict[str, Handler]:
         handlers: dict[str, Handler] = {}
         if self._rspamd is not None:
-            handlers["read-spam-statistics"] = _bind(NoParams, lambda _p: self._rspamd.statistics())
+            handlers["read-spam-statistics"] = bind(NoParams, lambda _p: self._rspamd.statistics())
         if self._logs is not None:
-            handlers["read-logs"] = _bind(ReadLogsParams, self._read_logs)
+            handlers["read-logs"] = bind(ReadLogsParams, self._read_logs)
+        if self._queue is not None:
+            queue = self._queue
+            handlers["list-queue"] = bind(NoParams, lambda _p: queue.reading())
         return handlers
 
     def _read_logs(self, params: ReadLogsParams) -> LogLines:
@@ -455,8 +479,11 @@ class DmsAdapterV17:
     def _list_aliases(self, _params: NoParams) -> list[Alias]:
         files = self._load()
         aliases = [
-            Alias(source=e.source, kind=alias_kind_of(e.source), targets=list(e.targets)) for e in files.virtual.entries
+            Alias(source=e.source, kind=alias_kind_of(_managed_source(e.source)), targets=list(e.targets))
+            for e in files.virtual.entries
         ]
+        for pattern in {e.pattern for e in files.regexp.entries}:
+            files.regex_flags(pattern)
         aliases += [
             Alias(source=e.pattern, kind=AliasKind.REGEX, targets=list(e.targets)) for e in files.regexp.entries
         ]
@@ -493,7 +520,7 @@ class DmsAdapterV17:
     def _with_quota(self, file: ConfigFile[QuotaEntry], address: str, limit: int | None) -> ConfigFile[QuotaEntry]:
         if not limit:
             return _without(file, lambda e: e.address != address)
-        return _edited(file, lambda e: e.address == address, QuotaEntry(address, _quota_text(limit)))
+        return _edited(file, lambda e: e.address == address, QuotaEntry(address, quota_text(limit)))
 
     def _set_password(self, params: SetPasswordParams) -> Acknowledged:
         password_hash = _scheme_tagged(params.password_hash)
@@ -527,7 +554,7 @@ class DmsAdapterV17:
     def _set_alias(self, params: SetAliasParams) -> Acknowledged:
         targets = tuple(params.targets)
         if params.kind is AliasKind.REGEX:
-            new = RegexAliasEntry(params.source, "", targets)
+            new = RegexAliasEntry(params.source, self._load().regex_flags(params.source) or "", targets)
             self._edit(REGEXP_FORMAT, lambda f: _edited(f, lambda e: e.pattern == params.source, new))
             return Acknowledged(applied=True)
         if params.kind is AliasKind.ADDRESS and self._load().reaches(list(targets), params.source):
@@ -540,6 +567,7 @@ class DmsAdapterV17:
         if params.kind is AliasKind.REGEX:
 
             def remove_regex(file: ConfigFile[RegexAliasEntry]) -> ConfigFile[RegexAliasEntry]:
+                self._load().regex_flags(params.source)
                 if not any(e.pattern == params.source for e in file.entries):
                     raise FunctionalError("alias_not_found")
                 return _without(file, lambda e: e.pattern != params.source)
@@ -607,16 +635,24 @@ class _Files:
     def domains(self) -> set[str]:
         found = {_domain_of(address) for address in self.addresses()}
         found |= {
-            e.source.removeprefix("@") if e.source.startswith("@") else _domain_of(e.source)
+            e.source.removeprefix("@") if e.source.startswith("@") else _domain_of(_managed_source(e.source))
             for e in self.virtual.entries
         }
         return found
+
+    def regex_flags(self, pattern: str) -> str | None:
+        """The flags of the entry for ``pattern``; None when absent, an error when entries disagree."""
+        flags = {e.flags for e in self.regexp.entries if e.pattern == pattern}
+        if len(flags) > 1:
+            message = f"{REGEXP_FORMAT.file_name}: the pattern {pattern!r} appears with different flags"
+            raise TechnicalError("unexpected_response", message)
+        return next(iter(flags), None)
 
     def quota_text(self, address: str) -> str:
         return next((e.quota for e in self.quotas.entries if e.address == address), "0")
 
     def quota_limit(self, address: str) -> int:
-        return _quota_bytes(self.quota_text(address)) or 0
+        return quota_bytes(self.quota_text(address)) or 0
 
     def alias_targets(self, source: str) -> tuple[str, ...]:
         return next((e.targets for e in self.virtual.entries if e.source == source), ())

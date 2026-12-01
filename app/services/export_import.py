@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 #
+# Source file app/services/export_import.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
-#
-
-# Export/import service module
 #
 
 """Export and import of the management data (Requirements 28.5, 28.6).
@@ -46,11 +44,11 @@ ACTION_EXPORT = "export.create"
 ACTION_IMPORT = "import.preview"
 ACTION_IMPORT_MANAGEMENT = "import.management"
 RESULT_SUCCESS = "success"
-CHANGE_CREATED = "angelegt"
-CHANGE_CHANGED = "geändert"
+CHANGE_CREATED = "added"
+CHANGE_CHANGED = "changed"
 PREREQUISITE_CREDENTIAL = "mailbox_password"
 _MAX_ENTRIES = 5000
-_REASON_OPEN = "Das Dokument enthält kein Passwort; die Neuanlage bleibt gesperrt, bis eines vorgemerkt ist."
+_REASON_OPEN = "The document contains no password; creating the mailbox stays blocked until one is staged."
 
 
 class TransferModel(BaseModel):

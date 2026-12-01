@@ -232,7 +232,7 @@ async def events(request: Request) -> StreamingResponse | JSONResponse:
     bus: EventBus | None = getattr(request.app.state, "event_bus", None)
     subscription = bus.subscribe() if bus is not None else None
     if subscription is None:
-        response = _answer(HTTPStatus.SERVICE_UNAVAILABLE, "Der Ereigniskanal ist nicht verfügbar.")
+        response = _answer(HTTPStatus.SERVICE_UNAVAILABLE, "The event channel is unavailable.")
         response.headers["Retry-After"] = "10"
         return response
 

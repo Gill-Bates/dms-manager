@@ -29,20 +29,21 @@ from app.adapters.capability_matrix import (
     evaluate,
 )
 from app.adapters.contract import OperationStatus
-from app.adapters.registry import ADAPTER_FACTORIES
+from app.adapters.registry import ADAPTER_FACTORIES, REAL_ADAPTERS
+from app.adapters.version_declaration import REVIEWED_RELEASES
 from app.schemas.capabilities import Capability
 
-UNKNOWN_VERSION = "unbekannt"
-NOT_VERIFIED_INTERFACE = "nicht verifiziert"
+UNKNOWN_VERSION = "unknown"
+NOT_VERIFIED_INTERFACE = "unverified"
 DEFAULT_DIAGNOSTICS_CAPACITY = 200
 RSPAMD_LEARNING_TOPIC = "rspamd-learning-data"
-_TOPICS = {RSPAMD_LEARNING_TOPIC: "Rspamd-Lerndaten (zum Beispiel Redis nach Valkey)"}
+_TOPICS = {RSPAMD_LEARNING_TOPIC: "Rspamd learning data (for example Redis to Valkey)"}
 
 
 class MigrationNeed(StrEnum):
-    REQUIRED = "erforderlich"
-    NOT_REQUIRED = "nicht erforderlich"
-    NOT_VERIFIED = "nicht verifiziert"
+    REQUIRED = "required"
+    NOT_REQUIRED = "not required"
+    NOT_VERIFIED = "unverified"
 
 
 class StateMigrationRule(BaseModel):
@@ -115,7 +116,11 @@ class DiagnosticEntry(BaseModel):
 
 def default_adapter_versions() -> dict[str, frozenset[str]]:
     """DMS versions each registered implementation covers; a simulated one covers no real version."""
-    return {name: frozenset() for name in ADAPTER_FACTORIES}
+    covered = {name: frozenset[str]() for name in ADAPTER_FACTORIES}
+    for version in REAL_ADAPTERS:
+        if version in REVIEWED_RELEASES:
+            covered[f"dms-{version}"] = frozenset({version})
+    return covered
 
 
 class CompatibilityService:
@@ -181,9 +186,9 @@ class CompatibilityService:
     def _assess_adapter(self, target_version: str) -> AdapterAssessment:
         real = any(target_version in versions for versions in self._adapter_versions.values())
         note = (
-            "eine getestete Adapter-Implementierung deckt die Zielversion ab"
+            "a tested adapter implementation covers the target version"
             if real
-            else "keine reale Adapter-Implementierung für die Zielversion vorhanden"
+            else "no real adapter implementation exists for the target version"
         )
         return AdapterAssessment(
             implementations=sorted(self._adapter_versions), real_adapter_for_target=real, note=note
@@ -213,13 +218,13 @@ class CompatibilityService:
     ) -> list[str]:
         reasons = []
         if status is CompatibilityStatus.UNSUPPORTED:
-            reasons.append("Version ist nicht in der Capability_Matrix enthalten")
+            reasons.append("version is not in the capability matrix")
         elif status is CompatibilityStatus.VERSION_UNKNOWN:
-            reasons.append("Zielversion fehlt")
+            reasons.append("target version missing")
         if evidence is not Evidence.PROVEN:
             reasons.append(f"Nachweis: {evidence.value}")
         reasons += restrictions
-        reasons += [f"nicht verifiziert: {part}" for part in unverified_parts]
+        reasons += [f"not verified: {part}" for part in unverified_parts]
         return reasons
 
     def _migrations(self, current_version: str | None, target_version: str) -> list[StateMigration]:
@@ -241,7 +246,7 @@ class CompatibilityService:
                         topic=topic,
                         description=description,
                         need=MigrationNeed.NOT_VERIFIED,
-                        basis="für diesen Versionsübergang liegt keine geprüfte Aussage der DMS-Dokumentation vor",
+                        basis="the DMS documentation has no verified statement for this version transition",
                     )
                 )
             else:

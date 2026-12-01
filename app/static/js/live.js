@@ -52,6 +52,7 @@
 		let state = "connecting";
 		let source = null;
 		let closed = false;
+		let suspended = false;
 		let attempts = 0;
 		let hadProblem = false;
 		let stopPolling = null;
@@ -346,6 +347,45 @@
 					deps.dispatchDom("dms-live-sync");
 				}
 			},
+			/** Stop the stream and all timers but keep subscribers, listeners and tickers; `resume()` restarts them (BFCache). */
+			suspend() {
+				if (closed || suspended) {
+					return;
+				}
+				suspended = true;
+				teardown();
+				endPolling();
+				for (const name of Object.keys(timers)) {
+					clearTimer(name);
+				}
+				pendingNames.clear();
+				for (const ticker of tickers) {
+					if (ticker.handle !== null) {
+						deps.clearTimer(ticker.handle);
+						ticker.handle = null;
+					}
+				}
+			},
+			/** Restart after `suspend()`: reconnect, re-arm tickers and reload what may have been missed. */
+			resume() {
+				if (closed || !suspended) {
+					return;
+				}
+				suspended = false;
+				if (state === "authentication-lost") {
+					return;
+				}
+				attempts = 0;
+				hadProblem = true;
+				for (const ticker of tickers) {
+					ticker.overdue = false;
+					arm(ticker);
+				}
+				if (state !== "connecting") {
+					setState("connecting");
+				}
+				this.start();
+			},
 			close() {
 				closed = true;
 				teardown();
@@ -397,12 +437,15 @@
 		connected: "Live updates reconnected.",
 		"authentication-lost": "Your session expired. Please sign in again.",
 	};
+	const STATUS_TONE = { connected: "success", reconnecting: "warning", fallback: "warning", "authentication-lost": "danger" };
 	let announced = false;
 	client.onState((next) => {
 		if (!status) {
 			return;
 		}
 		status.dataset.state = next;
+		status.classList.remove("ui-status-neutral", "ui-status-success", "ui-status-warning", "ui-status-danger");
+		status.classList.add(`ui-status-${STATUS_TONE[next] || "neutral"}`);
 		if (TEXT[next] && (next !== "connected" || announced)) {
 			status.textContent = TEXT[next];
 			status.hidden = false;
@@ -410,6 +453,12 @@
 		}
 	});
 	doc.addEventListener("visibilitychange", () => client.notifyVisible());
-	root.addEventListener("pagehide", () => client.close());
+	// A page kept in the back/forward cache does not run this script again, so it is suspended, not closed.
+	root.addEventListener("pagehide", (event) => (event.persisted ? client.suspend() : client.close()));
+	root.addEventListener("pageshow", (event) => {
+		if (event.persisted) {
+			client.resume();
+		}
+	});
 	client.start();
 })(typeof window === "undefined" ? globalThis : window);

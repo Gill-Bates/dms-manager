@@ -26,7 +26,7 @@ from app.services.ports import Actor
 
 _session_scheme = APIKeyCookie(name=SESSION_COOKIE, auto_error=False, scheme_name="session")
 _key_scheme = HTTPBearer(auto_error=False, scheme_name="api_key", description="API key, sent as a bearer token")
-NOT_AUTHENTICATED = "Anmeldung erforderlich."
+NOT_AUTHENTICATED = "Authentication required."
 
 
 def get_services(request: Request) -> Services:

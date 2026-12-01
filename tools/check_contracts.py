@@ -59,8 +59,19 @@ def deep_diff(expected: Any, actual: Any, path: str = "$") -> list[str]:
     return [] if expected == actual else [f"{path} differs"]
 
 
-def _keyed(items: list[dict[str, Any]], key: str) -> dict[str, dict[str, Any]]:
-    return {str(item.get(key)): item for item in items}
+def _keyed(items: list[Any], key: str, label: str, origin: str) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Index items by key; a missing, non-string or duplicate key is a finding, never a silent overwrite."""
+    keyed: dict[str, dict[str, Any]] = {}
+    problems: list[str] = []
+    for position, item in enumerate(items):
+        value = item.get(key) if isinstance(item, dict) else None
+        if not isinstance(value, str) or not value:
+            problems.append(f"{label}: {origin} entry {position} has no valid '{key}'")
+        elif value in keyed:
+            problems.append(f"{label}: setting '{value}' appears more than once in {origin}")
+        else:
+            keyed[value] = item
+    return keyed, problems
 
 
 def _compare(label: str, expected: dict[str, Any], actual: dict[str, Any]) -> list[str]:
@@ -71,8 +82,10 @@ def _compare_settings(label: str, expected: dict[str, Any], actual: dict[str, An
     """Compare per setting key so that a deviation names the key."""
     if not isinstance(actual.get("settings"), list):
         return [f"{label}: $.settings is not a list"]
-    wanted, found = _keyed(expected["settings"], "key"), _keyed(actual["settings"], "key")
-    problems = [f"{label}: setting '{key}' is missing in the file" for key in sorted(wanted.keys() - found.keys())]
+    wanted, wanted_problems = _keyed(expected["settings"], "key", label, "the code")
+    found, found_problems = _keyed(actual["settings"], "key", label, "the file")
+    problems = [*wanted_problems, *found_problems]
+    problems += [f"{label}: setting '{key}' is missing in the file" for key in sorted(wanted.keys() - found.keys())]
     problems += [
         f"{label}: setting '{key}' is not in the Settings_Registry" for key in sorted(found.keys() - wanted.keys())
     ]

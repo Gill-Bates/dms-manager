@@ -240,12 +240,12 @@ class MetricStore:
             try:
                 for path in self._series_files():
                     path.replace(prev / path.name)
-                self._sync_dir(prev)
+                self._fsync_path(prev)
                 self._sync_file(prev / _MOVED)
                 for name in names:
                     (stage / name).replace(self._dir / name)
                 stage.rmdir()
-                self._sync_dir(self._dir)
+                self._fsync_path(self._dir)
             except BaseException:
                 self._settle_replace()
                 raise
@@ -256,11 +256,11 @@ class MetricStore:
         """Create ``marker`` and make it and its directory entry durable."""
         with marker.open("a") as handle:
             os.fsync(handle.fileno())
-        self._sync_dir(marker.parent)
+        self._fsync_path(marker.parent)
 
     @staticmethod
-    def _sync_dir(directory: Path) -> None:
-        descriptor = os.open(directory, os.O_RDONLY)
+    def _fsync_path(path: Path) -> None:
+        descriptor = os.open(path, os.O_RDONLY)
         try:
             os.fsync(descriptor)
         finally:
@@ -299,7 +299,6 @@ class MetricStore:
     def directory(self) -> Path:
         return self._dir
 
-    # ------------------------------------------------------------------ paths and locking
     def _stem(self, metric: str, tier: str) -> str:
         if metric not in SERIES_STEMS or tier not in TIERS:
             message = f"unknown series: {metric}/{tier}"
@@ -322,7 +321,6 @@ class MetricStore:
         stem = self._stem(metric, tier)
         return sorted(self._dir.glob(f"{stem}.[0-9]*.jsonl.gz"))
 
-    # ------------------------------------------------------------------ writing
     def append_point(self, metric: str, tier: str, point: Point) -> None:
         line = encode(point)
         with self.exclusive():
@@ -356,11 +354,7 @@ class MetricStore:
 
     def _publish_new(self, partial: Path, base: str) -> Path:
         partial.chmod(0o600)
-        descriptor = os.open(partial, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        self._fsync_path(partial)
         for sequence in range(1000):
             archive = self._dir / f"{base}-{sequence:03d}.jsonl.gz"
             try:
@@ -375,17 +369,9 @@ class MetricStore:
     def _publish(self, partial: Path, target: Path) -> None:
         """fsync the finished temporary file, replace the target atomically, then fsync the directory."""
         partial.chmod(0o600)
-        descriptor = os.open(partial, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        self._fsync_path(partial)
         partial.replace(target)
-        directory = os.open(self._dir, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        self._fsync_path(self._dir)
 
     def _rewrite(self, metric: str, tier: str, keep: Sequence[Point]) -> None:
         path = self._active(metric, tier)
@@ -393,7 +379,6 @@ class MetricStore:
         partial.write_text("".join(encode(p) for p in keep), encoding="utf-8")
         self._publish(partial, path)
 
-    # ------------------------------------------------------------------ reading
     @staticmethod
     def _read_file(path: Path) -> Iterator[Point | None]:
         opener = gzip.open if path.suffix == ".gz" else open
@@ -470,7 +455,6 @@ class MetricStore:
             )
         return result
 
-    # ------------------------------------------------------------------ maintenance
     @staticmethod
     def _fold(points: Sequence[Point], moment: datetime, expected: int, *, track: bool = False) -> Point:
         """One aggregate of ``points``; sources that differ are marked ``mixed``, never taken from the first one."""
@@ -643,11 +627,7 @@ class MetricStore:
     def flush_to_disk(self) -> None:
         """Appends are fsynced one by one; this makes the directory entries durable too."""
         with self.exclusive():
-            descriptor = os.open(self._dir, os.O_RDONLY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
+            self._fsync_path(self._dir)
 
     def finalize_shutdown(self) -> None:
         self.flush_to_disk()

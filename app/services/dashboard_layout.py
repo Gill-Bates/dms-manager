@@ -24,6 +24,7 @@ from app.services.tiles import (
     GRID_COLUMNS,
     LAYOUT_VERSION,
     MAX_TILE_HEIGHT,
+    OPTIONAL_TILE_IDS,
     TILE_IDS,
     TILES,
     Placement,
@@ -38,6 +39,13 @@ RESULT_SUCCESS = "success"
 
 _REQUIRED_KEYS = frozenset({"id", "x", "y", "w", "h"})
 _ALLOWED_KEYS = _REQUIRED_KEYS | {"hidden"}
+_V1_VERSION = 1
+# x, y, w, h, hidden of the optional tiles in the version 1 standard layout.
+_V1_OPTIONAL_PLACEMENTS = {
+    "spam-rate": (6, 0, 3, 1, False),
+    "traffic-24h": (0, 1, 8, 2, False),
+    "quota-usage": (0, 3, 12, 2, False),
+}
 
 
 class LayoutInvalidError(ValueError):
@@ -86,15 +94,7 @@ def _overlap(first: Placement, second: Placement) -> bool:
     )
 
 
-def validate_layout(version: object, layout: object) -> tuple[Placement, ...]:
-    """The placements of a valid layout; raises LayoutInvalidError otherwise.
-
-    Every registry tile must appear exactly once, so a tile added later never shows up silently. A hidden
-    tile keeps valid bounds but takes no space, so it does not take part in the overlap check.
-    """
-    if not _integer(version) or version != LAYOUT_VERSION:
-        message = "unknown layout version"
-        raise LayoutInvalidError(message)
+def _validate_body(layout: object) -> tuple[Placement, ...]:
     if not isinstance(layout, list):
         message = "layout is not a list"
         raise LayoutInvalidError(message)
@@ -111,8 +111,45 @@ def validate_layout(version: object, layout: object) -> tuple[Placement, ...]:
     return placements
 
 
+def validate_layout(version: object, layout: object) -> tuple[Placement, ...]:
+    """The placements of a valid layout; raises LayoutInvalidError otherwise.
+
+    Every registry tile must appear exactly once, so a tile added later never shows up silently. A hidden
+    tile keeps valid bounds but takes no space, so it does not take part in the overlap check.
+    """
+    if not _integer(version) or version != LAYOUT_VERSION:
+        message = "unknown layout version"
+        raise LayoutInvalidError(message)
+    return _validate_body(layout)
+
+
+def migrate_v1_layout(layout: object) -> list[dict[str, object]]:
+    """Version 1 to version 2: the core cards replace the old tiles, so only the optional tiles keep a placement.
+
+    A version 1 layout is validated first. One that still holds the version 1 positions of the optional tiles was
+    never arranged by the user and becomes the version 2 standard layout, where those tiles are hidden.
+    """
+    by_id = {placement.id: placement for placement in _validate_body(layout)}
+    arranged = any(
+        (by_id[tile_id].x, by_id[tile_id].y, by_id[tile_id].w, by_id[tile_id].h, by_id[tile_id].hidden) != original
+        for tile_id, original in _V1_OPTIONAL_PLACEMENTS.items()
+    )
+    if not arranged:
+        return [asdict(placement) for placement in default_layout()]
+    return [asdict(by_id[tile.id] if tile.id in OPTIONAL_TILE_IDS else tile.default) for tile in TILES]
+
+
+def with_core_tiles(layout: object) -> object:
+    """The GUI arranges only the optional tiles; a missing core tile keeps its hidden default placement."""
+    if not isinstance(layout, list) or not all(isinstance(entry, Mapping) for entry in layout):
+        return layout
+    present = {entry.get("id") for entry in layout}
+    added = [asdict(tile.default) for tile in TILES if tile.id not in present and tile.id not in OPTIONAL_TILE_IDS]
+    return [*layout, *added]
+
+
 def complete_stored_layout(layout: object) -> object:
-    """A stored layout that predates newer tiles gets them appended below its shown tiles; invalid input stays as is."""
+    """A stored layout that predates newer tiles gets them appended; core cards stay hidden, optional tiles show."""
     if not isinstance(layout, list) or not all(isinstance(entry, Mapping) for entry in layout):
         return layout
     present = {entry.get("id") for entry in layout}
@@ -125,8 +162,9 @@ def complete_stored_layout(layout: object) -> object:
     row = max(bottoms, default=0)
     added = []
     for tile in missing:
-        added.append({"id": tile.id, "x": 0, "y": row, "w": tile.default.w, "h": tile.default.h, "hidden": False})
-        row += tile.default.h
+        hidden = tile.id not in OPTIONAL_TILE_IDS
+        added.append({"id": tile.id, "x": 0, "y": row, "w": tile.default.w, "h": tile.default.h, "hidden": hidden})
+        row += 0 if hidden else tile.default.h
     return [*layout, *added]
 
 
@@ -153,11 +191,19 @@ class DashboardLayoutService:
             return ResolvedLayout(default_layout(), is_default=True)
         if record is None:
             return ResolvedLayout(default_layout(), is_default=True)
-        return resolve_layout(record["version"], complete_stored_layout(record["layout"]))
+        version, layout = record["version"], complete_stored_layout(record["layout"])
+        if _integer(version) and version == _V1_VERSION:
+            try:
+                version, layout = LAYOUT_VERSION, migrate_v1_layout(layout)
+            except LayoutInvalidError:
+                logger.warning("stored version 1 dashboard layout rejected, Standard_Layout applies")
+        return resolve_layout(version, layout)
 
     def save(self, actor: Actor, user_id: int, version: object, layout: object) -> tuple[Placement, ...]:
         """Validate, store and audit in one transaction; raises LayoutInvalidError before anything is written."""
-        placements = validate_layout(version, layout)
+        if _integer(version) and version == _V1_VERSION:
+            version, layout = LAYOUT_VERSION, migrate_v1_layout(layout)
+        placements = validate_layout(version, with_core_tiles(layout))
         with self._db.transaction():
             self._layouts.save(user_id, LAYOUT_VERSION, [asdict(placement) for placement in placements])
             self._record(actor, ACTION_SAVE, user_id)

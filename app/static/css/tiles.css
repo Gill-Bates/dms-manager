@@ -1,6 +1,5 @@
 .dashboard-grid {
   --dashboard-cell-height: 14rem;
-  --tile-unit: min(13rem, calc(var(--dashboard-cell-height) - var(--space-4)));
   --tile-chart-min-height: min(12rem, calc(var(--dashboard-cell-height) - 5rem));
 
   margin: 0 0 var(--space-5);
@@ -11,11 +10,13 @@
   grid-template-columns: minmax(0, 1fr);
   grid-auto-flow: row;
   gap: var(--space-3);
+
+  /* DMS-EX-001: GridStack sets the grid height inline; the narrow grid sizes itself. */
   height: auto !important;
   margin-inline: 0;
 }
 
-/* GridStack positions items inline; the narrow grid keeps tile order and sizing in document flow. */
+/* DMS-EX-001: GridStack positions items inline; the narrow grid keeps tile order and sizing in document flow. */
 .dashboard-grid-stacked > .grid-stack-item {
   position: static !important;
   width: auto !important;
@@ -23,6 +24,7 @@
   transform: none !important;
 }
 
+/* DMS-EX-001: the content box carries GridStack inline offsets that the document flow replaces. */
 .dashboard-grid-stacked > .grid-stack-item > .grid-stack-item-content {
   position: relative !important;
   inset: auto !important;
@@ -47,107 +49,36 @@
   gap: var(--space-2);
 }
 
-.dashboard-widgets {
-  width: min(40rem, calc(100vw - 1rem));
-}
-
-/* Only the body scrolls, so the title and the Close button stay in view. */
-.dashboard-widgets[open] {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.dashboard-widgets .ui-modal-header,
-.dashboard-widgets .ui-modal-footer {
-  flex: none;
-  padding-block: var(--space-3);
-}
-
-.dashboard-widgets .ui-modal-header h2 {
-  margin: 0;
-  font-size: 1.25rem;
-}
-
-.dashboard-widgets .ui-modal-body {
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-
-  /* Contains the visually hidden labels, which would otherwise stretch the dialog. */
-  position: relative;
-}
-
-.dashboard-widgets .ui-field {
-  margin-block: 0;
+.tile-range {
+  margin-block-end: var(--space-2);
 }
 
 .tile {
   height: 100%;
   min-height: 0;
-  border: 1px solid var(--color-divider);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-panel);
-  color: var(--color-text);
 }
 
-.tile .card-body {
+.tile-body {
   display: flex;
   flex: 1;
   min-width: 0;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-4);
 }
 
-.tile-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
 
-.tile .card-title {
-  margin: 0;
-  color: var(--color-text);
-  font-family: var(--font-display);
-  font-size: 1rem;
-  font-weight: 600;
-}
-
-.tile-badges {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-}
-
-.tile-value {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 2.25rem;
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.05em;
-}
 
 .tile-caption,
-.tile-empty,
-.tile-source {
+.tile-empty {
   margin: 0;
   color: var(--color-text-muted);
-  font-size: 0.875rem;
+  font-size: var(--font-size-meta);
 }
 
-.tile-source {
-  margin-top: auto;
-  padding-inline-end: var(--space-3);
-  font-size: 0.75rem;
-}
+
 
 .tile-placeholder,
-.tile .card-body > [data-quota-empty] {
+.tile-body > [data-quota-empty] {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -155,7 +86,7 @@
   justify-content: center;
   gap: var(--space-2);
   border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
+  background: var(--color-surface-muted);
   color: var(--color-text-muted);
   text-align: center;
 }
@@ -165,17 +96,17 @@
 }
 
 .tile-placeholder .material-icons {
-  font-size: 2rem;
+  font-size: var(--font-size-kpi);
 }
 
 .tile-list {
   margin: 0;
   padding-left: var(--space-5);
-  font-size: 0.875rem;
+  font-size: var(--font-size-meta);
 }
 
 .tile-services summary {
-  min-height: 1.5rem;
+  min-height: var(--space-5);
   color: var(--color-text-muted);
   cursor: pointer;
 }
@@ -197,6 +128,10 @@
   position: relative;
   min-width: 0;
   min-height: var(--tile-chart-min-height, 12rem);
+}
+
+.tile-chart[data-chart-empty] .tile-chart-frame {
+  display: none;
 }
 
 .arrange-list {
@@ -224,27 +159,18 @@
   min-width: 0;
 }
 
-.arrange-name .ui-checkbox {
-  flex: none;
-}
-
 .arrange-name label {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 .arrange-title {
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
 }
 
 .arrange-move-controls {
   display: flex;
   gap: var(--space-1);
-}
-
-.arrange-move-controls .arrange-move {
-  width: var(--control-height);
-  padding: 0;
 }
 
 @media (width <= 36rem) {
@@ -262,10 +188,6 @@
   }
 }
 
-.dashboard-widgets [data-dashboard-pointer-hint] {
-  margin-block: 0 var(--space-3);
-}
-
 /* Keeps the canvas inside its card when a browser does not apply Chart.js' CSSOM sizing under the strict CSP. */
 .tile-chart-frame canvas {
   display: block;
@@ -277,49 +199,18 @@
 }
 
 .quota-table {
-  width: 100%;
   margin-top: var(--space-2);
-  border-collapse: collapse;
-  font-size: 0.875rem;
-}
-
-.quota-table th,
-.quota-table td {
-  padding: var(--space-1) var(--space-2);
-  border-bottom: 1px solid var(--color-divider);
-  text-align: left;
   overflow-wrap: anywhere;
 }
 
-.quota-level {
-  display: inline-block;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-sm);
-  background: var(--color-success-bg);
-  color: var(--color-success-fg);
-  font-weight: 600;
-}
 
-.quota-level-warning {
-  background: var(--color-warning-bg);
-  color: var(--color-warning-fg);
-}
 
-.quota-level-critical {
-  background: var(--color-danger-bg);
-  color: var(--color-danger-fg);
-}
 
-.quota-level-unlimited,
-.quota-level-unknown {
-  background: var(--color-neutral-bg);
-  color: var(--color-neutral-fg);
-}
 
 /* The grip is out of flow: edit controls never change a tile's measured height. */
 .dashboard-drag-handle {
   position: absolute;
-  z-index: 2;
+  z-index: var(--z-raised);
   top: -0.375rem;
   left: 50%;
   display: flex;
@@ -341,14 +232,20 @@
 .dashboard-drag-handle .material-icons {
   border-radius: var(--radius-sm);
   padding-inline: var(--space-2);
-  font-size: 1rem;
-  line-height: 1;
+  font-size: var(--font-size-card-title);
+  line-height: var(--line-height-tight);
   transform: rotate(90deg);
 }
 
-.dashboard-grid-editing > .grid-stack-item:hover .tile,
-.dashboard-grid-editing > .grid-stack-item:focus-within .tile {
-  border-color: var(--color-text-muted);
+/* The edit state outlines the grid cell, so the shared card frame stays untouched. */
+.dashboard-grid-editing > .grid-stack-item > .grid-stack-item-content {
+  border-radius: var(--radius-lg);
+  outline-offset: -1px;
+}
+
+.dashboard-grid-editing > .grid-stack-item:hover > .grid-stack-item-content,
+.dashboard-grid-editing > .grid-stack-item:focus-within > .grid-stack-item-content {
+  outline: 1px solid var(--color-text-muted);
 }
 
 .dashboard-drag-handle:hover,
@@ -357,12 +254,12 @@
 }
 
 .dashboard-drag-handle:hover .material-icons {
-  background: var(--color-surface-raised);
+  background: var(--color-surface-muted);
 }
 
-.dashboard-grid-editing > .grid-stack-item.ui-draggable-dragging .tile,
-.dashboard-grid-editing > .grid-stack-item.ui-resizable-resizing .tile {
-  border-color: var(--color-action-primary-bg);
+.dashboard-grid-editing > .grid-stack-item.ui-draggable-dragging > .grid-stack-item-content,
+.dashboard-grid-editing > .grid-stack-item.ui-resizable-resizing > .grid-stack-item-content {
+  outline: 1px solid var(--color-action-primary-bg);
 }
 
 .dashboard-grid-editing > .grid-stack-item.ui-draggable-dragging .dashboard-drag-handle {
@@ -399,41 +296,229 @@
 }
 
 @media (pointer: coarse) {
-  /* A 2rem touch target sits mostly above the card so it stays inside the card padding. */
+  /* The touch target reaches the minimum size and sits mostly above the card, inside its padding. */
   .dashboard-drag-handle {
-    top: -1.25rem;
-    height: 2rem;
+    top: calc(var(--space-4) - var(--target-min));
+    height: var(--target-min);
   }
 
   .dashboard-grid-editing > .grid-stack-item > .ui-resizable-se {
-    width: 2rem;
-    height: 2rem;
+    width: var(--target-min);
+    height: var(--target-min);
   }
 }
 
 .dashboard-editing-label {
   margin-inline-end: var(--space-2);
   color: var(--color-action-primary-bg);
-  font-size: 0.875rem;
-  font-weight: 600;
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-semibold);
 }
 
-.dashboard-editing-label[hidden] {
+
+/* Default dashboard: status header, four core cards, gap guidance. Only "healthy" uses the success colour. */
+.overview-status {
+  --overview-tone: var(--color-neutral-fg);
+  --card-accent: var(--overview-tone);
+
+  margin: 0 0 var(--space-4);
+}
+
+.overview-status-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.overview-state-healthy {
+  --overview-tone: var(--color-success-fg);
+}
+
+.overview-state-degraded,
+.overview-state-verification-pending {
+  --overview-tone: var(--color-warning-fg);
+}
+
+.overview-state-failed {
+  --overview-tone: var(--color-danger-fg);
+}
+
+.overview-state-setup-required {
+  --overview-tone: var(--color-info-fg);
+}
+
+.overview-status-text {
+  min-width: 0;
+  flex: 1 1 24rem;
+}
+
+.overview-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.overview-dot {
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: var(--radius-pill);
+  background: var(--overview-tone);
+}
+
+.overview-summary {
+  margin: var(--space-1) 0 0;
+}
+
+.overview-meta {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-meta);
+}
+
+.overview-action {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.overview-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: var(--space-3);
+  margin: 0 0 var(--space-4);
+}
+
+/* Four cards fill one row or a 2 x 2 grid; a 3 + 1 split would look arbitrary. */
+@media (width >= 40rem) {
+  .overview-cards {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (width >= 81.25rem) {
+  .overview-cards {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+/* The body takes the free height, so the footer link sits at the card bottom in every card of a row. */
+.overview-card {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.overview-quality {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption);
+}
+
+.overview-lines {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+}
+
+.overview-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-2);
+}
+
+.overview-line dt {
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-regular);
+}
+
+.overview-line dd {
+  margin: 0;
+  font-weight: var(--font-weight-semibold);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.overview-tone-healthy dd {
+  color: var(--color-success-fg);
+}
+
+.overview-tone-warning dd,
+.overview-tone-degraded dd,
+.overview-tone-verification-pending dd {
+  color: var(--color-warning-fg);
+}
+
+.overview-tone-danger dd,
+.overview-tone-failed dd {
+  color: var(--color-danger-fg);
+}
+
+.overview-unknown {
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-regular);
+}
+
+.tile-body p > a:only-child {
+  display: inline-flex;
+  min-block-size: var(--space-5);
+  align-items: center;
+}
+
+.overview-line-link {
+  display: inline-flex;
+  min-block-size: var(--space-5);
+  align-items: center;
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-regular);
+}
+
+.overview-details summary {
+  min-block-size: var(--space-5);
+  cursor: pointer;
+  font-size: var(--font-size-meta);
+}
+
+.overview-details ul {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-4);
+  font-size: var(--font-size-meta);
+}
+
+.overview-card-link {
+  display: inline-flex;
+  min-block-size: var(--space-5);
+  align-items: stretch;
+  font-size: var(--font-size-meta);
+}
+
+.overview-gaps {
+  margin: 0 0 var(--space-4);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-meta);
+}
+
+.overview-gaps-title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-semibold);
+}
+
+.overview-gaps ul {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+}
+
+.dashboard-grid:not(:has(> .grid-stack-item:not([hidden])), .dashboard-grid-editing) {
   display: none;
 }
 
-.dashboard-toolbar [data-dashboard-widgets],
-.dashboard-toolbar [data-dashboard-reset] {
-  border-color: transparent;
-  background: transparent;
-}
+@media (width >= 56.25rem) {
+  .overview-gaps ul {
+    columns: 2;
+    column-gap: var(--space-5);
+  }
 
-.dashboard-toolbar [data-dashboard-widgets]:hover,
-.dashboard-toolbar [data-dashboard-reset]:hover {
-  background: var(--color-surface-raised);
+  .overview-gaps li {
+    break-inside: avoid;
+  }
 }
-
-.tile-range { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block-end: var(--space-2); }
-.tile-range-button { padding: var(--space-1) 0.625rem; border: 1px solid var(--color-divider); border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); font: inherit; cursor: pointer; }
-.tile-range-button[aria-pressed="true"] { background: var(--color-action-primary-bg); color: var(--color-action-primary-fg); border-color: transparent; }
-.tile-range-button:focus-visible { outline: 2px solid var(--color-action-primary-bg); outline-offset: 2px; }

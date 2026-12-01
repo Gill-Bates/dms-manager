@@ -45,9 +45,10 @@ def login(body: LoginRequest, request: Request, response: Response, services: Se
 
 @router.post("/logout", status_code=HTTPStatus.NO_CONTENT, summary="End the session on the server")
 def logout(request: Request, response: Response, services: ServicesDep, principal: PrincipalDep) -> None:
-    """Invalidate the session; an API key has no session and nothing changes for it."""
+    """Invalidate the session token the request carries, whichever credential authenticated it."""
     token = request.cookies.get(SESSION_COOKIE)
-    if token and principal.kind == "session":
+    # The bearer key wins in current_principal; the cookie session would otherwise outlive this logout.
+    if token:
         services.auth.logout(token, source_ip=principal.source_ip)
     response.delete_cookie(SESSION_COOKIE, path="/")
     response.delete_cookie(CSRF_COOKIE, path="/")

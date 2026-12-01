@@ -30,7 +30,7 @@ EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[Heal
 QUOTA_FOR_NEW_MAILBOX = 5
 REGISTRY = default_registry()
 READ_AT = datetime(2026, 11, 28, tzinfo=UTC)
-ADAPTER_STATE = {"simulated": True, "version": "unbekannt", "writes_allowed": True, "capabilities": {}}
+ADAPTER_STATE = {"simulated": True, "version": "unknown", "writes_allowed": True, "capabilities": {}}
 PLANNABLE = [
     d
     for d in REGISTRY.definitions
@@ -68,9 +68,7 @@ def staged_items(draw: st.DrawFn) -> list[Record]:
     return [record(key, value) for key, value in picked.items()]
 
 
-# ---------------------------------------------------------------------------------------------
-# Property 7: Determinismus des Ausführungsplans
-# ---------------------------------------------------------------------------------------------
+# Property 7: the execution plan is deterministic
 
 
 @EXAMPLES
@@ -162,12 +160,12 @@ def test_a_plan_never_carries_a_secret() -> None:
 def test_a_container_recreate_plan_names_the_recreation_the_interruption_and_the_risk() -> None:
     plan = build_plan(inputs([record("spam.greylisting.enabled", False)]))
 
-    assert plan.recreations == ["DMS_Container (Neuerstellung)"]
+    assert plan.recreations == ["DMS container (recreation)"]
     assert plan.interruption_expected
     assert plan.requires_management_backup
     assert plan.last_verified_dms_backup is None
     assert plan.requires_risk_confirmation
-    assert any("DMS_Backup" in reason for reason in plan.risk_reasons)
+    assert any("DMS backup" in reason for reason in plan.risk_reasons)
     (step,) = plan.steps
     assert step.operation == "export-deployment"
     assert step.parameters["settings"]["spam.greylisting.enabled"] is False

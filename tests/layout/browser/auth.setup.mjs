@@ -5,10 +5,12 @@
 
 // One login of the demo Administrator; the specs reuse the stored session.
 import { expect, test as setup } from "@playwright/test";
-import { ADMIN_STATE, signIn } from "./support.mjs";
+import { CONTROL_URL, adminState, signIn } from "./support.mjs";
 
-setup("sign in as the demo Administrator", async ({ page }) => {
+setup("sign in as the demo Administrator", async ({ page, request, browserName }) => {
 	await signIn(page);
 	await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-	await page.context().storageState({ path: ADMIN_STATE });
+	await page.context().storageState({ path: adminState(browserName) });
+	// The session is part of the baseline, so a reset keeps the stored sign-in valid.
+	expect((await request.post(`${CONTROL_URL}/external/baseline`)).ok()).toBe(true);
 });

@@ -29,21 +29,29 @@ from app.adapters.base import DmsAdapter, OperationCall
 from app.adapters.contract import OperationStatus, Role
 from app.adapters.version_declaration import HOST_ENV
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
+from app.startup import StartupError
 
 MASTER_FILE_ENV = "DMS_MANAGER_QUOTA_MASTER_FILE"
 PORT_ENV = "DMS_MANAGER_QUOTA_IMAP_PORT"
 TLS_HOSTNAME_ENV = "DMS_MANAGER_QUOTA_TLS_HOSTNAME"
-CA_FILE_NAME = "imap-ca.pem"
+TLS_DIR_ENV = "DMS_MANAGER_DMS_TLS_DIR"
+MANAGED_DIR_ENV = "DMS_MANAGER_DMS_MANAGED_DIR"
+# The wizard installs the chain here (app.provisioning.tls.CERT_FILE) and writes the certificate host name here.
+TRUST_ANCHOR_FILE = "fullchain.pem"
+HOSTNAME_VALUE_FILE = "start/OVERRIDE_HOSTNAME"
 DEFAULT_HOST = "mailserver"
 DEFAULT_PORT = 993
+MIN_PORT = 1
+MAX_PORT = 65535
 IMAP_TIMEOUT_SECONDS = 10.0
 CACHE_SECONDS = 60.0
-REASON_LOADING = "Quota-Verbrauch wird im Hintergrund gelesen"
+REASON_LOADING = "Quota usage is being read in the background"
 REASON_NOT_PROVISIONED = "master account not provisioned"
 REASON_CREDENTIAL = "master account credential unreadable"
 REASON_NO_MAILBOXES = "mailbox list unavailable"
 REASON_UNREACHABLE = "imap unreachable"
 REASON_TLS = "imap tls handshake or certificate verification failed"
+REASON_TLS_IDENTITY = "imap certificate host name unknown"
 REASON_LOGIN = "master login rejected"
 # The only commands this client may send; nothing that opens a mailbox or reads mail data.
 ALLOWED_COMMANDS = frozenset({"CAPABILITY", "LOGIN", "GETQUOTAROOT", "LOGOUT"})
@@ -51,6 +59,7 @@ _KIB = 1024
 _MAX_AUTH_FAILURES_BEFORE_SUCCESS = 2
 _SAFE_ADDRESS = re.compile(r"^[^\x00-\x20\x7f\"\\*%]+$")
 _STORAGE = re.compile(rb"\bSTORAGE\s+(\d+)(?:\s+(\d+))?", re.IGNORECASE)
+_RESOURCE_LIST = re.compile(rb"\((?:\s*[A-Za-z]+\s+\d+\s+\d+)*\s*\)\s*$")
 log = logging.getLogger("dms-manager.quota")
 
 
@@ -77,14 +86,32 @@ class ImapQuotaConfig:
     master_file: Path
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
-    tls_hostname: str = DEFAULT_HOST
+    tls_hostname: str = ""
     timeout: float = IMAP_TIMEOUT_SECONDS
     cache_seconds: float = CACHE_SECONDS
+    tls_dir: Path | None = None
+    managed_dir: Path | None = None
 
     @property
-    def ca_file(self) -> Path:
-        """The public trust anchor next to the credential; absent when the certificate chains to a public CA."""
-        return self.master_file.parent / CA_FILE_NAME
+    def ca_file(self) -> Path | None:
+        """The certificate chain the wizard installed in the TLS mount; the only trust anchor besides public CAs."""
+        return None if self.tls_dir is None else self.tls_dir / TRUST_ANCHOR_FILE
+
+    def certificate_hostname(self) -> str:
+        """The name the IMAP certificate must carry: an explicit override, else the host name the wizard entered.
+
+        This is not the network target (`host`, the Docker DNS name): connecting and verifying are separate.
+        """
+        if self.tls_hostname:
+            return self.tls_hostname
+        if self.managed_dir is None:
+            return ""
+        try:
+            raw = (self.managed_dir / HOSTNAME_VALUE_FILE).read_text(encoding="ascii")
+        except OSError, ValueError:
+            return ""
+        value = raw.strip()
+        return value if value and value.isascii() and not any(char.isspace() for char in value) else ""
 
 
 def config_from_environment(environ: Mapping[str, str]) -> ImapQuotaConfig | None:
@@ -93,11 +120,30 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapQuotaConfig | Non
     if not master_file:
         return None
     host = environ.get(HOST_ENV, "").strip() or DEFAULT_HOST
-    try:
-        port = int(environ.get(PORT_ENV, "").strip() or DEFAULT_PORT)
-    except ValueError:
-        port = DEFAULT_PORT
-    return ImapQuotaConfig(Path(master_file), host, port, environ.get(TLS_HOSTNAME_ENV, "").strip() or host)
+    port = _port(environ.get(PORT_ENV, ""))
+    return ImapQuotaConfig(
+        Path(master_file),
+        host,
+        port,
+        environ.get(TLS_HOSTNAME_ENV, "").strip(),
+        tls_dir=_optional_path(environ.get(TLS_DIR_ENV, "")),
+        managed_dir=_optional_path(environ.get(MANAGED_DIR_ENV, "")),
+    )
+
+
+def _optional_path(raw: str) -> Path | None:
+    text = raw.strip()
+    return Path(text) if text else None
+
+
+def _port(raw: str) -> int:
+    text = raw.strip()
+    if not text:
+        return DEFAULT_PORT
+    if text.isascii() and text.isdigit() and MIN_PORT <= int(text) <= MAX_PORT:
+        return int(text)
+    message = f"{PORT_ENV} must be a TCP port from {MIN_PORT} to {MAX_PORT}"
+    raise StartupError(message)
 
 
 class _GuardedImap(imaplib.IMAP4_SSL):
@@ -184,7 +230,8 @@ class ImapQuotaUsageReader:
                 return self._cached
             credential = self._load_credential()
             if isinstance(credential, str):
-                return _unavailable(now, credential)
+                self._cached = _unavailable(now, credential)
+                return self._cached
             snapshot = self._collect(now, credential)
             self._cached = snapshot
             return snapshot
@@ -212,16 +259,16 @@ class ImapQuotaUsageReader:
         addresses = self._list_addresses()
         if addresses is None:
             return _unavailable(now, REASON_NO_MAILBOXES)
-        try:
-            context = self._tls_context()
-        except OSError, ssl.SSLError:
-            return _unavailable(now, REASON_TLS)
+        prepared = self._prepare_tls(now)
+        if isinstance(prepared, QuotaUsageSnapshot):
+            return prepared
+        context, hostname = prepared
         results: list[MailboxQuotaUsage] = []
         succeeded = 0
         rejected = 0
         for position, address in enumerate(addresses):
             try:
-                results.append(self._read_mailbox(context, credential, address))
+                results.append(self._read_mailbox(context, credential, address, hostname))
                 succeeded += 1
                 rejected = 0
             except _LoginRejectedError:
@@ -240,17 +287,29 @@ class ImapQuotaUsageReader:
             return _unavailable(now, REASON_LOGIN)
         return QuotaUsageSnapshot(now, tuple(results), available=True, reason=None)
 
+    def _prepare_tls(self, now: datetime) -> tuple[ssl.SSLContext, str] | QuotaUsageSnapshot:
+        """The verifying context and the certificate host name, or the snapshot that says why neither is usable."""
+        hostname = self._config.certificate_hostname()
+        if not hostname:
+            return _unavailable(now, REASON_TLS_IDENTITY)
+        try:
+            return self._tls_context(), hostname
+        except OSError, ssl.SSLError:
+            return _unavailable(now, REASON_TLS)
+
     def _tls_context(self) -> ssl.SSLContext:
-        context = ssl.create_default_context(
-            cafile=str(self._config.ca_file) if self._config.ca_file.is_file() else None
-        )
+        """Certificate and host name verification stay on; the installed chain replaces the public CAs when present."""
+        anchor = self._config.ca_file
+        context = ssl.create_default_context(cafile=str(anchor) if anchor is not None and anchor.is_file() else None)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         return context
 
-    def _read_mailbox(self, context: ssl.SSLContext, credential: tuple[str, str], address: str) -> MailboxQuotaUsage:
+    def _read_mailbox(
+        self, context: ssl.SSLContext, credential: tuple[str, str], address: str, hostname: str
+    ) -> MailboxQuotaUsage:
         if not _SAFE_ADDRESS.fullmatch(address):
             raise _MailboxFailedError
-        client = self._connect(context)
+        client = self._connect(context, hostname)
         try:
             self._login(client, address, credential)
             try:
@@ -263,11 +322,9 @@ class ImapQuotaUsageReader:
         finally:
             _logout(client)
 
-    def _connect(self, context: ssl.SSLContext) -> _GuardedImap:
+    def _connect(self, context: ssl.SSLContext, hostname: str) -> _GuardedImap:
         try:
-            client = _GuardedImap(
-                self._config.host, self._config.port, context, self._config.tls_hostname, self._config.timeout
-            )
+            client = _GuardedImap(self._config.host, self._config.port, context, hostname, self._config.timeout)
         except ssl.SSLError as error:
             log.warning("quota read: TLS to the IMAP endpoint failed (%s)", type(error).__name__)
             raise _ConnectionFailureError(REASON_TLS) from error
@@ -293,6 +350,9 @@ def _usage(address: str, quota_lines: Sequence[bytes | None]) -> MailboxQuotaUsa
     for line in quota_lines:
         if not line:
             continue
+        # A QUOTA line that is no resource list says nothing about the limit; it must not read as "no limit".
+        if _RESOURCE_LIST.search(line) is None:
+            return _unknown(address)
         match = _STORAGE.search(line)
         if match is None:
             continue

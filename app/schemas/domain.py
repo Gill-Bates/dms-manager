@@ -34,12 +34,18 @@ _CATCH_ALL_PATTERN = rf"@{_DOMAIN_PATTERN}"
 DomainName = Annotated[str, StringConstraints(max_length=253, pattern=rf"^{_DOMAIN_PATTERN}$")]
 Address = Annotated[str, StringConstraints(max_length=254, pattern=rf"^{_ADDRESS_PATTERN}$")]
 
+# Postfix regexp tables substitute $1..$9 and ${1}..${9} (no $0) into a target, so a target may carry them.
+_BACK_REFERENCE = r"\$[1-9]|\$\{[1-9]\}"
+_REGEX_TARGET_PATTERN = rf"(?:[a-z0-9._%+\-]|{_BACK_REFERENCE})+@(?:[a-z0-9.\-]|{_BACK_REFERENCE})+"
+RegexAliasTarget = Annotated[str, StringConstraints(max_length=254, pattern=rf"^{_REGEX_TARGET_PATTERN}$")]
+
 _KNOWN_NEEDS_VALUE = "a known setting needs a value"
 _UNKNOWN_HAS_VALUE = "an unknown or not observable setting carries no value"
 _USAGE_MISMATCH = "used_bytes is set exactly when used_state is known"
 _ADDRESS_SOURCE = "an address alias needs an address as source"
 _CATCH_ALL_SOURCE = "a catch-all alias needs @domain as source"
 _REGEX_SOURCE = "the source is not a valid regular expression"
+_ADDRESS_TARGET = "only a regex alias may use back-references in a target"
 
 SettingScalar = bool | int | str | list[str]
 
@@ -130,11 +136,13 @@ class Alias(CanonicalModelBase):
 
     source: str = Field(min_length=1, max_length=_MAX_REGEX_LENGTH)
     kind: AliasKind = AliasKind.ADDRESS
-    targets: list[Address] = Field(min_length=1, max_length=100)
+    targets: list[Address | RegexAliasTarget] = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
     def _source_matches_kind(self) -> Alias:
         check_alias_source(self.kind, self.source)
+        if self.kind is not AliasKind.REGEX and not all(re.fullmatch(_ADDRESS_PATTERN, t) for t in self.targets):
+            raise ValueError(_ADDRESS_TARGET)
         return self
 
 

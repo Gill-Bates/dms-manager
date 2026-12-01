@@ -17,7 +17,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -76,30 +77,30 @@ POSTMASTER = "postmaster"
 PERMISSION_VIEW = "config.view"
 PERMISSION_APPLY = "changeset.apply"
 
-STATUS_STAGED = "vorgemerkt"
-STATUS_IN_REVIEW = "in_pruefung"
-STATUS_APPLYING = "in_anwendung"
+STATUS_STAGED = "staged"
+STATUS_IN_REVIEW = "in_review"
+STATUS_APPLYING = "applying"
 STATUS_AWAITING_EXTERNAL = "awaiting_external_apply"
-STATUS_SUCCEEDED = "erfolgreich"
-STATUS_PARTIAL = "teilweise"
-STATUS_FAILED = "fehlgeschlagen"
-STATUS_CONFLICTED = "konfliktbehaftet"
-STATUS_DISCARDED = "verworfen"
+STATUS_SUCCEEDED = "succeeded"
+STATUS_PARTIAL = "partial"
+STATUS_FAILED = "failed"
+STATUS_CONFLICTED = "conflicted"
+STATUS_DISCARDED = "discarded"
 
 STATUS_LABELS = {
-    STATUS_STAGED: "vorgemerkt",
-    STATUS_IN_REVIEW: "in Prüfung",
-    STATUS_APPLYING: "in Anwendung",
-    STATUS_AWAITING_EXTERNAL: "AwaitingExternalApply",
-    STATUS_SUCCEEDED: "erfolgreich angewendet",
-    STATUS_PARTIAL: "teilweise angewendet",
-    STATUS_FAILED: "fehlgeschlagen",
-    STATUS_CONFLICTED: "konfliktbehaftet",
-    STATUS_DISCARDED: "verworfen",
+    STATUS_STAGED: "staged",
+    STATUS_IN_REVIEW: "in review",
+    STATUS_APPLYING: "applying",
+    STATUS_AWAITING_EXTERNAL: "awaiting external apply",
+    STATUS_SUCCEEDED: "applied",
+    STATUS_PARTIAL: "partially applied",
+    STATUS_FAILED: "failed",
+    STATUS_CONFLICTED: "conflicted",
+    STATUS_DISCARDED: "discarded",
 }
-LABEL_LAST_APPROVED = "zuletzt freigegeben"
+LABEL_LAST_APPROVED = "last approved"
 
-# Transitions of the Change_Set lifecycle (design D.3). A reviewed set is discarded through "vorgemerkt".
+# Transitions of the Change_Set lifecycle (design D.3). A reviewed set is discarded through "staged".
 TRANSITIONS: dict[str, frozenset[str]] = {
     STATUS_STAGED: frozenset({STATUS_IN_REVIEW, STATUS_DISCARDED}),
     STATUS_IN_REVIEW: frozenset({STATUS_STAGED, STATUS_APPLYING}),
@@ -118,15 +119,15 @@ ENGINE_ONLY_STATUSES = frozenset(
 )
 OPEN_STATUSES = frozenset({STATUS_STAGED, STATUS_IN_REVIEW, STATUS_APPLYING, STATUS_AWAITING_EXTERNAL})
 
-VALIDATION_OPEN = "offen"
-VALIDATION_VALID = "gueltig"
-VALIDATION_INVALID = "ungueltig"
+VALIDATION_OPEN = "open"
+VALIDATION_VALID = "valid"
+VALIDATION_INVALID = "invalid"
 
-MASKED_TEXT = "Passwort geändert"
-CHANGE_CREATED = "angelegt"
-CHANGE_CHANGED = "geändert"
-CHANGE_REMOVED = "entfernt"
-UNKNOWN_TEXT = "unbekannt"
+MASKED_TEXT = "Password changed"
+CHANGE_CREATED = "added"
+CHANGE_CHANGED = "changed"
+CHANGE_REMOVED = "removed"
+UNKNOWN_TEXT = "unknown"
 
 CONFLICT_STALE = "stale_base_revision"
 CONFLICT_OVERLAP = "overlapping_key"
@@ -268,7 +269,7 @@ class StagingService:
         self._changed = options.changed
         self._remember_password = options.remember_password
         self._policy = options.policy
-        self._lifecycle = options.lifecycle or DomainLifecycle()
+        self._lifecycle = options.lifecycle
         self._validator = MailObjectValidator(
             dependencies.registry,
             lifecycle=self._lifecycle,
@@ -289,17 +290,33 @@ class StagingService:
 
         return self._act(actor, action, work)
 
+    @contextmanager
+    def atomic_changes(self) -> Iterator[None]:
+        """Group staging actions while retaining the audit entry for a refused action."""
+        failure = None
+        with self._db.transaction():
+            try:
+                with self._db.transaction():
+                    yield
+            except (PermissionDeniedError, StagingError) as error:
+                refusal = getattr(error, "staging_refusal", None)
+                if refusal is not None:
+                    self._audit_refusal(*refusal)
+                failure = error
+        if failure is not None:
+            raise failure
+
     def stage_change(self, actor: Actor, change_set_id: int, key: str, value: object) -> ChangeItemView:
         """Stage one change of a Logical_Key (Requirement 42.1, 42.5, 39.13)."""
 
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
-            definition, _ = self._definition(key, actor)
+            definition = self._definition(key, actor)
             self._reject_direct_secret(definition)
             checked = self._checked(definition, key, value)
             items = self._items(change_set_id)
             if any(item["logical_key"] == key for item in items):
-                raise StagingError("already_staged", f"{key} ist bereits vorgemerkt; Bearbeiten statt Vormerken")
+                raise StagingError("already_staged", f"{key} is already staged; edit the existing change instead")
             self._validate_structure(items, StagedChange(key, checked))
             item_id = self._change_sets.add_item(
                 change_set_id, key, self._current_value(key, definition), checked, definition.apply_class.value
@@ -315,7 +332,7 @@ class StagingService:
 
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
-            definition, _ = self._definition(key, actor)
+            definition = self._definition(key, actor)
             problems = self._policy.problems(address, password)
             if problems:
                 raise StagingError("password_policy", "; ".join(problems), {"problems": problems})
@@ -349,13 +366,11 @@ class StagingService:
             try:
                 definition = operation(operation_name)
             except UnknownOperationError:
-                raise StagingError("unknown_operation", f"{operation_name} ist keine Freigegebene_Operation") from None
+                raise StagingError("unknown_operation", f"{operation_name} is not an approved operation") from None
             if definition.classification is Classification.OPERATIONAL_ACTION:
-                message = f"{operation_name} ist eine Operational_Action und kann keinem Change_Set hinzugefügt werden"
+                message = f"{operation_name} is an Operational_Action and cannot be added to a change set"
                 raise StagingError("operational_action", message)
-            raise StagingError(
-                "operation_not_stageable", "Änderungen werden ausschließlich über Logische_Schlüssel vorgemerkt"
-            )
+            raise StagingError("operation_not_stageable", "changes are staged exclusively through logical keys")
 
         self._act(actor, _Action("changeset.stage_operation", PERMISSION_STAGE, change_set_id, operation_name), work)
 
@@ -367,7 +382,7 @@ class StagingService:
             change_set = self._editable(change_set_id)
             item = self._item_of(change_set_id, item_id)
             action.target = item["logical_key"]
-            definition, _ = self._definition(item["logical_key"], actor)
+            definition = self._definition(item["logical_key"], actor)
             self._reject_direct_secret(definition)
             checked = self._checked(definition, item["logical_key"], value)
             others = [other for other in self._items(change_set_id) if other["id"] != item_id]
@@ -416,9 +431,7 @@ class StagingService:
             elif status == STATUS_IN_REVIEW:
                 self._change_sets.set_status(change_set_id, STATUS_STAGED)
             elif status != STATUS_STAGED:
-                raise StagingError(
-                    "status_conflict", f"ein Change_Set im Status {STATUS_LABELS[status]} bleibt erhalten"
-                )
+                raise StagingError("status_conflict", f"a change set in status {STATUS_LABELS[status]} is kept")
             self._change_sets.set_status(change_set_id, STATUS_DISCARDED)
             return self._view(change_set_id)
 
@@ -430,7 +443,7 @@ class StagingService:
         def work() -> ChangeSetView:
             change_set = self._load(change_set_id)
             if change_set["status"] not in EDITABLE_STATUSES | {STATUS_CONFLICTED}:
-                raise StagingError("status_conflict", "das Change_Set kann in diesem Status nicht angepasst werden")
+                raise StagingError("status_conflict", "the change set cannot be adjusted in this status")
             self._change_sets.set_base_revision(change_set_id, self._latest_revision())
             # The old values are re-read, so the next Apply compares against the state the user has now seen.
             for item in self._items(change_set_id):
@@ -456,10 +469,10 @@ class StagingService:
         def work() -> ChangeSetView:
             change_set = self._load(change_set_id)
             if new_status not in TRANSITIONS.get(change_set["status"], frozenset()):
-                message = f"Übergang von {change_set['status']} nach {new_status} ist nicht vorgesehen"
+                message = f"transition from {change_set['status']} to {new_status} is not allowed"
                 raise StagingError("invalid_transition", message)
             if new_status in ENGINE_ONLY_STATUSES:
-                raise StagingError("transition_reserved", f"{new_status} setzt nur die Apply_Engine")
+                raise StagingError("transition_reserved", f"only the apply engine sets {new_status}")
             self._change_sets.set_status(change_set_id, new_status, result=result, journal_id=journal_id)
             return self._view(change_set_id)
 
@@ -516,7 +529,7 @@ class StagingService:
             found.append(
                 ConflictView(
                     kind=CONFLICT_STALE,
-                    detail=f"Ausgangsrevision {change_set['base_revision']} ist veraltet; aktuell ist {current}",
+                    detail=f"base revision {change_set['base_revision']} is outdated; current is {current}",
                 )
             )
         own_items = self._items(change_set_id)
@@ -528,13 +541,17 @@ class StagingService:
             found += self._pairwise_conflicts(own_tokens, other_id, self._items(other_id))
         return found
 
+    @property
+    def registry(self) -> SettingsRegistry:
+        return self._registry
+
     def setting_states(self, actor: Actor, key: str) -> list[SettingState]:
         """The states of one setting that staging knows: last approved and staged in a Change_Set (Requirement 42.8).
 
-        "aktuell aktiv" needs the confirmed Actual_State and Running_Configuration and is not decided here.
+        "currently active" needs the confirmed Actual_State and Running_Configuration and is not decided here.
         """
         self._permissions.require(actor, PERMISSION_VIEW)
-        definition, _ = self._definition(key, actor)
+        definition = self._definition(key, actor)
         states = []
         approved = self._desired_values().get(key)
         if approved is not None:
@@ -554,12 +571,15 @@ class StagingService:
                 # Checked under the write lock, so a revocation committed meanwhile is honoured.
                 self._permissions.require(actor, action.permission)
                 outcome = work()
-                self._audit.record(self._event(actor, action, "erfolgreich"))
-        except PermissionDeniedError:
-            self._audit_refusal(actor, action, "verweigert")
+                self._audit.record(self._event(actor, action, "success"))
+        except PermissionDeniedError as error:
+            self._audit_refusal(actor, action, "denied")
+            error.staging_refusal = (actor, action, "denied")
             raise
         except StagingError as error:
-            self._audit_refusal(actor, action, f"abgewiesen: {error.code}")
+            result = f"rejected: {error.code}"
+            self._audit_refusal(actor, action, result)
+            error.staging_refusal = (actor, action, result)
             raise
         self._changed()
         return outcome
@@ -584,13 +604,13 @@ class StagingService:
     def _load(self, change_set_id: int) -> Record:
         record = self._change_sets.get(change_set_id)
         if record is None:
-            raise StagingError("change_set_not_found", f"Change_Set {change_set_id} existiert nicht")
+            raise StagingError("change_set_not_found", f"change set {change_set_id} does not exist")
         return record
 
     def _editable(self, change_set_id: int) -> Record:
         record = self._load(change_set_id)
         if record["status"] not in EDITABLE_STATUSES:
-            message = f"ein Change_Set im Status {STATUS_LABELS[record['status']]} kann nicht bearbeitet werden"
+            message = f"a change set in status {STATUS_LABELS[record['status']]} cannot be edited"
             raise StagingError("status_conflict", message)
         return record
 
@@ -600,30 +620,30 @@ class StagingService:
     def _required_item(self, item_id: int) -> Record:
         item = self._change_sets.get_item(item_id)
         if item is None:
-            raise StagingError("item_not_found", f"Änderung {item_id} existiert nicht")
+            raise StagingError("item_not_found", f"change {item_id} does not exist")
         return item
 
     def _item_of(self, change_set_id: int, item_id: int) -> Record:
         item = self._change_sets.get_item(item_id)
         if item is None or item["change_set_id"] != change_set_id:
-            raise StagingError("item_not_found", f"Änderung {item_id} gehört nicht zu Change_Set {change_set_id}")
+            raise StagingError("item_not_found", f"change {item_id} does not belong to change set {change_set_id}")
         return item
 
-    def _definition(self, key: str, actor: Actor) -> tuple[SettingDefinition, dict[str, str]]:
+    def _definition(self, key: str, actor: Actor) -> SettingDefinition:
         try:
-            definition, placeholders = self._registry.lookup(key)
+            definition, _ = self._registry.lookup(key)
         except UnknownSettingError:
-            raise StagingError("unmanaged_setting", f"{key} ist nicht in der Settings_Registry geführt") from None
+            raise StagingError("unmanaged_setting", f"{key} is not tracked in the settings registry") from None
         if definition.apply_class is ApplyClass.OPERATIONAL_ACTION:
-            raise StagingError("operational_action", f"{key} ist eine Operational_Action und kein Change_Set-Inhalt")
+            raise StagingError("operational_action", f"{key} is an Operational_Action and no change set content")
         if definition.required_permission != PERMISSION_STAGE:
             self._permissions.require(actor, definition.required_permission)
-        return definition, placeholders
+        return definition
 
     @staticmethod
     def _reject_direct_secret(definition: SettingDefinition) -> None:
         if definition.sensitive:
-            message = "dieser Wert wird nur über das Passwortverfahren vorgemerkt"
+            message = "this value is staged only through the password procedure"
             raise StagingError("sensitive_setting", message)
 
     @staticmethod
@@ -664,11 +684,11 @@ class StagingService:
         try:
             return self._inventory()
         except InventoryUnavailableError as error:
-            message = f"der Actual_State der Postfächer und Aliase ist nicht ermittelbar ({error})"
+            message = f"the actual state of mailboxes and aliases cannot be determined ({error})"
             raise StagingError("inventory_unavailable", message) from None
 
     def _after_edit(self, change_set: Record) -> None:
-        """An edit voids an approved plan: a reviewed set returns to "vorgemerkt" (Requirement 42.6)."""
+        """An edit voids an approved plan: a reviewed set returns to "staged" (Requirement 42.6)."""
         change_set_id = int(change_set["id"])
         if change_set["status"] == STATUS_IN_REVIEW:
             self._change_sets.set_status(change_set_id, STATUS_STAGED)
@@ -857,7 +877,7 @@ class StagingService:
                 kind=CONFLICT_OVERLAP,
                 key=key,
                 other_change_set_id=other_id,
-                detail=f"{key} ist auch in Change_Set {other_id} vorgemerkt",
+                detail=f"{key} is also staged in change set {other_id}",
             )
             for key in sorted(set(own_tokens) & other_keys)
         ]
@@ -872,7 +892,7 @@ class StagingService:
                             kind=CONFLICT_DEPENDENCY,
                             key=key,
                             other_change_set_id=other_id,
-                            detail=f"{key} hängt fachlich mit {item['logical_key']} in Change_Set {other_id} zusammen",
+                            detail=f"{key} is functionally related to {item['logical_key']} in change set {other_id}",
                         )
                     )
         return found

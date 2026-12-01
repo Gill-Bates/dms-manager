@@ -19,6 +19,7 @@ import pytest
 from app.adapters import version_declaration
 from app.adapters.version_declaration import (
     DIGEST_ENV,
+    PENDING_REASON,
     REVIEWED_RELEASES,
     VERSION_ENV,
     Declaration,
@@ -43,12 +44,12 @@ def _failing() -> ProbeReadings:
     raise ProbeError(message)
 
 
-def test_the_declaration_needs_version_and_digest_from_the_deployment_input() -> None:
+def test_the_declaration_comes_from_the_deployment_input_or_the_shipped_release() -> None:
     assert declaration_from_environment({VERSION_ENV: " 17.0.0 ", DIGEST_ENV: "SHA256:AB"}) == Declaration(
         "17.0.0", "sha256:ab"
     )
-    assert declaration_from_environment({VERSION_ENV: "17.0.0"}) is None
-    assert declaration_from_environment({}) is None
+    assert declaration_from_environment({VERSION_ENV: "17.0.0"}) == REVIEWED
+    assert declaration_from_environment({}) == REVIEWED
 
 
 def test_a_reviewed_pair_with_matching_probes_confirms_the_declared_version() -> None:
@@ -241,3 +242,47 @@ def test_a_background_attestation_serves_the_cached_answer_while_the_probe_is_sl
     assert attestation().confirmed
     assert time.monotonic() - started < SLOW_PROBE_LIMIT
     release.set()
+
+
+def test_an_unexpected_probe_error_on_refresh_invalidates_a_confirmed_attestation() -> None:
+    failing = [False]
+
+    def probe() -> ProbeReadings:
+        if failing[0]:
+            message = "unexpected"
+            raise RuntimeError(message)
+        return GOOD
+
+    attestation = VersionAttestation(REVIEWED, probe, cache_seconds=60)
+    attestation.refresh()
+    assert attestation().confirmed
+    failing[0] = True
+    attestation.refresh()
+    assert not attestation().confirmed
+    assert attestation.lock_reason
+    failing[0] = False
+    attestation.refresh()
+    assert attestation().confirmed
+    assert attestation.lock_reason is None
+
+
+def test_a_background_probe_that_fails_unexpectedly_locks_with_a_reason_and_allows_a_new_probe() -> None:
+    calls: list[int] = []
+
+    def probe() -> ProbeReadings:
+        calls.append(1)
+        if len(calls) == 1:
+            message = "unexpected"
+            raise RuntimeError(message)
+        return GOOD
+
+    attestation = VersionAttestation(REVIEWED, probe, cache_seconds=0.01, background=True)
+    attestation()
+    deadline = time.monotonic() + 2
+    while attestation.lock_reason == PENDING_REASON and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert attestation.lock_reason not in {None, PENDING_REASON}
+    deadline = time.monotonic() + 2
+    while not attestation().confirmed and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert attestation().confirmed

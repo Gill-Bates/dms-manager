@@ -20,7 +20,7 @@ from app.db.sqlite.connection import Database
 from app.db.sqlite.migrations import migrate
 from app.db.sqlite.repositories import AuditEvent
 from app.security.crypto import EncryptionKey, KeyRing
-from app.services.backup import BackupConfig, BackupError, BackupService
+from app.services.backup import BackupConfig, BackupError, BackupService, RestoreProtocol
 from app.services.backup_actions import BackupActions
 from app.services.ports import Actor, AuditWriteError
 from tests.conftest import KEY_TEXT
@@ -42,7 +42,7 @@ class _FailingStartAudit:
         self.events: list[AuditEvent] = []
 
     def record(self, event: AuditEvent) -> None:
-        if event.result == "gestartet":
+        if event.result == "started":
             message = "audit log is not writable"
             raise AuditWriteError(message)
         self.events.append(event)
@@ -86,7 +86,7 @@ class _BlockingBackup:
     def restore_management_backup(self, artifact: Path) -> object:
         del artifact
         self._hold()
-        return object()
+        return RestoreProtocol("management", "held.dmsbak", "now", result="restored")
 
 
 class _Recording:

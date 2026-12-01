@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from datetime import timedelta
 
@@ -41,15 +42,15 @@ def test_an_entry_carries_time_actor_address_action_target_change_set_and_result
     database = fresh_database()
     clock = FakeClock()
     database.execute(
-        "INSERT INTO change_sets (creator, created_at, updated_at, status) VALUES ('anna', ?, ?, 'vorgemerkt')",
+        "INSERT INTO change_sets (creator, created_at, updated_at, status) VALUES ('anna', ?, ?, 'staged')",
         (START.isoformat(), START.isoformat()),
     )
-    AuditLog(database, clock).record(AuditEvent("anna", "changeset.stage", "erfolgreich", "mailbox:x", IP, 1))
+    AuditLog(database, clock).record(AuditEvent("anna", "changeset.stage", "success", "mailbox:x", IP, 1))
     [entry] = (dict(row) for row in database.query_all("SELECT * FROM audit_log"))
     assert entry["ts_utc"] == START.isoformat()
     assert entry["ts_utc"].endswith("+00:00")
     assert (entry["actor"], entry["source_ip"], entry["action"]) == ("anna", IP, "changeset.stage")
-    assert (entry["target"], entry["change_set_id"], entry["result"]) == ("mailbox:x", 1, "erfolgreich")
+    assert (entry["target"], entry["change_set_id"], entry["result"]) == ("mailbox:x", 1, "success")
 
 
 @pytest.mark.parametrize(
@@ -62,6 +63,25 @@ def test_secrets_are_removed_from_every_text_field(text: str) -> None:
     for fragment in (HASH, PBKDF2, API_KEY, "MIIEvQIBADANBgkq", GOOD_LOGIN, "h" * 40):
         assert fragment not in dump
     assert REDACTED in dump
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('password="hunter2"', f"password={REDACTED}"),
+        ("token='secret123'", f"token={REDACTED}"),
+        ('{"password":"secret123"}', f'{{"password":{REDACTED}}}'),
+        ('password="a b\\"c d" ok', f"password={REDACTED} ok"),
+        ("password='unterminated secret", f"password={REDACTED}"),
+        (
+            "user=anna password=one api_key: 'two' token=\"three\"",
+            f"user=anna password={REDACTED} api_key: {REDACTED} token={REDACTED}",
+        ),
+        (f"password={REDACTED}", f"password={REDACTED}"),
+    ],
+)
+def test_quoted_and_json_like_secrets_are_masked_each_on_its_own(text: str, expected: str) -> None:
+    assert sanitize(text) == expected
 
 
 def test_plain_text_and_other_values_stay_readable() -> None:
@@ -127,6 +147,23 @@ def test_a_failing_audit_write_aborts_a_staging_action_on_the_real_log() -> None
     assert database.query_one("SELECT COUNT(*) AS n FROM change_sets")["n"] == 0
 
 
+def test_every_entry_is_also_logged_at_info_without_secrets(caplog: pytest.LogCaptureFixture) -> None:
+    log = AuditLog(fresh_database(), FakeClock())
+    with caplog.at_level(logging.INFO, logger="app.audit.service"):
+        log.record(AuditEvent("anna", "login", "success", None, IP))
+        log.record(AuditEvent("anna", "backup.create", "failed password=hunter2", "backup:x", IP))
+    assert "audit actor=anna action=login result=success target=- ip=" in caplog.text
+    assert "action=backup.create" in caplog.text
+    assert "hunter2" not in caplog.text
+
+
+def test_a_refused_entry_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    log = AuditLog(fresh_database(), FakeClock())
+    with caplog.at_level(logging.INFO, logger="app.audit.service"), pytest.raises(AuditWriteError):
+        log.record(AuditEvent("", "login", "success"))
+    assert "audit actor=" not in caplog.text
+
+
 def test_there_is_no_way_to_change_or_delete_an_entry() -> None:
     public = {name for name in dir(AuditLog) + dir(AuditService) if not name.startswith("_")}
     assert public == {"query", "record"}
@@ -142,15 +179,15 @@ def populated() -> tuple[AuditService, FakeClock, World]:
     world = build_world()
     world.add_user("carol", "operator")
     world.database.execute(
-        "INSERT INTO change_sets (creator, created_at, updated_at, status) VALUES ('carol', ?, ?, 'vorgemerkt')",
+        "INSERT INTO change_sets (creator, created_at, updated_at, status) VALUES ('carol', ?, ?, 'staged')",
         (START.isoformat(), START.isoformat()),
     )
     world.clock.advance(hours=1)
-    world.audit.record(AuditEvent("carol", "changeset.stage", "erfolgreich", "mailbox:a", IP, 1))
+    world.audit.record(AuditEvent("carol", "changeset.stage", "success", "mailbox:a", IP, 1))
     world.clock.advance(hours=1)
-    world.audit.record(AuditEvent("carol", "changeset.discard", "erfolgreich", None, IP, 1))
+    world.audit.record(AuditEvent("carol", "changeset.discard", "success", None, IP, 1))
     world.clock.advance(hours=1)
-    world.audit.record(AuditEvent("apikey:1", "operation.run", "erfolgreich", "diagnose", IP))
+    world.audit.record(AuditEvent("apikey:1", "operation.run", "success", "diagnose", IP))
     return AuditService(world.database, world.auth, world.clock), world.clock, world
 
 

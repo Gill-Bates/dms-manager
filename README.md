@@ -26,7 +26,7 @@ DMS Manager sits next to an unmodified [Docker Mailserver](https://github.com/do
 Changes reach DMS through an apply engine and versioned DMS adapters.
 
 > [!NOTE]
-> Version 0.1.0 is in development. There is no published image or release yet; the stack is built
+> Version 0.2.0 is in development. There is no published image or release yet; the stack is built
 > from source.
 
 ---
@@ -40,8 +40,10 @@ Changes reach DMS through an apply engine and versioned DMS adapters.
 - **REST API** under `/api/v1/` next to the GUI, with roles (`admin`, `operator`, `viewer`).
 - **Dashboard:** mailbox quota usage and long-term metrics from an in-process time-series store.
 - **Backup and restore:** encrypted management backups from the GUI and the API.
-- **Automatic first start:** the `dms-bootstrap` job prepares an empty DMS (postmaster mailbox, TLS
-  files, directory ownership) before the first start.
+- **Zero-configuration first start:** `docker compose up -d` starts the manager without any mail
+  server file, domain or key. A browser wizard collects host name, domain, postmaster and TLS and
+  exports the recovery package; the manager then writes the DMS start files, DMS picks them up on its
+  next restart, and the GUI shows *Not yet production ready* until the running mail server is verified.
 - **Hardened containers:** read-only root file system, all capabilities dropped, non-root manager.
 
 ---
@@ -58,25 +60,25 @@ DMS_MANAGER_DEMO_PASSWORD='<at-least-12-characters>' uv run --no-sync python -m 
 Open `http://127.0.0.1:8000/` and log in as `admin`, `operator` or `viewer` with that password.
 `uv sync` needs access to the private Git libraries listed in `uv.lock`.
 
-The full stack with a real DMS starts with `docker compose up -d --build`; see
-[First Start](https://gill-bates.github.io/dms-manager/first-start/) for the required settings,
-the host mount and the postmaster credentials.
+The full stack starts with `docker compose up -d --build`. Then sign in and finish the setup wizard; there is no
+second command. See [First Start](https://gill-bates.github.io/dms-manager/first-start/) for the host
+mount, the keys and the migration of existing data.
 
 > [!WARNING]
 > Reachable beyond localhost? Terminate TLS in a reverse proxy and set the trusted proxies.
-> [Reverse proxy](https://gill-bates.github.io/dms-manager/reverse-proxy/)
+> [Reverse proxy](https://gill-bates.github.io/dms-manager/configuration/reverse-proxy/)
 
 ---
 
 ## 📚 Documentation
 
-Full documentation (German): **<https://gill-bates.github.io/dms-manager/>**
+Full documentation: **<https://gill-bates.github.io/dms-manager/>**
 [First Start](https://gill-bates.github.io/dms-manager/first-start/) ·
-[Prototype](https://gill-bates.github.io/dms-manager/prototype/) ·
-[Reverse proxy](https://gill-bates.github.io/dms-manager/reverse-proxy/) ·
+[Reverse proxy](https://gill-bates.github.io/dms-manager/configuration/reverse-proxy/) ·
 [Backup and update](https://gill-bates.github.io/dms-manager/features/backup-restore/) ·
-[Dashboard metrics](https://gill-bates.github.io/dms-manager/dashboard-metrics/) ·
-[Architecture](https://gill-bates.github.io/dms-manager/development/architecture/) ·
+[Dashboard metrics](https://gill-bates.github.io/dms-manager/features/dashboard-metrics/) ·
+[Security](https://gill-bates.github.io/dms-manager/security/overview/) ·
+[API](https://gill-bates.github.io/dms-manager/api/overview/) ·
 [Changelog](CHANGELOG.md)
 
 Problems or missing features: open an [issue](https://github.com/Gill-Bates/dms-manager/issues/new/choose).

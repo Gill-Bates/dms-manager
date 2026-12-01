@@ -10,8 +10,8 @@
       <td>
         {% if can_decide %}
         <div class="button-row">
-          {{ ui.button("Restore desired state", hx_post="/ui/drift/restore", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"keys": item.key}|tojson|forceescape) }}
-          {{ ui.dialog_open("keep-dialog", "Keep drift", data_fill_key=item.key) }}
+          {{ ui.button("Restore desired state", size="compact", hx_post="/ui/drift/restore", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"keys": item.key}|tojson|forceescape) }}
+          {{ ui.dialog_open("keep-dialog", "Keep drift", size="compact", data_fill_key=item.key) }}
         </div>
         {% else %}{{ ui.status_badge("disabled", "Permission required") }}{% endif %}
       </td>
@@ -94,7 +94,7 @@
   {% endcall %}
   {% endif %}
   {% if access.decide %}
-  {% call ui.dialog("keep-dialog", "Keep drift") %}
+  {% call ui.dialog("keep-dialog", "Keep drift", intent="confirm", size="compact") %}
     <form id="keep-form" hx-post="/ui/drift/keep" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']">
       <div class="ui-modal-body">
         <div id="keep-form-notice"></div>
@@ -102,7 +102,7 @@
         <input type="hidden" name="key" value="">
         {{ ui.textarea_field("Reason", "reason", id_prefix="keep", rows=3, required=True) }}
       </div>
-      <footer class="ui-modal-footer"><button class="ui-button" type="button" data-dialog-close>Cancel</button><button class="ui-button ui-button-primary" type="submit">Keep drift</button></footer>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Keep drift", kind="primary", type="submit") }}</footer>
     </form>
   {% endcall %}
   {% endif %}

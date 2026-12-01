@@ -4,25 +4,81 @@
 //
 
 // Constants and helpers shared by the Playwright config and the specs. Waiting is done on state signals only.
-import { expect } from "@playwright/test";
+import { availableParallelism } from "node:os";
+import { basename } from "node:path";
+import { expect, test } from "@playwright/test";
+import { measureContrast } from "./a11y-measure.mjs";
+import { GEOMETRY_TOLERANCE, OVERLAP_MIN, measureLayout } from "./layout-measure.mjs";
 
-export const PORT = Number(process.env.DMS_MANAGER_E2E_PORT ?? 8765);
-export const CONTROL_PORT = PORT + 1;
-export const BASE_URL = `http://127.0.0.1:${PORT}`;
-export const CONTROL_URL = `http://127.0.0.1:${CONTROL_PORT}`;
+const rawPort = Number(process.env.DMS_MANAGER_E2E_PORT ?? 8765);
+if (!Number.isInteger(rawPort) || rawPort < 1024 || rawPort > 65000) throw new Error(`DMS_MANAGER_E2E_PORT must be an integer from 1024 to 65000, got: ${process.env.DMS_MANAGER_E2E_PORT}`);
+export const PORT = rawPort;
+export const BROWSERS = (process.env.DMS_MANAGER_BROWSERS || "chromium,firefox,webkit").split(",").map((name) => name.trim()).filter(Boolean);
+export const SUITES = ["functional", "responsive"];
+// CI sets DMS_MANAGER_SUITE per job; locally it stays unset and every spec runs with one worker.
+export const SUITE = process.env.DMS_MANAGER_SUITE || null;
+if (SUITE !== null && !SUITES.includes(SUITE)) throw new Error(`Unsupported DMS_MANAGER_SUITE: ${SUITE}`);
+// A suite is listed only while every spec of it runs on `isolatedTest` (own server, session and theme per worker, see fixtures.mjs).
+export const ISOLATED_SUITES = new Set(["responsive"]);
+const CI_WORKER_CAP = Number(process.env.DMS_MANAGER_CI_WORKERS ?? 4);
+if (!Number.isInteger(CI_WORKER_CAP) || CI_WORKER_CAP < 1) throw new Error("DMS_MANAGER_CI_WORKERS must be a positive integer");
+/** More than one worker only on CI and only for an isolated suite; DMS_MANAGER_WORKERS pins a local demonstration of that suite. */
+export function workerLimit() {
+	const pinned = process.env.DMS_MANAGER_WORKERS;
+	if (pinned !== undefined) {
+		if (!/^[1-9]\d*$/.test(pinned)) throw new Error("DMS_MANAGER_WORKERS must be a positive integer");
+		if (Number(pinned) > 1 && !(SUITE !== null && ISOLATED_SUITES.has(SUITE))) throw new Error("DMS_MANAGER_WORKERS above 1 needs DMS_MANAGER_SUITE of an isolated suite");
+		return Number(pinned);
+	}
+	return process.env.CI && SUITE !== null && ISOLATED_SUITES.has(SUITE) ? Math.min(CI_WORKER_CAP, availableParallelism()) : 1;
+}
+// Every engine gets its own server with in-memory state, so a spec that changes state (a password, a mailbox, the queue) in one
+// engine can never leak into the next. The first engine keeps PORT and PORT + 1; PORT + 2 belongs to the onboarding server.
+export function serverOf(engine) {
+	const index = BROWSERS.indexOf(engine);
+	if (index < 0) throw new Error(`No server for engine ${engine}`);
+	const port = index === 0 ? PORT : PORT + 10 + 2 * (index - 1);
+	return { port, controlPort: port + 1, baseUrl: `http://127.0.0.1:${port}`, controlUrl: `http://127.0.0.1:${port + 1}` };
+}
+const engineOfTest = () => test.info().project.name.replace(/^setup-/, "");
+// The server a test talks to: the engine's shared server, or the worker's own one while `isolatedTest` runs.
+let ownServer = null;
+export const useOwnServer = (server) => {
+	ownServer = server;
+};
+const currentServer = () => ownServer ?? serverOf(engineOfTest());
+export const CONTROL_PORT = serverOf(BROWSERS[0]).controlPort;
+export const BASE_URL = serverOf(BROWSERS[0]).baseUrl;
+// Resolves to the control port of the engine that runs the current test, so the specs interpolate it unchanged.
+export const CONTROL_URL = { toString: () => currentServer().controlUrl };
 export const DEMO_LOGIN = "browser-test-login-1";
 export const SESSION_KEY = "browser-test-session-key-0123456789abcdef";
+/** Environment of one test server; the config and the worker servers of `isolatedTest` start it the same way. */
+export const serverEnv = (server) => ({
+	PYTHONPATH: ".",
+	DMS_MANAGER_PORT: String(server.port),
+	DMS_MANAGER_E2E_CONTROL_PORT: String(server.controlPort),
+	DMS_MANAGER_DEMO_PASSWORD: DEMO_LOGIN,
+	DMS_MANAGER_SESSION_KEY: SESSION_KEY,
+	DMS_MANAGER_RATE_LIMIT_LOGIN: "1000/60",
+	DMS_MANAGER_RATE_LIMIT_API: "100000/60",
+	DMS_MANAGER_RATE_LIMIT_UI: "100000/60",
+	DMS_MANAGER_RATE_LIMIT_STATIC: "100000/60",
+});
 // Results and the stored session are kept per port, so two runs on different ports never delete each other's files.
 export const RESULTS_DIR = `test-results/e2e-${PORT}`;
-export const ADMIN_STATE = `${RESULTS_DIR}/admin-session.json`;
+// One stored session per engine, so the setup projects of different engines never overwrite each other.
+export const adminState = (engine) => `${RESULTS_DIR}/admin-session-${engine}.json`;
 export const WIDTHS = [360, 768, 1024, 1280, 1920];
+// The shell and design-contract matrix of DESIGN.md (DMS-GATE-004); tools/browser_matrix.py holds the same widths for the coverage gate.
+export const MATRIX_WIDTHS = [320, 360, 375, 768, 1024, 1280, 1440, 1920];
 export const VIEWS = [
 	["Dashboard", "/ui/dashboard"],
 	["Domains", "/ui/domains"],
-	["Postfächer", "/ui/mailboxes"],
-	["Aliase", "/ui/aliases"],
+	["Mailboxes", "/ui/mailboxes"],
+	["Aliases", "/ui/aliases"],
 	["Antispam", "/ui/antispam"],
-	["Mail-Queue", "/ui/queue"],
+	["Mail queue", "/ui/queue"],
 	["Logs", "/ui/logs"],
 	["Configuration Review", "/ui/changes"],
 	["Configuration Drift", "/ui/drift"],
@@ -32,19 +88,19 @@ export const VIEWS = [
 ];
 
 // The specs address the page through ids, classes, data attributes and roles; words appear only here,
-// in both languages the interface has used, so a change of wording is one edit.
+// so a change of wording is one edit.
 export const TEXT = {
-	simulationMark: /Simuliert|Simulated/i,
+	simulationMark: /Simulated/i,
 	offline: "DMS offline",
-	unavailable: /Nicht verfügbar|Not available|Unavailable/i,
-	conceptPreview: /Konzeptvorschau|Concept preview|Preview/i,
-	unsupported: /nicht unterstützt|nicht verfügbar|not supported|not available|unavailable/i,
-	pending: /warten auf Prüfung und Apply|awaiting review and apply|waiting for review and apply/i,
-	required: /Pflichtfeld|required/i,
-	refused: /Abgelehnt|Ungültig|Rejected|Refused|Invalid/i,
-	unknown: /Unbekannt|Unknown/i,
-	layoutSaved: /Layout gespeichert|Layout saved/i,
-	defaultLayout: /Standard_Layout|default layout/i,
+	unavailable: /Not available|Unavailable/i,
+	conceptPreview: /Concept preview|Preview/i,
+	unsupported: /not supported|not available|unavailable/i,
+	pending: /awaiting review and apply|waiting for review and apply/i,
+	required: /required/i,
+	refused: /Rejected|Refused|Invalid/i,
+	unknown: /Unknown/i,
+	layoutSaved: /Layout saved/i,
+	defaultLayout: /default layout/i,
 };
 
 /** Signs in through the login form; the session cookie stays in the browser context. */
@@ -79,11 +135,52 @@ export async function setTheme(page, theme) {
 	await expect(root).toHaveAttribute("data-theme", theme);
 }
 
+/** Waits until no finite animation or transition of the page is running, so a measurement never samples a fade or colour transition. */
+export async function animationsSettled(page) {
+	await expect
+		.poll(() => page.evaluate(() => document.getAnimations().filter((animation) => animation.playState === "running" && Number.isFinite(animation.effect?.getComputedTiming().endTime)).length), { message: "animations still running" })
+		.toBe(0);
+	// Two frames let style and layout settle after the last animation ended.
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
+/**
+ * Asserts the WCAG tier of every text and icon below `root`. The measurement is polled, because a colour transition
+ * that started after the page settled can show a transient value; a permanent shortfall still fails with its values.
+ */
+export async function expectContrastTiers(page, root, label) {
+	let result;
+	const measure = async () => {
+		result = await page.evaluate(measureContrast, { root });
+		return result.measured > 0 && result.worst.margin >= 1;
+	};
+	await expect.poll(measure, { timeout: 3000 }).toBe(true).catch(() => {});
+	await measure();
+	expect(result.measured, `${label}: no text measured`).toBeGreaterThan(0);
+	if (result.unmeasured.length > 0) {
+		test.info().annotations.push({ type: "contrast unmeasured", description: `${label}: ${result.unmeasured.length} elements on gradients or images (axe reports them)` });
+	}
+	const { worst } = result;
+	expect(worst.margin, `${label}: ${worst.tier} ${worst.selector} "${worst.text}" is ${worst.ratio.toFixed(2)}:1 (${worst.colors}), needs ${worst.required}:1`).toBeGreaterThanOrEqual(1);
+}
+
+/** Returns the server's database and simulated adapter to the baseline taken after the sign-in (see server.py), so a rerun starts like the first run. */
+export async function resetServerState(request) {
+	const answer = await request.post(`${CONTROL_URL}/external/reset`);
+	expect(answer.ok(), "the test server reset to its baseline failed").toBe(true);
+}
+/** Puts the signed-in user's stored theme back to the default choice, so a spec that picked a theme leaves no state behind. */
+export async function resetTheme(page) {
+	const headers = await unsafeHeaders(page.context());
+	const answer = await page.request.put("/api/v1/me/theme", { headers, data: { theme: "system" } });
+	expect(answer.ok()).toBe(true);
+}
+
 /** Header values of a state-changing request of the signed-in browser (session cookie, Origin and CSRF token). */
 export async function unsafeHeaders(context) {
 	const cookies = await context.cookies();
 	const token = cookies.find((cookie) => cookie.name === "dms_csrf");
-	return { Origin: BASE_URL, "X-CSRF-Token": token ? token.value : "" };
+	return { Origin: currentServer().baseUrl, "X-CSRF-Token": token ? token.value : "" };
 }
 
 /** True when the page scrolls sideways. */
@@ -91,6 +188,18 @@ export function overflowsHorizontally(page) {
 	return page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
 }
 
+/**
+ * Clipping, overlap and reachability findings of the page in its current state (see layout-measure.mjs), as readable lines.
+ * Waits for web fonts and finite animations first, so a measurement never samples a transition; scrolls the page, so it runs last.
+ */
+export async function layoutIssues(page, { root, label } = {}) {
+	await page.evaluate(() => document.fonts.ready);
+	await animationsSettled(page);
+	const result = await page.evaluate(measureLayout, { root, tolerance: GEOMETRY_TOLERANCE, overlapMin: OVERLAP_MIN });
+	// A page with no measured controls would pass vacuously.
+	expect(result.counts.controls, `${label}: no controls measured`).toBeGreaterThan(0);
+	return { lines: result.issues.map((issue) => `${label}: ${issue.rule} ${issue.selector} - ${issue.detail}`), regions: result.regions };
+}
 /** Records violations of the Content-Security-Policy (the enforced and the Report-Only one) from page load on. */
 export async function watchCsp(page) {
 	await page.addInitScript(() => {
@@ -103,4 +212,41 @@ export async function watchCsp(page) {
 
 export function cspViolations(page) {
 	return page.evaluate(() => window.__cspViolations ?? []);
+}
+
+/** Report screenshot, attached to the test report; skipped in WebKit, whose capture injects an inline stylesheet that the page CSP refuses. */
+export async function reportScreenshot(page, options) {
+	const info = test.info();
+	if (page.context().browser()?.browserType().name() === "webkit") {
+		info.annotations.push({ type: "screenshot skipped", description: "WebKit capture is refused by the page CSP" });
+		return;
+	}
+	await page.screenshot({ caret: "initial", ...options });
+	if (options?.path) await info.attach(basename(options.path), { path: options.path, contentType: "image/png" });
+}
+export function chartPointsReady(page, chart, expectedPoints) {
+	return expect
+		.poll(() => page.evaluate((selector) => window.Chart?.getChart(document.querySelector(selector))?.data.datasets[0].data.length ?? 0, chart))
+		.toBe(expectedPoints);
+}
+/** Optional dashboard tiles are hidden by default; the stored layout decides which of them the page renders. */
+export const OPTIONAL_TILES = ["spam-rate", "traffic-24h", "quota-usage"];
+export const DASHBOARD_LAYOUT_VERSION = 2;
+/** Shows exactly the given optional tiles through the layout API, the way a saved "Edit dashboard" session would. */
+export async function showOptionalTiles(page, ids = OPTIONAL_TILES) {
+	const headers = await unsafeHeaders(page.context());
+	const { layout } = await (await page.request.get("/api/v1/me/dashboard-layout")).json();
+	const next = layout.map((entry) => (OPTIONAL_TILES.includes(entry.id) ? { ...entry, hidden: !ids.includes(entry.id) } : entry));
+	const answer = await page.request.put("/api/v1/me/dashboard-layout", { headers, data: { version: DASHBOARD_LAYOUT_VERSION, layout: next } });
+	expect(answer.ok()).toBe(true);
+}
+/** Back to the standard layout, so a spec that showed optional tiles leaves no stored state behind. */
+export async function resetDashboardLayout(page) {
+	const headers = await unsafeHeaders(page.context());
+	const answer = await page.request.delete("/api/v1/me/dashboard-layout", { headers });
+	expect(answer.ok(), `resetting the dashboard layout answered ${answer.status()}`).toBe(true);
+}
+/** The value cell of one line in a core card of the dashboard overview. */
+export function overviewValue(page, card, label) {
+	return page.locator(`#card-${card} .overview-line`).filter({ has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd");
 }

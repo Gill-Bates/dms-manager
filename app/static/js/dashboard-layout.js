@@ -13,7 +13,6 @@
 	const PARK_ROW = 10000;
 	const MAX_LAYOUT_ROW = 1000;
 	const MIN_POINTER_GRID_WIDTH = 768;
-	const MIN_VIEW_CELL_HEIGHT = 160;
 
 	function flow(entries) {
 		let x = 0;
@@ -75,7 +74,7 @@
 		y: Number(slot.dataset.defaultY),
 		w: Number(slot.dataset.defaultW),
 		h: Number(slot.dataset.defaultH),
-		hidden: false,
+		hidden: slot.dataset.defaultHidden === "true",
 	}]));
 	let grid;
 	let savedLayout = [];
@@ -85,6 +84,7 @@
 	let saving = false;
 	let resetRequested = false;
 	let fitting = false;
+	let pointerActive = false;
 	let stacked = false;
 	let fitFrame = 0;
 	const fitRows = new Map();
@@ -107,6 +107,24 @@
 		return { x: entry.x, y: entry.y, w: entry.w, h: entry.h };
 	}
 
+	// Pushes a tile below every tile it overlaps, in reading order, so the result does not depend on GridStack's collision handling.
+	function resolvePlacement(entries) {
+		const placed = [];
+		const result = new Map();
+		for (const entry of entries.slice().sort(compare)) {
+			let y = entry.y;
+			let hit = placed.find((other) => other.x < entry.x + entry.w && entry.x < other.x + other.w && other.y < y + entry.h && y < other.y + other.h);
+			while (hit) {
+				y = hit.y + hit.h;
+				hit = placed.find((other) => other.x < entry.x + entry.w && entry.x < other.x + other.w && other.y < y + entry.h && y < other.y + other.h);
+			}
+			const position = { id: entry.id, x: entry.x, y, w: entry.w, h: entry.h };
+			placed.push(position);
+			result.set(entry.id, position);
+		}
+		return result;
+	}
+
 	function applyLayout(entries) {
 		const normalized = new Map(tileOrder.map((id) => [id, { ...defaults.get(id) }]));
 		for (const candidate of entries) {
@@ -125,6 +143,7 @@
 			base.hidden = Boolean(candidate.hidden);
 		}
 		draft = normalized;
+		const placement = resolvePlacement([...draft.values()].filter((entry) => !entry.hidden));
 		applyingLayout = true;
 		grid.batchUpdate();
 		try {
@@ -148,7 +167,7 @@
 					continue;
 				}
 				slot.hidden = false;
-				grid.update(slot, visualPosition(entry));
+				grid.update(slot, visualPosition(placement.get(entry.id)));
 			}
 		} finally {
 			grid.batchUpdate(false);
@@ -229,28 +248,29 @@
 	}
 
 	function fitLayout() {
-		if (!grid || fitting || stacked) {
+		if (!grid || fitting || stacked || pointerActive || doc.fonts?.status === "loading") {
 			return;
 		}
 		fitting = true;
 		grid.batchUpdate();
 		try {
-			const slots = grid.getGridItems();
-			for (const slot of slots) {
+			const slotsInGrid = grid.getGridItems().filter((slot) => draft.get(slot.dataset.tileSlot) && slot.gridstackNode);
+			const fitted = slotsInGrid.map((slot) => {
 				const entry = draft.get(slot.dataset.tileSlot);
-				if (!entry || !slot.gridstackNode) {
-					continue;
-				}
-				const needed = requiredRows(slot);
-				const h = editing ? Math.max(entry.h, needed) : needed;
+				const h = Math.max(entry.h, requiredRows(slot));
 				fitRows.set(entry.id, h);
-				if (slot.gridstackNode.h !== h) {
-					grid.update(slot, { h });
-				}
-			}
-			if (!editing) {
-				grid.compact("list");
-				fitViewport(slots);
+				return { ...entry, h };
+			});
+			const target = resolvePlacement(fitted);
+			const changed = slotsInGrid.filter((slot) => {
+				const node = slot.gridstackNode;
+				const goal = target.get(slot.dataset.tileSlot);
+				return node.x !== goal.x || node.y !== goal.y || node.w !== goal.w || node.h !== goal.h;
+			});
+			// Park first: the final positions never overlap, so no intermediate collision is left to GridStack.
+			changed.forEach((slot, index) => grid.update(slot, { x: 0, y: PARK_ROW + index * MAX_TILE_ROWS, w: 1, h: 1 }));
+			for (const slot of changed) {
+				grid.update(slot, visualPosition(target.get(slot.dataset.tileSlot)));
 			}
 		} finally {
 			grid.batchUpdate(false);
@@ -259,53 +279,6 @@
 		syncDraftFromGrid();
 		if (editing) {
 			refreshEditor();
-		}
-	}
-
-	function fitViewport(slots) {
-		const content = doc.querySelector(".page-content");
-		if (!content || !slots.length) {
-			return;
-		}
-		const gridRect = gridElement.getBoundingClientRect();
-		const contentRect = content.getBoundingClientRect();
-		const bottomPadding = Number.parseFloat(root.getComputedStyle(content).paddingBottom) || 0;
-		const available = content.clientHeight - (gridRect.top - contentRect.top) - bottomPadding;
-		const visibleRows = slots.filter((slot) => !slot.hidden).map((slot) => {
-			const node = slot.gridstackNode;
-			return node ? node.y + node.h : 0;
-		});
-		const rows = visibleRows.length ? Math.max(...visibleRows) : 0;
-		if (!rows || available <= 0) {
-			return;
-		}
-		const target = Math.floor((available - GRID_MARGIN * 2) / rows) - GRID_MARGIN;
-		if (target < CELL_HEIGHT && target >= MIN_VIEW_CELL_HEIGHT) {
-			grid.cellHeight(target);
-			gridElement.style.setProperty("--dashboard-cell-height", `${target}px`);
-		} else {
-			grid.cellHeight(CELL_HEIGHT);
-			gridElement.style.removeProperty("--dashboard-cell-height");
-			if (!gridElement.getAttribute("style")) {
-				gridElement.removeAttribute("style");
-			}
-		}
-		grid.batchUpdate();
-		try {
-			for (const slot of slots) {
-				const node = slot.gridstackNode;
-				if (!node || slot.hidden) {
-					continue;
-				}
-				const needed = requiredRows(slot);
-				if (node.h < needed) {
-					fitRows.set(slot.dataset.tileSlot, needed);
-					grid.update(slot, { h: needed });
-				}
-			}
-			grid.compact("list");
-		} finally {
-			grid.batchUpdate(false);
 		}
 	}
 
@@ -528,11 +501,18 @@
 				refreshEditor();
 			}
 		});
+		// A fit during a pointer gesture would put the dragged tile back to its draft position.
+		grid.on("dragstart resizestart", () => {
+			pointerActive = true;
+		});
 		grid.on("dragstop", () => {
+			pointerActive = false;
 			resetRequested = false;
 			syncDraftFromGrid();
+			scheduleFit();
 		});
 		grid.on("resizestop", (event, slot) => {
+			pointerActive = false;
 			resetRequested = false;
 			const target = slot?.dataset?.tileSlot ? slot : event.target?.closest?.(".grid-stack-item");
 			const entry = target && draft.get(target.dataset.tileSlot);
@@ -548,6 +528,14 @@
 		if (root.ResizeObserver) {
 			new root.ResizeObserver(scheduleFit).observe(gridElement);
 		}
+		// Webfont and stylesheet loading change tile heights without resizing the grid.
+		if (doc.fonts) {
+			// Text wraps differently until the fonts are in, so a fit waits for them and runs again afterwards.
+			doc.fonts.addEventListener("loadingdone", scheduleFit);
+			doc.fonts.addEventListener("loadingerror", scheduleFit);
+			void doc.fonts.ready.then(scheduleFit);
+		}
+		root.addEventListener("load", scheduleFit);
 		const contentObserver = new root.MutationObserver((mutations) => {
 			const tileContentChanged = mutations.some((mutation) => {
 				if (mutation.type === "characterData") {

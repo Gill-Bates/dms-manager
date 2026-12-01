@@ -45,20 +45,20 @@
     <input type="hidden" name="base_revision" value="{{ package.plan.base_revision if package.plan.base_revision is not none else 'none' }}">
     <input type="hidden" name="plan_id" value="{{ package.plan.plan_id }}">
     {% if package.plan.requires_risk_confirmation %}
-    <div class="ui-notification ui-notification-error" role="status"><strong>Risk</strong><span>{{ package.plan.risk_reasons|join("; ") }}</span></div>
+    <div class="ui-notification ui-notification-error" role="status"><strong class="ui-notification-title">Risk</strong><span class="ui-notification-text">{{ package.plan.risk_reasons|join("; ") }}</span></div>
     {{ ui.checkbox("I accept the risk of proceeding without a verified DMS backup.", "risk_acknowledged", id_prefix="apply") }}
     {% endif %}
     {{ ui.checkbox("I have read the complete execution plan.", "plan_read", id_prefix="apply") }}
     <div class="button-row">{{ ui.button("Confirm apply", kind="primary", type="submit") }}</div>
   {% endcall %}
   {% endif %}
-  {% elif history.status == "in_pruefung" and access.apply %}
+  {% elif history.status == "in_review" and access.apply %}
   <section class="panel">
     <h2>Plan not loaded</h2>
     <p>Confirmation is available after the complete plan has been displayed.</p>
     {{ ui.button("Load plan", kind="primary", hx_post="/ui/changes/" ~ change_set_id ~ "/plan", hx_target="#view-body", hx_swap="outerHTML") }}
   </section>
-  {% elif history.status == "vorgemerkt" %}
+  {% elif history.status == "staged" %}
   <section class="panel"><p>This change set is staged. Start by reviewing it in <a href="/ui/changes/{{ change_set_id }}">the review view</a>.</p></section>
   {% endif %}
   {% if history.plan and not package %}
@@ -83,7 +83,7 @@
       <dt>Drift outside the export</dt><dd>{{ awaiting.drift_outside_export|join(", ") or "none" }}</dd>
     </dl>
     {% if awaiting.wait_exceeded or awaiting.drift_outside_export %}
-    <div class="ui-notification" role="status"><strong>Manual reconciliation is available</strong><span>The status does not change automatically. <a href="/ui/drift">Open Configuration Drift</a>.</span></div>
+    <div class="ui-notification ui-notification-info" role="status"><strong class="ui-notification-title">Manual reconciliation is available</strong><span class="ui-notification-text">The status does not change automatically. <a href="/ui/drift">Open Configuration Drift</a>.</span></div>
     {% endif %}
     {% call ui.grid(["Variable", "Exported", "In the container", "Adopted by the service", "Effective"], "Variables and their effect", empty=not environment) %}
       {% for entry in environment %}

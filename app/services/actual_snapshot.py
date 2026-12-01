@@ -159,6 +159,9 @@ class SnapshotAdapter:
     def to_dms(self, key: str, value: object) -> DmsRepr:
         return self._real.to_dms(key, value)
 
+    def wait_for_writers(self, timeout: float) -> bool:
+        return self._real.wait_for_writers(timeout)
+
     def from_dms(self, key: str, representation: DmsRepr) -> SettingValue:
         return self._real.from_dms(key, representation)
 

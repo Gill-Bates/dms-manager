@@ -12,7 +12,6 @@ import json
 import re
 from http import HTTPStatus
 from pathlib import Path
-from urllib.parse import urlencode
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,15 +21,14 @@ from app.container import ServiceParts
 from app.db.sqlite.connection import Database
 from app.db.sqlite.migrations import migrate
 from app.metrics.tsdb import MetricStore
-from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
 from app.security.crypto import EncryptionKey, KeyRing
 from app.services.backup import BackupConfig, BackupService
 from app.services.drift import TRIGGER_VIEW
-from tests.api.support import LOGIN, ORIGIN, ApiWorld, build_world
+from app.services.ports import Actor
+from tests.api.support import LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
 from tests.conftest import KEY_TEXT
 from tests.services.doubles import NoBackup
 
-FORM = "application/x-www-form-urlencoded"
 ANNA = "anna@example.org"
 QUOTA_KEY = f"mailbox.{ANNA}.quota"
 MIB = 1024 * 1024
@@ -40,34 +38,8 @@ TEMPLATES = Path(__file__).resolve().parents[2] / "app" / "templates" / "web"
 BODIES = ("changes_body", "review_body", "apply_body", "drift_body")
 
 
-class Browser:
-    """A signed-in browser: session cookie, and for HTMX actions Origin and CSRF token."""
-
-    def __init__(self, world: ApiWorld, name: str = "root") -> None:
-        self.world = world
-        self.client = TestClient(world.app, base_url=ORIGIN, raise_server_exceptions=False)
-        answer = self.client.post(
-            "/ui/login",
-            content=urlencode({"name": name, "password": LOGIN}),
-            headers={"Origin": ORIGIN, "content-type": FORM},
-            follow_redirects=False,
-        )
-        assert answer.status_code == HTTPStatus.SEE_OTHER
-
-    def get(self, path: str):
-        return self.client.get(path)
-
-    def post(self, path: str, **fields: str):
-        return self.client.post(
-            path,
-            content=urlencode(fields),
-            headers={
-                "Origin": ORIGIN,
-                "content-type": FORM,
-                "HX-Request": "true",
-                CSRF_HEADER: self.client.cookies.get(CSRF_COOKIE, ""),
-            },
-        )
+class Browser(SignedInBrowser):
+    """The signed-in browser of the change-set tests."""
 
     def take_over(self) -> None:
         """The initial takeover of the Actual_State through the drift view."""
@@ -161,6 +133,9 @@ def test_apply_needs_the_read_confirmation_and_then_changes_only_the_simulation(
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "read the complete execution plan" in refused.text
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
+    negative = browser.post("/ui/changes/1/confirm", plan_read="false", **fields)
+    assert negative.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
     answer = browser.post("/ui/changes/1/confirm", plan_read="1", **fields)
     assert answer.status_code == HTTPStatus.OK
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == 3 * MIB
@@ -213,13 +188,81 @@ def test_mixed_apply_classes_name_the_classes_and_offer_a_split(world: ApiWorld)
     assert browser.post("/ui/changes/1/prepare").status_code == HTTPStatus.OK
 
 
-def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(tmp_path: Path) -> None:
+def test_split_rolls_back_when_removing_an_original_change_fails(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    actor = world.services.auth.login("root", LOGIN).principal.actor
+    staging = world.services.staging
+    for key in ("services.clamav.enabled", "services.rspamd.enabled"):
+        staging.stage_change(actor, 1, key, True)
+    original = staging.get_change_set(actor, 1)
+    discard = staging.discard_change
+    calls = 0
+
+    def fail_second_removal(actor, change_set_id, item_id):
+        nonlocal calls
+        calls += 1
+        if calls == len(original.items) - 1:
+            message = "Injected failure"
+            raise ValueError(message)
+        discard(actor, change_set_id, item_id)
+
+    monkeypatch.setattr(staging, "discard_change", fail_second_removal)
+    assert browser.post("/ui/changes/1/split").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert staging.get_change_set(actor, 1) == original
+    assert not world.rows("SELECT id FROM change_sets WHERE id = 2")
+
+
+@pytest.mark.parametrize(("denied", "result"), [(False, "rejected: item_not_found"), (True, "denied")])
+def test_split_records_refusal_after_rollback(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, denied: bool, result: str
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    actor = world.services.auth.login("root", LOGIN).principal.actor
+    staging = world.services.staging
+    for key in ("services.clamav.enabled", "services.rspamd.enabled"):
+        staging.stage_change(actor, 1, key, True)
+    original = staging.get_change_set(actor, 1)
+    before = world.rows("SELECT * FROM audit_log")
+    discard = staging.discard_change
+    calls = 0
+
+    def refuse_second_removal(actor, change_set_id, item_id):
+        nonlocal calls
+        calls += 1
+        if calls == len(original.items) - 1:
+            discard(Actor("viewer") if denied else actor, change_set_id, item_id if denied else -1)
+        else:
+            discard(actor, change_set_id, item_id)
+
+    monkeypatch.setattr(staging, "discard_change", refuse_second_removal)
+    assert browser.post("/ui/changes/1/split").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert staging.get_change_set(actor, 1) == original
+    assert not world.rows("SELECT id FROM change_sets WHERE id = 2")
+    after = world.rows("SELECT * FROM audit_log")
+    assert len(after) == len(before) + 1
+    assert after[-1]["action"] == "changeset.discard_change"
+    assert after[-1]["result"] == result
+    assert after[-1]["change_set_id"] == 1
+
+
+def _backup_stack(tmp_path: Path) -> tuple[Database, BackupService]:
     database = Database(tmp_path / "state.db")
     migrate(database, NoBackup())
-    backup = BackupService(
-        database, BackupConfig(tmp_path / "backups", KeyRing(EncryptionKey.from_text(KEY_TEXT)), "0.1.0")
+    config = BackupConfig(tmp_path / "backups", KeyRing(EncryptionKey.from_text(KEY_TEXT)), "0.1.0")
+    return database, BackupService(database, config)
+
+
+def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(tmp_path: Path) -> None:
+    database, backup = _backup_stack(tmp_path)
+    world = build_world(
+        {ANNA: MIB}, users={"viewer": Role.READ_ONLY}, parts=ServiceParts(backup=backup), database=database
     )
-    world = build_world({ANNA: MIB}, parts=ServiceParts(backup=backup), database=database)
     browser = Browser(world)
     browser.take_over()
     actor = world.services.auth.login("root", LOGIN).principal.actor
@@ -231,8 +274,11 @@ def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(tm
     status = browser.get("/ui/changes/1/apply").text
     assert "Awaiting external apply" in status
     assert "not effective yet" in status
-    assert "Deployment export" in status
+    browser.post("/ui/changes/1/verify-external", reported_applied="false")
+    assert "Awaiting external apply" in browser.get("/ui/changes/1/apply").text
+    assert "Export variables" in status
     assert "Verify" in status
+    assert "Export variables" not in Browser(world, "viewer").get("/ui/changes/1/apply").text
     listing = browser.get("/ui/apply-status").text
     assert "Awaiting external apply" in listing
     assert 'href="/ui/changes/1/apply"' in listing
@@ -328,37 +374,35 @@ def test_history_of_reads_the_journal_without_executing_anything(world: ApiWorld
     browser.post("/ui/changes/1/confirm", plan_read="1", **fields)
     actor = world.services.auth.login("root", LOGIN).principal.actor
     history = world.services.engine.history_of(actor, 1)
-    assert history.status == "erfolgreich"
+    assert history.status == "succeeded"
     assert history.run_state == "finished"
     assert history.plan is not None
-    assert [step.status for step in history.steps] == ["verifiziert"] * len(history.plan.steps)
+    assert [step.status for step in history.steps] == ["verified"] * len(history.plan.steps)
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == 3 * MIB
 
 
 def test_management_restore_needs_the_confirmation_and_takes_a_safety_backup(tmp_path: Path) -> None:
-    database = Database(tmp_path / "state.db")
-    migrate(database, NoBackup())
-    backup = BackupService(
-        database, BackupConfig(tmp_path / "backups", KeyRing(EncryptionKey.from_text(KEY_TEXT)), "0.1.0")
-    )
+    database, backup = _backup_stack(tmp_path)
     browser = Browser(build_world({ANNA: MIB}, parts=ServiceParts(backup=backup), database=database))
     assert "created and verified" in browser.post("/ui/system/backup").text
     file = next(path.name for path in (tmp_path / "backups").glob("*.dmsbak"))
     refused = browser.post("/ui/system/backup/restore", file=file).text
     assert "confirm" in refused.lower()
+    for negative in ("false", "0", "off"):
+        denied = browser.post("/ui/system/backup/restore", file=file, confirmed=negative, reauth_password=LOGIN).text
+        assert "confirm" in denied.lower()
+        assert "restored" not in denied
     unproven = browser.post("/ui/system/backup/restore", file=file, confirmed="1").text
     assert "Confirm this action with your current password." in unproven
+    padded = browser.post("/ui/system/backup/restore", file=file, confirmed="1", reauth_password=f" {LOGIN} ").text
+    assert "restored" not in padded
     restored = browser.post("/ui/system/backup/restore", file=file, confirmed="1", reauth_password=LOGIN).text
     assert "restored" in restored
     assert len(list((tmp_path / "backups").glob("*.dmsbak"))) == SAFETY_PLUS_ORIGINAL
 
 
 def test_a_restore_with_a_failed_metric_part_is_shown_as_partial_not_as_restored(tmp_path: Path) -> None:
-    database = Database(tmp_path / "state.db")
-    migrate(database, NoBackup())
-    backup = BackupService(
-        database, BackupConfig(tmp_path / "backups", KeyRing(EncryptionKey.from_text(KEY_TEXT)), "0.1.0")
-    )
+    database, backup = _backup_stack(tmp_path)
     backup.attach_metrics(MetricStore(tmp_path / "tsdb"))
     browser = Browser(build_world({ANNA: MIB}, parts=ServiceParts(backup=backup), database=database))
     browser.post("/ui/system/backup")
@@ -384,19 +428,19 @@ def _write_marker(directory: Path, state: str = "complete") -> None:
 def test_drift_page_shows_the_first_start_states(
     world: ApiWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DMS_MANAGER_BOOTSTRAP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("DMS_MANAGER_DMS_CONFIG_DIR", str(tmp_path))
     browser = Browser(world)
     bare = browser.get("/ui/drift").text
-    assert "Initialübernahme ausstehend" in bare
+    assert "Initial adoption pending" in bare
     assert "No provisioning marker" in bare
     _write_marker(tmp_path)
     prepared = browser.get("/ui/drift").text
-    assert "DMS automatisch vorbereitet" in prepared
+    assert "DMS prepared automatically" in prepared
     assert 'datetime="2026-11-28T10:00:00Z"' in prepared
     browser.take_over()
     confirmed = browser.get("/ui/drift").text
-    assert "Initialübernahme bestätigt" in confirmed
-    assert "Initialübernahme ausstehend" not in confirmed
+    assert "Initial adoption confirmed" in confirmed
+    assert "Initial adoption pending" not in confirmed
     assert list(tmp_path.iterdir()) == [tmp_path / ".dms-manager-provisioning.json"]
 
 

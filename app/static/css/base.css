@@ -1,0 +1,99 @@
+/* Base: reset, document typography, the shared focus indicator and global motion and forced-colours guards. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--color-canvas);
+  scroll-padding-top: var(--topbar-height);
+}
+
+html:has(dialog:modal) {
+  overflow: hidden;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0;
+  background: var(--color-canvas);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+
+h1,
+h2,
+h3,
+p,
+dl,
+figure {
+  margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-heading);
+  letter-spacing: -0.02em;
+}
+
+h1 { font-size: var(--font-size-page-title); }
+h2 { font-size: var(--font-size-section-title); }
+h3 { font-size: var(--font-size-card-title); }
+
+/* Bootstrap's !important .text-muted reads this variable, so it resolves to the DMS token in both themes. */
+:root {
+  --bs-secondary-color: var(--color-text-muted);
+}
+
+legend {
+  float: none;
+  width: auto;
+  padding: 0;
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-semibold);
+  line-height: inherit;
+}
+
+a {
+  color: var(--color-action-primary-bg);
+  text-underline-offset: 0.18em;
+}
+
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+.app-sidebar :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline-color: var(--color-focus-sidebar);
+}
+
+:where(h1, h2, h3, h4, h5, h6)[tabindex="-1"] {
+  width: fit-content;
+  max-width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto;
+    animation: none;
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline-color: Highlight;
+  }
+}

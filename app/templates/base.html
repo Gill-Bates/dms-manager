@@ -14,7 +14,10 @@
   <link rel="stylesheet" href="/static/vendor/ibm-plex-sans/ibm-plex-sans.css">
   <link rel="stylesheet" href="/static/vendor/jetbrains-mono/jetbrains-mono.css">
   <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/base.css">
+  <link rel="stylesheet" href="/static/css/layout.css">
   <link rel="stylesheet" href="/static/css/components.css">
+  <link rel="stylesheet" href="/static/css/utilities.css">
   {% block styles %}{% endblock %}
   <script src="/static/js/theme.js"></script>
 </head>
@@ -22,9 +25,9 @@
   <a class="u-visually-hidden" href="#main-content">Skip to content</a>
   {% block shell %}<div class="app-shell">
     <aside class="app-sidebar" aria-label="Sidebar" tabindex="-1">
-      <a class="app-brand" href="/ui/domains" aria-label="DMS Manager – Home">
+      <a class="app-brand" href="/ui/dashboard">
         <span class="app-brand-mark" aria-hidden="true">D</span>
-        <span>DMS Manager</span>
+        <span>DMS Manager<span class="u-visually-hidden"> – Home</span></span>
       </a>
       <button class="ui-button app-nav-toggle" type="button" aria-expanded="true" aria-controls="main-nav" data-nav-toggle hidden>Navigation</button>
       {% block navigation %}{% endblock %}
@@ -35,14 +38,15 @@
         <div class="app-topbar-meta">
           {% block topbar %}{% endblock %}
           {{ ui.theme_toggle() }}
-          {% if user %}<button class="ui-icon-button ui-logout" type="button" hx-post="/ui/logout" hx-swap="none" aria-label="Logout" title="Logout"><span class="material-icons" aria-hidden="true">logout</span><span>Logout</span></button>{% endif %}
-          <p class="live-status" id="live-status" role="status" hidden></p>
+          {% if user %}<button class="ui-button ui-button-ghost" type="button" data-logout hx-post="/ui/logout" hx-swap="none"><span class="material-icons" aria-hidden="true">logout</span><span>Logout</span></button>{% endif %}
+          <p class="live-status ui-status ui-status-neutral" id="live-status" role="status" hidden></p>
         </div>
       </header>
       <main id="main-content" class="page-content" tabindex="-1">
         {% block notices %}{% endblock %}
         {% block content %}{% endblock %}
       </main>
+      <div id="swap-announcer" class="u-visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
     </div>
   </div>
   {% if user %}
@@ -58,6 +62,7 @@
   <script src="/static/js/ui-tabs.js"></script>
   {% if user %}<script src="/static/js/live.js"></script>{% endif %}
   <script src="/static/js/ui.js"></script>
+  <script src="/static/js/focus-restore.js"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

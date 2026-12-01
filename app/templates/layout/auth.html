@@ -1,15 +1,14 @@
 {% extends "base.html" %}
+{% import "components/ui.html" as ui %}
 {% block body_class %}auth-page{% endblock %}
 {% block shell %}
 <main class="auth-main" id="main-content" tabindex="-1">
   <section class="auth-card" aria-labelledby="auth-title">
-    {% block brand %}<a class="auth-brand" href="/" aria-label="DMS Manager – Home">
-      <span class="app-brand-mark" aria-hidden="true">D</span><span>DMS Manager</span>
+    {% block brand %}<a class="auth-brand" href="/">
+      <span class="app-brand-mark" aria-hidden="true">D</span><span>DMS Manager<span class="u-visually-hidden"> – Home</span></span>
     </a>{% endblock %}
     {% block content %}{% endblock %}
   </section>
-  {% block preferences %}<button class="ui-icon-button auth-preferences" type="button" data-theme-toggle aria-label="Change theme" title="Change theme">
-    <span class="material-icons" data-theme-icon aria-hidden="true">brightness_auto</span>
-  </button>{% endblock %}
+  {% block preferences %}{{ ui.theme_toggle("auth-preferences") }}{% endblock %}
 </main>
 {% endblock %}

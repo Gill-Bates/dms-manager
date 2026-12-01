@@ -6,7 +6,7 @@
 // Quota tile against the prototype's demo snapshot: one near-full, one unlimited and one unreadable mailbox.
 // Two browser contexts (de-DE and en-US) must show different numbers in the table and the chart tooltip.
 import { expect, test } from "./fixtures.mjs";
-import { ADMIN_STATE, BASE_URL } from "./support.mjs";
+import { chartPointsReady, resetDashboardLayout, showOptionalTiles } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 
@@ -18,11 +18,7 @@ const CONTEXTS = [
 	{ locale: "en-US", timezoneId: "America/New_York" },
 ];
 
-function chartReady(page) {
-	return expect
-		.poll(() => page.evaluate((selector) => window.Chart?.getChart(document.querySelector(selector))?.data.datasets[0].data.length ?? 0, CHART))
-		.toBe(CHARTED);
-}
+const chartReady = (page) => chartPointsReady(page, CHART, CHARTED);
 
 async function tooltipLine(page) {
 	await page.evaluate((selector) => {
@@ -36,10 +32,11 @@ async function tooltipLine(page) {
 	return page.evaluate((selector) => window.Chart.getChart(document.querySelector(selector)).tooltip.body[0].lines[0], CHART);
 }
 
-async function readWidget(browser, spec) {
-	const context = await browser.newContext({ ...spec, baseURL: BASE_URL, storageState: ADMIN_STATE, viewport: { width: 1280, height: 900 } });
+async function readWidget(newContext, spec) {
+	const context = await newContext({ ...spec, viewport: { width: 1280, height: 900 } });
 	try {
 		const page = await context.newPage();
+		await showOptionalTiles(page, ["quota-usage"]);
 		await page.goto("/ui/dashboard");
 		await chartReady(page);
 		await page.locator(`${TILE} summary`).click();
@@ -62,12 +59,13 @@ async function readWidget(browser, spec) {
 			state: await page.locator(TILE).getAttribute("data-tile-state"),
 		};
 	} finally {
+		await resetDashboardLayout(context.pages()[0]);
 		await context.close();
 	}
 }
 
-test("the widget shows locale-specific numbers in the table and the chart tooltip", async ({ browser }) => {
-	const [german, english] = [await readWidget(browser, CONTEXTS[0]), await readWidget(browser, CONTEXTS[1])];
+test("the widget shows locale-specific numbers in the table and the chart tooltip", async ({ newContext }) => {
+	const [german, english] = [await readWidget(newContext, CONTEXTS[0]), await readWidget(newContext, CONTEXTS[1])];
 	expect(german.used).toMatch(/4,8\s?GiB/);
 	expect(english.used).toMatch(/4\.8\s?GiB/);
 	expect(german.tooltip).toContain("4,8");
@@ -79,17 +77,18 @@ test("the widget shows locale-specific numbers in the table and the chart toolti
 		expect(result.percent).toMatch(/9\d/);
 		expect(result.unlimitedUsed).toMatch(/GiB|MiB/);
 		expect(result.unlimitedShare).toBe("–");
-		expect(result.unknownStatus).toBe("nicht lesbar");
+		expect(result.unknownStatus).toBe("Unreadable");
 		expect(result.unknownShare).toBe("–");
 		expect(result.labels).toHaveLength(CHARTED);
 		expect(result.labels.join(" ")).not.toMatch(/frank|erika/);
 		expect(result.max).toBeLessThanOrEqual(100);
 		expect(result.aria).toMatch(/Quota usage per mailbox: \d.*anna@example\.org/);
-		expect(result.state).toBe("simuliert");
+		expect(result.state).toBe("simulated");
 	}
 });
 
 test("the chart is sorted descending and refreshes through chart.update() on the same canvas", async ({ page }) => {
+	await showOptionalTiles(page, ["quota-usage"]);
 	await page.goto("/ui/dashboard");
 	await chartReady(page);
 	const values = await page.evaluate((selector) => window.Chart.getChart(document.querySelector(selector)).data.datasets[0].data, CHART);
@@ -110,4 +109,5 @@ test("the chart is sorted descending and refreshes through chart.update() on the
 	await expect.poll(() => page.evaluate(() => window.__quotaUpdates)).toBeGreaterThan(0);
 	expect(await canvas.evaluate((element, selector) => element === document.querySelector(selector), CHART)).toBe(true);
 	await expect(page.locator(`${TILE} [data-quota-data] table`)).toBeAttached();
+	await resetDashboardLayout(page);
 });

@@ -81,6 +81,10 @@ class CaseFailedError(Exception):
     """The operation was attempted and did not have the expected effect."""
 
 
+class CaseTimeoutError(Exception):
+    """An operation was started but did not finish within its time limit."""
+
+
 class CaseUnsupportedError(Exception):
     """The operation has no usable interface; ``infeasible`` marks a proven dead end."""
 
@@ -215,6 +219,9 @@ def run_case(operation: Operation, case: Case, context: Context) -> OperationRes
     except _Deadline, TimeoutError, subprocess.TimeoutExpired:
         status = Status.TIMEOUT
         error = cause = f"time limit of {operation.timeout_seconds} s or an inner timeout"
+    except CaseTimeoutError as exc:
+        status = Status.TIMEOUT
+        error = cause = str(exc)
     except CaseUnsupportedError as exc:
         status = Status.UNSUPPORTED
         evidence = Evidence.INFEASIBLE if exc.infeasible else Evidence.UNVERIFIED

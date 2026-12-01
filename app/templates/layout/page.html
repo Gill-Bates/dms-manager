@@ -16,6 +16,8 @@
   {% endif %}
 {% endblock %}
 {% block notices %}
+  {% include "layout/legacy.html" %}
+  {% include "layout/setup_prompt.html" %}
   {% if notifications %}
   <section class="notification-list" aria-label="Notifications">
     {% for notification in notifications %}

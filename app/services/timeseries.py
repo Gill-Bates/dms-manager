@@ -7,8 +7,8 @@
 """Read side of the dashboard time series (design C.12, Requirements 51.8, 51.9, 51.11).
 
 A metric is shown only while its capability is available. In this stage the only counter source is the
-simulated adapter or a real adapter with live counters. An answer is "simuliert" for demo data, available
-for real counters, or "nicht verfügbar" with the reason and no point at all.
+simulated adapter or a real adapter with live counters. An answer is "simulated" for demo data, available
+for real counters, or "unavailable" with the reason and no point at all.
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ from app.services.ports import Actor, PermissionChecker
 from app.services.staging import PERMISSION_VIEW
 from app.services.tiles import TileState
 
-REASON_NOT_WIRED = "Zeitreihenerfassung gegen den echten Dienst ist nicht angebunden"
-REASON_NO_CAPABILITY = "Backend-Schnittstelle nicht nachgewiesen"
+REASON_NOT_WIRED = "Live time-series collection is not connected"
+REASON_NO_CAPABILITY = "The backend interface is not verified"
 # range -> (tier, bucket label, bucket length, span); at most 720 points, below MAX_POINTS.
 RANGES: dict[str, tuple[str, str, timedelta, timedelta]] = {
     "24h": (TIER_RAW, "5m", timedelta(minutes=5), timedelta(hours=24)),
@@ -94,7 +94,7 @@ class TimeseriesService:
         return {
             **payload,
             "state": TileState.SIMULATED.value,
-            "reason": "Demodaten des simulierten Adapters",
+            "reason": "Sample data from the simulated adapter",
             "simulated": True,
         }
 
@@ -120,7 +120,7 @@ class TimeseriesService:
             "sources": sources,
             "simulated": simulated,
             "state": (TileState.SIMULATED if simulated else TileState.AVAILABLE).value,
-            "reason": "Demodaten des simulierten Adapters" if simulated else "",
+            "reason": "Sample data from the simulated adapter" if simulated else "",
             "points": [
                 {
                     "ts": item["ts"].strftime("%Y-%m-%dT%H:%M:%SZ"),

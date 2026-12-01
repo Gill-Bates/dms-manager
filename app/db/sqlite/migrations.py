@@ -11,20 +11,14 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
 from .connection import Database
-from .schema import (
-    APPLY_AND_DRIFT_SCHEMA,
-    AUTH_SCHEMA,
-    BOOTSTRAP_PASSWORD_SCHEMA,
-    INITIAL_SCHEMA,
-    LOG_CURSOR_SCHEMA,
-    THEME_PREFERENCE_SCHEMA,
-)
+from .schema import BASELINE_SCHEMA
 
 _NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _LEDGER = """
@@ -52,13 +46,25 @@ class Migration:
         return hashlib.sha256(self.sql.encode()).hexdigest()
 
 
-MIGRATIONS: tuple[Migration, ...] = (
-    Migration(1, "initial_schema", INITIAL_SCHEMA),
-    Migration(2, "apply_and_drift", APPLY_AND_DRIFT_SCHEMA),
-    Migration(3, "auth", AUTH_SCHEMA),
-    Migration(4, "bootstrap_password", BOOTSTRAP_PASSWORD_SCHEMA),
-    Migration(5, "user_theme_preferences", THEME_PREFERENCE_SCHEMA),
-    Migration(6, "log_cursor_state", LOG_CURSOR_SCHEMA),
+# Before 1.0 the baseline is edited in place and stays version 1; from 1.0 it is frozen and later changes are
+# appended as migrations 2, 3, ...
+MIGRATIONS: tuple[Migration, ...] = (Migration(1, "baseline", BASELINE_SCHEMA),)
+# Ledger names of the eight development migrations that the baseline replaced; they identify a pre-baseline database.
+PRE_BASELINE_LEDGER_NAMES = frozenset(
+    {
+        "initial_schema",
+        "apply_and_drift",
+        "auth",
+        "bootstrap_password",
+        "user_theme_preferences",
+        "log_cursor_state",
+        "english_role_values",
+        "english_status_values",
+    }
+)
+PRE_BASELINE_MESSAGE = (
+    "this is a pre-baseline development database and is no longer compatible with this application; "
+    "nothing was changed. Export what you need, then re-initialize: start with a new, empty database"
 )
 SCHEMA_VERSION = MIGRATIONS[-1].version
 
@@ -102,12 +108,23 @@ def migrate(
 ) -> MigrationReport:
     """Apply pending migrations; abort naming the migration when a step fails."""
     _validate(migrations)
-    version = current_version(database)
+    # One exclusive maintenance operation: no other thread or manager process migrates or backs up in between.
+    with database.maintenance_lock():
+        return _migrate_locked(database, backup, migrations)
+
+
+def _migrate_locked(
+    database: Database, backup: PreMigrationBackup, migrations: tuple[Migration, ...]
+) -> MigrationReport:
+    ledger = _read_ledger(database)
+    if ledger_is_pre_baseline(name for _, name, _ in ledger):
+        raise MigrationError(PRE_BASELINE_MESSAGE)
+    version = max((entry[0] for entry in ledger), default=0)
     latest = migrations[-1].version
     if version > latest:
         message = f"database schema {version} is newer than this application ({latest})"
         raise MigrationError(message)
-    if version and not _ledger_matches(database, migrations):
+    if version and not ledger_matches([(number, checksum) for number, _, checksum in ledger], migrations):
         message = "an applied migration differs from the version shipped with this application"
         raise MigrationError(message)
     pending = [migration for migration in migrations if migration.version > version]
@@ -181,12 +198,25 @@ def _validate(migrations: tuple[Migration, ...]) -> None:
             raise MigrationError(message, migration=migration.label)
 
 
-def _ledger_matches(database: Database, migrations: tuple[Migration, ...]) -> bool:
-    """The ledger must hold exactly the shipped prefix 1..current, each with its shipped checksum."""
-    rows = database.query_all("SELECT version, checksum FROM schema_migrations ORDER BY version")
-    applied = [(row["version"], row["checksum"]) for row in rows]
-    expected = [(m.version, m.checksum) for m in migrations[: len(applied)]]
-    return applied == expected
+def ledger_is_pre_baseline(names: Iterable[str]) -> bool:
+    """True when a ledger carries a name of the development migrations that the baseline replaced."""
+    return any(name in PRE_BASELINE_LEDGER_NAMES for name in names)
+
+
+def ledger_matches(applied: Sequence[tuple[int, str]], migrations: tuple[Migration, ...] = MIGRATIONS) -> bool:
+    """The ledger (version, checksum pairs) must hold exactly the shipped prefix 1..current with shipped checksums."""
+    shipped = migrations[: len(applied)]
+    return len(applied) == len(shipped) and all(
+        version == m.version and checksum == m.checksum
+        for (version, checksum), m in zip(sorted(applied), shipped, strict=True)
+    )
+
+
+def _read_ledger(database: Database) -> list[tuple[int, str, str]]:
+    if not _has_table(database, "schema_migrations"):
+        return []
+    rows = database.query_all("SELECT version, name, checksum FROM schema_migrations ORDER BY version")
+    return [(row["version"], row["name"], row["checksum"]) for row in rows]
 
 
 def _has_table(database: Database, name: str) -> bool:

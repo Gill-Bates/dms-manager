@@ -31,35 +31,35 @@ DEFAULT_CONTRACTS_DIR = Path(__file__).resolve().parents[2] / ".agents" / "contr
 
 
 class Evidence(StrEnum):
-    PROVEN = "nachgewiesen"
-    UNVERIFIED = "nicht verifiziert"
-    NOT_FEASIBLE = "nicht realisierbar"
+    PROVEN = "verified"
+    UNVERIFIED = "unverified"
+    NOT_FEASIBLE = "not_feasible"
 
 
 class VersionDetection(StrEnum):
-    UNCONFIRMED = "unbestaetigt"
-    CONFIRMED = "bestaetigt"
+    UNCONFIRMED = "unconfirmed"
+    CONFIRMED = "confirmed"
 
 
 class WriteAccess(StrEnum):
-    LOCKED = "gesperrt"
-    RELEASED = "freigegeben"
+    LOCKED = "locked"
+    RELEASED = "released"
 
 
 class CompatibilityStatus(StrEnum):
     """Result of the comparison between a detected version and the matrix (Requirement 13.2, 13.4, 13.5)."""
 
-    SUPPORTED = "unterstützt"
-    RESTRICTED = "eingeschränkt unterstützt"
-    UNSUPPORTED = "nicht unterstützt"
-    VERSION_UNKNOWN = "DMS-Version unbekannt"
+    SUPPORTED = "supported"
+    RESTRICTED = "restricted"
+    UNSUPPORTED = "unsupported"
+    VERSION_UNKNOWN = "version_unknown"
 
 
 class FunctionSupport(StrEnum):
-    SUPPORTED = "unterstützt"
-    RESTRICTED = "eingeschränkt unterstützt"
-    UNSUPPORTED = "nicht unterstützt"
-    UNVERIFIED = "nicht verifiziert"
+    SUPPORTED = "supported"
+    RESTRICTED = "restricted"
+    UNSUPPORTED = "unsupported"
+    UNVERIFIED = "unverified"
 
 
 class MatrixModel(BaseModel):

@@ -7,7 +7,7 @@
 """Time series for the dashboard charts (Requirements 51.8, 51.9, 51.11).
 
 A gap is a point with ``value`` null and ``gap`` true, never zero. The answer says whether the data is
-simulated; without a proven capability it is "nicht verfügbar" and has no point.
+simulated; without a proven capability it is "unavailable" and has no point.
 """
 
 from __future__ import annotations
@@ -57,5 +57,5 @@ def timeseries(
     ],
     range_: Annotated[str, Query(alias="range", max_length=8)] = RANGE_24H,
 ) -> TimeseriesResponse:
-    """Hourly sums of the last 24 hours; an incomplete hour is null and flagged as a gap."""
+    """Buckets of the chosen range (24h to 1y); an incomplete bucket is null and flagged as a gap."""
     return TimeseriesResponse.model_validate(services.timeseries.query(actor, metric, range_))

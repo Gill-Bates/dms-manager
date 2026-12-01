@@ -238,6 +238,9 @@ class FaultyAdapter:
     def read_state(self, keys: list[str]) -> Any:
         return self.inner.read_state(keys)
 
+    def wait_for_writers(self, timeout: float) -> bool:
+        return self.inner.wait_for_writers(timeout)
+
     def to_dms(self, key: str, value: object) -> Any:
         return self.inner.to_dms(key, value)
 

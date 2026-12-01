@@ -1,0 +1,71 @@
+name: dms-queue-gate
+
+# Queue-monitoring proof stack: the unchanged pinned DMS image on an internal network, with
+# temporary named volumes only. ONE_DIR is deliberately not set (decision: probe the default).
+# The readers (sidecar stand-in and manager stand-in) are started by orchestrate.py with docker run.
+x-dms-image: &dms-image mailserver/docker-mailserver:${DMS_VERSION:?set via run-queue.sh}@${DMS_DIGEST:?set via run-queue.sh}
+x-py-image: &py-image python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b
+x-sink: &sink
+  image: *py-image
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  mem_limit: 64m
+  pids_limit: 32
+  environment:
+    PYTHONDONTWRITEBYTECODE: "1"
+  # Port 25 needs no capability once unprivileged ports start at 0; this is the sink only.
+  sysctls:
+    net.ipv4.ip_unprivileged_port_start: 0
+  volumes:
+    - ./:/app:ro
+  profiles: [sinks]
+
+services:
+  dms:
+    image: *dms-image
+    hostname: mail.example.test
+    environment:
+      SSL_TYPE: snakeoil
+      ENABLE_RSPAMD: "0"
+      ENABLE_CLAMAV: "0"
+      ENABLE_FAIL2BAN: "0"
+      ENABLE_POSTGREY: "0"
+    volumes:
+      - config:/tmp/docker-mailserver
+      - state:/var/mail-state
+    networks: [gate]
+    healthcheck:
+      test: ["CMD", "dms-healthcheck"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 120s
+    stop_grace_period: 20s
+    mem_limit: 2g
+    pids_limit: 1024
+    cpus: ${DMS_MANAGER_TEST_RUN_CORES:-1}
+
+  sink-ok:
+    <<: *sink
+    command: ["python", "/app/sink.py", "accept"]
+    networks:
+      gate:
+        aliases: [sink.example.test]
+
+  sink-stall:
+    <<: *sink
+    command: ["python", "/app/sink.py", "stall"]
+    networks:
+      gate:
+        aliases: [stall.example.test]
+
+networks:
+  gate:
+    internal: true
+
+volumes:
+  config:
+  state:

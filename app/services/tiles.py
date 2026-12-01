@@ -7,7 +7,7 @@
 """Dashboard tile registry and tile states (design C.10, Requirements 50.1, 50.11, 50.12, 41.13).
 
 The Service_Layer, not the template, decides whether a tile may show a value: without a proven backend
-interface a tile is "nicht verfügbar" or "Unknown" and carries no value.
+interface a tile is "unavailable" or "unknown" and carries no value.
 """
 
 from __future__ import annotations
@@ -21,19 +21,19 @@ from app.schemas.capabilities import Capability
 
 GRID_COLUMNS = 12
 MAX_TILE_HEIGHT = 4
-LAYOUT_VERSION = 1
+LAYOUT_VERSION = 2
 
 
 class TileKind(StrEnum):
-    METRIC = "Kennzahl"
-    CHART = "Diagramm"
+    METRIC = "metric"
+    CHART = "chart"
 
 
 class TileState(StrEnum):
-    AVAILABLE = "verfügbar"
-    UNAVAILABLE = "nicht verfügbar"
-    SIMULATED = "simuliert"
-    UNKNOWN = "Unknown"
+    AVAILABLE = "available"
+    UNAVAILABLE = "unavailable"
+    SIMULATED = "simulated"
+    UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True)
@@ -73,26 +73,26 @@ class TileStatus:
 TILES: tuple[TileDefinition, ...] = (
     TileDefinition(
         "mailboxes",
-        "Postfächer",
+        "Mailboxes",
         TileKind.METRIC,
-        "Anzahl Postfächer und Domains aus dem Actual_State",
-        Placement("mailboxes", 0, 0, 3, 1),
+        "Mailbox and domain counts from actual state",
+        Placement("mailboxes", 0, 4, 3, 1, hidden=True),
         (Capability.MAILBOX_MANAGEMENT,),
     ),
     TileDefinition(
         "queue",
         "Mail Queue",
         TileKind.METRIC,
-        "Queue-Umfang (postqueue)",
-        Placement("queue", 3, 0, 3, 1),
-        (Capability.MAIL_QUEUE,),
+        "Queue size",
+        Placement("queue", 3, 4, 3, 1, hidden=True),
+        (Capability.MAIL_QUEUE_READ,),
     ),
     TileDefinition(
         "spam-rate",
-        "Spamquote",
+        "Spam rate",
         TileKind.METRIC,
-        "Zeitreihe Spam/gesamt der letzten 24 Stunden",
-        Placement("spam-rate", 6, 0, 3, 1),
+        "Spam share over the last 24 hours",
+        Placement("spam-rate", 0, 0, 4, 1, hidden=True),
         (Capability.SPAM_STATISTICS,),
         timeseries=True,
     ),
@@ -100,17 +100,17 @@ TILES: tuple[TileDefinition, ...] = (
         "dms-status",
         "DMS Status",
         TileKind.METRIC,
-        "Operational_State je Dienst",
-        Placement("dms-status", 9, 0, 3, 1),
+        "Observed service status",
+        Placement("dms-status", 6, 4, 3, 1, hidden=True),
         (Capability.SERVICE_STATUS,),
         unknown_when_unproven=True,
     ),
     TileDefinition(
         "traffic-24h",
-        "Mailverkehr – letzte 24 Stunden",
+        "Mail traffic – last 24 hours",
         TileKind.CHART,
-        "Zeitreihe ein- und ausgehend",
-        Placement("traffic-24h", 0, 1, 8, 2),
+        "Inbound and outbound traffic",
+        Placement("traffic-24h", 4, 0, 8, 2, hidden=True),
         (Capability.LOG_ACCESS,),
         timeseries=True,
     ),
@@ -118,25 +118,27 @@ TILES: tuple[TileDefinition, ...] = (
         "pending-changes",
         "Pending Changes",
         TileKind.METRIC,
-        "Anzahl vorgemerkter Änderungen",
-        Placement("pending-changes", 8, 1, 4, 1),
+        "Staged configuration changes",
+        Placement("pending-changes", 9, 4, 3, 1, hidden=True),
     ),
     TileDefinition(
         "drift",
         "Configuration Drift",
         TileKind.METRIC,
-        "letztes Abgleich-Ergebnis",
-        Placement("drift", 8, 2, 4, 1),
+        "Latest reconciliation result",
+        Placement("drift", 0, 5, 3, 1, hidden=True),
     ),
     TileDefinition(
         "quota-usage",
-        "Quota-Verbrauch je Postfach",
+        "Quota usage per mailbox",
         TileKind.CHART,
-        "Dovecot-Quota je Postfach (IMAP-Master-Account)",
-        Placement("quota-usage", 0, 3, 12, 2),
+        "Dovecot quota per mailbox (IMAP master account)",
+        Placement("quota-usage", 0, 2, 12, 2, hidden=True),
     ),
 )
 TILE_IDS = tuple(tile.id for tile in TILES)
+# The core cards replace the other tiles in the GUI; these stay selectable as optional detail tiles.
+OPTIONAL_TILE_IDS = ("spam-rate", "traffic-24h", "quota-usage")
 
 
 def default_layout() -> tuple[Placement, ...]:
@@ -163,18 +165,16 @@ def tile_status(
     if not tile.capabilities:
         return TileStatus(tile.id, TileState.AVAILABLE, "")
     if simulated:
-        return TileStatus(tile.id, TileState.SIMULATED, "Demodaten des simulierten Adapters")
+        return TileStatus(tile.id, TileState.SIMULATED, "Sample data from the simulated adapter")
     states = [evidence.get(capability, Evidence.UNVERIFIED) for capability in tile.capabilities]
     if Evidence.PROVEN in states:
         if tile.timeseries and not live_sampling:
-            return TileStatus(
-                tile.id, TileState.UNAVAILABLE, "Zeitreihenerfassung gegen den echten Dienst ist nicht angebunden"
-            )
+            return TileStatus(tile.id, TileState.UNAVAILABLE, "Live time-series collection is not connected")
         return TileStatus(tile.id, TileState.AVAILABLE, "")
     if all(state is Evidence.NOT_FEASIBLE for state in states):
-        return TileStatus(tile.id, TileState.UNAVAILABLE, "kein Integrationsweg realisierbar")
+        return TileStatus(tile.id, TileState.UNAVAILABLE, "No supported integration path is available")
     state = TileState.UNKNOWN if tile.unknown_when_unproven else TileState.UNAVAILABLE
-    return TileStatus(tile.id, state, "Backend-Schnittstelle nicht verifiziert")
+    return TileStatus(tile.id, state, "The backend interface is not verified")
 
 
 def tile_statuses(

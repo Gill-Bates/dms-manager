@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Audit_Log service: append-only entries, filtered queries, no secrets (Requirements 26.1 to 26.6).
+"""Audit_Log service: append-only entries, filtered queries, known secret patterns masked (Requirements 26.1 to 26.6).
 
 `AuditLog` binds the `AuditSink` protocol of the services. It writes through the same `Database`
 connection as the action, so inside an open transaction the audit row is part of it and a failing audit
@@ -16,6 +16,7 @@ made by the Apply_Engine, the log stores what it is given.
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -27,19 +28,23 @@ from app.services.ports import Actor, AuditWriteError, PermissionChecker
 
 PERMISSION_AUDIT_VIEW = "audit.view"
 
+_LOG = logging.getLogger(__name__)
 MAX_FIELD_LENGTH = 512
-REDACTED = "[entfernt]"
+REDACTED = "[removed]"
 
-# Secrets that must never reach the log (26.3): password hashes, API-key plaintext, private key blocks and
-# `password=value` style pairs. The services already keep such values out of events; this is the second line.
+# Second line behind the services (26.3): masks password hashes, API keys, private keys and key-value pairs,
+# also quoted or JSON-like. Only known patterns are caught, so producers must still keep secrets out.
 _SECRET_PATTERNS = (
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)", re.DOTALL), REDACTED),
     (re.compile(r"\$(?:1|5|6|2[aby]?|argon2\w*|pbkdf2[\w-]*)\$[^\s\"',;]+"), REDACTED),
     (re.compile(r"pbkdf2_sha256\$[^\s\"',;]+"), REDACTED),
     (re.compile(r"\bdmsk_[A-Za-z0-9_-]{16,}"), REDACTED),
     (
-        re.compile(r"(?i)\b(pass(?:word|wd)?|pwd|secret|token|api[_-]?key)\b(\s*[=:]\s*)[^\s\"',;]+"),
-        rf"\1\2{REDACTED}",
+        re.compile(
+            r"(?i)(([\"']?)\b(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key)\b\2\s*[=:]\s*)"
+            r"(?:\"(?:[^\"\\]|\\.)*(?:\"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s\"',;]+)"
+        ),
+        rf"\1{REDACTED}",
     ),
 )
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -69,12 +74,21 @@ class AuditLog:
         self._repository = AuditLogRepository(database, clock)
 
     def record(self, event: AuditEvent) -> None:
-        """Append one entry; raise AuditWriteError when that is not possible."""
+        """Append one entry and log it at INFO; raise AuditWriteError when it cannot be written."""
         try:
-            self._repository.append(_clean(event))
+            cleaned = _clean(event)
+            self._repository.append(cleaned)
         except (sqlite3.Error, ValueError) as exc:
             message = "the audit entry could not be written"
             raise AuditWriteError(message) from exc
+        _LOG.info(
+            "audit actor=%s action=%s result=%s target=%s ip=%s",
+            cleaned.actor,
+            cleaned.action,
+            cleaned.result,
+            cleaned.target or "-",
+            cleaned.source_ip or "-",
+        )
 
 
 @dataclass(frozen=True)

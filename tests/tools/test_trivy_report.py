@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from trivy_report import EXIT_COVERAGE, EXIT_FINDINGS, main
+from trivy_report import EXIT_CONFIG, EXIT_COVERAGE, EXIT_FINDINGS, main
 
 IMAGE_ID = "sha256:" + "a" * 64
 IMAGE_ARGS = ["--class", "os-pkgs", "--class", "lang-pkgs", "--package", "libc6", "--package", "fastapi"]
@@ -44,7 +44,9 @@ def lock_report() -> dict[str, Any]:
 def run(tmp_path: Path, report: Any, args: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
     path = tmp_path / "report.json"
     path.write_text(report if isinstance(report, str) else json.dumps(report), encoding="utf-8")
-    code = main([str(path), *args])
+    defaults = [] if "--class" in args else ["--class", "lang-pkgs"]
+    defaults += [] if "--package" in args else ["--package", "fastapi"]
+    code = main([str(path), *args, *defaults])
     return code, capsys.readouterr().err
 
 
@@ -63,7 +65,7 @@ def test_covered_clean_lock_report_passes(tmp_path: Path, capsys: pytest.Capture
 
 
 def test_missing_report_fails_as_unproven_coverage(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main([str(tmp_path / "absent.json")]) == EXIT_COVERAGE
+    assert main([str(tmp_path / "absent.json"), "--class", "lang-pkgs", "--package", "fastapi"]) == EXIT_COVERAGE
     assert "cannot read report" in capsys.readouterr().err
 
 
@@ -160,3 +162,13 @@ def test_malformed_vulnerability_list_fails(tmp_path: Path, capsys: pytest.Captu
     report = lock_report()
     report["Results"][0]["Vulnerabilities"] = "none"
     assert run(tmp_path, report, [], capsys)[0] == EXIT_COVERAGE
+
+
+@pytest.mark.parametrize("args", [[], ["--class", "lang-pkgs"], ["--package", "fastapi"]])
+def test_missing_coverage_expectations_are_a_configuration_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(lock_report()), encoding="utf-8")
+    assert main([str(path), *args]) == EXIT_CONFIG
+    assert "configuration" in capsys.readouterr().err

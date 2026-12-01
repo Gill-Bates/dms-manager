@@ -134,7 +134,7 @@ def _validation(request: Request, error: RequestValidationError) -> Response:
         request,
         HTTPStatus.UNPROCESSABLE_ENTITY,
         "validation_error",
-        "Die Anfrage verletzt das Schema.",
+        "The request violates the schema.",
         {"errors": items},
     )
 
@@ -171,7 +171,7 @@ def _permission(request: Request, error: PermissionDeniedError) -> Response:
         request,
         HTTPStatus.FORBIDDEN,
         "forbidden",
-        "Die Berechtigung fehlt; es wurde nichts geändert.",
+        "The permission is missing; nothing was changed.",
         {"permission": error.permission},
     )
 
@@ -180,9 +180,7 @@ def _not_supported(request: Request, error: NotSupportedError) -> Response:
     details: dict[str, Any] = {"simulated": False}
     if error.status is not None:
         details = {"capability": error.status.model_dump(), "simulated": error.status.simulated}
-    response = _respond(
-        request, HTTPStatus.NOT_IMPLEMENTED, "not_supported", f"nicht unterstützt: {error.reason}", details
-    )
+    response = _respond(request, HTTPStatus.NOT_IMPLEMENTED, "not_supported", f"unsupported: {error.reason}", details)
     if details["simulated"]:
         response.headers[SIMULATED_HEADER] = "true"
     return response

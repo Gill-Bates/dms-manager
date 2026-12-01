@@ -8,7 +8,7 @@
 
 The checks reach the network, never DMS: no adapter, no Change_Set and no Desired_State are involved. An
 action needs its own permission and a confirmation, runs directly and is audited with its outcome (26.1).
-Each query is bounded by ``DiagnosticsOptions.timeout`` and reported as "Zeitüberschreitung" when it runs out.
+Each query is bounded by ``DiagnosticsOptions.timeout`` and reported as "timeout" when it runs out.
 """
 
 from __future__ import annotations
@@ -48,18 +48,18 @@ _SPF_TERM = re.compile(
 )
 _DKIM_KEY = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 _DMARC_POLICIES = frozenset({"none", "quarantine", "reject"})
-_MALFORMED = "Eintrag fehlerhaft"
+_MALFORMED = "malformed entry"
 _WORKERS = 4
 _DEADLINE_GRACE_SECONDS = 2.0
-_NO_ANSWER = "keine Antwort innerhalb der Zeitgrenze"
+_NO_ANSWER = "no answer within the time limit"
 
 
 class CheckStatus(StrEnum):
-    CORRECT = "korrekt"
-    DIVERGENT = "abweichend"
-    MISSING = "fehlend"
-    TIMEOUT = "Zeitüberschreitung"
-    UNAVAILABLE = "nicht abfragbar"
+    CORRECT = "correct"
+    DIVERGENT = "mismatch"
+    MISSING = "missing"
+    TIMEOUT = "timeout"
+    UNAVAILABLE = "unavailable"
 
 
 class DiagnosticsError(Exception):
@@ -224,7 +224,7 @@ def evaluate_spf(expected: str | None, texts: Sequence[str]) -> Verdict:
     if not records:
         return CheckStatus.MISSING, expected, None, ""
     if len(records) > 1:
-        return CheckStatus.DIVERGENT, expected, " | ".join(records), "mehrere SPF-Einträge"
+        return CheckStatus.DIVERGENT, expected, " | ".join(records), "multiple SPF records"
     actual = records[0].strip()
     if not _spf_well_formed(actual):
         return CheckStatus.DIVERGENT, expected, actual, _MALFORMED
@@ -238,11 +238,11 @@ def evaluate_dkim(expected: str | None, texts: Sequence[str]) -> Verdict:
     if not records:
         return CheckStatus.MISSING, expected, None, ""
     if len(records) > 1:
-        return CheckStatus.DIVERGENT, expected, " | ".join(records), "mehrere DKIM-Einträge"
+        return CheckStatus.DIVERGENT, expected, " | ".join(records), "multiple DKIM records"
     actual = records[0].strip()
     key = _squash(_tags(actual).get("p", ""))
     if not key:
-        return CheckStatus.DIVERGENT, expected, actual, "Schlüssel leer (widerrufen)"
+        return CheckStatus.DIVERGENT, expected, actual, "key empty (revoked)"
     if not _dkim_well_formed(actual):
         return CheckStatus.DIVERGENT, expected, actual, _MALFORMED
     if expected is None or _squash(_tags(expected).get("p", "")) == key:
@@ -255,11 +255,11 @@ def evaluate_dmarc(expected: str | None, texts: Sequence[str]) -> Verdict:
     if not records:
         return CheckStatus.MISSING, expected, None, ""
     if len(records) > 1:
-        return CheckStatus.DIVERGENT, expected, " | ".join(records), "mehrere DMARC-Einträge"
+        return CheckStatus.DIVERGENT, expected, " | ".join(records), "multiple DMARC records"
     actual = records[0].strip()
     found = _tags(actual)
     if "p" not in found:
-        return CheckStatus.DIVERGENT, expected, actual, "Richtlinie (p) fehlt"
+        return CheckStatus.DIVERGENT, expected, actual, "policy (p) missing"
     if not _dmarc_well_formed(actual):
         return CheckStatus.DIVERGENT, expected, actual, _MALFORMED
     if expected is None:
@@ -274,11 +274,11 @@ def evaluate_certificate(host: str, certificate: CertificateInfo, now: datetime)
     match = hostname_matches(host, certificate.names)
     days = (certificate.not_after - now).days
     if now < certificate.not_before:
-        return CheckStatus.DIVERGENT, days, match, "Zertifikat noch nicht gültig"
+        return CheckStatus.DIVERGENT, days, match, "certificate not yet valid"
     if now > certificate.not_after:
-        return CheckStatus.DIVERGENT, days, match, "Zertifikat abgelaufen"
+        return CheckStatus.DIVERGENT, days, match, "certificate expired"
     if not match:
-        return CheckStatus.DIVERGENT, days, match, "Hostname stimmt nicht überein"
+        return CheckStatus.DIVERGENT, days, match, "hostname does not match"
     return CheckStatus.CORRECT, days, match, ""
 
 
@@ -299,7 +299,7 @@ def _tls_timeout(endpoint: TlsEndpoint) -> TlsCheckItem:
 def _valid_domain(domain: str) -> str:
     name = normalize_host(domain)
     if not name or len(name) > _MAX_NAME_LENGTH or not _HOSTNAME.match(name):
-        raise DiagnosticsError("invalid_domain", "Der Domainname ist ungültig.")
+        raise DiagnosticsError("invalid_domain", "The domain name is invalid.")
     return name
 
 
@@ -314,7 +314,7 @@ class DiagnosticsService:
         name = _valid_domain(domain)
         expected = expectations or DnsExpectations()
         if expected.dkim_selector is not None and not _HOSTNAME.match(expected.dkim_selector.lower()):
-            raise DiagnosticsError("invalid_selector", "Der DKIM-Selektor ist ungültig.")
+            raise DiagnosticsError("invalid_selector", "The DKIM selector is invalid.")
         self._authorize(actor, confirmed=confirmed)
         selector = None if expected.dkim_selector is None else expected.dkim_selector.lower()
         checks: list[tuple[Callable[[], DnsCheckItem], Callable[[], DnsCheckItem]]] = [
@@ -333,7 +333,7 @@ class DiagnosticsService:
     def check_tls(self, actor: Actor, domain: str, endpoints: Sequence[TlsEndpoint], *, confirmed: bool) -> TlsReport:
         name = _valid_domain(domain)
         if not endpoints:
-            raise DiagnosticsError("no_endpoint", "Es ist kein Endpunkt für die TLS-Prüfung angegeben.")
+            raise DiagnosticsError("no_endpoint", "No endpoint is given for the TLS check.")
         for endpoint in endpoints:
             _valid_domain(endpoint.host)
         self._authorize(actor, confirmed=confirmed)
@@ -349,7 +349,7 @@ class DiagnosticsService:
     def _authorize(self, actor: Actor, *, confirmed: bool) -> None:
         self._deps.permissions.require(actor, PERMISSION_OPERATIONAL_ACTION)
         if not confirmed:
-            raise DiagnosticsError("confirmation_required", "Die Diagnose muss bestätigt werden.")
+            raise DiagnosticsError("confirmation_required", "The diagnostic must be confirmed.")
 
     def _run[T](self, checks: Sequence[tuple[Callable[[], T], Callable[[], T]]]) -> list[T]:
         """Parallel, so one slow query does not add its limit to the next; a check past the deadline times out."""
@@ -395,7 +395,7 @@ class DiagnosticsService:
     def _dkim(self, domain: str, expected: DnsExpectations) -> DnsCheckItem:
         if expected.dkim_selector is None:
             return DnsCheckItem(
-                "DKIM", domain, CheckStatus.UNAVAILABLE, expected.dkim_record, None, "kein Selektor angegeben"
+                "DKIM", domain, CheckStatus.UNAVAILABLE, expected.dkim_record, None, "no selector given"
             )
         return self._txt(
             "DKIM", f"{expected.dkim_selector.lower()}._domainkey.{domain}", expected.dkim_record, evaluate_dkim
@@ -421,9 +421,7 @@ class DiagnosticsService:
         except DnsTimeoutError:
             return DnsCheckItem(record, name, CheckStatus.TIMEOUT, expected, None, _NO_ANSWER)
         except DnsQueryError as error:
-            return DnsCheckItem(
-                record, name, CheckStatus.UNAVAILABLE, expected, None, f"Abfrage fehlgeschlagen: {error}"
-            )
+            return DnsCheckItem(record, name, CheckStatus.UNAVAILABLE, expected, None, f"Query failed: {error}")
         return DnsCheckItem(record, name, status, expected_text, actual_text, detail)
 
     def _tls(self, endpoint: TlsEndpoint) -> TlsCheckItem:
@@ -438,7 +436,7 @@ class DiagnosticsService:
                 host,
                 endpoint.port,
                 CheckStatus.UNAVAILABLE,
-                detail=f"Verbindung fehlgeschlagen: {error}",
+                detail=f"Connection failed: {error}",
             )
         status, days, match, detail = evaluate_certificate(host, certificate, self._options.now())
         return TlsCheckItem(endpoint.service, host, endpoint.port, status, certificate.not_after, days, match, detail)

@@ -3,28 +3,27 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// Widths 360 to 1920 px without horizontal scrolling, the mobile navigation, light and dark mode and
-// the 4.5:1 text contrast in both themes (Requirements 31.4, 31.5, 31.6, 49.1, 49.6).
-import { expect, test } from "./fixtures.mjs";
-import { VIEWS, WIDTHS, overflowsHorizontally, setTheme } from "./support.mjs";
+// The mobile navigation, the data table as a deliberate scroll region, the theme choice (DMS-THEME-001 to 006) and
+// the tiered contrast of text, icons and control boundaries (DMS-A11Y-001, DMS-COLOR-002) in both themes.
+import { measureControlBoundaries, themeSnapshot } from "./a11y-measure.mjs";
+import { expect, isolatedTest as test } from "./fixtures.mjs";
+import { animationsSettled, expectContrastTiers, layoutIssues, overflowsHorizontally, resetTheme, setTheme } from "./support.mjs";
 
 const HEIGHT = 900;
-const MIN_TEXT_CONTRAST = 4.5;
-const NARROW = 360;
-
-for (const width of WIDTHS) {
-	test(`no view scrolls sideways at ${width} px`, async ({ page }) => {
-		await page.setViewportSize({ width, height: HEIGHT });
-		for (const [title, href] of VIEWS) {
-			await test.step(title, async () => {
-				await page.goto(href);
-				await expect(page.locator("main#main-content")).toBeVisible();
-				await expect.poll(() => overflowsHorizontally(page), { message: `${title} at ${width} px` }).toBe(false);
-			});
-		}
+const CONTRAST_PAGES = ["/ui/dashboard", "/ui/mailboxes", "/ui/changes", "/ui/system"];
+const BOUNDARY_PAGES = ["/ui/mailboxes/new", "/ui/aliases", "/ui/domains"];
+// Semantic roles of DESIGN.md section 3.5 that every theme must define.
+const SEMANTIC_TOKENS = ["--color-canvas", "--color-surface", "--color-text", "--color-text-muted", "--color-divider", "--color-border", "--color-action-primary-bg", "--color-focus", "--color-success-bg", "--color-success-fg", "--color-warning-bg", "--color-warning-fg", "--color-danger-bg", "--color-danger-fg", "--color-info-bg", "--color-info-fg", "--color-neutral-bg", "--color-neutral-fg"];
+const luminanceOf = (color) => {
+	const [red, green, blue] = color.match(/[\d.]+/g).slice(0, 3).map((channel) => {
+		const unit = Number(channel) / 255;
+		return unit <= 0.03928 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
 	});
-}
-
+	return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+};
+const snapshotOf = (page) => page.evaluate(themeSnapshot);
+// Page-level sideways scrolling at 320 to 1920 px is judged for every view by responsive-matrix.spec.mjs (clipping and overlap included).
+const NARROW = 360;
 test("the navigation collapses behind a button on narrow screens", async ({ page }) => {
 	await page.setViewportSize({ width: NARROW, height: HEIGHT });
 	await page.goto("/ui/domains");
@@ -48,6 +47,40 @@ test("the navigation is permanent on wide screens", async ({ page }) => {
 	await expect(page.locator("nav.app-nav")).toBeVisible();
 });
 
+// DMS-SHELL-004: the navigation collapses at 48rem (768 px) and narrower, so 767 and 768 are narrow and 769 is wide.
+for (const [width, collapsed] of [[767, true], [768, true], [769, false]]) {
+	test(`the navigation ${collapsed ? "collapses" : "is permanent"} at ${width} px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: HEIGHT });
+		await page.goto("/ui/domains");
+		await expect(page.locator("[data-nav-toggle]")).toBeVisible({ visible: collapsed });
+		await expect(page.locator("nav.app-nav")).toBeVisible({ visible: !collapsed });
+		expect(await overflowsHorizontally(page)).toBe(false);
+	});
+}
+test("resizing the open page across the breakpoint keeps the navigation reachable", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: HEIGHT });
+	await page.goto("/ui/domains");
+	const toggle = page.locator("[data-nav-toggle]");
+	const navigation = page.locator("nav.app-nav");
+	await expect(navigation).toBeVisible();
+	await page.setViewportSize({ width: 360, height: HEIGHT });
+	await expect(toggle).toBeVisible();
+	await expect(navigation).toBeHidden();
+	await toggle.click();
+	await expect(navigation).toBeVisible();
+	await page.setViewportSize({ width: 1280, height: HEIGHT });
+	await expect(toggle).toBeHidden();
+	await expect(navigation).toBeVisible();
+	await navigation.locator('a[href="/ui/mailboxes"]').click();
+	await expect(page).toHaveURL(/\/ui\/mailboxes$/);
+	await page.setViewportSize({ width: 360, height: HEIGHT });
+	await expect(toggle).toBeVisible();
+	await expect(navigation).toBeHidden();
+	await toggle.click();
+	await navigation.locator('a[href="/ui/domains"]').click();
+	await expect(page).toHaveURL(/\/ui\/domains$/);
+	expect(await overflowsHorizontally(page)).toBe(false);
+});
 test("tables stay inside their container instead of widening the page", async ({ page }) => {
 	await page.setViewportSize({ width: NARROW, height: HEIGHT });
 	await page.goto("/ui/mailboxes");
@@ -57,83 +90,117 @@ test("tables stay inside their container instead of widening the page", async ({
 	expect(scrolls).toBe(true);
 	expect(await overflowsHorizontally(page)).toBe(false);
 });
+test("a data table that scrolls sideways is a named, keyboard reachable region whose last column can be reached", async ({ page }) => {
+	await page.setViewportSize({ width: 320, height: HEIGHT });
+	await page.goto("/ui/mailboxes");
+	await expect(page.locator(".table-wrap").first()).toBeVisible();
+	const { lines, regions } = await layoutIssues(page, { label: "mailboxes table (320 px)" });
+	expect(lines, lines.join("\n")).toEqual([]);
+	const table = regions.find((region) => region.selector.includes("table-wrap"));
+	expect(table, `scroll regions: ${regions.map((region) => region.selector).join(", ")}`).toMatchObject({ named: true, tabbable: true, reachable: true, inViewport: true });
+});
 
 test.describe("themes", () => {
-	test("the selection switches the theme and survives a reload", async ({ page }) => {
-		await page.goto("/ui/domains");
-		await setTheme(page, "dark");
-		const dark = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-		await setTheme(page, "light");
-		const light = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-		expect(light).not.toBe(dark);
-		await setTheme(page, "dark");
-		await page.reload();
-		await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-		await expect(page.locator("html")).toHaveAttribute("data-bs-theme", "dark");
+	test.afterEach(async ({ page }) => {
+		await resetTheme(page);
 	});
 
-	test("the system setting follows the operating system", async ({ page }) => {
-		await page.emulateMedia({ colorScheme: "dark" });
+	/** The state a theme must reach: scheme, derived Bootstrap value and the body painted from the semantic tokens. */
+	async function expectRendered(page, theme) {
+		await expect
+			.poll(async () => {
+				const state = await snapshotOf(page);
+				return [state.scheme, state.derived, state.canvas === state.tokens["--color-canvas"], state.text === state.tokens["--color-text"]];
+			})
+			.toEqual([theme, theme, true, true]);
+		return snapshotOf(page);
+	}
+
+	test("the toggle selects light and dark with defined semantic values, and the choice survives a reload", async ({ page }) => {
 		await page.goto("/ui/domains");
-		await setTheme(page, "system");
-		await expect.poll(() => page.evaluate(() => document.documentElement.dataset.bsTheme)).toBe("dark");
+		const states = {};
+		for (const theme of ["light", "dark"]) {
+			await setTheme(page, theme);
+			states[theme] = await expectRendered(page, theme);
+			for (const name of SEMANTIC_TOKENS) {
+				expect(states[theme].tokens[name], `${theme}: ${name}`).toBeTruthy();
+			}
+		}
+		// Polarity, not mere difference: the page is lighter than its text in light and darker in dark.
+		expect(luminanceOf(states.light.canvas)).toBeGreaterThan(luminanceOf(states.light.text));
+		expect(luminanceOf(states.dark.canvas)).toBeLessThan(luminanceOf(states.dark.text));
+		expect(Object.keys(states.dark.tokens)).toEqual(Object.keys(states.light.tokens));
+		for (const name of ["--color-canvas", "--color-surface", "--color-text"]) {
+			expect(states.dark.tokens[name], name).not.toBe(states.light.tokens[name]);
+		}
+		await page.reload();
+		await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+		await expect.poll(async () => (await snapshotOf(page)).tokens).toEqual(states.dark.tokens);
+		expect((await expectRendered(page, "dark")).derived).toBe("dark");
+	});
+
+	test("the system choice resolves the same values as the explicit themes and follows the operating system live", async ({ page }) => {
 		await page.emulateMedia({ colorScheme: "light" });
-		await expect.poll(() => page.evaluate(() => document.documentElement.dataset.bsTheme)).toBe("light");
+		await page.goto("/ui/domains");
+		await setTheme(page, "dark");
+		const dark = await expectRendered(page, "dark");
+		await setTheme(page, "light");
+		const light = await expectRendered(page, "light");
+		expect(dark.tokens).not.toEqual(light.tokens);
+
+		await page.emulateMedia({ colorScheme: "dark" });
+		await setTheme(page, "system");
+		await expect(page.locator("html")).toHaveAttribute("data-theme", "system");
+		await expect.poll(async () => (await snapshotOf(page)).tokens).toEqual(dark.tokens);
+		const systemDark = await expectRendered(page, "dark");
+		expect(systemDark.choice).toBe("system");
+
+		// The preference changes while the page stays open: no reload, no new choice.
+		await page.emulateMedia({ colorScheme: "light" });
+		await expect.poll(async () => (await snapshotOf(page)).tokens).toEqual(light.tokens);
+		const systemLight = await expectRendered(page, "light");
+		expect(systemLight.choice).toBe("system");
+		await page.emulateMedia({ colorScheme: "dark" });
+		await expect.poll(async () => (await snapshotOf(page)).tokens).toEqual(dark.tokens);
+	});
+
+	test("without a stored choice the system theme applies, and the signed-out toggle persists its choice", async ({ newContext }) => {
+		const context = await newContext({ storageState: { cookies: [], origins: [] }, colorScheme: "dark" });
+		const page = await context.newPage();
+		try {
+			await page.goto("/ui/login");
+			await expect(page.locator("html")).toHaveAttribute("data-theme", "system");
+			expect((await expectRendered(page, "dark")).choice).toBe("system");
+			await setTheme(page, "light");
+			await expectRendered(page, "light");
+			await page.reload();
+			await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+			await expectRendered(page, "light");
+		} finally {
+			await context.close();
+		}
 	});
 
 	for (const theme of ["light", "dark"]) {
-		test(`text keeps a contrast of at least 4.5:1 in the ${theme} theme`, async ({ page }) => {
+		test(`text, icons and control boundaries keep their WCAG contrast tier in the ${theme} theme`, async ({ page }) => {
 			await page.goto("/ui/dashboard");
 			await setTheme(page, theme);
-			for (const href of ["/ui/dashboard", "/ui/mailboxes", "/ui/changes", "/ui/system"]) {
+			await expectRendered(page, theme);
+			for (const href of CONTRAST_PAGES) {
 				await page.goto(href);
-				const worst = await page.evaluate(measureContrast);
-				expect(worst.ratio, `${href}: ${worst.selector} "${worst.text}"`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+				await animationsSettled(page);
+				await expectContrastTiers(page, "body", `${href} (${theme})`);
 			}
+			// Decorative dividers and card frames carry no information and have no contrast demand (DMS-COLOR-002);
+			// only functional control boundaries do.
+			let measured = 0;
+			for (const href of BOUNDARY_PAGES) {
+				await page.goto(href);
+				const boundaries = await page.evaluate(measureControlBoundaries);
+				measured += boundaries.measured;
+				expect(boundaries.findings, `${href}: control boundaries below 3:1`).toEqual([]);
+			}
+			expect(measured, "no control boundary was measured").toBeGreaterThan(0);
 		});
 	}
 });
-
-/** The lowest text contrast of the visible text elements of the page; runs in the browser. */
-function measureContrast() {
-	const parse = (value) => {
-		const parts = value.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0, 0];
-		return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
-	};
-	const luminance = ({ r, g, b }) => {
-		const [red, green, blue] = [r, g, b].map((channel) => {
-			const unit = channel / 255;
-			return unit <= 0.03928 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
-		});
-		return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-	};
-	const background = (element) => {
-		for (let node = element; node; node = node.parentElement) {
-			const color = parse(getComputedStyle(node).backgroundColor);
-			if (color.a > 0.99) {
-				return color;
-			}
-		}
-		return { r: 255, g: 255, b: 255, a: 1 };
-	};
-	let worst = { ratio: Infinity, selector: "", text: "" };
-	const candidates = document.querySelectorAll(
-		"h1, h2, h3, p, a, th, td, label, button, summary, dt, dd, .ui-status, .tile-value, .tile-caption, li",
-	);
-	for (const element of candidates) {
-		const hasText = [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim());
-		const box = element.getBoundingClientRect();
-		const style = getComputedStyle(element);
-		const clipped = box.width <= 1 || box.height <= 1 || style.clipPath !== "none";
-		if (!hasText || clipped || style.visibility === "hidden" || element.disabled) {
-			continue;
-		}
-		const lighter = Math.max(luminance(parse(style.color)), luminance(background(element)));
-		const darker = Math.min(luminance(parse(style.color)), luminance(background(element)));
-		const ratio = (lighter + 0.05) / (darker + 0.05);
-		if (ratio < worst.ratio) {
-			worst = { ratio, selector: element.tagName.toLowerCase() + (element.className ? `.${element.className}` : ""), text: element.textContent.trim().slice(0, 40) };
-		}
-	}
-	return worst;
-}

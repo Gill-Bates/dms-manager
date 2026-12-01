@@ -17,6 +17,19 @@ from .base import ADDRESS_FIELD, Entry, LineFormat
 # The format `setquota` accepts in DMS: a number with unit B, k, M, G or T, or 0.
 _FIELDS = 2
 QUOTA_PATTERN = re.compile(r"^(0|[0-9]+[BkMGT])$", re.ASCII)
+_QUOTA_UNITS = {"B": 1, "k": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
+
+
+def quota_text(limit: int) -> str:
+    """Return the DMS quota text for a byte limit (`0` means no limit)."""
+    return "0" if limit == 0 else f"{limit}B"
+
+
+def quota_bytes(text: str) -> int | None:
+    """Return the byte limit of a DMS quota text, or None when the text is not a valid quota."""
+    if not QUOTA_PATTERN.fullmatch(text):
+        return None
+    return 0 if text == "0" else int(text[:-1]) * _QUOTA_UNITS[text[-1]]
 
 
 @dataclass(frozen=True)

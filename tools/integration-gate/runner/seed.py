@@ -9,6 +9,7 @@
 import os
 import sys
 from pathlib import Path
+from uuid import UUID
 
 RUNNER_UID = 2000
 MANAGED_FILES = (
@@ -19,9 +20,20 @@ MANAGED_FILES = (
 )
 # DMS shuts down without any account; "!" is not a valid hash, so nobody can log in.
 SEED_ACCOUNT = "gate-seed@example.test|{SHA512-CRYPT}!\n"
+_INVALID_CREDENTIAL_MESSAGE = "Rspamd controller credential must use the canonical UUIDv4 format."
+_UUID_VERSION = 4
 
 
 def seed(config_dir: Path) -> None:
+    password = os.environ.get("GATE_RSPAMD_PASSWORD", "")
+    if password:
+        try:
+            parsed_password = UUID(password)
+        except ValueError:
+            raise ValueError(_INVALID_CREDENTIAL_MESSAGE) from None
+        if str(parsed_password) != password or parsed_password.version != _UUID_VERSION:
+            raise ValueError(_INVALID_CREDENTIAL_MESSAGE)
+
     managed = config_dir / "managed"
     config_dir.chmod(0o755)
     for name in MANAGED_FILES:
@@ -32,7 +44,6 @@ def seed(config_dir: Path) -> None:
         (config_dir / name).symlink_to(Path("managed") / name)
         os.chown(target, RUNNER_UID, RUNNER_UID)
     # Outside managed/, so the runner cannot change the controller settings.
-    password = os.environ.get("GATE_RSPAMD_PASSWORD", "")
     if password:
         overrides = config_dir / "rspamd" / "override.d"
         overrides.mkdir(parents=True)

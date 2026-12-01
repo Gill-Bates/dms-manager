@@ -22,16 +22,16 @@ _SECRET_PATTERNS = (
 
 
 class Status(StrEnum):
-    SUCCEEDED = "erfolgreich"
-    FAILED = "fehlgeschlagen"
-    UNSUPPORTED = "nicht unterstützt"
-    TIMEOUT = "Zeitüberschreitung"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    UNSUPPORTED = "unsupported"
+    TIMEOUT = "timeout"
 
 
 class Evidence(StrEnum):
-    PROVEN = "nachgewiesen"
-    UNVERIFIED = "nicht verifiziert"
-    INFEASIBLE = "nicht realisierbar"
+    PROVEN = "verified"
+    UNVERIFIED = "unverified"
+    INFEASIBLE = "not_feasible"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -39,8 +39,8 @@ class OperationResult:
     """Result of one operation or variant.
 
     Raises:
-        ValueError: "nachgewiesen" without success and a runner observation, or
-            "nicht realisierbar" without a cause.
+        ValueError: "verified" without success and a runner observation, or
+            "not_feasible" without a cause.
     """
 
     operation: str

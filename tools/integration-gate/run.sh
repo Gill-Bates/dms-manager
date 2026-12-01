@@ -11,6 +11,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE=()
 CHILD_PID=""
 ADMIN_PID=""
+ACTION_KNOWN=1
 HOST_DIR=""
 
 function usage() {
@@ -63,57 +64,71 @@ function main() {
     run_step "${COMPOSE[@]}" run --rm -T --no-deps runner
 }
 
-# Requests are empty files in managed/; only the fixed names below are ever acted on.
-# DMS mounts managed/ read-only, so the host side removes or renames them.
+# Requests are empty files named .gate-req-<id>-<action> in managed/; only the fixed actions below
+# are ever run. DMS mounts managed/ read-only, so the host side renames and answers them.
 function serve_external_requests() {
-    local stop=0 request name
+    local stop=0 request
     trap 'stop=1' TERM
     while (( ! stop )); do
         for request in "$HOST_DIR"/managed/.gate-req-*; do
             [[ -e "$request" ]] || continue
-            name="${request##*/}"
-            case "$name" in
-            .gate-req-add-append) in_dms "$name" dms_setup_account add ext-append@external.example.test ;;
-            .gate-req-add-concurrent) in_dms "$name" dms_setup_account add ext-concurrent@external.example.test ;;
-            .gate-req-update) in_dms "$name" dms_setup_account update ext-update@external.example.test ;;
-            .gate-req-check-hooks) in_dms "$name" dms_check_hooks ;;
-            .gate-req-check-links) in_dms "$name" dms_check_links ;;
-            .gate-req-check-readonly) in_dms "$name" dms_check_readonly ;;
-            .gate-req-symlink-blocked) in_dms "$name" dms_symlink_blocked ;;
-            .gate-req-read-sample) in_dms "$name" dms_read_sample ;;
-            .gate-req-host-append) finish "$name" host_append ;;
-            .gate-req-plant-canary) in_dms "$name" dms_plant_canary ;;
-            .gate-req-canary-modified) in_dms "$name" dms_canary_modified ;;
-            .gate-req-rspamd-unpublished) finish "$name" rspamd_unpublished ;;
-            .gate-req-rotate-logs) in_dms "$name" dms_rotate_logs ;;
-            .gate-req-restart) finish "$name" restart_dms ;;
-            .gate-req-recreate) finish "$name" recreate_dms 10240000 ;;
-            .gate-req-recreate-setting) finish "$name" recreate_dms 20480000 ;;
-            *) rm -f "$request" ;;
-            esac
+            handle_request "${request##*/}"
         done
         sleep 0.5
     done
 }
-# Removing the request reports success, .gate-fail-* failure.
-function finish() {
-    local request="$1"
-    shift
-    if "$@" >/dev/null; then
-        rm -f "$HOST_DIR/managed/$request"
-    else
-        mv -T "$HOST_DIR/managed/$request" "$HOST_DIR/managed/${request/req/fail}"
+# The rename claims the request atomically: a request the runner withdrew after its timeout can
+# no longer be claimed and is never run. Every claimed request gets exactly one answer file.
+function handle_request() {
+    local name="$1" id action managed="$HOST_DIR/managed" answer=fail
+    if [[ ! "$name" =~ ^\.gate-req-([0-9a-f]{32})-([a-z-]+)$ ]]; then
+        rm -f "$managed/$name"
+        return 0
     fi
+    id="${BASH_REMATCH[1]}" action="${BASH_REMATCH[2]}"
+    mv -T "$managed/$name" "$managed/.gate-run-$id" 2>/dev/null || return 0
+    ACTION_KNOWN=1
+    if run_action "$action"; then
+        answer=ok
+    elif (( ! ACTION_KNOWN )); then
+        answer=unknown
+    fi
+    : >"$managed/.gate-$answer-$id"
+    rm -f "$managed/.gate-run-$id"
+}
+# Returns the status of the action; unknown names set ACTION_KNOWN=0.
+function run_action() {
+    case "$1" in
+    add-append) in_dms dms_setup_account add ext-append@external.example.test ;;
+    add-concurrent) in_dms dms_setup_account add ext-concurrent@external.example.test ;;
+    update) in_dms dms_setup_account update ext-update@external.example.test ;;
+    check-hooks) in_dms dms_check_hooks ;;
+    check-links) in_dms dms_check_links ;;
+    check-readonly) in_dms dms_check_readonly ;;
+    symlink-blocked) in_dms dms_symlink_blocked ;;
+    read-sample) in_dms dms_read_sample ;;
+    host-append) host_append >/dev/null ;;
+    plant-canary) in_dms dms_plant_canary ;;
+    canary-modified) in_dms dms_canary_modified ;;
+    rspamd-unpublished) rspamd_unpublished >/dev/null ;;
+    rotate-logs) in_dms dms_rotate_logs ;;
+    restart) restart_dms >/dev/null ;;
+    recreate) recreate_dms 10240000 >/dev/null ;;
+    recreate-setting) recreate_dms 20480000 >/dev/null ;;
+    *)
+        ACTION_KNOWN=0
+        return 1
+        ;;
+    esac
 }
 # Runs the named function inside DMS as root.
 function in_dms() {
-    local request="$1" definition call
-    shift
+    local definition call
     definition="$(declare -f "$1")" || definition=""
     printf -v call '%q ' "$@"
-    finish "$request" "${COMPOSE[@]}" exec -T dms bash -c "$definition
+    "${COMPOSE[@]}" exec -T dms bash -c "$definition
 cd /
-$call"
+$call" >/dev/null
 }
 function host_append() {
     printf '%s\n' 'ext-host@external.example.test|{SHA512-CRYPT}!' >>"$HOST_DIR/managed/postfix-accounts.cf"

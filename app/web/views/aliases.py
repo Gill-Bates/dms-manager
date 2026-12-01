@@ -12,23 +12,29 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
 from app.schemas.domain import AliasKind
-from app.settings.registry import KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS
-from app.web.support import Ctx, attempt, first, form_values, fragment, open_items, page, read_view, stage_value
+from app.settings.registry import KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS, logical_key
+from app.web.support import Ctx, FormValues, attempt, first, fragment, open_items, page, read_view, stage_value
 
 router = APIRouter()
 BODY = "web/aliases_body.html"
 _SPLIT = re.compile(r"[\s,;]+")
-_KEYS = {AliasKind.REGEX.value: KEY_REGEX_ALIAS_TARGETS, "other": KEY_ALIAS_TARGETS}
-_PLACEHOLDERS = {AliasKind.REGEX.value: "<pattern>", "other": "<alias>"}
+_KEYS = {
+    AliasKind.ADDRESS.value: KEY_ALIAS_TARGETS,
+    AliasKind.CATCH_ALL.value: KEY_ALIAS_TARGETS,
+    AliasKind.REGEX.value: KEY_REGEX_ALIAS_TARGETS,
+}
 
 
 def _key(kind: str, source: str) -> str:
-    group = AliasKind.REGEX.value if kind == AliasKind.REGEX.value else "other"
-    return _KEYS[group].replace(_PLACEHOLDERS[group], source)
+    template = _KEYS.get(kind)
+    if template is None:
+        message = "Unknown alias type."
+        raise ValueError(message)
+    return logical_key(template, source)
 
 
 def _context(ctx: Ctx) -> dict[str, Any]:
@@ -60,8 +66,7 @@ def _answer(ctx: Ctx, work: Callable[[], str]) -> HTMLResponse:
 
 
 @router.post("/aliases/set")
-async def set_alias(request: Request, ctx: Ctx) -> HTMLResponse:
-    values = await form_values(request)
+def set_alias(ctx: Ctx, values: FormValues) -> HTMLResponse:
     source = first(values, "source")
     kind = first(values, "kind")
 
@@ -77,8 +82,7 @@ async def set_alias(request: Request, ctx: Ctx) -> HTMLResponse:
 
 
 @router.post("/aliases/remove")
-async def remove(request: Request, ctx: Ctx) -> HTMLResponse:
-    values = await form_values(request)
+def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
     source = first(values, "source")
 
     def work() -> str:

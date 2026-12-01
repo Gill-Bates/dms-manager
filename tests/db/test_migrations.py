@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
@@ -16,15 +17,16 @@ import pytest
 from app.db.sqlite.connection import Database
 from app.db.sqlite.migrations import (
     MIGRATIONS,
+    PRE_BASELINE_LEDGER_NAMES,
     SCHEMA_VERSION,
     Migration,
     MigrationError,
     current_version,
     migrate,
 )
-from app.db.sqlite.repositories import UserRepository
 from app.db.sqlite.schema import APPEND_ONLY_TABLES
 from app.security.crypto import EncryptionKey, KeyRing, generate_key_text
+from app.services import backup as backup_module
 from app.services.backup import ARTIFACT_SUFFIX, BackupConfig, BackupError, BackupService, read_header
 
 FIRST = Migration(1, "create_notes", "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);")
@@ -41,6 +43,10 @@ def test_fresh_database_gets_the_current_schema(raw_database: Database, backup_s
     report = migrate(raw_database, backup_service)
     assert report.applied == tuple(m.label for m in MIGRATIONS)
     assert report.backup is None  # nothing to back up before the first schema
+    assert SCHEMA_VERSION == 1
+    assert [(row["version"], row["name"]) for row in raw_database.query_all("SELECT * FROM schema_migrations")] == [
+        (1, "baseline")
+    ]
     assert current_version(raw_database) == SCHEMA_VERSION
     assert {
         "app_users",
@@ -54,16 +60,16 @@ def test_fresh_database_gets_the_current_schema(raw_database: Database, backup_s
     assert migrate(raw_database, backup_service).applied == ()
 
 
-def test_user_theme_migration_preserves_existing_users_and_database_integrity(
+def test_upgrade_keeps_existing_data_and_database_integrity(
     raw_database: Database, backup_service: BackupService
 ) -> None:
-    migrate(raw_database, backup_service, MIGRATIONS[:-1])
-    user_id = UserRepository(raw_database).create("existing", "hash", "readonly")
+    migrate(raw_database, backup_service, (FIRST,))
+    raw_database.execute("INSERT INTO notes (body) VALUES (?)", (MARKER,))
 
-    report = migrate(raw_database, backup_service)
+    report = migrate(raw_database, backup_service, (FIRST, SECOND))
 
-    assert report.applied == (MIGRATIONS[-1].label,)
-    assert UserRepository(raw_database).get(user_id)["name"] == "existing"
+    assert report.applied == (SECOND.label,)
+    assert raw_database.query_one("SELECT body FROM notes")["body"] == MARKER
     assert raw_database.query_all("PRAGMA foreign_key_check") == []
     assert raw_database.query_one("PRAGMA integrity_check")[0] == "ok"
 
@@ -86,11 +92,18 @@ def test_encrypted_backup_is_written_before_a_pending_migration(
 
 
 def test_the_pre_migration_backup_restores_the_data_and_the_version_before_the_migration(
-    raw_database: Database, backup_service: BackupService, keyring: KeyRing, tmp_path: Path
+    raw_database: Database,
+    backup_service: BackupService,
+    keyring: KeyRing,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     migrate(raw_database, backup_service, (FIRST,))
     raw_database.execute("INSERT INTO notes (body) VALUES (?)", (MARKER,))
     report = migrate(raw_database, backup_service, (FIRST, SECOND))
+    # A restore accepts only the shipped baseline, so the synthetic history stands in for it.
+    monkeypatch.setattr(backup_module, "MIGRATIONS", (FIRST,))
+    monkeypatch.setattr(backup_module, "SCHEMA_VERSION", FIRST.version)
     assert report.backup is not None
     assert current_version(raw_database) == SECOND.version
 
@@ -252,7 +265,7 @@ def _insert_sample_row(database: Database, table: str) -> None:
     }
     if table == "execution_journals":
         database.execute(
-            "INSERT INTO change_sets (creator, created_at, updated_at, status) VALUES ('admin', ?, ?, 'vorgemerkt')",
+            "INSERT INTO change_sets (creator, created_at, updated_at, status) VALUES ('admin', ?, ?, 'staged')",
             (now, now),
         )
     sql, params = statements[table]
@@ -265,3 +278,58 @@ def test_a_gap_in_the_ledger_is_detected(raw_database: Database, backup_service:
 
     with pytest.raises(MigrationError, match="differs"):
         migrate(raw_database, backup_service, (FIRST, SECOND))
+
+
+@pytest.mark.parametrize("name", sorted(PRE_BASELINE_LEDGER_NAMES))
+def test_a_pre_baseline_development_database_is_refused_and_left_unchanged(
+    raw_database: Database, backup_service: BackupService, backup_dir: Path, name: str
+) -> None:
+    raw_database.execute(
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+        "checksum TEXT NOT NULL, applied_at TEXT NOT NULL)"
+    )
+    raw_database.execute("INSERT INTO schema_migrations VALUES (1, ?, 'old', 'then')", (name,))
+    raw_database.execute("INSERT INTO schema_migrations VALUES (8, 'english_status_values', 'old', 'then')")
+
+    with pytest.raises(MigrationError, match="pre-baseline development database"):
+        migrate(raw_database, backup_service)
+
+    assert [row["version"] for row in raw_database.query_all("SELECT version FROM schema_migrations")] == [1, 8]
+    assert _tables(raw_database) == {"schema_migrations"}
+    assert not list(backup_dir.glob(f"*{ARTIFACT_SUFFIX}")) if backup_dir.exists() else True
+
+
+def test_the_baseline_cannot_be_edited_silently_once_applied(
+    raw_database: Database, backup_service: BackupService
+) -> None:
+    migrate(raw_database, backup_service)
+    raw_database.execute("UPDATE schema_migrations SET checksum = 'edited'")
+
+    with pytest.raises(MigrationError, match="differs"):
+        migrate(raw_database, backup_service)
+
+
+def test_migrations_of_two_databases_on_one_file_run_one_after_the_other(
+    tmp_path: Path, backup_service: BackupService
+) -> None:
+    first = Database(tmp_path / "shared.db")
+    second = Database(tmp_path / "shared.db")
+    try:
+        with first.maintenance_lock():
+            released = threading.Event()
+            result: list[tuple[str, ...]] = []
+
+            def run() -> None:
+                result.append(migrate(second, backup_service, (FIRST,)).applied)
+                released.set()
+
+            worker = threading.Thread(target=run)
+            worker.start()
+            assert not released.wait(0.3)
+            migrate_inside = migrate(first, backup_service, (FIRST,))
+        worker.join(timeout=10)
+        assert migrate_inside.applied == (FIRST.label,)
+        assert result == [()]
+    finally:
+        first.close()
+        second.close()

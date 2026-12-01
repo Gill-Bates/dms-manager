@@ -6,23 +6,31 @@
 // The specs' `test`: every page of the context records uncaught page errors, console errors, CSP violations,
 // crashes, HTTP 4xx/5xx responses and failed requests, and the test fails at teardown when any occurred.
 // A deliberate negative case declares exactly what it provokes through the `allow` fixture.
+// `newContext` gives a manually created context the same diagnostics; `isolatedTest` gives each worker its own server and session.
+import { spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { test as base } from "@playwright/test";
-export { expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { resetServerState, serverEnv, signIn, useOwnServer } from "./support.mjs";
+export { expect };
 
 const REPORT = "__dmsReportCsp";
 // Resource and htmx status logs repeat what the response and requestfailed events already record per URL.
 const RESOURCE_LOG = /^(Failed to load resource:|Response Status Error Code \d{3}\b)/;
 
-// The live-update stream stays open for the page's life; leaving the page aborts it by design.
-const ABORTABLE_STREAM = "/ui/events";
+// The live-update stream stays open for the page's life and the favicon loads in the background;
+// leaving the page aborts both by design.
+const ABORTABLE_PATHS = new Set(["/ui/events", "/static/img/favicon.svg"]);
+const ABORT_TEXTS = new Set(["net::ERR_ABORTED", "NS_BINDING_ABORTED", "Load request cancelled"]);
 
 function requireUrlPart(urlPart) {
 	if (typeof urlPart !== "string" || !urlPart) throw new Error("allow: a non-empty URL part is required");
 	return urlPart;
 }
 
-function attachPage(page, state) {
+function attachPage(page, state, scope) {
 	const guard = (handler) => (...args) => {
+		if (scope.closing) return;
 		try {
 			handler(...args);
 		} catch (error) {
@@ -43,15 +51,47 @@ function attachPage(page, state) {
 	page.on("requestfailed", guard((request) => {
 		const url = request.url();
 		const errorText = request.failure()?.errorText ?? "unknown";
-		if (errorText === "net::ERR_ABORTED" && new URL(url).pathname === ABORTABLE_STREAM) return;
+		if (ABORT_TEXTS.has(errorText) && ABORTABLE_PATHS.has(new URL(url).pathname)) return;
 		if (state.failures.some((urlPart) => url.includes(urlPart))) return;
 		state.problems.push(`request failed: ${request.method()} ${url} (${errorText})`);
 	}));
 }
 
+/** Reports CSP violations and page problems of every page of a context to the test's diagnostics. */
+async function instrument(context, diagnostics) {
+	// Playwright captures a temporary screenshot when a context closes; WebKit injects an inline stylesheet for it that the page CSP refuses.
+	const scope = { closing: false };
+	const close = context.close.bind(context);
+	context.close = (options) => {
+		scope.closing = true;
+		return close(options);
+	};
+	// A binding reaches Node at once, so a violation survives the navigation that follows it.
+	await context.exposeFunction(REPORT, (text) => {
+		if (!scope.closing) diagnostics.problems.push(`csp: ${text}`);
+	});
+	await context.addInitScript((name) => {
+		document.addEventListener("securitypolicyviolation", (event) => {
+			window[name](`${event.effectiveDirective} ${event.blockedURI}`);
+		});
+	}, REPORT);
+	context.on("page", (page) => attachPage(page, diagnostics, scope));
+	for (const page of context.pages()) attachPage(page, diagnostics, scope);
+}
 export const test = base.extend({
+	// A spec that changes server state declares `test.use({ pristine: true })`: every test then starts from the baseline of the server.
+	pristine: [false, { option: true }],
+	resetState: [async ({ pristine, request }, use) => {
+		if (pristine) await resetServerState(request);
+		await use();
+	}, { auto: true }],
+	// The specs share one in-memory server per engine and change its state (queue, quota, services, accounts), so they run one after another.
+	serialRun: [async ({ browserName }, use, testInfo) => {
+		if (testInfo.config.workers !== 1) throw new Error(`The browser specs change shared server state and need --workers=1 (got ${testInfo.config.workers}, ${browserName})`);
+		await use();
+	}, { auto: true }],
 	// `problems` is readable so the fixture's own negative specs can assert the reason, then call `drain()`.
-	diagnostics: async ({}, use) => {
+	diagnostics: async ({ browserName }, use) => {
 		const state = {
 			problems: [],
 			statuses: [],
@@ -61,7 +101,7 @@ export const test = base.extend({
 			},
 		};
 		await use(state);
-		if (state.problems.length) throw new Error(`Unexpected browser diagnostics:\n${state.problems.join("\n")}`);
+		if (state.problems.length) throw new Error(`Unexpected browser diagnostics (${browserName}):\n${state.problems.join("\n")}`);
 	},
 	allow: async ({ diagnostics }, use) => {
 		await use({
@@ -70,15 +110,103 @@ export const test = base.extend({
 		});
 	},
 	context: async ({ context, diagnostics }, use) => {
-		// A binding reaches Node at once, so a violation survives the navigation that follows it.
-		await context.exposeFunction(REPORT, (text) => diagnostics.problems.push(`csp: ${text}`));
-		await context.addInitScript((name) => {
-			document.addEventListener("securitypolicyviolation", (event) => {
-				window[name](`${event.effectiveDirective} ${event.blockedURI}`);
-			});
-		}, REPORT);
-		context.on("page", (page) => attachPage(page, diagnostics));
-		for (const page of context.pages()) attachPage(page, diagnostics);
+		await instrument(context, diagnostics);
 		await use(context);
 	},
+	// The one way to create an extra context: it carries the same diagnostics as `context`, the test's server and its stored session.
+	newContext: async ({ browser, baseURL, storageState, diagnostics }, use) => {
+		const created = [];
+		await use(async (options = {}) => {
+			const context = await browser.newContext({ baseURL, storageState, ...options });
+			created.push(context);
+			await instrument(context, diagnostics);
+			return context;
+		});
+		await Promise.all(created.map((context) => context.close()));
+	},
+});
+const freePort = () => new Promise((resolve, reject) => {
+	const probe = createServer();
+	probe.once("error", reject);
+	probe.listen(0, "127.0.0.1", () => {
+		const { port } = probe.address();
+		probe.close(() => resolve(port));
+	});
+});
+const READY_TIMEOUT_MS = 60_000;
+const STOP_TIMEOUT_MS = 5_000;
+/** Starts a test server on free ports with its own in-memory state; the log tail explains a failed start. */
+async function startOwnServer() {
+	const port = await freePort();
+	const controlPort = await freePort();
+	const server = { port, controlPort, baseUrl: `http://127.0.0.1:${port}`, controlUrl: `http://127.0.0.1:${controlPort}` };
+	let log = "";
+	const child = spawn("uv", ["run", "--no-sync", "python", "tests/layout/browser/server.py"], {
+		env: { ...process.env, ...serverEnv(server) },
+		detached: true,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { log = (log + chunk).slice(-4000); });
+	const exited = new Promise((resolve) => child.once("exit", resolve));
+	const stop = async () => {
+		if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+		for (const signal of ["SIGTERM", "SIGKILL"]) {
+			try {
+				process.kill(-child.pid, signal);
+			} catch (error) {
+				if (error.code !== "ESRCH") throw error;
+			}
+			if (await Promise.race([exited.then(() => true), new Promise((resolve) => setTimeout(resolve, STOP_TIMEOUT_MS, false))])) return;
+		}
+	};
+	const spawnFailed = new Promise((_, reject) => child.once("error", (error) => reject(new Error(`The worker's test server could not start (${error.message}):\n${log}`, { cause: error }))));
+	const killGroup = () => { try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ } };
+	process.once("exit", killGroup);
+	for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => { killGroup(); process.exit(signal === "SIGINT" ? 130 : 143); });
+	const gone = exited.then(() => {
+		throw new Error(`The worker's test server ended before it served /health:\n${log}`);
+	});
+	const serving = expect.poll(async () => (await fetch(`${server.baseUrl}/health`).catch(() => null))?.status ?? 0, { timeout: READY_TIMEOUT_MS }).toBe(200);
+	try {
+		await Promise.race([serving, gone, spawnFailed]);
+	} catch (error) {
+		await stop();
+		throw new Error(`${error.message}\nserver log:\n${log}`, { cause: error });
+	}
+	return { ...server, stop };
+}
+/**
+ * The `test` for specs whose only server state is the signed-in user's own (theme): every worker starts its own server
+ * and signs in on it, so workers share no server, backend state, session or stored theme and may run in parallel.
+ */
+export const isolatedTest = test.extend({
+	// Overrides the guard of `test`: isolation per worker replaces the single-worker rule.
+	serialRun: [async ({ browserName }, use, testInfo) => {
+		testInfo.annotations.push({ type: "isolation", description: `own server per worker (${browserName})` });
+		await use();
+	}, { auto: true }],
+	ownServer: [async ({ browser }, use) => {
+		const server = await startOwnServer();
+		try {
+			const context = await browser.newContext({ baseURL: server.baseUrl });
+			const page = await context.newPage();
+			await signIn(page);
+			const session = await context.storageState();
+			await context.close();
+			const baseline = await fetch(`${server.controlUrl}/external/baseline`, { method: "POST" });
+			if (!baseline.ok) throw new Error(`baseline of the worker's server failed: ${baseline.status}`);
+			await use({ ...server, session });
+		} finally {
+			await server.stop();
+		}
+	}, { scope: "worker", timeout: READY_TIMEOUT_MS + 60_000 }],
+	baseURL: async ({ ownServer }, use) => use(ownServer.baseUrl),
+	storageState: async ({ ownServer }, use) => use(ownServer.session),
+	// Resolves the control port and the CSRF origin of the helpers in support.mjs to this worker's server.
+	boundServer: [async ({ ownServer }, use, testInfo) => {
+		testInfo.annotations.push({ type: "worker server", description: `worker ${testInfo.parallelIndex} on ${ownServer.baseUrl}` });
+		useOwnServer(ownServer);
+		await use();
+		useOwnServer(null);
+	}, { auto: true }],
 });

@@ -1,0 +1,58 @@
+{# Operator view: one mail system status, four core cards and guidance for data gaps. No state badges. #}
+{% macro link(item, cls="") -%}
+  {% autoescape true %}<a class="{{ cls }}" href="{{ item.href }}">{{ item.text }}</a>{% endautoescape %}
+{%- endmacro %}
+{% macro view(overview, checked_at) -%}
+  {% autoescape true %}
+  <div id="dashboard-overview" hx-get="/ui/dashboard/overview" hx-trigger="dms-dashboard-poll from:body, dms-dashboard-changed from:body, dms-live-sync from:body" hx-swap="outerHTML">
+  <section class="overview-status ui-card ui-card-compact ui-card-accent overview-state-{{ overview.state.value|replace('_', '-') }}" aria-labelledby="overview-title" data-overview-state="{{ overview.state.value }}">
+    <div class="overview-status-body">
+    <div class="overview-status-text">
+      <h2 class="overview-title" id="overview-title"><span class="overview-dot" aria-hidden="true"></span>Mail system status: <span data-overview-label>{{ overview.label }}</span></h2>
+      <p class="overview-summary">{{ overview.summary }} {{ overview.production }}</p>
+      <p class="overview-meta">Page updated: {{ checked_at|local_time }}{% if overview.simulated %}. Sample data from the simulated adapter{% endif %}</p>
+    </div>
+    <div class="overview-action">
+      {% if overview.action %}{{ link(overview.action, "ui-button ui-button-primary") }}
+      {% else %}<p class="overview-meta" data-overview-no-action>No action needed</p>{% endif %}
+    </div>
+    </div>
+  </section>
+  <section class="overview-cards" aria-label="Core status">
+    {% for card in overview.cards %}
+    <article class="ui-card ui-card-compact overview-card" id="card-{{ card.id }}" data-card="{{ card.id }}" data-quality="{{ card.quality.value }}" aria-labelledby="card-{{ card.id }}-title">
+      <div class="ui-card-body">
+      <header class="ui-card-header overview-card-header">
+        <h3 class="ui-card-title overview-card-title" id="card-{{ card.id }}-title">{{ card.title }}</h3>
+        {% if card.quality_label %}<span class="overview-quality" data-quality-label>{{ card.quality_label }}</span>{% endif %}
+      </header>
+      <dl class="overview-lines">
+        {% for line in card.lines %}
+        <div class="overview-line{% if line.tone %} overview-tone-{{ line.tone|replace('_', '-') }}{% endif %}">
+          <dt>{{ line.label }}</dt>
+          <dd>{% if line.value is none %}<span class="overview-unknown">Unknown</span>{% elif line.as_time %}{{ line.value|local_time }}{% else %}{{ line.value }}{% endif %}{% if line.link %} {{ link(line.link, "overview-line-link") }}{% endif %}</dd>
+        </div>
+        {% endfor %}
+      </dl>
+      {% if card.details %}
+      <details class="overview-details">
+        <summary>Show services ({{ card.details|length }})</summary>
+        <ul>{% for detail in card.details %}<li>{{ detail }}</li>{% endfor %}</ul>
+      </details>
+      {% endif %}
+      </div>
+      {% if card.link %}<footer class="ui-card-footer overview-card-link">{{ link(card.link) }}</footer>{% endif %}
+    </article>
+    {% endfor %}
+  </section>
+  {% if overview.gaps %}
+  <section class="overview-gaps" aria-labelledby="overview-gaps-title" data-overview-gaps>
+    <h2 class="overview-gaps-title" id="overview-gaps-title">Some data is not available yet</h2>
+    <ul>
+      {% for gap in overview.gaps %}<li data-gap="{{ gap.code }}">{{ gap.text }}. {{ link(gap.link) }}</li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+  </div>
+  {% endautoescape %}
+{%- endmacro %}

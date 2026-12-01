@@ -84,6 +84,18 @@ def test_every_endpoint_of_the_openapi_document_lies_under_the_version_prefix() 
     assert all(path.startswith("/api/v1/") for path in paths)
 
 
+def test_the_first_start_wizard_and_its_generated_artifact_stay_outside_the_versioned_contracts() -> None:
+    # The wizard is a web surface over the Apply path; a public route or contract field would be a second channel.
+    artifacts = {
+        **contract_export.generated_artifacts(),
+        contract_export.OPENAPI_PATH: contract_export.openapi_document(),
+    }
+    paths = contract_export.openapi_document()["paths"]
+
+    assert not [path for path in paths if re.search(r"setup|onboarding|activat", path)]
+    assert not [text for text in _strings(artifacts) if "dms.env" in text]
+
+
 def test_the_openapi_document_describes_errors_and_security_procedures() -> None:
     document = contract_export.openapi_document()
 

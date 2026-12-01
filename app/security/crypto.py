@@ -30,8 +30,11 @@ from pathlib import Path
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from app.startup import SECRETS_DIR_ENV
+
 KEY_ENV = "DMS_MANAGER_BACKUP_KEY"
 KEY_FILE_ENV = "DMS_MANAGER_BACKUP_KEY_FILE"
+KEY_FILE_NAME = "backup-key"
 PREVIOUS_KEY_FILES_ENV = "DMS_MANAGER_BACKUP_PREVIOUS_KEY_FILES"
 
 KEY_BYTES = 32
@@ -108,6 +111,9 @@ def load_keyring(environ: Mapping[str, str]) -> KeyRing:
     """Read the active key (inline or file, exactly one) and the previous key files; refuse without a key."""
     inline = environ.get(KEY_ENV, "")
     file_name = environ.get(KEY_FILE_ENV, "")
+    secrets_dir = environ.get(SECRETS_DIR_ENV, "")
+    if not inline and not file_name and secrets_dir:
+        file_name = str(Path(secrets_dir) / KEY_FILE_NAME)
     if inline and file_name:
         message = f"set only one of {KEY_ENV} and {KEY_FILE_ENV}"
         raise KeyFormatError(message)

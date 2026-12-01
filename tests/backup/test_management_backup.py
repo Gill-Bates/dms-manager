@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Recovery tests for the Management_Backup ("Sicherung der Verwaltungsdaten") and for the recovery paths of an Apply.
+"""Recovery tests for the Management_Backup ("Management data backup") and for the recovery paths of an Apply.
 
 Besides the backup itself the module covers the restoration of a Konfigurations_Snapshot as a Change_Set through
 the regular Apply (Requirement 14.8) and the recovery after a failed Apply (Requirement 46.11, 48.6).
@@ -23,7 +23,7 @@ import pytest
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.auth.roles import Role
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import SCHEMA_VERSION
+from app.db.sqlite.migrations import MIGRATIONS, SCHEMA_VERSION
 from app.db.sqlite.repositories import (
     ApiKeyRepository,
     ApiKeyUpdate,
@@ -76,13 +76,13 @@ def test_backup_has_checksum_metadata_manifest_and_private_mode(backup_service: 
     result = backup_service.create_management_backup()
 
     assert result.verified
-    assert result.label == LABEL == "Sicherung der Verwaltungsdaten"
+    assert result.label == LABEL == "Management data backup"
     assert backup_service.verify_checksum(result.path) == result.sha256
     assert stat.S_IMODE(result.path.stat().st_mode) == PRIVATE_MODE
     header = read_header(result.path)
     assert header["schema_version"] == SCHEMA_VERSION
     assert header["app_version"] == "0.1.0"
-    assert header["dms_version"] == "unbekannt"  # the version is not detected; nothing is guessed
+    assert header["dms_version"] == "unknown"  # the version is not detected; nothing is guessed
     assert set(NOT_BACKED_UP) <= set(header["manifest"]["not_backed_up"])
     assert {"audit_log", "desired_state_snapshots", "config_snapshots"} <= set(header["manifest"]["included"])
     assert MARKER.encode() not in result.path.read_bytes()
@@ -232,7 +232,7 @@ def _seed_related_records(database: Database) -> None:
     ChangeSetRepository(database).add_item(change_set_id, "spam.greylisting.enabled", True, False, "runtime_change")
     DesiredStateRepository(database).append("bootstrap", "operator", {"values": {"k": user_id}})
     AuditLogRepository(database).append(
-        AuditEvent(actor="operator", action="changeset.create", result="erfolgreich", change_set_id=change_set_id)
+        AuditEvent(actor="operator", action="changeset.create", result="success", change_set_id=change_set_id)
     )
 
 
@@ -246,7 +246,7 @@ def test_restore_returns_every_management_table_and_its_relations_to_the_backed_
     populated.execute("DELETE FROM api_keys")
     UserRepository(populated).create("intruder", "$6$other$hash", "admin")
     DesiredStateRepository(populated).append("apply", "intruder", {"values": {}}, base_revision=1, change_set_id=1)
-    AuditLogRepository(populated).append(AuditEvent(actor="intruder", action="x", result="erfolgreich"))
+    AuditLogRepository(populated).append(AuditEvent(actor="intruder", action="x", result="success"))
     assert _dump(populated) != expected
     audit_before_restore = _audit(populated)
 
@@ -416,6 +416,35 @@ def test_incompatible_schema_is_rejected_before_anything_is_replaced(
     assert _state(populated) == {"marker": "current"}
 
 
+def _assert_refused_without_side_effects(populated: Database, backup_service: BackupService, artifact: Path) -> None:
+    SettingsRepository(populated).set("marker", "current")
+    before = _dump(populated)
+    backups = sorted(path.name for path in artifact.parent.glob("management-backup-*"))
+    with pytest.raises(BackupError) as caught:
+        backup_service.restore_management_backup(artifact)
+    assert caught.value.code in {"incompatible", "integrity_failed"}
+    assert _dump(populated) == before
+    assert sorted(path.name for path in artifact.parent.glob("management-backup-*")) == backups
+
+
+def test_a_backup_of_an_older_schema_is_refused_while_the_service_runs(
+    populated: Database, backup_service: BackupService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = backup_service.create_management_backup()
+    monkeypatch.setattr(backup_module, "SCHEMA_VERSION", SCHEMA_VERSION + 1)
+    _assert_refused_without_side_effects(populated, backup_service, result.path)
+
+
+def test_a_development_backup_with_the_same_schema_number_but_another_ledger_is_refused(
+    populated: Database, backup_service: BackupService
+) -> None:
+    populated.execute("UPDATE schema_migrations SET name = 'initial_schema', checksum = 'legacy' WHERE version = 1")
+    result = backup_service.create_management_backup()
+    populated.execute("UPDATE schema_migrations SET name = 'baseline' WHERE version = 1")
+    populated.execute("UPDATE schema_migrations SET checksum = ? WHERE version = 1", (MIGRATIONS[0].checksum,))
+    _assert_refused_without_side_effects(populated, backup_service, result.path)
+
+
 @pytest.mark.usefixtures("populated")
 def test_unrelated_file_is_not_a_backup(backup_service: BackupService, tmp_path: Path) -> None:
     fake = tmp_path / "fake.dmsbak"
@@ -446,7 +475,7 @@ def test_a_configuration_snapshot_is_restored_as_a_change_set_through_the_regula
     world = build_world(options=WorldOptions(database=database, users={CHECKER.name: Role.OPERATOR}))
     world.initialize()
     applied = world.apply({QUOTA_ANNA: CHANGED_QUOTA, ALIAS_SALES: ["anna@example.org"]})
-    assert applied.status == "erfolgreich"
+    assert applied.status == "succeeded"
     snapshot_id = _snapshot_of(database, applied.change_set_id)
     stored = database.query_one("SELECT * FROM config_snapshots WHERE id = ?", (snapshot_id,))
     assert stored is not None
@@ -459,7 +488,7 @@ def test_a_configuration_snapshot_is_restored_as_a_change_set_through_the_regula
     _, confirmation = world.review(restored.change_set.id)
     outcome = world.engine.apply(ADMIN, restored.change_set.id, confirmation)
 
-    assert outcome.status == "erfolgreich"
+    assert outcome.status == "succeeded"
     assert world.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] is None
     assert (AliasKind.ADDRESS.value, "sales@example.org") not in world.adapter.state.aliases
     assert [row["origin"] for row in world.snapshots()] == ["bootstrap", "apply", "apply"]
@@ -495,7 +524,7 @@ def test_after_a_failed_apply_the_configuration_is_recovered_through_the_regular
     world.initialize()
     adapter.fail.add("set-alias")
     failed = world.apply({QUOTA_ANNA: CHANGED_QUOTA, ALIAS_SALES: ["anna@example.org"]})
-    assert failed.status == "teilweise"
+    assert failed.status == "partial"
     assert adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == CHANGED_QUOTA
     snapshots_after_failure = world.snapshots()
     assert [row["origin"] for row in snapshots_after_failure] == ["bootstrap"]  # the failed Apply left the baseline
@@ -505,7 +534,7 @@ def test_after_a_failed_apply_the_configuration_is_recovered_through_the_regular
     _, confirmation = world.review(restored.change_set.id)
     outcome = world.engine.apply(ADMIN, restored.change_set.id, confirmation)
 
-    assert outcome.status == "erfolgreich"
+    assert outcome.status == "succeeded"
     assert adapter.state.mailboxes["anna@example.org"]["quota_bytes"] is None
     report = world.drift.check("after_apply")
     assert report is not None
@@ -527,13 +556,13 @@ def test_a_management_backup_taken_before_an_apply_restores_the_management_state
     adapter.fail.add("set-quota-target")
 
     outcome = world.engine.apply(ADMIN, change_set, confirmation)
-    assert outcome.status == "fehlgeschlagen"
+    assert outcome.status == "failed"
     assert _dump(database) != expected
 
     protocol = backup_service.restore_management_backup(backup.path)
 
     assert protocol.result == "restored"
     assert _dump(database) == expected
-    assert world.status(change_set) == "in_pruefung"  # the state before the failed Apply, ready for a new try
+    assert world.status(change_set) == "in_review"  # the state before the failed Apply, ready for a new try
     adapter.fail.clear()
-    assert world.engine.apply(ADMIN, change_set, confirmation).status == "erfolgreich"
+    assert world.engine.apply(ADMIN, change_set, confirmation).status == "succeeded"

@@ -10,11 +10,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
 from app.schemas.capabilities import Capability
-from app.web.support import Ctx, attempt, first, form_values, fragment, open_items, page, read_view, stage_value
+from app.web.support import Ctx, FormValues, attempt, first, fragment, open_items, page, read_view, stage_value
 
 router = APIRouter()
 BODY = "web/antispam_body.html"
@@ -39,6 +39,7 @@ def _rspamd_state(ctx: Ctx) -> str:
 def _context(ctx: Ctx) -> dict[str, Any]:
     state = _rspamd_state(ctx)
     staged = open_items(ctx)
+    availability = {s.key: s for s in ctx.services.setting_statuses(ctx.actor)} if ctx.access.view else {}
     settings = []
     for key, label, hint in SETTINGS:
         states = ctx.services.staging.setting_states(ctx.actor, key) if ctx.access.view else []
@@ -50,6 +51,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
                 "hint": hint,
                 "approved": next((s.value for s in states if s.change_set_id is None), None),
                 "staged": None if item is None else item.new_value,
+                "availability": availability.get(key),
             }
         )
     context: dict[str, Any] = {"rspamd_state": state, "settings": settings, "statistics": None, "stats_problem": None}
@@ -69,8 +71,7 @@ def show(ctx: Ctx) -> HTMLResponse:
 
 
 @router.post("/antispam/settings")
-async def stage_setting(request: Request, ctx: Ctx) -> HTMLResponse:
-    values = await form_values(request)
+def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
     key = first(values, "key")
     allowed = {item[0] for item in SETTINGS}
 

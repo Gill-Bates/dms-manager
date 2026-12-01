@@ -7,8 +7,8 @@
 """Tile states and values of the dashboard (design C.10, Requirements 50.1, 50.11, 50.12, 51.8).
 
 The Service_Layer decides per tile whether a value may be shown. A tile whose backend interface is not
-proven carries the state "nicht verfügbar" (or "Unknown") with the reason and no value. With the
-simulated adapter a tile whose capability the simulation provides is "simuliert"; every other tile keeps
+proven carries the state "unavailable" (or "unknown") with the reason and no value. With the
+simulated adapter a tile whose capability the simulation provides is "simulated"; every other tile keeps
 the state the evidence of the Capability_Matrix gives.
 """
 
@@ -21,6 +21,7 @@ from typing import Any
 
 from app.adapters.base import DmsAdapter
 from app.adapters.capability_matrix import CapabilityMatrix
+from app.adapters.contract import QueueReadingState
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, DriftRepository, MetricSampleRepository
 from app.metrics.tsdb import TIER_RAW, MetricStore
@@ -51,7 +52,8 @@ from app.services.tiles import (
 
 STATE_HEALTHY = "Healthy"
 STATE_DEGRADED = "degraded"
-STATE_UNKNOWN = "Unknown"
+STATE_UNKNOWN = "unknown"
+_TRAFFIC_TILE = next(tile for tile in TILES if tile.id == "traffic-24h")
 _ACTIVE = "active"
 _INACTIVE = "inactive"
 
@@ -142,12 +144,13 @@ class DashboardService:
             return tile_status(tile, self._evidence, simulated=True)
         base = tile_status(tile, self._evidence)
         if base.state is TileState.AVAILABLE:
-            return TileStatus(tile.id, TileState.UNAVAILABLE, "der simulierte Adapter stellt die Funktion nicht bereit")
+            return TileStatus(tile.id, TileState.UNAVAILABLE, "the simulated adapter does not provide this function")
         return base
 
     def _value(self, actor: Actor, tile: TileDefinition) -> dict[str, Any] | None:
         readers: dict[str, Callable[[], dict[str, Any] | None]] = {
             "mailboxes": lambda: self._mailbox_value(actor),
+            "queue": lambda: self._queue_value(actor),
             "dms-status": lambda: self._service_value(actor),
             "spam-rate": self.spam_value,
             "pending-changes": self._pending_value,
@@ -159,6 +162,11 @@ class DashboardService:
     def _pending_value(self) -> dict[str, Any]:
         repository = ChangeSetRepository(self._db)
         return {"count": sum(len(repository.list_all(status)) for status in (STATUS_STAGED, STATUS_IN_REVIEW))}
+
+    def last_successful_check(self) -> str | None:
+        """Time of the latest completely read DMS check, or None when none ever succeeded."""
+        latest = DriftRepository(self._db).latest_check(complete_only=True)
+        return None if latest is None else str(latest["checked_at"])
 
     def _drift_value(self) -> dict[str, Any]:
         latest = DriftRepository(self._db).latest_check()
@@ -178,6 +186,19 @@ class DashboardService:
         except NotSupportedError:
             return None
         return {"mailboxes": len(mailboxes), "domains": len(domains)}
+
+    def _queue_value(self, actor: Actor) -> dict[str, Any]:
+        """Counts only for a complete reading; unknown and unsupported carry none, so they are never 0."""
+        status = self._views.queue_status(actor)
+        counted = status.state in (QueueReadingState.KNOWN, QueueReadingState.ZERO)
+        shown = "stale" if counted and status.stale else status.state.value
+        return {
+            "state": shown,
+            "reason": status.reason.value if status.reason else None,
+            "total": status.total if counted else None,
+            "deferred": status.deferred if counted else None,
+            "measured_at": status.measured_at.isoformat() if status.measured_at else None,
+        }
 
     def _service_value(self, actor: Actor) -> dict[str, Any] | None:
         try:
@@ -200,6 +221,21 @@ class DashboardService:
             Delta(point.ts, point.value, point.gap_reason, point.raw_counter)
             for point in self._store.query(metric, TIER_RAW, since, now)
         ]
+
+    def traffic_totals(self) -> tuple[int | None, int | None]:
+        """Inbound and outbound mail of the last 24 hours; None per direction without a single valid interval."""
+        if self._status(_TRAFFIC_TILE, available_capabilities(self._adapter.detect_capabilities())).state not in {
+            TileState.AVAILABLE,
+            TileState.SIMULATED,
+        }:
+            return None, None
+        now = self._clock()
+        since = now - timedelta(hours=HOURS_24)
+        totals: list[int | None] = []
+        for metric in ("mail.inbound", "mail.outbound"):
+            values = [delta.value for delta in self._deltas(metric, since, now) if delta.value is not None]
+            totals.append(sum(values) if values else None)
+        return totals[0], totals[1]
 
     def spam_value(self) -> dict[str, Any]:
         now = self._clock()

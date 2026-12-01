@@ -2,9 +2,12 @@
 /.kiro/*
 /.agents/*
 !/.agents/contracts/
+!/.agents/reference/
+!/.agents/reference/**
 # Python caches
 __pycache__/
 /.hypothesis/*
+/*.bak
 
 # Documentation build output and caches
 /site/
@@ -17,7 +20,7 @@ __pycache__/
 /.venv/
 .pytest_cache/
 .ruff_cache/
-# Local environment files; docker/mailserver.env stays versioned
+# Local environment files
 .env
 .env.*
 # Git worktrees created by workflow runs
@@ -28,11 +31,16 @@ __pycache__/
 *.backup
 # Runtime database and the private initial administrator credential.
 /data/
-# Local dev stack of the maintainer, not part of the repository
+# Maintainer-local dev stacks (absolute host paths), not part of the repository
 /docker/docker-compose-dev.yml
+/docker/docker-compose-dev-local.yml
+
 # Bind-mount data of local compose stacks under docker/: certificates, secrets, mail and databases
 /docker/data/
 /docker/backups/
 /docker/config/
 /docker/bootstrap-secrets/
 /docker/dms-*/
+/docker/mailserver/
+/docker/manager/
+/docker/bootstrap/

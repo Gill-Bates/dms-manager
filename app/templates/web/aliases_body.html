@@ -2,11 +2,9 @@
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {{ ui.page_heading("Aliases", "Forwarding, catch-all and regular-expression aliases with their recipients.") }}
-  {% set alias_tabs = [("alias-list", "Aliases", "alt_route")] %}
-  {% if access.stage %}{% set alias_tabs = alias_tabs + [("alias-create", "Create alias", "add_circle")] %}{% endif %}
-  {{ ui.tabs("alias-page-tabs", "Alias management", alias_tabs) }}
+  {% if access.stage %}<div class="button-row">{{ ui.dialog_open("alias-set-dialog", "Create alias", kind="primary", icon="add", id="alias-set-open") }}</div>{% endif %}
   <div class="tab-content ui-tab-content">
-  {% call ui.tab_panel("alias-list", active=True) %}
+  {% call ui.tab_panel("alias-list", active=True, standalone=True) %}
   {{ ui.capability(status) }}
   {{ ui.actual_as_of(actual_as_of) }}
   {% set kind_names = {"address": "Address", "catch_all": "Catch-all", "regex": "Regex"} %}
@@ -29,7 +27,7 @@
         <form hx-post="/ui/aliases/remove" hx-target="#view-body" hx-swap="outerHTML">
           <input type="hidden" name="source" value="{{ row.source|e }}">
           <input type="hidden" name="kind" value="{{ row.kind|e }}">
-          <button class="ui-button ui-button-danger" type="submit" aria-label="Stage removal of alias {{ row.source|e }}">Stage removal</button>
+          {{ ui.button("Stage removal", kind="danger", type="submit", size="compact", aria_label="Stage removal of alias " ~ row.source) }}
         </form>
         {% endif %}
       </td>
@@ -39,23 +37,17 @@
   {% endif %}
   {% endcall %}
   {% if access.stage %}
-  {% call ui.tab_panel("alias-create") %}
-  <section class="panel" aria-labelledby="alias-set-title">
-    <h2 id="alias-set-title">Create or update alias</h2>
-    {% call ui.hx_form("/ui/aliases/set", "Create or update alias", "alias-set") %}
-      {{ ui.tabs("alias-form-tabs", "Alias details", [("alias-address", "Address", "alternate_email"), ("alias-recipients", "Recipients", "group")]) }}
-      <div class="tab-content ui-tab-content">
-      {% call ui.tab_panel("alias-address", active=True) %}
-      {{ ui.field("Source", "source", required=True, id_prefix="alias", hint="An address, @domain.example for catch-all, or a regular expression.", autocomplete="off") }}
-      {{ ui.select_field("Type", "kind", [("address", "Address / forwarding"), ("catch_all", "Catch-all"), ("regex", "Regular expression")], id_prefix="alias") }}
-      {% endcall %}
-      {% call ui.tab_panel("alias-recipients") %}
-      {{ ui.textarea_field("Recipients", "targets", id_prefix="alias", hint="One or more addresses separated by spaces, commas or line breaks.", required=True) }}
-      {% endcall %}
-      </div>
-      <div class="button-row">{{ ui.stage_button() }}</div>
+  {% call ui.form_dialog("alias-set-dialog", "Create or update alias", "/ui/aliases/set", "alias-set") %}
+    {{ ui.tabs("alias-form-tabs", "Alias details", [("alias-address", "Address", "alternate_email"), ("alias-recipients", "Recipients", "group")]) }}
+    <div class="tab-content ui-tab-content">
+    {% call ui.tab_panel("alias-address", active=True) %}
+    {{ ui.field("Source", "source", required=True, id_prefix="alias", hint="An address, @domain.example for catch-all, or a regular expression.", autocomplete="off") }}
+    {{ ui.select_field("Type", "kind", [("address", "Address / forwarding"), ("catch_all", "Catch-all"), ("regex", "Regular expression")], id_prefix="alias") }}
     {% endcall %}
-  </section>
+    {% call ui.tab_panel("alias-recipients") %}
+    {{ ui.textarea_field("Recipients", "targets", id_prefix="alias", hint="One or more addresses separated by spaces, commas or line breaks.", required=True) }}
+    {% endcall %}
+    </div>
   {% endcall %}
   {% endif %}
   </div>

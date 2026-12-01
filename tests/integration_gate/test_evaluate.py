@@ -18,7 +18,7 @@ from runner import evaluate as gate
 _EXIT_ERROR = 2
 
 
-def _result(operation, variant=None, status="erfolgreich", evidence="nachgewiesen", seen=("seen",)):
+def _result(operation, variant=None, status="succeeded", evidence="verified", seen=("seen",)):
     return {
         "operation": operation,
         "variant": variant,
@@ -56,7 +56,7 @@ def test_missing_central_case_fails(operation, variant):
     result = _evaluate(_without(operation, variant))
     assert result["verdict"] == gate.NOT_PASSED
     assert result["affected_operations"] == [operation]
-    assert result["adr_001"] == "vorläufig"
+    assert result["adr_001"] == "provisional"
 
 
 @pytest.mark.parametrize(
@@ -77,7 +77,7 @@ def test_missing_safety_proof_fails(criterion, operation, variant):
 
 @pytest.mark.parametrize("variant", ["alias-substring-collision", "not-yet-listed"])
 def test_successful_variant_does_not_mask_a_failed_one(variant):
-    failed = _result("9", variant, status="fehlgeschlagen", evidence="nicht verifiziert")
+    failed = _result("9", variant, status="failed", evidence="unverified")
     result = _evaluate([*_without("9", variant), failed])
     assert result["verdict"] == gate.NOT_PASSED
     assert [f["variant"] for f in result["findings"]] == [variant]
@@ -92,16 +92,16 @@ def test_missing_non_central_operation_is_a_limitation(operation):
 
 
 def test_empty_domain_only_limits_its_capability():
-    empty = _result("8", "domain-without-entries", "nicht unterstützt", "nicht realisierbar")
+    empty = _result("8", "domain-without-entries", "unsupported", "not_feasible")
     assert _evaluate([*_complete(), empty])["verdict"] == gate.PASSED_LIMITED
 
 
 @pytest.mark.parametrize(
     "unproven",
     [
-        _result("3", evidence="nicht verifiziert"),
+        _result("3", evidence="unverified"),
         _result("3", seen=()),
-        _result("3", status="nicht unterstützt"),
+        _result("3", status="unsupported"),
     ],
 )
 def test_existence_without_observed_proof_does_not_count(unproven):

@@ -16,7 +16,7 @@ from fastapi import APIRouter, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.services.mail_objects import PasswordPolicy
-from app.services.staging import StagingError
+from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
 from app.settings.registry import (
     KEY_DOMAIN_EXISTS,
     KEY_MAILBOX_CREDENTIAL,
@@ -29,7 +29,6 @@ from app.web.support import (
     Ctx,
     FormValues,
     attempt,
-    draft,
     first,
     fragment,
     open_items,
@@ -78,7 +77,15 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         and item.new_value is True
         and address not in known
     )
-    return {"rows": rows, "created": created, "problem": problem, "status": None if view is None else view.status}
+    tiles, _ = read_view(lambda: ctx.services.dashboard.tiles(ctx.actor))
+    quota = next((tile for tile in tiles or () if tile.id == QUOTA_TILE_ID), None)
+    return {
+        "rows": rows,
+        "created": created,
+        "problem": problem,
+        "status": None if view is None else view.status,
+        "quota_tile": quota,
+    }
 
 
 def _quota_bytes(text: str) -> int | None:
@@ -143,18 +150,12 @@ def _submitted_address(values: dict[str, list[str]]) -> str:
 
 
 def stage_creation(ctx: Ctx, address: str, password: str, quota: int | None) -> None:
-    key = logical_key(KEY_MAILBOX_EXISTS, address)
-    was_staged = key in open_items(ctx)
-    item = stage_value(ctx, key, True)
-    try:
+    # The password goes last: its in-memory copy is remembered right after its own commit and cannot be rolled back.
+    with ctx.services.staging.atomic_changes():
+        stage_value(ctx, logical_key(KEY_MAILBOX_EXISTS, address), True)
+        if quota is not None:
+            stage_value(ctx, logical_key(KEY_MAILBOX_QUOTA, address), quota)
         stage_secret(ctx, address, password)
-    except StagingError:
-        # A refused password must not leave a creation without credential in the Change_Set.
-        if not was_staged:
-            ctx.services.staging.discard_change(ctx.actor, draft(ctx).id, item.id)
-        raise
-    if quota is not None:
-        stage_value(ctx, logical_key(KEY_MAILBOX_QUOTA, address), quota)
 
 
 @router.post("/mailboxes/create")

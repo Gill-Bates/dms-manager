@@ -24,6 +24,7 @@ from app.services.dashboard_layout import (
     ACTION_SAVE,
     DashboardLayoutService,
     LayoutInvalidError,
+    migrate_v1_layout,
     resolve_layout,
     validate_layout,
 )
@@ -32,6 +33,7 @@ from app.services.tiles import (
     GRID_COLUMNS,
     LAYOUT_VERSION,
     MAX_TILE_HEIGHT,
+    OPTIONAL_TILE_IDS,
     TILE_IDS,
     TILES,
     TileState,
@@ -42,6 +44,7 @@ from app.services.tiles import (
 from tests.services.doubles import ADMIN, DatabaseAudit, FailingAudit, fresh_database
 
 DEFAULT_JSON = [asdict(placement) for placement in default_layout()]
+SHOWN_JSON = [{**entry, "hidden": False} for entry in DEFAULT_JSON]
 EXAMPLES = 300
 
 
@@ -59,6 +62,11 @@ def test_registry_has_the_tiles_and_a_non_overlapping_default_layout_on_the_grid
     placements = validate_layout(LAYOUT_VERSION, DEFAULT_JSON)
     assert placements == default_layout()
     assert all(placement.x + placement.w <= GRID_COLUMNS for placement in placements)
+
+
+def test_core_cards_and_the_optional_tiles_are_hidden_in_the_standard_layout():
+    assert OPTIONAL_TILE_IDS == ("spam-rate", "traffic-24h", "quota-usage")
+    assert all(placement.hidden for placement in default_layout())
 
 
 def test_a_valid_custom_layout_is_kept_and_hidden_tiles_take_no_space():
@@ -151,7 +159,7 @@ def test_property_arbitrary_json_never_raises_and_resolves_to_a_valid_or_the_def
 @settings(max_examples=EXAMPLES, deadline=None)
 @given(mutation=st.sampled_from(mutations()), version=st.sampled_from([LAYOUT_VERSION, 2, 0, "1", None, True]))
 def test_property_mutated_layouts_and_foreign_versions_fall_back_to_the_standard_layout(mutation, version):
-    layout = copy.deepcopy(DEFAULT_JSON)
+    layout = copy.deepcopy(SHOWN_JSON)
     mutation(layout)
     resolved = resolve_layout(version, layout)
     assert resolved.is_default
@@ -271,12 +279,13 @@ def test_a_time_series_tile_is_not_available_while_the_sampler_has_no_real_sourc
 
 def test_proven_means_available_and_a_simulated_adapter_marks_tiles_simulated():
     evidence = dict.fromkeys(Capability, Evidence.NOT_FEASIBLE)
-    evidence[Capability.MAIL_QUEUE] = Evidence.PROVEN
+    evidence[Capability.MAIL_QUEUE_READ] = Evidence.PROVEN
     statuses = tile_statuses(evidence)
     assert statuses["queue"].state is TileState.AVAILABLE
     assert statuses["mailboxes"].state is TileState.UNAVAILABLE
     simulated = tile_statuses(evidence, simulated=True)
     assert simulated["spam-rate"].state is TileState.SIMULATED
+    assert simulated["spam-rate"].reason == "Sample data from the simulated adapter"
     assert simulated["spam-rate"].value_allowed
     assert simulated["pending-changes"].state is TileState.AVAILABLE
 
@@ -287,3 +296,67 @@ def test_the_real_capability_matrix_does_not_make_the_rspamd_tiles_available_nor
     texts = " ".join(f"{tile.source} {statuses[tile.id].reason}" for tile in TILES).lower()
     assert "read-only" not in texts
     assert "lesend" not in texts
+
+
+V1_DEFAULT = {
+    "mailboxes": (0, 0, 3, 1),
+    "queue": (3, 0, 3, 1),
+    "spam-rate": (6, 0, 3, 1),
+    "dms-status": (9, 0, 3, 1),
+    "traffic-24h": (0, 1, 8, 2),
+    "pending-changes": (8, 1, 4, 1),
+    "drift": (8, 2, 4, 1),
+    "quota-usage": (0, 3, 12, 2),
+}
+
+
+def v1_layout(**changes):
+    layout = [
+        {"id": tile_id, "x": x, "y": y, "w": w, "h": h, "hidden": False} for tile_id, (x, y, w, h) in V1_DEFAULT.items()
+    ]
+    for entry in layout:
+        entry.update(changes.get(entry["id"], {}))
+    return layout
+
+
+def test_an_untouched_version_1_layout_migrates_to_the_standard_layout_with_hidden_optional_tiles():
+    assert migrate_v1_layout(v1_layout()) == DEFAULT_JSON
+
+
+def test_a_version_1_layout_keeps_the_arranged_optional_tiles_and_hides_the_core_cards():
+    arranged = v1_layout(**{"traffic-24h": {"w": 6}, "spam-rate": {"hidden": True}})
+    migrated = {entry["id"]: entry for entry in migrate_v1_layout(arranged)}
+    assert migrated["traffic-24h"] == {"id": "traffic-24h", "x": 0, "y": 1, "w": 6, "h": 2, "hidden": False}
+    assert migrated["spam-rate"]["hidden"] is True
+    assert all(migrated[tile_id]["hidden"] for tile_id in TILE_IDS if tile_id not in OPTIONAL_TILE_IDS)
+    assert validate_layout(LAYOUT_VERSION, list(migrated.values()))
+
+
+def test_an_invalid_version_1_layout_does_not_migrate():
+    layout = v1_layout()
+    layout[1].update(x=0, y=0)
+    with pytest.raises(LayoutInvalidError):
+        migrate_v1_layout(layout)
+
+
+def test_a_stored_version_1_layout_is_migrated_on_load_and_a_version_1_save_is_stored_as_version_2(stack):
+    database, user_id, service = stack
+    stored = DashboardLayoutRepository(database)
+    stored.save(user_id, 1, v1_layout(**{"quota-usage": {"hidden": True}}))
+    loaded = service.load(user_id)
+    assert not loaded.is_default
+    assert next(p for p in loaded.placements if p.id == "quota-usage").hidden
+    assert next(p for p in loaded.placements if p.id == "traffic-24h").hidden is False
+    service.save(ADMIN, user_id, 1, v1_layout())
+    assert stored.get(user_id)["version"] == LAYOUT_VERSION
+    assert service.load(user_id).placements == default_layout()
+
+
+def test_an_invalid_stored_version_1_layout_falls_back_to_the_standard_layout(stack):
+    database, user_id, service = stack
+    broken = v1_layout()
+    broken[1].update(x=0, y=0)
+    DashboardLayoutRepository(database).save(user_id, 1, broken)
+    assert service.load(user_id).is_default
+    with pytest.raises(LayoutInvalidError):
+        service.save(ADMIN, user_id, 1, broken)

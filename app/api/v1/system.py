@@ -36,11 +36,10 @@ from app.services.export_import import (
 )
 from app.services.ports import Actor
 from app.services.staging import PERMISSION_VIEW
-from app.services.tls_probe import TlsMode
 
 router = APIRouter()
 _SIMULATED = [Depends(mark_simulated)]
-_NO_RESOURCE_CHANNEL = "Ressourcennutzung: kein Integrationsweg nachgewiesen"
+_NO_RESOURCE_CHANNEL = "Resource usage: no integration path verified"
 
 
 class HealthResponse(BaseModel):
@@ -172,7 +171,7 @@ def dns_check(body: DnsCheckBody, services: ServicesDep, actor: ActorDep) -> Dns
 @router.post("/diagnostics/tls", tags=["dns-diagnostics"], summary="Check the TLS certificates of a domain")
 def tls_check(body: TlsCheckBody, services: ServicesDep, actor: ActorDep) -> TlsReport:
     """Validity, expiry and host name match of the certificates at the named endpoints."""
-    endpoints = [TlsEndpoint(item.service, item.host, item.port, TlsMode(item.mode)) for item in body.endpoints]
+    endpoints = [TlsEndpoint(item.service, item.host, item.port, item.mode) for item in body.endpoints]
     return services.diagnostics.check_tls(actor, body.domain, endpoints, confirmed=body.confirmed)
 
 
@@ -193,7 +192,7 @@ def backup_scope(services: ServicesDep, actor: ActorDep) -> BackupCoverageRespon
 
 @router.post("/backups", tags=["backup"], status_code=HTTPStatus.CREATED, summary="Create a Management_Backup")
 def create_backup(services: ServicesDep, actor: ActorDep) -> BackupResponse:
-    """The encrypted, verified "Sicherung der Verwaltungsdaten"; it holds no DMS data."""
+    """The encrypted, verified "management data backup"; it holds no DMS data."""
     result = services.backup.create(actor)
     return BackupResponse(
         label=result.label,

@@ -3,9 +3,10 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// App shell of every page in the navigation: the document never scrolls, footer, topbar and sidebar stay,
-// content is never covered and nothing scrolls when it fits. Measured at the top and at the scroll end.
-import { expect, test } from "./fixtures.mjs";
+// App shell of every page in the navigation: footer, topbar and sidebar stay, content is reachable, never covered and
+// nothing scrolls when it fits. Measured at the top and at the scroll end. The scroll architecture is the one of
+// DMS-SHELL-002: wider than 48rem the document stays still and the content region scrolls.
+import { expect, isolatedTest as test } from "./fixtures.mjs";
 
 const VIEWPORTS = [
 	{ width: 2560, height: 1300 },
@@ -13,7 +14,6 @@ const VIEWPORTS = [
 	{ width: 1280, height: 500 },
 	{ width: 360, height: 740 },
 ];
-const DESKTOP_MIN_WIDTH = 769;
 
 for (const viewport of VIEWPORTS) {
 	test(`the app shell holds at ${viewport.width}x${viewport.height}`, async ({ page }) => {
@@ -21,13 +21,12 @@ for (const viewport of VIEWPORTS) {
 		await page.goto("/ui/dashboard");
 		const hrefs = await page.locator("nav.app-nav a").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
 		expect(hrefs.length).toBeGreaterThan(5);
-		const desktop = viewport.width >= DESKTOP_MIN_WIDTH;
 		const issues = [];
 		for (const href of hrefs) {
 			await page.goto(href);
 			await expect(page.locator("main#main-content")).toBeVisible();
 			for (const position of ["top", "end"]) {
-				const found = await page.evaluate(auditShell, { position, desktop });
+				const found = await page.evaluate(auditShell, { position });
 				issues.push(...found.map((issue) => `${href} (${position}): ${issue}`));
 			}
 		}
@@ -35,8 +34,8 @@ for (const viewport of VIEWPORTS) {
 	});
 }
 
-test("signed-out pages have no app footer", async ({ browser }) => {
-	const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+test("signed-out pages have no app footer", async ({ newContext }) => {
+	const context = await newContext({ storageState: { cookies: [], origins: [] } });
 	const page = await context.newPage();
 	await page.goto("/ui/login");
 	await expect(page.locator("main#main-content")).toBeVisible();
@@ -45,12 +44,13 @@ test("signed-out pages have no app footer", async ({ browser }) => {
 });
 
 /** The violated shell rules at one scroll position; runs in the browser. */
-function auditShell({ position, desktop }) {
+function auditShell({ position }) {
 	const TOLERANCE = 1;
 	const root = document.documentElement;
 	const shell = document.querySelector(".app-shell");
 	const content = document.querySelector("main#main-content");
-	const owner = desktop ? content : shell;
+	// DMS-SHELL-002 breakpoint; the scroll owner is not assumed, every candidate is moved.
+	const desktop = !window.matchMedia("(max-width: 48rem)").matches;
 	for (const element of [root, shell, content]) {
 		element.scrollTo({ top: position === "end" ? element.scrollHeight : 0, behavior: "instant" });
 	}
@@ -61,10 +61,15 @@ function auditShell({ position, desktop }) {
 	const sidebar = document.querySelector(".app-sidebar").getBoundingClientRect();
 	const main = content.getBoundingClientRect();
 	const foot = footer.getBoundingClientRect();
-	const last = content.lastElementChild.getBoundingClientRect();
+	// The last content element that is actually shown: hidden dialogs, fixed overlays and empty helpers do not count.
+	const shown = [...content.children].filter((child) =>
+		child.checkVisibility({ checkVisibilityCSS: true }) && !child.matches("dialog, [popover]")
+		&& getComputedStyle(child).position !== "fixed" && child.getBoundingClientRect().height > 0);
+	const lastElement = shown.reduce((latest, child) => (child.getBoundingClientRect().bottom >= latest.getBoundingClientRect().bottom ? child : latest), shown[0] ?? content);
+	const last = lastElement.getBoundingClientRect();
 
-	if (root.scrollHeight > viewportHeight + TOLERANCE) {
-		issues.push(`the document scrolls (${root.scrollHeight} > ${viewportHeight})`);
+	if (desktop && root.scrollHeight > viewportHeight + TOLERANCE) {
+		issues.push(`the document scrolls on a wide screen (${root.scrollHeight} > ${viewportHeight})`);
 	}
 	if (Math.abs(foot.bottom - viewportHeight) > TOLERANCE || foot.top < 0) {
 		issues.push(`footer not at the viewport bottom (${Math.round(foot.top)}..${Math.round(foot.bottom)} of ${viewportHeight})`);
@@ -88,13 +93,23 @@ function auditShell({ position, desktop }) {
 	if (position === "top" && main.top < topbar.bottom - TOLERANCE) {
 		issues.push("content under the topbar");
 	}
-	if (position === "end" && last.bottom > foot.top + TOLERANCE) {
-		issues.push(`content ends under the footer (${Math.round(last.bottom)} > ${Math.round(foot.top)})`);
+	if (position === "end") {
+		if (last.bottom > foot.top + TOLERANCE) {
+			issues.push(`content ends under the footer (${Math.round(last.bottom)} > ${Math.round(foot.top)})`);
+		}
+		const x = last.left + last.width / 2;
+		const y = Math.max(last.top, Math.min(last.bottom, foot.top) - 2);
+		const hit = document.elementFromPoint(x, y);
+		if (!hit || !(hit === lastElement || lastElement.contains(hit) || hit.contains(lastElement))) {
+			issues.push(`the end of the content is covered by ${hit?.tagName.toLowerCase()}.${hit?.className}`);
+		}
 	}
-	const padding = parseFloat(getComputedStyle(content).paddingBottom);
-	const fits = last.bottom + owner.scrollTop + padding <= foot.top + TOLERANCE;
-	if (fits && owner.scrollHeight > owner.clientHeight + TOLERANCE) {
-		issues.push(`scrolls although the content fits (${owner.scrollHeight} > ${owner.clientHeight})`);
+	const padding = Number.parseFloat(getComputedStyle(content).paddingBottom);
+	const scrolled = root.scrollTop + shell.scrollTop + content.scrollTop;
+	const fits = last.bottom + scrolled + padding <= foot.top + TOLERANCE;
+	const scrollable = Math.max(root.scrollHeight - root.clientHeight, shell.scrollHeight - shell.clientHeight, content.scrollHeight - content.clientHeight);
+	if (fits && scrollable > TOLERANCE) {
+		issues.push(`scrolls although the content fits (${scrollable}px of scroll range)`);
 	}
 	return issues;
 }

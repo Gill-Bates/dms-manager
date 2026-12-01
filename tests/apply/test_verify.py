@@ -46,7 +46,7 @@ def _step() -> PlanStep:
 
 @pytest.mark.parametrize(
     ("answer", "verdict"),
-    [(True, "verifiziert"), (False, "abweichend"), (None, "nicht_beobachtbar")],
+    [(True, "verified"), (False, "mismatch"), (None, "not_observable")],
 )
 def test_a_staged_password_is_verified_by_the_login_answer(answer: bool | None, verdict: str) -> None:
 
@@ -66,7 +66,7 @@ def test_a_password_staged_for_another_hash_is_never_used_for_the_login() -> Non
     pending.remember("a@example.test", "OLD", "old-pw")
     login = LoginVerification(pending.password_for, lambda _a, _p: True, pending.forget)
     result, _ = verify_step(_step(), None, credential_check=None, secret_for=lambda _a: "NEW", login=login)
-    assert result.value == "nicht_beobachtbar"
+    assert result.value == "not_observable"
 
 
 def test_a_pending_password_expires() -> None:

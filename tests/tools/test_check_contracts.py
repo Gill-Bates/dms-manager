@@ -134,3 +134,14 @@ def test_ignored_and_uncommitted_files_are_reported(repo: Path) -> None:
 def test_directory_without_git_repository_fails(tmp_path: Path) -> None:
     problems = check_contracts.check_git(tmp_path, [contract_export.SETTINGS_PATH])
     assert problems and problems[0].startswith("git:")
+
+
+def test_duplicate_and_keyless_settings_in_the_artifact_are_findings(repo: Path) -> None:
+    path = _contract(repo, contract_export.SETTINGS_PATH)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["settings"] += [document["settings"][0], {"type": "string"}]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    found = check_contracts.check(repo)
+    key = document["settings"][0]["key"]
+    assert any(f"setting '{key}' appears more than once in the file" in line for line in found)
+    assert any("entry" in line and "has no valid 'key'" in line for line in found)

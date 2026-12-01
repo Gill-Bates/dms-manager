@@ -31,6 +31,15 @@ def generate_initial_password() -> str:
     return f"{letters.capitalize()}{secrets.randbelow(100):02d}{secrets.choice(_SPECIALS)}"
 
 
+def _sync_directory(directory: Path) -> None:
+    """Make the rename durable; without it a crash can lose the directory entry of a committed account."""
+    descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def store(path: Path, username: str, password: str) -> bool:
     """Persist the pending credential atomically in a private file, returning False if storage fails."""
     temporary = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
@@ -45,6 +54,7 @@ def store(path: Path, username: str, password: str) -> bool:
             temporary.unlink(missing_ok=True)
             raise
         temporary.replace(path)
+        _sync_directory(path.parent)
     except OSError:
         with contextlib.suppress(OSError):
             temporary.unlink(missing_ok=True)

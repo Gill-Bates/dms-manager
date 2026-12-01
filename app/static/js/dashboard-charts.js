@@ -62,15 +62,25 @@
 	}
 
 	const SPAN_TEXT = { "24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days", "1y": "year" };
+	/** English has no message catalog here: one form for a count of 1, another otherwise. */
+	function pick(count, one, other) {
+		return count === 1 ? one : other;
+	}
 	function summarize(model, range) {
 		const span = SPAN_TEXT[range] || SPAN_TEXT[DEFAULT_RANGE];
 		if (!model.points) {
 			return model.reason ? `No data: ${model.reason}` : `No data for the last ${span}.`;
 		}
 		const partial = model.partial.reduce((sum, values) => sum + values.filter(Boolean).length, 0);
-		const note = partial ? ` ${partial} points rest on incomplete measurements (marked).` : "";
-		const mixed = model.mixed ? ` ${model.mixed} points combine several sources and are not shown as a value.` : "";
-		return `${model.points} data points over the last ${span}, ${model.gaps} gaps (breaks in the line).${note}${mixed}`;
+		const note = partial ? ` ${partial} ${pick(partial, "point rests", "points rest")} on incomplete measurements (marked).` : "";
+		const mixed = model.mixed ? ` ${model.mixed} ${pick(model.mixed, "point combines", "points combine")} several sources and ${pick(model.mixed, "is", "are")} not shown as a value.` : "";
+		const points = `${model.points} ${pick(model.points, "data point", "data points")}`;
+		const gaps = `${model.gaps} ${pick(model.gaps, "gap (break", "gaps (breaks")} in the line)`;
+		return `${points} over the last ${span}, ${gaps}.${note}${mixed}`;
+	}
+	function emptySummary(model, range) {
+		const span = SPAN_TEXT[range] || SPAN_TEXT[DEFAULT_RANGE];
+		return model.points ? `No valid measurements in the last ${span}.` : summarize(model, range);
 	}
 	/** Axis text by range: time of day for 24 h, day and time up to 30 d, the date beyond. */
 	function axisLabel(stamp, range) {
@@ -228,8 +238,11 @@
 				});
 				applyTheme(chart);
 				chart.update();
+				// A chart without a single valid value collapses to its one-line summary instead of an empty plot.
+				const valid = model.series.some((values) => values.some((value) => value !== null));
+				container.toggleAttribute("data-chart-empty", !valid);
 				if (summary) {
-					summary.textContent = summarize(model, range);
+					summary.textContent = valid ? summarize(model, range) : emptySummary(model, range);
 				}
 			})
 			.catch(() => {

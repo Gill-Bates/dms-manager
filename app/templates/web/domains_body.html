@@ -1,5 +1,5 @@
 {% import "components/ui.html" as ui %}
-{% set check_map = {"korrekt": "ok", "abweichend": "deviating", "fehlend": "missing", "Zeitüberschreitung": "timeout", "nicht abfragbar": "unavailable"} %}
+{% set check_map = {"correct": "ok", "mismatch": "deviating", "missing": "missing", "timeout": "timeout", "unavailable": "unavailable"} %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {{ ui.page_heading("Domains", "Domains, DKIM status, DNS and TLS checks.") }}
@@ -10,6 +10,7 @@
   {% call ui.tab_panel("domain-overview", active=True) %}
   {{ ui.capability(status) }}
   {{ ui.actual_as_of(actual_as_of) }}
+  {% if access.stage %}<div class="button-row">{{ ui.dialog_open("domain-add-dialog", "Create domain", kind="primary", icon="add", id="domain-add-open") }}</div>{% endif %}
   {% if problem %}
     {{ ui.problem_panel("Domain list", problem) }}
   {% else %}
@@ -17,13 +18,13 @@
     {% for row in rows %}
     <tr>
       <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} {{ ui.status_badge("pending", "not yet effective in DMS") }}{% endif %}</th>
-      <td>{% if row.dkim %}{{ ui.status_badge({"present": "ok", "absent": "missing"}.get(row.dkim, "unknown"), "DKIM: " ~ row.dkim) }}{% else %}{{ ui.status_badge("unsupported") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}</td>
+      <td>{% if row.dkim_not_queried %}{{ ui.status_badge("unknown", "DKIM: not queried") }}{% elif row.dkim %}{{ ui.status_badge({"present": "ok", "absent": "missing"}.get(row.dkim, "unknown"), "DKIM: " ~ row.dkim) }}{% else %}{{ ui.status_badge("unsupported") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}</td>
       <td>{% if row.removal_staged %}{{ ui.status_badge("pending", "Removal staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
       <td>
         {% if access.stage and not row.removal_staged %}
         <form hx-post="/ui/domains/remove" hx-target="#view-body" hx-swap="outerHTML">
           <input type="hidden" name="domain" value="{{ row.name|e }}">
-          <button class="ui-button ui-button-danger" type="submit" aria-label="Stage removal of domain {{ row.name|e }}">Stage removal</button>
+          {{ ui.button("Stage removal", kind="danger", type="submit", size="compact", aria_label="Stage removal of domain " ~ row.name) }}
         </form>
         {% endif %}
       </td>
@@ -36,23 +37,19 @@
   {% endif %}
 
   {% if access.stage %}
-  <section class="panel" aria-labelledby="domain-add-title">
-    <h2 id="domain-add-title">Create domain</h2>
-    {% call ui.hx_form("/ui/domains/add", "Create domain", "domain-add") %}
-      {{ ui.field("Domain", "domain", required=True, id_prefix="add", hint="DMS knows no empty domain: the mailbox postmaster@<domain> is staged with it unless it already exists. DMS changes only after review and apply.", autocomplete="off") }}
-      <div class="ui-field">
-        <label for="domain-postmaster-password">Postmaster password <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span></label>
-        <div class="mailbox-password">
-          <button class="ui-button" type="button" data-password-generate="domain-postmaster-password" hidden>Generate</button>
-          <input class="ui-input" id="domain-postmaster-password" name="password" type="password" required minlength="{{ min_password|e }}" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="domain-postmaster-password-hint">
-          <button class="ui-button" type="button" data-password-toggle="domain-postmaster-password" aria-pressed="false" aria-controls="domain-postmaster-password" hidden>Show password</button>
-        </div>
-        <small id="domain-postmaster-password-hint" class="text-muted">For the mailbox postmaster@&lt;domain&gt;; at least {{ min_password|e }} characters with 3 of: uppercase, lowercase, digit, special character; no common password. Ignored when postmaster already exists. Note it before submitting: only the hash is staged.</small>
-        <span class="u-visually-hidden" role="status" data-password-status></span>
+  {% call ui.form_dialog("domain-add-dialog", "Create domain", "/ui/domains/add", "domain-add") %}
+    {{ ui.field("Domain", "domain", required=True, id_prefix="add", hint="DMS knows no empty domain: the mailbox postmaster@<domain> is staged with it unless it already exists. DMS changes only after review and apply.", autocomplete="off") }}
+    <div class="ui-field">
+      <label for="domain-postmaster-password">Postmaster password <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span></label>
+      <div class="mailbox-password">
+        {{ ui.button("Generate", data_password_generate="domain-postmaster-password", hidden=True) }}
+        <input class="ui-input" id="domain-postmaster-password" name="password" type="password" required minlength="{{ min_password|e }}" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="domain-postmaster-password-hint">
+        {{ ui.button("Show password", data_password_toggle="domain-postmaster-password", aria_pressed="false", aria_controls="domain-postmaster-password", hidden=True) }}
       </div>
-      <div class="button-row">{{ ui.stage_button() }}</div>
-    {% endcall %}
-  </section>
+      <small id="domain-postmaster-password-hint" class="text-muted">For the mailbox postmaster@&lt;domain&gt;; at least {{ min_password|e }} characters with 3 of: uppercase, lowercase, digit, special character; no common password. Ignored when postmaster already exists. Note it before submitting: only the hash is staged.</small>
+      <span class="u-visually-hidden" role="status" data-password-status></span>
+    </div>
+  {% endcall %}
   {% endif %}
   {% endcall %}
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import logging
 import os
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
@@ -22,14 +23,15 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from . import __version__
 from .api import csp_report, events, health
 from .api import v1 as api_v1
-from .container import DATABASE_ENV, Services, build_services_from_environment
+from .container import DATABASE_ENV, Services, build_services_from_environment, check_database_setting
 from .middleware.body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
 from .middleware.csrf import CsrfMiddleware
 from .middleware.rate_limit import RateLimitConfigError, RateLimitMiddleware, rules_from_environment
 from .middleware.security_headers import CSP_REPORT_PATH, SecurityHeadersMiddleware
-from .startup import StartupError, load_session_key
+from .startup import StartupError, load_session_key, warn_about_legacy_state
 from .web import install as install_web
 
+_LOG = logging.getLogger(__name__)
 _STATIC_DIR = Path(__file__).parent / "static"
 MAX_BODY_ENV = "DMS_MANAGER_MAX_BODY_BYTES"
 ALLOWED_ORIGINS_ENV = "DMS_MANAGER_ALLOWED_ORIGINS"
@@ -44,6 +46,8 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
     """
     env = os.environ if environ is None else environ
     session_key = load_session_key(env)
+    if services is None:
+        check_database_setting(env)
     owned = services is None and bool(env.get(DATABASE_ENV))
     if owned:
         services = build_services_from_environment(env)
@@ -59,6 +63,7 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
         lifespan=_lifespan if services is not None else None,
     )
     app.state.session_key = session_key
+    app.state.environ = env
     app.state.services = services
     app.state.owns_services = owned
     app.state.event_bus = events.EventBus()
@@ -77,9 +82,9 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
 
 
 _DESCRIPTION = (
-    "Management_API of the DMS Manager. This stage answers only from the simulated adapter: "
-    "every answer that comes from or acts on DMS is marked simulated (field `simulated` and header "
-    "`X-DMS-Simulated`). Functions without a proven integration path answer 501."
+    "Management_API of the DMS Manager. While the simulated adapter answers, every answer that comes from or "
+    "acts on DMS is marked simulated (field `simulated` and header `X-DMS-Simulated`); answers of a real "
+    "adapter carry no such mark. Functions without a proven integration path answer 501."
 )
 
 
@@ -88,11 +93,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Start the services, the sampler and the drift check; stop them and, if the app built the services, SQLite."""
     services: Services = app.state.services
     try:
+        await asyncio.to_thread(warn_about_legacy_state, app.state.environ)
         await asyncio.to_thread(services.start)
         stop = asyncio.Event()
-        sampler = asyncio.create_task(services.run_sampler(stop))
-        drift = asyncio.create_task(services.run_drift(stop))
-        detection = asyncio.create_task(services.run_detection())
+        sampler = _watched(asyncio.create_task(services.run_sampler(stop), name="sampler"))
+        drift = _watched(asyncio.create_task(services.run_drift(stop), name="drift check"))
+        detection = _watched(asyncio.create_task(services.run_detection(), name="capability detection"))
         try:
             yield
         finally:
@@ -108,6 +114,20 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             await asyncio.to_thread(services.shutdown)
         else:
             await asyncio.to_thread(services.engine.shutdown)
+
+
+def _watched(task: asyncio.Task[None]) -> asyncio.Task[None]:
+    """Log a crashed background task at once; the web application keeps serving and the task is not restarted.
+
+    The failure is still re-raised at shutdown by the lifespan.
+    """
+
+    def report(done: asyncio.Task[None]) -> None:
+        if not done.cancelled() and (error := done.exception()) is not None:
+            _LOG.error("background task %s stopped: %s", done.get_name(), error, exc_info=error)
+
+    task.add_done_callback(report)
+    return task
 
 
 def _add_middleware(app: FastAPI, env: Mapping[str, str], session_key: bytes) -> None:

@@ -6,6 +6,7 @@
 // Timestamps and numbers follow the browser locale and time zone: the same UTC value renders differently per context,
 // also after an HTMX swap, and the chart axis, ticks and tooltip use the same locale.
 import { expect, test } from "./fixtures.mjs";
+import { resetDashboardLayout, showOptionalTiles } from "./support.mjs";
 const STAMP = "2026-01-02T13:04:05Z";
 const CONTEXTS = [
 	{ locale: "de-DE", timezoneId: "Europe/Berlin", time: /14:04:05/, number: "1.234.567,5", hour: /^\d{1,2}:\d{2}$/ },
@@ -36,12 +37,14 @@ for (const spec of CONTEXTS) {
 			await expect(page.locator("#locale-host [data-number]")).toHaveText(spec.number);
 		});
 		test("chart axis labels follow the locale", async ({ page }) => {
+			await showOptionalTiles(page, ["traffic-24h"]);
 			await page.goto("/ui/dashboard");
 			await chartReady(page);
 			const labels = await page.evaluate((selector) => window.Chart.getChart(document.querySelector(selector)).data.labels, CHART);
 			for (const label of labels) {
 				expect(label).toMatch(spec.hour);
 			}
+			await resetDashboardLayout(page);
 		});
 	});
 }

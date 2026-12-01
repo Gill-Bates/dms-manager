@@ -40,7 +40,7 @@ from app.adapters.imap_quota import (
     mailbox_lister,
 )
 from app.db.sqlite.connection import Database
-from app.provisioning.master import CA_FILE, CREDENTIAL_FILE, MASTERS_FILE, build_master, store_secret
+from app.provisioning.master import CREDENTIAL_FILE, MASTERS_FILE, build_master, store_secret
 from app.provisioning.tls import generate_self_signed
 from app.security.crypto import KeyRing
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
@@ -77,7 +77,7 @@ def quota_stack() -> Iterator[tuple[Stack, Path, bytes]]:
         (tls / "privkey.pem").write_bytes(key)
         secrets_dir = host_dir / "manager-secrets"
         secrets_dir.mkdir()
-        store_secret(secrets_dir, material, certificate, uid=os.getuid(), gid=os.getgid())
+        store_secret(secrets_dir, material, uid=os.getuid(), gid=os.getgid())
         _docker("network", "create", "--internal", identifier)
         cpus = os.environ.get("DMS_MANAGER_TEST_RUN_CORES", "1")
         _docker(
@@ -111,7 +111,9 @@ def quota_stack() -> Iterator[tuple[Stack, Path, bytes]]:
 
 
 def _reader(stack: Stack, master_file: Path, lister: Callable[[], Sequence[str] | None]) -> ImapQuotaUsageReader:
-    config = ImapQuotaConfig(master_file, stack.address, 993, HOSTNAME, timeout=10, cache_seconds=0.0)
+    config = ImapQuotaConfig(
+        master_file, stack.address, 993, HOSTNAME, timeout=10, cache_seconds=0.0, tls_dir=stack.host_dir / "tls"
+    )
     return ImapQuotaUsageReader(config, lister)
 
 
@@ -171,13 +173,12 @@ def test_usage_grows_with_delivered_mail_and_the_limit_matches_the_quota_target(
 def test_only_the_master_account_is_used_and_a_wrong_master_password_is_rejected(
     quota_stack: tuple[Stack, Path, bytes], database: Database, keyring: KeyRing, tmp_path: Path
 ) -> None:
-    stack, master_file, certificate = quota_stack
+    stack, master_file, _certificate = quota_stack
     adapter = _adapter(stack, database, keyring)
     wrong = tmp_path / "wrong"
     wrong.mkdir()
     credential = json.loads(master_file.read_text())
     (wrong / CREDENTIAL_FILE).write_text(json.dumps({**credential, "password": "not-the-master-password"}))
-    (wrong / CA_FILE).write_bytes(certificate)
     snapshot = _reader(stack, wrong / CREDENTIAL_FILE, mailbox_lister(adapter)).read()
     assert (snapshot.available, snapshot.reason) == (False, REASON_LOGIN)
     assert snapshot.mailboxes == ()

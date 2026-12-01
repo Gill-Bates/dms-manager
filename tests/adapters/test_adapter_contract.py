@@ -12,9 +12,12 @@ spy handlers, so a rejected call is proven to have executed nothing.
 
 from __future__ import annotations
 
+import importlib
 import shutil
 import tempfile
 import threading
+import time
+import typing
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -26,6 +29,7 @@ from hypothesis import strategies as st
 from app.adapters.base import (
     ApplyGrant,
     Availability,
+    DmsAdapter,
     DmsRepr,
     ExecutionNotPermittedError,
     FunctionalError,
@@ -153,7 +157,7 @@ def violating_calls(draw: st.DrawFn) -> tuple[OperationDefinition, dict[str, Any
     return definition, parameters, name
 
 
-# Property 10: Parameter-Validierung des DMS_Adapter
+# Property 10: parameter validation of the DMS_Adapter
 
 
 @EXAMPLES
@@ -255,12 +259,13 @@ def test_a_name_outside_the_contract_is_answered_unsupported_without_execution()
 # Results: status, duration, sanitized message, separate error codes, time limit
 
 
-def _executor_with(handler: Any, *, timeout: float = 5.0) -> OperationExecutor:
+def _executor_with(handler: Any, *, timeout: float = 5.0, max_running: int = 8) -> OperationExecutor:
     return OperationExecutor(
         {"create-mailbox": handler, "list-mailboxes": handler},
         availability=lambda _capability: Availability.AVAILABLE,
         simulated=False,
         timeout_for=lambda _definition: timeout,
+        max_running=max_running,
     )
 
 
@@ -324,7 +329,7 @@ def test_messages_are_sanitized_and_implementation_errors_stay_out_of_the_result
 def test_sanitized_messages_hide_hash_formats_of_other_stored_hashes(stored: str) -> None:
     cleaned = sanitize_message(f"conflicts with stored {stored} of another mailbox")
     assert stored.rsplit("$", maxsplit=1)[-1] not in cleaned
-    assert "[entfernt]" in cleaned
+    assert "[removed]" in cleaned
 
 
 def test_a_call_does_not_print_its_parameters_so_a_hash_stays_out_of_logs() -> None:
@@ -357,8 +362,34 @@ def test_the_contract_time_limit_ends_a_slow_operation() -> None:
     release.set()
     assert answer.status is OperationStatus.TIMED_OUT
     assert answer.technical_error == "timeout"
-    assert "unbestimmt" in answer.message
+    assert "undetermined" in answer.message
     assert finished.wait(timeout=5)
+
+
+def test_timed_out_handlers_keep_their_slot_until_they_end_and_a_full_executor_runs_nothing_more() -> None:
+    release = threading.Event()
+    started: list[int] = []
+
+    def slow(_params: object) -> list[object]:
+        started.append(1)
+        release.wait(timeout=5)
+        return []
+
+    bound = 2
+    executor = _executor_with(slow, timeout=0.05, max_running=bound)
+    first = [executor.run(call_for(LIST, {})) for _ in range(bound)]
+    refused = executor.run(call_for(LIST, {}))
+    assert {answer.status for answer in first} == {OperationStatus.TIMED_OUT}
+    assert refused.status is OperationStatus.FAILED
+    assert refused.technical_error == "interface_unreachable"
+    assert len(started) == bound
+    release.set()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        answer = executor.run(call_for(LIST, {}))
+        if answer.status is OperationStatus.SUCCEEDED:
+            break
+    assert answer.status is OperationStatus.SUCCEEDED
 
 
 def test_a_successful_result_carries_status_duration_and_no_error() -> None:
@@ -369,7 +400,7 @@ def test_a_successful_result_carries_status_duration_and_no_error() -> None:
     assert answer.technical_error is None
 
 
-# Property 2: Canonical-Model Übersetzungs-Round-Trip je DMS-Version
+# Property 2: canonical model translation round trip per DMS version
 REGISTRY = default_registry()
 READABLE = [definition for definition in REGISTRY.definitions if definition.readable_actual]
 V17 = "v17"
@@ -475,6 +506,46 @@ def test_a_representation_of_another_location_is_not_read_back_as_known(name: st
 
 
 @pytest.mark.parametrize("name", ADAPTER_NAMES)
+@pytest.mark.parametrize(
+    ("text", "limit"),
+    [
+        ("0", 0),
+        ("0B", 0),
+        ("7B", 7),
+        ("3k", 3 * 1024),
+        ("2M", 2 * 1024**2),
+        ("1G", 1024**3),
+        ("1T", 1024**4),
+        ("", None),
+        ("1", None),
+        ("1K", None),
+        ("1m", None),
+        ("-1B", None),
+        ("1.5M", None),
+        ("B", None),
+        (" 1B", None),
+        ("1B\n", None),
+        ("\u0661B", None),
+    ],
+)
+def test_quota_text_read_back_follows_the_dms_unit_table(name: str, text: str, limit: int | None) -> None:
+    adapter = ADAPTER_FACTORIES[name]()
+    foreign = DmsRepr(target="file:dovecot-quotas.cf", name="a@example.org", value=text)
+    value = adapter.from_dms("mailbox.a@example.org.quota", foreign)
+    if limit is None:
+        assert value.state is ObservationState.UNKNOWN
+    else:
+        assert value.state is ObservationState.KNOWN
+        assert value.value == limit
+
+
+@pytest.mark.parametrize("name", ADAPTER_NAMES)
+@pytest.mark.parametrize(("limit", "text"), [(0, "0"), (1, "1B"), (2048, "2048B")])
+def test_quota_limit_is_written_in_bytes(name: str, limit: int, text: str) -> None:
+    assert ADAPTER_FACTORIES[name]().to_dms("mailbox.a@example.org.quota", limit).value == text
+
+
+@pytest.mark.parametrize("name", ADAPTER_NAMES)
 def test_read_state_rejects_an_unregistered_key_as_a_parameter_error(name: str) -> None:
     adapter = ADAPTER_FACTORIES[name]()
     read_state = next(op for op in OPERATIONS if op.name == "read-state")
@@ -502,7 +573,29 @@ def test_a_write_that_timed_out_may_still_take_effect_and_the_result_says_undete
 
     answer = _executor_with(blocked_write, timeout=0.05).run(call_for(CREATE, CREATE_PARAMETERS))
     assert answer.status is OperationStatus.TIMED_OUT
-    assert "unbestimmt" in answer.message
+    assert "undetermined" in answer.message
     assert not applied.is_set()
     release.set()
     assert applied.wait(timeout=5)
+
+
+PROTOCOL_IMPLEMENTATIONS = [
+    ("app.adapters.simulated", "SimulatedDmsAdapter"),
+    ("app.adapters.v17", "DmsAdapterV17"),
+    ("app.adapters.incompatible", "IncompatibleDmsAdapter"),
+    ("app.services.actual_snapshot", "SnapshotAdapter"),
+    ("tests.apply.support", "FaultyAdapter"),
+    ("tests.adapters.test_capability_detector", "FakeAdapter"),
+    ("tests.services.test_timeseries_real", "_RealAdapter"),
+    ("tests.services.test_timeseries_real", "_NoLive"),
+]
+
+
+@pytest.mark.parametrize(("module", "name"), PROTOCOL_IMPLEMENTATIONS)
+def test_every_class_that_stands_in_for_the_dms_adapter_implements_the_whole_protocol(module: str, name: str) -> None:
+    implementation = getattr(importlib.import_module(module), name)
+    methods = [
+        member for member in typing.get_protocol_members(DmsAdapter) if callable(getattr(DmsAdapter, member, None))
+    ]
+    assert "wait_for_writers" in methods
+    assert [member for member in methods if not callable(getattr(implementation, member, None))] == []

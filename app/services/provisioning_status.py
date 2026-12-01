@@ -21,10 +21,10 @@ from app.provisioning.service import STATE_COMPLETE, ProvisioningError, StorageE
 
 log = logging.getLogger(__name__)
 
-PREPARED = "DMS automatisch vorbereitet"
-OPERATIONAL = "DMS betriebsbereit"
-ADOPTION_PENDING = "Initialübernahme ausstehend"
-ADOPTION_CONFIRMED = "Initialübernahme bestätigt"
+PREPARED = "DMS prepared automatically"
+OPERATIONAL = "DMS operational"
+ADOPTION_PENDING = "Initial adoption pending"
+ADOPTION_CONFIRMED = "Initial adoption confirmed"
 
 
 @dataclass(frozen=True)

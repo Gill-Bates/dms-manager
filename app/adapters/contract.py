@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""DMS_Adapter_Contract: one definition per Freigegebene_Operation (Requirement 39.4, 11).
+"""DMS_Adapter_Contract: one definition per Approved_Operation (Requirement 39.4, 11).
 
 The contract fixes names, parameter schemas, semantics and limits. It names no DMS parameter, file
 format, path or command; that mapping stays in the version-specific adapter implementations (39.5).
@@ -17,6 +17,7 @@ from functools import cache, partial
 from typing import Annotated, Any
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -43,6 +44,7 @@ from app.settings.registry import ApplyClass, SettingsRegistry, UnknownSettingEr
 
 SCHEMA_VERSION = 1
 MIN_DMS_VERSION = "17"
+OPERATION_EXPORT_DEPLOYMENT = "export-deployment"
 
 TECHNICAL_ERRORS = ("interface_unreachable", "timeout", "unexpected_response", "unsupported_operation")
 
@@ -80,7 +82,7 @@ class ParameterError(ValueError):
 
 
 class UnknownOperationError(KeyError):
-    """The operation is not a Freigegebene_Operation."""
+    """The operation is not a Approved_Operation."""
 
 
 class Params(BaseModel):
@@ -182,7 +184,10 @@ class ExportDeploymentParams(Params):
 
 class VersionResult(BaseModel):
     version: str | None = None
-    confirmed: bool = Field(description="True only when the version was observed at runtime")
+    confirmed: bool = Field(
+        description="True only when the operator-declared version and image digest are a reviewed pair "
+        "and the SMTP/IMAP behaviour probes match; the probes show plausibility, not the release identity"
+    )
 
 
 class CapabilityState(BaseModel):
@@ -213,9 +218,38 @@ class QuotaUsage(BaseModel):
     used_bytes: int | None = Field(ge=0)
 
 
-class QueueEntry(BaseModel):
-    entry_id: str
-    age_seconds: int = Field(ge=0)
+class QueueReadingState(StrEnum):
+    KNOWN = "known"
+    ZERO = "zero"
+    UNKNOWN = "unknown"
+    UNSUPPORTED = "unsupported"
+
+
+class QueueUnknownReason(StrEnum):
+    PERMISSION = "permission"
+    MISSING = "missing"
+    UNREACHABLE = "unreachable"
+    TIMEOUT = "timeout"
+    PROTOCOL = "protocol"
+    TRUNCATED = "truncated"
+
+
+class QueueReading(BaseModel):
+    """Counts of the combined mail queue (incoming, maildrop, active, deferred, hold); no entry data.
+
+    ``known``: a complete stream with at least one message, counts are integers. ``zero``: a complete
+    stream without any entry, all counts are 0. ``unknown`` and ``unsupported``: no counts, never 0.
+    ``hold`` is null when the source does not report it. Staleness is not part of a reading: the service
+    derives it from ``measured_at``.
+    """
+
+    state: QueueReadingState
+    reason: QueueUnknownReason | None = Field(default=None, description="Only with state unknown")
+    measured_at: AwareDatetime | None = Field(description="End of the last complete read; null without a read")
+    total: int | None = Field(ge=0, description="All waiting messages, one per message, not per recipient")
+    deferred: int | None = Field(ge=0)
+    active: int | None = Field(ge=0)
+    hold: int | None = Field(ge=0, description="Null when not reported")
 
 
 class Acknowledged(BaseModel):
@@ -229,7 +263,7 @@ class ExportBundle(BaseModel):
 
 
 class OperationDefinition(BaseModel):
-    """The contract of one Freigegebene_Operation."""
+    """The contract of one Approved_Operation."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
 
@@ -323,7 +357,8 @@ _unsupported_action = partial(
 OPERATIONS: tuple[OperationDefinition, ...] = (
     _read(
         name="detect-version",
-        semantics="Determine the DMS release version from a runtime observation; unknown stays unknown.",
+        semantics="Determine the DMS release version from the operator declaration and behaviour probes; "
+        "unknown stays unknown.",
         parameters=NoParams,
         result=VersionResult,
         capabilities=[Capability.VERSION_DETECTION],
@@ -462,7 +497,7 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         idempotent=True,
     ),
     _change(
-        name="export-deployment",
+        name=OPERATION_EXPORT_DEPLOYMENT,
         semantics="Generate and validate a deployment export for settings that need a container recreate.",
         parameters=ExportDeploymentParams,
         result=ExportBundle,
@@ -479,12 +514,19 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         result=QuotaUsage,
         capabilities=[Capability.QUOTA_USAGE],
     ),
-    _unsupported_read(
+    _read(
         name="list-queue",
-        semantics="List entries of the mail queue.",
+        semantics="Read the message counts of the mail queue; counts only, no addresses, ids or message data, "
+        "and no operation that changes the queue.",
         parameters=NoParams,
-        result=list[QueueEntry],
-        capabilities=[Capability.MAIL_QUEUE],
+        result=QueueReading,
+        capabilities=[Capability.MAIL_QUEUE_READ],
+        security=[
+            *_READ_SECURITY,
+            "counts only: all entry fields except the queue name are discarded while parsing",
+            "an incomplete or unreachable read is unknown, never zero",
+        ],
+        timeout_seconds=10,
     ),
     _unsupported_action(
         name="train-spam",
@@ -496,7 +538,7 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         name="delete-queue-entries",
         semantics="Delete entries of the mail queue.",
         parameters=QueueEntriesParams,
-        capabilities=[Capability.MAIL_QUEUE],
+        capabilities=[Capability.MAIL_QUEUE_WRITE],
     ),
 )
 
@@ -507,7 +549,7 @@ if len(_BY_NAME) != len(OPERATIONS):
 
 
 def operation(name: str) -> OperationDefinition:
-    """Return the contract of a Freigegebene_Operation or raise UnknownOperationError."""
+    """Return the contract of a Approved_Operation or raise UnknownOperationError."""
     try:
         return _BY_NAME[name]
     except KeyError:

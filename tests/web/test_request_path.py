@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""The GUI request path answers from SQLite and the background snapshot; only Apply asks DMS."""
+"""The GUI request path answers from SQLite and the snapshot; only plan, Apply and the queue tile read DMS."""
 
 from __future__ import annotations
 
@@ -49,7 +49,8 @@ class CountingAdapter:
             return attribute
 
         def counted(*args: Any, **kwargs: Any) -> Any:
-            self.calls.append(name)
+            operation = args[0].operation if name == "run_operation" and args else None
+            self.calls.append(name if operation is None else f"{name}:{operation}")
             return attribute(*args, **kwargs)
 
         return counted
@@ -86,7 +87,8 @@ def test_reading_and_staging_never_call_the_adapter(world: ApiWorld, counting: C
     assert browser.post("/ui/changes/1/discard-item", item_id="1").status_code == HTTPStatus.OK
     assert browser.post("/ui/changes/1/discard").status_code == HTTPStatus.OK
 
-    assert counting.calls == []
+    # The dashboard queue tile is the one deliberate read-only adapter call on a page read.
+    assert counting.calls == ["run_operation:list-queue"]
 
 
 def test_lists_show_the_snapshot_time_and_loading_before_the_first_reading(world: ApiWorld) -> None:
@@ -118,7 +120,8 @@ def test_preflight_reads_dms_fresh(world: ApiWorld, counting: CountingAdapter) -
 
     assert browser.post("/ui/changes/1/plan").status_code == HTTPStatus.OK
 
-    assert {"read_state", "run_operation"} <= set(counting.calls)
+    assert "read_state" in counting.calls
+    assert any(call.startswith("run_operation") for call in counting.calls)
 
 
 def test_preflight_rejects_a_mailbox_that_appeared_in_dms_after_the_snapshot(

@@ -218,8 +218,7 @@
       ],
       "apply_class": "container_recreate",
       "capabilities": [
-        "service_profile",
-        "dkim_status"
+        "service_profile"
       ],
       "default": "rspamd",
       "dependencies": [
@@ -259,7 +258,7 @@
       "capabilities": [
         "rspamd"
       ],
-      "default": true,
+      "default": false,
       "dependencies": [
         {
           "reason": "greylisting is a function of Rspamd",

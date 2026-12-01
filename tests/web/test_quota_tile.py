@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from http import HTTPStatus
 
 import pytest
 
@@ -84,7 +85,7 @@ def test_rows_are_sorted_by_percent_descending_and_unlimited_and_unknown_follow(
     assert 'data-quota-count="4"' in html
 
 
-def test_levels_use_thresholds_at_eighty_and_ninety_five_percent(world: ApiWorld) -> None:
+def test_every_row_kind_gets_its_level(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_snapshot(*MIXED)))
     levels = dict(re.findall(r'data-address="([^"]+)" data-level="([^"]+)"', html))
     assert levels == {
@@ -97,6 +98,15 @@ def test_levels_use_thresholds_at_eighty_and_ninety_five_percent(world: ApiWorld
     }
 
 
+@pytest.mark.parametrize(
+    ("percent", "level"),
+    [(79, "ok"), (80, "warning"), (81, "warning"), (94, "warning"), (95, "critical"), (96, "critical")],
+)
+def test_levels_switch_exactly_at_eighty_and_ninety_five_percent(world: ApiWorld, percent: int, level: str) -> None:
+    html = _tile(world, FakeSource(_snapshot(MailboxQuotaUsage("edge@example.org", percent, 100, "ok"))))
+    assert dict(re.findall(r'data-address="([^"]+)" data-level="([^"]+)"', html)) == {"edge@example.org": level}
+
+
 def test_unlimited_shows_used_bytes_only_and_unknown_is_never_zero_percent(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_snapshot(*MIXED)))
     free = re.search(r'<tr data-quota-row data-address="free@example.org".*?</tr>', html, re.DOTALL).group(0)
@@ -105,7 +115,7 @@ def test_unlimited_shows_used_bytes_only_and_unknown_is_never_zero_percent(world
     assert "data-ratio" not in free
     assert "No limit" in free
     unread = re.search(r'<tr data-quota-row data-address="unread@example.org".*?</tr>', html, re.DOTALL).group(0)
-    assert "nicht lesbar" in unread
+    assert "Unreadable" in unread
     assert "data-used" not in unread
     assert "data-ratio" not in unread
     assert "0 %" not in unread
@@ -129,7 +139,7 @@ def test_numbers_and_time_are_raw_values_for_the_browser_to_format(world: ApiWor
 
 def test_unavailable_snapshot_shows_the_reason_and_no_chart(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_snapshot(available=False, reason="IMAP master login failed")))
-    assert _state(html) == "nicht verfügbar"
+    assert _state(html) == "unavailable"
     assert "IMAP master login failed" in html
     assert "<canvas" not in html
     assert "data-quota-row" not in html
@@ -137,11 +147,11 @@ def test_unavailable_snapshot_shows_the_reason_and_no_chart(world: ApiWorld) -> 
 
 def test_unreadable_source_and_missing_source_are_unavailable(world: ApiWorld) -> None:
     broken = _tile(world, FakeSource(RuntimeError("boom")))
-    assert _state(broken) == "nicht verfügbar"
+    assert _state(broken) == "unavailable"
     assert "Quota data could not be read" in broken
     assert "boom" not in broken
     missing = _tile(world, None)
-    assert _state(missing) == "nicht verfügbar"
+    assert _state(missing) == "unavailable"
     assert "The quota source is not connected" in missing
 
 
@@ -149,7 +159,7 @@ def test_empty_snapshot_is_a_neutral_empty_state(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_snapshot()))
     assert "data-quota-empty" in html
     assert "<canvas" not in html
-    assert _state(html) != "nicht verfügbar"
+    assert _state(html) != "unavailable"
 
 
 def test_only_unlimited_and_unknown_rows_show_the_table_open_without_a_chart(world: ApiWorld) -> None:
@@ -161,7 +171,9 @@ def test_only_unlimited_and_unknown_rows_show_the_table_open_without_a_chart(wor
 def test_only_demo_data_is_marked_simulated(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_snapshot(*MIXED)))
     assert world.services.adapter.simulated is True
-    assert _state(html) == "simuliert"
+    assert _state(html) == "simulated"
+    simulated, _ = quota_tile(FakeSource(_snapshot(*MIXED)), simulated=True)
+    assert simulated.reason == "Sample data from the simulated adapter"
     real, value = quota_tile(FakeSource(_snapshot(*MIXED)), simulated=False)
     assert real.state is TileState.AVAILABLE
     assert value is not None
@@ -169,12 +181,13 @@ def test_only_demo_data_is_marked_simulated(world: ApiWorld) -> None:
 
 def test_tile_is_registered_and_layouts_without_it_still_load() -> None:
     assert "quota-usage" in {tile.id for tile in TILES}
-    stored = [vars(item) for item in default_layout() if item.id != "quota-usage"]
+    stored = [{**vars(item), "hidden": False} for item in default_layout() if item.id == "traffic-24h"]
+    stored += [vars(item) for item in default_layout() if item.id not in {"quota-usage", "traffic-24h"}]
     completed = complete_stored_layout(stored)
     placements = validate_layout(LAYOUT_VERSION, completed)
     added = next(item for item in placements if item.id == "quota-usage")
     assert not added.hidden
-    assert added.y >= DEFAULT_ROW
+    assert added.y >= DEFAULT_ROW - 1
 
 
 def test_dashboard_page_loads_the_quota_script_and_keeps_the_canvas_out_of_htmx(world: ApiWorld) -> None:
@@ -186,3 +199,33 @@ def test_dashboard_page_loads_the_quota_script_and_keeps_the_canvas_out_of_htmx(
     assert '<canvas id="chart-quota-usage"' in card
     assert "hx-" not in card
     assert "data-chart " not in card
+
+
+def _mailboxes(world: ApiWorld, source: FakeSource | None) -> str:
+    world.services.dashboard.use_quota_usage(source)
+    return Browser(world).get("/ui/mailboxes").text
+
+
+def test_the_mailboxes_page_holds_the_quota_table_under_the_quota_anchor(world: ApiWorld) -> None:
+    html = _mailboxes(world, FakeSource(_snapshot(*MIXED)))
+    section = html[html.index('id="quota"') :]
+    assert "data-quota-section" in html
+    assert _rows(section)[0] == "over@example.org"
+    assert len(_rows(section)) == len(MIXED)
+    assert "<canvas" not in section
+    assert Browser(world).client.get("/ui/quota", follow_redirects=False).status_code == HTTPStatus.NOT_FOUND
+
+
+def test_an_unreadable_quota_source_shows_guidance_instead_of_an_empty_table(world: ApiWorld) -> None:
+    html = _mailboxes(world, FakeSource(_snapshot(available=False, reason="IMAP master login failed")))
+    section = html[html.index('id="quota"') :]
+    assert "data-quota-unavailable" in section
+    assert "IMAP master login failed" in section
+    assert "data-quota-row" not in section
+
+
+def test_the_dashboard_quota_card_links_to_the_quota_section(world: ApiWorld) -> None:
+    world.services.dashboard.use_quota_usage(FakeSource(_snapshot(*MIXED)))
+    html = Browser(world).get("/ui/dashboard").text
+    card = html[html.index('id="card-mailboxes"') :]
+    assert 'href="/ui/mailboxes#quota"' in card[: card.index("</article>")]

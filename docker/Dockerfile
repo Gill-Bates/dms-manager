@@ -11,7 +11,7 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install --yes --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir uv==0.12.1
+    && pip install --no-cache-dir uv==0.13.10
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
 # The token of the private library repository is a BuildKit secret and never lands in a layer.
@@ -26,7 +26,9 @@ ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     DMS_MANAGER_HOST=0.0.0.0 \
     DMS_MANAGER_DATABASE=/var/lib/dms-manager/manager.sqlite \
-    DMS_MANAGER_BACKUP_DIR=/var/backups/dms-manager
+    DMS_MANAGER_BACKUP_DIR=/var/backups/dms-manager \
+    DMS_MANAGER_SECRETS_DIR=/srv/manager-secrets \
+    DMS_MANAGER_DMS_MANAGED_DIR=/srv/dms-managed
 RUN groupadd --system --gid 10001 dmsmanager \
     && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin dmsmanager \
     && install -d -o 10001 -g 10001 -m 0700 /var/lib/dms-manager /var/backups/dms-manager

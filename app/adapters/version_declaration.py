@@ -15,22 +15,23 @@ behaviourally similar image is not detected.
 from __future__ import annotations
 
 import imaplib
+import json
+import logging
 import re
 import smtplib
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 from app.adapters.contract import VersionResult
 
 VERSION_ENV = "DMS_MANAGER_DMS_VERSION"
 DIGEST_ENV = "DMS_MANAGER_DMS_IMAGE_DIGEST"
 HOST_ENV = "DMS_MANAGER_DMS_HOST"
-# Reviewed release and image digest pairs; keep in step with the gate (tools/integration-gate/run.sh).
-REVIEWED_RELEASES: Mapping[str, str] = {
-    "17.0.0": "sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2",
-}
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+RELEASE_FILE = Path(__file__).with_name("dms_release.json")
 SMTP_PORT = 25
 IMAP_PORT = 143
 HELO_NAME = "dms-manager.invalid"
@@ -41,15 +42,46 @@ DEFAULT_PROBE_TIMEOUT = 15.0
 # One attestation reads IMAP and SMTP in turn; the whole run stays within this limit.
 DEFAULT_PROBE_DEADLINE = 25.0
 DEFAULT_CACHE_SECONDS = 15.0
-PENDING_REASON = "die DMS-Version wird noch geprüft"
-_UNREACHABLE = "die Verhaltensproben konnten DMS nicht erreichen"
-_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+PENDING_REASON = "the DMS version is still being checked"
+_UNREACHABLE = "the behavior probes could not reach DMS"
+_CHECK_FAILED = "the DMS version check failed unexpectedly"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class Declaration:
     version: str
     image_digest: str
+
+
+@dataclass(frozen=True)
+class ShippedRelease:
+    """The DMS release this manager release is reviewed against; the compose policy test reads the same file."""
+
+    version: str
+    image: str
+    digest: str
+    config_root: str
+
+    @property
+    def reference(self) -> str:
+        return f"{self.image}:{self.version}@{self.digest}"
+
+
+def load_shipped_release(path: Path = RELEASE_FILE) -> ShippedRelease:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    release = ShippedRelease(
+        str(data["version"]), str(data["image"]), str(data["digest"]).lower(), str(data["config_root"])
+    )
+    if not _DIGEST.fullmatch(release.digest):
+        message = f"{path} holds no sha256 image digest"
+        raise ValueError(message)
+    return release
+
+
+SHIPPED_RELEASE = load_shipped_release()
+# Reviewed release and image digest pairs; keep in step with the gate (tools/integration-gate/run.sh).
+REVIEWED_RELEASES: Mapping[str, str] = {SHIPPED_RELEASE.version: SHIPPED_RELEASE.digest}
 
 
 @dataclass(frozen=True)
@@ -64,11 +96,13 @@ class ProbeError(Exception):
     """A probe could not read the service; the version stays unconfirmed."""
 
 
-def declaration_from_environment(environ: Mapping[str, str]) -> Declaration | None:
-    """The declaration from the deployment input; None unless both parts are given."""
+def declaration_from_environment(environ: Mapping[str, str]) -> Declaration:
+    """The deployment input when both parts are given, otherwise the release shipped with the manager."""
     version = environ.get(VERSION_ENV, "").strip()
     digest = environ.get(DIGEST_ENV, "").strip().lower()
-    return Declaration(version, digest) if version and digest else None
+    if version and digest:
+        return Declaration(version, digest)
+    return Declaration(SHIPPED_RELEASE.version, SHIPPED_RELEASE.digest)
 
 
 class NetworkBehaviourProbe:
@@ -110,16 +144,16 @@ class NetworkBehaviourProbe:
 def declaration_lock_reason(declaration: Declaration | None, readings: ProbeReadings | None) -> str | None:
     """Why writing stays locked, or None when declaration and probes agree."""
     if declaration is None:
-        return "keine DMS-Versionsdeklaration (Version und Image-Digest) angegeben"
+        return "no DMS version declaration (version and image digest) given"
     if not _DIGEST.fullmatch(declaration.image_digest):
-        return "der deklarierte Image-Digest hat nicht die Form sha256:<64 Hex-Zeichen>"
+        return "the declared image digest does not have the form sha256:<64 hex characters>"
     if REVIEWED_RELEASES.get(declaration.version) != declaration.image_digest:
-        return f"das deklarierte Paar {declaration.version} und Image-Digest ist keine geprüfte Kombination"
+        return f"the declared pair {declaration.version} and image digest is not a verified combination"
     if readings is None:
         return _UNREACHABLE
     missing = [m for m in EXPECTED_IMAP if m not in readings.imap_capabilities]
     missing += [m for m in EXPECTED_SMTP if m not in readings.smtp_features]
-    return f"die Verhaltensproben passen nicht zur Deklaration (fehlt: {', '.join(missing)})" if missing else None
+    return f"the behavior probes do not match the declaration (missing: {', '.join(missing)})" if missing else None
 
 
 class VersionAttestation:
@@ -176,15 +210,23 @@ class VersionAttestation:
         with self._probe_lock:
             if not force and self._cache_fresh():
                 return
-            readings = self._read()
-            reason = declaration_lock_reason(self._declaration, readings)
-            if reason == _UNREACHABLE and self._probe is None:
-                reason = "keine Verhaltensproben konfiguriert (DMS-Host fehlt)"
+            try:
+                reason = self._derive_reason()
+            except Exception:
+                logger.warning("the DMS version check failed unexpectedly", exc_info=True)
+                reason = _CHECK_FAILED
             with self._guard:
                 self._reason = reason
                 # Stamped after the probe: a slow or failing probe must not expire its own result.
                 self._checked_at = self._monotonic()
                 self._refreshing = False
+
+    def _derive_reason(self) -> str | None:
+        readings = self._read()
+        reason = declaration_lock_reason(self._declaration, readings)
+        if reason == _UNREACHABLE and self._probe is None:
+            return "no behavior probes configured (DMS host missing)"
+        return reason
 
     def _cache_fresh(self) -> bool:
         return self._checked_at is not None and self._monotonic() - self._checked_at < self._cache_seconds

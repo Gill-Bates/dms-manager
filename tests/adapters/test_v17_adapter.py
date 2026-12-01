@@ -9,18 +9,34 @@
 from __future__ import annotations
 
 import socket
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from app.adapters.base import ApplyGrant, Availability, DmsRepr, NotTranslatableError, OperationCall, TechnicalError
+from app.adapters.base import (
+    ApplyGrant,
+    Availability,
+    DmsRepr,
+    NotTranslatableError,
+    OperationCall,
+    OperationExecutor,
+    TechnicalError,
+)
 from app.adapters.contract import OperationStatus, Role, VersionResult
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
 from app.adapters.v17 import MANAGED_FILES, SECRET_FILES, DmsAdapterV17, TcpServiceProbe
 from app.adapters.v17.sources import V17Sources
-from app.adapters.version_declaration import REVIEWED_RELEASES, Declaration, ProbeReadings, VersionAttestation
+from app.adapters.version_declaration import (
+    PENDING_REASON,
+    REVIEWED_RELEASES,
+    Declaration,
+    ProbeReadings,
+    VersionAttestation,
+)
 from app.config.volume import ManagedVolume
 from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.connection import Database
@@ -149,11 +165,65 @@ def test_alias_kinds_are_written_listed_read_back_and_deleted(root: Path) -> Non
     assert (root / "postfix-regexp.cf").read_text() == ""
 
 
+def test_a_local_alias_name_without_domain_is_a_controlled_error_for_domains_and_aliases(root: Path) -> None:
+    (root / "postfix-virtual.cf").write_text("sales destination@example.test\n")
+    adapter = _adapter(root)
+
+    for operation in ("list-domains", "list-aliases"):
+        result = _call(adapter, operation)
+        assert result.status is OperationStatus.FAILED
+        assert result.technical_error == "unexpected_response"
+
+
+def test_a_regex_alias_with_back_references_is_listed_unchanged(root: Path) -> None:
+    line = r"/^user-(.*)@example\.test$/i $1@other.example,${2}@other.example"
+    (root / "postfix-regexp.cf").write_text(line + "\n")
+    adapter = _adapter(root)
+
+    aliases = _ok(adapter, "list-aliases")
+
+    assert [(a.kind.value, a.targets) for a in aliases] == [("regex", ["$1@other.example", "${2}@other.example"])]
+    assert (root / "postfix-regexp.cf").read_text() == line + "\n"
+
+
+def test_updating_a_regex_alias_keeps_its_flags(root: Path) -> None:
+    (root / "postfix-regexp.cf").write_text("/^sales@example\\.test$/i team@example.test\n")
+    adapter = _adapter(root)
+
+    _ok(adapter, "set-alias", source="^sales@example\\.test$", kind="regex", targets=["support@example.test"])
+
+    assert (root / "postfix-regexp.cf").read_text() == "/^sales@example\\.test$/i support@example.test\n"
+
+
+def test_a_regex_pattern_with_different_flags_is_ambiguous_and_nothing_is_written(root: Path) -> None:
+    content = "/^a$/i x@example.test\n/^a$/ y@example.test\n"
+    (root / "postfix-regexp.cf").write_text(content)
+    adapter = _adapter(root)
+
+    results = [
+        _call(adapter, "set-alias", source="^a$", kind="regex", targets=["z@example.test"]),
+        _call(adapter, "delete-alias", source="^a$", kind="regex"),
+        _call(adapter, "list-aliases"),
+    ]
+    assert [r.technical_error for r in results] == ["unexpected_response"] * 3
+    assert (root / "postfix-regexp.cf").read_text() == content
+
+
 def test_an_alias_loop_is_refused(root: Path) -> None:
     adapter = _adapter(root)
     _ok(adapter, "set-alias", source="a@example.test", targets=["b@example.test"])
     result = _call(adapter, "set-alias", source="b@example.test", targets=["a@example.test"])
     assert result.functional_error == "alias_loop"
+
+
+def test_a_transitive_alias_loop_is_refused_and_leaves_the_file_unchanged(root: Path) -> None:
+    adapter = _adapter(root)
+    _ok(adapter, "set-alias", source="b@example.test", targets=["a@example.test"])
+    _ok(adapter, "set-alias", source="c@example.test", targets=["b@example.test"])
+    before = adapter.read_state(["alias.a@example.test.targets"])
+    result = _call(adapter, "set-alias", source="a@example.test", targets=["c@example.test"])
+    assert result.functional_error == "alias_loop"
+    assert adapter.read_state(["alias.a@example.test.targets"]) == before
 
 
 def test_read_state_reports_the_files_and_unknown_for_a_credential(root: Path) -> None:
@@ -195,7 +265,7 @@ def test_a_deployment_setting_is_not_translated_into_the_volume(root: Path) -> N
         VersionResult(version="16.0.0", confirmed=True),
     ],
 )
-def test_without_a_confirmed_supported_version_writing_is_locked_and_reading_still_works(
+def test_without_a_confirmed_supported_version_writing_is_locked_and_the_file_parsing_is_blocked(
     root: Path, version: VersionResult
 ) -> None:
     (root / "postfix-accounts.cf").write_text(f"a@example.test|{HASH}\n")
@@ -203,7 +273,9 @@ def test_without_a_confirmed_supported_version_writing_is_locked_and_reading_sti
     result = _call(adapter, "create-mailbox", address="b@example.test", password_hash=HASH)
     assert result.status is OperationStatus.UNSUPPORTED
     assert (root / "postfix-accounts.cf").read_text() == f"a@example.test|{HASH}\n"
-    assert [m.address for m in _ok(adapter, "list-mailboxes")] == ["a@example.test"]
+    blocked = _call(adapter, "list-mailboxes")
+    assert blocked.status is OperationStatus.FAILED
+    assert blocked.data is None
     states = {o.capability: o.state for o in adapter.detect_capabilities()}
     assert states[Capability.MAILBOX_MANAGEMENT] is Availability.UNKNOWN
 
@@ -220,7 +292,7 @@ def test_operations_the_gate_did_not_prove_answer_unsupported_without_touching_t
         assert _call(adapter, name, **parameters).status is OperationStatus.UNSUPPORTED, name
     assert list(root.iterdir()) == []
     states = {o.capability: o.state for o in adapter.detect_capabilities()}
-    assert states[Capability.MAIL_QUEUE] is Availability.UNAVAILABLE
+    assert states[Capability.MAIL_QUEUE_READ] is Availability.UNAVAILABLE
     assert states[Capability.MAILBOX_MANAGEMENT] is Availability.AVAILABLE
 
 
@@ -285,6 +357,82 @@ def test_a_granted_write_snapshots_the_previous_content_under_the_change_set_of_
     assert {row["file"] for row in snapshots.for_change_set(change_set)} >= {"postfix-accounts.cf"}
 
 
+class _RecordingJournal:
+    """Remembers which change set every journaled write was filed under."""
+
+    def __init__(self) -> None:
+        self.records: set[tuple[int, str]] = set()
+
+    def last_known(self, _name: str) -> str | None:
+        return None
+
+    def last_change_set(self, _name: str) -> int | None:
+        return None
+
+    def record_before(self, change_set_id: int, name: str, _content: bytes | None) -> None:
+        self.records.add((change_set_id, name))
+
+    def record_after(self, change_set_id: int, name: str, _digest: str) -> None:
+        self.records.add((change_set_id, name))
+
+
+class _OverlappingVolume(ManagedVolume):
+    """Holds the first quota write of apply A back until apply B is running, then reports its end."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.late_write_ended = threading.Event()
+        self._release_late_write = threading.Event()
+        self._held = False
+
+    def update(self, name: str, change: Callable[[str], str]) -> None:
+        if name == "dovecot-quotas.cf":
+            self._held = True
+            assert self._release_late_write.wait(10)
+            try:
+                super().update(name, change)
+            finally:
+                self.late_write_ended.set()
+        else:
+            if self._held:
+                self._release_late_write.set()
+                assert self.late_write_ended.wait(10)
+            super().update(name, change)
+
+
+def test_a_handler_that_outlives_its_timeout_cannot_write_under_the_change_set_of_a_later_apply(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = OperationExecutor.__init__
+    # Only the first call must time out; the later apply gets a budget a loaded CI runner cannot exceed.
+    budget = [0.3]
+
+    def short_timeout(self: OperationExecutor, handlers: Any, **options: Any) -> None:
+        original(self, handlers, **{**options, "timeout_for": lambda _definition: budget[0]})
+
+    monkeypatch.setattr(OperationExecutor, "__init__", short_timeout)
+    journal = _RecordingJournal()
+    volume = _OverlappingVolume(root, MANAGED_FILES, journal=journal)
+    adapter = DmsAdapterV17(volume, version=lambda: CONFIRMED)
+
+    def create(address: str, change_set: int, quota: int | None) -> OperationCall:
+        return OperationCall(
+            operation="create-mailbox",
+            parameters={"address": address, "password_hash": HASH, "quota_bytes": quota},
+            role=Role.ADMINISTRATOR,
+            grant=ApplyGrant(change_set_id=change_set, plan_id=f"plan-{change_set}"),
+        )
+
+    first = adapter.run_operation(create("a@example.test", 100, QUOTA_2K))
+    assert first.status is OperationStatus.TIMED_OUT
+    budget[0] = 10.0
+    second = adapter.run_operation(create("b@example.test", 101, None))
+    assert second.status is OperationStatus.SUCCEEDED
+    assert volume.late_write_ended.wait(10)
+    assert journal.records == {(100, "postfix-accounts.cf"), (101, "postfix-accounts.cf")}
+    assert not (root / "dovecot-quotas.cf").exists()
+
+
 def test_the_lock_reason_is_none_for_a_confirmed_version_and_a_text_otherwise(root: Path) -> None:
     assert _adapter(root).version_lock_reason() is None
     assert _adapter(root, VersionResult(version=None, confirmed=False)).version_lock_reason()
@@ -304,6 +452,27 @@ def test_a_bare_sha512_crypt_hash_of_the_manager_is_stored_behind_the_scheme_pre
     assert adapter.to_dms(key, bare).value == "{SHA512-CRYPT}" + bare
     with pytest.raises(NotTranslatableError):
         adapter.to_dms(key, "plain-text")
+
+
+def test_writing_stays_locked_until_the_background_version_check_confirmed_the_declaration(tmp_path: Path) -> None:
+    release = threading.Event()
+
+    def version_probe() -> ProbeReadings:
+        release.wait(5)
+        return ProbeReadings("IMAP4rev1", "starttls,size,8bitmime")
+
+    attestation = VersionAttestation(
+        Declaration("17.0.0", REVIEWED_RELEASES["17.0.0"]), version_probe, cache_seconds=3600, background=True
+    )
+    adapter = DmsAdapterV17(ManagedVolume(tmp_path, MANAGED_FILES), version=attestation)
+    pending = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH)
+    assert pending.status is OperationStatus.UNSUPPORTED
+    assert adapter.version_lock_reason() == PENDING_REASON
+    assert not (tmp_path / "postfix-accounts.cf").exists()
+    release.set()
+    adapter.refresh_version()
+    assert adapter.version_lock_reason() is None
+    _ok(adapter, "create-mailbox", address="a@example.test", password_hash=HASH)
 
 
 def test_page_reads_trigger_no_network_probe_until_a_fresh_check_is_asked_for(tmp_path: Path) -> None:
@@ -340,6 +509,7 @@ def test_page_reads_trigger_no_network_probe_until_a_fresh_check_is_asked_for(tm
         _call(adapter, "list-domains")
         _call(adapter, "read-service-status")
         _call(adapter, "read-spam-statistics")
+    # Measurement window: lets any wrongly started background probe finish before counting.
     time.sleep(0.2)
     background = dict(counts)
     assert background["version"] <= 1

@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+#
+# tests/services/test_dms_start_writer.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""The manager-side writer of the DMS start files: account, certificate, master account, value files."""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import shutil
+import stat
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from passlib.hash import sha512_crypt
+
+from app.adapters.formats import ACCOUNTS_FORMAT
+from app.adapters.v17 import MANAGED_FILES
+from app.adapters.v17.start_set import (
+    ALLOWED_VARIABLES,
+    DMS_MANAGED_MOUNT,
+    START_VALUE_DIR,
+    render_value_files,
+    v17_start_settings,
+    value_file_pointers,
+)
+from app.adapters.version_declaration import REVIEWED_RELEASES, SHIPPED_RELEASE, load_shipped_release
+from app.provisioning.master import (
+    CREDENTIAL_FILE,
+    MASTER_USER,
+    MASTERS_FILE,
+    build_master,
+    store_secret,
+    verify_masters_file,
+)
+from app.provisioning.tls import CERT_FILE, KEY_FILE, validate_pair
+from app.security.dms_password_hash import Sha512CryptHasher
+from app.services import dms_start_writer as writer_module
+from app.services.dms_start_writer import (
+    DmsStartWriter,
+    StartPlan,
+    StartWriteError,
+    WriterDirectories,
+    install_certificate,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+HOSTNAME = "mail.acme-corp.de"
+ADDRESS = "postmaster@acme-corp.de"
+CREDENTIAL = "Tr1cky-Postmaster-Pass"
+PREFIX = "{SHA512-CRYPT}"
+PRIVATE_MODE = 0o600
+PUBLIC_MODE = 0o644
+
+
+def make_plan(password_hash: str | None = None, *, self_signed: bool = True) -> StartPlan:
+    return StartPlan(
+        variables=v17_start_settings(ssl_type="manual", postmaster=ADDRESS, hostname=HOSTNAME),
+        hostname=HOSTNAME,
+        postmaster_address=ADDRESS,
+        postmaster_hash=password_hash or PREFIX + Sha512CryptHasher().hash(CREDENTIAL),
+        self_signed=self_signed,
+    )
+
+
+@pytest.fixture
+def dirs(tmp_path: Path) -> WriterDirectories:
+    for name in ("managed", "tls", "secrets", "config"):
+        (tmp_path / name).mkdir()
+    # dms-prepare generates the credential before the wizard runs; the manager only reads it.
+    store_secret(tmp_path / "secrets", build_master(), uid=os.getuid(), gid=os.getgid())
+    return WriterDirectories(tmp_path / "managed", tmp_path / "tls", tmp_path / "secrets", tmp_path / "config")
+
+
+def test_the_wizard_password_works_for_the_written_account(dirs: WriterDirectories) -> None:
+    DmsStartWriter(dirs).write(make_plan())
+    (entry,) = ACCOUNTS_FORMAT.parse((dirs.managed / "postfix-accounts.cf").read_text()).entries
+    assert entry.address == ADDRESS
+    assert sha512_crypt.verify(CREDENTIAL, entry.password_hash.removeprefix(PREFIX))
+
+
+def test_one_value_file_per_variable_matches_the_compose_pointers(dirs: WriterDirectories) -> None:
+    plan = make_plan()
+    DmsStartWriter(dirs).write(plan)
+    written = {path.name: path.read_text() for path in (dirs.managed / START_VALUE_DIR).iterdir()}
+    assert written == dict(plan.variables)
+    pointers = value_file_pointers()
+    assert set(pointers) == {f"{name}__FILE" for name in ALLOWED_VARIABLES}
+    for variable, target in pointers.items():
+        name = variable.removesuffix("__FILE")
+        assert target == f"{DMS_MANAGED_MOUNT}/{START_VALUE_DIR}/{name}"
+
+
+def test_the_self_signed_certificate_fits_the_host_and_the_key_stays_private(dirs: WriterDirectories) -> None:
+    DmsStartWriter(dirs).write(make_plan())
+    assert dirs.tls is not None
+    validate_pair((dirs.tls / CERT_FILE).read_bytes(), (dirs.tls / KEY_FILE).read_bytes(), HOSTNAME)
+    assert stat.S_IMODE((dirs.tls / KEY_FILE).stat().st_mode) == PRIVATE_MODE
+
+
+def _secrets_snapshot(directory: Path) -> dict[str, tuple[bytes, int]]:
+    return {item.name: (item.read_bytes(), item.stat().st_mtime_ns) for item in directory.iterdir()}
+
+
+def test_the_wizard_installs_the_hash_of_exactly_the_prepared_credential(dirs: WriterDirectories) -> None:
+    assert dirs.manager_secrets is not None
+    before = _secrets_snapshot(dirs.manager_secrets)
+    prepared = json.loads((dirs.manager_secrets / CREDENTIAL_FILE).read_text())
+    plan = make_plan()
+    DmsStartWriter(dirs).write(plan)
+    DmsStartWriter(dirs).write(plan)
+    assert prepared["username"] == MASTER_USER
+    assert verify_masters_file((dirs.managed / MASTERS_FILE).read_bytes(), prepared["password"])
+    # Nothing is generated or written into the secrets directory by the manager.
+    assert _secrets_snapshot(dirs.manager_secrets) == before
+
+
+def test_a_missing_or_unusable_prepared_credential_stops_the_activation_with_a_recovery_hint(
+    dirs: WriterDirectories,
+) -> None:
+    assert dirs.manager_secrets is not None
+    path = dirs.manager_secrets / CREDENTIAL_FILE
+    plan = make_plan()
+    for damage in (path.unlink, lambda: (path.write_text("not json"), path.chmod(0o440))):
+        damage()
+        with pytest.raises(StartWriteError, match="dms-prepare generates it"):
+            DmsStartWriter(dirs).write(plan)
+        assert not (dirs.managed / MASTERS_FILE).exists()
+        assert not (dirs.managed / START_VALUE_DIR).exists()
+        assert [item.name for item in dirs.manager_secrets.iterdir()] in ([], [CREDENTIAL_FILE])
+
+
+def test_an_existing_foreign_master_account_is_refused_and_never_changed(dirs: WriterDirectories) -> None:
+    foreign = build_master().masters_file
+    dirs.managed.mkdir(exist_ok=True)
+    (dirs.managed / MASTERS_FILE).write_bytes(foreign)
+    (dirs.managed / MASTERS_FILE).chmod(PUBLIC_MODE)
+    with pytest.raises(StartWriteError, match="master entry that does not match"):
+        DmsStartWriter(dirs).write(make_plan())
+    assert (dirs.managed / MASTERS_FILE).read_bytes() == foreign
+    assert not (dirs.managed / START_VALUE_DIR).exists()
+
+
+def test_the_config_root_links_every_managed_file(dirs: WriterDirectories) -> None:
+    DmsStartWriter(dirs).write(make_plan())
+    assert dirs.config is not None
+    for name in (*MANAGED_FILES, MASTERS_FILE):
+        assert (dirs.config / name).readlink().as_posix() == f"managed/{name}"
+
+
+def test_a_repeated_write_keeps_account_certificate_and_master(dirs: WriterDirectories) -> None:
+    writer = DmsStartWriter(dirs)
+    plan = make_plan()
+    writer.write(plan)
+    assert dirs.tls is not None
+    before = [(dirs.tls / KEY_FILE).read_bytes(), (dirs.managed / MASTERS_FILE).read_bytes()]
+    writer.write(plan)
+    assert [(dirs.tls / KEY_FILE).read_bytes(), (dirs.managed / MASTERS_FILE).read_bytes()] == before
+    assert len(ACCOUNTS_FORMAT.parse((dirs.managed / "postfix-accounts.cf").read_text()).entries) == 1
+
+
+def test_another_password_for_the_postmaster_is_refused_with_a_correction(dirs: WriterDirectories) -> None:
+    DmsStartWriter(dirs).write(make_plan())
+    other = make_plan(PREFIX + Sha512CryptHasher().hash("another-password"))
+    with pytest.raises(StartWriteError, match=r"postmaster@acme-corp\.de.*remove that line"):
+        DmsStartWriter(dirs).write(other)
+
+
+def test_other_accounts_stay_when_the_postmaster_is_added(dirs: WriterDirectories) -> None:
+    existing = dirs.managed / "postfix-accounts.cf"
+    existing.write_text(f"alice@acme-corp.de|{PREFIX}$6$salt$hash")
+    existing.chmod(0o644)
+    DmsStartWriter(dirs).write(make_plan())
+    entries = ACCOUNTS_FORMAT.parse((dirs.managed / "postfix-accounts.cf").read_text()).entries
+    assert [entry.address for entry in entries] == ["alice@acme-corp.de", ADDRESS]
+
+
+def test_a_symlinked_target_is_refused_and_left_alone(dirs: WriterDirectories, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.write_text("keep")
+    (dirs.managed / "postfix-accounts.cf").symlink_to(outside)
+    with pytest.raises(StartWriteError, match="symbolic link"):
+        DmsStartWriter(dirs).write(make_plan())
+    assert outside.read_text() == "keep"
+
+
+def test_a_foreign_writable_target_is_refused(dirs: WriterDirectories) -> None:
+    target = dirs.managed / "postfix-accounts.cf"
+    target.write_text("")
+    target.chmod(0o666)
+    with pytest.raises(StartWriteError, match="writable by group or others"):
+        DmsStartWriter(dirs).write(make_plan())
+
+
+def test_a_missing_tls_mount_names_the_cause(dirs: WriterDirectories) -> None:
+    writer = DmsStartWriter(WriterDirectories(dirs.managed))
+    with pytest.raises(StartWriteError, match="no TLS directory"):
+        writer.write(make_plan())
+
+
+def test_the_shipped_release_is_the_only_reviewed_pair() -> None:
+    release = load_shipped_release()
+    assert release == SHIPPED_RELEASE
+    assert {release.version: release.digest} == REVIEWED_RELEASES
+    assert release.reference.startswith("ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:")
+
+
+def _hostname_file(dirs: WriterDirectories) -> Path:
+    return dirs.managed / START_VALUE_DIR / "OVERRIDE_HOSTNAME"
+
+
+def _value_files(dirs: WriterDirectories) -> set[str]:
+    directory = dirs.managed / START_VALUE_DIR
+    return {path.name for path in directory.iterdir()} if directory.exists() else set()
+
+
+def test_the_commit_order_puts_the_hostname_last_whatever_the_insertion_order() -> None:
+    settings = v17_start_settings(ssl_type="manual", postmaster=ADDRESS, hostname=HOSTNAME)
+    reordered = {"OVERRIDE_HOSTNAME": HOSTNAME, **{k: v for k, v in settings.items() if k != "OVERRIDE_HOSTNAME"}}
+    for variant in (settings, reordered):
+        order = list(render_value_files(variant))
+        assert order[-1] == f"{START_VALUE_DIR}/OVERRIDE_HOSTNAME"
+        assert sorted(order[:-1]) == order[:-1]
+        assert len(order) == len(variant)
+
+
+def test_an_interruption_never_leaves_a_hostname_with_missing_dependencies(
+    dirs: WriterDirectories, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = make_plan()
+    total = len(plan.variables)
+    for position in range(total):
+        for directory in (dirs.managed / START_VALUE_DIR,):
+            shutil.rmtree(directory, ignore_errors=True)
+        calls = 0
+
+        def fail_at_position(*_args: object, _position: int = position) -> None:
+            nonlocal calls
+            calls += 1
+            if calls > _position:
+                raise OSError(errno.EIO, "injected interruption")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(writer_module.Path, "replace", _fail_value_rename(fail_at_position))
+            with pytest.raises(StartWriteError):
+                DmsStartWriter(dirs).write(plan)
+        present = _value_files(dirs)
+        assert "OVERRIDE_HOSTNAME" not in present
+        assert len(present - {"OVERRIDE_HOSTNAME"}) == position
+        assert not [p for p in (dirs.managed / START_VALUE_DIR).iterdir() if p.name.endswith(".tmp")]
+        DmsStartWriter(dirs).write(plan)
+        assert _value_files(dirs) == set(plan.variables)
+        assert _hostname_file(dirs).read_text() == HOSTNAME
+
+
+def _fail_value_rename(check: Callable[[], None]) -> Callable[..., Path]:
+    original = Path.replace
+
+    def replace(self: Path, target: Path | str) -> Path:
+        if self.parent.name == START_VALUE_DIR:
+            check()
+        return original(self, target)
+
+    return replace
+
+
+def test_every_write_commits_the_hostname_file_last_also_when_it_is_replaced(
+    dirs: WriterDirectories, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = make_plan()
+    replaced: list[str] = []
+    original = Path.replace
+
+    def record(self: Path, target: Path | str) -> Path:
+        if self.parent.name == START_VALUE_DIR:
+            replaced.append(Path(target).name)
+        return original(self, target)
+
+    monkeypatch.setattr(writer_module.Path, "replace", record)
+    for _ in range(2):
+        replaced.clear()
+        DmsStartWriter(dirs).write(plan)
+        assert replaced[-1] == "OVERRIDE_HOSTNAME"
+        assert set(replaced) == set(plan.variables)
+
+
+def test_a_supplied_pair_is_installed_atomically_with_private_key_modes(dirs: WriterDirectories) -> None:
+    assert dirs.tls is not None
+    cert_pem, key_pem = writer_module.generate_self_signed(HOSTNAME)
+    install_certificate(dirs.tls, cert_pem.decode(), key_pem.decode())
+    assert (dirs.tls / KEY_FILE).stat().st_mode & 0o777 == PRIVATE_MODE
+    assert (dirs.tls / CERT_FILE).stat().st_mode & 0o777 == PUBLIC_MODE
+    assert not validate_pair((dirs.tls / CERT_FILE).read_bytes(), (dirs.tls / KEY_FILE).read_bytes(), HOSTNAME).expired
+    assert not [path for path in dirs.tls.iterdir() if path.name.endswith(".tmp")]
+
+
+def test_installing_over_a_symlink_is_refused_and_leaves_the_target_alone(
+    dirs: WriterDirectories, tmp_path: Path
+) -> None:
+    assert dirs.tls is not None
+    outside = tmp_path / "elsewhere"
+    outside.write_text("keep")
+    (dirs.tls / KEY_FILE).symlink_to(outside)
+    cert_pem, key_pem = writer_module.generate_self_signed(HOSTNAME)
+    with pytest.raises(StartWriteError):
+        install_certificate(dirs.tls, cert_pem.decode(), key_pem.decode())
+    assert outside.read_text() == "keep"
+    assert not (dirs.tls / CERT_FILE).exists()
+
+
+def test_installing_without_a_tls_mount_names_the_cause() -> None:
+    with pytest.raises(StartWriteError, match="no TLS directory"):
+        install_certificate(None, "x", "y")

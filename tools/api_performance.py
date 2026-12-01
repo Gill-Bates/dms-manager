@@ -9,7 +9,7 @@
 Load: 50 mailboxes over 5 domains and 200 aliases in the simulated adapter. Method: the application runs
 in this process behind its complete middleware stack and is called through the ASGI test client, so no
 network is involved. The time the DMS_Adapter takes inside a request is measured on its own and
-subtracted: the requirement counts "ohne DMS-Antwortzeit". With the simulated adapter that time is
+subtracted: the requirement excludes the DMS response time. With the simulated adapter that time is
 close to zero; against a real DMS it would be the larger part, which is why it is reported separately.
 
 The run is sequential first (one client, a warm-up that is not counted), then with several clients at
@@ -32,6 +32,7 @@ import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from contextvars import ContextVar
 from http import HTTPStatus
 from pathlib import Path
@@ -126,8 +127,9 @@ def _build() -> Any:
     return _AdapterTime(importlib.import_module("app.main").create_app(environ, services))
 
 
-def _client(app: Any) -> TestClient:
-    client = TestClient(app, base_url=ORIGIN)
+def _client(app: Any, stack: ExitStack) -> TestClient:
+    # An entered client keeps one portal and runs the ASGI lifespan, so requests carry no per-call setup.
+    client = stack.enter_context(TestClient(app, base_url=ORIGIN))
     answer = client.post("/api/v1/auth/login", json={"name": ADMIN, "password": _LOGIN}, headers={"Origin": ORIGIN})
     if answer.status_code != HTTPStatus.OK:
         message = f"login failed: {answer.status_code}"
@@ -210,13 +212,14 @@ def measure(requests: int = DEFAULT_REQUESTS, workers: int = DEFAULT_WORKERS) ->
     """Run the sequential and the concurrent measurement and return the complete report."""
     load_before = os.getloadavg()
     app = _build()
-    clients = [_client(app) for _ in range(workers)]
     phases: dict[str, dict[str, Any]] = {}
-    for name, used in (("sequential", clients[:1]), ("concurrent", clients)):
-        phases[name] = {
-            "clients": len(used),
-            "endpoints": {path: _measure_endpoint(used, path, requests) for path in ENDPOINTS},
-        }
+    with ExitStack() as stack:
+        clients = [_client(app, stack) for _ in range(workers)]
+        for name, used in (("sequential", clients[:1]), ("concurrent", clients)):
+            phases[name] = {
+                "clients": len(used),
+                "endpoints": {path: _measure_endpoint(used, path, requests) for path in ENDPOINTS},
+            }
     worst = max(entry["net_ms"]["max"] for phase in phases.values() for entry in phase["endpoints"].values())
     return {
         "requirement": (
@@ -243,10 +246,25 @@ def measure(requests: int = DEFAULT_REQUESTS, workers: int = DEFAULT_WORKERS) ->
     }
 
 
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        message = f"expected a positive integer, got {text!r}"
+        raise argparse.ArgumentTypeError(message)
+    return value
+
+
 def main(argv: list[str] | None = None, run: Callable[..., dict[str, Any]] = measure) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--requests", type=int, default=DEFAULT_REQUESTS, help="requests per client and endpoint")
-    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="clients of the concurrent phase")
+    parser.add_argument(
+        "--requests", type=_positive_int, default=DEFAULT_REQUESTS, help="requests per client and endpoint"
+    )
+    parser.add_argument(
+        "--workers", type=_positive_int, default=DEFAULT_WORKERS, help="clients of the concurrent phase"
+    )
     parser.add_argument("--output", type=Path, help="also write the report to this file")
     args = parser.parse_args(argv)
     report = run(args.requests, args.workers)

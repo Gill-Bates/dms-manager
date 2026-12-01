@@ -45,7 +45,13 @@
 		const notice = doc.createElement("div");
 		notice.className = "ui-notification ui-notification-error";
 		notice.setAttribute("role", "alert");
-		notice.textContent = text;
+		const title = doc.createElement("strong");
+		title.className = "ui-notification-title";
+		title.textContent = "Sign-in failed";
+		const detail = doc.createElement("span");
+		detail.className = "ui-notification-text";
+		detail.textContent = text;
+		notice.append(title, detail);
 		errors.replaceChildren(notice);
 	}
 

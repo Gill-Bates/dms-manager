@@ -163,7 +163,7 @@ class ConfigManager:
                 self._snapshots.delete(snapshot_id)
             raise
         try:
-            _fsync_directory(directory)
+            fsync_directory(directory)
         except OSError as exc:
             message = f"{mutation.file_name} was replaced, but the directory could not be synced: {exc}"
             raise DurabilityUnconfirmedError(message) from exc
@@ -245,7 +245,7 @@ def _difference(expected: FileRevision, actual: FileRevision) -> str:
     return "the content changed since the base revision"
 
 
-def _fsync_directory(directory: Path) -> None:
+def fsync_directory(directory: Path) -> None:
     descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         os.fsync(descriptor)

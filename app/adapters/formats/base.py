@@ -8,8 +8,10 @@
 
 A file is a sequence of unmanaged lines (blank lines and comments, kept verbatim) and typed
 entries. Comment lines directly above an entry belong to that entry and stay with it. A line that
-does not print back byte-identically from its typed fields keeps its original text (`raw`), so
-parsing and printing never rewrite an entry that nobody changed (Requirements 14.10 to 14.12).
+does not print back identically from its typed fields keeps its original text (`raw`), so
+parsing and printing never rewrite an entry that nobody changed (Requirements 14.10 to 14.12). The
+guarantee is lossless text handling within the supported formats, not byte fidelity: the model works on
+`str` lines and rejects entry lines with control characters such as CR.
 """
 
 from __future__ import annotations

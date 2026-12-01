@@ -30,6 +30,7 @@ from app.adapters.imap_quota import (
 )
 from app.provisioning.tls import generate_self_signed
 from app.services.quota_usage import MailboxQuotaUsage
+from app.startup import StartupError
 
 HOSTNAME = "mail.mail-test.org"
 MASTER = "dms-manager-quota"
@@ -142,7 +143,7 @@ def write_credential(directory: Path, certificate: bytes | None, password: str =
     master_file = directory / "quota-master.json"
     master_file.write_text(json.dumps({"username": MASTER, "password": password}))
     if certificate is not None:
-        (directory / "imap-ca.pem").write_bytes(certificate)
+        (directory / "fullchain.pem").write_bytes(certificate)
     return master_file
 
 
@@ -160,7 +161,14 @@ def make_reader(
     tls_hostname: str = HOSTNAME,
     clock: list[datetime] | None = None,
 ) -> ImapQuotaUsageReader:
-    config = ImapQuotaConfig(master_file, "127.0.0.1", server.port, tls_hostname, timeout=3)
+    config = ImapQuotaConfig(
+        master_file,
+        "127.0.0.1",
+        server.port,
+        tls_hostname,
+        timeout=3,
+        tls_dir=master_file.parent,
+    )
     now = clock if clock is not None else [START]
     return ImapQuotaUsageReader(config, lambda: addresses, lambda: now[0])
 
@@ -213,7 +221,7 @@ def test_guard_blocks_any_other_command_before_it_is_sent(
 ) -> None:
     server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
     master_file = write_credential(tmp_path / "s", pki[0])
-    context = ssl.create_default_context(cafile=str(master_file.parent / "imap-ca.pem"))
+    context = ssl.create_default_context(cafile=str(master_file.parent / "fullchain.pem"))
     client = _GuardedImap("127.0.0.1", server.port, context, HOSTNAME, 3)
     client.master_login("a@mail-test.org", MASTER, CREDENTIAL)
     for attempt in (lambda: client.select("INBOX"), lambda: client.fetch("1", "(BODY[])"), client.list):
@@ -308,6 +316,48 @@ def test_result_is_cached_for_sixty_seconds(tmp_path: Path, pki: tuple[bytes, by
     assert server.connections == TWO
 
 
+def test_a_credential_that_vanishes_replaces_the_cached_snapshot_in_the_background_mode(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    master_file = write_credential(tmp_path / "s", pki[0])
+    clock = [START]
+    config = ImapQuotaConfig(master_file, "127.0.0.1", server.port, HOSTNAME, timeout=3, tls_dir=master_file.parent)
+    reader = ImapQuotaUsageReader(config, lambda: list(server.quotas), lambda: clock[0], background=True)
+    reader.read()
+    deadline = datetime.now(UTC) + timedelta(seconds=5)
+    while not reader.read().available and datetime.now(UTC) < deadline:
+        pass
+    assert reader.read().available
+    master_file.unlink()
+    clock[0] = START + timedelta(seconds=61)
+    while reader.read().available and datetime.now(UTC) < deadline:
+        pass
+    assert reader.read().reason == imap_quota.REASON_NOT_PROVISIONED
+    assert not reader.read().available
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [b"(STORAGE abc def)", b"garbage without a resource list", b"(STORAGE", b"(STORAGE 5 x)"],
+)
+def test_an_uninterpretable_quota_answer_is_unknown_not_unlimited(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory, answer: bytes
+) -> None:
+    server = server_factory({"a@mail-test.org": answer})
+    snapshot = make_reader(server, write_credential(tmp_path / "s", pki[0]), list(server.quotas)).read()
+    assert snapshot.available is True
+    assert snapshot.mailboxes == (MailboxQuotaUsage("a@mail-test.org", None, None, "unknown"),)
+
+
+def test_a_well_formed_answer_without_a_storage_resource_stays_unlimited(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(MESSAGE 3 1000)"})
+    snapshot = make_reader(server, write_credential(tmp_path / "s", pki[0]), list(server.quotas)).read()
+    assert snapshot.mailboxes == (MailboxQuotaUsage("a@mail-test.org", None, None, "unlimited"),)
+
+
 def test_missing_credential_means_not_provisioned_without_any_connection(tmp_path: Path, server_factory) -> None:
     server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
     reader = make_reader(server, tmp_path / "absent" / "quota-master.json", list(server.quotas))
@@ -360,9 +410,28 @@ def test_configuration_comes_from_the_environment() -> None:
     )
     assert config is not None
     assert (config.host, config.port, config.tls_hostname) == ("mailserver", 993, HOSTNAME)
-    assert config.ca_file == Path("/srv/manager-secrets/imap-ca.pem")
+    assert config.ca_file is None
     assert config.timeout == DEFAULT_TIMEOUT
     assert config.cache_seconds == DEFAULT_CACHE
+
+
+def test_an_unset_port_keeps_the_default() -> None:
+    config = config_from_environment(
+        {"DMS_MANAGER_QUOTA_MASTER_FILE": "/srv/m.json", "DMS_MANAGER_QUOTA_IMAP_PORT": " "}
+    )
+    assert config is not None
+    assert config.port == imap_quota.DEFAULT_PORT
+
+
+@pytest.mark.parametrize("value", ["abc", "993x", "0", "65536", "-1", "9.93"])
+def test_an_invalid_port_is_a_configuration_error_naming_the_variable(value: str) -> None:
+    environ = {"DMS_MANAGER_QUOTA_MASTER_FILE": "/srv/m.json", "DMS_MANAGER_QUOTA_IMAP_PORT": value}
+    with pytest.raises(StartupError, match="DMS_MANAGER_QUOTA_IMAP_PORT"):
+        config_from_environment(environ)
+
+
+def test_the_port_is_not_read_without_a_master_file() -> None:
+    assert config_from_environment({"DMS_MANAGER_QUOTA_IMAP_PORT": "abc"}) is None
 
 
 def test_a_background_read_answers_loading_at_once_and_collects_off_the_caller_thread(tmp_path: Path) -> None:
@@ -374,7 +443,9 @@ def test_a_background_read_answers_loading_at_once_and_collects_off_the_caller_t
         return []
 
     (tmp_path / "master.json").write_text(json.dumps({"username": "m", "password": "p"}))
-    reader = imap_quota.ImapQuotaUsageReader(ImapQuotaConfig(tmp_path / "master.json"), lister, background=True)
+    reader = imap_quota.ImapQuotaUsageReader(
+        ImapQuotaConfig(tmp_path / "master.json", tls_hostname=HOSTNAME), lister, background=True
+    )
     first = reader.read()
     assert not first.available
     assert first.reason == imap_quota.REASON_LOADING
@@ -386,3 +457,79 @@ def test_a_background_read_answers_loading_at_once_and_collects_off_the_caller_t
     assert reader.read().available
     assert len(listed) == 1
     assert listed[0] is not threading.current_thread()
+
+
+def _wizard_reader(server: FakeImap, master_file: Path, managed_dir: Path | None) -> ImapQuotaUsageReader:
+    config = ImapQuotaConfig(
+        master_file, "127.0.0.1", server.port, timeout=3, tls_dir=master_file.parent, managed_dir=managed_dir
+    )
+    return ImapQuotaUsageReader(config, lambda: list(server.quotas), lambda: START)
+
+
+def _wizard_hostname(directory: Path, name: str) -> Path:
+    (directory / "start").mkdir(parents=True)
+    (directory / "start" / "OVERRIDE_HOSTNAME").write_text(name)
+    return directory
+
+
+def test_the_certificate_is_verified_against_the_wizard_hostname_not_the_network_target(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    managed = _wizard_hostname(tmp_path / "managed", HOSTNAME)
+    reader = _wizard_reader(server, write_credential(tmp_path / "s", pki[0]), managed)
+    assert reader.read().available is True
+
+
+def test_a_certificate_for_another_host_than_the_wizard_entered_is_refused(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    managed = _wizard_hostname(tmp_path / "managed", "other.example.org")
+    reader = _wizard_reader(server, write_credential(tmp_path / "s", pki[0]), managed)
+    snapshot = reader.read()
+    assert (snapshot.available, snapshot.reason) == (False, imap_quota.REASON_TLS)
+    assert "LOGIN" not in server.verbs
+
+
+def test_without_a_known_certificate_hostname_nothing_is_connected(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    reader = _wizard_reader(server, write_credential(tmp_path / "s", pki[0]), None)
+    snapshot = reader.read()
+    assert (snapshot.available, snapshot.reason) == (False, imap_quota.REASON_TLS_IDENTITY)
+    assert server.verbs == []
+
+
+def test_an_unreadable_trust_anchor_fails_closed(tmp_path: Path, server_factory) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    master_file = write_credential(tmp_path / "s", b"not a certificate")
+    snapshot = make_reader(server, master_file, list(server.quotas)).read()
+    assert (snapshot.available, snapshot.reason) == (False, imap_quota.REASON_TLS)
+    assert "LOGIN" not in server.verbs
+
+
+def test_certificate_and_hostname_verification_are_mandatory(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contexts: list[ssl.SSLContext] = []
+    create = ssl.create_default_context
+
+    def record(*args: object, **kwargs: object) -> ssl.SSLContext:
+        contexts.append(create(*args, **kwargs))
+        return contexts[-1]
+
+    monkeypatch.setattr(imap_quota.ssl, "create_default_context", record)
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    make_reader(server, write_credential(tmp_path / "s", pki[0]), list(server.quotas)).read()
+    make_reader(server, write_credential(tmp_path / "t", None), list(server.quotas)).read()
+    assert len(contexts) == TWO
+    assert all(context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname for context in contexts)
+
+
+def test_an_explicit_override_wins_over_the_wizard_hostname(tmp_path: Path) -> None:
+    managed = _wizard_hostname(tmp_path / "managed", "wizard.example.org")
+    config = ImapQuotaConfig(tmp_path / "m.json", tls_hostname="override.example.org", managed_dir=managed)
+    assert config.certificate_hostname() == "override.example.org"
+    assert ImapQuotaConfig(tmp_path / "m.json", managed_dir=managed).certificate_hostname() == "wizard.example.org"

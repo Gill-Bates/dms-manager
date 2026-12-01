@@ -63,6 +63,35 @@ def test_values_are_typed() -> None:
         REGISTRY.validate("alias.a@example.org.targets", [""])
 
 
+@pytest.mark.parametrize("key", ["alias.a@example.org.targets", "regex-alias.^a$.targets"])
+@pytest.mark.parametrize(
+    "target",
+    ["not-an-address", "a@example.org\n", "a@example.org\nb@example.org", "A@example.org", "x" * 300 + "@example.org"],
+)
+def test_alias_targets_must_be_addresses(key: str, target: str) -> None:
+    with pytest.raises(SettingValueError, match="address"):
+        REGISTRY.validate(key, [target])
+
+
+def test_a_plain_alias_target_needs_a_complete_domain() -> None:
+    with pytest.raises(SettingValueError, match="address"):
+        REGISTRY.validate("alias.a@example.org.targets", ["a@b"])
+
+
+def test_valid_alias_targets_are_accepted() -> None:
+    assert REGISTRY.validate("alias.a@example.org.targets", ["x@example.org", "y.z+t@mail.example.org"]) == [
+        "x@example.org",
+        "y.z+t@mail.example.org",
+    ]
+    assert REGISTRY.validate("alias.a@example.org.targets", []) == []
+
+
+def test_regex_alias_targets_may_use_back_references_but_plain_aliases_may_not() -> None:
+    assert REGISTRY.validate("regex-alias.^a$.targets", ["$1@example.org", "${2}@example.org"])
+    with pytest.raises(SettingValueError, match="address"):
+        REGISTRY.validate("alias.a@example.org.targets", ["$1@example.org"])
+
+
 def test_dependency_violation_names_the_dependency() -> None:
     violations = REGISTRY.check_dependencies({"spam.greylisting.enabled": True, "services.rspamd.enabled": False})
     assert [(v.key, v.requires_key) for v in violations] == [("spam.greylisting.enabled", "services.rspamd.enabled")]

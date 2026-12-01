@@ -4,13 +4,12 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Backup_Service for the Management_Backup, the "Sicherung der Verwaltungsdaten" (Requirements 28, 46).
+"""Backup_Service for the Management_Backup, the "Management data backup" (Requirements 28, 46).
 The Management_Backup covers the SQLite database and, when a metric store is attached, the optional encrypted
 metric part `<artifact>.tsdb` (manual and pre-restore copies; a failed metric restore is `partial`).
 Its manifest says: maildata, DMS configuration, DKIM keys, Sieve filters, Rspamd learning data and
-mail-state are listed as not
-backed up, so a Management_Backup never claims full recoverability (Requirement 46.13). The DMS_Backup
-is a separate level.
+mail-state are listed as not backed up, so a Management_Backup never claims full recoverability
+(Requirement 46.13). The DMS_Backup is a separate level.
 Artifact: magic, header length, JSON header, then the AES-256-GCM sealed database copy. The header
 (versions, manifest, key id) is authenticated as additional data. A SHA-256 checksum of the whole
 artifact sits beside it in `<artifact>.sha256`. Consistency: SQLite online backup, so the copy is
@@ -34,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import SCHEMA_VERSION
+from app.db.sqlite.migrations import MIGRATIONS, SCHEMA_VERSION, ledger_matches
 from app.metrics.tsdb import MetricStore
 from app.metrics.tsdb_backup import MetricsArchiveError, pack_sealed, sha256_of, unpack_sealed
 from app.security.crypto import (
@@ -47,10 +46,10 @@ from app.security.crypto import (
     unseal,
 )
 
-LABEL = "Sicherung der Verwaltungsdaten"
+LABEL = "Management data backup"
 LEVEL = "management"
 FORMAT_VERSION = 1
-UNKNOWN_DMS_VERSION = "unbekannt"
+UNKNOWN_DMS_VERSION = "unknown"
 ARTIFACT_SUFFIX = ".dmsbak"
 CHECKSUM_SUFFIX = ".sha256"
 _MAGIC = b"DMSMBAK1"
@@ -239,8 +238,6 @@ class BackupService:
             protocol.check("compatibility", ok=False, detail=str(exc))
             raise
         protocol.check("compatibility", ok=True, detail=f"schema {header['schema_version']}")
-        if header["schema_version"] < SCHEMA_VERSION:
-            protocol.notes.append("older schema: pending migrations run at the next start after a backup")
         try:
             plaintext = self._decrypt(header, sealed, aad)
         except BackupError as exc:
@@ -262,6 +259,7 @@ class BackupService:
                 raise BackupError("restore_failed", message) from exc
             try:
                 _check_database(staging, header["schema_version"])
+                _check_ledger(staging)
             except BackupError as exc:
                 protocol.check("integrity", ok=False, detail=str(exc))
                 raise
@@ -425,9 +423,7 @@ class BackupService:
             digest = sha256_file(target)
             write_private(checksum_path, f"{digest}  {target.name}\n".encode(), exclusive=True)
         except OSError as exc:
-            target.unlink(missing_ok=True)
-            _metrics_path(target).unlink(missing_ok=True)
-            checksum_path.unlink(missing_ok=True)
+            _discard_artifact(target)
             message = f"the backup could not be written: {exc}"
             raise BackupError("backup_failed", message) from exc
         self._verify_created(target, plaintext)
@@ -482,14 +478,10 @@ class BackupService:
             header, sealed, aad = _read_artifact(target)
             matches = self._decrypt(header, sealed, aad) == plaintext
         except BackupError:
-            target.unlink(missing_ok=True)
-            _metrics_path(target).unlink(missing_ok=True)
-            sidecar_path(target).unlink(missing_ok=True)
+            _discard_artifact(target)
             raise
         if not matches:
-            target.unlink(missing_ok=True)
-            _metrics_path(target).unlink(missing_ok=True)
-            sidecar_path(target).unlink(missing_ok=True)
+            _discard_artifact(target)
             message = "the decrypted backup differs from the source copy"
             raise BackupError("verification_failed", message)
 
@@ -522,6 +514,12 @@ def _metrics_path(artifact: Path) -> Path:
 
 def sidecar_path(artifact: Path) -> Path:
     return artifact.with_name(artifact.name + CHECKSUM_SUFFIX)
+
+
+def _discard_artifact(artifact: Path) -> None:
+    artifact.unlink(missing_ok=True)
+    _metrics_path(artifact).unlink(missing_ok=True)
+    sidecar_path(artifact).unlink(missing_ok=True)
 
 
 def verify_checksum_file(artifact: Path) -> str:
@@ -568,7 +566,7 @@ def _read_artifact(artifact: Path) -> tuple[dict[str, Any], bytes, bytes]:
         raise BackupError("format_invalid", message) from exc
     start = len(_MAGIC) + _LENGTH_BYTES
     if not data.startswith(_MAGIC) or len(data) < start:
-        message = "not a Sicherung der Verwaltungsdaten of this application"
+        message = "not a management data backup of this application"
         raise BackupError("format_invalid", message)
     header_length = int.from_bytes(data[len(_MAGIC) : start], "big")
     if header_length > _MAX_HEADER_BYTES or len(data) < start + header_length:
@@ -595,8 +593,30 @@ def _check_compatibility(header: dict[str, Any]) -> None:
         message = f"unsupported backup format {header['format']} / level {header['level']}"
         raise BackupError("incompatible", message)
     version = header["schema_version"]
-    if not isinstance(version, int) or version > SCHEMA_VERSION:
-        message = f"the backup has schema {version}, this application supports up to {SCHEMA_VERSION}"
+    if version != SCHEMA_VERSION:
+        message = (
+            f"the backup has schema {version}, this application uses schema {SCHEMA_VERSION}; "
+            "a backup of a pre-baseline development database is no longer compatible and cannot be restored"
+        )
+        raise BackupError("incompatible", message)
+
+
+def _check_ledger(path: Path) -> None:
+    """The copy's migration ledger must equal the shipped baseline, not only share its version number."""
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            rows = connection.execute("SELECT version, checksum FROM schema_migrations").fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        message = "the database copy is not a valid database of this application"
+        raise BackupError("integrity_failed", message) from exc
+    if len(rows) != len(MIGRATIONS) or not ledger_matches(rows, MIGRATIONS):
+        message = (
+            "the backup was taken from a database with a different schema history; a pre-baseline development "
+            "backup is no longer compatible and cannot be restored"
+        )
         raise BackupError("incompatible", message)
 
 

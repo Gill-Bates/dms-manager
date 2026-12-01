@@ -1,0 +1,56 @@
+# Authentication & roles
+
+Users sign in to the GUI with a name and a password. Automation uses [API keys](../api/authentication.md#api-key).
+Every action checks the permission of the user or key behind it.
+
+## Roles
+
+| Role (as shown in the GUI) | Permissions |
+| --- | --- |
+| Administrator | All permissions. They cannot be reduced. |
+| Operator | `config.view`, `config.stage`, `operational_action.execute` by default. |
+| Read only | `config.view` by default. |
+
+An administrator can change the permissions of Operator and Read only on the administration page. Only the five
+permissions marked *assignable* below can be given to them, and the change asks for the administrator's password.
+
+| Permission | Assignable | Allows |
+| --- | --- | --- |
+| `config.view` | yes | View configuration, state and metrics. |
+| `config.stage` | yes | Stage configuration changes. |
+| `changeset.apply` | yes | Apply change sets. Default for administrators only. |
+| `reconciliation.decide` | yes | Decide how to reconcile drift. Default for administrators only. |
+| `operational_action.execute` | yes | Run operational actions such as DNS and TLS checks. |
+| `users.manage` | no | Create, change and remove users. |
+| `apikeys.manage` | no | Create, change and remove API keys. |
+| `settings.manage` | no | Change security settings, create and restore backups. |
+| `audit.view` | no | Read the audit log. |
+
+## Sessions and lockout
+
+- A session lasts 8 hours by default. Administrators with `settings.manage` change the duration on the *Security*
+  tab of the administration page; the permitted range is 5 minutes to 24 hours.
+- A sign-in ends a session that the browser presented before.
+- After 5 failed sign-ins within 15 minutes the sign-in is locked for 15 minutes. The failures are counted per user
+  name and per client address; either count locks. The answer is HTTP 429 with `Retry-After`.
+- A wrong user name, a wrong password and a disabled account give the same answer.
+- Sign-in requests are also limited by the `login` group of [Rate limiting](rate-limiting.md).
+
+Passwords have 8 to 256 characters.
+
+## Re-authentication
+
+These actions ask for the password of the signed-in user again, and an API key cannot perform them:
+
+- creating a user and changing the role of a user,
+- changing permissions of a role,
+- changing the session duration,
+- creating an API key, and changing one in a way that grants more rights (role, activation, expiry),
+- restoring a backup, see [Backup & update](../features/backup-restore.md).
+
+A wrong password is a failed sign-in attempt for the lockout.
+
+## Initial administrator
+
+The first administrator and its password are created at the first start and must be changed at the first sign-in. See
+[First start](../first-start.md#initial-administrator).

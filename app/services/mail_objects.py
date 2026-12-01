@@ -135,17 +135,17 @@ class PasswordPolicy:
     def problems(self, address: str, password: str) -> list[str]:
         found = []
         if len(password) < self.min_length:
-            found.append(f"mindestens {self.min_length} Zeichen erforderlich")
+            found.append(f"at least {self.min_length} characters required")
         if len(password) > self.max_length:
-            found.append(f"höchstens {self.max_length} Zeichen erlaubt")
+            found.append(f"at most {self.max_length} characters allowed")
         if any(ord(char) < ord(" ") or ord(char) == ord("\x7f") for char in password):
-            found.append("Steuerzeichen sind nicht erlaubt")
+            found.append("control characters are not allowed")
         if password.casefold() in {address.casefold(), address.split("@", 1)[0].casefold()}:
-            found.append("das Passwort darf nicht der Adresse oder ihrem lokalen Teil entsprechen")
+            found.append("the password must not match the address or its local part")
         if is_common_password(password):
-            found.append("das Passwort ist zu verbreitet")
+            found.append("the password is too common")
         if not has_required_character_classes(password):
-            found.append("3 von 4 erforderlich: Großbuchstabe, Kleinbuchstabe, Ziffer, Sonderzeichen")
+            found.append("3 of 4 required: uppercase letter, lowercase letter, digit, special character")
         return found
 
 
@@ -238,11 +238,11 @@ class MailObjectValidator:
             if address not in inventory.mailboxes:
                 candidate.created_mailboxes.add(address)
             else:
-                return [self._duplicate(address, change.key, "als Postfach")]
+                return [self._duplicate(address, change.key, "as a mailbox")]
             candidate.mailboxes.add(address)
             return []
         if address not in candidate.mailboxes:
-            return [Issue(IssueCode.MAILBOX_NOT_FOUND, f"Postfach {address} existiert nicht", (change.key,))]
+            return [Issue(IssueCode.MAILBOX_NOT_FOUND, f"mailbox {address} does not exist", (change.key,))]
         candidate.mailboxes.discard(address)
         return []
 
@@ -253,7 +253,7 @@ class MailObjectValidator:
         if (problem := self._address_issue(address, change.key)) is not None:
             return [problem]
         if address not in candidate.mailboxes:
-            return [Issue(IssueCode.MAILBOX_NOT_FOUND, f"Postfach {address} existiert nicht", (change.key,))]
+            return [Issue(IssueCode.MAILBOX_NOT_FOUND, f"mailbox {address} does not exist", (change.key,))]
         return []
 
     def _apply_alias(
@@ -277,7 +277,7 @@ class MailObjectValidator:
         issues = [issue for target in targets if (issue := self._address_issue(target, change.key)) is not None]
         problem = check_postfix_regex(pattern) if targets else None
         if problem is not None:
-            message = f"ungültiger regulärer Ausdruck an Position {problem.position + 1}: {problem.reason}"
+            message = f"invalid regular expression at position {problem.position + 1}: {problem.reason}"
             issues.append(
                 Issue(
                     IssueCode.REGEX_INVALID,
@@ -301,7 +301,7 @@ class MailObjectValidator:
         kind, source = identity
         if not targets:
             if identity not in candidate.aliases:
-                return [Issue(IssueCode.ALIAS_NOT_FOUND, f"Alias {source} existiert nicht", (key,))]
+                return [Issue(IssueCode.ALIAS_NOT_FOUND, f"alias {source} does not exist", (key,))]
             del candidate.aliases[identity]
             candidate.touched.add(source)
             return []
@@ -319,7 +319,7 @@ class MailObjectValidator:
         try:
             _DOMAIN.validate_python(domain)
         except ValidationError:
-            return [Issue(IssueCode.INVALID_ADDRESS, f"ungültiger Domainname {domain}", (change.key,))]
+            return [Issue(IssueCode.INVALID_ADDRESS, f"invalid domain name {domain}", (change.key,))]
         candidate.domains_requested[domain] = bool(change.value)
         return []
 
@@ -328,7 +328,7 @@ class MailObjectValidator:
         try:
             _ADDRESS.validate_python(address)
         except ValidationError:
-            return Issue(IssueCode.INVALID_ADDRESS, f"ungültige Adresse {address}", (key,))
+            return Issue(IssueCode.INVALID_ADDRESS, f"invalid address {address}", (key,))
         return None
 
     def _source_issue(self, kind: AliasKind, source: str, key: str) -> Issue | None:
@@ -336,7 +336,7 @@ class MailObjectValidator:
             try:
                 _DOMAIN.validate_python(source.removeprefix(CATCH_ALL_PREFIX))
             except ValidationError:
-                return Issue(IssueCode.INVALID_ADDRESS, f"ungültiger Catch-all {source}", (key,))
+                return Issue(IssueCode.INVALID_ADDRESS, f"invalid catch-all {source}", (key,))
             return None
         return self._address_issue(source, key)
 
@@ -344,12 +344,10 @@ class MailObjectValidator:
     def _duplicate(address: str, key: str, existing_as: str) -> Issue:
         return Issue(
             IssueCode.DUPLICATE_ADDRESS,
-            f"Adresse {address} existiert bereits {existing_as}",
+            f"address {address} already exists {existing_as}",
             (key,),
             {"address": address},
         )
-
-    # candidate checks
 
     def _check_duplicates(self, candidate: _Candidate) -> list[Issue]:
         issues = []
@@ -357,13 +355,13 @@ class MailObjectValidator:
             key = logical_key(KEY_MAILBOX_EXISTS, address)
             clash = (AliasKind.ADDRESS, address)
             if clash in candidate.aliases and not self._is_self_entry(candidate, address):
-                issues.append(self._duplicate(address, key, "als Alias"))
+                issues.append(self._duplicate(address, key, "as an alias"))
         for kind, source in sorted(candidate.created_aliases, key=lambda entry: entry[1]):
             if kind is not AliasKind.ADDRESS:
                 continue
             key = logical_key(KEY_ALIAS_TARGETS, source)
             if source in candidate.mailboxes and not self._is_self_entry(candidate, source):
-                issues.append(self._duplicate(source, key, "als Postfach"))
+                issues.append(self._duplicate(source, key, "as a mailbox"))
         return issues
 
     @staticmethod
@@ -395,10 +393,10 @@ class MailObjectValidator:
 
     @staticmethod
     def _substring_issue(inner: str, outer: str, keys: tuple[str, ...], *, existing: bool) -> Issue:
-        reason = "im Bestand vorhanden, Schreiben gesperrt bis zur Bereinigung" if existing else "nicht zulässig"
+        reason = "present in the inventory, writing blocked until cleanup" if existing else "not allowed"
         return Issue(
             IssueCode.DUPLICATE_ADDRESS,
-            f"Adresse {inner} ist Teilzeichenfolge von {outer}: {reason}",
+            f"address {inner} is a substring of {outer}: {reason}",
             keys,
             {"address": inner, "contained_in": outer, "reason": "address_substring", "existing": existing},
         )
@@ -437,7 +435,7 @@ class MailObjectValidator:
             return []
         if candidate.domains_requested.get(domain):
             return []
-        message = f"Domain {domain} ist im Candidate_State nicht verwaltet"
+        message = f"domain {domain} is not managed in the candidate state"
         return [Issue(IssueCode.DOMAIN_NOT_MANAGED, message, (key,), {"domain": domain})]
 
     @staticmethod
@@ -450,7 +448,7 @@ class MailObjectValidator:
         )
         if not mailboxes and not aliases:
             return []
-        message = f"Domain {domain} enthält noch {mailboxes} Postfächer und {aliases} Aliase"
+        message = f"domain {domain} still contains {mailboxes} mailboxes and {aliases} aliases"
         return [Issue(IssueCode.DOMAIN_HAS_DEPENDENTS, message, (key,), {"mailboxes": mailboxes, "aliases": aliases})]
 
     def _check_loops(self, candidate: _Candidate) -> list[Issue]:
@@ -473,7 +471,7 @@ class MailObjectValidator:
                 ]
                 + [logical_key(KEY_MAILBOX_EXISTS, node) for node in cycle if node in candidate.touched]
             )
-            issues.append(Issue(IssueCode.ALIAS_LOOP, f"Weiterleitungsschleife: {path}", keys, {"loop": cycle}))
+            issues.append(Issue(IssueCode.ALIAS_LOOP, f"forwarding loop: {path}", keys, {"loop": cycle}))
         return issues
 
     def _successors(self, candidate: _Candidate, node: str) -> list[str]:
@@ -520,10 +518,6 @@ def _managed_domains(mailboxes: Any, aliases: Mapping[tuple[AliasKind, str], Any
     domains = {_domain_of(address) for address in mailboxes}
     domains |= {_alias_domain(kind, source) for kind, source in aliases if kind is not AliasKind.REGEX}
     return domains
-
-
-def _created(candidate: _Candidate) -> dict[tuple[AliasKind, str], list[str]]:
-    return {identity: candidate.aliases[identity] for identity in candidate.created_aliases}
 
 
 def _sources(candidate: _Candidate) -> set[str]:

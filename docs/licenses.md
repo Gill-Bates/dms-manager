@@ -1,71 +1,59 @@
-# Lizenzen und Abhängigkeiten
+# Licenses
 
-Stand: 2026-11-27. Anforderungen 2, 5.5 und 17.5. Die analysierten Commits stehen in [inventory.md](inventory.md).
+DMS Manager is released under the Apache-2.0 license. This page lists the licenses of what it uses and ships, and the
+attribution for code adapted from another project.
 
-## Referenzprojekte
+## Docker Mailserver
 
-| Projekt | Lizenz | Beleg | Folge |
-|---|---|---|---|
-| Zielrepository | Apache-2.0 | `LICENSE` | – |
-| DMS | MIT | `LICENSE` am Tag `v17.0.0` | Nutzung des unveränderten Images; kein Code übernommen |
-| justUp! | MIT | `/opt/justup/LICENSE` | Übernahme zulässig mit Copyright- und Lizenzhinweis |
-| dms-gui | AGPL-3.0 | `LICENSE` | nur Konzepte, kein Code |
-| Stalwart Web UI | AGPL-3.0 oder Stalwart Enterprise License v1 | `README.md` und `LICENSES/` in `stalwartlabs/webui` (`main`) | nur visuelle Referenz |
+DMS Manager runs the unmodified official [Docker Mailserver](https://github.com/docker-mailserver/docker-mailserver)
+image (MIT). No DMS code is part of this project.
 
-Das Bundle unter `.agents/webui/` enthält keine eigene Lizenzdatei; die Zuordnung zum Upstream-Repository ist nicht verifiziert. Die Lizenzen der enthaltenen Schriften sind nicht geprüft.
+## Runtime dependencies
 
-## Folgen der AGPL bei dms-gui
+These are the licenses of the Python packages in the runtime image, taken from the installed package metadata with
+`tools/list_licenses.py`. Versions are pinned in `pyproject.toml` and `uv.lock`.
 
-- Codeübernahme: Ein Werk mit übernommenem AGPL-Code ist als Ganzes unter der AGPL weiterzugeben.
-- Netzwerkbereitstellung: Nach § 13 ist Nutzern einer geänderten Fassung über das Netzwerk der Quellcode anzubieten.
-- Zielrepository: Apache-2.0 bliebe für das Gesamtwerk nicht ausreichend.
+| Package | Version | License | Purpose |
+| --- | --- | --- | --- |
+| FastAPI | 0.165.0 | MIT | HTTP routing, validation, OpenAPI |
+| Starlette | 1.10.0 | BSD-3-Clause | ASGI toolkit used by FastAPI |
+| Uvicorn | 0.55.0 | BSD-3-Clause | ASGI server |
+| Pydantic, pydantic-core | 2.14.4, 2.50.5 | MIT | Data validation and schemas |
+| Jinja2, MarkupSafe | 3.1.6, 3.0.4 | BSD-3-Clause | Templates with autoescaping |
+| cryptography | 50.0.2 | Apache-2.0 or BSD-3-Clause | AES-256-GCM for backups, TLS certificates |
+| passlib | 1.9.5 | BSD-3-Clause | SHA512-CRYPT password hashes |
+| dnspython | 2.9.2 | ISC | MX and TXT lookups of the DNS diagnostics |
+| gillbates-logging | 0.10.0 | MIT | Single-line, sanitized log output |
+| gillbates-shutdown-handler | 0.10.0 | MIT | Clean shutdown on `SIGINT` and `SIGTERM` |
 
-Eine Übernahme setzt eine dokumentierte, ausdrückliche Freigabe voraus (Anforderung 2.3). Es liegt keine vor. Diese Einordnung ist keine Rechtsberatung.
+Transitive dependencies are `annotated-doc`, `annotated-types`, `anyio`, `cffi`, `click`, `h11`, `idna`,
+`opentelemetry-api`, `pycparser`, `typing_extensions` and `typing-inspection`. Run `uv run --no-sync python
+tools/list_licenses.py` for their licenses.
 
-## Laufzeitabhängigkeiten
+## Frontend libraries and fonts
 
-| Paket | Zweck und Abgrenzung zur Standardbibliothek | Lizenz | Lizenzstatus |
-|---|---|---|---|
-| IBM Plex Sans 5.3.0 (`@fontsource/ibm-plex-sans`) | Einheitliche GUI-Schrift; lokal ausgelieferte Latin-WOFF2-Dateien in 400, 500, 600 und 700 | OFL-1.1 | Original-Lizenz und SHA-256 je Datei in `app/static/vendor/ibm-plex-sans/` und `MANIFEST.json`; npm-Tarballintegrität geprüft |
-| FastAPI | ASGI-Routing, Validierung, OpenAPI; nicht in der Standardbibliothek | MIT | nicht verifiziert |
-| Uvicorn | ASGI-Server; `http.server` ist kein ASGI-Server | BSD-3-Clause | nicht verifiziert |
-| Pydantic v2 | Laufzeitvalidierung und Schemaexport; `dataclasses` validiert nicht | MIT | nicht verifiziert |
-| Jinja2 | Templates mit Autoescaping; `string.Template` bietet keines | BSD-3-Clause | nicht verifiziert |
-| `gillbates-logging` 0.10.0 | einzeilige, bereinigte Logzeilen mit stdout/stderr-Trennung; `logging` allein bietet das nicht | MIT | aus Paketmetadaten belegt |
-| `gillbates-shutdown-handler` 0.10.0 | SIGINT/SIGTERM-Weitergabe an den Uvicorn-Handler; Quelle per Git-Tag, Commit in `uv.lock` | MIT | aus Paketmetadaten belegt |
-| `passlib==1.9.5` | SHA512-CRYPT; `crypt` ist seit Python 3.14 entfernt | BSD-3-Clause | aus Paketmetadaten und Lizenzdatei belegt |
-| `cryptography==50.0.2` | AES-256-GCM für verschlüsselte Sicherungen und Konfigurations-Snapshots; die Standardbibliothek enthält keine authentifizierte Verschlüsselung | Apache-2.0 oder BSD-3-Clause | aus Paketmetadaten und Lizenzdateien belegt; PyPI und OSV melden für 50.0.2 keine Schwachstellen (2026-11-27) |
-| `dnspython==2.9.2` | MX- und TXT-Abfragen der DNS-Diagnose mit Zeitgrenze; die Standardbibliothek löst nur Adressen auf (`socket.getaddrinfo`) und kennt keine MX-/TXT-Abfrage | ISC | aus PyPI-Metadaten belegt; PyPI meldet für 2.9.2 keine Schwachstellen (2026-11-27) |
-| Bootstrap 5, HTMX, Chart.js, Material Icons | vorgegebener Frontend-Stack | MIT, 0BSD, MIT, Apache-2.0 | nicht verifiziert |
-| GridStack.js 14.0.0 | direkt-manipulierbare Dashboard-Anordnung nach Anforderung 6.4 und 50 | MIT | Paketlizenz und NPM-Integrität belegt; Dateien werden lokal unter `app/static/vendor/gridstack/` ausgeliefert |
-| Swagger UI 5.36.0 (`swagger-ui-dist`) | interaktive API-Dokumentation aus lokalen Dateien; FastAPI liefert sie nur über ein CDN aus | Apache-2.0 | aus npm-Metadaten, `LICENSE`, `NOTICE` und der Drittlizenzdatei des Bundles belegt; Prüfsummen in `app/static/vendor/MANIFEST.json` |
+The web interface serves these files from `app/static/vendor/`; nothing loads from a CDN. The file
+`MANIFEST.json` there records the npm source, integrity value and checksums of every file.
 
-Die mit „nicht verifiziert“ markierten Lizenzen und alle transitiven Abhängigkeiten sind vor der Festlegung der Versionen (Tasks 2.1 und 2.3) zu prüfen.
+| Library | Version | License |
+| --- | --- | --- |
+| Bootstrap | 5.3.9 | MIT |
+| htmx | 2.0.11 | 0BSD |
+| Chart.js | 4.4.1 | MIT |
+| GridStack | 14.0.0 | MIT |
+| Swagger UI | 5.36.0 | Apache-2.0 |
+| Material Icons | 1.13.14 | Apache-2.0 |
+| IBM Plex Sans, Inter, Plus Jakarta Sans, JetBrains Mono (Latin subsets, `@fontsource`) | 5.3.0 | OFL-1.1 |
 
-## passlib 1.9.5
+## Documentation site
 
-Die Abhängigkeit steht in `pyproject.toml` in der Gruppe `integration-gate`; `uv.lock` hält Version und SHA-256-Hashes fest. Der Image-Build des Gate-Runners installiert ohne Extras, nur aus dem Wheel und mit Hash-Prüfung:
+The documentation site uses [IBM Plex Sans](https://github.com/IBM/plex) (Copyright 2019 IBM Corp.), licensed under the
+SIL Open Font License 1.1. The license text is in [`assets/fonts/LICENSE-OFL.txt`](assets/fonts/LICENSE-OFL.txt).
 
-```text
-uv sync --locked --only-group integration-gate --no-build
-```
+## Code adapted from justUp!
 
-Eine Versionsänderung erfolgt in `pyproject.toml`, anschließend `uv lock`; beide Dateien werden gemeinsam versioniert.
-
-| Prüfung (2026-11-27) | Ergebnis |
-|---|---|
-| OSV und PyPI-Schwachstellenliste für 1.9.5 | keine Einträge |
-| Herkunft | PyPI-Attestierung: Trusted Publishing aus `github.com/notypecheck/passlib`, `publish.yml` |
-| Wheel-Inhalt | keine `.pth`- und keine Binärdateien |
-| `requires-python` | `>=3.11` |
-
-**Lieferkettenrisiko:** 1.9.5 ist kein Release des ursprünglichen Projekts, sondern einer Weiterführung unter neuer Pflege, veröffentlicht unter demselben PyPI-Namen. Die vorige Version 1.7.4 stammt von 2020, 1.9.5 vom 2026-11-23. Ein Code-Audit liegt nicht vor; „keine Einträge“ ist bei einem so jungen Release kein Sicherheitsnachweis. Vor produktivem Einsatz ist die Prüfung zu wiederholen und die Wahl zu bestätigen.
-
-Kompatibilität mit Python 3.14/3.14 und DMS ist nicht verifiziert (Task 1.4).
-
-## Aus justUp! übernommener Code
-
-`tools/run-limited.sh` und `tools/test-budget.mjs` sind angepasste Fassungen. Lizenzhinweis:
+`tools/run-limited.sh` and `tools/test-budget.mjs` are adapted from [justUp!](https://github.com/Gill-Bates/justup),
+which is MIT licensed:
 
 ```text
 MIT License
@@ -91,8 +79,5 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Eingebetteter Metrikspeicher
-
-`app/metrics/tsdb.py` folgt dem Aufbau der dateibasierten TSDB aus den eigenen Projekten WireBuddy und
-justUp (Autor Gill-Bates, MIT-Lizenz) in einer schlanken, neu geschriebenen Form; Code wurde nicht
-kopiert. Keine neue Laufzeitabhängigkeit.
+The embedded metric store (`app/metrics/tsdb.py`) follows the design of the time-series stores of the author's own
+projects WireBuddy and justUp! in a new implementation; no code was copied.

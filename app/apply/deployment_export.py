@@ -33,8 +33,8 @@ from app.settings.registry import (
 )
 
 DEFAULT_COMPOSE_SERVICE = "mailserver"
-SOURCE_STAGED = "festgelegt_im_change_set"
-SOURCE_DESIRED = "zuletzt_freigegeben"
+SOURCE_STAGED = "staged_in_change_set"
+SOURCE_DESIRED = "last_approved"
 SOURCE_PROFILE_DEFAULT = "profil_vorgabe"
 SERVICE_PREFIX = "services."
 ENV_TARGET = "env"
@@ -96,7 +96,7 @@ def export_settings(
             try:
                 settings[key], sources[key] = definition.validate_value(desired_values[key]), SOURCE_DESIRED
             except SettingValueError as error:
-                message = f"{key}: der gespeicherte Sollwert ist ungültig"
+                message = f"{key}: the stored target value is invalid"
                 raise DeploymentExportError(message) from error
         elif definition.default is not None:
             settings[key], sources[key] = definition.default, SOURCE_PROFILE_DEFAULT
@@ -115,21 +115,21 @@ def build_variables(
     for key, value in settings.items():
         definition = _definition(registry, key)
         if definition.apply_class is not ApplyClass.CONTAINER_RECREATE or definition.sensitive:
-            message = f"{key} gehört nicht in einen Deployment_Export"
+            message = f"{key} does not belong in a deployment export"
             raise DeploymentExportError(message)
         try:
             representation = adapter.to_dms(key, definition.validate_value(value))
         except NotTranslatableError as error:
-            message = f"{key} hat keine Darstellung in der Deployment_Konfiguration: {error.reason}"
+            message = f"{key} has no representation in the deployment configuration: {error.reason}"
             raise DeploymentExportError(message) from error
         if representation.target != ENV_TARGET:
-            message = f"{key} wird nicht über eine Umgebungsvariable gesetzt"
+            message = f"{key} is not set through an environment variable"
             raise DeploymentExportError(message)
         if not _NAME.fullmatch(representation.name) or not _VALUE.fullmatch(representation.value):
-            message = f"{key}: Variablenname oder -wert ist nicht zulässig"
+            message = f"{key}: variable name or value is not allowed"
             raise DeploymentExportError(message)
         if representation.name in seen:
-            message = f"{key} und {seen[representation.name]} setzen dieselbe Variable {representation.name}"
+            message = f"{key} and {seen[representation.name]} set the same variable {representation.name}"
             raise DeploymentExportError(message)
         seen[representation.name] = key
         variables.append(
@@ -147,14 +147,14 @@ def build_export(
 ) -> DeploymentExport:
     """The env file, the Compose override and the instructions for the operator."""
     if not _SERVICE_NAME.fullmatch(compose_service):
-        message = "der Compose-Dienstname ist nicht zulässig"
+        message = "the Compose service name is not allowed"
         raise DeploymentExportError(message)
     if not _REFERENCE.fullmatch(reference):
-        message = "die Export-Referenz ist nicht zulässig"
+        message = "the export reference is not allowed"
         raise DeploymentExportError(message)
-    env_lines = ["# DMS Manager Deployment_Export", f"# Referenz: {reference}"]
+    env_lines = ["# DMS Manager Deployment_Export", f"# Reference: {reference}"]
     env_lines += [f"{variable.name}={variable.value}" for variable in variables]
-    compose_lines = [f"# DMS Manager Deployment_Export, Referenz {reference}", "services:", f"  {compose_service}:"]
+    compose_lines = [f"# DMS Manager Deployment_Export, Reference {reference}", "services:", f"  {compose_service}:"]
     compose_lines.append("    environment:")
     compose_lines += [f'      {variable.name}: "{variable.value}"' for variable in variables]
     return DeploymentExport(
@@ -170,17 +170,17 @@ def build_export(
 def _instructions(compose_service: str) -> list[str]:
     return [
         (
-            "Vor der Anwendung: die Verwaltungsdaten sichern (Sicherung der Verwaltungsdaten) und, soweit "
-            "vorhanden, ein verifiziertes DMS_Backup erstellen."
+            "Before applying: back up the management data (management data backup) and, if "
+            "available, create a verified DMS backup."
         ),
-        "Vor der Anwendung: die bisherige Compose- und Env-Datei an einen sicheren Ort kopieren.",
-        f"Die Variablen in die Deployment_Konfiguration des Dienstes {compose_service} übernehmen, nicht mehr.",
-        "Den Container kontrolliert neu erstellen; die Maildienste sind währenddessen unterbrochen.",
+        "Before applying: copy the current Compose and env files to a safe place.",
+        f"Copy the variables into the deployment configuration of service {compose_service}, nothing more.",
+        "Recreate the container in a controlled way; the mail services are interrupted meanwhile.",
         (
-            "Danach in der Management_App den Abgleich ausführen: die Änderung gilt erst nach bestätigter "
-            "Running_Configuration als angewendet."
+            "Then run the reconciliation in the management app: the change counts as applied only after the "
+            "running configuration confirms it."
         ),
-        "Rückweg: die gesicherte Compose- und Env-Datei wiederherstellen und den Container neu erstellen.",
+        "Rollback: restore the saved Compose and env files and recreate the container.",
     ]
 
 
@@ -188,7 +188,7 @@ def _definition(registry: SettingsRegistry, key: str) -> SettingDefinition:
     try:
         definition, _ = registry.lookup(key)
     except UnknownSettingError as error:
-        message = f"{key} ist nicht in der Settings_Registry geführt"
+        message = f"{key} is not tracked in the settings registry"
         raise DeploymentExportError(message) from error
     return definition
 
@@ -202,5 +202,5 @@ def _require_explicit_services(settings: Mapping[str, SettingScalar], registry: 
         and definition.key not in settings
     ]
     if missing:
-        message = f"Dienste des Funktionsprofils ohne ausdrücklichen Wert: {', '.join(missing)}"
+        message = f"Services of the function profile without an explicit value: {', '.join(missing)}"
         raise DeploymentExportError(message)

@@ -77,15 +77,23 @@ def holder(tmp_path: Path):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     ) as proc:
-        deadline = time.monotonic() + 10
-        pid_file = tmp_path / "pid"
-        while not (pid_file.exists() and pid_file.read_text().strip()):
-            assert time.monotonic() < deadline, "holder did not start"
-            time.sleep(0.05)
         try:
+            deadline = time.monotonic() + 10
+            pid_file = tmp_path / "pid"
+            while not (pid_file.exists() and pid_file.read_text().strip()):
+                assert time.monotonic() < deadline, "holder did not start"
+                time.sleep(0.05)
             yield proc
         finally:
             (tmp_path / "release").touch()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
 
 def test_budget_follows_pinned_cores_and_ram(tmp_path: Path) -> None:

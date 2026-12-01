@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.adapters.base import CapabilityObservation
+from app.adapters.base import Availability, CapabilityObservation
 from app.adapters.simulated import CounterSnapshot, SimulatedDmsAdapter
 from app.db.sqlite.repositories import MetricSampleRepository, SettingsRepository
 from app.metrics.tsdb import MetricStore
@@ -67,14 +67,15 @@ def test_only_metrics_with_a_proven_capability_are_sampled(adapter):
     assert sampler.sample_once(T0) == METRIC_COUNT // 2
     sampler, _ = build(adapter, proven=frozenset({Capability.SPAM_STATISTICS, Capability.LOG_ACCESS}))
     assert sampler.sample_once(T0) == METRIC_COUNT
-    sampler, _ = build(adapter, proven=frozenset({Capability.MAIL_QUEUE, Capability.RSPAMD}))
+    sampler, _ = build(adapter, proven=frozenset({Capability.MAIL_QUEUE_READ, Capability.RSPAMD}))
     assert sampler.sample_once(T0) == 0
 
 
 def test_capabilities_come_from_the_adapter_observations_that_report_them_available(adapter):
+    adapter.set_capability(Capability.MAIL_QUEUE_READ, Availability.UNAVAILABLE)
     available = available_capabilities(adapter.detect_capabilities())
     assert Capability.SPAM_STATISTICS in available
-    assert Capability.MAIL_QUEUE not in available
+    assert Capability.MAIL_QUEUE_READ not in available
     assert (
         available_capabilities([CapabilityObservation(capability=Capability.LOG_ACCESS, state="unknown")])
         == frozenset()

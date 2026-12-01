@@ -175,10 +175,10 @@ def spam_rate(spam: Sequence[Delta], scanned: Sequence[Delta], *, expected_inter
         if delta.value is not None and delta.bucket_ts in scanned_by_ts
     ]
     if not pairs:
-        return SpamRate(None, 0, expected_intervals, "keine gültigen Intervalle")
+        return SpamRate(None, 0, expected_intervals, "no valid measurement intervals")
     total = sum(scanned_value for _, scanned_value in pairs)
     if total == 0:
-        return SpamRate(None, len(pairs), expected_intervals, "keine geprüften Nachrichten")
+        return SpamRate(None, len(pairs), expected_intervals, "no scanned messages")
     return SpamRate(sum(spam_value for spam_value, _ in pairs) / total, len(pairs), expected_intervals)
 
 

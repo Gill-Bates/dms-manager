@@ -24,8 +24,8 @@ MATRIX = load_matrix()
 
 
 def test_matrix_records_confirmed_version_detection_and_released_writes() -> None:
-    assert MATRIX.version_detection.state == "bestaetigt"
-    assert MATRIX.write_access.state == "freigegeben"
+    assert MATRIX.version_detection.state == "confirmed"
+    assert MATRIX.write_access.state == "released"
 
 
 def test_missing_version_means_unknown_and_locks_writes() -> None:
@@ -57,7 +57,7 @@ def test_only_proven_functions_can_be_supported_and_unproven_ones_stay_unverifie
         if entry.evidence is Evidence.NOT_FEASIBLE:
             assert support is FunctionSupport.UNSUPPORTED, entry.id
     assert result.functions[Capability.VERSION_DETECTION] is FunctionSupport.RESTRICTED
-    assert result.functions[Capability.MAIL_QUEUE] is FunctionSupport.UNSUPPORTED
+    assert result.functions[Capability.MAIL_QUEUE_WRITE] is FunctionSupport.UNSUPPORTED
 
 
 def test_proven_functions_are_restricted_while_restrictions_or_unverified_parts_remain() -> None:
@@ -80,8 +80,8 @@ def test_a_proven_function_is_unverified_for_a_version_it_was_not_tested_with() 
 def test_spam_statistics_does_not_claim_a_read_only_credential() -> None:
     entry = next(e for e in MATRIX.functions if e.id is Capability.SPAM_STATISTICS)
     text = " ".join(entry.restrictions).lower()
-    assert "read-only" not in text
-    assert "schreibbefehle" in text
+    assert "no separate read-only access was tested" in text
+    assert "write commands" in text
 
 
 def test_every_capability_has_exactly_one_entry() -> None:

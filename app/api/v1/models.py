@@ -10,12 +10,13 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
 
-from app.adapters.contract import ServiceState
+from app.adapters.contract import QueueReadingState, QueueUnknownReason, ServiceState
 from app.schemas.domain import Address, Alias, DkimStatus, Domain, DomainName, Mailbox
 from app.services.dms_views import CapabilityStatus
 from app.services.theme_preference import ThemeChoice
+from app.services.tls_probe import TlsMode
 
 Name = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 Secret = Annotated[str, StringConstraints(min_length=1, max_length=256)]
@@ -75,6 +76,23 @@ class ServiceList(DmsResponse):
 class SpamStatisticsResponse(DmsResponse):
     scanned: int | None
     actions: dict[str, int]
+
+
+class MailQueueResponse(DmsResponse):
+    """Counts of the combined mail queue; read-only, no entry data (no addresses, IPs, subjects, ids)."""
+
+    state: QueueReadingState = Field(description="known, zero, unknown or unsupported; zero is a complete empty read")
+    reason: QueueUnknownReason | None = Field(default=None, description="Only with state unknown")
+    stale: bool = Field(description="The shown counts are older than stale_after_seconds; never refreshed silently")
+    measured_at: AwareDatetime | None = Field(description="End of the last complete read; null before the first one")
+    age_seconds: int | None = Field(ge=0, description="Age of measured_at; null without a measurement")
+    refresh_interval_seconds: int = Field(ge=1, description="Poll interval of the service")
+    stale_after_seconds: int = Field(ge=1, description="Age after which the counts count as stale")
+    scope: Literal["combined"] = Field(description="Incoming and outbound are not separated")
+    total: int | None = Field(ge=0, description="All waiting messages, including incoming and maildrop")
+    deferred: int | None = Field(ge=0, description="Delivery failed temporarily; will be retried")
+    active: int | None = Field(ge=0, description="Messages in active delivery")
+    hold: int | None = Field(ge=0, description="Held messages; null when the source does not report it")
 
 
 class LogResponse(DmsResponse):
@@ -143,7 +161,7 @@ class TileResponse(BaseModel):
     state: str
     reason: str
     simulated: bool
-    value: dict[str, Any] | None = Field(description="Present only when the state is verfügbar or simuliert")
+    value: dict[str, Any] | None = Field(description="Present only when the state is available or simulated")
 
 
 class TileList(BaseModel):
@@ -164,6 +182,7 @@ class UserRoleChange(Body):
 
 class UserActive(Body):
     active: StrictBool
+    reauth_password: Secret | None = None
 
 
 class PasswordChange(Body):
@@ -298,7 +317,7 @@ class TlsEndpointBody(Body):
     service: str
     host: str
     port: Annotated[int, Field(ge=1, le=65535)]
-    mode: str
+    mode: TlsMode
 
 
 class TlsCheckBody(Body):

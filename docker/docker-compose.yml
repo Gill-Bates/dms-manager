@@ -1,33 +1,17 @@
-# Compose_Stack: Management_Container plus the unmodified official DMS_Container (two long-running containers)
-# and the one-shot dms-bootstrap job (Requirement 4.4: it provisions an empty DMS before its first start and exits).
-# Gate 17.0.0 confirmed model M2b (managed/ on a nosymfollow host mount, docs/development/adr-001.md); the manager
-# runs the real adapter on dms-managed. The host-side nosymfollow mount is an operator prerequisite (Compose cannot set it).
 name: dms-manager
-
-x-manager-build: &manager-build
-  # No registry image exists yet; build locally with the BuildKit secret release_token.
-  context: ..
-  dockerfile: docker/Dockerfile
+x-manager-image: &manager-image docker.cirrio.de/dms-manager:0.2.0
 
 services:
-  # One-shot first-start job (Requirements 4.4, 34.6, 50 to 56). Runs outside the DMS container from the already
-  # built manager image, has no network, no ports and no Docker socket. Root is needed solely to write freshly
-  # created, root-owned volumes. It prepares the manager directories (`prepare`) and provisions an empty DMS.
-  # No profile: it runs on every `docker compose up -d`, so a fresh install needs no second command; it is
-  # idempotent, exits within seconds and never changes data that is already prepared or provisioned.
-  dms-bootstrap:
-    build: *manager-build
-    image: dms-manager:0.1.0
-    container_name: dms-bootstrap
-    command: ["python", "-m", "app.provisioning", "provision"]
+  dms-prepare:
+    image: *manager-image
+    container_name: dms-prepare
+    command: ["python", "-m", "app.provisioning", "prepare"]
     user: "0:0"
     restart: "no"
     read_only: true
     network_mode: none
     cap_drop:
       - ALL
-    # Only this short-lived job holds CAP_CHOWN, to give the manager directories to uid 10001 (no manual mkdir/chown).
-    # The long-running, network-facing manager keeps cap_drop ALL and gets no capability, no gosu, no entrypoint.
     cap_add:
       - CHOWN
     security_opt:
@@ -35,29 +19,21 @@ services:
     pids_limit: 64
     tmpfs:
       - /tmp
-    environment:
-      DMS_HOSTNAME: ${DMS_HOSTNAME:?set the FQDN of the mail server}
-      DMS_MANAGER_BOOTSTRAP_DOMAIN: ${DMS_MANAGER_BOOTSTRAP_DOMAIN:?set the mail domain of the first mailbox}
-      DMS_MANAGER_BOOTSTRAP_TLS_MODE: ${DMS_MANAGER_BOOTSTRAP_TLS_MODE:-self-signed}
-      DMS_SSL_TYPE: ${DMS_SSL_TYPE:-manual}
     volumes:
-      - dms-config:/srv/dms-config
-      - dms-tls:/srv/dms-tls
-      - dms-bootstrap-secrets:/srv/dms-bootstrap-secrets
-      # Quota master credential for the manager (Requirement 52.27); written on a fresh installation only.
-      - manager-secrets:/srv/manager-secrets
-      # Only the root directories are handed over (`prepare`); the job never reads or writes data inside them.
-      - manager-data:/var/lib/dms-manager
-      - manager-backups:/var/backups/dms-manager
-      - dms-managed:/srv/dms-managed
-
+      - ./mailserver/config:/srv/dms-config
+      - ./mailserver/certs:/srv/dms-tls
+      - ./manager/secrets:/srv/manager-secrets
+      - ./manager/data:/var/lib/dms-manager
+      - ./manager/backups:/var/backups/dms-manager
+      - ./mailserver/managed:/srv/dms-managed
   manager:
-    build: *manager-build
-    image: dms-manager:0.1.0
+    image: *manager-image
     container_name: dms-manager
     init: true
     restart: unless-stopped
     user: "10001:10001"
+    group_add:
+      - "106"
     read_only: true
     cap_drop:
       - ALL
@@ -68,34 +44,19 @@ services:
     tmpfs:
       - /tmp
     environment:
-      DMS_MANAGER_SESSION_KEY: ${DMS_MANAGER_SESSION_KEY:?set a session signing key of at least 32 characters}
-      DMS_MANAGER_BACKUP_KEY: ${DMS_MANAGER_BACKUP_KEY:?set the Management_Backup key}
       DMS_MANAGER_TRUSTED_PROXIES: ${DMS_MANAGER_TRUSTED_PROXIES:-}
       DMS_MANAGER_ALLOWED_ORIGINS: ${DMS_MANAGER_ALLOWED_ORIGINS:-}
-      # Version declaration of the operator (release and image digest of the pinned DMS image); without it writing stays locked.
-      DMS_MANAGER_DMS_VERSION: ${DMS_MANAGER_DMS_VERSION:-}
-      DMS_MANAGER_DMS_IMAGE_DIGEST: ${DMS_MANAGER_DMS_IMAGE_DIGEST:-}
-      DMS_MANAGER_DMS_HOST: ${DMS_MANAGER_DMS_HOST:-mailserver}
-      # Model M2b: the manager writes only this directory; without the variable it stays simulated.
-      DMS_MANAGER_DMS_MANAGED_DIR: /srv/dms-managed
-      # Rspamd controller (gate operation 7): only the path of the secret file, never the password itself.
-      # The operator creates the file; without it the spam statistics stay unavailable (docs/development/integration-paths.md).
-      DMS_MANAGER_RSPAMD_PASSWORD_FILE: /var/lib/dms-manager/rspamd-controller-password
-      # Shared log volume, read-only (gate case log-access).
-      DMS_MANAGER_DMS_LOG_DIR: /var/log/mail
-      # Quota usage over the Dovecot master account (IMAP over implicit TLS on the internal network, Requirement 12.12).
-      DMS_MANAGER_QUOTA_MASTER_FILE: /srv/manager-secrets/quota-master.json
-      DMS_MANAGER_QUOTA_IMAP_PORT: "993"
-      DMS_MANAGER_QUOTA_TLS_HOSTNAME: ${DMS_HOSTNAME:?set the FQDN of the mail server}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
-      - manager-data:/var/lib/dms-manager
-      - manager-backups:/var/backups/dms-manager
-      - dms-config:/srv/dms-config:ro
-      - dms-managed:/srv/dms-managed
-      - dms-logs:/var/log/mail:ro
-      - manager-secrets:/srv/manager-secrets:ro
+      - ./manager/data:/var/lib/dms-manager
+      - ./manager/backups:/var/backups/dms-manager
+      - ./mailserver/config:/srv/dms-config:ro
+      - ./mailserver/managed:/srv/dms-managed
+      - ./mailserver/logs:/var/log/mail:ro
+      - ./mailserver/state/spool-postfix/public:/srv/dms-postfix-public:ro
+      - ./manager/secrets:/srv/manager-secrets:ro
+      - ./mailserver/certs:/srv/dms-tls
     networks:
       - frontend
       - management
@@ -106,46 +67,50 @@ services:
       retries: 3
       start_period: 20s
     depends_on:
-      # The job prepares the data directories before the manager writes its database.
-      dms-bootstrap:
+      dms-prepare:
         condition: service_completed_successfully
 
   mailserver:
-    # Official image, pinned to version and reviewed digest (tools/integration-gate/run.sh, resolve_digest).
     image: ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2
     container_name: mailserver
-    hostname: ${DMS_HOSTNAME:?set the FQDN of the mail server}
-    env_file: mailserver.env
-    depends_on:
-      dms-bootstrap:
-        condition: service_completed_successfully
-    # Function settings live only in mailserver.env; the GUI leads them via Deployment_Export.
-    # An inline value here would silently override the GUI.
     environment:
-      # Set from the bootstrap input; DMS_SSL_TYPE=letsencrypt additionally needs external ACME prerequisites.
-      SSL_TYPE: ${DMS_SSL_TYPE:-manual}
-      SSL_CERT_PATH: /tmp/dms/custom-certs/fullchain.pem
-      SSL_KEY_PATH: /tmp/dms/custom-certs/privkey.pem
-      POSTMASTER_ADDRESS: postmaster@${DMS_MANAGER_BOOTSTRAP_DOMAIN:?set the mail domain of the first mailbox}
+      # --- DANGER AREA - DON'T CHANGE THE PATHS! ---
+      ENABLE_AMAVIS__FILE: /tmp/docker-mailserver/managed/start/ENABLE_AMAVIS
+      ENABLE_CLAMAV__FILE: /tmp/docker-mailserver/managed/start/ENABLE_CLAMAV
+      ENABLE_FETCHMAIL__FILE: /tmp/docker-mailserver/managed/start/ENABLE_FETCHMAIL
+      ENABLE_GETMAIL__FILE: /tmp/docker-mailserver/managed/start/ENABLE_GETMAIL
+      ENABLE_MANAGESIEVE__FILE: /tmp/docker-mailserver/managed/start/ENABLE_MANAGESIEVE
+      ENABLE_OPENDKIM__FILE: /tmp/docker-mailserver/managed/start/ENABLE_OPENDKIM
+      ENABLE_OPENDMARC__FILE: /tmp/docker-mailserver/managed/start/ENABLE_OPENDMARC
+      ENABLE_POLICYD_SPF__FILE: /tmp/docker-mailserver/managed/start/ENABLE_POLICYD_SPF
+      ENABLE_POP3__FILE: /tmp/docker-mailserver/managed/start/ENABLE_POP3
+      ENABLE_POSTGREY__FILE: /tmp/docker-mailserver/managed/start/ENABLE_POSTGREY
+      ENABLE_RSPAMD__FILE: /tmp/docker-mailserver/managed/start/ENABLE_RSPAMD
+      ENABLE_RSPAMD_VALKEY__FILE: /tmp/docker-mailserver/managed/start/ENABLE_RSPAMD_VALKEY
+      ENABLE_SPAMASSASSIN__FILE: /tmp/docker-mailserver/managed/start/ENABLE_SPAMASSASSIN
+      OVERRIDE_HOSTNAME__FILE: /tmp/docker-mailserver/managed/start/OVERRIDE_HOSTNAME
+      POSTMASTER_ADDRESS__FILE: /tmp/docker-mailserver/managed/start/POSTMASTER_ADDRESS
+      RSPAMD_GREYLISTING__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_GREYLISTING
+      RSPAMD_LEARN__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_LEARN
+      SSL_CERT_PATH__FILE: /tmp/docker-mailserver/managed/start/SSL_CERT_PATH
+      SSL_KEY_PATH__FILE: /tmp/docker-mailserver/managed/start/SSL_KEY_PATH
+      SSL_TYPE__FILE: /tmp/docker-mailserver/managed/start/SSL_TYPE
+      # --- DANGER AREA ---
     ports:
-      - "25:25" # SMTP, no authentication
-      - "465:465" # SMTP, implicit TLS
-      - "587:587" # Submission, STARTTLS
-      - "993:993" # IMAP, implicit TLS
+      - "25:25"
+      - "465:465"
+      - "587:587"
+      - "993:993"
     volumes:
-      - dms-data:/var/mail
-      - dms-state:/var/mail-state
-      - dms-logs:/var/log/mail
-      - dms-config:/tmp/docker-mailserver
-      # Model M2b: read-only for DMS. The nosymfollow host mount Compose cannot express is an operator
-      # prerequisite (docs/first-start.md); the managed files must be linked from the config root.
-      - dms-managed:/tmp/docker-mailserver/managed:ro
-      - dms-tls:/tmp/dms/custom-certs:ro
-    # The Rspamd controller (11334) is reachable only inside this container and publishes no port.
-    restart: always # House Policy!
+      - ./mailserver/mail:/var/mail
+      - ./mailserver/state:/var/mail-state
+      - ./mailserver/logs:/var/log/mail
+      - ./mailserver/config:/tmp/docker-mailserver
+      - ./mailserver/managed:/tmp/docker-mailserver/managed:ro
+      - ./mailserver/certs:/etc/dms-certs:ro
+    restart: always
     stop_grace_period: 1m
     healthcheck:
-      # Dovecot starts after Postfix, so both listeners must be up.
       test: ["CMD-SHELL", "ss --listening --tcp | grep -P 'LISTEN.+:smtp' && ss --listening --tcp | grep -P 'LISTEN.+:imaps' || exit 1"]
       interval: 30s
       timeout: 5s
@@ -161,32 +126,7 @@ services:
         max-file: "5"
 
 networks:
-  # Only the manager's HTTP(S) port is published on this network.
   frontend: {}
-  # Internal: no outbound route; carries the traffic between the two containers.
   management:
     internal: true
-  # Own path for outbound mail delivery and DNS of the DMS_Container.
   mail: {}
-
-volumes:
-  manager-data: {}
-  manager-backups: {}
-  # Quota master credential and public trust anchor; written by dms-bootstrap, read-only for the manager.
-  manager-secrets: {}
-  dms-data: {}
-  dms-state: {}
-  dms-logs: {}
-  dms-config: {}
-  # The only directory the manager writes. A bind of the host directory keeps its nosymfollow mount flag,
-  # which a Docker-managed volume would lack (docs/first-start.md).
-  dms-managed:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: ${DMS_MANAGER_MANAGED_HOST_DIR:-/srv/dms-manager/managed}
-  # Certificate and key; mounted read-only into the DMS and never into the manager.
-  dms-tls: {}
-  # Initial mailbox credential; mounted only into dms-bootstrap.
-  dms-bootstrap-secrets: {}

@@ -196,7 +196,7 @@ class SettingsRepository(Repository):
 
 
 class ChangeSetRepository(Repository):
-    def create(self, creator: str, base_revision: int | None, *, status: str = "vorgemerkt") -> int:
+    def create(self, creator: str, base_revision: int | None, *, status: str = "staged") -> int:
         now = self._now()
         cursor = self._db.execute(
             "INSERT INTO change_sets (creator, created_at, updated_at, base_revision, status) VALUES (?, ?, ?, ?, ?)",

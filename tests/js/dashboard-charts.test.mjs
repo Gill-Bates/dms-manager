@@ -23,7 +23,7 @@ function point(ts, value, gap = false) {
 
 test("a gap point becomes null, not zero", () => {
 	const model = chartModel([
-		{ state: "simuliert", simulated: true, points: [point("2026-01-01T00:00:00Z", 5), point("2026-01-01T01:00:00Z", null, true)] },
+		{ state: "simulated", simulated: true, points: [point("2026-01-01T00:00:00Z", 5), point("2026-01-01T01:00:00Z", null, true)] },
 	]);
 	assert.deepEqual(plain(model.series[0]), [5, null]);
 	assert.equal(model.gaps, 1);
@@ -47,19 +47,25 @@ test("series are aligned on the union of their timestamps", () => {
 });
 
 test("an unavailable answer without points is summarised with its reason", () => {
-	const model = chartModel([{ state: "nicht verfügbar", reason: "kein Weg", points: [] }]);
+	const model = chartModel([{ state: "unavailable", reason: "no path", points: [] }]);
 	assert.equal(model.points, 0);
-	assert.match(summarize(model), /kein Weg/);
+	assert.match(summarize(model), /no path/);
 });
 
 test("the summary names points and gaps without a simulation mark", () => {
 	const model = chartModel([{ simulated: true, points: [point("2026-01-01T00:00:00Z", null, true)] }]);
 	const text = summarize(model);
-    assert.doesNotMatch(text, /simulat|demo/i);
-    assert.match(text, /1 data points/);
-    assert.match(text, /1 gaps/);
+	assert.doesNotMatch(text, /simulat|demo/i);
+	assert.equal(text, "1 data point over the last 24 hours, 1 gap (break in the line).");
 });
-
+test("the summary uses the singular for one and the plural for zero and several points and gaps", () => {
+	const gap = (ts) => point(ts, null, true);
+	const two = summarize(chartModel([{ points: [gap("2026-01-01T00:00:00Z"), gap("2026-01-01T01:00:00Z")] }]));
+	assert.equal(two, "2 data points over the last 24 hours, 2 gaps (breaks in the line).");
+	const noGaps = summarize(chartModel([{ points: [point("2026-01-01T00:00:00Z", 5)] }]));
+	assert.equal(noGaps, "1 data point over the last 24 hours, 0 gaps (breaks in the line).");
+	assert.equal(summarize(chartModel([{ points: [] }])), "No data for the last 24 hours.");
+});
 test("configuration comes from data attributes and the refresh is at least live.js's minimum", () => {
 	const container = { dataset: { chartUrl: "/api/v1/metrics/timeseries", chartMetrics: "a, b", chartLabels: "A,B" } };
 	assert.deepEqual(plain(readConfig(container)), { url: "/api/v1/metrics/timeseries", metrics: ["a", "b"], labels: ["A", "B"] });
@@ -69,17 +75,20 @@ test("configuration comes from data attributes and the refresh is at least live.
 test("the summary names the selected range and the incomplete points, and a range is validated", () => {
 	const api = context.DmsDashboardCharts;
 	const partial = { ts: "2026-01-01T01:00:00Z", value: 4, gap: false, partial: 4, coverage: { valid: 1, expected: 3 } };
-	const model = chartModel([{ state: "verfügbar", points: [point("2026-01-01T00:00:00Z", 5), partial] }]);
+	const model = chartModel([{ state: "available", points: [point("2026-01-01T00:00:00Z", 5), partial] }]);
 	assert.deepEqual(plain(model.partial[0]), [null, { valid: 1, expected: 3 }]);
-	assert.match(summarize(model, "30d"), /last 30 days.*1 points rest on incomplete/);
-	assert.match(summarize(chartModel([{ state: "nicht verfügbar", reason: "kein Weg", points: [] }]), "1y"), /kein Weg/);
+	assert.match(summarize(model, "30d"), /last 30 days.*1 point rests on incomplete/);
+	assert.match(summarize(chartModel([{ state: "unavailable", reason: "no path", points: [] }]), "1y"), /no path/);
 	assert.equal(api.validRange("90d"), "90d");
 	assert.equal(api.validRange("2d"), "24h");
 	assert.deepEqual(plain(api.RANGES), ["24h", "7d", "30d", "90d", "1y"]);
 });
 test("mixed-source points are counted and named in the summary", () => {
 	const mixed = { ts: "2026-01-01T01:00:00Z", value: null, gap: false, partial: null, mixed: true };
-	const model = chartModel([{ state: "verfügbar", points: [point("2026-01-01T00:00:00Z", 5), mixed] }]);
+	const model = chartModel([{ state: "available", points: [point("2026-01-01T00:00:00Z", 5), mixed] }]);
 	assert.equal(model.mixed, 1);
-	assert.match(summarize(model, "7d"), /1 points combine several sources/);
+	assert.match(summarize(model, "7d"), /1 point combines several sources and is not shown as a value\./);
+	const two = chartModel([{ state: "available", points: [point("2026-01-01T00:00:00Z", 5), mixed, { ...mixed, ts: "2026-01-01T02:00:00Z" }] }]);
+	assert.equal(two.mixed, 2);
+	assert.match(summarize(two, "7d"), /2 points combine several sources and are not shown as a value\./);
 });

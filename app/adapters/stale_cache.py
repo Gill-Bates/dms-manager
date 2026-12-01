@@ -41,6 +41,7 @@ class StaleCache[T]:
         self._monotonic = monotonic
         self._errors = errors
         self._guard = threading.Lock()
+        self._load_guard = threading.Lock()
         self._running = False
         self._stored_at: float | None = None
         self._value: T | None = None
@@ -78,21 +79,27 @@ class StaleCache[T]:
         return self._value
 
     def _background(self) -> None:
-        self._read()
+        self._read(background=True)
 
-    def _read(self) -> None:
-        value: T | None = None
-        error: Exception | None = None
-        try:
-            value = self._load()
-        except self._errors as caught:
-            error = caught
-        finally:
+    def _read(self, *, background: bool = False) -> None:
+        # Loads run one at a time and publish in the order they finish, so the stored result is the last read.
+        with self._load_guard:
+            value: T | None = None
+            error: Exception | None = None
+            try:
+                value = self._load()
+            except self._errors as caught:
+                error = caught
+            except BaseException:
+                if background:
+                    with self._guard:
+                        self._running = False
+                raise
             with self._guard:
-                self._running = False
-        with self._guard:
-            self._value, self._error = value, error
-            self._stored_at = self._monotonic()
+                self._value, self._error = value, error
+                self._stored_at = self._monotonic()
+                if background:
+                    self._running = False
 
 
 class CachedServiceProbe:

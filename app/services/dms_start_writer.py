@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+#
+# app/services/dms_start_writer.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Manager-side writer of everything DMS needs for its first start (decision D1, file-based settings).
+After the wizard is confirmed the manager writes the postmaster account with the wizard's password hash, the
+empty managed files, the self-signed certificate, the quota master account and one value file per start
+variable. The value files go last: DMS reads them through its `NAME__FILE` pointers at its next container start,
+so every file they refer to exists by then. Nothing here starts a container.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import secrets
+import stat
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+
+from app.adapters.formats import ACCOUNTS_FORMAT, AccountEntry, ConfigFormatError
+from app.adapters.v17 import MANAGED_FILES
+from app.adapters.v17.start_set import START_VALUE_DIR, render_value_files
+from app.provisioning.master import CREDENTIAL_FILE, MASTER_USER, MASTERS_FILE, build_master, verify_masters_file
+from app.provisioning.tls import CERT_FILE, KEY_FILE, CertificateError, generate_self_signed, validate_pair
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+ACCOUNTS_FILE = "postfix-accounts.cf"
+LINK_DIR = "managed"
+_PUBLIC_FILE = 0o644
+_PRIVATE_FILE = 0o600
+_PUBLIC_DIR = 0o755
+_FOREIGN_WRITE = stat.S_IWGRP | stat.S_IWOTH
+_MAX_BYTES = 1_000_000
+log = logging.getLogger("dms-start-writer")
+
+
+class StartWriteError(RuntimeError):
+    """A file could not be written safely; the message names the cause, the path and a correction."""
+
+
+@dataclass(frozen=True)
+class WriterDirectories:
+    """Where the manager writes; the TLS, secrets and config directories are optional mounts."""
+
+    managed: Path
+    tls: Path | None = None
+    manager_secrets: Path | None = None
+    config: Path | None = None
+
+
+@dataclass(frozen=True)
+class StartPlan:
+    """What the confirmed wizard decided; the password only exists as its salted hash."""
+
+    variables: Mapping[str, str]
+    hostname: str
+    postmaster_address: str
+    postmaster_hash: str = field(repr=False)
+    self_signed: bool
+    certificate_required: bool = False
+
+
+class DmsStartWriter:
+    def __init__(self, directories: WriterDirectories) -> None:
+        self._dirs = directories
+
+    def write(self, plan: StartPlan) -> None:
+        """Write every file of the plan; safe to repeat, never overwrites a different postmaster password."""
+        try:
+            values = render_value_files(plan.variables)
+        except ValueError as error:
+            message = f"the start settings are invalid: {error}"
+            raise StartWriteError(message) from error
+        managed = self._dirs.managed
+        self._ensure_accounts(plan)
+        for name in MANAGED_FILES:
+            if name != ACCOUNTS_FILE and _lstat(managed / name) is None:
+                _write_file(managed, name, b"", _PUBLIC_FILE)
+        if plan.self_signed:
+            self._ensure_certificate(plan.hostname)
+        elif plan.certificate_required:
+            self._require_certificate(plan.hostname)
+        self._ensure_master()
+        self._link_config()
+        # render_value_files fixes the commit order (hostname last); do not reorder.
+        for name, value in values.items():
+            _write_file(managed, name, value.encode(), _PUBLIC_FILE)
+
+    def remove_value_files(self) -> None:
+        """Remove the start values again; DMS keeps running with the values it already read."""
+        directory = self._dirs.managed / START_VALUE_DIR
+        if _lstat(directory) is None:
+            return
+        _require_directory(directory)
+        for entry in directory.iterdir():
+            _require_regular(entry)
+            entry.unlink()
+
+    def _ensure_accounts(self, plan: StartPlan) -> None:
+        path = self._dirs.managed / ACCOUNTS_FILE
+        existing = _read_text(path)
+        try:
+            entries = ACCOUNTS_FORMAT.parse(existing).entries if existing else ()
+        except ConfigFormatError as error:
+            message = f"{path} is not a valid account file ({error}); fix or remove it, then retry"
+            raise StartWriteError(message) from error
+        known = next((entry for entry in entries if entry.address == plan.postmaster_address), None)
+        if known is not None:
+            if known.password_hash != plan.postmaster_hash:
+                message = (
+                    f"{path} already holds {plan.postmaster_address} with another password; remove that line "
+                    "or restore the wizard's original password, then retry"
+                )
+                raise StartWriteError(message)
+            return
+        line = ACCOUNTS_FORMAT.print_entry(AccountEntry(plan.postmaster_address, plan.postmaster_hash)) + "\n"
+        separator = "" if not existing or existing.endswith("\n") else "\n"
+        _write_file(self._dirs.managed, ACCOUNTS_FILE, f"{existing}{separator}{line}".encode(), _PUBLIC_FILE)
+
+    def _ensure_certificate(self, hostname: str) -> None:
+        directory = _require_tls_dir(self._dirs.tls)
+        cert, key = _read_bytes(directory / CERT_FILE), _read_bytes(directory / KEY_FILE)
+        if cert is not None and key is not None:
+            try:
+                if not validate_pair(cert, key, hostname).expired:
+                    return
+            except CertificateError:
+                pass
+            message = (
+                f"{directory} holds a certificate that does not fit {hostname}; "
+                f"remove {CERT_FILE} and {KEY_FILE} there, then retry"
+            )
+            raise StartWriteError(message)
+        if cert is not None or key is not None:
+            message = f"{directory} holds only one of {CERT_FILE} and {KEY_FILE}; remove it, then retry"
+            raise StartWriteError(message)
+        cert_pem, key_pem = generate_self_signed(hostname)
+        _write_file(directory, KEY_FILE, key_pem, _PRIVATE_FILE)
+        _write_file(directory, CERT_FILE, cert_pem, _PUBLIC_FILE)
+
+    def _require_certificate(self, hostname: str) -> None:
+        """The wizard took over a supplied pair earlier; it must still be there, valid and fit the host name."""
+        directory = _require_tls_dir(self._dirs.tls)
+        cert, key = _read_bytes(directory / CERT_FILE), _read_bytes(directory / KEY_FILE)
+        usable = False
+        if cert is not None and key is not None:
+            with contextlib.suppress(CertificateError):
+                usable = not validate_pair(cert, key, hostname).expired
+        if not usable:
+            message = (
+                f"{directory} does not hold a valid certificate and key for {hostname}; "
+                "go back to the TLS step and supply them again"
+            )
+            raise StartWriteError(message)
+
+    def _ensure_master(self) -> None:
+        """Install the hash of the credential dms-prepare generated; never generate or replace a credential here."""
+        secrets_dir = self._dirs.manager_secrets
+        if secrets_dir is None:
+            log.warning("no manager secrets directory: the quota master account is not provisioned")
+            return
+        password = _prepared_password(secrets_dir / CREDENTIAL_FILE)
+        material = build_master(password)
+        path = self._dirs.managed / MASTERS_FILE
+        existing = _read_bytes(path)
+        if existing is not None and existing.strip():
+            if not verify_masters_file(existing, password):
+                message = (
+                    f"{path} already holds a Dovecot master entry that does not match the prepared credential; "
+                    "the manager never changes it. Remove that entry or restore the credential, then retry"
+                )
+                raise StartWriteError(message)
+            return
+        _write_file(self._dirs.managed, MASTERS_FILE, material.masters_file, _PUBLIC_FILE)
+
+    def _link_config(self) -> None:
+        """DMS reads its config root, so each managed file is linked from there when the manager may write it."""
+        config = self._dirs.config
+        if config is None or not os.access(config, os.W_OK | os.X_OK):
+            return
+        for name in (*MANAGED_FILES, MASTERS_FILE):
+            link = config / name
+            if _lstat(link) is None:
+                link.symlink_to(f"{LINK_DIR}/{name}")
+
+
+def _prepared_password(path: Path) -> str:
+    """The password dms-prepare stored for the manager; a missing or unusable file stops the activation."""
+    recovery = (
+        "dms-prepare generates it on a fresh installation: remove the manager and DMS data directories of this "
+        "unused installation and run docker compose up again, or see the quota master section of docs/first-start.md"
+    )
+    try:
+        data = _read_bytes(path)
+    except StartWriteError as error:
+        message = f"{error}; {recovery}"
+        raise StartWriteError(message) from error
+    if data is None:
+        message = f"the quota master credential {path} is missing; {recovery}"
+        raise StartWriteError(message)
+    try:
+        content = json.loads(data)
+        username, password = content["username"], content["password"]
+    except (ValueError, KeyError, TypeError) as error:
+        message = f"the quota master credential {path} is not readable as a credential; {recovery}"
+        raise StartWriteError(message) from error
+    if username != MASTER_USER or not isinstance(password, str) or not password:
+        message = f"the quota master credential {path} does not hold the expected master user; {recovery}"
+        raise StartWriteError(message)
+    return password
+
+
+def install_certificate(tls_dir: Path | None, certificate_pem: str, private_key_pem: str) -> None:
+    """Take over a supplied chain and key: normalized PEM, key (mode 0600) before chain, atomic, no symlinks."""
+    tls_dir = _require_tls_dir(tls_dir)
+    try:
+        chain = x509.load_pem_x509_certificates(certificate_pem.encode())
+        key = serialization.load_pem_private_key(private_key_pem.encode(), None)
+    except (ValueError, TypeError, UnsupportedAlgorithm) as error:
+        message = "the certificate chain or the private key cannot be read"
+        raise StartWriteError(message) from error
+    chain_pem = b"".join(item.public_bytes(serialization.Encoding.PEM) for item in chain)
+    key_pem = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    _write_file(tls_dir, KEY_FILE, key_pem, _PRIVATE_FILE)
+    _write_file(tls_dir, CERT_FILE, chain_pem, _PUBLIC_FILE)
+
+
+def _require_tls_dir(directory: Path | None) -> Path:
+    if directory is None:
+        message = "no TLS directory is mounted for the manager; mount the certificates volume writable"
+        raise StartWriteError(message)
+    return directory
+
+
+def _lstat(path: Path) -> os.stat_result | None:
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+
+
+def _require_directory(path: Path) -> None:
+    info = _lstat(path)
+    if info is None or not stat.S_ISDIR(info.st_mode):
+        message = f"{path} is a symbolic link or not a directory; replace it with a plain directory"
+        raise StartWriteError(message)
+
+
+def _require_regular(path: Path) -> None:
+    info = _lstat(path)
+    if info is None:
+        return
+    if not stat.S_ISREG(info.st_mode):
+        message = f"{path} is a symbolic link or not a regular file; remove it, then retry"
+        raise StartWriteError(message)
+    if info.st_mode & _FOREIGN_WRITE:
+        message = f"{path} is writable by group or others; run chmod go-w on it, then retry"
+        raise StartWriteError(message)
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    _require_regular(path)
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        message = f"cannot read {path}: {error.strerror}"
+        raise StartWriteError(message) from error
+    with os.fdopen(descriptor, "rb") as stream:
+        return stream.read(_MAX_BYTES)
+
+
+def _read_text(path: Path) -> str:
+    data = _read_bytes(path)
+    try:
+        return "" if data is None else data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        message = f"{path} is not valid UTF-8; fix or remove it, then retry"
+        raise StartWriteError(message) from error
+
+
+def _write_file(directory: Path, name: str, data: bytes, mode: int) -> None:
+    """Atomic replace below a plain directory; a symlink or foreign-writable target is refused untouched."""
+    target = directory / name
+    parent = target.parent
+    if _lstat(parent) is None:
+        try:
+            parent.mkdir(mode=_PUBLIC_DIR, parents=True)
+        except OSError as error:
+            message = f"cannot create {parent}: {error.strerror}; check that the manager may write there"
+            raise StartWriteError(message) from error
+    _require_directory(parent)
+    _require_regular(target)
+    temporary = parent / f".{target.name}.{secrets.token_hex(8)}.tmp"
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+        with os.fdopen(descriptor, "wb") as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        message = f"cannot write {target}: {error.strerror}; check that the manager may write there"
+        raise StartWriteError(message) from error

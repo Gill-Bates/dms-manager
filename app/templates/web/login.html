@@ -21,21 +21,21 @@
     <div id="login-error" data-form-error>{% if error %}{% include "web/login_error.html" %}{% endif %}</div>
     <div class="ui-field">
       <label for="name">Username</label>
-      <input class="ui-input" id="name" name="name" type="text" required autofocus autocomplete="username"
+      <input class="ui-input ui-input-large" id="name" name="name" type="text" required autofocus autocomplete="username"
              autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next"
              aria-describedby="login-error"{% if error %} aria-invalid="true"{% endif %}>
     </div>
     <div class="ui-field">
       <label for="password">Password</label>
-      <input class="ui-input" id="password" name="password" type="password" required autocomplete="current-password"
+      <input class="ui-input ui-input-large" id="password" name="password" type="password" required autocomplete="current-password"
              enterkeyhint="go" aria-describedby="login-error"{% if error %} aria-invalid="true"{% endif %}>
     </div>
-    <div class="login-trap" aria-hidden="true">
+    <div class="login-trap" inert>
       <label for="contact_reference">Leave this field empty</label>
-      <input id="contact_reference" name="contact_reference" type="text" tabindex="-1" autocomplete="off"
+      <input id="contact_reference" name="contact_reference" type="text" autocomplete="off"
              data-1p-ignore data-lpignore="true" data-bwignore>
     </div>
-    <div class="auth-submit">{{ ui.button("Sign in", kind="primary", type="submit") }}</div>
+    <div class="auth-submit">{{ ui.button("Sign in", kind="primary", type="submit", size="large") }}</div>
   </form>
   <div class="login-preferences">
     {{ ui.theme_toggle() }}

@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""DNS and TLS diagnostics: Soll/Ist evaluation with stubbed resolvers, time limit, permission, confirmation, audit."""
+"""DNS and TLS diagnostics: target/actual evaluation with stubbed resolvers, time limit and audit."""
 
 from __future__ import annotations
 
@@ -172,7 +172,7 @@ def test_two_spf_records_are_divergent_even_without_an_expected_value():
     resolver = StubResolver(txt={DOMAIN: [SPF, "v=spf1 -all"]})
     item = by_record(check_dns(build(resolver)[0]))["SPF"]
     assert item.status is CheckStatus.DIVERGENT
-    assert "mehrere" in item.detail
+    assert "multiple" in item.detail
 
 
 def test_without_expected_values_a_well_formed_record_is_correct_and_a_revoked_dkim_key_is_not():
@@ -319,9 +319,9 @@ def test_valid_certificate_reports_expiry_and_hostname_match_for_smtp_and_imap()
 @pytest.mark.parametrize(
     ("cert", "detail"),
     [
-        (certificate(valid_days=-2, started_days=-90), "abgelaufen"),
-        (certificate(valid_days=90, started_days=1), "noch nicht gültig"),
-        (certificate(("other.example.org",)), "Hostname"),
+        (certificate(valid_days=-2, started_days=-90), "expired"),
+        (certificate(valid_days=90, started_days=1), "not yet valid"),
+        (certificate(("other.example.org",)), "hostname"),
     ],
 )
 def test_expired_future_or_foreign_certificates_are_divergent(cert, detail):

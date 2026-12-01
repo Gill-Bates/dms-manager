@@ -91,6 +91,37 @@ def test_a_failed_read_is_stored_and_raised_to_the_caller() -> None:
         cache.get()
 
 
+def test_an_older_background_read_never_overwrites_the_result_of_a_later_refresh() -> None:
+    older_started, second_started, release_older = threading.Event(), threading.Event(), threading.Event()
+    calls: list[int] = []
+
+    def load() -> str:
+        calls.append(1)
+        number = len(calls)
+        if number == 1:
+            older_started.set()
+            release_older.wait(2)
+        else:
+            second_started.set()
+        return f"read-{number}"
+
+    cache = StaleCache(load, ttl=1000, pending=lambda: "pending")
+    cache.get()
+    assert older_started.wait(2)
+    refresher = threading.Thread(target=cache.refresh)
+    refresher.start()
+    # A serialized cache holds the refresh back until the older read ends, so this wait times out there.
+    second_started.wait(0.2)
+    release_older.set()
+    refresher.join(2)
+    assert not refresher.is_alive()
+    for worker in threading.enumerate():
+        if worker.name == "stale-cache-refresh":
+            worker.join(2)
+    assert len(calls) == TWO
+    assert cache.get() == "read-2"
+
+
 def test_the_service_probe_and_the_rspamd_wrapper_call_the_source_only_in_the_background() -> None:
     probe_calls, stat_calls = [], []
 

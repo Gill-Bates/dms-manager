@@ -273,7 +273,7 @@ def test_retention_is_configurable_but_never_below_what_the_ranges_read(tmp_path
     store.set_retention(45, 500)
 
 
-# ---------------------------------------------------------------------- data integrity (acceptance points 1 to 3)
+# Data integrity (acceptance points 1 to 3)
 OLD = T0 - timedelta(days=40)
 HOUR = timedelta(hours=1)
 

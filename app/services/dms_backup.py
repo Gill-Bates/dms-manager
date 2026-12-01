@@ -8,8 +8,8 @@
 
 Only the files of the managed volume are saved: mailboxes with their password hashes, aliases, regex
 aliases and quota targets. Maildata, DKIM keys, Sieve filters, Rspamd learning data, mail-state and the
-rest of the DMS configuration volume have no gate-proven access; they are listed as "nicht gesichert"
-with the operator procedure that must cover them, and the recovery coverage stays "nicht verifiziert"
+rest of the DMS configuration volume have no gate-proven access; they are listed as "not backed up"
+with the operator procedure that must cover them, and the recovery coverage stays "unverified"
 until a procedure carries a test evidence. A restore therefore never claims a complete mail server.
 
 Artifact: magic, header length, JSON header, then the AES-256-GCM sealed payload (all file contents,
@@ -51,24 +51,26 @@ from app.services.backup import (
     write_private,
 )
 
-LABEL = "Sicherung der DMS-Konfiguration"
+LABEL = "DMS configuration backup"
 LEVEL = "dms"
 FORMAT_VERSION = 1
-UNKNOWN_DMS_VERSION = "unbekannt"
+UNKNOWN_DMS_VERSION = "unknown"
+# Backups written before the English status values carry the former German marker; both mean no confirmed version.
+_UNKNOWN_DMS_VERSIONS = {UNKNOWN_DMS_VERSION, "unbekannt"}
 ARTIFACT_PREFIX = "dms-backup"
 _MAGIC = b"DMSDBAK1"
 _LENGTH_BYTES = 4
 _MAX_HEADER_BYTES = 256 * 1024
 _READ_ATTEMPTS = 3
 
-COVERAGE_PARTIAL = "teilweise"
-COVERAGE_UNVERIFIED = "nicht verifiziert"
-COVERAGE_VERIFIED = "verifiziert"
+COVERAGE_PARTIAL = "partial"
+COVERAGE_UNVERIFIED = "unverified"
+COVERAGE_VERIFIED = "verified"
 
 # Data kind of the managed volume and what it holds.
 BACKED_UP_KINDS = {
-    "mailboxes_and_credentials": "Postfächer samt Passwort-Hashes (postfix-accounts.cf)",
-    "aliases": "Aliase und Regex-Aliase (postfix-virtual.cf, postfix-regexp.cf)",
+    "mailboxes_and_credentials": "Mailboxes with password hashes (postfix-accounts.cf)",
+    "aliases": "Aliases and regex aliases (postfix-virtual.cf, postfix-regexp.cf)",
     "quota_targets": "Quota-Soll (dovecot-quotas.cf)",
 }
 
@@ -83,12 +85,14 @@ class OperatorProcedure:
 
 
 NOT_BACKED_UP_PROCEDURES = (
-    OperatorProcedure("maildata", "Volume `dms-mail-data` mit dem Host-Backup-Werkzeug sichern (Stopp oder Snapshot)."),
-    OperatorProcedure("dkim_keys", "Verzeichnis `rspamd/dkim` des Config-Volumes `dms-config` im Host sichern."),
-    OperatorProcedure("sieve_filters", "Sieve-Verzeichnisse im Mail-Data-Volume mit den Maildaten sichern."),
-    OperatorProcedure("rspamd_learning", "Rspamd-Statistikdateien im Volume `dms-state` sichern."),
-    OperatorProcedure("mail_state", "Volume `dms-state` (Postfix-Queue, Dovecot-Indizes) sichern."),
-    OperatorProcedure("dms_configuration_rest", "Übrige Dateien in `dms-config` (TLS, Overrides) im Host sichern."),
+    OperatorProcedure("maildata", "Back up volume `dms-mail-data` with the host backup tool (stop or snapshot)."),
+    OperatorProcedure("dkim_keys", "Back up directory `rspamd/dkim` of the config volume `dms-config` on the host."),
+    OperatorProcedure("sieve_filters", "Back up the Sieve directories in the mail data volume with the mail data."),
+    OperatorProcedure("rspamd_learning", "Back up the Rspamd statistics files in volume `dms-state`."),
+    OperatorProcedure("mail_state", "Back up volume `dms-state` (Postfix queue, Dovecot indexes)."),
+    OperatorProcedure(
+        "dms_configuration_rest", "Back up the other files in `dms-config` (TLS, overrides) on the host."
+    ),
 )
 
 
@@ -263,7 +267,7 @@ class DmsBackupService:
             raise BackupError("incompatible", message)
         current = self._dms_version()
         saved = header["dms_version"]
-        if current is None or UNKNOWN_DMS_VERSION in {saved, current}:
+        if current is None or _UNKNOWN_DMS_VERSIONS & {saved, current}:
             message = "the DMS version of the backup or of the running system is not confirmed"
             raise BackupError("version_unconfirmed", message)
         if saved != current:

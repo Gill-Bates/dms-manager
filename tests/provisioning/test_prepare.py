@@ -16,6 +16,7 @@ import pytest
 
 from app.provisioning import prepare as prepare_module
 from app.provisioning.__main__ import EXIT_OK, EXIT_STORAGE, main
+from app.provisioning.keys import installation_is_new
 from app.provisioning.prepare import (
     DEFAULT_OWNED_DIRS,
     MANAGED_DIR_MODE,
@@ -73,10 +74,14 @@ def test_wrong_owner_and_mode_of_an_existing_directory_are_fixed(
     assert chowns[-1][1:] == (OTHER_UID, OTHER_GID)
 
 
-def test_the_managed_directory_keeps_its_documented_group_access(tmp_path: Path) -> None:
+def test_the_managed_directory_is_sticky_group_writable_and_root_owned_in_production(tmp_path: Path) -> None:
+    assert prepare_module.DIR_MODES["/srv/dms-managed"] == MANAGED_DIR_MODE
+    assert MANAGED_DIR_MODE & stat.S_ISVTX
+    assert not MANAGED_DIR_MODE & stat.S_IWOTH
+    assert "/srv/dms-managed" in prepare_module.ROOT_OWNED_DIRS
     managed = tmp_path / "managed"
     managed.mkdir()
-    prepare_module.DIR_MODES[str(managed)] = 0o750
+    prepare_module.DIR_MODES[str(managed)] = MANAGED_DIR_MODE
     try:
         prepare([managed], uid=os.getuid(), gid=os.getgid())
     finally:
@@ -176,7 +181,7 @@ def test_permission_errors_name_the_path_and_the_recovery(tmp_path: Path, monkey
         raise PermissionError(1, "Operation not permitted")
 
     monkeypatch.setattr(prepare_module, "_chown_path", deny)
-    with pytest.raises(StorageError, match=r"cannot prepare .*data: Operation not permitted; run the dms-bootstrap"):
+    with pytest.raises(StorageError, match=r"cannot prepare .*data: Operation not permitted; run the dms-prepare"):
         prepare([target], uid=OTHER_UID, gid=OTHER_GID)
 
 
@@ -186,7 +191,7 @@ def test_the_command_exits_with_storage_code_and_leaves_protected_volumes_alone(
     config = tmp_path / "dms-config"
     config.mkdir()
     (config / "postfix-accounts.cf").write_bytes(b"x")
-    monkeypatch.setenv("DMS_MANAGER_BOOTSTRAP_CONFIG_DIR", str(config))
+    monkeypatch.setenv("DMS_MANAGER_DMS_CONFIG_DIR", str(config))
     monkeypatch.setenv(OWNED_DIRS_ENV, str(config))
     assert main(["prepare"]) == EXIT_STORAGE
     monkeypatch.setenv(OWNED_DIRS_ENV, str(tmp_path / "data"))
@@ -194,7 +199,8 @@ def test_the_command_exits_with_storage_code_and_leaves_protected_volumes_alone(
     monkeypatch.setattr(prepare_module, "MANAGER_GID", os.getgid())
     assert main(["prepare"]) == EXIT_OK
     assert (tmp_path / "data").is_dir()
-    assert sorted(path.name for path in config.iterdir()) == ["postfix-accounts.cf"]
+    assert (config / "postfix-accounts.cf").read_bytes() == b"x"
+    assert not (config / "postfix-accounts.cf").is_symlink()
 
 
 def test_the_manager_uid_matches_the_dockerfile() -> None:
@@ -202,3 +208,88 @@ def test_the_manager_uid_matches_the_dockerfile() -> None:
     assert f"--gid {MANAGER_GID} dmsmanager" in dockerfile
     assert f"--uid {MANAGER_UID} --gid {MANAGER_GID}" in dockerfile
     assert f"USER {MANAGER_UID}:{MANAGER_GID}" in dockerfile
+
+
+QUOTA_FILE_NAME = prepare_module.QUOTA_FILE_NAME
+
+
+def test_the_quota_file_is_created_empty_with_the_protected_owner_and_mode(tmp_path: Path) -> None:
+    assert prepare_module.protect_quota_file(tmp_path, uid=os.getuid(), gid=os.getgid()) == "created"
+    info = (tmp_path / QUOTA_FILE_NAME).lstat()
+    assert info.st_size == 0
+    assert stat.S_IMODE(info.st_mode) == prepare_module.QUOTA_FILE_MODE
+    assert (info.st_uid, info.st_gid) == (os.getuid(), os.getgid())
+
+
+def test_a_correct_quota_file_is_verified_and_a_second_run_changes_nothing(tmp_path: Path) -> None:
+    prepare_module.protect_quota_file(tmp_path, uid=os.getuid(), gid=os.getgid())
+    path = tmp_path / QUOTA_FILE_NAME
+    path.write_text("a@example.org:1G\n")
+    before = path.stat()
+    assert prepare_module.protect_quota_file(tmp_path, uid=os.getuid(), gid=os.getgid()) == "verified"
+    assert path.read_text() == "a@example.org:1G\n"
+    assert path.stat().st_mtime_ns == before.st_mtime_ns
+
+
+def test_a_wrong_mode_is_corrected_without_touching_the_content(tmp_path: Path) -> None:
+    path = tmp_path / QUOTA_FILE_NAME
+    path.write_text("a@example.org:1G\n")
+    path.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IWOTH | stat.S_IROTH)
+    assert prepare_module.protect_quota_file(tmp_path, uid=os.getuid(), gid=os.getgid()) == "fixed"
+    assert stat.S_IMODE(path.stat().st_mode) == prepare_module.QUOTA_FILE_MODE
+    assert path.read_text() == "a@example.org:1G\n"
+
+
+def test_a_link_in_place_of_the_quota_file_is_refused_and_not_replaced(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere"
+    (tmp_path / QUOTA_FILE_NAME).symlink_to(target)
+    with pytest.raises(StorageError, match="not replaced"):
+        prepare_module.protect_quota_file(tmp_path, uid=os.getuid(), gid=os.getgid())
+    assert (tmp_path / QUOTA_FILE_NAME).is_symlink()
+    assert not target.exists()
+
+
+def test_a_hard_linked_or_non_regular_quota_file_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / QUOTA_FILE_NAME
+    path.write_text("x")
+    os.link(path, tmp_path / "alias")
+    with pytest.raises(StorageError, match="not replaced"):
+        prepare_module.protect_quota_file(tmp_path, uid=os.getuid(), gid=os.getgid())
+    (tmp_path / "alias").unlink()
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(StorageError, match="not replaced"):
+        prepare_module.protect_quota_file(tmp_path, uid=os.getuid(), gid=os.getgid())
+
+
+def test_the_empty_prepared_quota_file_does_not_make_an_installation_look_used(tmp_path: Path) -> None:
+    prepare_module.protect_quota_file(tmp_path, uid=os.getuid(), gid=os.getgid())
+    assert installation_is_new([tmp_path])
+    (tmp_path / QUOTA_FILE_NAME).write_text("a@example.org:1G\n")
+    assert not installation_is_new([tmp_path])
+    (tmp_path / QUOTA_FILE_NAME).write_text("")
+    (tmp_path / "other").write_text("")
+    assert not installation_is_new([tmp_path])
+
+
+def test_a_root_owned_directory_leaves_the_managers_files_inside_with_the_manager(
+    tmp_path: Path, chowns: list[tuple[str, int, int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    for name in ("postfix-accounts.cf", ".manager.lock", QUOTA_FILE_NAME):
+        (managed / name).write_text("x")
+    monkeypatch.setattr(prepare_module, "ROOT_OWNED_DIRS", frozenset({str(managed)}))
+    monkeypatch.setitem(prepare_module.DIR_MODES, str(managed), MANAGED_DIR_MODE)
+    prepare([managed], uid=OTHER_UID, gid=OTHER_GID)
+    inside = {name: uid for name, uid, _ in chowns if not name.startswith("/proc/self/fd/")}
+    assert inside == {"postfix-accounts.cf": OTHER_UID, ".manager.lock": OTHER_UID}
+    assert [uid for name, uid, _ in chowns if name.startswith("/proc/self/fd/")] == [0]
+
+
+def test_the_hard_link_refusal_names_the_other_name_of_the_file(tmp_path: Path) -> None:
+    path = tmp_path / QUOTA_FILE_NAME
+    path.write_text("x")
+    os.link(path, tmp_path / "alias")
+    with pytest.raises(StorageError, match="hard link"):
+        prepare_module.protect_quota_file(tmp_path, uid=os.getuid(), gid=os.getgid())

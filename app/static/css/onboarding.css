@@ -1,0 +1,133 @@
+/*
+ * app/static/css/onboarding.css
+ * Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+ */
+
+/* The setup page: one column of cards, the progress rail next to the current task on wide viewports. */
+.wizard { display: grid; gap: var(--space-4); min-width: 0; }
+.wizard-main { display: grid; gap: var(--space-4); min-width: 0; align-content: start; }
+.wizard-card-header { display: grid; gap: var(--space-1); }
+
+/* Progress: the server decides each state; the list only shows it. */
+.wizard-progress { min-width: 0; }
+.wizard-steps { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.wizard-step { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-2); border-radius: var(--radius-md); color: var(--color-text-muted); min-width: 0; }
+
+.wizard-step-marker {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-5);
+  height: var(--space-5);
+  border: 2px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+}
+.wizard-step-marker .material-icons { font-size: var(--font-size-card-title); }
+.wizard-step-text { display: grid; min-width: 0; }
+.wizard-step-title { font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.wizard-step-desc { font-size: var(--font-size-caption); overflow-wrap: anywhere; }
+.wizard-step[data-state="done"] .wizard-step-marker { border-color: var(--color-success-fg); background: var(--color-success-bg); color: var(--color-success-fg); }
+.wizard-step[data-state="current"] { background: var(--color-surface-muted); color: var(--color-text); }
+.wizard-step[data-state="current"] .wizard-step-marker { border-color: var(--color-action-primary-bg); background: var(--color-action-primary-bg); color: var(--color-action-primary-fg); }
+
+.wizard-warning-list { padding-left: var(--space-5); }
+
+/* TLS certificate source: three selection cards. */
+.wizard-modes { border: 0; padding: 0; margin: 0 0 var(--space-3); min-width: 0; }
+.wizard-choices { display: grid; gap: var(--space-2); }
+.wizard-choice { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.wizard-choice:has(input:checked) { border-color: var(--color-action-primary-bg); background: var(--color-surface-muted); }
+.wizard-choice input { flex: none; margin-top: 0; }
+.wizard-choice label { display: grid; gap: var(--space-1); min-width: 0; font-weight: var(--font-weight-regular); cursor: pointer; }
+.wizard-choice-title { font-weight: var(--font-weight-semibold); }
+.wizard-choice-desc { color: var(--color-text-muted); font-size: var(--font-size-meta); }
+
+.wizard-overview { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-4); margin: 0; }
+.wizard-overview dd { margin: 0; overflow-wrap: anywhere; }
+.wizard-checks { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }
+
+.wizard-actions { margin-top: var(--space-3); padding-block: var(--space-3); border-top: 1px solid var(--color-divider); }
+
+/* Activation progress: the server measures each check; the page only shows the contract. */
+.activation-heading { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+
+/* Spinner: decorative progress ring; the heading names the state. */
+.activation-spinner {
+  display: inline-block;
+  flex: none;
+  width: var(--space-5);
+  height: var(--space-5);
+  border: var(--space-1) solid var(--color-divider);
+  border-top-color: var(--color-action-primary-bg);
+  border-radius: var(--radius-pill);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .activation-spinner {
+    animation: activation-spin 1.4s linear infinite;
+  }
+}
+
+@keyframes activation-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.activation-checklist:not([hidden]) { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.activation-item { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; color: var(--color-text-muted); }
+
+.activation-marker {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-5);
+  height: var(--space-5);
+  border-radius: var(--radius-pill);
+  color: var(--color-neutral-fg);
+}
+.activation-marker .material-icons { font-size: var(--font-size-section-title); }
+.activation-item-text { display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
+.activation-item-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); font-weight: var(--font-weight-semibold); }
+.activation-item-detail:not([hidden]) { font-size: var(--font-size-meta); }
+.activation-item[data-state="checking"] { color: var(--color-text); }
+.activation-item[data-state="checking"] .activation-marker { color: var(--color-action-primary-bg); }
+.activation-item[data-state="passed"] { color: var(--color-text); }
+.activation-item[data-state="passed"] .activation-marker { color: var(--color-success-fg); }
+.activation-item[data-state="action_required"] { color: var(--color-text); }
+.activation-item[data-state="action_required"] .activation-marker { color: var(--color-warning-fg); }
+.activation-item[data-state="failed"] { color: var(--color-text); }
+.activation-item[data-state="failed"] .activation-marker { color: var(--color-danger-fg); }
+.activation-error:not([hidden]) { display: grid; gap: var(--space-2); overflow-wrap: anywhere; }
+.activation-footer { margin: 0; }
+.activation-states { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-4); margin: 0; }
+.activation-states dd { margin: 0; overflow-wrap: anywhere; }
+.activation-done:not([hidden]) { display: grid; gap: var(--space-3); }
+.wizard textarea { font-family: var(--font-mono); max-width: 100%; }
+
+/* Wide: progress as a rail next to the current task. */
+@media (width > 48rem) {
+  .wizard-with-progress { grid-template-columns: 15rem minmax(0, 1fr); align-items: start; gap: var(--space-5); }
+  .wizard-with-progress .wizard-progress { position: sticky; top: 0; }
+  .wizard-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* Narrow: progress as a compact strip, only the current step keeps its text. */
+@media (width <= 48rem) {
+  .wizard-steps { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .wizard-step { padding: var(--space-1); }
+  .wizard-step:not([data-state="current"]) .wizard-step-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .wizard-step[data-state="current"] { flex: 1 1 12rem; }
+  .wizard-actions .ui-button { flex: 1 1 8rem; }
+  .wizard-overview, .activation-states { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (forced-colors: active) {
+  .wizard-step-marker, .wizard-choice { border: 2px solid CanvasText; }
+  .wizard-step[data-state="current"] .wizard-step-marker, .wizard-choice:has(input:checked) { border-color: Highlight; }
+}

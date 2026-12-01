@@ -14,7 +14,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import Any
 
+from app.adapters.contract import VersionResult
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.audit.service import AuditLog
 from app.auth.passwords import MIN_ITERATIONS, PasswordParameters, hash_password
@@ -159,3 +161,30 @@ def seed_alias(
     adapter: SimulatedDmsAdapter, source: str, targets: list[str], kind: AliasKind = AliasKind.ADDRESS
 ) -> None:
     adapter.state.aliases[(kind.value, source)] = list(targets)
+
+
+class NoOperationAdapter:
+    """The DmsAdapter members a structural fake does not serve: no state, no operations, no writers."""
+
+    simulated = False
+
+    def detect_version(self) -> VersionResult:
+        return VersionResult(version=None, confirmed=False)
+
+    def detect_capabilities(self) -> list[Any]:
+        return []
+
+    def read_state(self, keys: list[str]) -> dict[str, Any]:
+        raise NotImplementedError("this fake serves no operations")
+
+    def to_dms(self, key: str, value: object) -> Any:
+        raise NotImplementedError("this fake serves no operations")
+
+    def from_dms(self, key: str, representation: Any) -> Any:
+        raise NotImplementedError("this fake serves no operations")
+
+    def run_operation(self, call: Any) -> Any:
+        raise NotImplementedError("this fake serves no operations")
+
+    def wait_for_writers(self, timeout: float) -> bool:
+        return timeout >= 0

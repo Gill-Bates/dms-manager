@@ -16,12 +16,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.apply.deployment_export import DeploymentExport
 from app.services.staging import ChangeSetView
 
-STEP_PLANNED = "geplant"
-STEP_DONE = "ausgefuehrt"
-STEP_FAILED = "fehlgeschlagen"
-STEP_VERIFIED = "verifiziert"
-STEP_NOT_RUN = "nicht_ausgefuehrt"
-STEP_UNCONFIRMED = "unbestaetigt"
+STEP_PLANNED = "planned"
+STEP_DONE = "done"
+STEP_FAILED = "failed"
+STEP_VERIFIED = "verified"
+STEP_NOT_RUN = "not_run"
+STEP_UNCONFIRMED = "unconfirmed"
 
 CODE_NOT_INITIALIZED = "not_initialized"
 CODE_EMPTY = "empty_change_set"
@@ -44,10 +44,10 @@ CODE_EXPORT_INVALID = "export_invalid"
 class Verification(StrEnum):
     """Result of verifying one step against the Actual_State (Requirement 43.11)."""
 
-    VERIFIED = "verifiziert"
-    MISMATCH = "abweichend"
-    NOT_OBSERVABLE = "nicht_beobachtbar"
-    NOT_RUN = "nicht_ausgefuehrt"
+    VERIFIED = "verified"
+    MISMATCH = "mismatch"
+    NOT_OBSERVABLE = "not_observable"
+    NOT_RUN = "not_run"
 
 
 class ModelBase(BaseModel):
@@ -204,14 +204,14 @@ class ApplyBusyError(ApplyError):
     """Another Apply runs against the same DMS instance (Requirement 43.8)."""
 
     def __init__(self) -> None:
-        super().__init__("apply_busy", "ein anderer Apply läuft gegen diese DMS-Instanz")
+        super().__init__("apply_busy", "another apply is running against this DMS instance")
 
 
 class ConfirmationVoidError(ApplyError):
     """The confirmation no longer matches Change_Set, plan, adapter, capabilities or permissions (Requirement 43.21)."""
 
     def __init__(self, reason: str) -> None:
-        super().__init__("confirmation_void", f"die Freigabe ist verworfen, neuer Review nötig: {reason}")
+        super().__init__("confirmation_void", f"the approval is void, a new review is required: {reason}")
         self.reason = reason
 
 

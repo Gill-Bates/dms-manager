@@ -19,7 +19,6 @@ needs no slow hash, the slow PBKDF2 is for passwords.
 from __future__ import annotations
 
 import hashlib
-import logging
 import re
 import secrets
 from collections.abc import Callable
@@ -75,7 +74,6 @@ _RESERVED_NAMES = frozenset({"system", "anonymous"})
 _MAX_LABEL = 100
 _ACCOUNT_KEY_LENGTH = 128
 _INVALID_CREDENTIALS = "name or password is wrong"
-_log = logging.getLogger(__name__)
 
 
 class AuthErrorCode(StrEnum):
@@ -89,6 +87,10 @@ class AuthErrorCode(StrEnum):
     NOT_FOUND = "not_found"
     CONFLICT = "conflict"
     SETUP_DONE = "setup_done"
+
+
+class BootstrapCredentialError(RuntimeError):
+    """The initial administrator credential could not be stored durably, so no administrator was created."""
 
 
 class AuthError(Exception):
@@ -208,23 +210,49 @@ class AuthService:
             with self._db.transaction():
                 for key in keys:
                     self._attempts.record(key, success=False)
-                self._audit.record(self._event_for_login(user, "fehlgeschlagen", source_ip))
+                self._audit.record(self._event_for_login(user, "failed", source_ip))
             raise AuthError(AuthErrorCode.INVALID_CREDENTIALS, _INVALID_CREDENTIALS)
         token = secrets.token_urlsafe(32)
         expires_at = now + self._session_lifetime()
+        refusal: AuthError | None = None
         with self._db.transaction():
-            for key in keys:
-                self._attempts.record(key, success=True)
-            if previous_token:
-                self._sessions.delete(_digest(previous_token))
-            self._sessions.create(_digest(token), int(user["id"]), expires_at)
-            if needs_rehash(user["pwd_hash"], self._options.passwords):
-                self._users.update(int(user["id"]), pwd_hash=hash_password(password, self._options.passwords))
-            self._attempts.purge_before(now - 3 * self._options.lockout_window)
-            self._sessions.delete_expired()
-            self._audit.record(self._event_for_login(user, "erfolgreich", source_ip))
+            # Verification ran outside this write lock; a password change, deactivation or lockout committed
+            # meanwhile must win over the verified result.
+            current = self._users.get(int(user["id"]))
+            refusal = self._login_refusal(user, current, keys, source_ip)
+            if refusal is None and current is not None:
+                user = current
+                for key in keys:
+                    self._attempts.record(key, success=True)
+                if previous_token:
+                    self._sessions.delete(_digest(previous_token))
+                self._sessions.create(_digest(token), int(user["id"]), expires_at)
+                if needs_rehash(user["pwd_hash"], self._options.passwords):
+                    self._users.update(int(user["id"]), pwd_hash=hash_password(password, self._options.passwords))
+                self._attempts.purge_before(now - 3 * self._options.lockout_window)
+                self._sessions.delete_expired()
+                self._audit.record(self._event_for_login(user, "success", source_ip))
+        if refusal is not None:
+            raise refusal
         principal = self._principal_of(user, source_ip, _digest(token))
         return LoginResult(token, principal, expires_at)
+
+    def _login_refusal(
+        self, verified: Record, current: Record | None, keys: tuple[str, ...], source_ip: str | None
+    ) -> AuthError | None:
+        """Re-check, inside the write transaction, what a verified login depended on; audit and count a refusal."""
+        now = self._clock()
+        locked = self._locked_until(keys, now)
+        if locked is not None:
+            self._audit.record(AuditEvent("anonymous", "login", "locked", None, source_ip))
+            message = "too many failed attempts; try again later"
+            return AuthError(AuthErrorCode.LOCKED, message, retry_after=locked - now)
+        if current is None or not current["active"] or current["pwd_hash"] != verified["pwd_hash"]:
+            for key in keys:
+                self._attempts.record(key, success=False)
+            self._audit.record(self._event_for_login(verified, "failed", source_ip))
+            return AuthError(AuthErrorCode.INVALID_CREDENTIALS, _INVALID_CREDENTIALS)
+        return None
 
     def refuse_automated_login(self, name: str, *, source_ip: str | None = None) -> NoReturn:
         """Fail a login that filled the honeypot field, indistinguishably from wrong credentials.
@@ -240,7 +268,7 @@ class AuthService:
         verify_password("", self._dummy)
         with self._db.transaction():
             self._attempts.record(keys[1], success=False)
-            self._audit.record(AuditEvent("anonymous", "login", "abgewiesen: honeypot", None, source_ip))
+            self._audit.record(AuditEvent("anonymous", "login", "rejected: honeypot", None, source_ip))
         raise AuthError(AuthErrorCode.INVALID_CREDENTIALS, _INVALID_CREDENTIALS)
 
     def logout(self, token: str, *, source_ip: str | None = None) -> None:
@@ -250,7 +278,7 @@ class AuthService:
         with self._db.transaction():
             self._sessions.delete(_digest(token))
             if user is not None:
-                self._audit.record(AuditEvent(user["name"], "logout", "erfolgreich", None, source_ip))
+                self._audit.record(AuditEvent(user["name"], "logout", "success", None, source_ip))
 
     def authenticate_session(self, token: str | None, *, source_ip: str | None = None) -> Principal | None:
         if not token:
@@ -279,7 +307,7 @@ class AuthService:
         )
 
     def permissions_of(self, role: Role) -> frozenset[str]:
-        """The permissions of a role: the default assignment or the stored override for Operator and Lesezugriff."""
+        """The permissions of a role: the default assignment or the stored override for Operator and Read_Only."""
         if role not in CONFIGURABLE_ROLES:
             return DEFAULT_PERMISSIONS[role]
         stored = self._settings.get(SETTING_ROLE_PERMISSIONS)
@@ -314,7 +342,7 @@ class AuthService:
                 message = "an App_Benutzer exists already"
                 raise AuthError(AuthErrorCode.SETUP_DONE, message)
             user_id = self._users.create(name, hash_password(password, self._options.passwords), Role.ADMINISTRATOR)
-            self._audit.record(AuditEvent("system", "user.bootstrap", "erfolgreich", f"user:{name}", source_ip))
+            self._audit.record(AuditEvent("system", "user.bootstrap", "success", f"user:{name}", source_ip))
         return user_id
 
     def ensure_initial_administrator(self) -> bool:
@@ -324,30 +352,36 @@ class AuthService:
             return False
         generated: str | None = None
         pending: tuple[str, str] | None = None
-        with self._db.transaction():
-            users = self._users.list_all()
-            if not users:
-                generated = bootstrap_credentials.generate_initial_password()
-                user_id = self._users.create(
-                    "admin",
-                    hash_password(generated, self._options.passwords),
-                    Role.ADMINISTRATOR,
-                    must_change_password=True,
-                )
-                if not bootstrap_credentials.store(path, "admin", generated):
-                    _log.warning("cannot store the initial credential in %s; it is shown only on this start", path)
-                self._audit.record(AuditEvent("system", "user.bootstrap", "erfolgreich", f"user:{user_id}"))
-            else:
-                stored = bootstrap_credentials.load(path)
-                user = None if stored is None else self._users.get_by_name(stored[0])
-                if (
-                    stored is not None
-                    and user is not None
-                    and user["active"]
-                    and user["must_change_password"]
-                    and verify_password(stored[1], user["pwd_hash"])
-                ):
-                    pending = stored
+        try:
+            with self._db.transaction():
+                users = self._users.list_all()
+                if not users:
+                    generated = bootstrap_credentials.generate_initial_password()
+                    user_id = self._users.create(
+                        "admin",
+                        hash_password(generated, self._options.passwords),
+                        Role.ADMINISTRATOR,
+                        must_change_password=True,
+                    )
+                    # Storing precedes the commit: an administrator without a recoverable password must not exist.
+                    _store_initial_credential(path, generated)
+                    self._audit.record(AuditEvent("system", "user.bootstrap", "success", f"user:{user_id}"))
+                else:
+                    stored = bootstrap_credentials.load(path)
+                    user = None if stored is None else self._users.get_by_name(stored[0])
+                    if (
+                        stored is not None
+                        and user is not None
+                        and user["active"]
+                        and user["must_change_password"]
+                        and verify_password(stored[1], user["pwd_hash"])
+                    ):
+                        pending = stored
+        except BaseException:
+            if generated is not None:
+                # The rolled-back administrator never existed, so its credential file must not outlive it.
+                bootstrap_credentials.discard(path)
+            raise
         if generated is not None:
             bootstrap_credentials.display("admin", generated)
             return True
@@ -384,7 +418,7 @@ class AuthService:
                 AuditEvent(
                     principal.name,
                     "user.bootstrap_password_change",
-                    "erfolgreich",
+                    "success",
                     f"user:{user_id}",
                     principal.source_ip,
                 )
@@ -502,7 +536,7 @@ class AuthService:
     def set_role_permissions(
         self, principal: Principal, role: Role, permissions: frozenset[str], *, reauth_password: str | None = None
     ) -> None:
-        """Change the assignable permissions of Operator or Lesezugriff (23.7)."""
+        """Change the assignable permissions of Operator or Read_Only (23.7)."""
         self._manage(principal, *self._role_change(role, permissions, reauth_password))
 
     def set_session_lifetime(self, principal: Principal, minutes: int, *, reauth_password: str | None = None) -> None:
@@ -529,7 +563,7 @@ class AuthService:
         self, role: Role, permissions: frozenset[str], reauth_password: str | None
     ) -> tuple[_Change, Callable[[], None]]:
         if role not in CONFIGURABLE_ROLES:
-            message = "only the roles Operator and Lesezugriff are configurable"
+            message = "only the roles Operator and Read_Only are configurable"
             raise AuthError(AuthErrorCode.INVALID_INPUT, message)
         unknown = permissions - ASSIGNABLE_PERMISSIONS
         if unknown:
@@ -649,10 +683,22 @@ class AuthService:
             message = "too many failed attempts"
             self._refuse(principal, action, target, AuthError(AuthErrorCode.LOCKED, message, retry_after=locked - now))
         user = self._users.get(principal.user_id)
-        if user is None or not user["active"] or not verify_password(password, user["pwd_hash"]):
-            with self._db.transaction():
+        verified = user is not None and user["active"] and verify_password(password, user["pwd_hash"])
+        locked_now: datetime | None = None
+        with self._db.transaction():
+            if verified and user is not None:
+                # The check above ran outside this write lock; a password change or lockout committed since then wins.
+                current = self._users.get(principal.user_id)
+                verified = current is not None and current["active"] and current["pwd_hash"] == user["pwd_hash"]
+                locked_now = self._locked_until(keys, self._clock())
+            if not verified and locked_now is None:
                 for key in keys:
                     self._attempts.record(key, success=False)
+        if locked_now is not None:
+            message = "too many failed attempts"
+            error = AuthError(AuthErrorCode.LOCKED, message, retry_after=locked_now - self._clock())
+            self._refuse(principal, action, target, error)
+        if not verified:
             message = "re-authentication failed"
             self._refuse(principal, action, target, AuthError(AuthErrorCode.REAUTH_FAILED, message))
 
@@ -676,16 +722,14 @@ class AuthService:
                     result = work()
                     target = change.target_of_result(result) if change.target_of_result else change.target
                     self._audit.record(
-                        AuditEvent(principal.name, change.action, "erfolgreich", target, principal.source_ip)
+                        AuditEvent(principal.name, change.action, "success", target, principal.source_ip)
                     )
                     results.append(result)
         except PermissionDeniedError:
-            self._audit.record(
-                AuditEvent(principal.name, change.action, "verweigert", change.target, principal.source_ip)
-            )
+            self._audit.record(AuditEvent(principal.name, change.action, "denied", change.target, principal.source_ip))
             raise
         except AuthError as error:
-            result_text = f"abgewiesen: {error.code.value}"
+            result_text = f"rejected: {error.code.value}"
             self._audit.record(
                 AuditEvent(principal.name, change.action, result_text, change.target, principal.source_ip)
             )
@@ -695,7 +739,7 @@ class AuthService:
     def _authorize(self, principal: Principal, permission: str | None, action: str, target: str | None) -> None:
         """The permission, or (None) just a current, active account for an action on its own data."""
         if not self._holds(principal.name, permission):
-            self._audit.record(AuditEvent(principal.name, action, "verweigert", target, principal.source_ip))
+            self._audit.record(AuditEvent(principal.name, action, "denied", target, principal.source_ip))
             raise PermissionDeniedError(principal.name, permission or "authenticated")
 
     def _require_still_held(self, principal: Principal, permission: str | None) -> None:
@@ -708,13 +752,13 @@ class AuthService:
 
     def _refuse(self, principal: Principal, action: str, target: str | None, error: AuthError) -> NoReturn:
         self._audit.record(
-            AuditEvent(principal.name, action, f"abgewiesen: {error.code.value}", target, principal.source_ip)
+            AuditEvent(principal.name, action, f"rejected: {error.code.value}", target, principal.source_ip)
         )
         raise error
 
     def _event_for_login(self, user: Record | None, result: str, source_ip: str | None) -> AuditEvent:
         if user is None:
-            return AuditEvent("anonymous", "login", result, "konto:unbekannt", source_ip)
+            return AuditEvent("anonymous", "login", result, "account:unknown", source_ip)
         return AuditEvent(user["name"], "login", result, None, source_ip)
 
     def _principal_of(self, user: Record, source_ip: str | None, session_id: str) -> Principal:
@@ -778,7 +822,7 @@ class AuthService:
     def _refuse_when_locked(self, keys: tuple[str, ...], now: datetime, source_ip: str | None) -> None:
         locked = self._locked_until(keys, now)
         if locked is not None:
-            self._audit.record(AuditEvent("anonymous", "login", "gesperrt", None, source_ip))
+            self._audit.record(AuditEvent("anonymous", "login", "locked", None, source_ip))
             message = "too many failed attempts; try again later"
             raise AuthError(AuthErrorCode.LOCKED, message, retry_after=locked - now)
 
@@ -800,6 +844,12 @@ class AuthService:
                     end = moment + window
                     latest = end if latest is None else max(latest, end)
         return latest
+
+
+def _store_initial_credential(path: Path, password: str) -> None:
+    if not bootstrap_credentials.store(path, "admin", password):
+        message = f"cannot store the initial credential in {path}; no administrator was created"
+        raise BootstrapCredentialError(message)
 
 
 def _digest(secret: str) -> str:
@@ -842,6 +892,7 @@ __all__ = [
     "AuthErrorCode",
     "AuthOptions",
     "AuthService",
+    "BootstrapCredentialError",
     "CreatedApiKey",
     "LoginResult",
     "Principal",

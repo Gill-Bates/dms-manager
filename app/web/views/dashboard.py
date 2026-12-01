@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Any
 
@@ -16,13 +17,16 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
 from app.services.dashboard import TileView
-from app.services.tiles import LAYOUT_VERSION, TILE_IDS
+from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
+from app.services.tiles import LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
 from app.web import arrangement
+from app.web import readiness as web_readiness
 from app.web.support import Ctx, FormValues, Notice, attempt, first, fragment, page, read_view
 
 router = APIRouter()
 BODY = "web/dashboard_body.html"
 TILE = "web/dashboard_tile.html"
+OVERVIEW = "web/dashboard_overview_fragment.html"
 ARRANGE = "web/dashboard_arrange.html"
 HOME = "/ui/dashboard"
 ACTION_SAVE = "save"
@@ -51,10 +55,32 @@ def _entries(ctx: Ctx) -> tuple[list[arrangement.Entry], bool]:
     return arrangement.entries_of(resolved.placements), resolved.is_default
 
 
+def _overview(ctx: Ctx, tiles: dict[str, TileView], problem: Any) -> tuple[Any, str]:
+    checked_at = datetime.now(UTC).isoformat()
+    if problem is not None:
+        return None, checked_at
+    inbound, outbound = ctx.services.dashboard.traffic_totals()
+    overview = build_overview(
+        tiles,
+        web_readiness.readiness_view(ctx),
+        simulated=ctx.simulated,
+        times=CheckTimes(checked_at, ctx.services.dashboard.last_successful_check()),
+        traffic=TrafficSummary(inbound, outbound),
+    )
+    return overview, checked_at
+
+
 def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) -> dict[str, Any]:
     tiles, problem = _tile_views(ctx)
-    items = [{"tile": tiles[entry.id], "entry": entry} for entry in entries if entry.id in tiles]
+    items = [
+        {"tile": tiles[entry.id], "entry": entry}
+        for entry in entries
+        if entry.id in tiles and entry.id in OPTIONAL_TILE_IDS
+    ]
+    overview, checked_at = _overview(ctx, tiles, problem)
     return {
+        "overview": overview,
+        "checked_at": checked_at,
         "items": items,
         "item_defaults": {entry.id: entry for entry in arrangement.default_entries()},
         "problem": problem,
@@ -72,6 +98,16 @@ def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) ->
 def show(ctx: Ctx) -> HTMLResponse:
     entries, is_default = _entries(ctx)
     return page(ctx, BODY, title="Dashboard", active="dashboard", **_context(ctx, entries, is_default=is_default))
+
+
+@router.get("/dashboard/overview")
+def overview_fragment(ctx: Ctx) -> HTMLResponse:
+    """Header and core cards as an HTMX fragment, so the page time and the card values stay current."""
+    tiles, problem = _tile_views(ctx)
+    overview, checked_at = _overview(ctx, tiles, problem)
+    if overview is None:
+        raise HTTPException(HTTPStatus.SERVICE_UNAVAILABLE, "The dashboard could not be read.")
+    return fragment(ctx, OVERVIEW, overview=overview, checked_at=checked_at)
 
 
 @router.get("/dashboard/tiles/{tile_id}")

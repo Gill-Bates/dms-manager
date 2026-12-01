@@ -118,9 +118,7 @@ def validate_pair(cert_pem: bytes, key_pem: bytes, hostname: str, *, now: dateti
 def handshake(cert_path: Path, key_path: Path, hostname: str, *, trust_certificate: bool) -> None:
     """In-memory TLS handshake; with trust_certificate the client verifies chain and hostname."""
     try:
-        server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        server_context.minimum_version = ssl.TLSVersion.TLSv1_2
-        server_context.load_cert_chain(cert_path, key_path)
+        server_context = _server_context(cert_path, key_path)
         client_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         client_context.minimum_version = ssl.TLSVersion.TLSv1_2
         if trust_certificate:
@@ -128,25 +126,51 @@ def handshake(cert_path: Path, key_path: Path, hostname: str, *, trust_certifica
         else:
             client_context.check_hostname = False
             client_context.verify_mode = ssl.CERT_NONE
-        client_in, client_out = ssl.MemoryBIO(), ssl.MemoryBIO()
-        server_in, server_out = ssl.MemoryBIO(), ssl.MemoryBIO()
-        client = client_context.wrap_bio(client_in, client_out, server_hostname=hostname)
-        server = server_context.wrap_bio(server_in, server_out, server_side=True)
-        pending = [client, server]
-        for _ in range(_HANDSHAKE_ROUNDS):
-            for side in tuple(pending):
-                try:
-                    side.do_handshake()
-                except ssl.SSLWantReadError:
-                    continue
-                pending.remove(side)
-            server_in.write(client_out.read())
-            client_in.write(server_out.read())
-            if not pending:
-                return
+        _run_handshake(server_context, client_context, hostname)
     except (ssl.SSLError, OSError) as error:
         message = f"the TLS handshake with the certificate failed: {error.__class__.__name__}"
         raise CertificateError(message) from error
+
+
+def chain_is_trusted(cert_path: Path, key_path: Path, hostname: str, *, cafile: Path | None = None) -> bool:
+    """True when a client verifies the served chain and hostname against `cafile` or the system trust store."""
+    try:
+        client_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client_context.minimum_version = ssl.TLSVersion.TLSv1_2
+        if cafile is None:
+            client_context.load_default_certs()
+        else:
+            client_context.load_verify_locations(cafile=cafile)
+        _run_handshake(_server_context(cert_path, key_path), client_context, hostname)
+    except ssl.SSLError, OSError, CertificateError:
+        return False
+    return True
+
+
+def _server_context(cert_path: Path, key_path: Path) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert_path, key_path)
+    return context
+
+
+def _run_handshake(server_context: ssl.SSLContext, client_context: ssl.SSLContext, hostname: str) -> None:
+    client_in, client_out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    server_in, server_out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = client_context.wrap_bio(client_in, client_out, server_hostname=hostname)
+    server = server_context.wrap_bio(server_in, server_out, server_side=True)
+    pending = [client, server]
+    for _ in range(_HANDSHAKE_ROUNDS):
+        for side in tuple(pending):
+            try:
+                side.do_handshake()
+            except ssl.SSLWantReadError:
+                continue
+            pending.remove(side)
+        server_in.write(client_out.read())
+        client_in.write(server_out.read())
+        if not pending:
+            return
     message = "the TLS handshake did not complete"
     raise CertificateError(message)
 

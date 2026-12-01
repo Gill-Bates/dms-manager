@@ -11,7 +11,7 @@
         <th scope="row">{{ row.title }}{% if notes.get(row.key) %}<p class="text-muted">{{ notes[row.key] }}</p>{% endif %}{% if row.apply_class in ["service_reload", "container_recreate"] %}<p class="text-muted">{{ row.effect }}</p>{% endif %}</th>
         <td>{% if row.sensitive %}(secret){% else %}{{ row.old|show }}{% endif %}</td>
         <td>{% if row.sensitive %}(secret; changed){% else %}{{ row.new|show }}{% endif %}</td>
-        <td>{% if editable and access.stage and row.id %}{{ ui.button("Discard", hx_post="/ui/changes/" ~ change_set.id ~ "/discard-item", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"item_id": row.id}|tojson|forceescape) }}{% endif %}</td>
+        <td>{% if editable and access.stage and row.id %}{{ ui.button("Discard", size="compact", hx_post="/ui/changes/" ~ change_set.id ~ "/discard-item", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"item_id": row.id}|tojson|forceescape) }}{% endif %}</td>
       </tr>
       {% endfor %}
     {% endcall %}
@@ -64,9 +64,9 @@
     <ul>{% for finding in package.preflight.findings %}<li><strong>{{ finding.code }}</strong>: {{ finding|ui_error }}{% if finding.keys %} <span class="u-mono">({{ finding.keys|join(", ") }})</span>{% endif %}</li>{% endfor %}</ul>
     {% else %}<p>No findings.</p>{% endif %}
     {% if package.preflight.split_offer %}
-    <div class="ui-notification" role="status">
-      <strong>Mixed apply classes</strong>
-      <span>{{ package.preflight.split_offer.message }} Container recreate: {{ package.preflight.split_offer.container_recreate_keys|join(", ") }}. Other: {{ package.preflight.split_offer.other_keys|join(", ") }}.</span>
+    <div class="ui-notification ui-notification-info" role="status">
+      <strong class="ui-notification-title">Mixed apply classes</strong>
+      <span class="ui-notification-text">{{ package.preflight.split_offer.message }} Container recreate: {{ package.preflight.split_offer.container_recreate_keys|join(", ") }}. Other: {{ package.preflight.split_offer.other_keys|join(", ") }}.</span>
       {% if access.stage %}{{ ui.button("Split change set", kind="primary", hx_post="/ui/changes/" ~ change_set.id ~ "/split", hx_target="#view-body", hx_swap="outerHTML") }}{% endif %}
     </div>
     {% endif %}
@@ -80,7 +80,7 @@
     </ul>
     {% endif %}
     {% if package.plan and package.plan.requires_risk_confirmation %}
-    <div class="ui-notification ui-notification-error" role="status"><strong>Risk: no verified DMS backup</strong><span>{{ package.plan.risk_reasons|join("; ") }}</span></div>
+    <div class="ui-notification ui-notification-error" role="status"><strong class="ui-notification-title">Risk: no verified DMS backup</strong><span class="ui-notification-text">{{ package.plan.risk_reasons|join("; ") }}</span></div>
     {% endif %}
   </section>
   {% endif %}
@@ -92,7 +92,7 @@
     {% if can_discard %}{{ ui.button("Discard change set", kind="danger", data_dialog_open="discard-change-set-dialog") }}{% endif %}
   </div>
   {% if can_discard %}
-  {% call ui.dialog("discard-change-set-dialog", "Discard change set") %}
+  {% call ui.dialog("discard-change-set-dialog", "Discard change set", intent="critical", size="compact") %}
     <form hx-post="/ui/changes/{{ change_set.id }}/discard" hx-target="#view-body" hx-swap="outerHTML">
       <div class="ui-modal-body"><p>Discard change set {{ change_set.id }} with {{ change_set.items|length }} staged change(s)? This cannot be undone. DMS remains unchanged.</p></div>
       <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Discard change set", kind="danger", type="submit") }}</footer>

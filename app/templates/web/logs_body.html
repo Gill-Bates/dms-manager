@@ -1,16 +1,18 @@
 {% import "components/ui.html" as ui %}
-<div id="view-body" class="view-body">
+{% set category_label = (categories | selectattr("0", "equalto", category) | first)[1] %}
+{% set announcement = "Logs, " ~ category_label ~ (", search " ~ query if query else "") ~ (", " ~ result.total ~ " lines, page " ~ page_number ~ " of " ~ pages if result else "") %}
+<div id="view-body" class="view-body" data-swap-announce="{{ announcement|e }}">
   {{ ui.page_heading("Logs", "SMTP, IMAP, spam and security logs; secrets are masked.") }}
   {{ ui.capability(status) }}
   <nav class="button-row" aria-label="Log categories">
     {% for name, label in categories %}
-    <a class="ui-button{% if name == category %} ui-button-primary{% endif %}" href="/ui/logs?category={{ name|e }}" hx-get="/ui/logs?category={{ name|e }}" hx-target="#view-body" hx-swap="outerHTML" hx-push-url="true"{% if name == category %} aria-current="page"{% endif %}>{{ label|e }}</a>
+    {{ ui.link_button(label, "/ui/logs?category=" ~ name, kind="primary" if name == category else "default", hx_get="/ui/logs?category=" ~ name, data_focus_key="logs-category-" ~ name, hx_target="#view-body", hx_swap="outerHTML", hx_push_url="true", aria_current="page" if name == category else none) }}
     {% endfor %}
   </nav>
   <form class="form-panel" action="/ui/logs" method="get" hx-get="/ui/logs" hx-target="#view-body" hx-swap="outerHTML" hx-push-url="true" role="search" aria-label="Search logs">
     <input type="hidden" name="category" value="{{ category|e }}">
-    {{ ui.field("Search", "q", value=query, input_type="search", id_prefix="log", maxlength="200") }}
-    <div class="button-row">{{ ui.button("Search", type="submit") }}</div>
+    {{ ui.field("Search", "q", value=query, input_type="search", id_prefix="log", maxlength="200", autocomplete="off", data_focus_key="logs-search") }}
+    <div class="button-row">{{ ui.button("Search", type="submit", data_focus_key="logs-search-submit") }}</div>
   </form>
   {% if problem %}
     {{ ui.problem_panel("Logs", problem) }}
@@ -23,11 +25,11 @@
     </tr>
     {% endfor %}
   {% endcall %}
-  <p class="text-muted">{{ result.total|e }} lines{% if result.truncated %} (newest lines only, older lines not loaded){% endif %} · page {{ page_number|e }} of {{ pages|e }}</p>
+  <p class="text-muted" tabindex="-1" data-focus-fallback>{{ result.total|e }} lines{% if result.truncated %} (newest lines only, older lines not loaded){% endif %} · page {{ page_number|e }} of {{ pages|e }}</p>
   <div class="button-row">
     {% set page_url %}/ui/logs?category={{ category|e }}&q={{ query|urlencode }}&page={% endset %}
-    {% if page_number > 1 %}<a class="ui-button" href="{{ page_url }}{{ page_number - 1 }}" hx-get="{{ page_url }}{{ page_number - 1 }}" hx-target="#view-body" hx-swap="outerHTML" hx-push-url="true">Previous</a>{% endif %}
-    {% if page_number < pages %}<a class="ui-button" href="{{ page_url }}{{ page_number + 1 }}" hx-get="{{ page_url }}{{ page_number + 1 }}" hx-target="#view-body" hx-swap="outerHTML" hx-push-url="true">Next</a>{% endif %}
+    {% if page_number > 1 %}{{ ui.link_button("Previous", page_url ~ (page_number - 1), data_focus_key="logs-page-previous", hx_get=page_url ~ (page_number - 1), hx_target="#view-body", hx_swap="outerHTML", hx_push_url="true") }}{% endif %}
+    {% if page_number < pages %}{{ ui.link_button("Next", page_url ~ (page_number + 1), data_focus_key="logs-page-next", hx_get=page_url ~ (page_number + 1), hx_target="#view-body", hx_swap="outerHTML", hx_push_url="true") }}{% endif %}
   </div>
   {% endif %}
 </div>

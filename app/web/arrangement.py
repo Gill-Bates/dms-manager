@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Row-flow arrangement of the dashboard tiles for the keyboard form "Dashboard anpassen" (Requirement 50.7, 50.10).
+"""Row-flow arrangement of the dashboard tiles for the keyboard form "Customize dashboard" (Requirement 50.7, 50.10).
 The same flow is rendered as Bootstrap columns and mirrored by dashboard-layout.js, so a saved layout looks the same
 with and without script support.
 """
@@ -55,11 +55,17 @@ def entries_of(placements: Sequence[Placement]) -> list[Entry]:
     return [Entry(item.id, item.w, item.h, item.hidden, item.x, item.y) for item in ordered(placements)]
 
 
+_STEPS = {"up": -1, "down": 1}
+
+
 def move(entries: Sequence[Entry], tile_id: str, direction: str) -> list[Entry]:
-    """Swap a tile with its neighbour; a move beyond either end changes nothing."""
+    """Swap a tile with its neighbour; a move beyond either end changes nothing, an unknown direction is refused."""
+    if direction not in _STEPS:
+        message = f"unknown move direction: {direction!r}"
+        raise ValueError(message)
     result = list(entries)
     position = next((index for index, entry in enumerate(result) if entry.id == tile_id), None)
-    target = None if position is None else position + (-1 if direction == "up" else 1)
+    target = None if position is None else position + _STEPS[direction]
     if position is None or target is None or not 0 <= target < len(result):
         return result
     result[position], result[target] = result[target], result[position]

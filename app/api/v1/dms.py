@@ -6,7 +6,7 @@
 
 """Services, Rspamd, spam training, filter rules, mail queue and logs (Requirements 19 to 22, 47.7, 47.8).
 
-A function without a proven integration path answers 501 "nicht unterstützt" with the capability status
+A function without a proven integration path answers 501 "unsupported" with the capability status
 as the reason. It is never replaced by invented data.
 """
 
@@ -17,19 +17,21 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.adapters.contract import QueueReadingState
 from app.api.v1.deps import ActorDep, ServicesDep, SimulatedDep, mark_simulated
 from app.api.v1.errors import ErrorBody
 from app.api.v1.models import (
     CapabilityList,
     LogResponse,
+    MailQueueResponse,
     ServiceList,
     SpamStatisticsResponse,
     TrainBody,
 )
-from app.services.dms_views import MAX_LOG_PAGE
+from app.services.dms_views import MAX_LOG_PAGE, NotSupportedError
 
 router = APIRouter(dependencies=[Depends(mark_simulated)])
-NOT_SUPPORTED = {501: {"model": ErrorBody, "description": "nicht unterstützt: no proven integration path"}}
+NOT_SUPPORTED = {501: {"model": ErrorBody, "description": "unsupported: no proven integration path"}}
 
 
 @router.get("/services", tags=["services"], summary="Operational state of the DMS services")
@@ -68,10 +70,35 @@ def filter_rules(services: ServicesDep, actor: ActorDep) -> None:
     services.views.filter_rules(actor)
 
 
-@router.get("/mail-queue", tags=["mail-queue"], summary="Messages waiting in the mail queue", responses=NOT_SUPPORTED)
-def mail_queue(services: ServicesDep, actor: ActorDep) -> None:
-    """Not supported: no channel to the mail queue is proven, so the answer is 501."""
-    services.views.queue(actor)
+@router.get(
+    "/mail-queue",
+    tags=["mail-queue"],
+    summary="Messages waiting in the mail queue",
+    response_model=MailQueueResponse,
+    responses=NOT_SUPPORTED,
+)
+def mail_queue(services: ServicesDep, actor: ActorDep, simulated: SimulatedDep) -> MailQueueResponse:
+    """Counts of the combined queue, read-only. Access failures answer 200 with state unknown, never 0; 501 only
+    when the read capability is unsupported. No route changes the queue."""
+    status = services.views.queue_status(actor)
+    if status.state is QueueReadingState.UNSUPPORTED:
+        raise NotSupportedError(status.capability, "the mail queue cannot be read: no integration path is configured")
+    return MailQueueResponse(
+        simulated=simulated,
+        capability=status.capability,
+        state=status.state,
+        reason=status.reason,
+        stale=status.stale,
+        measured_at=status.measured_at,
+        age_seconds=status.age_seconds,
+        refresh_interval_seconds=status.refresh_interval_seconds,
+        stale_after_seconds=status.stale_after_seconds,
+        scope="combined",
+        total=status.total,
+        deferred=status.deferred,
+        active=status.active,
+        hold=status.hold,
+    )
 
 
 class LogQuery(BaseModel):

@@ -33,7 +33,7 @@ from runner.mail_probe import (
     wait_for,
     write_lines,
 )
-from runner.manager_write import ExternalChangeError, Ledger
+from runner.manager_write import ExternalChangeError, Ledger, run_independent_writers
 
 _SEPARATORS = {ACCOUNTS: "|", VIRTUAL: " ", QUOTAS: ":"}
 
@@ -58,6 +58,7 @@ class SymlinkEscapeError(CaseFailedError):
 
 # Dovecot reports the CRLF test entry "4M" in KiB.
 _CRLF_LIMIT_KIB = 4096
+PROCESS_UPDATES = 15
 # Fixed names, because run.sh acts only on addresses it knows itself.
 EXTERNAL_DOMAIN = "external.example.test"
 
@@ -449,6 +450,12 @@ def concurrent_write(ctx: Context) -> Outcome:
     torn = any(torn_reads)
     written = {key for key in parse(ctx, ACCOUNTS) if key.startswith(f"w{tag}-")}
     lost = workers * per_worker - len(written)
+    process_tag = secrets.token_hex(3)
+    accepted, refused = run_independent_writers(
+        ctx.managed_dir, ACCOUNTS, tag=process_tag, workers=workers, count=PROCESS_UPDATES
+    )
+    in_file = {line.partition("|")[0] for line in read_lines(ctx, ACCOUNTS) if line.startswith(f"{process_tag}-")}
+    process_lost = {line.partition("|")[0] for line in accepted} ^ in_file
     # A foreign writer replaces the file without the lock after the hash compare, before the swap.
     ledger.adopt(ACCOUNTS)
     foreign_line = "foreign-writer@example.test|{SHA512-CRYPT}!"
@@ -471,19 +478,26 @@ def concurrent_write(ctx: Context) -> Outcome:
     write_lines(ctx, ACCOUNTS, original)
     require(not errors, f"manager workers failed: {errors[:1]}")
     require(lost == 0, f"lost updates under the lock: {lost} of {workers * per_worker}")
+    require(not process_lost, f"independent ledgers: accepted and stored lines differ: {sorted(process_lost)[:3]}")
     require(not torn, "DMS read a torn or empty account file while the manager was replacing it")
     require(detected and survived, f"foreign write in the compare-to-swap window: detected {detected}, kept {survived}")
     return Outcome(
         observations=(
             f"{workers} manager instances x {per_worker} updates under flock on {'.manager.lock'}: {lost} lost",
+            (
+                f"{workers} processes with independent ledgers x {PROCESS_UPDATES} updates: {len(accepted)} accepted "
+                f"and stored, {refused} refused as detected conflicts, no accepted update lost"
+            ),
             "DMS read the file for 10 s during the replacements: no empty or torn read",
             (
                 "a foreign unlocked write between hash compare and swap: the exchange showed the displaced "
-                "content, the swap was reverted, the manager aborted and the foreign entry survived"
+                "content, the swap was reverted, the manager aborted and the foreign entry survived; "
+                "a reader can see the manager's version during that short window"
             ),
             "DMS is no writer under M2b (read-only mounts), which closes the window for DMS itself",
         ),
         limitations=(
+            "the compare-and-swap detects a concurrent change and restores it; it does not isolate readers",
             (
                 "a privileged host administrator is outside the model: DMS cannot write (read-only mounts), "
                 "so only manager instances and such an administrator remain as writers"

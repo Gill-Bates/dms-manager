@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+#
+# app/provisioning/keys.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""First-start generation of the session and the backup key (Requirements 27.2, 27.4, 27.5; decision D5).
+
+The keys are files in the `manager-secrets` directory: outside SQLite, the repository, `manager/data`
+and `manager/backups`, so no regular backup carries them. Each file is created once with O_EXCL and
+hard-linked into place, so an existing key is never replaced. They are generated only for an installation
+proven new, or to finish a first start that a marker file records as interrupted. A missing key on any
+other installation is an error, never a silent new key: the data it protected would be lost.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import stat
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from app.adapters.v17 import QUOTAS_FILE
+from app.config.volume import LOCK_NAME
+from app.security.crypto import KEY_FILE_ENV, CryptoError, generate_key_text, load_keyring
+from app.startup import MIN_SESSION_KEY_LENGTH, SESSION_KEY_FILE_ENV, StartupError, load_session_key
+
+from .rspamd import COMMANDS_FILE
+from .service import ProvisioningError, StorageError, log
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+SESSION_KEY_FILE = "session-key"
+BACKUP_KEY_FILE = "backup-key"
+MARKER_FILE = ".keys-initializing"
+MANAGER_UID = 10001
+MANAGER_GID = 10001
+_SECRET_MODE = 0o400
+_SESSION_KEY_BYTES = 48
+
+
+class KeysMissingError(ProvisioningError):
+    """Keys are missing on an installation that is not proven new."""
+
+
+class KeysInvalidError(KeysMissingError):
+    """An existing key file is unusable; it is never rotated or replaced automatically."""
+
+
+def installation_is_new(directories: Iterable[Path]) -> bool:
+    """True only when every directory is missing or readable and empty; unreadable or unusual means unknown."""
+    for directory in directories:
+        try:
+            info = os.lstat(directory)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        if not stat.S_ISDIR(info.st_mode):
+            return False
+        try:
+            with os.scandir(directory) as entries:
+                if any(not _is_prepared_quota_file(entry) for entry in entries):
+                    return False
+        except OSError:
+            return False
+    return True
+
+
+def _is_prepared_quota_file(entry: os.DirEntry[str]) -> bool:
+    """The empty quota file, the Rspamd hashes file and the manager's own lock file are no evidence of use."""
+    try:
+        if entry.name in (COMMANDS_FILE, LOCK_NAME):
+            return entry.is_file(follow_symlinks=False)
+        return entry.name == QUOTAS_FILE and entry.is_file(follow_symlinks=False) and entry.stat().st_size == 0
+    except OSError:
+        return False
+
+
+def provision_keys(directory: Path, *, fresh: bool, uid: int | None = None, gid: int | None = None) -> list[str]:
+    """Create the missing key files when allowed and return their names; idempotent, never overwrites."""
+    uid = MANAGER_UID if uid is None else uid
+    gid = MANAGER_GID if gid is None else gid
+    generators = {SESSION_KEY_FILE: _session_key, BACKUP_KEY_FILE: generate_key_text}
+    missing = [name for name in generators if not _exists(directory / name)]
+    for name in generators:
+        if name not in missing:
+            _require_usable(directory / name, uid, gid)
+    marker = directory / MARKER_FILE
+    resuming = _exists(marker)
+    if not missing:
+        if resuming:
+            marker.unlink()
+        return []
+    if not (fresh or resuming):
+        message = (
+            f"existing installation without the key file(s) {', '.join(missing)} in {directory}: "
+            "restore them from the recovery copy; no new key is generated"
+        )
+        raise KeysMissingError(message)
+    # The marker lets an interrupted first start continue after the data directories are in use.
+    _create_exclusive(marker, b"", uid, gid)
+    created = []
+    for name in missing:
+        if _create_exclusive(directory / name, (generators[name]() + "\n").encode("ascii"), uid, gid):
+            created.append(name)
+            log.info("created key file %s", directory / name)
+    marker.unlink(missing_ok=True)
+    return created
+
+
+def _session_key() -> str:
+    return secrets.token_urlsafe(max(_SESSION_KEY_BYTES, MIN_SESSION_KEY_LENGTH))
+
+
+def _exists(path: Path) -> bool:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        message = f"{path} is a symbolic link or not a regular file; the key step does not follow it"
+        raise StorageError(message)
+    return True
+
+
+def _require_usable(path: Path, uid: int, gid: int) -> None:
+    """Refuse an existing key the manager cannot use; the file itself is never touched."""
+    info = os.lstat(path)
+    if not _readable_by(info, uid, gid):
+        problem = f"mode {stat.S_IMODE(info.st_mode):04o} of {info.st_uid}:{info.st_gid} is unreadable for {uid}:{gid}"
+    elif not os.access(path, os.R_OK):
+        # The job runs as root with only CAP_CHOWN and cannot read a 0600 key the manager owns; the manager
+        # validates the content itself at its start, so the metadata check above is all this job can prove.
+        return
+    else:
+        problem = _content_problem(path)
+    if problem:
+        message = (
+            f"existing key file {path} is unusable ({problem}): "
+            "restore it from the recovery copy; no new key is generated"
+        )
+        raise KeysInvalidError(message)
+
+
+def _readable_by(info: os.stat_result, uid: int, gid: int) -> bool:
+    """Earlier versions wrote 0400 for the manager; looser modes stay valid while the manager can read them."""
+    if info.st_uid == uid:
+        return bool(info.st_mode & stat.S_IRUSR)
+    if info.st_gid == gid:
+        return bool(info.st_mode & stat.S_IRGRP)
+    return bool(info.st_mode & stat.S_IROTH)
+
+
+def _content_problem(path: Path) -> str | None:
+    try:
+        if path.name == SESSION_KEY_FILE:
+            load_session_key({SESSION_KEY_FILE_ENV: str(path)})
+        else:
+            load_keyring({KEY_FILE_ENV: str(path)})
+    except (StartupError, CryptoError) as error:
+        return str(error)
+    return None
+
+
+def _withdraw(path: Path, own: os.stat_result) -> None:
+    """Remove the published link only while it still is the own inode; a foreign file stays."""
+    try:
+        current = os.lstat(path)
+        if (current.st_dev, current.st_ino) == (own.st_dev, own.st_ino):
+            path.unlink()
+    except OSError:
+        log.warning("cannot withdraw the unfinished key file %s", path)
+
+
+def _create_exclusive(path: Path, data: bytes, uid: int, gid: int) -> bool:
+    """Write a private temporary file and link it to `path`; False when `path` already exists."""
+    temporary = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, _SECRET_MODE)
+        with os.fdopen(descriptor, "wb") as stream:
+            os.fchmod(stream.fileno(), _SECRET_MODE)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            # Link before the handover: protected_hardlinks refuses linking a file the caller no longer owns.
+            os.link(temporary, path)
+            try:
+                os.fchown(stream.fileno(), uid, gid)
+            except OSError:
+                _withdraw(path, os.fstat(stream.fileno()))
+                raise
+    except FileExistsError:
+        return False
+    except OSError as error:
+        message = f"cannot write {path}: {error.strerror or error}"
+        raise StorageError(message) from error
+    finally:
+        temporary.unlink(missing_ok=True)
+    return True

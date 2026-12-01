@@ -16,7 +16,7 @@ from app.services.metrics_sampler import MetricsSampler, SamplerOptions
 from app.services.ports import Actor
 from app.services.tiles import TileState
 from app.services.timeseries import REASON_NO_CAPABILITY, REASON_NOT_WIRED, TimeseriesService
-from tests.services.doubles import fresh_database
+from tests.services.doubles import NoOperationAdapter, fresh_database
 
 NOW = datetime(2026, 11, 28, 12, 30, tzinfo=UTC)
 ACTOR = Actor("admin", "10.0.0.1")
@@ -27,9 +27,7 @@ class _AllowAll:
         return None
 
 
-class _RealAdapter:
-    simulated = False
-
+class _RealAdapter(NoOperationAdapter):
     def __init__(self, available: set[Capability], counters: dict) -> None:
         self._available = available
         self.counters = counters
@@ -46,11 +44,8 @@ class _RealAdapter:
         return self.counters
 
 
-class _NoLive:
-    simulated = False
-
-    def detect_capabilities(self):
-        return []
+class _NoLive(NoOperationAdapter):
+    """An adapter without live counters."""
 
 
 def _sampled(adapter, hours=26):

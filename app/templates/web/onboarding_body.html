@@ -1,0 +1,6 @@
+{% import "components/ui.html" as ui %}
+<div id="view-body" class="view-body onboarding-page">
+  {{ ui.page_heading("Setup", "Guided first configuration of the mail server. Answer the steps below; the mail server starts when you confirm the summary.") }}
+  <noscript><p class="ui-status ui-status-danger">The setup assistant needs JavaScript.</p></noscript>
+  {% include "web/onboarding_step.html" %}
+</div>

@@ -8,7 +8,7 @@
 
 The executor in this module is what every adapter implementation runs an operation through: it
 validates the parameters against the contract before anything runs (Requirement 11.3, 11.4), answers
-"nicht unterstützt" without execution (11.7), answers within the contract time limit (11.6; a handler
+"unsupported" without execution (11.7), answers within the contract time limit (11.6; a handler
 that is already running is not aborted, so a timeout does not prove "not applied"), separates
 functional from technical errors (11.10) and returns a result with status, duration and a sanitized
 message (11.5). Schema conformity alone never grants execution: role, capability and, for
@@ -17,7 +17,9 @@ configuration operations, the Apply_Engine grant are checked as well (11.9).
 
 from __future__ import annotations
 
+import contextvars
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -45,7 +47,7 @@ from app.schemas.domain import SettingValue
 from app.settings.registry import ApplyClass
 
 _MAX_MESSAGE_LENGTH = 300
-_REMOVED = "[entfernt]"
+_REMOVED = "[removed]"
 _CRYPT_HASH = re.compile(r"\$[0-9A-Za-z_-]+\$[^\s]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
 _SECRET_PARAMETER_HINTS = ("hash", "password")
@@ -54,6 +56,8 @@ _ROLE_RANK = {Role.READ_ONLY: 0, Role.OPERATOR: 1, Role.ADMINISTRATOR: 2}
 TECHNICAL_UNSUPPORTED = "unsupported_operation"
 TECHNICAL_TIMEOUT = "timeout"
 TECHNICAL_UNEXPECTED = "unexpected_response"
+TECHNICAL_UNREACHABLE = "interface_unreachable"
+MAX_RUNNING_HANDLERS = 8
 
 
 class Availability(StrEnum):
@@ -115,7 +119,7 @@ class ApplyGrant(BaseModel):
 
 
 class OperationCall(BaseModel):
-    """A request for one Freigegebene_Operation."""
+    """A request for one Approved_Operation."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -214,6 +218,10 @@ class DmsAdapter(Protocol):
 
     def run_operation(self, call: OperationCall) -> OperationResult: ...
 
+    def wait_for_writers(self, timeout: float) -> bool:
+        """Wait until no handler of a non-read operation runs, timed-out ones included; False at the deadline."""
+        ...
+
 
 type Handler = Callable[[Params], Any]
 type AvailabilityLookup = Callable[[Capability], Availability]
@@ -261,29 +269,35 @@ class OperationExecutor:
         availability: AvailabilityLookup,
         simulated: bool,
         timeout_for: Callable[[OperationDefinition], float] = default_timeout,
+        max_running: int = MAX_RUNNING_HANDLERS,
     ) -> None:
         self._handlers = dict(handlers)
         self._availability = availability
         self._simulated = simulated
         self._timeout_for = timeout_for
+        # A slot is held until the handler really returns, so timed-out handlers count too.
+        self._slots = threading.BoundedSemaphore(max_running)
+        self._pool = ThreadPoolExecutor(max_workers=max_running, thread_name_prefix="adapter-operation")
+        self._writers = 0
+        self._writers_changed = threading.Condition()
 
     def run(self, call: OperationCall) -> OperationResult:
         """Run one call. Raises ParameterError or ExecutionNotPermittedError before any execution."""
         try:
             definition = operation(call.operation)
         except UnknownOperationError:
-            outcome = _Outcome(message="keine Freigegebene_Operation", technical=TECHNICAL_UNSUPPORTED)
+            outcome = _Outcome(message="not an approved operation", technical=TECHNICAL_UNSUPPORTED)
             return self._answer(call.operation, OperationStatus.UNSUPPORTED, outcome)
         params = definition.validate_parameters(call.parameters)
         if definition.apply_class is ApplyClass.UNSUPPORTED:
-            return self._unsupported(definition, "kein Integrationsweg nachgewiesen")
+            return self._unsupported(definition, "no integration path has been verified")
         self._check_permission(definition, call)
         blocked = self._blocked_capability(definition)
         if blocked is not None:
             return self._unsupported(definition, blocked)
         handler = self._handlers.get(definition.name)
         if handler is None:
-            return self._unsupported(definition, "von dieser Adapter-Implementierung nicht bereitgestellt")
+            return self._unsupported(definition, "not provided by this adapter implementation")
         return self._execute(definition, handler, params, call)
 
     def _check_permission(self, definition: OperationDefinition, call: OperationCall) -> None:
@@ -297,7 +311,7 @@ class OperationExecutor:
         for capability in definition.capabilities:
             state = self._availability(capability)
             if state is Availability.UNAVAILABLE or (strict and state is not Availability.AVAILABLE):
-                return f"Capability {capability.value} ist {state.value}"
+                return f"Capability {capability.value} is {state.value}"
         return None
 
     def _unsupported(self, definition: OperationDefinition, reason: str) -> OperationResult:
@@ -308,33 +322,62 @@ class OperationExecutor:
         self, definition: OperationDefinition, handler: Handler, params: Params, call: OperationCall
     ) -> OperationResult:
         started = time.monotonic()
-        pool = ThreadPoolExecutor(max_workers=1)
-        future = pool.submit(handler, params)
+        if not self._slots.acquire(blocking=False):
+            message = "too many running operations; nothing was executed"
+            outcome = _Outcome(_elapsed(started), message, technical=TECHNICAL_UNREACHABLE)
+            return self._answer(definition.name, OperationStatus.FAILED, outcome)
+        # The handler keeps the context it was started in, such as the change set of its Apply.
+        context = contextvars.copy_context()
+        writes = definition.classification is not Classification.READ
+        if writes:
+            self._count_writer(1)
+        try:
+            future = self._pool.submit(self._run_handler, context, handler, params, writes)
+        except BaseException:
+            self._slots.release()
+            if writes:
+                self._count_writer(-1)
+            raise
         try:
             error = future.exception(timeout=self._timeout_for(definition))
         except FutureTimeoutError:
-            # A running handler cannot be cancelled and may still change state after this answer;
-            # the pool is released without waiting for it.
-            pool.shutdown(wait=False, cancel_futures=True)
-            message = "Zeitbegrenzung überschritten; Ausführungszustand unbestimmt"
+            # A running handler cannot be cancelled and may still change state after this answer.
+            message = "time limit exceeded; execution state undetermined"
             outcome = _Outcome(_elapsed(started), message, technical=TECHNICAL_TIMEOUT)
             return self._answer(definition.name, OperationStatus.TIMED_OUT, outcome)
-        pool.shutdown(wait=False)
         elapsed = _elapsed(started)
         if error is not None:
             return self._failure(definition, error, elapsed, _secret_values(call.parameters))
         try:
             checked = TypeAdapter(definition.result).validate_python(future.result())
         except ValidationError:
-            return self._unexpected(definition, elapsed, "Antwort entspricht nicht dem Ergebnistyp des Contracts")
+            return self._unexpected(definition, elapsed, "response does not match the result type of the contract")
         return self._answer(definition.name, OperationStatus.SUCCEEDED, _Outcome(elapsed, data=checked))
+
+    def _run_handler(self, context: contextvars.Context, handler: Handler, params: Params, writes: bool) -> Any:
+        try:
+            return context.run(handler, params)
+        finally:
+            self._slots.release()
+            if writes:
+                self._count_writer(-1)
+
+    def _count_writer(self, delta: int) -> None:
+        with self._writers_changed:
+            self._writers += delta
+            self._writers_changed.notify_all()
+
+    def wait_for_writers(self, timeout: float) -> bool:
+        """Wait until no handler of a non-read operation runs, timed-out ones included; False at the deadline."""
+        with self._writers_changed:
+            return self._writers_changed.wait_for(lambda: self._writers == 0, timeout)
 
     def _failure(
         self, definition: OperationDefinition, error: BaseException, elapsed: int, secrets: tuple[str, ...]
     ) -> OperationResult:
         if isinstance(error, FunctionalError):
             if error.code not in definition.functional_errors:
-                return self._unexpected(definition, elapsed, "unbekannter fachlicher Fehlercode")
+                return self._unexpected(definition, elapsed, "unknown functional error code")
             outcome = _Outcome(elapsed, sanitize_message(error.message, secrets), functional=error.code)
             return self._answer(definition.name, OperationStatus.FAILED, outcome)
         if isinstance(error, TechnicalError):
@@ -342,7 +385,7 @@ class OperationExecutor:
             outcome = _Outcome(elapsed, sanitize_message(error.message, secrets), technical=code)
             return self._answer(definition.name, OperationStatus.FAILED, outcome)
         # Details of an implementation error stay out of the result.
-        return self._unexpected(definition, elapsed, "unerwarteter Fehler der Adapter-Implementierung")
+        return self._unexpected(definition, elapsed, "unexpected error in the adapter implementation")
 
     def _unexpected(self, definition: OperationDefinition, elapsed: int, message: str) -> OperationResult:
         outcome = _Outcome(elapsed, message, technical=TECHNICAL_UNEXPECTED)

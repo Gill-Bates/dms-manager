@@ -31,7 +31,7 @@ TAGS: list[dict[str, str]] = [
     {"name": "rspamd", "description": "Spam filter statistics."},
     {"name": "spam-learning", "description": "Spam and ham training; not supported without a proven channel."},
     {"name": "filter-rules", "description": "Filter rules; not supported without a proven channel."},
-    {"name": "mail-queue", "description": "Mail queue; not supported without a proven channel."},
+    {"name": "mail-queue", "description": "Mail queue counts, read-only; the queue cannot be changed."},
     {"name": "logs", "description": "Log lines per category."},
     {"name": "monitoring", "description": "Dashboard tiles and time series."},
     {"name": "services", "description": "Service states, function profile and capability status."},

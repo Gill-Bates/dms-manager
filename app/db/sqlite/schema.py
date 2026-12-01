@@ -4,21 +4,25 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Schema of the Management_Application_State (design D.5); changes go through a new migration."""
+"""Schema of the Management_Application_State (design D.5).
+
+Before release 1.0 this is one development baseline that is edited in place; from 1.0 on it is frozen and every
+change is a new consecutive migration.
+"""
 
 from __future__ import annotations
 
 # Statuses of a Change_Set (design D.3); the lifecycle itself belongs to the staging service.
 CHANGE_SET_STATUSES = (
-    "vorgemerkt",
-    "in_pruefung",
-    "in_anwendung",
+    "staged",
+    "in_review",
+    "applying",
     "awaiting_external_apply",
-    "erfolgreich",
-    "teilweise",
-    "fehlgeschlagen",
-    "konfliktbehaftet",
-    "verworfen",
+    "succeeded",
+    "partial",
+    "failed",
+    "conflicted",
+    "discarded",
 )
 SNAPSHOT_ORIGINS = ("bootstrap", "apply", "adopt")
 
@@ -46,7 +50,8 @@ CREATE TABLE app_users (
     role TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1))
 );
 
 CREATE TABLE api_keys (
@@ -56,7 +61,8 @@ CREATE TABLE api_keys (
     role TEXT NOT NULL,
     expires_at TEXT,
     last_used_at TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
 );
 
 CREATE TABLE sessions (
@@ -96,7 +102,7 @@ CREATE TABLE change_sets (
     updated_at TEXT NOT NULL,
     base_revision INTEGER REFERENCES desired_state_snapshots (revision),
     status TEXT NOT NULL CHECK (status IN (__STATUS_LIST__)),
-    validation_status TEXT NOT NULL DEFAULT 'offen',
+    validation_status TEXT NOT NULL DEFAULT 'open',
     result TEXT,
     journal_id TEXT
 );
@@ -182,17 +188,9 @@ CREATE TABLE metric_samples (
     PRIMARY KEY (metric, bucket_ts)
 );
 __APPEND_ONLY_TRIGGERS__
-"""
 
-INITIAL_SCHEMA = (
-    _SCHEMA_TEMPLATE.replace("__ORIGIN_LIST__", _ORIGIN_LIST)
-    .replace("__STATUS_LIST__", _STATUS_LIST)
-    .replace("__APPEND_ONLY_TRIGGERS__", _APPEND_ONLY_TRIGGERS)
-)
-
-# Apply runs, exports and drift records (Requirements 43.8, 45.9, 44.3, 44.9). The unique partial index is the Apply
-# lock per DMS instance, so a crash leaves a visible "running" row the next start marks as interrupted (43.9).
-APPLY_AND_DRIFT_SCHEMA = """
+-- Apply runs, exports and drift records (Requirements 43.8, 45.9, 44.3, 44.9). The unique partial index is the Apply
+-- lock per DMS instance, so a crash leaves a visible "running" row the next start marks as interrupted (43.9).
 CREATE TABLE apply_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     instance TEXT NOT NULL,
@@ -241,27 +239,14 @@ CREATE TRIGGER drift_decisions_no_update BEFORE UPDATE ON drift_decisions
 BEGIN SELECT RAISE(ABORT, 'drift_decisions is append-only: UPDATE rejected'); END;
 CREATE TRIGGER drift_decisions_no_delete BEFORE DELETE ON drift_decisions
 BEGIN SELECT RAISE(ABORT, 'drift_decisions is append-only: DELETE rejected'); END;
-"""
 
-# An API key can be deactivated without being removed (Requirement 23.2); the last-use time already exists.
-AUTH_SCHEMA = """
-ALTER TABLE api_keys ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1));
-"""
-
-BOOTSTRAP_PASSWORD_SCHEMA = """
-ALTER TABLE app_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1));
-"""  # noqa: S105 migration DDL, not credential data
-
-THEME_PREFERENCE_SCHEMA = """
 CREATE TABLE user_theme_preferences (
     user_id INTEGER PRIMARY KEY REFERENCES app_users (id) ON DELETE CASCADE,
     theme TEXT NOT NULL CHECK (theme IN ('system', 'light', 'dark')),
     updated_at TEXT NOT NULL
 ) STRICT;
-"""
 
-# Cursor of the incremental mail.log reader: positions and cumulative counts only (Requirement 51.7).
-LOG_CURSOR_SCHEMA = """
+-- Cursor of the incremental mail.log reader: positions and cumulative counts only (Requirement 51.7).
 CREATE TABLE log_cursor_state (
     source TEXT PRIMARY KEY,
     device INTEGER NOT NULL,
@@ -273,3 +258,9 @@ CREATE TABLE log_cursor_state (
     updated_at TEXT NOT NULL
 );
 """
+
+BASELINE_SCHEMA = (
+    _SCHEMA_TEMPLATE.replace("__ORIGIN_LIST__", _ORIGIN_LIST)
+    .replace("__STATUS_LIST__", _STATUS_LIST)
+    .replace("__APPEND_ONLY_TRIGGERS__", _APPEND_ONLY_TRIGGERS)
+)

@@ -46,7 +46,8 @@ def test_reference_with_line_break_or_free_text_is_rejected(reference: str) -> N
 def test_reference_of_the_simulated_adapter_is_accepted() -> None:
     export = build_export("simulated-export-1", [])
     assert "\n" not in export.reference
-    assert export.env_text.splitlines() == ["# DMS Manager Deployment_Export", f"# Referenz: {export.reference}"]
+    assert export.env_text.splitlines() == ["# DMS Manager Deployment_Export", f"# Reference: {export.reference}"]
+    assert export.compose_text.splitlines()[0] == f"# DMS Manager Deployment_Export, Reference {export.reference}"
 
 
 def test_invalid_stored_desired_value_becomes_an_export_error_without_the_value() -> None:
@@ -61,9 +62,7 @@ def test_invalid_stored_desired_value_becomes_an_export_error_without_the_value(
     assert PROBE not in str(raised.value)
 
 
-# ---------------------------------------------------------------------------------------------
 # Container_Recreate in v1: the export, AwaitingExternalApply and the verification (Requirement 42.13 to 42.16, 45)
-# ---------------------------------------------------------------------------------------------
 
 GREYLISTING = "spam.greylisting.enabled"
 CLAMAV = "services.clamav.enabled"
@@ -78,7 +77,7 @@ def exported(backup_service: BackupService, database: Database) -> tuple[World, 
         options=WorldOptions(database=database, management_backup=backup_service.create_management_backup)
     )
     prepared.initialize()
-    outcome = prepared.apply({GREYLISTING: False, CLAMAV: True}, risk=True)
+    outcome = prepared.apply({GREYLISTING: True, CLAMAV: True}, risk=True)
     return prepared, outcome
 
 
@@ -88,7 +87,7 @@ def test_the_export_creates_no_snapshot_and_the_change_set_waits(exported: tuple
     assert outcome.status == "awaiting_external_apply"
     assert len(world.snapshots()) == 1
     assert world.status(outcome.change_set_id) == "awaiting_external_apply"
-    assert world.adapter.state.running_env["RSPAMD_GREYLISTING"] == "1"  # the running container is not touched
+    assert world.adapter.state.running_env["RSPAMD_GREYLISTING"] == "0"  # the running container is not touched
 
 
 def test_the_export_sets_every_profile_service_explicitly_and_changes_nothing_else(
@@ -102,20 +101,20 @@ def test_the_export_sets_every_profile_service_explicitly_and_changes_nothing_el
     services = [key for key in names if key.startswith("services.")]
     assert len(services) == EXPECTED_SERVICES
     assert set(names) == {*services, GREYLISTING}
-    assert "RSPAMD_GREYLISTING=0" in export.env_text
+    assert "RSPAMD_GREYLISTING=1" in export.env_text
     assert "ENABLE_CLAMAV=1" in export.env_text
-    assert 'RSPAMD_GREYLISTING: "0"' in export.compose_text
-    assert names[GREYLISTING].source == "festgelegt_im_change_set"
-    assert names["services.rspamd.enabled"].source == "zuletzt_freigegeben"
-    assert any("Sicherung" in line for line in export.instructions)
-    assert any("Rückweg" in line for line in export.instructions)
+    assert 'RSPAMD_GREYLISTING: "1"' in export.compose_text
+    assert names[GREYLISTING].source == "staged_in_change_set"
+    assert names["services.rspamd.enabled"].source == "last_approved"
+    assert any("backup" in line for line in export.instructions)
+    assert any("Rollback" in line for line in export.instructions)
 
 
 def test_the_plan_names_the_recreation_and_the_missing_dms_backup_and_needs_a_risk_confirmation(
     exported: tuple[World, ApplyOutcome],
 ) -> None:
     world, _ = exported
-    second = world.stage({GREYLISTING: True})
+    second = world.stage({GREYLISTING: False})
 
     package = world.engine.prepare(ADMIN, second)
 
@@ -133,7 +132,7 @@ def test_without_the_risk_confirmation_nothing_is_exported_and_no_backup_is_made
         options=WorldOptions(database=database, management_backup=backup_service.create_management_backup)
     )
     world.initialize()
-    change_set = world.stage({GREYLISTING: False})
+    change_set = world.stage({GREYLISTING: True})
     _, confirmation = world.review(change_set, risk=False)
     before = world.adapter.state.snapshot()
 
@@ -142,7 +141,7 @@ def test_without_the_risk_confirmation_nothing_is_exported_and_no_backup_is_made
 
     assert caught.value.code == "risk_confirmation_required"
     assert world.adapter.state.snapshot() == before
-    assert world.status(change_set) == "in_pruefung"
+    assert world.status(change_set) == "in_review"
     assert not list(backup_dir.glob("*.dmsbak"))
 
 
@@ -164,7 +163,7 @@ def test_a_failing_management_backup_stops_the_apply_before_the_export(database:
 
     world = build_world(options=WorldOptions(database=database, management_backup=broken))
     world.initialize()
-    change_set = world.stage({GREYLISTING: False})
+    change_set = world.stage({GREYLISTING: True})
     _, confirmation = world.review(change_set, risk=True)
     before = world.adapter.state.snapshot()
 
@@ -173,12 +172,12 @@ def test_a_failing_management_backup_stops_the_apply_before_the_export(database:
 
     assert caught.value.code == "management_backup_failed"
     assert world.adapter.state.snapshot() == before
-    assert world.status(change_set) == "in_pruefung"
+    assert world.status(change_set) == "in_review"
 
 
 def test_only_the_defined_transitions_leave_awaiting_external_apply(exported: tuple[World, ApplyOutcome]) -> None:
     world, outcome = exported
-    for target in ("vorgemerkt", "in_pruefung", "in_anwendung"):
+    for target in ("staged", "in_review", "applying"):
         with pytest.raises(StagingError) as caught:
             world.staging.transition(ADMIN, outcome.change_set_id, target)
         assert caught.value.code == "invalid_transition"
@@ -200,14 +199,14 @@ def test_a_discard_needs_the_apply_permission_and_ends_in_discarded(
         )
     )
     world.initialize()
-    outcome = world.apply({GREYLISTING: False}, risk=True)
+    outcome = world.apply({GREYLISTING: True}, risk=True)
 
     with pytest.raises(PermissionDeniedError):
         world.staging.discard_change_set(Actor("operator"), outcome.change_set_id)
     assert world.status(outcome.change_set_id) == "awaiting_external_apply"
     world.staging.discard_change_set(ADMIN, outcome.change_set_id)
 
-    assert world.status(outcome.change_set_id) == "verworfen"
+    assert world.status(outcome.change_set_id) == "discarded"
     assert len(world.snapshots()) == 1
 
 
@@ -222,7 +221,7 @@ def test_a_verified_external_application_completes_the_change_set_with_exactly_o
     world.adapter.simulate_recreate()
     done = world.engine.verify_external_apply(outcome.change_set_id, actor=SYSTEM_ACTOR)
 
-    assert done.status == "erfolgreich"
+    assert done.status == "succeeded"
     with pytest.raises(ApplyError) as again:
         world.engine.verify_external_apply(outcome.change_set_id, actor=SYSTEM_ACTOR)
     assert again.value.code == "status_conflict"
@@ -230,7 +229,7 @@ def test_a_verified_external_application_completes_the_change_set_with_exactly_o
     assert [row["origin"] for row in snapshots] == ["bootstrap", "apply"]
     assert snapshots[-1]["change_set_id"] == outcome.change_set_id
     values = json.loads(snapshots[-1]["payload"])["values"]
-    assert values[GREYLISTING] is False
+    assert values[GREYLISTING] is True
     assert values[CLAMAV] is True
 
 
@@ -242,7 +241,7 @@ def test_a_reported_application_with_a_deviation_is_partial_or_failed_without_a_
 
     partial = world.engine.verify_external_apply(outcome.change_set_id, actor=ADMIN, reported_applied=True)
 
-    assert partial.status == "teilweise"
+    assert partial.status == "partial"
     assert partial.reconciliation_offer
     assert len(world.snapshots()) == 1
 
@@ -252,7 +251,7 @@ def test_a_reported_application_that_changed_nothing_is_failed(exported: tuple[W
 
     failed = world.engine.verify_external_apply(outcome.change_set_id, actor=ADMIN, reported_applied=True)
 
-    assert failed.status == "fehlgeschlagen"
+    assert failed.status == "failed"
     assert len(world.snapshots()) == 1
 
 
@@ -264,12 +263,12 @@ def test_an_unobservable_running_configuration_keeps_the_change_set_waiting_even
         adapter, WorldOptions(database=database, management_backup=backup_service.create_management_backup)
     )
     world.initialize()
-    outcome = world.apply({GREYLISTING: False, CLAMAV: True}, risk=True)
+    outcome = world.apply({GREYLISTING: True, CLAMAV: True}, risk=True)
     assert outcome.status == "awaiting_external_apply"
     adapter.unsupported.add("read-deployment-state")
     reported = world.engine.verify_external_apply(outcome.change_set_id, actor=ADMIN, reported_applied=True)
     assert reported.status == "awaiting_external_apply"
-    assert "nicht beobachtbar" in reported.message
+    assert "not observable" in reported.message
     assert len(world.snapshots()) == 1
 
 
@@ -282,7 +281,7 @@ def test_a_changed_base_revision_turns_the_waiting_change_set_into_a_conflict(
 
     result = world.engine.verify_external_apply(outcome.change_set_id, actor=SYSTEM_ACTOR)
 
-    assert result.status == "konfliktbehaftet"
+    assert result.status == "conflicted"
     assert [row["origin"] for row in world.snapshots()] == ["bootstrap", "adopt"]
 
 
@@ -299,7 +298,7 @@ def test_drift_and_an_exceeded_wait_are_shown_without_a_status_change(exported: 
     assert view.running_matches_export is False
     assert report is not None
     causes = {item.key: item.cause for item in report.configuration_drift}
-    assert causes[GREYLISTING] == "Deployment_Export wartet auf die externe Anwendung"
+    assert causes[GREYLISTING] == "Deployment export awaits external apply"
     assert causes["mailbox.anna@example.org.quota"] is None
     assert world.status(outcome.change_set_id) == "awaiting_external_apply"
     assert len(world.snapshots()) == 1
@@ -314,14 +313,14 @@ def test_an_environment_variable_is_not_active_before_the_running_configuration_
     world.adapter.simulate_recreate()
     after = {status.key: status for status in world.engine.environment_status(outcome.change_set_id)}
 
-    assert before[GREYLISTING].exported_value == "0"
-    assert before[GREYLISTING].in_container == "abweichend"
+    assert before[GREYLISTING].exported_value == "1"
+    assert before[GREYLISTING].in_container == "mismatch"
     assert not before[GREYLISTING].active
-    assert before[CLAMAV].adopted_by_service in {"nicht übernommen", "unbekannt"}
-    assert after[GREYLISTING].in_container == "bestätigt"
+    assert before[CLAMAV].adopted_by_service in {"not adopted", "unknown"}
+    assert after[GREYLISTING].in_container == "confirmed"
     assert after[GREYLISTING].active
-    assert after[CLAMAV].adopted_by_service == "übernommen"
-    assert after[GREYLISTING].adopted_by_service == "nicht beobachtbar"
+    assert after[CLAMAV].adopted_by_service == "adopted"
+    assert after[GREYLISTING].adopted_by_service == "not observable"
 
 
 def test_the_export_can_be_rebuilt_from_the_stored_manifest(exported: tuple[World, ApplyOutcome]) -> None:
@@ -346,7 +345,7 @@ def test_the_export_validation_rejects_keys_outside_the_registry_and_secrets() -
     with pytest.raises(DeploymentExportError):
         build_variables(adapter, {"mailbox.anna@example.org.quota": 5}, {}, registry)
     with pytest.raises(DeploymentExportError):
-        build_variables(adapter, {GREYLISTING: False}, {}, registry)  # the services are not all set explicitly
+        build_variables(adapter, {GREYLISTING: True}, {}, registry)  # the services are not all set explicitly
 
 
 def test_a_concurrent_completion_is_rejected_in_a_controlled_way(
@@ -371,10 +370,10 @@ def test_a_concurrent_completion_is_rejected_in_a_controlled_way(
     with pytest.raises(ApplyError) as caught:
         world.engine.verify_external_apply(outcome.change_set_id, actor=SYSTEM_ACTOR)
 
-    assert finished[0].status == "erfolgreich"
+    assert finished[0].status == "succeeded"
     assert caught.value.code == "status_conflict"
     assert [row["origin"] for row in world.snapshots()] == ["bootstrap", "apply"]
-    assert world.status(outcome.change_set_id) == "erfolgreich"
+    assert world.status(outcome.change_set_id) == "succeeded"
 
 
 def test_a_stale_failure_report_does_not_overwrite_a_concurrent_success(
@@ -390,11 +389,11 @@ def test_a_stale_failure_report_does_not_overwrite_a_concurrent_success(
         if call.operation == "read-deployment-state" and not started:
             started.append(True)
             world.adapter.simulate_recreate()
-            assert winner.verify_external_apply(outcome.change_set_id, actor=SYSTEM_ACTOR).status == "erfolgreich"
+            assert winner.verify_external_apply(outcome.change_set_id, actor=SYSTEM_ACTOR).status == "succeeded"
         return result
 
     monkeypatch.setattr(world.adapter, "run_operation", succeed_while_the_loser_holds_a_stale_reading)
     with pytest.raises(ApplyError) as caught:
         world.engine.verify_external_apply(outcome.change_set_id, actor=SYSTEM_ACTOR, reported_applied=True)
     assert caught.value.code == "status_conflict"
-    assert world.status(outcome.change_set_id) == "erfolgreich"
+    assert world.status(outcome.change_set_id) == "succeeded"

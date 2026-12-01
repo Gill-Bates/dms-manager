@@ -19,6 +19,7 @@ from app.services.mail_objects import PasswordPolicy
 from app.services.staging import POSTMASTER, ChangeItemView, StagingError
 from app.services.tls_probe import TlsMode
 from app.settings.registry import KEY_DOMAIN_EXISTS, KEY_MAILBOX_EXISTS, logical_key, template_value
+from app.web.forms import confirmation as confirmed_flag
 from app.web.support import (
     Ctx,
     FormValues,
@@ -49,13 +50,17 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     staged = open_items(ctx)
     names = [] if view is None else sorted(item.name for item in view.data)
     rows = []
-    for name in names[:MAX_DKIM_LOOKUPS]:
-        dkim, _ = read_view(lambda name=name: ctx.services.views.dkim_status(ctx.actor, name))
+    for index, name in enumerate(names):
+        looked_up = index < MAX_DKIM_LOOKUPS
+        dkim = None
+        if looked_up:
+            dkim, _ = read_view(lambda name=name: ctx.services.views.dkim_status(ctx.actor, name))
         rows.append(
             {
                 "name": name,
                 "dkim": None if dkim is None else dkim.data.state.value,
                 "selector": None if dkim is None else dkim.data.selector,
+                "dkim_not_queried": not looked_up,
                 "removal_staged": _removal_staged(staged, name),
             }
         )
@@ -142,7 +147,7 @@ def dns_check(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     def work() -> str:
         result = ctx.services.diagnostics.check_dns(
-            ctx.actor, first(values, "domain").lower(), expectations, confirmed="confirmed" in values
+            ctx.actor, first(values, "domain").lower(), expectations, confirmed=confirmed_flag(values, "confirmed")
         )
         report["dns"] = result
         return f"DNS check completed for {result.domain}."
@@ -161,7 +166,7 @@ def tls_check(ctx: Ctx, values: FormValues) -> HTMLResponse:
             first(values, "service") or "smtp", first(values, "host").lower(), port, TlsMode(first(values, "mode"))
         )
         result = ctx.services.diagnostics.check_tls(
-            ctx.actor, first(values, "domain").lower(), [endpoint], confirmed="confirmed" in values
+            ctx.actor, first(values, "domain").lower(), [endpoint], confirmed=confirmed_flag(values, "confirmed")
         )
         report["tls"] = result
         return f"TLS check completed for {result.domain}."

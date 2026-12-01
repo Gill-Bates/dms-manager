@@ -1,6 +1,6 @@
 [project]
 name = "dms-manager"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.14"
 license = "Apache-2.0"
 # Runtime dependencies in fixed versions. Purpose and delimitation from the standard library: docs/licenses.md.
@@ -18,8 +18,8 @@ dependencies = [
 [dependency-groups]
 # Development toolchain, pinned on purpose; none of it ships in the runtime image.
 dev = [
-    "httpx2==2.16.2",
-    "hypothesis==6.170.23",
+    "httpx2==2.17.0",
+    "hypothesis==6.170.26",
     "pytest==9.2.0",
     "pytest-xdist==3.8.0",
     "pyyaml==6.0.4",
@@ -37,6 +37,8 @@ markers = ["dms_integration: runs against the official DMS image; select with -m
 # The real-image tests are opt-in: select them with -m dms_integration (a later -m replaces this one).
 addopts = "-m 'not dms_integration'"
 pythonpath = [".", "tools"]
+# An exception in a background thread must fail the run: a broken worker or test double would otherwise pass unnoticed.
+filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]
 
 # --------------------------------------------------------------------------- #
 # Ruff: lint (with the Bandit rule family "S") and format for every Python file

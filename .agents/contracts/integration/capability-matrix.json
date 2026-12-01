@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "title": "Capability_Matrix",
-  "description": "Maintained by hand from Gate evidence. Everything not proven stays 'nicht verifiziert'. A function counts as supported only where the evidence is 'nachgewiesen' for the DMS version.",
+  "description": "Maintained by hand from Gate evidence. Everything not proven stays 'unverified'. A function counts as supported only where the evidence is 'verified' for the DMS version.",
   "version_detection": {
-    "state": "bestaetigt",
-    "reason": "Gate-Operation 1 (17.0.0): Betreiberdeklaration aus Version und Image-Digest, durch SMTP-/IMAP-Verhaltensproben auf Plausibilität geprüft; eine falsche Deklaration sperrt das Schreiben"
+    "state": "confirmed",
+    "reason": "Gate operation 1 (17.0.0): operator declaration from version and image digest, checked for plausibility by SMTP/IMAP behaviour probes; a wrong declaration blocks writing"
   },
   "write_access": {
-    "state": "freigegeben",
-    "reason": "Gate 17.0.0 bestanden mit Einschränkung: Rechtebegrenzung (Host-Mount nosymfollow), atomare Ersetzung und Schreibkoordination (Sperre, Ledger, Compare-and-swap) nachgewiesen"
+    "state": "released",
+    "reason": "Gate 17.0.0 passed with limitations: permission restriction (host mount nosymfollow), atomic replacement and write coordination (lock, ledger, compare-and-swap) verified"
   },
   "tested_versions": [
     {
@@ -29,11 +29,11 @@
       "tested_versions": [
         "17.0.0"
       ],
-      "evidence": "nachgewiesen",
+      "evidence": "verified",
       "scope": "Gate-Operation 1: Deklaration plus Verhaltensproben",
       "unverified_parts": [],
       "restrictions": [
-        "Die Proben belegen Plausibilität, nicht das Release; die Deklaration ist Betreiberangabe"
+        "The probes show plausibility, not the release; the declaration is an operator statement"
       ],
       "gate_operations": [
         "1"
@@ -52,11 +52,11 @@
       "tested_versions": [
         "17.0.0"
       ],
-      "evidence": "nachgewiesen",
+      "evidence": "verified",
       "scope": "Gate-Operation 2",
       "unverified_parts": [],
       "restrictions": [
-        "ein nicht antwortender Port ist Unknown, nicht deaktiviert",
+        "a port that does not answer is Unknown, not disabled",
         "Dienste ohne Netzwerkschnittstelle (zum Beispiel ClamAV, Fail2ban) bleiben Unknown"
       ],
       "gate_operations": [
@@ -67,100 +67,100 @@
       "id": "service_profile",
       "function": "Funktionsprofil der DMS-Dienste",
       "operations": [],
-      "backend_interface": "Deployment-Konfiguration (Umgebung des DMS_Container)",
+      "backend_interface": "deployment configuration (environment of the DMS_Container)",
       "apply_class": "container_recreate",
       "variables": [
         {
           "name": "ENABLE_RSPAMD",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "ENABLE_RSPAMD_VALKEY",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "RSPAMD_GREYLISTING",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "RSPAMD_LEARN",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "ENABLE_OPENDKIM",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "ENABLE_OPENDMARC",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "ENABLE_POLICYD_SPF",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "ENABLE_AMAVIS",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "ENABLE_CLAMAV",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "ENABLE_POP3",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "ENABLE_IMAP",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "ENABLE_FAIL2BAN",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         },
         {
           "name": "SMTP_ONLY",
           "default": null,
-          "verification": "nicht verifiziert",
+          "verification": "unverified",
           "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
         }
       ],
       "tested_versions": [],
-      "evidence": "nicht verifiziert",
+      "evidence": "unverified",
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "Variablennamen und Defaults sind je DMS-Version zu verifizieren (Anforderung 40.9)"
+        "variable names and defaults must be verified per DMS version (requirement 40.9)"
       ],
       "gate_operations": []
     },
     {
       "id": "mailbox_management",
-      "function": "Postfächer verwalten",
+      "function": "Manage mailboxes",
       "operations": [
         "list-mailboxes",
         "create-mailbox",
@@ -172,11 +172,11 @@
       "tested_versions": [
         "17.0.0"
       ],
-      "evidence": "nachgewiesen",
+      "evidence": "verified",
       "scope": "Anlegen eines Postfachs (Gate-Operation 3)",
       "unverified_parts": [],
       "restrictions": [
-        "gemessene Übernahmeverzögerungen sind Obergrenzen"
+        "measured adoption delays are upper bounds"
       ],
       "gate_operations": [
         "3"
@@ -184,7 +184,7 @@
     },
     {
       "id": "credential_change",
-      "function": "Postfach-Passwort ändern",
+      "function": "Change mailbox password",
       "operations": [
         "set-mailbox-password"
       ],
@@ -194,11 +194,11 @@
       "tested_versions": [
         "17.0.0"
       ],
-      "evidence": "nachgewiesen",
+      "evidence": "verified",
       "scope": "Gate-Operation 4",
       "unverified_parts": [],
       "restrictions": [
-        "bereits geöffnete Sitzungen wurden nicht getestet"
+        "sessions that were already open were not tested"
       ],
       "gate_operations": [
         "4"
@@ -218,18 +218,18 @@
         {
           "name": "ENABLE_QUOTAS",
           "default": null,
-          "verification": "nicht verifiziert",
-          "source": "Gate-Lauf (Alias-Tests mit ENABLE_QUOTAS=1); Default nicht verifiziert"
+          "verification": "unverified",
+          "source": "Gate run (alias tests with ENABLE_QUOTAS=1); default not verified"
         }
       ],
       "tested_versions": [
         "17.0.0"
       ],
-      "evidence": "nachgewiesen",
-      "scope": "Gate-Operation 5 in den Varianten Einzelziel, Mehrfachempfänger, verschachtelt, Catch-all und Regex",
+      "evidence": "verified",
+      "scope": "Gate operation 5 in the variants single target, multiple recipients, nested, catch-all and regex",
       "unverified_parts": [],
       "restrictions": [
-        "DMS-Defekt in 17.0.0 (Gate-Operation 9): ein Alias akzeptiert das Passwort eines Postfachs, dessen Adresse die Alias-Adresse als Teilstring enthält; der Manager sperrt solche Kollisionen im Bestand (Alternative E)"
+        "DMS defect in 17.0.0 (gate operation 9): an alias accepts the password of a mailbox whose address contains the alias address as a substring; the manager blocks such collisions in the existing data (alternative E)"
       ],
       "gate_operations": [
         "5",
@@ -248,18 +248,18 @@
         {
           "name": "ENABLE_QUOTAS",
           "default": null,
-          "verification": "nicht verifiziert",
-          "source": "Gate-Lauf (Tests mit ENABLE_QUOTAS=1); Default nicht verifiziert"
+          "verification": "unverified",
+          "source": "Gate run (tests with ENABLE_QUOTAS=1); default not verified"
         }
       ],
       "tested_versions": [
         "17.0.0"
       ],
-      "evidence": "nachgewiesen",
+      "evidence": "verified",
       "scope": "Gate-Operation 6",
       "unverified_parts": [],
       "restrictions": [
-        "tatsächliche Nutzung und Zustellung bei überschrittener Quota wurden nicht getestet"
+        "actual usage and delivery when the quota is exceeded were not tested"
       ],
       "gate_operations": [
         "6",
@@ -276,11 +276,11 @@
       "apply_class": "unsupported",
       "variables": [],
       "tested_versions": [],
-      "evidence": "nicht realisierbar",
+      "evidence": "not_feasible",
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "Gate (Kanalbewertung): doveadm ist aus dem Runner ohne Docker-Socket nicht erreichbar"
+        "Gate (channel assessment): doveadm is not reachable from the runner without a Docker socket"
       ],
       "gate_operations": [
         "channels"
@@ -292,17 +292,17 @@
       "operations": [
         "list-domains"
       ],
-      "backend_interface": "Ableitung aus Konten und Aliasen",
+      "backend_interface": "derived from accounts and aliases",
       "apply_class": "runtime_change",
       "variables": [],
       "tested_versions": [
         "17.0.0"
       ],
-      "evidence": "nachgewiesen",
+      "evidence": "verified",
       "scope": "Gate-Operation 8: Domain mit erstem Eintrag",
       "unverified_parts": [],
       "restrictions": [
-        "eine leere Domain ist nur Manager-Entität und in DMS erst mit dem ersten Postfach oder Alias wirksam"
+        "an empty domain is only a manager entity and takes effect in DMS with the first mailbox or alias"
       ],
       "gate_operations": [
         "8"
@@ -314,11 +314,11 @@
       "operations": [
         "read-dkim-status"
       ],
-      "backend_interface": "Schlüsseldatei und DNS-Ausgabe",
+      "backend_interface": "key file and DNS output",
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],
-      "evidence": "nicht verifiziert",
+      "evidence": "unverified",
       "scope": null,
       "unverified_parts": [],
       "restrictions": [],
@@ -328,11 +328,11 @@
       "id": "rspamd",
       "function": "Rspamd-Einstellungen",
       "operations": [],
-      "backend_interface": "Rspamd-Overrides und Deployment-Konfiguration",
+      "backend_interface": "Rspamd overrides and deployment configuration",
       "apply_class": "container_recreate",
       "variables": [],
       "tested_versions": [],
-      "evidence": "nicht verifiziert",
+      "evidence": "unverified",
       "scope": null,
       "unverified_parts": [],
       "restrictions": [],
@@ -350,13 +350,13 @@
       "tested_versions": [
         "17.0.0"
       ],
-      "evidence": "nachgewiesen",
-      "scope": "Gate-Operation 7 (nicht blockierend), Lauf mit GATE_ENABLE_RSPAMD=1: GET /stat im internen Netz mit Passwort, ohne und mit falschem Passwort 401, Controller-Port nicht veröffentlicht",
+      "evidence": "verified",
+      "scope": "Gate operation 7 (non-blocking), run with GATE_ENABLE_RSPAMD=1: GET /stat in the internal network with the password, 401 without and with a wrong password, controller port not published",
       "unverified_parts": [],
       "restrictions": [
-        "SICHERHEIT: die einzige Controller-Anmeldung erlaubt auch Schreibbefehle (read_only false); kein getrennter lesender Zugang getestet",
-        "Zähler sind kumulativ und werden mit Rspamd zurückgesetzt",
-        "nur die Statistik (scanned, actions) ist nachgewiesen; Listen, Scores, Filterregeln und Training sind nicht getestet"
+        "SECURITY: the only controller login also allows write commands (read_only false); no separate read-only access was tested",
+        "counters are cumulative and are reset with Rspamd",
+        "only the statistics (scanned, actions) are verified; lists, scores, filter rules and training are not tested"
       ],
       "gate_operations": [
         "7"
@@ -372,32 +372,62 @@
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],
-      "evidence": "nicht verifiziert",
+      "evidence": "unverified",
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "Weg über doveadm nicht realisierbar (Gate, Kanalbewertung); Controller-Weg nicht getestet"
+        "the route via doveadm is not feasible (gate, channel assessment); the controller route was not tested"
       ],
       "gate_operations": [
         "channels"
       ]
     },
     {
-      "id": "mail_queue",
-      "function": "Mail Queue verwalten",
+      "id": "mail_queue_read",
+      "function": "Read mail queue counts",
       "operations": [
-        "list-queue",
+        "list-queue"
+      ],
+      "backend_interface": "Postfix service showq over its Unix socket, read by the manager itself with supplementary group postdrop (gid 106) and a read-only directory mount of the Postfix public/ directory (decision A, 2026-11-30)",
+      "apply_class": "operational_action",
+      "variables": [],
+      "tested_versions": [
+        "17.0.0"
+      ],
+      "evidence": "verified",
+      "scope": "Queue proof 2026-11-29 (tools/integration-gate/run-queue.sh 17.0.0, proof .agents/tasks/queue-monitoring/proof.json): empty queue reads 0, an undeliverable outgoing message reads deferred, delivery lowers the count, restart and recreate keep read access, missing access reads unknown. Rights claim (decision A): the manager has group_add 106 and one read-only public/ directory mount, no cap_add, no Docker socket, cap_drop ALL; harness rerun 20/20 PASS in .agents/reports/queue-manager-access.md and tests/deploy/test_compose_policy.py",
+      "unverified_parts": [
+        "direction (incoming or outbound) is not provable from showq and is not reported",
+        "the harness mounts the DMS state volume by volume subpath, not by the host bind used in the compose files; the host bind is covered by docker compose config and the policy tests only",
+        "a missing host bind source is created root-owned by Docker when the manager starts before DMS ran; not tested against a real first start",
+        "gid stability of postdrop across DMS versions is an assumption"
+      ],
+      "restrictions": [
+        "SECURITY: the manager holds group postdrop (gid 106), which reaches showq, cleanup, qmgr, flush, sender-cleanup and the pickup FIFO; a read-only mount does not make this access read-only, manipulation is excluded by the reader code only, not by Unix permissions (accepted risk, Requirement 3.4)",
+        "counts only: the reader keeps no addresses, IPs, subjects, ids or message data",
+        "total counts one message per queue entry, including incoming and maildrop; it is not an outbound figure",
+        "hold is reported only when the source reports it"
+      ],
+      "gate_operations": [
+        "queue"
+      ]
+    },
+    {
+      "id": "mail_queue_write",
+      "function": "Change the mail queue",
+      "operations": [
         "delete-queue-entries"
       ],
       "backend_interface": "Postfix-Queue-Werkzeuge (postqueue, postsuper)",
       "apply_class": "unsupported",
       "variables": [],
       "tested_versions": [],
-      "evidence": "nicht realisierbar",
+      "evidence": "not_feasible",
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "Gate (Kanalbewertung): postqueue und postsuper sind aus dem Runner ohne Docker-Socket nicht erreichbar"
+        "Gate (channel assessment): postqueue and postsuper are not reachable from the runner without a Docker socket",
+        "delete, retry, hold and release stay unsupported; the read proof is no security proof for changing the queue"
       ],
       "gate_operations": [
         "channels"
@@ -413,14 +443,14 @@
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],
-      "evidence": "nicht verifiziert",
-      "scope": "Gate log-access: mail.log nur vor dem ersten Neustart lesbar; nach Neustart und nach Rotation root:root 0640 (Fälle after-restart, after-rotation, S6b)",
+      "evidence": "unverified",
+      "scope": "Gate log-access: mail.log readable only before the first restart; after restart and after rotation root:root 0640 (cases after-restart, after-rotation, S6b)",
       "unverified_parts": [],
       "restrictions": [
-        "SICHERHEIT: der Leser sieht vollständige Logzeilen einschließlich Adressen und Client-IPs",
-        "nach Neustart und Rotation für den Manager (uid 10001, Gruppe nicht root) nicht lesbar",
-        "Docker-Logs sind ohne Docker-API nicht realisierbar",
-        "rspamd.log war lesbar (0644), clamav.log und freshclam.log nicht"
+        "SECURITY: the reader sees complete log lines including addresses and client IPs",
+        "not readable for the manager (uid 10001, group not root) after restart and rotation",
+        "Docker logs are not feasible without the Docker API",
+        "rspamd.log was readable (0644), clamav.log and freshclam.log were not"
       ],
       "gate_operations": [
         "log-access"
@@ -428,21 +458,21 @@
     },
     {
       "id": "config_state_read",
-      "function": "Zustand zurücklesen",
+      "function": "Read back state",
       "operations": [
         "read-state"
       ],
-      "backend_interface": "erneutes Parsen der Konfigurationsdateien und Verhaltensprobe",
+      "backend_interface": "renewed parsing of the configuration files and behaviour probe",
       "apply_class": "runtime_change",
       "variables": [],
       "tested_versions": [
         "17.0.0"
       ],
-      "evidence": "nachgewiesen",
+      "evidence": "verified",
       "scope": "Gate-Operation 9: Parsen und Verhaltensprobe",
       "unverified_parts": [],
       "restrictions": [
-        "Parsen und Rücklesen laufen über das Host-Mount (nosymfollow), DMS lesend"
+        "parsing and read-back run over the host mount (nosymfollow), DMS read-only"
       ],
       "gate_operations": [
         "9"
@@ -450,7 +480,7 @@
     },
     {
       "id": "config_change_detection",
-      "function": "Externe Änderungen erkennen",
+      "function": "Detect external changes",
       "operations": [
         "detect-config-change"
       ],
@@ -460,11 +490,11 @@
       "tested_versions": [
         "17.0.0"
       ],
-      "evidence": "nachgewiesen",
+      "evidence": "verified",
       "scope": "Gate-Operation 10: Sperre, Ledger-Hash und Compare-and-swap",
       "unverified_parts": [],
       "restrictions": [
-        "ein privilegierter Host-Administrator liegt außerhalb des Modells"
+        "a privileged host administrator is outside the model"
       ],
       "gate_operations": [
         "10"
@@ -472,19 +502,19 @@
     },
     {
       "id": "deployment_export",
-      "function": "Deployment-Export für Container_Recreate",
+      "function": "Deployment export for Container_Recreate",
       "operations": [
         "export-deployment"
       ],
-      "backend_interface": "validierter Export der Deployment-Konfiguration",
+      "backend_interface": "validated export of the deployment configuration",
       "apply_class": "container_recreate",
       "variables": [],
       "tested_versions": [],
-      "evidence": "nicht verifiziert",
+      "evidence": "unverified",
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "ein Deployment-Mechanismus für Container_Recreate ohne Docker-Socket ist nicht realisierbar (Gate, Kanalbewertung)"
+        "a deployment mechanism for Container_Recreate without a Docker socket is not feasible (gate, channel assessment)"
       ],
       "gate_operations": [
         "channels"
@@ -492,7 +522,7 @@
     },
     {
       "id": "deployment_state_read",
-      "function": "Laufende Konfiguration des DMS_Container lesen",
+      "function": "Read the running configuration of the DMS_Container",
       "operations": [
         "read-deployment-state"
       ],
@@ -500,11 +530,11 @@
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],
-      "evidence": "nicht verifiziert",
+      "evidence": "unverified",
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "Gate (Kanalbewertung): eine exportierte Einstellung war beobachtbar; jede Einstellung braucht eine eigene Probe"
+        "Gate (channel assessment): one exported setting was observable; every setting needs its own probe"
       ],
       "gate_operations": [
         "channels"

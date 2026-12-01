@@ -21,7 +21,7 @@ from app.schemas.capabilities import Capability
 from app.services.metrics import HOURS_24
 from app.services.metrics_sampler import SamplerOptions
 from app.services.ports import AuditWriteError
-from app.services.tiles import TILE_IDS, default_layout
+from app.services.tiles import LAYOUT_VERSION, TILE_IDS, default_layout
 from tests.api.support import ORIGIN, SIMULATED_HEADER, Api, ApiWorld, build_world
 
 LAYOUT_SQL = "SELECT * FROM dashboard_layouts ORDER BY user_id"
@@ -32,9 +32,13 @@ def standard() -> list[dict]:
     return [{"id": p.id, "x": p.x, "y": p.y, "w": p.w, "h": p.h, "hidden": p.hidden} for p in default_layout()]
 
 
+def shown() -> list[dict]:
+    return [{**item, "hidden": False} for item in standard()]
+
+
 def moved() -> list[dict]:
     layout = standard()
-    layout[0] = {**layout[0], "hidden": True}
+    layout[0] = {**layout[0], "hidden": False}
     return layout
 
 
@@ -57,10 +61,14 @@ def test_without_a_stored_layout_the_standard_layout_applies(admin: Api) -> None
 def test_saving_stores_the_layout_in_one_direct_transaction_and_audits_it(world: ApiWorld, admin: Api) -> None:
     change_sets_before = world.rows("SELECT * FROM change_sets")
 
-    saved = admin.put("/me/dashboard-layout", {"version": 1, "layout": moved()})
+    saved = admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": moved()})
 
     assert saved.status_code == HTTPStatus.OK
-    assert admin.get("/me/dashboard-layout").json() == {"version": 1, "layout": moved(), "is_default": False}
+    assert admin.get("/me/dashboard-layout").json() == {
+        "version": LAYOUT_VERSION,
+        "layout": moved(),
+        "is_default": False,
+    }
     assert world.rows("SELECT * FROM change_sets") == change_sets_before
     (entry,) = world.rows(AUDIT_SQL)
     assert (entry["actor"], entry["action"], entry["result"]) == ("root", "dashboard_layout.save", "success")
@@ -68,14 +76,14 @@ def test_saving_stores_the_layout_in_one_direct_transaction_and_audits_it(world:
 
 def test_a_layout_is_kept_per_user(world: ApiWorld, admin: Api) -> None:
     other = world.signed_in("clerk")
-    admin.put("/me/dashboard-layout", {"version": 1, "layout": moved()})
+    admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": moved()})
 
     assert other.get("/me/dashboard-layout").json()["is_default"] is True
     assert len(world.rows(LAYOUT_SQL)) == 1
 
 
 def test_resetting_removes_the_layout_with_an_audit_entry(world: ApiWorld, admin: Api) -> None:
-    admin.put("/me/dashboard-layout", {"version": 1, "layout": moved()})
+    admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": moved()})
 
     reset = admin.delete("/me/dashboard-layout")
 
@@ -86,31 +94,31 @@ def test_resetting_removes_the_layout_with_an_audit_entry(world: ApiWorld, admin
 
 
 def overlapping() -> list[dict]:
-    layout = standard()
+    layout = shown()
     layout[1] = {**layout[1], "x": layout[0]["x"], "y": layout[0]["y"]}
     return layout
 
 
 def unknown_tile() -> list[dict]:
-    layout = standard()
+    layout = shown()
     layout[0] = {**layout[0], "id": "foreign"}
     return layout
 
 
 def duplicate_tile() -> list[dict]:
-    layout = standard()
+    layout = shown()
     layout[1] = {**layout[1], "id": layout[0]["id"]}
     return layout
 
 
 def out_of_bounds() -> list[dict]:
-    layout = standard()
+    layout = shown()
     layout[0] = {**layout[0], "x": 10, "w": 6}
     return layout
 
 
 def missing_tile() -> list[dict]:
-    return standard()[:-1]
+    return shown()[:-1]
 
 
 @pytest.mark.parametrize(
@@ -119,7 +127,7 @@ def missing_tile() -> list[dict]:
 def test_an_invalid_layout_is_refused_with_422_and_nothing_is_stored(
     world: ApiWorld, admin: Api, layout: list[dict]
 ) -> None:
-    refused = admin.put("/me/dashboard-layout", {"version": 1, "layout": layout})
+    refused = admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": layout})
 
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert refused.json()["code"] == "layout_invalid"
@@ -128,8 +136,8 @@ def test_an_invalid_layout_is_refused_with_422_and_nothing_is_stored(
 
 
 def test_a_foreign_version_and_a_malformed_body_are_refused_with_422(world: ApiWorld, admin: Api) -> None:
-    foreign = admin.put("/me/dashboard-layout", {"version": 2, "layout": standard()})
-    wrong_type = admin.put("/me/dashboard-layout", {"version": 1, "layout": [{"id": "queue", "x": "0"}]})
+    foreign = admin.put("/me/dashboard-layout", {"version": 3, "layout": standard()})
+    wrong_type = admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": [{"id": "queue", "x": "0"}]})
 
     assert foreign.status_code == wrong_type.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert foreign.json()["code"] == "layout_invalid"
@@ -138,7 +146,7 @@ def test_a_foreign_version_and_a_malformed_body_are_refused_with_422(world: ApiW
 
 
 def test_a_stored_layout_that_became_invalid_falls_back_without_an_error(world: ApiWorld, admin: Api) -> None:
-    admin.put("/me/dashboard-layout", {"version": 1, "layout": moved()})
+    admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": moved()})
     world.services.database.execute('UPDATE dashboard_layouts SET layout_json = \'[{"id": "gone"}]\'')
 
     answer = admin.get("/me/dashboard-layout")
@@ -214,12 +222,12 @@ def test_the_layout_needs_a_signed_in_caller_and_a_csrf_token(world: ApiWorld, a
     anonymous = world.client()
     assert anonymous.get("/me/dashboard-layout").status_code == HTTPStatus.UNAUTHORIZED
     assert anonymous.get("/me/theme").status_code == HTTPStatus.UNAUTHORIZED
-    assert anonymous.put("/me/dashboard-layout", {"version": 1, "layout": standard()}).status_code in {
+    assert anonymous.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": standard()}).status_code in {
         HTTPStatus.UNAUTHORIZED,
         HTTPStatus.FORBIDDEN,
     }
     without_token = admin.client.put(
-        "/api/v1/me/dashboard-layout", json={"version": 1, "layout": moved()}, headers={"Origin": ORIGIN}
+        "/api/v1/me/dashboard-layout", json={"version": LAYOUT_VERSION, "layout": moved()}, headers={"Origin": ORIGIN}
     )
     assert without_token.status_code == HTTPStatus.FORBIDDEN
     assert without_token.json()["code"] == "csrf_failed"
@@ -240,16 +248,16 @@ def test_every_registry_tile_is_listed_and_a_tile_without_a_proven_interface_has
     by_id = tiles(admin)
 
     assert list(by_id) == list(TILE_IDS)
-    assert by_id["queue"]["state"] == "nicht verfügbar"
-    assert by_id["queue"]["value"] is None
-    assert by_id["queue"]["reason"]
+    assert by_id["quota-usage"]["state"] == "unavailable"
+    assert by_id["quota-usage"]["value"] is None
+    assert by_id["quota-usage"]["reason"]
 
 
 def test_a_capability_the_adapter_loses_turns_its_tiles_unavailable_without_a_value() -> None:
     adapter = SimulatedDmsAdapter()
     world = build_world(parts=ServiceParts(adapter=adapter))
     api = world.signed_in()
-    assert tiles(api)["mailboxes"]["state"] == "simuliert"
+    assert tiles(api)["mailboxes"]["state"] == "simulated"
     assert tiles(api)["mailboxes"]["value"] is not None
 
     adapter.set_capability(Capability.MAILBOX_MANAGEMENT, Availability.UNAVAILABLE)
@@ -259,7 +267,7 @@ def test_a_capability_the_adapter_loses_turns_its_tiles_unavailable_without_a_va
     by_id = tiles(api)
 
     for tile_id in ("mailboxes", "spam-rate", "traffic-24h"):
-        assert by_id[tile_id]["state"] == "nicht verfügbar", tile_id
+        assert by_id[tile_id]["state"] == "unavailable", tile_id
         assert by_id[tile_id]["value"] is None, tile_id
         assert by_id[tile_id]["reason"], tile_id
 
@@ -269,10 +277,10 @@ def test_simulated_tiles_are_marked_and_carry_demo_values(admin: Api) -> None:
     by_id = {tile["id"]: tile for tile in answer.json()["items"]}
 
     assert answer.headers[SIMULATED_HEADER] == "true"
-    assert by_id["dms-status"]["state"] == "simuliert"
+    assert by_id["dms-status"]["state"] == "simulated"
     assert by_id["dms-status"]["simulated"] is True
-    assert by_id["dms-status"]["value"]["overall"] == "Unknown"
-    assert by_id["pending-changes"]["state"] == "verfügbar"
+    assert by_id["dms-status"]["value"]["overall"] == "unknown"
+    assert by_id["pending-changes"]["state"] == "available"
     assert by_id["pending-changes"]["simulated"] is False
 
 
@@ -280,7 +288,6 @@ def test_a_tile_never_reports_the_rspamd_access_as_read_only(admin: Api) -> None
     text = admin.get("/dashboard/tiles").text.casefold()
 
     assert "read-only" not in text
-    assert "nur lesend" not in text
 
 
 def test_a_staged_change_set_is_counted_on_the_pending_tile(admin: Api) -> None:
@@ -317,8 +324,9 @@ def test_the_timeseries_carries_values_gaps_and_the_simulation_mark() -> None:
     assert answer.status_code == HTTPStatus.OK
     assert answer.headers[SIMULATED_HEADER] == "true"
     assert body["simulated"] is True
-    assert body["state"] == "simuliert"
+    assert body["state"] == "simulated"
     assert body["sources"] == ["simulated"]
+    assert body["reason"] == "Sample data from the simulated adapter"
     points = body["points"]
     assert len(points) == HOURS_24
     complete = [p for p in points if not p["gap"]]
@@ -355,7 +363,7 @@ def test_without_a_proven_capability_the_series_is_unavailable_with_a_reason_and
 
     body = api.get("/metrics/timeseries?metric=spam.scanned").json()
 
-    assert body["state"] == "nicht verfügbar"
+    assert body["state"] == "unavailable"
     assert body["reason"]
     assert body["points"] == []
     assert body["simulated"] is False
@@ -371,3 +379,33 @@ def test_unknown_metric_and_range_are_refused_with_422() -> None:
 
 def test_the_timeseries_needs_a_signed_in_caller(world: ApiWorld) -> None:
     assert world.client().get("/metrics/timeseries?metric=spam.scanned").status_code == HTTPStatus.UNAUTHORIZED
+
+
+def test_the_queue_tile_shows_the_total_and_deferred_count_of_a_known_queue(admin: Api, world: ApiWorld) -> None:
+    world.adapter.state.queue = (7, 4, 2, 1)
+
+    tile = tiles(admin)["queue"]
+
+    assert tile["state"] == "simulated"
+    assert tile["value"]["state"] == "known"
+    assert (tile["value"]["total"], tile["value"]["deferred"]) == (7, 4)
+    assert set(tile["value"]) == {"state", "reason", "total", "deferred", "measured_at"}
+
+
+def test_the_queue_tile_shows_zero_only_for_a_complete_empty_reading(admin: Api, world: ApiWorld) -> None:
+    world.adapter.state.queue = (0, 0, 0, 0)
+
+    value = tiles(admin)["queue"]["value"]
+
+    assert value["state"] == "zero"
+    assert (value["total"], value["deferred"]) == (0, 0)
+
+
+def test_an_unreadable_queue_is_unknown_on_the_tile_never_zero(admin: Api, world: ApiWorld) -> None:
+    world.adapter.state.queue = None
+
+    value = tiles(admin)["queue"]["value"]
+
+    assert value["state"] == "unknown"
+    assert value["reason"]
+    assert (value["total"], value["deferred"]) == (None, None)

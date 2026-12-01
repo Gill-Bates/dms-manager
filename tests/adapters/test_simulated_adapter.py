@@ -170,16 +170,16 @@ def test_values_without_a_proven_back_translation_are_unknown() -> None:
 
 def test_a_deployment_export_changes_the_declared_environment_but_not_the_running_one() -> None:
     adapter = SimulatedDmsAdapter()
-    result = change(adapter, "export-deployment", settings={"spam.greylisting.enabled": False})
+    result = change(adapter, "export-deployment", settings={"spam.greylisting.enabled": True})
     assert result.status is OperationStatus.SUCCEEDED
     assert result.data.reference.startswith("simulated-export-")
-    assert adapter.state.env["RSPAMD_GREYLISTING"] == "0"
-    assert adapter.state.running_env["RSPAMD_GREYLISTING"] == "1"
-    running = {v.key: v for v in read(adapter, "read-deployment-state").data}
-    assert running["spam.greylisting.enabled"].value is True
-    adapter.simulate_recreate()
+    assert adapter.state.env["RSPAMD_GREYLISTING"] == "1"
+    assert adapter.state.running_env["RSPAMD_GREYLISTING"] == "0"
     running = {v.key: v for v in read(adapter, "read-deployment-state").data}
     assert running["spam.greylisting.enabled"].value is False
+    adapter.simulate_recreate()
+    running = {v.key: v for v in read(adapter, "read-deployment-state").data}
+    assert running["spam.greylisting.enabled"].value is True
     status = {s.service: s.state for s in read(adapter, "read-service-status").data}
     assert status["rspamd"] == "active"
     assert status["opendkim"] == "inactive"
@@ -190,7 +190,9 @@ def test_a_deployment_export_rejects_unmanaged_and_wrongly_classified_settings_a
     before = adapter.state.snapshot()
     unmanaged = change(adapter, "export-deployment", settings={"unknown.key": True})
     runtime = change(adapter, "export-deployment", settings={"mailbox.a@example.org.quota": 5})
-    broken = change(adapter, "export-deployment", settings={"services.rspamd.enabled": False})
+    broken = change(
+        adapter, "export-deployment", settings={"services.rspamd.enabled": False, "spam.greylisting.enabled": True}
+    )
     assert unmanaged.functional_error == "setting_not_managed"
     assert runtime.functional_error == "setting_not_managed"
     assert broken.functional_error == "dependency_violated"
@@ -201,7 +203,7 @@ def test_a_configuration_change_by_an_external_writer_changes_the_fingerprint() 
     adapter = SimulatedDmsAdapter()
     baseline = adapter.fingerprint()
     assert read(adapter, "detect-config-change", baseline_fingerprint=baseline).data.changed is False
-    adapter.state.env["RSPAMD_GREYLISTING"] = "0"
+    adapter.state.env["RSPAMD_GREYLISTING"] = "1"
     assert read(adapter, "detect-config-change", baseline_fingerprint=baseline).data.changed is True
 
 

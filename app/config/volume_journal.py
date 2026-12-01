@@ -4,7 +4,8 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Konfigurations_Snapshot journal of the managed volume (Requirement 14.5, 43.10).
+"""Configuration snapshot journal of the managed volume (Requirement 14.5, 43.10).
+
 Every write stores the previous content under the file name; content of a secret file is stored
 encrypted and never without a key. A second row ``<file>@after`` carries the hash of the written
 content, so a new process can tell what the last manager write left behind.

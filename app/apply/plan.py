@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.adapters.contract import operation
+from app.adapters.contract import OPERATION_EXPORT_DEPLOYMENT, operation
 from app.apply.deployment_export import export_settings
 from app.apply.model import ApplyError, ExecutionPlan, PlanStep
 from app.db.sqlite.repositories import Record
@@ -38,11 +38,11 @@ from app.settings.registry import (
     SettingsRegistry,
 )
 
-RECREATE_COMPONENT = "DMS_Container (Neuerstellung)"
-NOTE_NO_ROLLBACK = "Ein Apply ist kein Transactional_Apply und bietet kein garantiertes Rollback."
-NOTE_SIMULATED = "Simulation: der Apply ändert nur den simulierten DMS_Adapter, kein reales DMS."
-RISK_NO_DMS_BACKUP = "kein verifiziertes DMS_Backup vorhanden"
-RISK_COVERAGE = "die vollständige Wiederherstellungsabdeckung ist nicht nachgewiesen"
+RECREATE_COMPONENT = "DMS container (recreation)"
+NOTE_NO_ROLLBACK = "An apply is not a transactional apply and offers no guaranteed rollback."
+NOTE_SIMULATED = "Simulation: the apply changes only the simulated DMS adapter, no real DMS."
+RISK_NO_DMS_BACKUP = "no verified DMS backup available"
+RISK_COVERAGE = "full recovery coverage is not verified"
 
 _RANK_ALIAS_REMOVE = 0
 _RANK_MAILBOX_DELETE = 1
@@ -106,7 +106,7 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
         )
         for index, draft in enumerate(drafts)
     ]
-    recreate = any(step.operation == "export-deployment" for step in steps)
+    recreate = any(step.operation == OPERATION_EXPORT_DEPLOYMENT for step in steps)
     classes = sorted({step.apply_class for step in steps})
     risk: list[str] = []
     if recreate:
@@ -186,7 +186,7 @@ def _alias_draft(item: Record, placeholders: Mapping[str, str], *, regex: bool) 
             [item["logical_key"]],
             identity,
             expected={item["logical_key"]: []},
-            components=["Aliase"],
+            components=["Aliases"],
         )
     safe = _safe_compensation("set-alias")
     return _Draft(
@@ -196,7 +196,7 @@ def _alias_draft(item: Record, placeholders: Mapping[str, str], *, regex: bool) 
         [item["logical_key"]],
         {**identity, "targets": targets},
         expected={item["logical_key"]: targets},
-        components=["Aliase"],
+        components=["Aliases"],
         compensation=None if safe is None else {**safe, "parameters": identity},
     )
 
@@ -220,7 +220,7 @@ def _mailbox_drafts(address: str, parts: Mapping[str, Record]) -> list[_Draft]:
                 [exists["logical_key"]],
                 {"address": address},
                 expected={exists["logical_key"]: False},
-                components=["Postfächer"],
+                components=["Mailboxes"],
             )
         ]
     if exists is not None:
@@ -243,7 +243,7 @@ def _mailbox_drafts(address: str, parts: Mapping[str, Record]) -> list[_Draft]:
                 parameters,
                 ["password_hash"],
                 expected,
-                ["Postfächer"],
+                ["Mailboxes"],
                 credential_address=address,
             )
         ]
@@ -257,7 +257,7 @@ def _mailbox_drafts(address: str, parts: Mapping[str, Record]) -> list[_Draft]:
                 [password["logical_key"]],
                 {"address": address},
                 ["password_hash"],
-                components=["Passwörter"],
+                components=["Passwords"],
                 credential_address=address,
             )
         )
@@ -283,11 +283,11 @@ def _export_draft(items: list[Record], inputs: PlanInputs) -> _Draft:
     return _Draft(
         _RANK_EXPORT,
         "export",
-        "export-deployment",
+        OPERATION_EXPORT_DEPLOYMENT,
         staged,
         {"settings": settings},
         expected={key: settings[key] for key in staged},
-        components=[RECREATE_COMPONENT, *(f"Dienst {_service_of(key)}" for key in staged)],
+        components=[RECREATE_COMPONENT, *(f"Service {_service_of(key)}" for key in staged)],
         apply_class=ApplyClass.CONTAINER_RECREATE,
     )
 

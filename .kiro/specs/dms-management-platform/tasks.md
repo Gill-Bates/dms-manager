@@ -543,6 +543,7 @@ Die Matrix zeigt Planabdeckung. Die Zuordnung einzelner Kriterien steht an den T
 | 50.1–50.14 | Dashboard-Kacheln und Dashboard-Layout | 2.3, 6.2, 14.1, 14.2, 14.6, 15.1, 15.2, 15.4, 15.6, 15.7, 15.8, 19.2, 22.3 |
 | 51.1–51.12 | Zeitreihen für Dashboard-Diagramme | 1.6, 4.2, 4.3, 14.3, 14.4, 14.5, 14.6, 15.1, 15.4, 15.7, 22.1, 22.2 |
 | 52.1–52.25 | Automatisierte DMS-Erstbereitstellung | 25.1, 25.2, 25.3, 25.4, 25.5, 25.6, 25.7 |
+| 3.1, 3.5, 12.10, 12.11, 27.5, 41.10, 41.14, 42.1, 42.17, 43.23, 45.10, 45.11, 45.13, 52.2, 52.7, 52.11, 52.21–52.23, 52.26, 52.28–52.31 | Zero-Config-Erststart (ADR-004, Variante B) | 27.1 bis 27.15 |
 
 ## Task Dependency Graph
 
@@ -573,3 +574,34 @@ Tasks 2.2 und 2.5 übernehmen die bereits in der Gate-Vorbereitung geprüften Wr
 - [ ] 26.5 Chart.js-Bereichsauswahl auf der Verkehrskachel mit Playwright-Spec (de-DE, en-US)
 - [ ] 26.6 TSDB-Snapshot in Management-Backup, Export/Import und Restore (`MetricStore.snapshot_to` liegt bereit)
 - [ ] 26.7 Dovecot OpenMetrics erst nach Nachweis im DMS-17-Integrationsgate
+
+## Task 27: Zero-Config-Erststart und Onboarding (Anforderungen 3, 12, 27, 41, 42, 43, 45, 52; ADR-004)
+Quelle: `.agents/tasks/zero-config-first-start.md`; Entscheidung Variante B vom 2026-11-29 (`.agents/reports/zero-config-first-start-decision.md`); ADR `.agents/reference/adr-004-zero-config-first-start.md`. Der Entrypoint-Override entfällt. Die Häkchen geben den im Statusbericht `.agents/reports/zero-config-first-start-status.md` belegten Stand wieder; ein Häkchen belegt keinen Integrationslauf gegen das echte DMS.
+- [x] 27.1 Phase A: Bestandsaufnahme, Abweichungsmatrix, Variantenvergleich, ADR-Entwurf und Freigabe-Gate (D1 bis D9)
+  - _Requirements: 3.1, 3.5, 12.10, 12.11, 52.3_
+- [x] 27.2 Schlüsselerzeugung nur bei neuer Installation (`app/provisioning/keys.py`, `tests/provisioning/test_keys.py`)
+  - _Requirements: 27.5, 52.26, 52.30_
+- [x] 27.3 Manager ohne DMS erreichbar: `dms-prepare`, Installationszustand, Profil `dms` (`tests/test_manager_without_dms.py`, `tests/deploy`)
+  - _Requirements: 52.2, 52.21, 52.31_
+- [x] 27.4 Bestandsmigration `tools/migrate-data.sh` mit Dry-Run (`tests/tools/test_migrate_data.py`); Lauf gegen echte Docker-Volumes offen
+  - _Requirements: 52.20, 52.31_
+- [x] 27.5 Startartefakt `dms.env` statt `dms-start.conf`: Adapter-Allowlist, sicheres Schreiben und Lesen, Aktivierungsbefehl, Compose ohne Entrypoint-Override (`tests/provisioning/test_start_artifact.py`, `tests/tools/test_activate_dms.py`)
+  - _Requirements: 3.1, 3.5, 12.10, 12.11, 52.11, 52.28, 52.29_
+- [x] 27.6 Eine führende Konfigurationsverwaltung: Zustandsableitung (`app/services/config_lifecycle.py`)
+  - _Requirements: 41.14, 42.17, 52.23_
+- [x] 27.7 Wizard-Dienst und -GUI: Zustandsautomat, Autorisierung, Validierung, TLS, Profil, Recovery-Paket, Sitzungsschutz (`app/services/onboarding*.py`, `app/web/views/onboarding.py`)
+  - _Requirements: 41.14, 52.7, 52.30, 52.31_
+- [x] 27.8 Bereitschaftsanzeige „Einrichtung erforderlich“ und „Noch nicht produktionsbereit“ (`app/services/readiness.py`)
+  - _Requirements: 52.23_
+- [x] 27.9 Aktivierung und Verifikation über die bestehende Apply-Linie (`app/services/onboarding_activation.py`, `onboarding_verification.py`)
+  - _Requirements: 43.23, 45.11, 42.17_
+- [x] 27.10 Browser-Specs Chromium (`tests/layout/browser/onboarding.spec.mjs`)
+  - _Requirements: 52.31_
+- [ ] 27.11 Browser-Specs Firefox und WebKit
+- [ ] 27.12 Echte `DeploymentProbe` (Container-Umgebung, Digest, SMTP, IMAP, TLS, Postmaster) und Verdrahtung; bis dahin bleibt die Produktionsverifikation „Unbekannt“
+  - _Requirements: 43.23, 45.11_
+- [ ] 27.13 Additive Vertragserweiterung `export-deployment`/`read-deployment-state` (D7) und Capability-Matrix, erst wenn Code sie nutzt und ein echter Gate-Lauf Evidenz liefert
+  - _Requirements: 45.10_
+- [ ] 27.14 Integrationslauf `tools/integration-gate/first-start/run.sh` gegen DMS 17.0.0 (lokal, nicht in GitHub Actions), Migrationslauf mit echten Volumes, Restore nach Migration, vollständige Regression; Auflösung der Erststart-Blockade (`dms.env` auf frischer Installation, `managed/`-Besitzer) laut `.agents/OPEN_TASKS.md`
+  - _Requirements: 52.21, 52.24, 12.11_
+- [ ] 27.15 D9 vorbereiten, nichts veröffentlichen: Distribution des Manager-Images ohne `release_token` beim Betreiber (Lizenz, Verteilung, Geheimnisschutz prüfen)

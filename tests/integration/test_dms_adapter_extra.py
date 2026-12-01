@@ -18,15 +18,10 @@ from typing import Any
 
 import pytest
 from passlib.hash import sha512_crypt
-from test_dms_adapter import DIGEST, LOGIN_A, VERSION, Stack
+from test_dms_adapter import LOGIN_A, Stack, _adapter, _call, _ok
 
-from app.adapters.base import ApplyGrant, OperationCall
-from app.adapters.contract import OperationStatus, Role
-from app.adapters.registry import MANAGED_DIR_ENV, build_real_adapter
-from app.adapters.v17 import DmsAdapterV17
-from app.adapters.version_declaration import HOST_ENV
+from app.adapters.contract import OperationStatus
 from app.db.sqlite.connection import Database
-from app.db.sqlite.repositories import ChangeSetRepository, ConfigSnapshotRepository
 from app.security.crypto import KeyRing
 
 pytestmark = pytest.mark.dms_integration
@@ -44,32 +39,6 @@ UNSUPPORTED_OPERATIONS: dict[str, dict[str, Any]] = {
     "train-spam": {"address": ADDRESS, "verdict": "spam"},
     "delete-queue-entries": {"entry_ids": ["ABC123"]},
 }
-
-
-def _adapter(stack: Stack, database: Database, keyring: KeyRing) -> DmsAdapterV17:
-    environment = {
-        "DMS_MANAGER_DMS_VERSION": VERSION,
-        "DMS_MANAGER_DMS_IMAGE_DIGEST": DIGEST,
-        HOST_ENV: stack.address,
-        MANAGED_DIR_ENV: str(stack.managed),
-    }
-    adapter = build_real_adapter(environment, ConfigSnapshotRepository(database), keyring)
-    assert isinstance(adapter, DmsAdapterV17)
-    return adapter
-
-
-def _call(adapter: DmsAdapterV17, database: Database, name: str, **parameters: Any) -> Any:
-    change_set = ChangeSetRepository(database).create("integration", None)
-    grant = ApplyGrant(change_set_id=change_set, plan_id=f"plan-{change_set}")
-    return adapter.run_operation(
-        OperationCall(operation=name, parameters=parameters, role=Role.ADMINISTRATOR, grant=grant)
-    )
-
-
-def _ok(adapter: DmsAdapterV17, database: Database, name: str, **parameters: Any) -> Any:
-    result = _call(adapter, database, name, **parameters)
-    assert result.status is OperationStatus.SUCCEEDED, result
-    return result.data
 
 
 def _tls() -> ssl.SSLContext:

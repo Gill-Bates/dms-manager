@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 
@@ -101,7 +102,7 @@ def test_the_demo_baseline_is_recorded_apart_from_the_objects(seeded) -> None:
     assert result is not None
     assert services.drift.is_initialized()
     event = services.database.query_all("SELECT target FROM audit_log WHERE action = ?", (ACTION_SEED,))
-    assert [BASELINE_LABEL in row["target"] and "simuliert" in row["target"] for row in event] == [True]
+    assert [BASELINE_LABEL in row["target"] and "(simulated)" in row["target"] for row in event] == [True]
     origins = services.database.query_all("SELECT origin FROM desired_state_snapshots")
     assert [row["origin"] for row in origins] == ["bootstrap"]
 
@@ -173,3 +174,115 @@ def test_prototype_answers_are_marked_simulated() -> None:
     assert answer.status_code == HTTPStatus.OK
     assert answer.headers["x-dms-simulated"] == "true"
     assert len(answer.json()["items"]) >= MIN_MAILBOXES
+
+
+def _fresh_services():
+    services = build_in_memory_services(options=fast_options())
+    services.auth.create_initial_administrator(ADMIN, CREDENTIAL)
+    return services
+
+
+def _break_baseline(services, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_args: object) -> None:
+        message = "baseline unavailable"
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(services.drift, "confirm_initialization", refuse)
+
+
+def test_a_failing_baseline_rolls_the_demo_back_and_a_second_call_completes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services = _fresh_services()
+    with monkeypatch.context() as broken:
+        _break_baseline(services, broken)
+        with pytest.raises(RuntimeError):
+            seed_demo(services, Actor(ADMIN), now=NOW)
+    assert not services.adapter.state.mailboxes
+    assert not services.adapter.state.aliases
+    assert not services.database.query_all("SELECT 1 FROM metric_samples")
+    result = seed_demo(services, Actor(ADMIN), now=NOW)
+    assert result is not None
+    assert services.drift.is_initialized()
+    assert len(services.adapter.state.mailboxes) == result.mailboxes
+
+
+def test_a_demo_left_partial_by_a_crash_is_detected_and_completed(monkeypatch: pytest.MonkeyPatch) -> None:
+    services = _fresh_services()
+    with monkeypatch.context() as crashed:
+        _break_baseline(services, crashed)
+        crashed.setattr("app.db.seed._discard_partial_demo", lambda *_args: None)
+        with pytest.raises(RuntimeError):
+            seed_demo(services, Actor(ADMIN), now=NOW)
+    assert services.adapter.state.mailboxes
+    assert not services.drift.is_initialized()
+    result = seed_demo(services, Actor(ADMIN), now=NOW)
+    reference = _fresh_services()
+    expected = seed_demo(reference, Actor(ADMIN), now=NOW)
+    assert result == expected
+    assert services.adapter.state.mailboxes.keys() == reference.adapter.state.mailboxes.keys()
+    assert services.adapter.state.counters == reference.adapter.state.counters
+    count = "SELECT COUNT(*) AS n FROM metric_samples"
+    assert services.database.query_one(count)["n"] == reference.database.query_one(count)["n"]
+
+
+def test_objects_that_are_not_demo_data_are_never_cleaned_up() -> None:
+    services = _fresh_services()
+    services.adapter.state.mailboxes["owner@real.example"] = {"password_hash": "x", "quota_bytes": None}
+    assert seed_demo(services, Actor(ADMIN), now=NOW) is None
+    assert list(services.adapter.state.mailboxes) == ["owner@real.example"]
+
+
+def _fail_seed_audit(services, patch: pytest.MonkeyPatch) -> None:
+    original = services.audit_log.record
+
+    def record(event):
+        if event.action == ACTION_SEED:
+            message = "audit unavailable"
+            raise RuntimeError(message)
+        return original(event)
+
+    patch.setattr(services.audit_log, "record", record)
+
+
+def _seed_audit_rows(services):
+    return services.database.query_all("SELECT result FROM audit_log WHERE action = ?", (ACTION_SEED,))
+
+
+def test_a_failing_audit_write_leaves_no_baseline_and_a_second_call_writes_one_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services = _fresh_services()
+    with monkeypatch.context() as broken:
+        _fail_seed_audit(services, broken)
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            seed_demo(services, Actor(ADMIN), now=NOW)
+    assert not services.drift.is_initialized()
+    assert not services.database.query_all("SELECT 1 FROM desired_state_snapshots")
+    assert not services.database.query_all("SELECT 1 FROM metric_samples")
+    assert not services.database.query_all("SELECT 1 FROM audit_log WHERE action LIKE 'drift.%'")
+    assert not services.adapter.state.mailboxes
+    assert not services.adapter.state.aliases
+    assert not _seed_audit_rows(services)
+    assert seed_demo(services, Actor(ADMIN), now=NOW) is not None
+    assert services.drift.is_initialized()
+    assert len(_seed_audit_rows(services)) == 1
+
+
+def test_the_seed_audit_entry_is_written_inside_the_transaction_of_the_baseline() -> None:
+    services = _fresh_services()
+    inside: list[bool] = []
+    original = services.audit_log.record
+
+    def record(event):
+        if event.action == ACTION_SEED:
+            # A second BEGIN is refused only while a transaction is open on the connection.
+            with pytest.raises(sqlite3.OperationalError):
+                services.database.execute("BEGIN IMMEDIATE")
+            inside.append(services.drift.is_initialized())
+        return original(event)
+
+    services.audit_log.record = record
+    assert seed_demo(services, Actor(ADMIN), now=NOW) is not None
+    assert inside == [True]
+    assert len(_seed_audit_rows(services)) == 1

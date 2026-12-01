@@ -4,13 +4,19 @@
 <section class="panel" aria-labelledby="{{ setting_id }}-title">
   <h2 id="{{ setting_id }}-title">{{ setting.label|e }}</h2>
   <p class="text-muted">{{ setting.hint|e }}</p>
+  {% set availability = setting.availability %}
+  {% set blocked = availability is not none and availability.status.value == "unsupported" %}
+  {% if availability is not none %}
+  <p id="{{ setting_id }}-availability">{{ ui.status_badge(availability.status.value, "Availability: " ~ availability.status.value) }}
+    {{ availability.reason|e }}</p>
+  {% endif %}
   <p>Last approved: {{ ("Yes" if setting.approved else "No") if setting.approved is not none else "Default" }}
     {% if setting.staged is not none %}· {{ ui.status_badge("pending", "staged: " ~ ("Yes" if setting.staged else "No")) }}{% endif %}</p>
   {% if access.stage and rspamd_state != "inactive" %}
   <form class="form-panel" hx-post="/ui/antispam/settings" hx-target="#view-body" hx-swap="outerHTML" aria-label="{{ setting.label|e }} stage">
     <input type="hidden" name="key" value="{{ setting.key|e }}">
     {{ ui.select_field("New value", "value", [("true", "Enable"), ("false", "Disable")], id_prefix=setting_id) }}
-    <div class="button-row">{{ ui.stage_button(kind="default") }}</div>
+    <div class="button-row">{{ ui.stage_button(kind="default", disabled=blocked, aria_describedby=(setting_id ~ "-availability") if availability is not none else none) }}</div>
   </form>
   {% endif %}
 </section>
@@ -65,7 +71,7 @@
     {{ setting_card(ui, setting, access, rspamd_state) }}
   {% endfor %}
   {% if rspamd_state != "inactive" %}
-    {% if training and training.evidence != "nachgewiesen" %}
+    {% if training and training.evidence != "verified" %}
       {{ ui.unsupported("Bayes training and learning status", "not supported: no integration path has been verified (Evidence: " ~ (training.evidence|ui_text) ~ ")", "unsupported") }}
     {% elif training %}
       {{ ui.unsupported("Bayes training", "The integration path is verified; controls will be added in a later version.", "info") }}

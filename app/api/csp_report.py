@@ -7,8 +7,8 @@
 """Report endpoint of the Report-Only Content-Security-Policy (Requirement 25.8, design C.7).
 
 Browsers post violation reports here without credentials. The endpoint accepts a small body, writes
-one sanitized log line per report (directive, blocked origin, document path; no credentials, query
-strings or script samples) and answers 204. It stores nothing and changes nothing.
+one sanitized log line per report, at most ten per request (directive, blocked origin, document path; no
+credentials, query strings or script samples) and answers 204. It stores nothing and changes nothing.
 """
 
 from __future__ import annotations

@@ -21,11 +21,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.startup import StartupError
+
 HOST_ENV = "DMS_MANAGER_DMS_HOST"
 PORT_ENV = "DMS_MANAGER_IMAP_PORT"
 TLS_HOSTNAME_ENV = "DMS_MANAGER_IMAP_TLS_HOSTNAME"
 CA_FILE_ENV = "DMS_MANAGER_IMAP_CA_FILE"
 DEFAULT_PORT = 993
+MIN_PORT = 1
+MAX_PORT = 65535
 DEFAULT_TIMEOUT = 10.0
 # DMS reloads its account file by polling, so a fresh account may be refused for a short while.
 DEFAULT_SETTLE_SECONDS = 20.0
@@ -55,10 +59,7 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapLoginConfig | Non
     host = environ.get(HOST_ENV, "").strip()
     if not host:
         return None
-    try:
-        port = int(environ.get(PORT_ENV, "").strip() or DEFAULT_PORT)
-    except ValueError:
-        port = DEFAULT_PORT
+    port = _port(environ.get(PORT_ENV, ""))
     ca_file = environ.get(CA_FILE_ENV, "").strip()
     return ImapLoginConfig(
         host,
@@ -66,6 +67,16 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapLoginConfig | Non
         environ.get(TLS_HOSTNAME_ENV, "").strip() or host,
         Path(ca_file) if ca_file else None,
     )
+
+
+def _port(raw: str) -> int:
+    text = raw.strip()
+    if not text:
+        return DEFAULT_PORT
+    if text.isascii() and text.isdigit() and MIN_PORT <= int(text) <= MAX_PORT:
+        return int(text)
+    message = f"{PORT_ENV} must be a TCP port from {MIN_PORT} to {MAX_PORT}"
+    raise StartupError(message)
 
 
 class _GuardedImap(imaplib.IMAP4_SSL):

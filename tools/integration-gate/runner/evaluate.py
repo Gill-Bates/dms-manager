@@ -19,9 +19,9 @@ from pathlib import Path
 
 from runner.report import SCHEMA_VERSION, Evidence, Status
 
-PASSED = "bestanden"
-PASSED_LIMITED = "bestanden mit Einschränkung"
-NOT_PASSED = "nicht bestanden"
+PASSED = "passed"
+PASSED_LIMITED = "passed_with_limitations"
+NOT_PASSED = "not_passed"
 
 # Every listed variant needs its own proof, so a successful variant cannot hide a missing one.
 CENTRAL_CASES: dict[str, tuple[str | None, ...]] = {
@@ -213,7 +213,7 @@ def evaluate(report: dict) -> dict:
         "schema_version": SCHEMA_VERSION,
         "dms_version": version,
         "verdict": verdict,
-        "adr_001": "bestätigbar" if passed else "vorläufig",
+        "adr_001": "confirmable" if passed else "provisional",
         "affected_operations": sorted({f["operation"] for f in affected}, key=int),
         "findings": affected,
         "criteria": criteria,

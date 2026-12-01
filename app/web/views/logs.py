@@ -8,10 +8,12 @@
 
 from __future__ import annotations
 
+from http import HTTPStatus
 from typing import Annotated
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import RedirectResponse, Response
 
 from app.services.dms_views import LOG_CATEGORIES
 from app.web.support import Ctx, page, read_view
@@ -28,13 +30,17 @@ def show(
     category: Annotated[str, Query(max_length=16)] = "smtp",
     q: Annotated[str, Query(max_length=200)] = "",
     page_number: Annotated[int, Query(alias="page", ge=1, le=10000)] = 1,
-) -> HTMLResponse:
+) -> Response:
     chosen = category if category in LOG_CATEGORIES else "smtp"
     result, problem = read_view(
         lambda: ctx.services.views.logs(ctx.actor, chosen, page=page_number, page_size=PAGE_SIZE, contains=q or None)
     )
     status, _ = read_view(lambda: ctx.services.views.logs_status(ctx.actor))
     pages = 1 if result is None else max(1, -(-result.total // PAGE_SIZE))
+    if page_number > pages:
+        # A page beyond the last one would render "0 lines" next to a page count that disagrees.
+        target = urlencode({"category": chosen, "q": q, "page": pages})
+        return RedirectResponse(f"/ui/logs?{target}", status_code=HTTPStatus.SEE_OTHER)
     return page(
         ctx,
         BODY,

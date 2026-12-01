@@ -1,0 +1,17 @@
+/* Mail queue monitoring: layout of the figures; state is told by words and badges, never by card colour. */
+.queue-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  gap: var(--grid-gap);
+  margin: var(--space-4) 0;
+}
+
+
+.queue-summary {
+  margin: var(--space-3) 0;
+}
+
+.queue-measured {
+  margin: var(--space-2) 0;
+  color: var(--color-text-muted);
+}

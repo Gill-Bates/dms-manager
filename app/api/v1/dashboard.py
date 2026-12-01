@@ -18,7 +18,7 @@ router = APIRouter(prefix="/dashboard", tags=["monitoring"], dependencies=[Depen
 
 @router.get("/tiles", summary="State and value of every tile")
 def tiles(services: ServicesDep, actor: ActorDep) -> TileList:
-    """A tile without a proven backend interface is "nicht verfügbar" and has no value."""
+    """A tile without a proven backend interface is "unavailable" and has no value."""
     return TileList(
         items=[
             TileResponse(

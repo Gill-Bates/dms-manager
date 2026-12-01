@@ -104,7 +104,7 @@ def test_the_initial_takeover_creates_a_bootstrap_snapshot_without_touching_dms(
     assert world.adapter.state.snapshot() == before
     assert configuration_calls(world.adapter) == []
     audit = world.database.query_all("SELECT * FROM audit_log WHERE action = 'drift.bootstrap'")
-    assert [(row["actor"], row["result"]) for row in audit] == [("admin", "erfolgreich")]
+    assert [(row["actor"], row["result"]) for row in audit] == [("admin", "success")]
     assert world.drift.is_initialized()
 
 
@@ -266,7 +266,7 @@ def test_adopt_with_a_stale_confirmation_is_refused(initialized: World) -> None:
 def test_adopt_is_refused_while_an_apply_is_running(initialized: World) -> None:
     initialized.database.execute(
         "INSERT INTO change_sets (creator, created_at, updated_at, base_revision, status) "
-        "VALUES ('admin', 'x', 'x', 1, 'in_anwendung')"
+        "VALUES ('admin', 'x', 'x', 1, 'applying')"
     )
     initialized.database.execute(
         "INSERT INTO apply_runs (instance, change_set_id, kind, plan_id, confirmer, state, started_at) "
@@ -312,11 +312,11 @@ def test_restore_desired_state_stages_a_change_set_and_the_regular_apply_execute
     assert sorted(result.staged) == [ALIAS_SALES, QUOTA_ANNA]
     assert initialized.adapter.state.snapshot() == before  # staging changes nothing
     assert configuration_calls(initialized.adapter) == []
-    assert initialized.status(result.change_set_id) == "vorgemerkt"
+    assert initialized.status(result.change_set_id) == "staged"
     _, confirmation = initialized.review(result.change_set_id)
     outcome = initialized.engine.apply(ADMIN, result.change_set_id, confirmation)
 
-    assert outcome.status == "erfolgreich"
+    assert outcome.status == "succeeded"
     assert configuration_calls(initialized.adapter) == ["delete-alias", "set-quota-target"]
     assert initialized.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] is None
     assert (AliasKind.ADDRESS.value, "sales@example.org") not in initialized.adapter.state.aliases

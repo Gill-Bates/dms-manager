@@ -8,7 +8,7 @@ run-name: ci-${{ github.run_number }}
 on:
   push:
     branches:
-      - main
+      - "**"
   pull_request:
     branches:
       - main
@@ -65,6 +65,11 @@ jobs:
           echo "pyproject.toml version: ${version}"
           echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
 
+      # Needs no dependency and no secret; the Python jobs wait for it, so a stale lock stops the run here.
+      - name: Version matches uv.lock and the Compose image tags
+        shell: bash
+        run: python3 tools/check_version_consistency.py
+
   workflows:
     name: Workflow lint (actionlint + shellcheck)
     runs-on: ubuntu-24.04
@@ -103,11 +108,55 @@ jobs:
 
       - name: Run shellcheck on the repository scripts
         shell: bash
-        run: shellcheck -x tools/run-limited.sh tools/integration-gate/run.sh tools/provisioning-integration/run.sh
+        run: shellcheck -x tools/run-limited.sh tools/integration-gate/run.sh
 
       - name: actionlint
         shell: bash
         run: actionlint -color
+
+      - name: Install zizmor
+        env:
+          ZIZMOR_VERSION: "1.33.1"
+          ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/zizmor-${ZIZMOR_VERSION}.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$archive" \
+            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${ZIZMOR_SHA256}  ${archive}" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/zizmor-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/zizmor-bin" zizmor
+
+      # No severity filter; the only exceptions are inline self-repository ignores (actionlint rejects `uses: $/`).
+      - name: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/zizmor-bin/zizmor" --no-progress --format github .
+
+  dockerfile:
+    name: Dockerfile check (BuildKit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same context as the release build; needs no secret, so fork runs get it too.
+      - name: docker build --check
+        shell: bash
+        run: docker build --check -f docker/Dockerfile .
 
   source-scan:
     name: Source secrets + misconfiguration
@@ -126,7 +175,7 @@ jobs:
           persist-credentials: false
 
       - name: Install checksum-verified Trivy
-        uses: ./.github/actions/install-trivy
+        uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       # Vulnerabilities are not scanned here; only authored sources, not installs or vendored assets.
       - name: Trivy source scan
@@ -166,32 +215,66 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
-        with:
-          python-version: "3.14"
+      - name: Set up pinned uv
+        uses: ./.github/actions/setup-uv # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
-      # Only the dev group: Ruff needs neither the project nor its private Git dependencies.
-      - name: Install the dev group
+      # Ruff comes straight from the pin in pyproject.toml; the project resolver would fetch the private libraries.
+      - name: Install the pinned Ruff
+        id: ruff
         shell: bash
-        run: uv sync --locked --only-group dev
-
-      # Fails when pyproject.toml and uv.lock drift apart.
-      - name: Lock file matches pyproject.toml
-        shell: bash
-        run: uv lock --check
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import re, tomllib; deps = tomllib.load(open("pyproject.toml", "rb"))["dependency-groups"]["dev"]; print(next(m.group(1) for d in deps if (m := re.fullmatch(r"ruff==(\S+)", d))))')"
+          uv tool install "ruff==${version}"
+          uv tool dir --bin >> "$GITHUB_PATH"
 
       - name: Ruff check
         shell: bash
-        run: uv run --no-sync ruff check --output-format=github .
+        run: ruff check --output-format=github .
 
       - name: Ruff format check
+        if: ${{ !cancelled() && steps.ruff.outcome == 'success' }}
         shell: bash
-        run: uv run --no-sync ruff format --check --diff .
+        run: ruff format --check --diff .
+
+  # Imports only the standard library and tools/, so fork and Dependabot runs get the pytest form of the gate.
+  # --noconftest skips tests/conftest.py, which imports the private libraries. It is its own job so that the
+  # Ruff job keeps its pinned step order.
+  design-contract:
+    name: Design contract tests (static)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pinned uv
+        uses: ./.github/actions/setup-uv # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
+      - name: Install the pinned pytest
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import re, tomllib; deps = tomllib.load(open("pyproject.toml", "rb"))["dependency-groups"]["dev"]; print(next(m.group(1) for d in deps if (m := re.fullmatch(r"pytest==(\S+)", d))))')"
+          uv tool install "pytest==${version}"
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      - name: Design contract tests
+        shell: bash
+        run: pytest --noconftest -p no:cacheprovider -q tests/layout/test_design_contract.py
 
   tests:
     name: pytest
     # Secrets are not passed to fork PRs or Dependabot runs, and the private libraries need one.
+    needs: manifest
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -207,40 +290,108 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - name: Set up Python and install locked dependencies
+        id: setup
+        uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
-          python-version: "3.14"
+          dependency-group: dev
+          release-token: ${{ secrets.RELEASE_TOKEN }}
 
-      # RELEASE_TOKEN needs read access to Gill-Bates/python-libraries. The credential
-      # helper keeps it out of the URL, the manifest, the lockfile and the log.
-      - name: Install runtime and dev dependencies
+      # The workflow contract tests run this pinned binary against a fixture with a low-severity finding.
+      - name: Install zizmor
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          GIT_TERMINAL_PROMPT: "0"
-          GIT_CONFIG_COUNT: "2"
-          GIT_CONFIG_KEY_0: credential.helper
-          GIT_CONFIG_VALUE_0: ""
-          GIT_CONFIG_KEY_1: credential.helper
-          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
+          ZIZMOR_VERSION: "1.33.1"
+          ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
         shell: bash
         run: |
           set -euo pipefail
-          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
-          uv sync --locked --group dev
-
+          archive="$RUNNER_TEMP/zizmor-${ZIZMOR_VERSION}.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$archive" \
+            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${ZIZMOR_SHA256}  ${archive}" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/zizmor-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/zizmor-bin" zizmor
+          echo "$RUNNER_TEMP/zizmor-bin" >> "$GITHUB_PATH"
       # The tests are independent, so xdist spreads them over the runner cores.
       - name: pytest
         shell: bash
         run: uv run --no-sync pytest -n auto
 
       - name: Contract artifacts match the code
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: uv run --no-sync python tools/check_contracts.py
 
       - name: List runtime dependency licenses
         shell: bash
         run: uv run --no-sync python tools/list_licenses.py
+
+  # Runs the ownership and capability tests that the unprivileged `tests` job skips. Root gets an explicit
+  # minimal environment only; RELEASE_TOKEN and the GitHub token never reach it (the token is used only by
+  # the setup action's sync step, which runs as the runner user).
+  provisioning-root:
+    name: pytest provisioning + deploy (root)
+    needs: manifest
+    if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and install locked dependencies
+        uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+        with:
+          dependency-group: dev
+          release-token: ${{ secrets.RELEASE_TOKEN }}
+
+      # No sudo -E and no secrets; no bytecode or cache files, so root leaves nothing owned by root in the checkout.
+      - name: pytest as root
+        shell: bash
+        run: |
+          set -euo pipefail
+          root_home="$RUNNER_TEMP/root-home"
+          mkdir -p "$root_home"
+          set +e
+          sudo env \
+            "PATH=$PATH" \
+            "HOME=$root_home" \
+            "UV_CACHE_DIR=$root_home/uv-cache" \
+            "TMPDIR=$RUNNER_TEMP" \
+            PYTHONDONTWRITEBYTECODE=1 \
+            uv run --no-sync pytest -p no:cacheprovider tests/provisioning tests/deploy -q -rs 2>&1 \
+            | tee "$RUNNER_TEMP/root-pytest.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          exit "$status"
+
+      # A skipped Docker or image test is no Docker capability proof; the summary says so.
+      - name: Summarize skips
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/root-pytest.log"
+          [ -f "$log" ] || { echo "::warning::No pytest log; the root run did not start"; exit 0; }
+          skipped="$(grep -c '^SKIPPED' "$log" || true)"
+          docker_skips="$(grep -cE '^SKIPPED.*(dms-manager:[0-9.]+ is not available|docker is not installed|docker compose plugin)' "$log" || true)"
+          {
+            echo "### Provisioning and deploy tests as root"
+            echo "skipped tests: ${skipped}"
+            echo "skipped because Docker or the local manager image is unavailable: ${docker_skips}"
+            if [ "$docker_skips" -gt 0 ]; then
+              echo "Docker capability evidence: NOT proven by this job (the image is not built here)."
+            fi
+            grep '^SKIPPED' "$log" || true
+          } >> "$GITHUB_STEP_SUMMARY"
 
   frontend:
     name: ESLint + Stylelint + node:test
@@ -276,9 +427,33 @@ jobs:
         shell: bash
         run: npm test
 
+      # Stdlib only, no token and no server, so fork and Dependabot runs are gated too; it reports even when lint failed.
+      - name: Design contract (static gate)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python3 tools/check_design_contract.py
+
+      # Informational: shows per rule ID what is specified, implemented and verified; unknown stays unknown.
+      - name: Design contract rule status
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo '### Design contract rule status'
+            python3 tools/check_design_contract.py --rule-status markdown
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # No CI path may regenerate reference images; the update stays a deliberate local command.
+      - name: Visual references are never updated by CI
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python3 tools/check_visual_baselines.py
+
   e2e:
-    name: Playwright (${{ matrix.browser }})
+    name: Playwright (${{ matrix.browser }}, ${{ matrix.suite }}, shard ${{ matrix.shard }}/2)
     # The test server runs the application, whose private libraries need RELEASE_TOKEN.
+    needs: manifest
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -286,8 +461,15 @@ jobs:
       fail-fast: false
       matrix:
         browser: [chromium, firefox, webkit]
+        suite: [functional, responsive]
+        shard: [1, 2]
+    # Every job runs on its own runner with its own test server and in-memory demo state, so none sees another one's changes.
+    # playwright.config.mjs takes the worker count from DMS_MANAGER_SUITE; the CI runs without the local limits of tools/run-limited.sh.
     env:
       DMS_MANAGER_BROWSERS: ${{ matrix.browser }}
+      DMS_MANAGER_SUITE: ${{ matrix.suite }}
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_TOTAL: "2"
     steps:
       - name: Point temp variables at the job temp directory
         shell: bash
@@ -298,29 +480,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - name: Set up Python and install locked dependencies
+        uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
-          python-version: "3.14"
+          dependency-group: runtime
+          release-token: ${{ secrets.RELEASE_TOKEN }}
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
           cache: npm
-      - name: Install runtime dependencies
-        env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          GIT_TERMINAL_PROMPT: "0"
-          GIT_CONFIG_COUNT: "2"
-          GIT_CONFIG_KEY_0: credential.helper
-          GIT_CONFIG_VALUE_0: ""
-          GIT_CONFIG_KEY_1: credential.helper
-          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
-        shell: bash
-        run: |
-          set -euo pipefail
-          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
-          uv sync --locked --no-dev
       - name: Install tooling
         shell: bash
         run: npm ci --ignore-scripts
@@ -337,24 +506,85 @@ jobs:
       - name: Install ${{ matrix.browser }}
         shell: bash
         run: npx playwright install --with-deps "$DMS_MANAGER_BROWSERS"
-      # The specs start the prototype (simulated adapter) through playwright.config.mjs.
+      # The specs start the prototype (simulated adapter) through playwright.config.mjs; tools/browser_matrix.py decides which
+      # specs form a suite and that the Chromium-only visual layer stays off the other engines. The gate below enforces both.
       - name: Playwright specs
+        id: specs
         shell: bash
-        run: npx playwright test
+        run: |
+          set -euo pipefail
+          filters=$(python3 tools/browser_shards.py --spec-args "$DMS_MANAGER_SUITE" --browser "$DMS_MANAGER_BROWSERS" --spec-root tests/layout/browser --hold-unreleased)
+          mapfile -t specs <<< "$filters"
+          npx playwright test "--shard=${SHARD_INDEX}/${SHARD_TOTAL}" "${specs[@]}"
+      # A missing report is an error once the specs ran; after a failed setup nothing ran and nothing is expected.
       - name: Upload Playwright report and traces
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.specs.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: playwright-${{ matrix.browser }}
+          name: playwright-${{ matrix.browser }}-${{ matrix.suite }}-shard-${{ matrix.shard }}-of-2
           path: |
             playwright-report/
             test-results/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7
+  # Passes only when every required engine and shard succeeded and delivered its result artifact.
+  e2e-gate:
+    name: Playwright gate
+    needs: e2e
+    if: ${{ always() && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every Playwright shard to succeed
+        env:
+          E2E_RESULT: ${{ needs.e2e.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$E2E_RESULT" == "success" ]] || { echo "::error::Playwright shards finished with result: $E2E_RESULT"; exit 1; }
+      # The reports are read even when a job failed, so the gate names every failed or missing combination.
+      - name: Check out repository
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download shard results
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: playwright-*-shard-*-of-2
+          path: ${{ runner.temp }}/shard-results
+      - name: Verify every shard result
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/browser_shards.py "$RUNNER_TEMP/shard-results" \
+            --browser chromium --browser firefox --browser webkit --shards 2 \
+            --suite functional --suite responsive \
+            --spec-root tests/layout/browser \
+            --layer design-contract=chromium,firefox,webkit \
+            --layer visual=chromium \
+            --hold-unreleased
+      # Not a pass and not an exception: without the release marker the visual layer is neither run nor required.
+      - name: Record the visual layer state
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          state=$(python3 tools/browser_shards.py --visual-state)
+          echo "Visual regression layer: ${state}" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Visual regression layer::${state}"
+      # Only the executed tests count: the 12 browser, suite and shard jobs and the 96 responsive cases of DMS-GATE-004.
+      - name: Prove every browser, suite and viewport combination ran
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python3 tools/browser_coverage.py "$RUNNER_TEMP/shard-results" --shards 2 --summary "$GITHUB_STEP_SUMMARY"
   # Real-image tests of the DMS adapter (Gate 17.0.0 passed). The tests mount the managed directory with
   # nosymfollow (model M2b), which needs root: the runner user has passwordless sudo.
   dms-integration:
     name: DMS integration
+    needs: manifest
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -368,24 +598,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - name: Set up Python and install locked dependencies
+        uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
-          python-version: "3.14"
-      - name: Install runtime and dev dependencies
-        env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          GIT_TERMINAL_PROMPT: "0"
-          GIT_CONFIG_COUNT: "2"
-          GIT_CONFIG_KEY_0: credential.helper
-          GIT_CONFIG_VALUE_0: ""
-          GIT_CONFIG_KEY_1: credential.helper
-          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
-        shell: bash
-        run: |
-          set -euo pipefail
-          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
-          uv sync --locked --group dev
+          dependency-group: dev
+          release-token: ${{ secrets.RELEASE_TOKEN }}
       - name: Adapter tests against the official DMS image
         shell: bash
         run: uv run --no-sync pytest -m dms_integration tests/integration --ignore=tests/integration/test_dms_backup_restore.py
@@ -393,6 +610,7 @@ jobs:
   # Restores a DMS_Backup into a separate throwaway DMS container (Gate 17.0.0 passed).
   dms-backup-restore:
     name: DMS_Backup restore
+    needs: manifest
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -406,62 +624,58 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - name: Set up Python and install locked dependencies
+        uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
-          python-version: "3.14"
-      - name: Install runtime and dev dependencies
-        env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          GIT_TERMINAL_PROMPT: "0"
-          GIT_CONFIG_COUNT: "2"
-          GIT_CONFIG_KEY_0: credential.helper
-          GIT_CONFIG_VALUE_0: ""
-          GIT_CONFIG_KEY_1: credential.helper
-          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
-        shell: bash
-        run: |
-          set -euo pipefail
-          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
-          uv sync --locked --group dev
+          dependency-group: dev
+          release-token: ${{ secrets.RELEASE_TOKEN }}
       - name: Back up and restore against the official DMS image
         shell: bash
         run: uv run --no-sync pytest -m dms_integration tests/integration/test_dms_backup_restore.py
-  # Opt-in: pulls the official DMS image and starts it once. Set the repository variable
-  # DMS_PROVISIONING_IT to 'true' to run it; it never touches a gate or production volume.
-  provisioning-integration:
-    name: First provisioning against DMS
-    if: ${{ vars.DMS_PROVISIONING_IT == 'true' && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+  # Names what ran. Fork and Dependabot runs get no RELEASE_TOKEN, so their token-dependent jobs are
+  # skipped; that run is reported as a partial check, never as the full acceptance.
+  coverage:
+    name: Check coverage
+    needs: [manifest, workflows, dockerfile, source-scan, lint, design-contract, tests, provisioning-root, frontend, e2e-gate, dms-integration, dms-backup-restore]
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Check out repository
+        if: ${{ needs.e2e-gate.result == 'skipped' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
-        with:
-          python-version: "3.14"
-      - name: Install runtime and dev dependencies
+      - name: Report executed and skipped checks
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          GIT_TERMINAL_PROMPT: "0"
-          GIT_CONFIG_COUNT: "2"
-          GIT_CONFIG_KEY_0: credential.helper
-          GIT_CONFIG_VALUE_0: ""
-          GIT_CONFIG_KEY_1: credential.helper
-          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          TOKEN_SCOPE: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' && 'full' || 'token-free' }}
         shell: bash
         run: |
           set -euo pipefail
-          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
-          uv sync --locked --group dev
-      - name: Provisioning integration
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          scope = os.environ["TOKEN_SCOPE"]
+          lines = [f"## Check coverage ({scope} run)", "", "| Job | Result |", "| --- | --- |"]
+          lines += [f"| {job} | {data['result']} |" for job, data in sorted(needs.items())]
+          failed = [j for j, d in needs.items() if d["result"] in ("failure", "cancelled")]
+          skipped = [j for j, d in needs.items() if d["result"] == "skipped"]
+          token_dependent = {"tests", "provisioning-root", "e2e-gate", "dms-integration", "dms-backup-restore"}
+          partial = [j for j in skipped if scope != "full" and j in token_dependent]
+          failed += [j for j in skipped if j not in partial]
+          if partial:
+              lines += ["", "Not executed without the private-library token: " + ", ".join(sorted(partial)) + ".",
+                        "This is a partial check, not a full acceptance."]
+              print("::warning::Partial check: token-dependent jobs were not executed: " + ", ".join(sorted(partial)))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(lines) + "\n")
+          if failed:
+              print("::error::Required jobs did not succeed: " + ", ".join(sorted(failed)))
+              sys.exit(1)
+          PY
+      # A skipped browser gate ran nothing: name what is incomplete, so the partial check is not read as a pass.
+      - name: Name the browser combinations that were not executed
+        if: ${{ !cancelled() && needs.e2e-gate.result == 'skipped' }}
         shell: bash
-        run: tools/provisioning-integration/run.sh
+        run: python3 tools/browser_coverage.py --incomplete --shards 2 --summary "$GITHUB_STEP_SUMMARY"

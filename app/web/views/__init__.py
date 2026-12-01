@@ -19,6 +19,7 @@ from app.web.views import (
     domains,
     logs,
     mailboxes,
+    onboarding,
     queue,
     session,
     system,
@@ -39,6 +40,7 @@ def build_router() -> APIRouter:
         system,
         administration,
         changes,
+        onboarding,
     ):
         router.include_router(module.router)
     return router

@@ -27,6 +27,7 @@ from app.api.v1.models import (
     StagePassword,
 )
 from app.apply.model import ApplyConfirmation, ApplyOutcome, AwaitingView, ReviewPackage
+from app.services.setting_status import SettingStatus
 from app.services.staging import (
     PERMISSION_APPLY,
     ChangeItemView,
@@ -90,7 +91,7 @@ def discard_change(change_set_id: int, item_id: int, services: ServicesDep, acto
 
 @router.delete("/change-sets/{change_set_id}", summary="Discard a whole Change_Set")
 def discard(change_set_id: int, services: ServicesDep, actor: ActorDep) -> ChangeSetView:
-    """The Change_Set becomes "verworfen"; DMS and the Desired_State stay as they are."""
+    """The Change_Set becomes "discarded"; DMS and the Desired_State stay as they are."""
     return services.staging.discard_change_set(actor, change_set_id)
 
 
@@ -115,6 +116,12 @@ def conflicts(change_set_id: int, services: ServicesDep, actor: ActorDep) -> lis
 def rebase(change_set_id: int, services: ServicesDep, actor: ActorDep) -> ChangeSetView:
     """Move the Change_Set to the latest Desired_State revision after the conflict was resolved."""
     return services.staging.rebase_change_set(actor, change_set_id)
+
+
+@router.get("/settings/status", summary="Availability of every managed setting")
+def settings_status(services: ServicesDep, actor: ActorDep) -> list[SettingStatus]:
+    """Per setting: available, restricted, unsupported or unknown, with reason; the preflight stays binding."""
+    return services.setting_statuses(actor)
 
 
 @router.get("/settings/{key}/states", summary="States of one setting")
