@@ -43,9 +43,10 @@
   <section class="panel" aria-labelledby="stats-title">
     <h2 id="stats-title">Rspamd statistics</h2>
     {% if rspamd_state == "unknown" %}<p>Service status: {{ ui.status_badge("unknown") }}</p>{% endif %}
-    <div class="tile-chart" data-chart data-chart-totals data-chart-url="/api/v1/metrics/timeseries" data-chart-range="30d" data-chart-tile="antispam-statistics" data-chart-metrics="spam.scanned,spam.action.reject,spam.action.soft_reject,spam.action.rewrite_subject,spam.action.add_header,spam.action.greylist,spam.action.no_action" data-chart-labels="Scanned messages,Action reject,Action soft reject,Action rewrite subject,Action add header,Action greylist,Action no action">
-      <p class="tile-caption">Messages per hour, last 30 days.</p>
-      <div class="tile-chart-frame"><canvas id="chart-antispam-statistics" role="img" aria-label="Rspamd statistics: scanned messages and actions per hour over the last 30 days"></canvas></div>
+    <div class="tile-chart" data-chart data-chart-totals data-chart-url="/api/v1/metrics/timeseries" data-chart-range="{{ history_range }}" data-chart-tile="antispam-statistics" data-chart-metrics="spam.scanned,spam.action.reject,spam.action.soft_reject,spam.action.rewrite_subject,spam.action.add_header,spam.action.greylist,spam.action.no_action" data-chart-labels="Scanned messages,Action reject,Action soft reject,Action rewrite subject,Action add header,Action greylist,Action no action">
+      {% set span = "per hour, last 30 days" if history_range == "30d" else "per 5 minutes, last 24 hours" %}
+      <p class="tile-caption">Messages {{ span }}.{% if history_range != "30d" %} The 30-day history is kept only while a mail server is connected.{% endif %}</p>
+      <div class="tile-chart-frame"><canvas id="chart-antispam-statistics" role="img" aria-label="Rspamd statistics: scanned messages and actions {{ span }}"></canvas></div>
       <p class="tile-caption" data-chart-summary role="status">Loading data.</p>
     </div>
   </section>

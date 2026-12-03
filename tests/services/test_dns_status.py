@@ -31,16 +31,16 @@ def _item(record: str, status: CheckStatus) -> DnsCheckItem:
 @pytest.mark.parametrize(
     ("status", "kind"),
     [
-        (CheckStatus.CORRECT, "ok"),
-        (CheckStatus.DIVERGENT, "deviating"),
+        (CheckStatus.CORRECT, "correct"),
+        (CheckStatus.DIVERGENT, "mismatch"),
         (CheckStatus.MISSING, "missing"),
         (CheckStatus.TIMEOUT, "unknown"),
         (CheckStatus.UNAVAILABLE, "unknown"),
     ],
 )
 def test_only_a_found_record_maps_to_ok(status: CheckStatus, kind: str) -> None:
-    assert display_status(_item("SPF", status))[0] == kind
-    assert display_status(None)[0] == "unknown"
+    assert display_status(_item("SPF", status)) == kind
+    assert display_status(None) == "unknown"
 
 
 def test_cache_serves_stored_spf_and_dkim_and_expires() -> None:

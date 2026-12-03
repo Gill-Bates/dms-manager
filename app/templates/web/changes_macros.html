@@ -15,5 +15,5 @@
 {% endmacro %}
 {#- The button that checks one change set. A plain plan is applied by the same request; any other plan and its single confirmation arrive in #changes-review. No client timeout: it would cut off a running apply. -#}
 {% macro review_button(change_set_id, label, kind, trigger=False) %}
-  {{ ui.button(label, kind=kind, pending_label="Checking changes…", data_request_notice=True, data_review_trigger=trigger or None, hx_post="/ui/changes/" ~ change_set_id ~ "/prepare", hx_target="#changes-review", hx_swap="outerHTML show:top", hx_disabled_elt="this", hx_sync="this:drop") }}
+  {{ ui.button(label, kind=kind, pending_label="Checking changes…", data_request_notice=True, data_focus_result=True, data_review_trigger=trigger or None, hx_post="/ui/changes/" ~ change_set_id ~ "/prepare", hx_target="#changes-review", hx_swap="outerHTML show:top", hx_disabled_elt="this", hx_sync="this:drop") }}
 {% endmacro %}

@@ -383,7 +383,8 @@ def test_a_removal_is_shown_with_exactly_one_confirmation_and_nothing_is_applied
     browser = Browser(world)
     browser.take_over()
     assert browser.post("/ui/mailboxes/remove", address=ANNA, confirm_address=ANNA).status_code == HTTPStatus.OK
-    assert "data-review-trigger" in browser.get("/ui/changes").text
+    cart = browser.get("/ui/changes").text
+    assert "data-review-trigger" in cart and "data-focus-result" in cart
     prepared = browser.post("/ui/changes/1/prepare")
     assert prepared.status_code == HTTPStatus.OK
     assert "HX-Push-Url" not in prepared.headers and "HX-Retarget" not in prepared.headers

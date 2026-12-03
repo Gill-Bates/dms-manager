@@ -109,7 +109,7 @@ def test_domain_list_shows_every_domain_and_queries_dkim_for_the_first_hundred_o
     assert queried == sorted(queried)
     for index in range(count):
         assert f"d{index:03d}.org" in page
-    assert page.count('<span class="text-muted">not queried</span>') == count - domains.MAX_DKIM_LOOKUPS
+    assert page.count("data-dkim-not-read") == count - domains.MAX_DKIM_LOOKUPS
 
 
 def _inventory_down() -> object:

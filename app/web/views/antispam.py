@@ -48,7 +48,9 @@ def _context(ctx: Ctx) -> dict[str, Any]:
                 "availability": availability.get(key),
             }
         )
-    context: dict[str, Any] = {"rspamd_state": state, "settings": settings}
+    # Without the metric store the time-series API serves only 24 h, so the chart asks for no longer range.
+    history = "30d" if ctx.services.metric_store is not None else "24h"
+    context: dict[str, Any] = {"rspamd_state": state, "settings": settings, "history_range": history}
     if state == "inactive":
         return context
     context["filter_problem"] = read_view(lambda: ctx.services.views.filter_rules(ctx.actor))[1]

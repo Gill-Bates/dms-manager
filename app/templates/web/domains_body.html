@@ -35,9 +35,9 @@
   {% call ui.grid(["Domain", "DKIM", "SPF", "Change", "Actions"], "Managed domains", empty=(not rows and not created), empty_message="No domains.") %}
     {% for row in rows %}
     <tr>
-      <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} {{ ui.status_badge("pending") }} <span class="text-muted">not yet effective in DMS</span>{% endif %}</th>
-      <td>Key {% if row.dkim_not_queried %}{{ ui.status_badge("unknown") }} <span class="text-muted">not queried</span>{% elif row.dkim %}{% set dkim_key = {"present": "ok", "absent": "missing"}.get(row.dkim, "unknown") %}{{ ui.status_badge(dkim_key) }}{% if dkim_key == "unknown" %} <span class="text-muted">{{ row.dkim|e }}</span>{% endif %}{% else %}{{ ui.status_badge("unsupported") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}{% if not row.not_in_dms %}<br>DNS {{ ui.status_badge(row.dkim_dns[0]) }}{% if row.dkim_dns[0] == "unknown" %} <span class="text-muted">{{ row.dkim_dns[1]|e }}</span>{% endif %}{% endif %}</td>
-      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}DNS {{ ui.status_badge(row.spf_dns[0]) }}{% if row.spf_dns[0] == "unknown" %} <span class="text-muted">{{ row.spf_dns[1]|e }}</span>{% endif %}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
+      <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} <span class="text-muted">Not yet effective in DMS</span> {{ ui.status_badge("pending") }}{% endif %}</th>
+      <td>Key {% if row.dkim_not_queried %}<span title="The DKIM key of this domain was not read; the list reads a limited number of domains." data-dkim-not-read>{{ ui.status_badge("unknown") }}</span>{% elif row.dkim %}{{ ui.status_badge({"present": "correct", "absent": "missing"}.get(row.dkim, "unknown")) }}{% else %}{{ ui.status_badge(row.dkim_problem or "unknown") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}{% if not row.not_in_dms %}<br>DNS {{ ui.status_badge(row.dkim_dns) }}{% endif %}</td>
+      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}DNS {{ ui.status_badge(row.spf_dns) }}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
       <td>{% if row.removal_staged %}Removal {{ ui.status_badge("staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
       <td>
         {% if access.stage and not row.removal_staged %}

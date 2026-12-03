@@ -48,19 +48,19 @@ class DnsDomainStatus:
     dmarc: DnsCheckItem | None = None
 
 
-def display_status(item: DnsCheckItem | None) -> tuple[str, str]:
-    """Return the badge kind and label; a timeout or unavailable lookup is Unknown, never a pass."""
+def display_status(item: DnsCheckItem | None) -> str:
+    """Return the status key of a cached lookup; a timeout or unavailable lookup is unknown, never a pass."""
     if item is None:
-        return "unknown", "not checked"
+        return "unknown"
     match item.status:
         case CheckStatus.CORRECT:
-            return "ok", "DNS record found"
+            return "correct"
         case CheckStatus.DIVERGENT:
-            return "deviating", "mismatch"
+            return "mismatch"
         case CheckStatus.MISSING:
-            return "missing", "missing"
+            return "missing"
         case _:
-            return "unknown", "unknown"
+            return "unknown"
 
 
 class DnsStatusCache:

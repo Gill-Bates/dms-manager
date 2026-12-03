@@ -79,9 +79,9 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     rows = []
     for index, name in enumerate(names):
         looked_up = index < MAX_DKIM_LOOKUPS
-        dkim = None
+        dkim = dkim_problem = None
         if looked_up:
-            dkim, _ = read_view(lambda name=name: ctx.services.views.dkim_status(ctx.actor, name))
+            dkim, dkim_problem = read_view(lambda name=name: ctx.services.views.dkim_status(ctx.actor, name))
         cached = DNS_CACHE.get(name)
         rows.append(
             {
@@ -92,6 +92,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
                 "dkim": None if dkim is None else dkim.data.state.value,
                 "selector": None if dkim is None else dkim.data.selector,
                 "dkim_not_queried": not looked_up,
+                "dkim_problem": None if dkim_problem is None else dkim_problem.state,
                 "removal_staged": _removal_staged(staged, name),
             }
         )

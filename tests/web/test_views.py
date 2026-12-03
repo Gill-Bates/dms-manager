@@ -367,6 +367,20 @@ def test_antispam_states_when_rspamd_is_disabled(world: ApiWorld) -> None:
     assert 'id="stats-title"' not in page
 
 
+def test_the_antispam_chart_asks_only_for_ranges_the_timeseries_api_serves(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    browser = Browser(world)
+    page = browser.get("/ui/antispam").text
+    chart = re.search(r'<div class="tile-chart"[^>]*data-chart-tile="antispam-statistics"[^>]*>', page)
+    assert chart is not None
+    range_ = re.search(r'data-chart-range="([^"]+)"', chart.group(0))
+    metrics = re.search(r'data-chart-metrics="([^"]+)"', chart.group(0))
+    assert range_ is not None and metrics is not None
+    for metric in metrics.group(1).split(","):
+        answer = browser.get(f"/api/v1/metrics/timeseries?metric={metric}&range={range_.group(1)}")
+        assert answer.status_code == HTTPStatus.OK, (metric, range_.group(1), answer.text)
+
+
 def test_antispam_lists_unsupported_functions_with_reason(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "active"
     page = Browser(world).get("/ui/antispam").text

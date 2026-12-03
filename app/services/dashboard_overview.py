@@ -400,7 +400,7 @@ def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
 def _gaps(tiles: Mapping[str, TileView], traffic: TrafficSummary | None, *, state: OperatingState) -> tuple[Gap, ...]:
     gaps: list[Gap] = []
     if _services(tiles) is None:
-        gaps.append(Gap("services", "Service status: Unreadable", _SERVICES))
+        gaps.append(Gap("services", "Service status: Unknown", _SERVICES))
     elif state is OperatingState.PARTIALLY_VERIFIED:
         gaps.append(Gap("services", "Core checks: not all confirmed by a current check", _SERVICES))
     queue = _allowed_value(tiles, "queue")

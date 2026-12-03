@@ -322,7 +322,7 @@ def test_a_service_status_that_could_not_be_read_has_no_core_checks_and_an_unkno
     assert overview.state is OperatingState.PARTIALLY_VERIFIED
     assert system_figures(overview)["Core checks"] is None
     assert card(overview, "system").quality is DataQuality.UNKNOWN
-    assert next(gap.text for gap in overview.gaps if gap.code == "services") == "Service status: Unreadable"
+    assert next(gap.text for gap in overview.gaps if gap.code == "services") == "Service status: Unknown"
 
 
 @pytest.mark.parametrize(
