@@ -50,6 +50,7 @@ def prepare(root: Path) -> None:
     os.environ["DMS_MANAGER_SESSION_KEY_FILE"] = str(secrets_dir / SESSION_KEY_FILE)
     os.environ["DMS_MANAGER_BACKUP_KEY_FILE"] = str(secrets_dir / BACKUP_KEY_FILE)
     os.environ["DMS_MANAGER_DMS_CONFIG_DIR"] = str(root / CONFIG_DIR)
+    os.environ["DMS_MANAGER_DMS_MANAGED_DIR"] = str(root / MANAGED_DIR)
     os.environ["DMS_MANAGER_DATA_DIR"] = str(root / DATA_DIR)
 
 

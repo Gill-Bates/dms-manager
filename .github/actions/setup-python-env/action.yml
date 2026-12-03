@@ -33,18 +33,20 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
 
-    # The credential helper keeps the token out of the URL, the manifest, the lockfile and the log.
+    # Clear inherited helpers and offer the token only to its private repository.
     - name: Sync locked dependencies
       shell: bash
       env:
         RELEASE_TOKEN: ${{ inputs.release-token }}
         DEPENDENCY_GROUP: ${{ inputs.dependency-group }}
         GIT_TERMINAL_PROMPT: "0"
-        GIT_CONFIG_COUNT: "2"
+        GIT_CONFIG_COUNT: "3"
         GIT_CONFIG_KEY_0: credential.helper
         GIT_CONFIG_VALUE_0: ""
-        GIT_CONFIG_KEY_1: credential.helper
+        GIT_CONFIG_KEY_1: credential.https://github.com/Gill-Bates/python-libraries.git.helper
         GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=${RELEASE_TOKEN}"; }; f'
+        GIT_CONFIG_KEY_2: credential.useHttpPath
+        GIT_CONFIG_VALUE_2: "true"
       run: |
         set -euo pipefail
         : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret: the private python-libraries need it}"

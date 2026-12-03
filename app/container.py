@@ -349,7 +349,7 @@ def build_services(
         theme_preferences=ThemePreferenceService(database, audit_log),
         views=views,
         dashboard=DashboardService(DashboardDependencies(database, cached, loaded, views, auth), options.sampler),
-        timeseries=TimeseriesService(database, cached, auth, options.sampler),
+        timeseries=TimeseriesService(database, cached, auth, options.sampler, clock=options.clock),
         sampler=sampler,
         compatibility=CompatibilityService(loaded),
         diagnostics=parts.diagnostics
