@@ -16,7 +16,7 @@
     {% for row in rows %}
     <tr>
       <th scope="row">{{ row.address|e }}</th>
-      <td>{% if row.limit_bytes %}{{ (row.limit_bytes // 1048576)|e }} MiB{% else %}unlimited{% endif %}{% if row.quota_staged is not none %} → <strong>{{ (row.quota_staged // 1048576 if row.quota_staged else "unlimited")|e }}</strong> {{ ui.status_badge("pending", "Staged") }}{% endif %}</td>
+      <td>{% if row.limit_bytes %}{{ (row.limit_bytes // 1048576)|e }} MiB{% else %}unlimited{% endif %}{% if row.quota_staged is not none %} → <strong>{{ ((row.quota_staged // 1048576)|string ~ " MiB" if row.quota_staged else "unlimited")|e }}</strong> {{ ui.status_badge("pending", "Staged") }}{% endif %}</td>
       <td>{% if row.used_state == "known" and row.used_bytes is not none %}{{ (row.used_bytes // 1048576)|e }} MiB{% else %}<span title="Usage is not read for this list.">{{ ui.status_badge("unknown", "Unknown") }}</span><span class="u-visually-hidden"> (usage is not read for this list)</span>{% endif %}</td>
       <td>
         {% if row.removal_staged %}{{ ui.status_badge("pending", "Removal staged") }}{% endif %}

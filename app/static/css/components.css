@@ -275,7 +275,8 @@
 /* Coarse pointers: every control reaches the minimum target size, larger variants keep theirs (DMS-SIZE-002). */
 @media (pointer: coarse) {
   .ui-button,
-  .ui-button-compact {
+  .ui-button-compact,
+  .ui-button-icon.ui-button-compact {
     min-height: var(--target-min);
     min-width: var(--target-min);
   }

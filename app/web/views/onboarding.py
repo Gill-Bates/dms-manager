@@ -160,7 +160,8 @@ def _summary(ctx: Ctx, progress: Progress) -> dict[str, Any]:
     if tls is not None:
         warnings.extend(tls.warnings)
     warnings.append(
-        "DNS records (MX, SPF, DKIM, DMARC) are not checked by this wizard; the dashboard looks them up after the setup. PTR is not checked."
+        "DNS records (MX, SPF, DKIM, DMARC) are not checked by this wizard; the dashboard looks them up after "
+        "the setup. PTR is not checked."
     )
     checks = [
         ("Identity inputs validated", True),
