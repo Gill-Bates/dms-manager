@@ -46,7 +46,7 @@ ENV = {DEMO_LOGIN_ENV: CREDENTIAL, "DMS_MANAGER_SESSION_KEY": SESSION_KEY}
 def seeded():
     services = build_in_memory_services(options=fast_options())
     services.auth.create_initial_administrator(ADMIN, CREDENTIAL)
-    result = seed_demo(services, Actor(ADMIN))
+    result = seed_demo(services, Actor(ADMIN), now=NOW)
     return services, result
 
 
@@ -87,7 +87,7 @@ def test_time_series_cover_24_hours_with_the_simulation_source_and_one_gap(seede
     gaps = [point for point in points if point["gap"]]
     assert len(gaps) == 1
     assert gaps[0]["value"] is None
-    expected_start = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=HOURS_24)
+    expected_start = NOW.replace(minute=0, second=0, microsecond=0) - timedelta(hours=HOURS_24)
     assert abs(datetime.fromisoformat(points[0]["ts"]) - expected_start) <= timedelta(hours=1)
 
 
