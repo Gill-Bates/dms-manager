@@ -190,7 +190,9 @@ STAGED_NOTICE = "Key generated in staging only. Not installed. DKIM signing is n
 
 @pytest.fixture
 def dkim_world(tmp_path: Path) -> ApiWorld:
-    world = build_world(users={"operator": Role.OPERATOR, "viewer": Role.READ_ONLY})
+    world = build_world(
+        mailboxes={"postmaster@example.org": None}, users={"operator": Role.OPERATOR, "viewer": Role.READ_ONLY}
+    )
     world.services.dkim_managed_dir = tmp_path / "managed"
     world.services.dkim_managed_dir.mkdir()
     world.services.dkim_config_dir = tmp_path / "config"
@@ -306,7 +308,7 @@ def test_dkim_generation_requires_the_csrf_token(dkim_world: ApiWorld, token: st
         ("../../etc", "mail", "Enter a valid domain name"),
         ("192.168.0.1", "mail", "Enter a valid domain name"),
         ("example.123", "mail", "Enter a valid domain name"),
-        ("example.org\n", "mail", "Enter a valid domain name"),
+        ("example.org\nexample.net", "mail", "Enter a valid domain name"),
         ("exam\x00ple.org", "mail", "Enter a valid domain name"),
         ("example.org", "ma\til", "Enter a selector of letters"),
         ("example.org", "../mail", "Enter a selector of letters"),

@@ -1,6 +1,6 @@
 [project]
 name = "dms-manager"
-version = "0.3.0"
+version = "0.4.0"
 requires-python = ">=3.14"
 license = "Apache-2.0"
 # Runtime dependencies in fixed versions. Purpose and delimitation from the standard library: docs/licenses.md.
