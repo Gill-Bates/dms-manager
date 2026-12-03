@@ -6,7 +6,8 @@
 
 """The Changes view: the administrator's cart, review and apply in one place, and the deviations of the mail server
 (Requirements 42 to 44, 49). Every action calls the Service_Layer function the Management_API calls. The confirmation
-of an Apply is part of the answer that shows the plan and of no other answer (Requirement 49.7).
+of an Apply is part of the answer that shows the plan and of no other answer (Requirement 49.7); a plain plan is applied
+by the click that prepares it (Requirement 49.12).
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from fastapi import APIRouter, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.apply.deployment_export import DeploymentExportError
-from app.apply.model import ApplyConfirmation, ApplyError, ApplyOutcome, Finding, ReviewPackage
+from app.apply.model import ApplyConfirmation, ApplyError, ApplyOutcome, ExecutionPlan, Finding, ReviewPackage
 from app.services.drift import TRIGGER_VIEW, DriftError, DriftItem
 from app.services.onboarding_activation import ActivationError
 from app.services.ports import PermissionDeniedError
@@ -68,8 +69,8 @@ from app.web.text import ERROR_TEXT, display_text, error_text
 router = APIRouter()
 LOGGER = logging.getLogger(__name__)
 SLOW_PREPARE_SECONDS = 10.0
-# Browser limit: above the summed adapter read timeouts of one prepare (10+30+30+3*15 s, contract.py).
-PREPARE_TIMEOUT_MS = 120_000
+# Operations whose apply deletes nothing and needs no restart; any other operation keeps the explicit confirmation.
+DIRECT_APPLY_OPERATIONS = frozenset({"create-mailbox", "set-alias", "set-mailbox-password", "set-quota-target"})
 BODY = "web/changes_body.html"
 CART = "web/changes_cart.html"
 DEVIATIONS = "web/changes_deviations.html"
@@ -114,7 +115,7 @@ CLASS_HINTS = {
         "A service is reloaded when this is applied; connections may drop briefly.",
     ),
     "container_recreate": ("pending", "Restart", RECREATE_NOTE),
-    "unsupported": ("failed", "Not supported", "The current adapter cannot apply this change."),
+    "unsupported": ("unsupported", None, "The current adapter cannot apply this change."),
 }
 STARTING_POINT_REASONS = {
     "foreign_configuration": "The mail server already holds mailboxes or aliases that the setup did not create.",
@@ -133,8 +134,12 @@ class Hint:
     """One note on a change; the label names the kind, so colour is never the only cue."""
 
     status: str
-    label: str
+    label: str | None
     text: str
+
+    @property
+    def tone(self) -> str:
+        return {"info": "info", "failed": "danger"}.get(self.status, "warning")
 
 
 def _run(action: Callable[[], str], title: str) -> Notice:
@@ -271,7 +276,6 @@ def _cart_context(ctx: Ctx) -> dict[str, Any]:
         "own_count": sum(len(group_changes(c.items)) for c in own),
         "other_count": sum(len(group_changes(c.items)) for c in editable if c.creator != ctx.actor.name),
         "starting_point": _starting_point(ctx),
-        "prepare_timeout_ms": PREPARE_TIMEOUT_MS,
     }
 
 
@@ -480,7 +484,6 @@ def _review(ctx: Ctx, change_set_id: int, notice: Notice | None, package: Review
     context: dict[str, Any] = {
         "package": package,
         "change_set_id": change_set_id,
-        "prepare_timeout_ms": PREPARE_TIMEOUT_MS,
     }
     if package is not None:
         context["operation_count"] = len(group_changes(package.change_set.items))
@@ -495,19 +498,49 @@ def _review(ctx: Ctx, change_set_id: int, notice: Notice | None, package: Review
     return fragment(ctx, REVIEW, notice, toast=notice is not None and as_toast(notice), **context)
 
 
+def _applies_directly(plan: ExecutionPlan) -> bool:
+    """True for a plan that needs no decision: nothing is deleted, restarted, backed up first or carries a risk."""
+    return (
+        bool(plan.steps)
+        and all(step.operation in DIRECT_APPLY_OPERATIONS for step in plan.steps)
+        and not plan.requires_risk_confirmation
+        and not plan.interruption_expected
+        and not plan.recreations
+        and not plan.requires_management_backup
+        and not plan.notes
+    )
+
+
 @router.post("/changes/{change_set_id}/prepare")
 def prepare(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    """Check the changes and show the plan; the one confirmation is part of this answer and of no other."""
-    result: dict[str, ReviewPackage] = {}
+    """Check the changes. A plain plan is applied in the same request, any other answer carries the one confirmation."""
+    result: dict[str, Any] = {}
 
     def work() -> str:
         with _warn_if_slow(change_set_id):
-            result["package"] = ctx.services.engine.prepare(ctx.actor, change_set_id)
-        if result["package"].ready:
+            package = ctx.services.engine.prepare(ctx.actor, change_set_id)
+        result["package"] = package
+        if not package.ready or package.plan is None:
+            return "These changes cannot be applied yet."
+        plan = package.plan
+        if not _applies_directly(plan):
             return "Changes checked. Confirm once to apply them."
-        return "These changes cannot be applied yet."
+        result["applying"] = True
+        confirmation = ApplyConfirmation(
+            content_digest=plan.content_digest, base_revision=plan.base_revision, plan_id=plan.plan_id
+        )
+        result["outcome"] = ctx.services.engine.apply(ctx.actor, change_set_id, confirmation)
+        return f"Apply finished with status {display_text(result['outcome'].status)}."
 
     notice = _run(work, "Review")
+    if result.get("applying"):
+        if "outcome" in result:
+            notice = _apply_notice(result["outcome"])
+        answer = _body(ctx, notice)
+        # The click targeted the review part; an apply answers like the confirmation, with the whole body.
+        answer.headers["HX-Retarget"] = "#view-body"
+        answer.headers["HX-Reswap"] = "outerHTML"
+        return answer
     package = result.get("package")
     if package is not None and not package.ready:
         notice = Notice("error", "Review", notice.text)

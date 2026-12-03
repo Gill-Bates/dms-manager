@@ -288,6 +288,23 @@ The shell is defined in `base.html` (head, stylesheet order, sidebar, topbar, ma
 ### 5.8 Status badges and notifications
 
 - **DMS-STATUS-001** A status badge (`ui-status-<tone>`) shows a word on the tone's `-bg` with its `-fg`, at least 14 px (meta size, `--font-size-meta`), semibold, `--radius-pill`. Its word is always visible. In `forced-colors` it keeps a system-colour border.
+- **DMS-STATUS-002** One status vocabulary. `STATUS_VOCABULARY` in `app/templates/components/ui.html` is the only place that maps a status key to a tone and a word; `status_badge(status)` takes a key and nothing else, so one meaning has one word, written in sentence case, with no prefix and no lower-case variant. A context phrase (SPF, DKIM, DNS, Removal) stands next to the badge as separate text, in a column header or in a `title`, never inside the badge. An unknown key renders *Unknown*. A category or kind chip that is no state (log category, hint kind) uses the `tag` macro. Python and scripts that name a state produce the key, or the same word. The words:
+
+  | Word | Keys | Meaning |
+  | --- | --- | --- |
+  | Missing | `missing` | Something expected is absent: DNS record, key, file, setting |
+  | Mismatch | `deviating`, `mismatch` | Present, but differs from the expected value |
+  | Correct | `ok`, `correct` | Present and as expected |
+  | Unknown | `unknown`, `not_observable`, `timeout`, `open`, `stale` | Not measured, not checked yet, lookup failed or timed out; the cause is detail text |
+  | Not supported | `unsupported` | The capability does not exist in this adapter or DMS version |
+  | Unavailable | `unavailable` | The data source cannot be reached right now |
+  | Verified, Not run | `verified`, `not_run` | A check passed, a check has not run |
+  | Applied, result unknown | `applied_unknown` | Applied, but not readable back from the mail server |
+  | Ready, Active, Enabled, Available, Valid | the same keys | Positive state |
+  | Disabled, Inactive | `disabled`, `inactive` | Switched off, not running |
+  | Pending, Staged, Started, Offline, Checking, Applying | the same keys | In progress or waiting |
+  | Failed, Error, Faulty, Invalid, Conflicted, Rejected, Denied, Locked | the same keys | Negative outcome |
+  | Successful, Applied, Partially applied, Awaiting external apply, In review, Discarded, Preview, Information, Warning, Action required | `success`, `succeeded` and `applied`, `partial`, `awaiting_external_apply`, `in_review`, `discarded`, `concept-preview`, `info`, `warning`, `action_required` | Change-set lifecycle, audit outcomes and notes. Owner: `ui.html`. Check: `tests/layout/test_badge_vocabulary.py` (every key renders its word; no call site passes a label).
 - **DMS-NOTE-001** Every inline alert (info, success, warning, error) uses `ui-notification` with its tone variant: tone `-bg`, tone `-fg` border on the inline-start side or as a 1 px frame, `--radius-md`, `--space-3` / `--space-4` padding, title in semibold. Errors use `role="alert"`, all others `role="status"` (the `notice` macro). No page defines a local alert class.
 
 - **DMS-TOAST-001** A transient success or error message of an action is a toast and only a toast: it never also appears as an inline notification, and the same text is never shown in a toast and inline at once. An error about an entered value is no such message: it stays in the form next to its field, and the server still answers 422. `base.html` holds the one toast region with two live regions present from page load: `role="status"` (polite) for success, info and warning, `aria-live="assertive"` without `role="alert"` for errors, so an empty region is no second alert on a page that shows its own alert (login). On mobile (48rem and narrower) the region sits in the flow above the shell, is bounded to 40dvh and scrolls; while a toast exists the sticky topbar becomes static and the shell scroll padding is dropped, so a wrapped topbar at 200 % text stays reachable. Each toast is a `ui-notification` of its tone with a close button; it never takes focus. Success and info close after 6 s, paused while hovered or focused; warning and error stay until closed. Text is set with `textContent` only. The server raises a toast on an HTMX response with the `HX-Trigger` event `dms-toast` (`fragment(..., toast=True)`, which then renders no inline notice); scripts call `window.dmsToast` (`show`, `success`, `info`, `warning`, `error`). Not toasts, because they are no messages: the marking of a faulty field (`aria-invalid`, its border) and persistent status displays (*Unknown/Unavailable*, the restarting state, the pending-changes bar, the live status). Owner: `toast.js`, `base.html`, `layout.css` (Toast), `app/web/support.py`. Check: `tests/layout/test_templates.py` (region roles), `tests/web/test_views.py` (trigger header), `tests/js/toast.test.mjs` (timing, pause and persistence), and `tests/layout/browser/responsive.spec.mjs` (mobile stacking and reachability).
@@ -645,6 +662,7 @@ Owner abbreviations: "all CSS" is every own stylesheet in `app/static/css`; "pag
 | DMS-TABLE-004 | components.css (Tables) | P | PW design-contract (table cell geometry and header role); header token: GATE (`.ui-table th` reads `--font-size-label`); T-DC (violating fixtures); tabular numbers: MP-1 | partial |
 | DMS-TABLE-005 | components.css (Tables) | M | MP-1 once the feature exists; a check cannot exist before that (feature not implemented) | manual |
 | DMS-STATUS-001 | components.css (Status), ui.html | B | T-TPL (badge states); PW design-contract (one typography, padding and radius per badge); PW forms (badge shades) | present |
+| DMS-STATUS-002 | ui.html (`STATUS_VOCABULARY`) | B | T-BADGE (`tests/layout/test_badge_vocabulary.py`: every key renders its word, no call site overrides it) | present |
 | DMS-NOTE-001 | components.css (Notifications), ui.html | B | T-MAC (alert versus status); PW design-contract (notification geometry) | partial |
 | DMS-TOAST-001 | toast.js, base.html, layout.css, support.py | B | T-TPL (toast region roles); pytest suite (trigger header); T-JS toast (timing and persistence); PW responsive (mobile stack and reachability) | present |
 | DMS-SEG-001 | components.css (Segmented), tiles.css | B | PW dashboard (range selector cases); PW design-contract (segmented option geometry); shared definition: MP-1 | partial |

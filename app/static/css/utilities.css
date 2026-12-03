@@ -1,6 +1,9 @@
 /* Utilities: single-purpose helpers that win over components by load order. */
 
 .u-mono { font-family: var(--font-mono); }
+/* Monospace text is never bold; the table-header selector outranks .ui-table th, which is semibold. */
+:is(.u-mono, code, kbd, samp, pre),
+.ui-table th.u-mono { font-weight: var(--font-weight-regular); }
 .u-nowrap { white-space: nowrap; }
 
 .u-visually-hidden {

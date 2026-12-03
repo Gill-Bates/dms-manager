@@ -3,17 +3,17 @@
   {% if deviations %}
   <section class="panel" aria-labelledby="deviations-title">
     <h2 id="deviations-title">The mail server differs from the saved configuration</h2>
-    <p class="text-muted">Last checked {{ deviations.checked_at|local_time }}.{% if not deviations.complete %} {{ ui.status_badge("unknown", "Incomplete") }} Some settings could not be checked.{% endif %}</p>
+    <p class="text-muted">Last checked {{ deviations.checked_at|local_time }}.{% if not deviations.complete %} {{ ui.status_badge("unknown") }} Some settings could not be checked.{% endif %}</p>
     {% call ui.grid(["Setting", "Saved", "Mail server", "Cause", "Action"], "Differences", empty=not deviations.rows, empty_message="No differences were found.") %}
       {% for row in deviations.rows %}
       <tr>
         <th scope="row">{{ row.title }}</th>
         <td>{{ row.desired }}</td><td>{{ row.actual }}</td>
-        <td>{{ row.cause }}{% if row.known %}<p class="text-muted">{{ ui.status_badge("info", "Kept") }} {{ row.known.reason }} ({{ row.known.actor }})</p>{% endif %}</td>
+        <td>{{ row.cause }}{% if row.known %}<p class="text-muted">{{ ui.tag("Kept", "info") }} {{ row.known.reason }} ({{ row.known.actor }})</p>{% endif %}</td>
         <td>{% if access.decide %}<div class="button-row">
           {% if row.restorable and access.stage %}{{ ui.button("Restore", size="compact", aria_label="Restore: " ~ row.title, hx_post="/ui/changes/deviations/restore", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"keys": row.key}|tojson|forceescape) }}{% endif %}
           {{ ui.dialog_open("keep-dialog", "Keep", size="compact", data_fill_key=row.key, aria_label="Keep: " ~ row.title) }}
-        </div>{% else %}{{ ui.status_badge("disabled", "Permission required") }}{% endif %}</td>
+        </div>{% else %}{{ ui.tag("Permission required") }}{% endif %}</td>
       </tr>
       {% endfor %}
     {% endcall %}

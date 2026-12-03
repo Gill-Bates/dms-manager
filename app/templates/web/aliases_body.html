@@ -18,8 +18,8 @@
       <td>{{ kind_names.get(row.kind, row.kind)|e }}</td>
       <td>{{ row.targets|join(", ")|e }}</td>
       <td>
-        {% if row.removal_staged %}{{ ui.status_badge("pending", "Removal staged") }}
-        {% elif row.targets_staged %}{{ ui.status_badge("pending", "Recipients staged") }} {{ row.targets_staged|join(", ")|e }}
+        {% if row.removal_staged %}Removal {{ ui.status_badge("staged") }}
+        {% elif row.targets_staged %}Recipients {{ ui.status_badge("staged") }} {{ row.targets_staged|join(", ")|e }}
         {% else %}<span class="text-muted">–</span>{% endif %}
       </td>
       <td>

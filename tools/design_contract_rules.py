@@ -93,6 +93,7 @@ RULES: dict[str, tuple[str, str]] = {
     "KPI-002": ("B", "unknown values"),
     "TABLE-001": ("B", "table structure"),
     "STATUS-001": ("B", "status badge"),
+    "STATUS-002": ("B", "one status vocabulary: T-BADGE tests/layout/test_badge_vocabulary.py"),
     "NOTE-001": ("B", "notification"),
     "TOAST-001": ("B", "toast timing and regions: T-JS toast; mobile stacking and reachability: PW responsive"),
     "SEG-001": ("B", "segmented control"),

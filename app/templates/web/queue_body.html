@@ -19,8 +19,8 @@
       <div class="queue-state-{{ shown }}" data-queue-state="{{ shown }}" data-queue-reading="{{ queue.state.value }}" data-queue-stale="{{ 'true' if queue.stale else 'false' }}">
         {% if shown != "zero" %}
         <p class="queue-badge" data-queue-badge>
-          {% if shown == "known" %}{{ ui.status_badge("pending", "Messages waiting") }}
-          {% elif shown == "stale" %}{{ ui.status_badge("pending", "Outdated") }}
+          {% if shown == "known" %}{{ ui.tag("Messages waiting", "warning") }}
+          {% elif shown == "stale" %}{{ ui.status_badge("stale") }}
           {% elif shown == "unknown" %}{{ ui.status_badge("unknown") }}
           {% else %}{{ ui.status_badge("unsupported") }}
           {% endif %}

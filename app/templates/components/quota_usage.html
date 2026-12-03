@@ -1,6 +1,6 @@
 {# Quota tile body. The server emits raw numbers only; quota-usage-chart.js and locale-format.js format them in the browser. #}
 {% macro level_label(level) -%}
-  {%- if level == "critical" %}Critical{% elif level == "warning" %}Near limit{% elif level == "unlimited" %}No limit{% elif level == "unknown" %}Unreadable{% else %}OK{% endif -%}
+  {%- if level == "critical" %}Critical{% elif level == "warning" %}Near limit{% elif level == "unlimited" %}No limit{% elif level == "unknown" %}Unknown{% else %}OK{% endif -%}
 {%- endmacro %}
 {% macro level_tone(level) -%}
   {%- if level == "critical" %}danger{% elif level == "warning" %}warning{% elif level == "unlimited" or level == "unknown" %}neutral{% else %}success{% endif -%}

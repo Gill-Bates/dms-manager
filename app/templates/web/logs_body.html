@@ -13,7 +13,7 @@
   <div class="ui-card ui-card-compact log-card">
     <div class="ui-card-header">
       <p class="ui-card-title">Logs</p>
-      {{ ui.status_badge("default", category_label) }}
+      {{ ui.tag(category_label) }}
     </div>
     <form class="form-panel log-toolbar" action="/ui/logs" method="get" hx-get="/ui/logs" hx-target="#view-body" hx-swap="outerHTML" hx-push-url="true" role="search" aria-label="Search logs" data-logs-toolbar>
       <input type="hidden" name="category" value="{{ category|e }}">

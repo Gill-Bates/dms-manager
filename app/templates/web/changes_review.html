@@ -4,7 +4,7 @@
   {{ ui.notice(notice) }}
   {% if package and package.ready and package.plan %}
   {% set plan = package.plan %}
-  <section class="panel" aria-labelledby="review-title">
+  <section class="panel" aria-labelledby="review-title" data-apply-ready>
     <h2 id="review-title">Ready to apply</h2>
     <dl class="key-value">
       <dt>Changes</dt><dd>{{ operation_count|local_number }}</dd>
@@ -58,7 +58,7 @@
       {% if access.stage %}{{ ui.button("Apply in two steps", kind="primary", hx_post="/ui/changes/" ~ change_set_id ~ "/split", hx_target="#view-body", hx_swap="outerHTML") }}{% endif %}
     </div>
     {% endif %}
-    <div class="button-row">{{ cart.review_button(change_set_id, "Check again", "default", prepare_timeout_ms) }}</div>
+    <div class="button-row">{{ cart.review_button(change_set_id, "Check again", "default") }}</div>
   </section>
   {% endif %}
 </div>

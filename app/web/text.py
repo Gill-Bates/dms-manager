@@ -30,7 +30,7 @@ DISPLAY_TEXT = {
     "unavailable": "Unavailable",
     "unknown": "Unknown",
     "not_supported": "Not supported by the current DMS Manager adapter",
-    "unreadable": "Unreadable",
+    "unreadable": "Unknown",
     "healthy": "Healthy",
     "partially_verified": "Partially verified",
     "degraded": "Degraded",
@@ -46,7 +46,7 @@ DISPLAY_TEXT = {
     "removed": "Removed",
     "changed": "Changed",
     "awaiting_external_apply": "Awaiting external apply",
-    "unverified": "Not verified",
+    "unverified": "Unknown",
     "verified": "Verified",
     "not_feasible": "Not feasible",
     "unsupported": "Not supported",
@@ -54,9 +54,9 @@ DISPLAY_TEXT = {
     "correct": "Correct",
     "mismatch": "Mismatch",
     "missing": "Missing",
-    "timeout": "Timed out",
-    "not_observable": "Not observable",
-    "open": "Not validated",
+    "timeout": "Unknown",
+    "not_observable": "Unknown",
+    "open": "Unknown",
     "valid": "Valid",
     "invalid": "Invalid",
 }
@@ -156,20 +156,19 @@ AUDIT_ACTION_TEXT = {
 
 # Keys are `ui.status_badge` statuses chosen for their tone; refusals never use a success tone.
 _AUDIT_RESULT_BADGE = {
-    "success": ("success", "Success"),
-    "failed": ("failed", "Failed"),
-    "rejected": ("deviating", "Rejected"),
-    "denied": ("failed", "Denied"),
-    "locked": ("failed", "Locked"),
-    "started": ("pending", "Started"),
-    "pending": ("pending", "Pending"),
+    "success": "success",
+    "failed": "failed",
+    "rejected": "rejected",
+    "denied": "denied",
+    "locked": "locked",
+    "started": "started",
+    "pending": "pending",
 }
 
 
 @dataclass(frozen=True, slots=True)
 class AuditResult:
     status: str
-    label: str
     reason: str
     explanation: str | None
 
@@ -180,10 +179,10 @@ def audit_action(code: object) -> str | None:
 
 
 def audit_result(value: object) -> AuditResult:
-    """Badge status, label and known reason explanation for a stored `result` such as `rejected: <code>`."""
+    """Badge status key and known reason explanation for a stored `result` such as `rejected: <code>`."""
     raw = "" if value is None else str(value)
     outcome, _, reason = raw.partition(": ")
     badge = _AUDIT_RESULT_BADGE.get(outcome)
     if badge is None:
-        return AuditResult("unknown", raw or "Unknown", "", None)
-    return AuditResult(badge[0], badge[1], reason, ERROR_TEXT.get(reason) if reason else None)
+        return AuditResult("unknown", raw, None)
+    return AuditResult(badge, reason, ERROR_TEXT.get(reason) if reason else None)

@@ -1,12 +1,12 @@
 {% import "components/ui.html" as ui %}
-{% set badges = {"success": ("success", "Success"), "warning": ("pending", "Warning"), "error": ("error", "Error"), "info": ("info", "Info")} %}
+{% set badges = {"success": "success", "warning": "warning", "error": "error", "info": "info"} %}
 {% macro log_row(event) -%}
   {% set badge = badges.get(event.kind, badges["info"]) %}
   <li class="log-row log-row-{{ event.kind|e }}" data-log-key="{{ event.key|e }}">
     <details class="ui-disclosure log-entry">
       <summary class="log-summary">
         {% if event.at %}<time class="log-time" datetime="{{ event.iso|e }}" data-ts data-ts-style="clock">{{ event.clock|e }} UTC</time>{% else %}<span class="log-time"></span>{% endif %}
-        <span class="log-badge">{{ ui.status_badge(badge[0], badge[1]) }}</span>
+        <span class="log-badge">{{ ui.status_badge(badge) }}</span>
         <span class="log-text"><span class="log-title" data-ip-enrichment>{{ event.title|e }}</span>{% if event.detail %}<span class="log-detail" data-ip-enrichment>{{ event.detail|e }}</span>{% endif %}</span>
       </summary>
       {% if not event.marker %}

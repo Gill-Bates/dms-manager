@@ -147,7 +147,7 @@
 		pending: { label: "Pending", icon: "radio_button_unchecked" },
 		waiting: { label: "Checking", icon: "more_horiz" },
 		checking: { label: "Checking", icon: "more_horiz" },
-		passed: { label: "Passed", icon: "check_circle" },
+		passed: { label: "Verified", icon: "check_circle" },
 		action_required: { label: "Action required", icon: "priority_high" },
 		failed: { label: "Failed", icon: "close" },
 	};

@@ -137,7 +137,7 @@
     <h3 class="ui-card-title">Checks</h3>
     <ul class="wizard-checks">
       {% for label, passed in summary_checks %}
-      <li>{{ ui.status_badge("verified" if passed else "not_run", "Passed" if passed else "Not done yet") }} {{ label }}</li>
+      <li>{{ ui.status_badge("verified" if passed else "not_run") }} {{ label }}</li>
       {% endfor %}
     </ul>
     <h3 class="ui-card-title">Security warnings</h3>

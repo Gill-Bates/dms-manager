@@ -91,7 +91,7 @@ CONDITION_LABELS = {
     ServiceCondition.ACTIVE: "Active",
     ServiceCondition.FAILED: "Failed",
     ServiceCondition.DISABLED: "Disabled in the profile",
-    ServiceCondition.NOT_OBSERVABLE: "Not observable",
+    ServiceCondition.NOT_OBSERVABLE: "Unknown",
     ServiceCondition.UNKNOWN: "Unknown",
 }
 SERVICE_DISPLAY = {"smtp": "SMTP (25)", "submission": "Submission (587)", "imap": "IMAPS (993)", "rspamd": "Rspamd"}
