@@ -1,5 +1,5 @@
 name: dms-manager
-x-manager-image: &manager-image docker.cirrio.de/dms-manager:0.2.0
+x-manager-image: &manager-image docker.cirrio.de/dms-manager:latest
 
 services:
   dms-prepare:
@@ -61,7 +61,13 @@ services:
       - frontend
       - management
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -112,7 +118,11 @@ services:
     restart: always
     stop_grace_period: 1m
     healthcheck:
-      test: ["CMD-SHELL", "ss --listening --tcp | grep -P 'LISTEN.+:smtp' && ss --listening --tcp | grep -P 'LISTEN.+:imaps' || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "ss --listening --tcp | grep -P 'LISTEN.+:smtp' && ss --listening --tcp | grep -P 'LISTEN.+:imaps' || exit 1",
+        ]
       interval: 30s
       timeout: 5s
       retries: 3

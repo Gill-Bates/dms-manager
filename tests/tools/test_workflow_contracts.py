@@ -613,7 +613,7 @@ PYTHON_JOBS = ["tests", "provisioning-root", "e2e", "dms-integration", "dms-back
 
 def test_version_and_lock_consistency_is_checked_before_every_python_job() -> None:
     jobs = _workflow("ci.yml")["jobs"]
-    manifest = _step("manifest", "Version matches uv.lock and the Compose image tags")
+    manifest = _step("manifest", "Version matches uv.lock")
     assert manifest["run"] == "python3 tools/check_version_consistency.py"
     assert "secrets." not in _steps_text("ci.yml", "manifest")
     assert "if" not in jobs["manifest"]
