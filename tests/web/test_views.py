@@ -193,11 +193,12 @@ def test_audit_results_render_as_display_text_without_changing_stored_rows(world
     assert '<code class="audit-code">custom.thing</code>' in text
     assert '<span class="ui-status ui-status-danger">\n    <span>Locked</span>' in text
     assert '<span class="ui-status ui-status-warning">\n    <span>Rejected</span>' in text
-    assert '<span class="ui-status ui-status-success">\n    <span>Success</span>' in text
+    assert '<span class="ui-status ui-status-success">\n    <span>Successful</span>' in text
     assert '<span class="ui-status ui-status-danger">\n    <span>Denied</span>' in text
     assert '<span class="ui-status ui-status-warning">\n    <span>Started</span>' in text
-    assert '<span class="ui-status ui-status-neutral">\n    <span>mystery&lt;i&gt;</span>' in text
-    assert text.count("ui-status-success") == text.count("<span>Success</span>")
+    assert '<span class="ui-status ui-status-neutral">\n    <span>Unknown</span>' in text
+    assert "mystery&lt;i&gt;" in text
+    assert text.count("ui-status-success") == text.count("<span>Successful</span>")
     assert "Remove the domain&#39;s mailboxes and aliases first." in text
     assert '<code class="audit-code">domain_has_dependents</code>' in text
     assert '<code class="audit-code">unknown_reason_code</code>' in text
@@ -321,7 +322,7 @@ def test_mailbox_removal_needs_the_address_and_names_the_mail_data(world: ApiWor
     assert world.rows("SELECT * FROM change_items") == []
     accepted = browser.post("/ui/mailboxes/remove", address="anna@example.org", confirm_address="anna@example.org")
     assert accepted.status_code == HTTPStatus.OK
-    assert "Removal staged</span>" in accepted.text
+    assert "Removal" in accepted.text and ">Staged</span>" in accepted.text
 
 
 def test_mailbox_creation_never_shows_the_password(world: ApiWorld) -> None:
@@ -331,7 +332,7 @@ def test_mailbox_creation_never_shows_the_password(world: ApiWorld) -> None:
     assert answer.status_code == HTTPStatus.OK
     assert marker not in answer.text
     assert marker not in browser.get("/ui/mailboxes").text
-    assert "Creation staged" in browser.get("/ui/mailboxes").text
+    assert ">Staged</span>" in browser.get("/ui/mailboxes").text
 
 
 def test_controls_without_permission_are_not_rendered_and_actions_are_refused(world: ApiWorld) -> None:
@@ -379,7 +380,7 @@ def test_antispam_setting_is_staged_with_the_learning_warning(world: ApiWorld) -
     assert "shared learning database" in browser.get("/ui/antispam").text
     answer = browser.post("/ui/antispam/settings", key="spam.greylisting.enabled", value="true")
     assert answer.status_code == HTTPStatus.OK
-    assert "staged: Yes" in answer.text
+    assert "Staged value: Yes" in answer.text
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
     assert toast["kind"] == "success"
     assert "spam.greylisting.enabled is staged; DMS remains unchanged until apply" in toast["text"]
@@ -441,7 +442,7 @@ def test_queue_page_marks_old_counts_as_stale(world: ApiWorld, monkeypatch: pyte
     assert 'data-queue-state="stale"' in html
     assert 'data-queue-stale="true"' in html
     assert _figures(html)["total"] == "3"
-    assert "Outdated" in html
+    assert "<span>Unknown</span>" in html
     assert old.strftime("%Y-%m-%dT%H:%M") not in html
 
 
@@ -612,7 +613,7 @@ def test_antispam_shows_the_availability_of_each_setting_and_disables_an_unsuppo
     world.services.detector.detect()
     world.refresh()
     blocked = Browser(world).get("/ui/antispam").text
-    assert "Cannot be changed" in blocked
+    assert "<span>Not supported</span>" in blocked
     assert 'aria-describedby="spam-greylisting-enabled-availability"' in blocked
 
 

@@ -5,6 +5,7 @@
 #
 
 """The status vocabulary (DMS-STATUS-002): one word per meaning, callers pass keys only."""
+
 from __future__ import annotations
 
 import re
@@ -17,18 +18,53 @@ TEMPLATES = Path(__file__).resolve().parents[2] / "app" / "templates"
 CALL = re.compile(r"status_badge\(")
 
 CANONICAL = {
-    "ready": "Ready", "active": "Active", "enabled": "Enabled", "available": "Available", "valid": "Valid",
-    "verified": "Verified", "ok": "Correct", "correct": "Correct", "success": "Successful",
-    "succeeded": "Applied", "applied": "Applied", "pending": "Pending", "staged": "Staged",
-    "started": "Started", "offline": "Offline", "partial": "Partially applied",
-    "awaiting_external_apply": "Awaiting external apply", "concept-preview": "Preview", "warning": "Warning",
-    "deviating": "Mismatch", "mismatch": "Mismatch", "applied_unknown": "Applied, result unknown",
-    "info": "Information", "in_review": "In review", "applying": "Applying", "checking": "Checking",
-    "unknown": "Unknown", "not_observable": "Unknown", "timeout": "Unknown", "open": "Unknown",
-    "stale": "Unknown", "unsupported": "Not supported", "unavailable": "Unavailable", "disabled": "Disabled",
-    "inactive": "Inactive", "not_run": "Not run", "discarded": "Discarded", "missing": "Missing",
-    "failed": "Failed", "error": "Error", "conflicted": "Conflicted", "faulty": "Faulty", "invalid": "Invalid",
-    "rejected": "Rejected", "denied": "Denied", "locked": "Locked", "action_required": "Action required",
+    "ready": "Ready",
+    "active": "Active",
+    "enabled": "Enabled",
+    "available": "Available",
+    "valid": "Valid",
+    "verified": "Verified",
+    "ok": "Correct",
+    "correct": "Correct",
+    "success": "Successful",
+    "succeeded": "Applied",
+    "applied": "Applied",
+    "pending": "Pending",
+    "staged": "Staged",
+    "started": "Started",
+    "offline": "Offline",
+    "partial": "Partially applied",
+    "awaiting_external_apply": "Awaiting external apply",
+    "concept-preview": "Preview",
+    "warning": "Warning",
+    "deviating": "Mismatch",
+    "mismatch": "Mismatch",
+    "applied_unknown": "Applied, result unknown",
+    "info": "Information",
+    "in_review": "In review",
+    "applying": "Applying",
+    "checking": "Checking",
+    "unknown": "Unknown",
+    "not_observable": "Unknown",
+    "timeout": "Unknown",
+    "open": "Unknown",
+    "stale": "Unknown",
+    "unsupported": "Not supported",
+    "unavailable": "Unavailable",
+    "disabled": "Disabled",
+    "inactive": "Inactive",
+    "not_run": "Not run",
+    "discarded": "Discarded",
+    "missing": "Missing",
+    "failed": "Failed",
+    "error": "Error",
+    "conflicted": "Conflicted",
+    "faulty": "Faulty",
+    "invalid": "Invalid",
+    "rejected": "Rejected",
+    "denied": "Denied",
+    "locked": "Locked",
+    "action_required": "Action required",
 }
 
 

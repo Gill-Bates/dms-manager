@@ -116,7 +116,7 @@ def test_unlimited_shows_used_bytes_only_and_unknown_is_never_zero_percent(world
     assert "data-ratio" not in free
     assert "No limit" in free
     unread = re.search(r'<tr data-quota-row data-address="unread@example.org".*?</tr>', html, re.DOTALL).group(0)
-    assert "Unreadable" in unread
+    assert "Unknown" in unread
     assert "data-used" not in unread
     assert "data-ratio" not in unread
     assert "0 %" not in unread
@@ -172,7 +172,7 @@ def test_missing_source_and_loading_snapshot_are_unavailable_never_unreadable(wo
 def test_a_failed_login_is_unreadable_with_its_reason_as_detail(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_snapshot(available=False, reason="IMAP master login failed")))
     assert _kind(html) == "unreadable"
-    assert ">Unreadable</p>" in html
+    assert ">Unknown</p>" in html
     assert "IMAP master login failed" in html
 
 

@@ -35,10 +35,10 @@
   {% call ui.grid(["Domain", "DKIM", "SPF", "Change", "Actions"], "Managed domains", empty=(not rows and not created), empty_message="No domains.") %}
     {% for row in rows %}
     <tr>
-      <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} {{ ui.status_badge("pending", "not yet effective in DMS") }}{% endif %}</th>
-      <td>{% if row.dkim_not_queried %}{{ ui.status_badge("unknown", "DKIM: not queried") }}{% elif row.dkim %}{{ ui.status_badge({"present": "ok", "absent": "missing"}.get(row.dkim, "unknown"), "DKIM: " ~ row.dkim) }}{% else %}{{ ui.status_badge("unsupported") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}{% if not row.not_in_dms %}<br>{{ ui.status_badge(row.dkim_dns[0], "DNS: " ~ row.dkim_dns[1]) }}{% endif %}</td>
-      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ ui.status_badge(row.spf_dns[0], "SPF: " ~ row.spf_dns[1]) }}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
-      <td>{% if row.removal_staged %}{{ ui.status_badge("pending", "Removal staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
+      <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} {{ ui.status_badge("pending") }} <span class="text-muted">not yet effective in DMS</span>{% endif %}</th>
+      <td>Key {% if row.dkim_not_queried %}{{ ui.status_badge("unknown") }} <span class="text-muted">not queried</span>{% elif row.dkim %}{% set dkim_key = {"present": "ok", "absent": "missing"}.get(row.dkim, "unknown") %}{{ ui.status_badge(dkim_key) }}{% if dkim_key == "unknown" %} <span class="text-muted">{{ row.dkim|e }}</span>{% endif %}{% else %}{{ ui.status_badge("unsupported") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}{% if not row.not_in_dms %}<br>DNS {{ ui.status_badge(row.dkim_dns[0]) }}{% if row.dkim_dns[0] == "unknown" %} <span class="text-muted">{{ row.dkim_dns[1]|e }}</span>{% endif %}{% endif %}</td>
+      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}DNS {{ ui.status_badge(row.spf_dns[0]) }}{% if row.spf_dns[0] == "unknown" %} <span class="text-muted">{{ row.spf_dns[1]|e }}</span>{% endif %}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
+      <td>{% if row.removal_staged %}Removal {{ ui.status_badge("staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
       <td>
         {% if access.stage and not row.removal_staged %}
         <form hx-post="/ui/domains/remove" hx-target="#view-body" hx-swap="outerHTML">
@@ -56,7 +56,7 @@
     </tr>
     {% endfor %}
     {% for name in created %}
-    <tr><th scope="row">{{ name|e }}</th><td>–</td><td>–</td><td>{{ ui.status_badge("pending", "Staged") }}</td><td></td></tr>
+    <tr><th scope="row">{{ name|e }}</th><td>–</td><td>–</td><td>{{ ui.status_badge("staged") }}</td><td></td></tr>
     {% endfor %}
   {% endcall %}
   {% endif %}
@@ -96,7 +96,7 @@
     {% if dkim_report %}
     {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "DKIM check results for " ~ dkim_report.domain) %}
       {% for item in dkim_report.items if item.record == "DKIM" %}
-      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
+      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown')) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
       {% endfor %}
     {% endcall %}
     {% endif %}
@@ -157,7 +157,7 @@
     {% if spf_report %}
     {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "SPF check results for " ~ spf_report.domain) %}
       {% for item in spf_report.items if item.record == "SPF" %}
-      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
+      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown')) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
       {% endfor %}
     {% endcall %}
     {% endif %}
@@ -180,7 +180,7 @@
     {% if dns_report %}
     {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "DNS check results for " ~ dns_report.domain) %}
       {% for item in dns_report.items %}
-      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
+      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown')) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
       {% endfor %}
     {% endcall %}
     {% endif %}
@@ -201,7 +201,7 @@
     {% if tls_report %}
     {% call ui.grid(["Service", "Endpoint", "Status", "Valid until", "Days", "Hostname"], "TLS check results for " ~ tls_report.domain) %}
       {% for item in tls_report.items %}
-      <tr><th scope="row">{{ item.service|e }}</th><td class="u-mono"><span data-ip-enrichment>{{ item.host|e }}</span>:{{ item.port|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td>{{ item.not_after|local_time }}</td><td>{{ item.days_remaining|local_number }}</td><td>{{ ("matches" if item.hostname_match else "does not match") if item.hostname_match is not none else "–" }}</td></tr>
+      <tr><th scope="row">{{ item.service|e }}</th><td class="u-mono"><span data-ip-enrichment>{{ item.host|e }}</span>:{{ item.port|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown')) }}</td><td>{{ item.not_after|local_time }}</td><td>{{ item.days_remaining|local_number }}</td><td>{{ ("matches" if item.hostname_match else "does not match") if item.hostname_match is not none else "–" }}</td></tr>
       {% endfor %}
     {% endcall %}
     {% endif %}

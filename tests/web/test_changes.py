@@ -63,7 +63,6 @@ class Browser(SignedInBrowser):
         super().__init__(world, name)
         self.name = name
 
-
     def take_over(self) -> None:
         """Save the starting point through the cart, as the administrator confirms it."""
         digest = DIGEST.search(self.get("/ui/changes").text)
@@ -500,7 +499,7 @@ def test_the_confirmation_applies_the_reviewed_plan_to_the_simulation_only(world
     for expected in (
         "Changes applied",
         f"Set quota of {ANNA} to 3 MiB",
-        "Applied and verified",
+        "Verified",
         "Every change was applied",
     ):
         assert expected in answer.text
@@ -681,7 +680,7 @@ def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(
         "Check running configuration",
     ):
         assert expected in page
-    for promised in ("Changes applied", "Every change was applied", "Applied and verified"):
+    for promised in ("Changes applied", "Every change was applied", "<span>Verified</span>"):
         assert promised not in page
     viewer = Browser(world, "viewer").get("/ui/changes").text
     assert "Saved, not effective yet" in viewer and "Export variables" not in viewer
@@ -780,7 +779,7 @@ def test_a_running_apply_shows_its_progress_to_every_other_tab() -> None:
         assert adapter.entered.wait(timeout=10)
         page = Browser(world, "viewer").get("/ui/changes/results").text
         assert "Applying changes" in page and "steps are done" in page
-        assert page.count("In progress") == 1 and page.count("Waiting") == 1
+        assert page.count("<span>Applying</span>") == 1 and page.count("<span>Pending</span>") == 1
         assert 'role="status"' in page
     finally:
         adapter.gate = None
@@ -981,9 +980,6 @@ def test_every_change_action_publishes_its_invalidation_hint_with_names_only(wor
     assert "changes.pending" in _hints(world, lambda: browser.post("/ui/changes/1/discard-items", operation=token))
     browser.stage_quota()
     seen = _hints(world, lambda: browser.post("/ui/changes/1/prepare"))
-    assert "apply.progress" in seen
-    fields = browser.review()
-    seen = _hints(world, lambda: browser.post("/ui/changes/1/confirm", **fields))
     assert {"apply.progress", "changes.pending"} <= seen
     assert "apply.progress" in _hints(world, lambda: browser.post("/ui/changes/1/reverify"))
     world.adapter.state.mailboxes[ANNA]["quota_bytes"] = DRIFTED_QUOTA

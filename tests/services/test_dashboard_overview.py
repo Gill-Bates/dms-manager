@@ -232,7 +232,7 @@ def test_all_core_checks_fresh_and_active_is_healthy_with_unobservable_and_disab
     assert system_figures(overview)["Core checks"] == "3 of 3 confirmed"
     labels = card(overview, "system").details
     assert "opendkim: Disabled in the profile" in labels
-    assert "o0: Not observable" in labels
+    assert "o0: Unknown" in labels
     assert "SMTP (25): Active" in labels
 
 
