@@ -8,6 +8,10 @@
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
+
 from html_structure import template_environment
 
 
@@ -70,3 +74,18 @@ def test_form_field_modal_and_chart_macros_render_escaped_content() -> None:
     assert "&lt;Values&gt;" in rendered
     assert "&lt;svg&gt;" in rendered
     assert "<script>" not in rendered and "<img" not in rendered
+
+
+def test_templates_carry_no_inline_style_and_htmx_does_not_settle_style() -> None:
+    # The CSP (style-src 'self') refuses a style attribute from markup; htmx copies a script-set one by default.
+    templates = Path(__file__).resolve().parents[2] / "app" / "templates"
+    offenders = [
+        str(path.relative_to(templates))
+        for path in templates.rglob("*.html")
+        if re.search(r"\sstyle\s*=", path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
+    base = (templates / "base.html").read_text(encoding="utf-8")
+    config = re.search(r"""name="htmx-config" content='([^']*)'""", base)
+    assert config is not None
+    assert "style" not in json.loads(config.group(1))["attributesToSettle"]

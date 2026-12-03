@@ -129,7 +129,7 @@ test("a new event is added at the top once, with its type shown as text", async 
 	await expect(rows(page).first().locator("time.log-time")).toHaveAttribute("datetime", /^2026-12-02T18:00:08/);
 	await expect(row(page, 6).locator(".ui-status")).toHaveText("Successful");
 	await expect(row(page, 7).locator(".ui-status")).toHaveText("Warning");
-	await expect(row(page, 8).locator(".ui-status")).toHaveText("Info");
+	await expect(row(page, 8).locator(".ui-status")).toHaveText("Information");
 	await expect(row(page, 7).locator(".log-title")).toHaveText("Authentication failed");
 });
 
