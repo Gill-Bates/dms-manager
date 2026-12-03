@@ -7,7 +7,7 @@ The counter in the top bar shows how many changes are staged and opens *Changes*
 
 ## Stage changes
 
-Changes made in *Domains*, *Mailboxes*, *Aliases* and *Antispam* are staged in your own change set. Staging
+Changes made in *Domains*, *Mailboxes*, *Aliases* and *Anti-Spam* are staged in your own change set. Staging
 changes only the manager's own database; DMS stays unchanged until the changes are applied. A password is hashed
 immediately, and no page shows it again.
 

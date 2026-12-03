@@ -83,7 +83,7 @@ NAVIGATION: tuple[tuple[str, str, str, str, str, bool], ...] = (
     ("domains", "Management", "Domains", "/ui/domains", "language", False),
     ("mailboxes", "", "Mailboxes", "/ui/mailboxes", "mail", False),
     ("aliases", "", "Aliases", "/ui/aliases", "alt_route", False),
-    ("antispam", "", "Antispam", "/ui/antispam", "shield", False),
+    ("antispam", "", "Anti-Spam", "/ui/antispam", "shield", False),
     ("queue", "", "Mail queue", "/ui/queue", "outbox", False),
     ("logs", "", "Logs", "/ui/logs", "receipt_long", False),
     ("changes", "", "Changes", "/ui/changes", "layers", False),

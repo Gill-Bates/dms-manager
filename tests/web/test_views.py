@@ -236,7 +236,7 @@ def test_every_view_renders_with_navigation_and_one_offline_indicator(world: Api
     assert answer.text.index('class="app-topbar"') < answer.text.index("DMS offline") < answer.text.index("<main")
     assert "Simulated" not in answer.text
     assert "simulated adapter" not in answer.text
-    for label in ("Domains", "Mailboxes", "Aliases", "Antispam", "Mail queue", "Logs", "System", "Administration"):
+    for label in ("Domains", "Mailboxes", "Aliases", "Anti-Spam", "Mail queue", "Logs", "System", "Administration"):
         assert label in answer.text
 
 

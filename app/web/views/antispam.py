@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Antispam view: Rspamd statistics, staged spam settings, training and filter rules (Requirement 32.5, 19)."""
+"""Anti-spam view: Rspamd statistics, staged spam settings, training and filter rules (Requirement 32.5, 19)."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
 
 @router.get("/antispam")
 def show(ctx: Ctx) -> HTMLResponse:
-    return page(ctx, BODY, title="Antispam", active="antispam", **_context(ctx))
+    return page(ctx, BODY, title="Anti-Spam", active="antispam", **_context(ctx))
 
 
 @router.post("/antispam/settings")

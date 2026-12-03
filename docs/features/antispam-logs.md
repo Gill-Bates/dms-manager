@@ -1,6 +1,6 @@
-# Antispam and logs
-## Antispam
-The *Antispam* page shows the Rspamd statistics and stages the spam settings.
+# Anti-Spam and logs
+## Anti-Spam
+The *Anti-Spam* page shows the Rspamd statistics and stages the spam settings.
 | Setting | Meaning |
 | --- | --- |
 | `spam.greylisting.enabled` | Greylisting of unknown senders by the spam filter. |

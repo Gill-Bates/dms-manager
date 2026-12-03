@@ -77,7 +77,7 @@ export const VIEWS = [
 	["Domains", "/ui/domains"],
 	["Mailboxes", "/ui/mailboxes"],
 	["Aliases", "/ui/aliases"],
-	["Antispam", "/ui/antispam"],
+	["Anti-Spam", "/ui/antispam"],
 	["Mail queue", "/ui/queue"],
 	["Logs", "/ui/logs"],
 	["Changes", "/ui/changes"],

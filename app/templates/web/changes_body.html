@@ -2,7 +2,7 @@
 {% if own_count %}
   {% set lead = own_count ~ " change" ~ ("" if own_count == 1 else "s") ~ " staged. DMS stays unchanged until you review and apply them." %}
 {% else %}
-  {% set lead = "Collect changes from domains, mailboxes, aliases and antispam here, then review and apply them once." %}
+  {% set lead = "Collect changes from domains, mailboxes, aliases and anti-spam here, then review and apply them once." %}
 {% endif %}
 <div id="view-body" class="view-body">
   <div id="view-heading" tabindex="-1" data-focus-target>{% call ui.page_heading("Changes", lead) %}{% endcall %}</div>

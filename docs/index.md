@@ -30,7 +30,7 @@ It runs as one container next to DMS and stores its data in SQLite.
 
 - [Changes and drift](features/changes-and-drift.md): the staged changes, review, one confirmation, results and the differences from the saved configuration.
 - [Domains, mailboxes and aliases](features/mail-objects.md): staging mail objects.
-- [Antispam and logs](features/antispam-logs.md): spam settings, statistics and log views.
+- [Anti-Spam and logs](features/antispam-logs.md): spam settings, statistics and log views.
 - [Backup & update](features/backup-restore.md): encrypted management backups and the restore procedure.
 - [Mail queue](features/mail-queue.md): waiting, deferred, active and held messages, read-only.
 - [Dashboard metrics](features/dashboard-metrics.md): mail traffic, spam rate, quota usage and their time ranges.
