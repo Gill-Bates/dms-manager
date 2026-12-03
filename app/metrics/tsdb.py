@@ -51,6 +51,12 @@ SERIES_STEMS: Mapping[str, str] = {
     "mail.outbound": "mail-outbound",
     "spam.scanned": "spam-scanned",
     "spam.rejected_or_junk": "spam-rejected-or-junk",
+    "spam.action.reject": "spam-action-reject",
+    "spam.action.soft_reject": "spam-action-soft-reject",
+    "spam.action.rewrite_subject": "spam-action-rewrite-subject",
+    "spam.action.add_header": "spam-action-add-header",
+    "spam.action.greylist": "spam-action-greylist",
+    "spam.action.no_action": "spam-action-no-action",
 }
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_LINE_BYTES = 512

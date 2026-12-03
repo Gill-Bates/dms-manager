@@ -37,6 +37,7 @@ from app.adapters.base import (
 )
 from app.adapters.binding import bind
 from app.adapters.contract import (
+    SPAM_ACTIONS,
     Acknowledged,
     AddressParams,
     CapabilityState,
@@ -59,6 +60,7 @@ from app.adapters.contract import (
     SetQuotaParams,
     SpamStatistics,
     VersionResult,
+    action_counter,
 )
 from app.adapters.formats import (
     ACCOUNTS_FORMAT,
@@ -465,8 +467,12 @@ class DmsAdapterV17:
                 stats: SpamStatistics = self._rspamd.statistics()
                 readings["scanned"] = ("rspamd", stats.scanned)
                 readings["spam"] = ("rspamd", junk_count(stats))
+                # An action Rspamd does not report is unknown, not zero.
+                for action in SPAM_ACTIONS:
+                    readings[action_counter(action)] = ("rspamd", stats.actions.get(action))
             except TechnicalError:
                 readings["scanned"] = readings["spam"] = ("rspamd", None)
+                readings.update((action_counter(action), ("rspamd", None)) for action in SPAM_ACTIONS)
         if self._logs is not None and self._availability()[Capability.LOG_ACCESS] is Availability.AVAILABLE:
             try:
                 counts = self._logs.counters()

@@ -11,6 +11,9 @@
 	const RANGES = ["24h", "7d", "30d", "90d", "1y"];
 	const DEFAULT_RANGE = "24h";
 	const SERIES_COLORS = ["--color-action-primary-bg", "--color-warning-fg"];
+	// Marker shapes and line patterns cycle independently of the two colours, so up to seven series stay distinct.
+	const POINT_STYLES = ["circle", "triangle", "rect", "rectRot", "cross", "star", "crossRot"];
+	const DASH_PATTERNS = [[], [6, 4], [2, 3], [10, 3, 2, 3]];
 
 	/**
 	 * Turns one time-series answer per metric into chart labels and datasets.
@@ -114,9 +117,22 @@
 
 	/** A second cue per series that survives greyscale: line pattern and marker shape (DMS-CHART-004). */
 	function seriesCue(index) {
-		return { borderDash: index % 2 === 0 ? [] : [6, 4], pointStyle: index % 2 === 0 ? "circle" : "triangle" };
+		return { borderDash: DASH_PATTERNS[index % DASH_PATTERNS.length], pointStyle: POINT_STYLES[index % POINT_STYLES.length] };
 	}
-	const api = { chartModel, summarize, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue };
+	/** Sum per series for the text alternative; a series without a valid value is unknown, one with gaps is a lower bound. */
+	function totalsText(model, labels) {
+		const parts = model.series.map((values, index) => {
+			const valid = values.filter((value) => typeof value === "number");
+			const label = labels[index] || `Series ${index + 1}`;
+			if (!valid.length) {
+				return `${label}: unknown`;
+			}
+			const sum = countLabel(valid.reduce((total, value) => total + value, 0));
+			return valid.length < values.length ? `${label}: at least ${sum}` : `${label}: ${sum}`;
+		});
+		return `Totals of the values shown: ${parts.join("; ")}.`;
+	}
+	const api = { chartModel, summarize, totalsText, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue };
 	root.DmsDashboardCharts = api;
 	const doc = root.document;
 	if (!doc || !doc.body) {
@@ -246,7 +262,8 @@
 				const valid = model.series.some((values) => values.some((value) => value !== null));
 				container.toggleAttribute("data-chart-empty", !valid);
 				if (summary) {
-					summary.textContent = valid ? summarize(model, range) : emptySummary(model, range);
+					const totals = valid && container.hasAttribute("data-chart-totals") ? ` ${totalsText(model, config.labels)}` : "";
+					summary.textContent = valid ? summarize(model, range) + totals : emptySummary(model, range);
 				}
 			})
 			.catch(() => {

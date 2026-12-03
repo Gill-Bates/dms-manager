@@ -43,25 +43,28 @@ function rowOf(page, title) {
 	return page.locator("main tr", { has: page.locator("th", { hasText: title }) });
 }
 
-/** Review and the one confirmation of the cart, in the view that shows the cart. */
+/** A plain plan is applied by the one click of the cart; no second Apply button exists. */
 async function reviewAndApply(page) {
 	await settled(page);
 	await page.getByRole("button", { name: "Review and apply" }).first().click();
 	await expect(page).toHaveURL(/\/ui\/changes$/);
-	const confirmation = page.locator('#apply-confirm button[type="submit"]');
-	await expect(confirmation).toHaveCount(1);
-	await settled(page);
-	// The technical plan stays behind its disclosure.
-	await expect(page.locator("#changes-review table")).toBeHidden();
-	await confirmation.click();
 	await expectApplied(page);
+	await expect(page.getByRole("button", { name: /^Apply / })).toHaveCount(0);
+}
+/** Stage the removal of an existing mailbox; its plan keeps the explicit confirmation. */
+async function stageRemoval(page, address) {
+	await visit(page, "/ui/mailboxes");
+	await page.locator("tr", { hasText: address }).locator('button[data-dialog-open="remove-mailbox-dialog"]').click();
+	await page.locator("#remove-confirm_address").fill(address);
+	await page.locator("dialog#remove-mailbox-dialog").getByRole("button", { name: "Stage removal" }).click();
+	await expect(page.locator("dialog#remove-mailbox-dialog")).toBeHidden();
 }
 
 /** The result stays in Changes: the outcome of each change in words, and the cart is empty. */
 async function expectApplied(page) {
 	const result = page.locator("#changes-results");
 	await expect(result.locator("h2 .ui-status-success")).toContainText("Applied");
-	await expect(result.locator("tbody .ui-status-success").first()).toContainText("Applied and verified");
+	await expect(result.locator("tbody .ui-status-success").first()).toContainText("Verified");
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
 	// The answer's live refreshes (bell, progress) finish before the next page load would abort them.
 	await page.waitForLoadState("networkidle");
@@ -232,19 +235,12 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 		// The removal's live hint refreshes the cart; a review started meanwhile would be swapped away.
 		await settled(page);
 	});
-	await test.step("one review shows the plan summary and exactly one Apply button", async () => {
+	await test.step("the one click applies the plain plan and shows no second Apply button", async () => {
 		await page.getByRole("button", { name: "Review and apply" }).click();
-		const review = page.locator("#changes-review");
-		await expect(review.locator("#review-title")).toHaveText("Ready to apply");
-		await expect(review.locator(".key-value").first()).toContainText("Changes");
-		await expect(review.getByRole("button", { name: /^Apply / })).toHaveCount(1);
-		await expect(review.getByRole("button", { name: "Apply 2 changes" })).toBeVisible();
-		await expect(review.locator("table")).toBeHidden();
-		await settled(page);
+		await expectApplied(page);
+		await expect(page.getByRole("button", { name: /^Apply / })).toHaveCount(0);
 	});
 	await test.step("the apply is verified in the results part with its changes and the cart is empty", async () => {
-		await page.locator("#changes-review").getByRole("button", { name: /^Apply / }).click();
-		await expectApplied(page);
 		await expect(page.locator(BADGE)).toHaveCount(0);
 		// The latest apply is the result entry; the history below lists only older applies.
 		const result = page.locator("#changes-results");
@@ -297,12 +293,8 @@ test("the main flow works with the keyboard alone and focus stays visible", asyn
 	await expect(review).toBeFocused();
 	expect(await review.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
 	await page.keyboard.press("Enter");
-	const apply = page.locator("#changes-review").getByRole("button", { name: /^Apply / });
-	await expect(apply).toHaveCount(1);
-	await tabTo(page, apply);
-	expect(await apply.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
-	await page.keyboard.press("Enter");
 	await expectApplied(page);
+	await expect(page.getByRole("button", { name: /^Apply / })).toHaveCount(0);
 	// After the swap focus lands on the view's result target, visibly, never on the document body; the toast itself never takes focus.
 	const notice = page.locator("#view-heading[data-focus-target]");
 	await expect(notice).toBeFocused();
@@ -393,9 +385,11 @@ for (const { label, viewport } of [{ label: "375 px", viewport: { width: 375, he
 	test(`twenty staged operations with long addresses stay readable and apply at ${label}`, async ({ page }) => {
 		test.setTimeout(SCENARIO_TIMEOUT_MS * 2);
 		await page.setViewportSize(viewport);
-		const sources = Array.from({ length: ALIAS_COUNT }, (_, index) => (index === 0 ? `${LONG_LOCAL}@example.org` : `bulk-${index}@example.org`));
+		const sources = Array.from({ length: ALIAS_COUNT - 1 }, (_, index) => (index === 0 ? `${LONG_LOCAL}@example.org` : `bulk-${index}@example.org`));
 		await visit(page, "/ui/aliases");
 		await stageAliases(page, sources);
+		// The removal keeps the explicit confirmation, so the review panel is part of the layout check.
+		await stageRemoval(page, KEPT_ADDRESS);
 		try {
 			for (const theme of ["light", "dark"]) {
 				await saveTheme(page, theme);
@@ -409,6 +403,8 @@ for (const { label, viewport } of [{ label: "375 px", viewport: { width: 375, he
 			}
 			await page.getByRole("button", { name: "Review and apply" }).first().click();
 			await expect(page.locator("#changes-review #review-title")).toHaveText("Ready to apply");
+			// While the plan is shown its Apply button is the only one: the cart's trigger is hidden.
+			await expect(page.getByRole("button", { name: /^(Apply |Review and apply)/ })).toHaveCount(1);
 			// The review toast is dismissed like a user would; a fixed desktop toast covers the top bar controls until then (plan.md, Slice 5).
 			await page.getByRole("button", { name: "Dismiss notification" }).click();
 			await expect(page.locator(".ui-toast")).toHaveCount(0);
@@ -476,7 +472,7 @@ test("the Changes view starts no timer and has no timed or load-triggered fragme
 	await visit(page, "/ui/changes");
 	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
 	await page.getByRole("button", { name: "Review and apply" }).click();
-	await expect(page.locator("#changes-review #review-title")).toHaveText("Ready to apply");
+	await expectApplied(page);
 	const triggers = await page.locator("[hx-trigger]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("hx-trigger") ?? ""));
 	expect(triggers.length).toBeGreaterThan(0);
 	expect(triggers.filter((trigger) => /\bevery\b|\bload\b|\bintersect\b/.test(trigger))).toEqual([]);

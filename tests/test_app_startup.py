@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -133,6 +134,29 @@ def test_shutdown_runs_when_the_start_or_a_background_task_fails(
     assert stopped == ["services" if owned else "engine"]
 
 
+def test_engine_shutdown_runs_when_metric_finalization_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    services = build_in_memory_services()
+    finalized: list[str] = []
+    stopped: list[tuple[float, bool]] = []
+
+    def fail_finalization() -> None:
+        finalized.append("metrics")
+        raise OSError("metric storage unavailable")
+
+    monkeypatch.setattr(services, "metric_store", SimpleNamespace(finalize_shutdown=fail_finalization))
+    monkeypatch.setattr(
+        services.engine,
+        "shutdown",
+        lambda *, timeout, close_database: stopped.append((timeout, close_database)) or True,
+    )
+
+    with pytest.raises(OSError, match="metric storage unavailable"):
+        services.shutdown(timeout=12.0)
+
+    assert finalized == ["metrics"]
+    assert stopped == [(12.0, True)]
+
+
 def test_preset_data_paths_create_no_default_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data_dir = tmp_path / "data"
     monkeypatch.setenv(entry_point.DATA_DIR_ENV, str(data_dir))
@@ -158,6 +182,16 @@ def test_services_from_environment_configures_backup_actions(tmp_path: Path) -> 
         assert services.backup.configured
     finally:
         services.shutdown()
+
+
+def test_environment_services_reject_config_directory_without_managed_directory(tmp_path: Path) -> None:
+    with pytest.raises(StartupError, match="DMS_MANAGER_DMS_MANAGED_DIR"):
+        build_services_from_environment(
+            {
+                DATABASE_ENV: str(tmp_path / "manager.sqlite"),
+                "DMS_MANAGER_DMS_CONFIG_DIR": str(tmp_path / "config"),
+            }
+        )
 
 
 def test_persistent_start_creates_and_reprints_the_pending_admin_password(
@@ -417,6 +451,19 @@ def test_a_blank_database_setting_is_refused_instead_of_starting_without_the_man
 
 def test_an_absent_database_setting_still_starts_the_reduced_application() -> None:
     assert create_app({SESSION_KEY_ENV: KEY}).state.services is None
+
+
+def test_the_productive_database_setting_rejects_an_in_memory_database() -> None:
+    with pytest.raises(StartupError, match="persistent database file"):
+        build_services_from_environment({DATABASE_ENV: ":memory:"})
+
+
+def test_the_explicit_in_memory_service_factory_remains_available() -> None:
+    services = build_in_memory_services()
+    try:
+        assert services.database.path == ":memory:"
+    finally:
+        services.shutdown()
 
 
 def test_the_environment_the_app_was_created_with_is_kept_on_the_app() -> None:

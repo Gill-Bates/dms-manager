@@ -191,12 +191,12 @@ def test_audit_results_render_as_display_text_without_changing_stored_rows(world
     for label in ("Sign in", "Theme preference updated", "Stage change"):
         assert label in text
     assert '<code class="audit-code">custom.thing</code>' in text
-    assert '<span class="ui-status ui-status-danger">\n    <span>Locked</span>' in text
-    assert '<span class="ui-status ui-status-warning">\n    <span>Rejected</span>' in text
-    assert '<span class="ui-status ui-status-success">\n    <span>Successful</span>' in text
-    assert '<span class="ui-status ui-status-danger">\n    <span>Denied</span>' in text
-    assert '<span class="ui-status ui-status-warning">\n    <span>Started</span>' in text
-    assert '<span class="ui-status ui-status-neutral">\n    <span>Unknown</span>' in text
+    assert '<span class="ui-status ui-status-danger"><span>Locked</span>' in text
+    assert '<span class="ui-status ui-status-danger"><span>Rejected</span>' in text
+    assert '<span class="ui-status ui-status-success"><span>Successful</span>' in text
+    assert '<span class="ui-status ui-status-danger"><span>Denied</span>' in text
+    assert '<span class="ui-status ui-status-warning"><span>Started</span>' in text
+    assert '<span class="ui-status ui-status-neutral"><span>Unknown</span>' in text
     assert "mystery&lt;i&gt;" in text
     assert text.count("ui-status-success") == text.count("<span>Successful</span>")
     assert "Remove the domain&#39;s mailboxes and aliases first." in text

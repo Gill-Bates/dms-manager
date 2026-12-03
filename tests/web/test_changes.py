@@ -731,7 +731,7 @@ def test_a_partial_apply_names_every_outcome_and_the_next_step_and_repeats_nothi
         "Changes partly applied",
         "Create alias info@example.org",
         "Create alias sales@example.org",
-        "Applied and verified",
+        "<span>Verified</span>",
         "Failed",
         "not repeated automatically",
         "Nothing was undone",
@@ -779,7 +779,8 @@ def test_a_running_apply_shows_its_progress_to_every_other_tab() -> None:
         assert adapter.entered.wait(timeout=10)
         page = Browser(world, "viewer").get("/ui/changes/results").text
         assert "Applying changes" in page and "steps are done" in page
-        assert page.count("<span>Applying</span>") == 1 and page.count("<span>Pending</span>") == 1
+        rows = page[page.index("<tbody>") :]
+        assert rows.count("<span>Applying</span>") == 1 and rows.count("<span>Pending</span>") == 1
         assert 'role="status"' in page
     finally:
         adapter.gate = None

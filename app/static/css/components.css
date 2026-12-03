@@ -334,6 +334,14 @@
   padding: var(--card-padding);
 }
 
+/* Two cards side by side, stacked once a column would be narrower than 24rem. */
+.dkim-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: var(--grid-gap);
+  align-items: start;
+}
+
 .ui-card-compact {
   padding: var(--card-padding-compact);
 }
@@ -1017,6 +1025,7 @@
 .view-body:has([data-apply-ready]) [data-review-trigger] {
   display: none;
 }
+
 /* Key-value lists and log lines */
 .key-value {
   display: grid;

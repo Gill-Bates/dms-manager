@@ -81,6 +81,7 @@
   {% if access.operate %}
   <datalist id="domain-names">{% for name in domain_names %}<option value="{{ name|e }}">{% endfor %}</datalist>
   {% call ui.tab_panel("domain-dkim") %}
+  <div class="dkim-columns">
   <section class="panel" aria-labelledby="dkim-title">
     <h2 id="dkim-title">DKIM verification</h2>
     <p class="text-muted">Look up the published key at &lt;selector&gt;._domainkey.&lt;domain&gt; and compare its public key with the expected record. A DNS match does not prove that DMS signs mail.</p>
@@ -132,6 +133,7 @@
     {% endif %}
   </section>
   {% endif %}
+  </div>
   {% endcall %}
 
   {% call ui.tab_panel("domain-spf") %}

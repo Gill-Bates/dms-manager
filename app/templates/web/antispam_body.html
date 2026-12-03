@@ -43,14 +43,11 @@
   <section class="panel" aria-labelledby="stats-title">
     <h2 id="stats-title">Rspamd statistics</h2>
     {% if rspamd_state == "unknown" %}<p>Service status: {{ ui.status_badge("unknown") }}</p>{% endif %}
-    {% if stats_problem %}
-      {{ ui.problem_panel("Statistics", stats_problem) }}
-    {% elif statistics %}
-      {% call ui.grid(["Metric", "Value"], "Spam filter statistics") %}
-        <tr><th scope="row">Scanned messages</th><td>{{ (statistics.data.scanned if statistics.data.scanned is not none else "Unknown")|e }}</td></tr>
-        {% for action, count in statistics.data.actions.items() %}<tr><th scope="row">Action {{ action|e }}</th><td>{{ count|e }}</td></tr>{% endfor %}
-      {% endcall %}
-    {% endif %}
+    <div class="tile-chart" data-chart data-chart-totals data-chart-url="/api/v1/metrics/timeseries" data-chart-range="30d" data-chart-tile="antispam-statistics" data-chart-metrics="spam.scanned,spam.action.reject,spam.action.soft_reject,spam.action.rewrite_subject,spam.action.add_header,spam.action.greylist,spam.action.no_action" data-chart-labels="Scanned messages,Action reject,Action soft reject,Action rewrite subject,Action add header,Action greylist,Action no action">
+      <p class="tile-caption">Messages per hour, last 30 days.</p>
+      <div class="tile-chart-frame"><canvas id="chart-antispam-statistics" role="img" aria-label="Rspamd statistics: scanned messages and actions per hour over the last 30 days"></canvas></div>
+      <p class="tile-caption" data-chart-summary role="status">Loading data.</p>
+    </div>
   </section>
   {% endcall %}
   {% endif %}

@@ -256,6 +256,15 @@ class ChangeDetectionResult(BaseModel):
     changed: bool | None = Field(description="None means not observable")
 
 
+# Rspamd actions the statistics chart records, in display order.
+SPAM_ACTIONS = ("reject", "soft reject", "rewrite subject", "add header", "greylist", "no action")
+
+
+def action_counter(action: str) -> str:
+    """Counter name of one Rspamd action, such as ``action_soft_reject``."""
+    return "action_" + action.replace(" ", "_")
+
+
 class SpamStatistics(BaseModel):
     scanned: int | None = Field(ge=0)
     actions: dict[str, int]

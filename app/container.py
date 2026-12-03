@@ -165,7 +165,14 @@ class Services:
     def shutdown(self, *, timeout: float = 30.0) -> bool:
         """Stop a running Apply after its current operation and close SQLite; True when nothing was still running."""
         if self.metric_store is not None:
-            self.metric_store.finalize_shutdown()
+            try:
+                self.metric_store.finalize_shutdown()
+            except BaseException:
+                try:
+                    self.engine.shutdown(timeout=timeout, close_database=True)
+                except Exception:
+                    logger.exception("apply engine shutdown failed while metric finalization was already failing")
+                raise
         return self.engine.shutdown(timeout=timeout, close_database=True)
 
     async def run_sampler(self, stop: asyncio.Event) -> None:
@@ -370,6 +377,11 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
     The migration needs an encrypted backup first (Requirement 41.3), so a missing or malformed key stops the start.
     """
     environ = with_internal_defaults(environ)
+    check_database_setting(environ)
+    config_dir = environ.get(CONFIG_DIR_ENV, "").strip()
+    managed_dir = environ.get(MANAGED_DIR_ENV, "").strip()
+    if config_dir and not managed_dir:
+        raise StartupError(f"{CONFIG_DIR_ENV} is set but {MANAGED_DIR_ENV} is missing")
     path = environ[DATABASE_ENV]
     try:
         keyring = load_keyring(environ)
@@ -398,7 +410,6 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         metric_store = MetricStore(Path(path).parent / TSDB_DIRECTORY)
         services.use_metric_store(metric_store)
         backup.attach_metrics(metric_store)
-    config_dir = environ.get(CONFIG_DIR_ENV, "").strip()
     dkim_root = environ.get(MANAGED_DIR_ENV, "").strip()
     services.dkim_managed_dir = Path(dkim_root) if dkim_root else None
     services.dkim_config_dir = Path(config_dir) if config_dir else None
@@ -407,9 +418,7 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         services.onboarding = OnboardingService(
             database, services.auth, services.audit_log, lambda: config_state(Path(config_dir))
         ).with_options(OnboardingOptions(key_ring=lambda: keyring, tls_dir=_optional_path(environ, TLS_DIR_ENV)))
-        managed_dir = environ.get(MANAGED_DIR_ENV, "").strip()
-        if managed_dir:
-            services.activation = ActivationService(
+        services.activation = ActivationService(
                 database,
                 services.auth,
                 services.audit_log,
@@ -429,7 +438,7 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
                         services.drift, actor, address, recorder
                     ),
                 ),
-            )
+        )
     quota_config = config_from_environment(environ)
     if productive and quota_config is not None:
         services.quota_usage = ImapQuotaUsageReader(
@@ -472,6 +481,8 @@ def check_database_setting(environ: Mapping[str, str]) -> None:
     if DATABASE_ENV in environ and not environ[DATABASE_ENV].strip():
         message = f"{DATABASE_ENV} is set but empty: name the database file or remove the variable"
         raise StartupError(message)
+    if environ.get(DATABASE_ENV, "").strip() == ":memory:":
+        raise StartupError(f"{DATABASE_ENV} must name a persistent database file, not ':memory:'")
 
 
 def create_starting_point(drift: DriftService, actor: Actor, address: str, recorder: str | None = None) -> str | None:

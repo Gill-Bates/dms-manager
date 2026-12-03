@@ -98,7 +98,11 @@ class MetricsSampler:
     def sample_once(self, now: datetime | None = None, *, restarted: bool = False) -> int:
         """Write one sample per active metric and return how many; nothing is written without a proven capability."""
         proven = set(self._proven())
-        active = [metric for metric in METRIC_DEFINITIONS if proven & set(metric.capabilities)]
+        active = [
+            metric
+            for metric in METRIC_DEFINITIONS
+            if proven & set(metric.capabilities) and (self._live is not None or not metric.live_only)
+        ]
         if not active:
             return 0
         bucket = self._bucket(now or self._clock())

@@ -19,6 +19,8 @@ from app.web.support import Ctx, FormValues, attempt, first, fragment, open_item
 router = APIRouter()
 BODY = "web/antispam_body.html"
 RSPAMD = "rspamd"
+PAGE_STYLES = ("/static/css/tiles.css",)
+PAGE_SCRIPTS = ("/static/vendor/chartjs/chart.umd.js", "/static/js/dashboard-charts.js")
 
 
 def _rspamd_state(ctx: Ctx) -> str:
@@ -46,19 +48,24 @@ def _context(ctx: Ctx) -> dict[str, Any]:
                 "availability": availability.get(key),
             }
         )
-    context: dict[str, Any] = {"rspamd_state": state, "settings": settings, "statistics": None, "stats_problem": None}
+    context: dict[str, Any] = {"rspamd_state": state, "settings": settings}
     if state == "inactive":
         return context
-    stats, problem = read_view(lambda: ctx.services.views.spam_statistics(ctx.actor))
-    context["statistics"] = stats
-    context["stats_problem"] = problem
     context["filter_problem"] = read_view(lambda: ctx.services.views.filter_rules(ctx.actor))[1]
     return context
 
 
 @router.get("/antispam")
 def show(ctx: Ctx) -> HTMLResponse:
-    return page(ctx, BODY, title="Anti-Spam", active="antispam", **_context(ctx))
+    return page(
+        ctx,
+        BODY,
+        title="Anti-Spam",
+        active="antispam",
+        page_styles=PAGE_STYLES,
+        page_scripts=PAGE_SCRIPTS,
+        **_context(ctx),
+    )
 
 
 @router.post("/antispam/settings")

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.adapters.contract import SPAM_ACTIONS, action_counter
 from app.schemas.capabilities import Capability
 
 GAP_COUNTER_RESET = "counter_reset"
@@ -28,11 +29,18 @@ HOURS_24 = 24
 _SECONDS_PER_HOUR = 3600
 
 
+def metric_name(action: str) -> str:
+    """Metric name of one Rspamd action, such as ``spam.action.soft_reject``."""
+    return "spam.action." + action.replace(" ", "_")
+
+
 @dataclass(frozen=True)
 class MetricDefinition:
     name: str
     counter: str
     capabilities: tuple[Capability, ...]
+    # The simulated adapter has no such counter; sampling it would store invented query failures.
+    live_only: bool = False
 
 
 METRIC_DEFINITIONS: tuple[MetricDefinition, ...] = (
@@ -40,6 +48,10 @@ METRIC_DEFINITIONS: tuple[MetricDefinition, ...] = (
     MetricDefinition("mail.outbound", "outbound", (Capability.LOG_ACCESS,)),
     MetricDefinition("spam.scanned", "scanned", (Capability.SPAM_STATISTICS,)),
     MetricDefinition("spam.rejected_or_junk", "spam", (Capability.SPAM_STATISTICS,)),
+    *(
+        MetricDefinition(metric_name(action), action_counter(action), (Capability.SPAM_STATISTICS,), live_only=True)
+        for action in SPAM_ACTIONS
+    ),
 )
 CUMULATIVE_METRICS = frozenset(definition.name for definition in METRIC_DEFINITIONS)
 

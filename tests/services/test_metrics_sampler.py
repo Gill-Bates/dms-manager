@@ -37,7 +37,9 @@ from tests.services.doubles import fresh_database
 OPTIONS = SamplerOptions()
 
 PARTIAL_INTERVALS = 11
-METRIC_COUNT = len(METRIC_DEFINITIONS)
+# The simulated adapter has no per-action Rspamd counters; only a live reader samples those.
+METRIC_COUNT = sum(not definition.live_only for definition in METRIC_DEFINITIONS)
+REJECT_COUNTER = 3
 T0 = datetime(2026, 11, 27, 8, 0, tzinfo=UTC)
 ALL = frozenset({Capability.SPAM_STATISTICS, Capability.LOG_ACCESS})
 
@@ -160,6 +162,19 @@ def test_a_changed_counter_source_starts_a_new_baseline_without_a_traffic_delta(
     second = rows(database)[1]
     assert second["source"] == "rspamd"
     assert second["value"] is None
+
+
+def test_per_action_counters_are_sampled_only_from_a_live_reader_and_an_unreported_action_is_a_gap():
+    def live():
+        return {"scanned": ("rspamd", 10), "action_reject": ("rspamd", REJECT_COUNTER), "action_greylist": ("rspamd", None)}
+
+    database = fresh_database()
+    sampler = MetricsSampler(database, SimulatedDmsAdapter(), lambda: ALL, SamplerOptions(live=live))
+    assert sampler.sample_once(T0) == len(METRIC_DEFINITIONS)
+    sampler.sample_once(T0 + OPTIONS.interval)
+    assert rows(database, "spam.action.reject")[0]["raw_counter"] == REJECT_COUNTER
+    greylist = rows(database, "spam.action.greylist")[1]
+    assert (greylist["value"], greylist["gap_reason"]) == (None, GAP_QUERY_FAILED)
 
 
 def test_purge_keeps_a_sample_exactly_at_the_age_limit_and_removes_older_ones(adapter):
