@@ -59,6 +59,11 @@ DIGEST = re.compile(r'name="digest" value="([0-9a-f]+)"')
 class Browser(SignedInBrowser):
     """The signed-in browser of the change tests."""
 
+    def __init__(self, world: ApiWorld, name: str = "root") -> None:
+        super().__init__(world, name)
+        self.name = name
+
+
     def take_over(self) -> None:
         """Save the starting point through the cart, as the administrator confirms it."""
         digest = DIGEST.search(self.get("/ui/changes").text)
@@ -70,15 +75,16 @@ class Browser(SignedInBrowser):
         assert self.post("/ui/mailboxes/quota", address=ANNA, quota_mib=str(mebibytes)).status_code == HTTPStatus.OK
 
     def review(self, change_set: int = 1) -> dict[str, str]:
-        """Check the changes and return the fields of the one confirmation that the answer carries."""
-        answer = self.post(f"/ui/changes/{change_set}/prepare")
-        assert answer.status_code == HTTPStatus.OK
-        fields = {}
-        for name in ("content_digest", "base_revision", "plan_id"):
-            found = re.search(rf'name="{name}" value="([^"]*)"', answer.text)
-            assert found is not None, name
-            fields[name] = found.group(1)
-        return fields
+        """Prepare the plan as the prepare answer does and return the fields of its confirmation.
+
+        A plain plan is applied by the prepare request itself, so the held confirmation is read from the engine.
+        """
+        actor = self.world.services.auth.login(self.name, LOGIN).principal.actor
+        package = self.world.services.engine.prepare(actor, change_set)
+        assert package.plan is not None, package.preflight
+        plan = package.plan
+        base = "none" if plan.base_revision is None else str(plan.base_revision)
+        return {"content_digest": plan.content_digest, "base_revision": base, "plan_id": plan.plan_id}
 
 
 @pytest.fixture
@@ -374,23 +380,82 @@ def test_an_incomplete_or_unreadable_preview_offers_no_button(world: ApiWorld, m
     assert "confirm the starting point" in operator
 
 
-def test_prepare_shows_the_plan_and_exactly_one_confirmation(world: ApiWorld) -> None:
+def test_a_removal_is_shown_with_exactly_one_confirmation_and_nothing_is_applied(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
-    browser.stage_quota()
+    assert browser.post("/ui/mailboxes/remove", address=ANNA, confirm_address=ANNA).status_code == HTTPStatus.OK
+    assert "data-review-trigger" in browser.get("/ui/changes").text
     prepared = browser.post("/ui/changes/1/prepare")
     assert prepared.status_code == HTTPStatus.OK
-    assert "HX-Push-Url" not in prepared.headers
+    assert "HX-Push-Url" not in prepared.headers and "HX-Retarget" not in prepared.headers
     assert prepared.text.count('id="apply-confirm"') == 1
     assert prepared.text.count("data-focus-result") == 1
     assert prepared.text.count('type="submit"') == 1
-    assert "Apply 1 change" in prepared.text
+    assert prepared.text.count("data-apply-ready") == 1
+    assert "Apply 1 change" in prepared.text and "Review and apply" not in prepared.text
     for name in ("plan_id", "content_digest", "base_revision"):
         assert f'name="{name}"' in prepared.text
-    assert 'name="plan_read"' not in prepared.text and 'name="risk_acknowledged"' not in prepared.text
     assert "Technical details" in prepared.text
-    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
+    assert ANNA in world.adapter.state.mailboxes
     assert 'id="apply-confirm"' not in browser.get("/ui/changes").text
+
+
+def test_a_plain_plan_is_applied_by_the_one_click_with_the_prepared_digests(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    engine = world.services.engine
+    seen: dict[str, Any] = {}
+    real_prepare, real_apply = engine.prepare, engine.apply
+
+    def prepare(actor: Actor, change_set_id: int) -> Any:
+        seen["package"] = real_prepare(actor, change_set_id)
+        return seen["package"]
+
+    def apply(actor: Actor, change_set_id: int, confirmation: Any) -> Any:
+        seen.setdefault("confirmations", []).append(confirmation)
+        return real_apply(actor, change_set_id, confirmation)
+
+    monkeypatch.setattr(engine, "prepare", prepare)
+    monkeypatch.setattr(engine, "apply", apply)
+    answer = browser.post("/ui/changes/1/prepare")
+    assert answer.status_code == HTTPStatus.OK
+    assert answer.headers["HX-Retarget"] == "#view-body" and answer.headers["HX-Reswap"] == "outerHTML"
+    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == 3 * MIB
+    plan = seen["package"].plan
+    (confirmation,) = seen["confirmations"]
+    assert (confirmation.content_digest, confirmation.base_revision, confirmation.plan_id) == (
+        plan.content_digest,
+        plan.base_revision,
+        plan.plan_id,
+    )
+    assert not confirmation.risk_acknowledged
+    assert "Changes applied" in answer.text and "Nothing staged" in answer.text
+    assert 'id="apply-confirm"' not in answer.text and "Apply 1 change" not in answer.text
+    assert _toast(answer)["kind"] == "success"
+
+
+def test_a_plan_changed_between_the_check_and_the_apply_is_refused_not_applied(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    real_prepare = world.services.engine.prepare
+
+    def prepare_then_change(actor: Actor, change_set_id: int) -> Any:
+        package = real_prepare(actor, change_set_id)
+        browser.stage_quota(5)
+        return package
+
+    monkeypatch.setattr(world.services.engine, "prepare", prepare_then_change)
+    answer = browser.post("/ui/changes/1/prepare")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _toast(answer)["kind"] == "error"
+    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
+    assert "Review and apply" in browser.get("/ui/changes").text
 
 
 def test_refused_domain_removal_leaves_an_empty_cart_that_can_be_checked_and_reused(
@@ -592,6 +657,7 @@ def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(
     review = browser.post("/ui/changes/1/prepare")
     assert "not effective until the container is recreated" in review.text
     assert 'name="risk_acknowledged"' in review.text
+    assert review.text.count('id="apply-confirm"') == 1 and "Changes applied" not in review.text
     unconfirmed = browser.post("/ui/changes/1/confirm", **browser.review())
     assert unconfirmed.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     answer = browser.post("/ui/changes/1/confirm", risk_acknowledged="1", **browser.review())
@@ -639,22 +705,22 @@ def _faulty_world() -> tuple[ApiWorld, FaultyAdapter]:
 
 
 def _partial_apply(world: ApiWorld, adapter: FaultyAdapter) -> tuple[Browser, str]:
-    """Apply two aliases of which the second one fails; returns the browser and the confirm answer."""
+    """Apply two aliases of which the second one fails with one click; returns the browser and the answer."""
     browser = Browser(world)
     browser.take_over()
     for source in ("info@example.org", "sales@example.org"):
         assert browser.post("/ui/aliases/set", source=source, kind="address", targets=ANNA).status_code == HTTPStatus.OK
-    fields = browser.review()
 
     def fail_the_following_alias(operation: str) -> None:
         if operation == "set-alias":
             adapter.fail.add("set-alias")
 
     adapter.after_run = fail_the_following_alias
-    answer = browser.post("/ui/changes/1/confirm", **fields)
+    answer = browser.post("/ui/changes/1/prepare")
     adapter.after_run = None
     adapter.fail.clear()
     assert answer.status_code == HTTPStatus.OK
+    assert answer.headers["HX-Retarget"] == "#view-body"
     return browser, answer.text
 
 

@@ -1013,6 +1013,10 @@
   color: var(--color-text-muted);
 }
 
+/* The ready plan carries the one Apply button; the cart's review trigger stays out of sight while it is open. */
+.view-body:has([data-apply-ready]) [data-review-trigger] {
+  display: none;
+}
 /* Key-value lists and log lines */
 .key-value {
   display: grid;

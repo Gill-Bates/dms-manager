@@ -48,7 +48,7 @@ def test_common_status_badges_and_tables_escape_values() -> None:
     )
     rendered = template.render()
 
-    for state in ("Not supported", "Unknown", "Not observable", "Preview"):
+    for state in ("Not supported", "Unknown", "Preview"):
         assert state in rendered
     assert "&lt;script&gt;" in rendered
     assert "<script>" not in rendered

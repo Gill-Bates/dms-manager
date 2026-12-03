@@ -20,6 +20,8 @@ from app.auth.roles import Role
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations, DnsReport
 from app.services.dms_views import DmsUnavailableError
 from app.services.dns_status import DnsStatusCache
+from app.services.onboarding_activation import ActivationState, ActivationStatus
+from app.services.readiness import ReadinessFacts
 from app.web import readiness as web_readiness
 from tests.api.support import ORIGIN, ApiWorld, build_world
 from tests.web.test_onboarding import attach
@@ -210,3 +212,28 @@ def test_the_background_lookup_expects_the_mail_host_and_the_dkim_selector() -> 
     assert domain == "example.org"
     assert expectations.mx_hosts == ("mail.example.org",)
     assert expectations.dkim_selector == "mail"
+
+
+def test_a_verified_activation_never_turns_a_current_outage_or_version_lock_into_a_pass() -> None:
+    status = ActivationStatus(
+        state=ActivationState.VERIFIED,
+        restart_required=False,
+        operation="",
+        previous_saved=False,
+        previous_sha256=None,
+        artifact_sha256=None,
+        mismatches=(),
+        unknown=(),
+        message="",
+    )
+    ctx = SimpleNamespace(
+        simulated=False,
+        access=SimpleNamespace(operate=False),
+        principal="p",
+        services=SimpleNamespace(activation=SimpleNamespace(status=lambda _principal: status)),
+    )
+    current = ReadinessFacts(dms_reachable=False, version_confirmed=False)
+    folded = web_readiness.with_activation(ctx, current)
+    assert folded.dms_reachable is False
+    assert folded.version_confirmed is False
+    assert folded.activation == ActivationState.VERIFIED.value
