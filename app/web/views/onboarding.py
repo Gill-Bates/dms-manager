@@ -332,8 +332,8 @@ def export_recovery(ctx: Ctx) -> Response:
 
 
 @router.post("/setup/recovery/confirm")
-def confirm_recovery(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    return _act(ctx, lambda service: service.confirm_recovery(ctx.principal, saved=_flag(values, "saved")))
+def confirm_recovery(ctx: Ctx) -> HTMLResponse:
+    return _act(ctx, lambda service: service.confirm_recovery(ctx.principal))
 
 
 def _problem_payload(cause: str, value: str, correction: str) -> dict[str, str]:

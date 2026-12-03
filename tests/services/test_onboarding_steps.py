@@ -296,24 +296,15 @@ def test_a_missing_key_source_is_reported_not_simulated(rig: Rig) -> None:
 def test_the_step_cannot_be_completed_without_an_export(rig: Rig) -> None:
     to_recovery(rig)
     with pytest.raises(OnboardingError) as caught:
-        rig.service.confirm_recovery(rig.admin, saved=True)
+        rig.service.confirm_recovery(rig.admin)
     assert caught.value.code is OnboardingErrorCode.INVALID_INPUT
     assert "recovery_exported" in caught.value.problems
-
-
-def test_the_step_cannot_be_completed_without_the_confirmation(rig: Rig) -> None:
-    to_recovery(rig)
-    rig.service.export_recovery(rig.admin)
-    with pytest.raises(OnboardingError) as caught:
-        rig.service.confirm_recovery(rig.admin, saved=False)
-    assert "saved" in caught.value.problems
-    assert rig.service.progress(rig.admin).step is OnboardingStep.RECOVERY
 
 
 def test_the_confirmed_recovery_step_leads_to_the_summary_and_the_final_confirmation(rig: Rig) -> None:
     to_recovery(rig)
     rig.service.export_recovery(rig.admin)
-    assert rig.service.confirm_recovery(rig.admin, saved=True).step is OnboardingStep.SUMMARY
+    assert rig.service.confirm_recovery(rig.admin).step is OnboardingStep.SUMMARY
     assert rig.service.confirm(rig.admin).step is OnboardingStep.CONFIRMED
     assert rig.world.audit_rows("onboarding.recovery_confirm")[-1]["result"] == "success"
 

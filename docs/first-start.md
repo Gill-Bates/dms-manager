@@ -91,8 +91,8 @@ another one can take it over after the 30-minute lease ran out, or at once with 
    the release: SMTP, IMAP, TLS and Rspamd spam protection are enabled; optional services (ManageSieve, greylisting,
    automatic spam learning, ClamAV, POP3 and the others) stay disabled. You enable optional features later in
    Settings; nothing needs your acknowledgement here.
-4. Recovery package: export the backup key and the recovery data and confirm that you stored them. You cannot
-   continue without it.
+4. Recovery package: export the backup key and the recovery data and store the file outside the server. *Continue*
+   becomes available only after the export.
 5. Summary: review, warnings and effects. The one primary action is *Set up and start the mail server*.
 
 The primary action writes the configuration and then shows *Checks in progress...* with a checklist: configuration

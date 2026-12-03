@@ -39,7 +39,6 @@ from app.services.diagnostics import DiagnosticsError
 from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSupportedError
 from app.services.drift import PERMISSION_DECIDE
 from app.services.ports import Actor, PermissionDeniedError
-from app.services.readiness import production_reasons
 from app.services.staging import (
     PERMISSION_APPLY,
     PERMISSION_STAGE,
@@ -63,7 +62,6 @@ TEMPLATES.env.globals["audit_result"] = audit_result
 TEMPLATES.env.filters["ui_error"] = error_text
 TEMPLATES.env.filters["local_time"] = local_time
 TEMPLATES.env.filters["local_number"] = local_number
-TEMPLATES.env.globals["production_reasons"] = production_reasons
 HOME_URL = BROWSER_HOME_URL
 LOGIN_URL = "/ui/login"
 REQUIRED_CHANGE_URL = "/ui/change-password"
@@ -287,8 +285,6 @@ def page(ctx: WebContext, template: str, *, title: str, active: str, **context: 
         "body_template": template,
         **context,
     }
-    if active == "setup":
-        values["readiness"] = readiness_view(ctx)
     if ctx.request.headers.get("HX-Request") and ctx.request.headers.get("HX-Target") == "view-body":
         return render(ctx, template, values)
     return render(ctx, "web/page.html", values)

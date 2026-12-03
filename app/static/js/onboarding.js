@@ -131,6 +131,10 @@
 		if (response.ok) {
 			download(await response.blob(), filenameOf(response));
 			state.textContent = "The package was exported. Export it again if the download failed.";
+			const proceed = wizard()?.querySelector("#wizard-recovery-confirm button[type='submit']");
+			if (proceed) {
+				proceed.disabled = false;
+			}
 			return;
 		}
 		showAnswer(await response.text());

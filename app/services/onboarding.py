@@ -439,18 +439,14 @@ class OnboardingService:
         stamp = created.strftime("%Y%m%dT%H%M%SZ")
         return RecoveryPackage(f"dms-manager-recovery-{stamp}.json", json.dumps(content, indent=2).encode())
 
-    def confirm_recovery(self, principal: Principal, *, saved: bool) -> Progress:
-        """Complete the recovery step; it needs an export and the explicit statement that the file is stored safely."""
+    def confirm_recovery(self, principal: Principal) -> Progress:
+        """Complete the recovery step; it needs a prior export of the package."""
         self._gate(principal, "onboarding.recovery_confirm")
         record = self._owned_read(principal, "onboarding.recovery_confirm")
         if record["step"] != OnboardingStep.RECOVERY:
             self._deny(principal, "onboarding.recovery_confirm", OnboardingErrorCode.WRONG_STEP)
-        problems: dict[str, str] = {}
         if not (record.get("recovery") or {}).get("exported"):
-            problems["recovery_exported"] = "export the recovery package first"
-        if not saved:
-            problems["saved"] = "confirm that the recovery package is stored in a safe place"
-        if problems:
+            problems = {"recovery_exported": "export the recovery package first"}
             self._record(principal, "onboarding.recovery_confirm", "rejected: invalid_input")
             raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the input is invalid", problems)
         with self._db.transaction():

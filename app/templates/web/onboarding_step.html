@@ -2,8 +2,8 @@
 {% set labels = {"identity": "Mail server identity", "tls": "TLS certificate", "profile": "Mail server baseline", "recovery": "Recovery package", "summary": "Summary", "confirmed": "Confirmed"} %}
 {% set hints = {"identity": "Host name, mail domain and postmaster account.", "tls": "How clients will trust this server.", "profile": "Secure minimal start configuration.", "recovery": "Export and store the backup key.", "summary": "Review everything before you confirm.", "confirmed": "Start the mail server and check it."} %}
 {% set cancel_attrs = {"hx_post": "/ui/setup/cancel", "hx_target": "#wizard-step", "hx_swap": "outerHTML", "hx_confirm": "Discard the entered setup data?", "hx_disabled_elt": "this"} %}
-{% macro actions(label) %}
-<div class="button-row wizard-actions">{{ ui.button(label, kind="primary", type="submit") }}{{ ui.button("Cancel setup", type="button", **cancel_attrs) }}</div>
+{% macro actions(label, disabled=False) %}
+<div class="button-row wizard-actions">{{ ui.button(label, kind="primary", type="submit", disabled=disabled) }}{{ ui.button("Cancel setup", type="button", **cancel_attrs) }}</div>
 {% endmacro %}
 {% macro card_header(title) %}
 <header class="wizard-card-header">
@@ -98,9 +98,9 @@
     {{ card_header("Mail server baseline") }}
     <p>A secure, minimal configuration will be applied automatically. Optional features can be enabled later in Settings.</p>
     <dl class="wizard-overview">
-      <dt>SMTP, IMAP and TLS</dt><dd>Enabled</dd>
-      <dt>Rspamd spam protection</dt><dd>Enabled</dd>
-      <dt>Optional services</dt><dd>Disabled</dd>
+      <dt>SMTP, IMAP and TLS</dt><dd>{{ ui.status_badge("enabled") }}</dd>
+      <dt>Rspamd spam protection</dt><dd>{{ ui.status_badge("enabled") }}</dd>
+      <dt>Optional services</dt><dd>{{ ui.status_badge("disabled") }}</dd>
     </dl>
     <p class="text-muted">The profile is maintained for Docker Mailserver {{ dms_version|e }}. You can review individual settings after setup.</p>
     {% call ui.hx_form("/ui/setup/profile", "Mail server baseline", "wizard-profile", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
@@ -112,20 +112,15 @@
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
     {{ card_header("Recovery package") }}
     <div class="ui-notification ui-notification-warning" role="note"><strong class="ui-notification-title">Store this file safely and outside this server.</strong> <span class="ui-notification-text">It contains the backup key. Without it an encrypted backup cannot be restored, and anyone who holds it can read your backups.</span></div>
-    <h3 class="ui-card-title">1. Export the package</h3>
+    <h3 class="ui-card-title">Export the package</h3>
     <form class="form-panel" id="wizard-recovery-export" method="post" action="/ui/setup/recovery/export" data-recovery-export aria-label="Export the recovery package">
       <div class="button-row">{{ ui.button("Export recovery package", type="submit", icon="download") }}</div>
       <p class="text-muted" data-recovery-state role="status">{% if progress.recovery_exported %}The package was exported. Export it again if the download failed.{% else %}Not exported yet.{% endif %}</p>
       <noscript><p class="ui-status ui-status-danger">The export needs JavaScript.</p></noscript>
     </form>
-    <h3 class="ui-card-title">2. Confirm that it is stored</h3>
     {% call ui.hx_form("/ui/setup/recovery/confirm", "Confirm the recovery package", "wizard-recovery-confirm", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
-      <div class="ui-field ui-check">
-        <input class="ui-checkbox" type="checkbox" id="recovery-saved" name="saved" value="1"{% if errors.get("saved") or errors.get("recovery_exported") %} aria-invalid="true" aria-describedby="recovery-saved-error"{% endif %}>
-        <label for="recovery-saved">The recovery package is stored in a safe place.</label>
-        {% if errors.get("saved") or errors.get("recovery_exported") %}<small id="recovery-saved-error" class="ui-status ui-status-danger">{{ errors.get("saved") or errors.get("recovery_exported") }}</small>{% endif %}
-      </div>
-      {{ actions("Continue") }}
+      {% if errors.get("recovery_exported") %}<p class="ui-status ui-status-danger" role="alert">{{ errors.get("recovery_exported") }}</p>{% endif %}
+      {{ actions("Continue", disabled=not progress.recovery_exported) }}
     {% endcall %}
   </section>
   {% elif view == "summary" %}

@@ -374,19 +374,12 @@ test.describe("guided setup page", () => {
 		// Running and ready for public production are distinct: a self-signed certificate is running but not production.
 		await expect(page.locator("[data-state-running]")).toHaveText("Yes, measured");
 		await expect(page.locator("[data-state-production]")).toContainText("Not yet");
-		// Passed setup checks never read as proof of production: the open readiness list matches the dashboard banner.
-		await page.reload();
-		const openItems = page.locator("[data-readiness-open] [data-readiness-code]");
-		await expect(openItems.first()).toBeVisible();
-		const names = (await openItems.locator("strong").allTextContents()).map((name) => name.trim());
-		expect(names.length).toBeGreaterThan(0);
-		await expect(page.locator("#readiness-heading")).toHaveText(`Production readiness: ${names.length} open`);
+		// Passed setup checks never read as proof of production; the dashboard names the open readiness items.
 		await expect(page.locator("main")).not.toContainText("All checks passed");
 		await page.getByRole("link", { name: "Go to the dashboard" }).click();
 		await expect(page).toHaveURL(/\/ui\/dashboard$/);
-		const noun = names.length === 1 ? "check" : "checks";
 		await expect(page.locator("[data-production-warning]")).toContainText(
-			`Not yet production ready: ${names.length} ${noun} open (${names.join(", ")}).`,
+			/Not yet production ready: \d+ checks? open \(.+\)\./,
 		);
 	});
 	test("keeps the summary and names the problem when the step answer after the activation is unusable", async ({ page }) => {
@@ -542,7 +535,6 @@ test.describe("guided setup page", () => {
 	test("refuses invalid input with field errors, keeps the entries and never echoes a password", async ({ page, allow }) => {
 		allow.status(422, `${ORIGIN}/ui/setup/identity`);
 		allow.status(422, `${ORIGIN}/ui/setup/tls`);
-		allow.status(422, `${ORIGIN}/ui/setup/recovery/confirm`);
 		await signInAsNewAdministrator(page);
 		await page.goto("/ui/setup");
 		await expectStep(page, "identity");
@@ -577,10 +569,8 @@ test.describe("guided setup page", () => {
 		await tlsForm.locator('button[type="submit"]').click();
 		await expectStep(page, "profile");
 		await passProfile(page);
-		await page.locator("#recovery-saved").check();
-		await wizard(page).locator('form[aria-label="Confirm the recovery package"] button[type="submit"]').click();
-		await expect(page.locator("#recovery-saved")).toHaveAttribute("aria-invalid", "true");
 		await expectStep(page, "recovery");
+		await expect(wizard(page).locator('form[aria-label="Confirm the recovery package"] button[type="submit"]')).toBeDisabled();
 	});
 });
 

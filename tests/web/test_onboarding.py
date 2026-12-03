@@ -64,7 +64,7 @@ def to_step(browser: Browser, step: str) -> None:
         "tls": lambda: browser.post(f"{SETUP}/tls", mode="self_signed", acknowledge_untrusted="1"),
         "profile": lambda: browser.post(f"{SETUP}/profile"),
         "recovery": lambda: browser.post(f"{SETUP}/recovery/export"),
-        "recovery_confirm": lambda: browser.post(f"{SETUP}/recovery/confirm", saved="1"),
+        "recovery_confirm": lambda: browser.post(f"{SETUP}/recovery/confirm"),
     }
     reached = {
         "identity": (),
@@ -202,14 +202,16 @@ def test_recovery_export_downloads_the_package_once_confirmed(world: ApiWorld) -
     assert "dms-manager-recovery-package" in exported.text
 
 
-def test_the_recovery_step_cannot_be_completed_without_the_statement(world: ApiWorld) -> None:
+def test_the_recovery_step_continues_only_after_the_export(world: ApiWorld) -> None:
     browser = Browser(world)
     to_step(browser, "recovery")
-    browser.post(f"{SETUP}/recovery/export")
+    assert re.search(r'<button[^>]*type="submit"[^>]*disabled[^>]*>Continue', browser.get(SETUP).text)
     refused = browser.post(f"{SETUP}/recovery/confirm")
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "stored in a safe place" in refused.text
-    assert "backup_key" not in refused.text
+    assert "export the recovery package first" in refused.text
+    browser.post(f"{SETUP}/recovery/export")
+    assert not re.search(r'<button[^>]*type="submit"[^>]*disabled[^>]*>Continue', browser.get(SETUP).text)
+    assert "Step 5 of 6" in browser.post(f"{SETUP}/recovery/confirm").text
 
 
 def test_the_summary_shows_overview_checks_warnings_effects_and_no_secrets(world: ApiWorld) -> None:
