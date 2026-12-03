@@ -24,7 +24,8 @@
   "rejected": ("danger", "Rejected"), "denied": ("danger", "Denied"), "locked": ("danger", "Locked"),
   "action_required": ("warning", "Action required")
 } %}
-{% macro status_badge(status) -%}
+{# TEMPORARY: `label` is ignored and goes away once domains_body.html passes keys only. #}
+{% macro status_badge(status, label=None) -%}
   {% autoescape true %}
   {% set entry = STATUS_VOCABULARY.get(status, ("neutral", "Unknown")) %}
   <span class="ui-status ui-status-{{ entry[0] }}"><span>{{ entry[1]|e }}</span></span>

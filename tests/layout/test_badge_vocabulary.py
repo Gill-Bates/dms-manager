@@ -11,7 +11,6 @@ import re
 from pathlib import Path
 
 import pytest
-
 from html_structure import template_environment
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "app" / "templates"

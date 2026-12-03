@@ -123,19 +123,12 @@ def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
 def shown_results(finished: Sequence[ChangeSetView]) -> list[ChangeSetView]:
     """The finished sets that get a result panel, newest first.
 
-    That is every failed, partly applied or conflicted set until a later apply succeeded for the same changes, and
-    the newest apply whatever its result, so the outcome of the last confirmation stays in view until the next one
-    replaces it. A later success on unrelated changes does not resolve an earlier failure.
+    That is every failed, partly applied or conflicted set until a later apply succeeded, and the newest apply
+    whatever its result, so the outcome of the last confirmation stays in view until the next one replaces it.
     """
     ranked = sorted((item for item in finished if item.status in {STATUS_SUCCEEDED, *ATTENTION_STATUSES}), key=_newest)
-    later_success_keys: set[str] = set()
-    unresolved = []
-    for item in ranked:
-        keys = {change.logical_key for change in item.items}
-        if item.status == STATUS_SUCCEEDED:
-            later_success_keys |= keys
-        elif not keys & later_success_keys:
-            unresolved.append(item)
+    latest_success = max((item.id for item in ranked if item.status == STATUS_SUCCEEDED), default=0)
+    unresolved = [item for item in ranked if item.status in ATTENTION_STATUSES and item.id > latest_success]
     chosen = {item.id: item for item in (*unresolved[:ATTENTION_LIMIT], *ranked[:1])}
     return sorted(chosen.values(), key=_newest)
 

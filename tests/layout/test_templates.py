@@ -121,7 +121,7 @@ def test_status_badges_cover_staging_contract_states() -> None:
     template = template_environment().from_string(
         '{% import "components/ui.html" as ui %}{{ ui.status_badge(status) }}'
     )
-    for status, label in STATUS_LABELS.items():
+    for status in STATUS_LABELS:
         rendered = template.render(status=status)
         assert f"ui-status-{expected_variants[status]}" in rendered
         assert expected_labels[status] in rendered

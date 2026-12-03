@@ -507,7 +507,6 @@ def _applies_directly(plan: ExecutionPlan) -> bool:
         and not plan.interruption_expected
         and not plan.recreations
         and not plan.requires_management_backup
-        and not plan.notes
     )
 
 

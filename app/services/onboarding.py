@@ -292,15 +292,19 @@ class OnboardingService:
         with self._db.transaction():
             record = self._load()
             now = self._clock()
+            resumed = False
             if record is None or record["step"] is None:
                 record = self._new_record(principal, now)
             elif record["owner_id"] != principal.user_id:
                 if _lease(record) > now:
                     self._deny(principal, "onboarding.start", OnboardingErrorCode.SESSION_ACTIVE)
                 record = self._new_record(principal, now)
+            else:
+                resumed = True
             record = {**record, "lease_until": _iso(now + LEASE)}
             self._store(record)
-            self._record(principal, "onboarding.start", "success")
+            if not resumed:
+                self._record(principal, "onboarding.start", "success")
             return _progress(record)
 
     def progress(self, principal: Principal) -> Progress:
