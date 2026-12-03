@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from fastapi import APIRouter
@@ -18,16 +19,25 @@ from pydantic import TypeAdapter, ValidationError
 from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import AuditEvent
 from app.schemas.domain import DomainName
-from app.services.diagnostics import DnsExpectations, TlsEndpoint
+from app.services.diagnostics import DnsExpectations, DnsReport, TlsEndpoint
 from app.services.dkim_keygen import (
     DkimKeyError,
     StagedKey,
     generate_staged_key,
     normalize_domain,
     normalize_selector,
+    staged_record,
 )
-from app.services.dns_status import DNS_CACHE, SPF_POLICIES, build_spf_record, display_status
+from app.services.dns_status import (
+    DNS_CACHE,
+    SPF_POLICIES,
+    build_spf_record,
+    display_status,
+    dns_warnings,
+    parse_spf,
+)
 from app.services.mail_objects import PasswordPolicy
+from app.services.onboarding_activation import ActivationError
 from app.services.ports import PermissionDeniedError
 from app.services.staging import POSTMASTER, ChangeItemView, StagingError
 from app.services.tls_probe import TlsMode
@@ -49,6 +59,8 @@ from app.web.support import (
 )
 from app.web.views.mailboxes import NEW_ASSETS, stage_creation
 
+# The SPF the Domains page recommends: only the hosts named by MX may send, everything else is rejected.
+RECOMMENDED_SPF = "v=spf1 mx -all"
 router = APIRouter()
 BODY = "web/domains_body.html"
 MAX_DKIM_LOOKUPS = 100
@@ -103,6 +115,66 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         "min_password": PasswordPolicy.min_length,
         "spf_policies": list(SPF_POLICIES.items()),
         "domain_names": [row["name"] for row in rows],
+        **_prefill(ctx, [row for row in rows if not row.get("not_in_dms")]),
+    }
+
+
+def _mail_host(ctx: Ctx) -> str:
+    """The mail host of the setup identity, or empty when no activation recorded one."""
+    service = ctx.services.activation
+    if service is None:
+        return ""
+    try:
+        return service.status(ctx.principal).hostname or ""
+    except PermissionDeniedError, ActivationError:
+        return ""
+
+
+def _prefill(ctx: Ctx, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Form defaults and warnings from the cache and local files only; user input is never replaced.
+
+    The expected DKIM record comes from a staged key alone: a published record never validates itself.
+    """
+    if not rows:
+        return {"prefill": {}, "dns_warnings": []}
+    row = rows[0]
+    name = row["name"]
+    cached = DNS_CACHE.get(name)
+    host = _mail_host(ctx)
+    staged = None
+    selector = row.get("selector") or ""
+    root = ctx.services.dkim_managed_dir
+    if root is not None:
+        for candidate in dict.fromkeys(filter(None, (selector, "mail"))):
+            try:
+                staged = staged_record(root, name, candidate)
+            except DkimKeyError:
+                staged = None
+            if staged is not None:
+                selector = staged.selector
+                break
+    published_spf = None if cached is None or cached.spf is None else cached.spf.actual
+    spf = parse_spf(published_spf) if published_spf else None
+    default_spf = {"use_mx": True, "includes": [], "addresses": [], "policy": "~all"}
+    spf_source = "published" if spf is not None else "default"
+    published_dmarc = None if cached is None or cached.dmarc is None else cached.dmarc.actual
+    prefill = {
+        "domain": name,
+        "selector": selector,
+        "dkim_record": "" if staged is None else staged.record_value,
+        "dkim_source": "staged" if staged is not None else ("active" if selector else ""),
+        "dkim_published": None if cached is None or cached.dkim is None else cached.dkim.actual,
+        "spf": spf or default_spf,
+        "spf_source": spf_source,
+        "mx_hosts": host,
+        "dns_spf": published_spf or "",
+        "dns_dmarc": published_dmarc or "",
+    }
+    return {
+        "prefill": prefill,
+        "dns_warnings": dns_warnings(
+            cached, mail_host=host, staged_dkim=None if staged is None else staged.record_value
+        ),
     }
 
 
@@ -165,19 +237,47 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _respond(ctx, work)
 
 
+def _mail_host(ctx: Ctx) -> str | None:
+    service = ctx.services.activation
+    if service is None:
+        return None
+    try:
+        return service.status(ctx.principal).hostname or None
+    except PermissionDeniedError, ActivationError:
+        return None
+
+
+def _recommended(report: DnsReport, domain: str) -> DnsReport:
+    """Fill an empty SPF or DMARC expectation with the recommendation; shown only, the verdict stays unchanged."""
+    advice = {"SPF": RECOMMENDED_SPF, "DMARC": f"v=DMARC1; p=quarantine; rua=mailto:postmaster@{domain}"}
+    items = tuple(
+        replace(item, expected=f"{advice[item.record]} (recommended)")
+        if item.record in advice and item.expected is None
+        else item
+        for item in report.items
+    )
+    return replace(report, items=items)
+
+
 @router.post("/domains/dns-check")
 def dns_check(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    """Check MX, SPF, DKIM and DMARC records for the submitted domain."""
-    hosts = tuple(host for host in first(values, "mx_hosts").replace(",", " ").split())
+    """Check MX, SPF, DKIM and DMARC records; empty MX and DKIM expectations come from the manager and DMS."""
+    domain = first(values, "domain").lower()
+    entered = tuple(host for host in first(values, "mx_hosts").replace(",", " ").split())
+    host = _mail_host(ctx)
+    dkim, _ = read_view(lambda: ctx.services.views.dkim_status(ctx.actor, domain)) if domain else (None, None)
     expectations = DnsExpectations(
-        mx_hosts=hosts, spf=first(values, "spf") or None, dmarc=first(values, "dmarc") or None
+        mx_hosts=entered or ((host,) if host else ()),
+        spf=first(values, "spf") or None,
+        dkim_selector=None if dkim is None else dkim.data.selector,
+        dmarc=first(values, "dmarc") or None,
     )
     report: dict[str, Any] = {}
 
     def work() -> str:
-        result = ctx.services.diagnostics.check_dns(ctx.actor, first(values, "domain").lower(), expectations)
-        report["dns"] = result
+        result = ctx.services.diagnostics.check_dns(ctx.actor, domain, expectations)
         DNS_CACHE.store(result)
+        report["dns"] = _recommended(result, result.domain)
         return f"DNS check completed for {result.domain}."
 
     notice = attempt(work, "DNS check")

@@ -21,6 +21,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from cryptography import x509
+
 from app.adapters.net_connect import IMAP4TLS
 from app.startup import parse_port
 
@@ -28,6 +30,10 @@ HOST_ENV = "DMS_MANAGER_DMS_HOST"
 PORT_ENV = "DMS_MANAGER_IMAP_PORT"
 TLS_HOSTNAME_ENV = "DMS_MANAGER_IMAP_TLS_HOSTNAME"
 CA_FILE_ENV = "DMS_MANAGER_IMAP_CA_FILE"
+TLS_DIR_ENV = "DMS_MANAGER_DMS_TLS_DIR"
+MANAGED_DIR_ENV = "DMS_MANAGER_DMS_MANAGED_DIR"
+CERTIFICATE_FILE = "fullchain.pem"
+HOSTNAME_VALUE_FILE = "start/OVERRIDE_HOSTNAME"
 DEFAULT_PORT = 993
 DEFAULT_TIMEOUT = 10.0
 # DMS reloads its account file by polling, so a fresh account may be refused for a short while.
@@ -51,6 +57,39 @@ class ImapLoginConfig:
     ca_file: Path | None = None
     timeout: float = DEFAULT_TIMEOUT
     settle_seconds: float = DEFAULT_SETTLE_SECONDS
+    tls_dir: Path | None = None
+    managed_dir: Path | None = None
+
+    def trust(self) -> tuple[Path | None, str] | None:
+        """Trust anchor and certificate name to verify against, or None when the managed certificate cannot be used.
+
+        An explicit CA file wins. Otherwise a self-signed certificate installed by the wizard is trusted as the
+        only anchor and checked against the name it carries; any other chain keeps the system CAs.
+        """
+        if self.ca_file is not None:
+            return self.ca_file, self.tls_hostname or self.host
+        installed = None if self.tls_dir is None else self.tls_dir / CERTIFICATE_FILE
+        if installed is None or not _is_self_signed(installed):
+            return None, self.tls_hostname or self.host
+        name = self.tls_hostname or self._wizard_hostname()
+        return (installed, name) if name else None
+
+    def _wizard_hostname(self) -> str:
+        if self.managed_dir is None:
+            return ""
+        try:
+            value = (self.managed_dir / HOSTNAME_VALUE_FILE).read_text(encoding="ascii").strip()
+        except OSError, ValueError:
+            return ""
+        return value if value.isascii() and not any(char.isspace() for char in value) else ""
+
+
+def _is_self_signed(path: Path) -> bool:
+    try:
+        leaf = x509.load_pem_x509_certificate(path.read_bytes())
+    except OSError, ValueError:
+        return False
+    return leaf.issuer == leaf.subject
 
 
 def config_from_environment(environ: Mapping[str, str]) -> ImapLoginConfig | None:
@@ -64,15 +103,22 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapLoginConfig | Non
     return ImapLoginConfig(
         host,
         port,
-        environ.get(TLS_HOSTNAME_ENV, "").strip() or host,
+        environ.get(TLS_HOSTNAME_ENV, "").strip(),
         Path(ca_file) if ca_file else None,
+        tls_dir=_optional_path(environ.get(TLS_DIR_ENV, "")),
+        managed_dir=_optional_path(environ.get(MANAGED_DIR_ENV, "")),
     )
 
 
+def _optional_path(raw: str) -> Path | None:
+    text = raw.strip()
+    return Path(text) if text else None
+
+
 class _GuardedImap(IMAP4TLS):
-    def __init__(self, config: ImapLoginConfig, context: ssl.SSLContext) -> None:
+    def __init__(self, config: ImapLoginConfig, context: ssl.SSLContext, tls_hostname: str) -> None:
         super().__init__(
-            config.host, config.port, tls_hostname=config.tls_hostname, ssl_context=context, timeout=config.timeout
+            config.host, config.port, tls_hostname=tls_hostname, ssl_context=context, timeout=config.timeout
         )
 
     def _command(self, name: str, *args: object) -> str:
@@ -104,9 +150,12 @@ class ImapLoginVerifier:
 
     def _attempt(self, address: str, password: str) -> bool | None:
         try:
-            ca_file = self._config.ca_file
+            trust = self._config.trust()
+            if trust is None:
+                return None
+            ca_file, tls_hostname = trust
             context = ssl.create_default_context(cafile=None if ca_file is None else str(ca_file))
-            client = _GuardedImap(self._config, context)
+            client = _GuardedImap(self._config, context, tls_hostname)
         except OSError, ssl.SSLError, imaplib.IMAP4.error:
             return None
         try:

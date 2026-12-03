@@ -13,7 +13,15 @@ import threading
 import pytest
 
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
-from app.services.dns_status import DnsRefresher, DnsStatusCache, build_spf_record, display_status, dns_verdict
+from app.services.dns_status import (
+    DnsRefresher,
+    DnsStatusCache,
+    build_spf_record,
+    display_status,
+    dns_verdict,
+    dns_warnings,
+    parse_spf,
+)
 
 
 def _item(record: str, status: CheckStatus) -> DnsCheckItem:
@@ -145,3 +153,49 @@ def test_the_refresher_fills_the_cache_once_and_retries_a_failure_only_after_the
             break
         threading.Event().wait(0.05)
     assert cache.get("example.org") is not None
+
+
+def test_parse_spf_reads_builder_parts_and_refuses_what_the_builder_cannot_express() -> None:
+    assert parse_spf("v=spf1 mx include:a.example ip6:2001:db8::1 ~all") == {
+        "use_mx": True,
+        "includes": ["a.example"],
+        "addresses": ["2001:db8::1"],
+        "policy": "~all",
+    }
+    assert parse_spf("v=spf1 a:other.example -all") is None
+    assert parse_spf("v=DKIM1") is None
+
+
+def _status(**items: tuple[CheckStatus, str | None, str]) -> object:
+    cache = DnsStatusCache()
+    cache.store(
+        DnsReport(
+            "example.org",
+            tuple(
+                DnsCheckItem(name.upper(), "example.org", s, None, actual, detail)
+                for name, (s, actual, detail) in items.items()
+            ),
+        )
+    )
+    return cache.get("example.org")
+
+
+def test_warnings_name_unknown_open_policy_lookup_limit_and_foreign_mx() -> None:
+    lookups = " ".join(f"include:h{n}.example" for n in range(11))
+    status = _status(
+        spf=(CheckStatus.CORRECT, f"v=spf1 {lookups} +all", ""),
+        mx=(CheckStatus.CORRECT, "10 other.example.net", ""),
+        dkim=(CheckStatus.UNAVAILABLE, None, ""),
+    )
+    texts = [warning.text for warning in dns_warnings(status, mail_host="mail.example.org")]
+    assert any("+all" in text for text in texts)
+    assert any("more than 10 DNS lookups" in text for text in texts)
+    assert any("do not name the mail host mail.example.org" in text for text in texts)
+    assert any("DKIM record could not be looked up" in text for text in texts)
+
+
+def test_multiple_spf_records_are_a_mismatch_warning_and_correct_records_warn_nothing() -> None:
+    status = _status(spf=(CheckStatus.DIVERGENT, "v=spf1 -all | v=spf1 mx -all", "multiple SPF records"))
+    assert "multiple SPF records" in dns_warnings(status)[0].text
+    assert dns_warnings(_status(spf=(CheckStatus.CORRECT, "v=spf1 mx -all", ""))) == []
+    assert dns_warnings(None) == []

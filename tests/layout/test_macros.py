@@ -260,12 +260,15 @@ def test_an_icon_only_button_keeps_its_label_as_name_and_tooltip() -> None:
         '{{ ui.button("Stage removal", kind="danger", icon="delete", icon_only=True) }}'
         '{{ ui.button("Check DNS", icon="sticky_note_2", icon_only=True, aria_label="Check DNS of a.example") }}'
         '{{ ui.dialog_open("d", "Remove", kind="danger", icon="delete", icon_only=True) }}'
+        '{{ ui.link_button("Edit", "/ui/x", icon="edit", icon_only=True) }}'
     )
     removal, dns, opener = document.find_all("button")
+    [link] = document.find_all("a")
+    assert (link.get("aria-label"), link.get("title"), link.get("href")) == ("Edit", "Edit", "/ui/x")
     assert (opener.get("aria-label"), opener.get("title"), opener.get("data-dialog-open")) == ("Remove", "Remove", "d")
     assert (removal.get("aria-label"), removal.get("title")) == ("Stage removal", "Stage removal")
     assert (dns.get("aria-label"), dns.get("title")) == ("Check DNS of a.example", "Check DNS")
-    for button in (removal, dns, opener):
+    for button in (removal, dns, opener, link):
         assert "ui-button-icon" in button.classes
         [icon] = button.children
         assert (icon.tag, icon.get("aria-hidden")) == ("span", "true")

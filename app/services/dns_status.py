@@ -164,6 +164,128 @@ class DnsRefresher:
 DNS_REFRESHER = DnsRefresher(DNS_CACHE)
 
 
+@dataclass(frozen=True)
+class DnsWarning:
+    record: str
+    text: str
+
+
+_SPF_LOOKUP_LIMIT = 10
+_SPF_LOOKUP_TERM = re.compile(r"^[+\-~?]?(?:include:|exists:|redirect=|a\b|mx\b|ptr\b)", re.IGNORECASE)
+_SPF_POLICY_TERMS = {"-all": "-all", "~all": "~all", "?all": "?all"}
+
+
+def parse_spf(record: str) -> dict[str, object] | None:
+    """Builder settings of a published SPF record, or None when it holds a term the builder cannot express."""
+    terms = record.split()
+    if not terms or terms[0].lower() != "v=spf1":
+        return None
+    parts: dict[str, object] = {"use_mx": False, "includes": [], "addresses": [], "policy": "~all"}
+    for term in terms[1:]:
+        lowered = term.lower()
+        if lowered == "mx":
+            parts["use_mx"] = True
+        elif lowered.startswith("include:") and len(term) > len("include:"):
+            parts["includes"].append(term[len("include:") :])
+        elif lowered.startswith(("ip4:", "ip6:")) and len(term) > len("ip4:"):
+            parts["addresses"].append(term[len("ip4:") :])
+        elif lowered in _SPF_POLICY_TERMS:
+            parts["policy"] = _SPF_POLICY_TERMS[lowered]
+        else:
+            return None
+    return parts
+
+
+def spf_lookup_count(record: str) -> int:
+    """DNS-querying mechanisms of one record; includes are not followed, so the real count can be higher."""
+    return sum(1 for term in record.split()[1:] if _SPF_LOOKUP_TERM.match(term))
+
+
+def _dkim_key(record: str) -> str:
+    for part in record.split(";"):
+        key, _, value = part.partition("=")
+        if key.strip().lower() == "p":
+            return "".join(value.split())
+    return ""
+
+
+def dns_warnings(
+    status: DnsDomainStatus | None, *, mail_host: str = "", staged_dkim: str | None = None
+) -> list[DnsWarning]:
+    """Plain-language findings of one cached result; a failed lookup says unknown and never reads as fine."""
+    if status is None:
+        return []
+    found: list[DnsWarning] = []
+    for record, item in (("MX", status.mx), ("SPF", status.spf), ("DKIM", status.dkim), ("DMARC", status.dmarc)):
+        if item is not None and (text := _status_text(record, item)):
+            found.append(DnsWarning(record, text))
+    found += _spf_warnings(status.spf)
+    if (text := _mx_text(status.mx, mail_host)) is not None:
+        found.append(DnsWarning("MX", text))
+    if (text := _dkim_text(status.dkim, staged_dkim)) is not None:
+        found.append(DnsWarning("DKIM", text))
+    return found
+
+
+def _status_text(record: str, item: DnsCheckItem) -> str:
+    match item.status:
+        case CheckStatus.MISSING:
+            return f"No {record} record found at {item.name}. Publish it at your DNS provider and look it up again."
+        case CheckStatus.DIVERGENT:
+            reason = f" ({item.detail})" if item.detail else ""
+            if item.expected and item.actual:
+                return (
+                    f"The published {record} record{reason} differs from the expected one. "
+                    f"Expected: {item.expected}. Published: {item.actual}."
+                )
+            return (
+                f"The published {record} record does not match{reason}. Published: {item.actual or 'nothing usable'}."
+            )
+        case CheckStatus.TIMEOUT | CheckStatus.UNAVAILABLE:
+            return f"The {record} record could not be looked up, so its state is unknown. Look it up again later."
+        case _:
+            return ""
+
+
+def _spf_warnings(spf: DnsCheckItem | None) -> list[DnsWarning]:
+    if spf is None or not spf.actual or spf.status not in {CheckStatus.CORRECT, CheckStatus.DIVERGENT}:
+        return []
+    found = []
+    if "+all" in spf.actual.lower().split():
+        found.append(
+            DnsWarning("SPF", "The SPF policy +all lets any server send mail for this domain. Use ~all or -all.")
+        )
+    if spf_lookup_count(spf.actual) > _SPF_LOOKUP_LIMIT:
+        found.append(
+            DnsWarning(
+                "SPF",
+                f"The SPF record uses more than {_SPF_LOOKUP_LIMIT} DNS lookups, which receivers reject. "
+                "Remove includes or mechanisms.",
+            )
+        )
+    return found
+
+
+def _mx_text(mx: DnsCheckItem | None, mail_host: str) -> str | None:
+    if not mail_host or mx is None or mx.status is not CheckStatus.CORRECT:
+        return None
+    listed = {part.split()[-1].lower().rstrip(".") for part in (mx.actual or "").split(",") if part.strip()}
+    if mail_host.lower().rstrip(".") in listed:
+        return None
+    return f"The MX records ({mx.actual}) do not name the mail host {mail_host}. Point an MX record at it."
+
+
+def _dkim_text(dkim: DnsCheckItem | None, staged: str | None) -> str | None:
+    if not staged or dkim is None or not dkim.actual or dkim.status is CheckStatus.MISSING:
+        return None
+    if _dkim_key(dkim.actual) == _dkim_key(staged):
+        return None
+    return (
+        "The published DKIM key differs from the staged key. "
+        "Publish the staged record, or generate a key for the published one."
+    )
+
+
 def build_spf_record(*, use_mx: bool, includes: list[str], addresses: list[str], policy: str) -> str:
     """Compose an SPF TXT value from validated parts; raises ValueError on invalid input."""
     if policy not in SPF_POLICIES:

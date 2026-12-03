@@ -7,6 +7,13 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
 - *DNS check* and *TLS check* test the DNS records and the certificates of a domain. They need the permission
   `operational_action.execute`.
 - The page shows the DKIM state of each domain.
+- The DKIM, SPF and DNS check forms are prefilled and never query DNS while the page loads. The domain is the first
+  managed domain (a list offers the others). The DKIM selector and expected record come from a staged key or the
+  active selector; a published record is shown as *Published* and never becomes the expected value. The SPF builder
+  starts from the cached published SPF record when it parses. The DNS check starts from the mail host of the setup and
+  the cached published SPF and DMARC records. *Look up* fetches the published records; findings (missing, mismatch,
+  `+all`, more than 10 SPF lookups, key differs from the staged key, lookup failed) appear as warnings. A DNS match
+  does not mean that DMS signs mail or that the installation is production ready.
 - The *DKIM* tab verifies the published DKIM record of a selector. For an Administrator (permission `settings.manage`)
   it also offers *DKIM key staging*: *Generate key* creates an RSA 2048 key for a domain and selector in the staging
   directory and shows the public DNS TXT record (`<selector>._domainkey.<domain>` and its value) to copy. The page shows

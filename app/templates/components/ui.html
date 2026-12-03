@@ -156,10 +156,14 @@
 {% macro stage_button(kind="primary", size=None) -%}
   {{ button("Stage changes", kind=kind, type="submit", icon="layers", size=size, **kwargs) }}
 {%- endmacro %}
-{% macro link_button(label, href, kind="default", size=None, icon=None) -%}
+{% macro link_button(label, href, kind="default", size=None, icon=None, icon_only=False) -%}
   {% autoescape true %}
   {% set icon = lead_icon(label, icon)|trim %}
+  {% if icon_only %}
+  <a class="{{ button_class(kind, size, "ui-button-icon") }}" href="{{ href|e }}" title="{{ label|e }}"{% if "aria_label" not in kwargs %} aria-label="{{ label|e }}"{% endif %}{{ attrs(kwargs) }}><span class="material-icons" aria-hidden="true">{{ icon|e }}</span></a>
+  {% else %}
   <a class="{{ button_class(kind, size) }}" href="{{ href|e }}"{{ attrs(kwargs) }}>{% if icon %}<span class="material-icons" aria-hidden="true">{{ icon|e }}</span> {% endif %}{{ label|e }}</a>
+  {% endif %}
   {% endautoescape %}{%- endmacro %}
 {% macro notice(item, focus_target=False) -%}
   {% autoescape true %}

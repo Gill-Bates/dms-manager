@@ -21,7 +21,9 @@ from fastapi.testclient import TestClient
 from app.adapters import version_declaration
 from app.auth.roles import Role
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
+from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
 from app.services.dms_views import DmsUnavailableError
+from app.services.dns_status import DnsStatusCache
 from app.services.mail_objects import InventoryUnavailableError
 from app.web.text import ERROR_TEXT, version_lock_text
 from app.web.views import domains
@@ -437,3 +439,68 @@ def test_an_unsafe_staging_directory_is_an_understandable_error(dkim_world: ApiW
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "The DKIM staging directory is not safe to use; no key was generated." in html.unescape(answer.text)
     assert list(staging.iterdir()) == []
+
+
+def _cache_with(monkeypatch: pytest.MonkeyPatch, **items: tuple[CheckStatus, str | None]) -> DnsStatusCache:
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    report = tuple(
+        DnsCheckItem(record.upper(), "example.org", status, None, actual) for record, (status, actual) in items.items()
+    )
+    cache.store(DnsReport("example.org", report))
+    return cache
+
+
+def test_the_forms_prefill_the_domain_and_a_staged_key_but_never_the_published_record(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(dkim_world)
+    browser.post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
+    _cache_with(monkeypatch, dkim=(CheckStatus.CORRECT, "v=DKIM1; k=rsa; p=PUBLISHEDONLY"))
+    page = html.unescape(browser.get("/ui/domains").text)
+    assert 'id="dkim-domain" name="domain" type="text" value="example.org"' in page
+    assert 'id="dkim-selector" name="selector" type="text" value="mail"' in page
+    assert 'id="dkim-record" name="record" type="text" value="v=DKIM1; k=rsa; p=MII' in page
+    assert "PUBLISHEDONLY" in page
+    assert 'name="record" type="text" value="v=DKIM1; k=rsa; p=PUBLISHEDONLY' not in page
+    assert "differs from the staged key" in page
+    assert 'hx-post="/ui/domains/dns-refresh"' in page
+
+
+def test_without_a_staged_key_the_expected_dkim_record_stays_empty(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cache_with(monkeypatch, dkim=(CheckStatus.CORRECT, "v=DKIM1; k=rsa; p=PUBLISHEDONLY"))
+    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    assert 'id="dkim-record" name="record" type="text" value=""' in page
+
+
+def test_cached_dns_findings_are_warnings_and_a_failed_lookup_is_never_green(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cache_with(
+        monkeypatch,
+        spf=(CheckStatus.MISSING, None),
+        dkim=(CheckStatus.TIMEOUT, None),
+        dmarc=(CheckStatus.DIVERGENT, "v=DMARC1; p=none"),
+    )
+    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    assert "No SPF record found at example.org" in page
+    assert "The DKIM record could not be looked up, so its state is unknown" in page
+    assert "Published: v=DMARC1; p=none" in page
+
+
+def test_an_empty_cache_says_nothing_was_looked_up_and_queries_no_dns(dkim_world: ApiWorld) -> None:
+    page = Browser(dkim_world).get("/ui/domains").text
+    assert "data-dns-not-looked-up" in page
+    assert "data-dns-warnings" not in page
+
+
+def test_the_spf_builder_is_prefilled_from_a_parsable_published_record(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cache_with(monkeypatch, spf=(CheckStatus.CORRECT, "v=spf1 include:spf.example.net ip4:192.0.2.0/24 -all"))
+    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    assert 'name="includes" type="text" value="spf.example.net"' in page
+    assert 'name="addresses" type="text" value="192.0.2.0/24"' in page
+    assert '<option value="-all" selected>' in page

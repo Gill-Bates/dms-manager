@@ -1,5 +1,24 @@
 {% import "components/ui.html" as ui %}
 {% set check_map = {"correct": "ok", "mismatch": "deviating", "missing": "missing", "timeout": "timeout", "unavailable": "unavailable"} %}
+{% macro dns_warning_block(warnings, record=None, domain="") %}
+  {% set shown = warnings|selectattr("record", "equalto", record)|list if record else warnings %}
+  {% if shown %}
+  <div class="ui-notification ui-notification-warning" role="status" data-dns-warnings>
+    <strong class="ui-notification-title">DNS findings from the last lookup</strong>
+    <ul>{% for item in shown %}<li><span class="ui-notification-text"><strong>{{ item.record|e }}:</strong> {{ item.text|e }}</span></li>{% endfor %}</ul>
+  </div>
+  {% elif domain %}
+  <p class="text-muted" data-dns-not-looked-up>No lookup result is cached for {{ domain|e }} yet. Use <em>Look up</em> to fetch the published records; nothing is queried while this page loads.</p>
+  {% endif %}
+{% endmacro %}
+{% macro lookup_form(domain) %}
+  {% if domain %}
+  <form hx-post="/ui/domains/dns-refresh" hx-target="#view-body" hx-swap="outerHTML" data-dns-lookup>
+    <input type="hidden" name="domain" value="{{ domain|e }}">
+    <div class="button-row">{{ ui.button("Look up", type="submit") }}</div>
+  </form>
+  {% endif %}
+{% endmacro %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {% set domain_tabs = [("domain-overview", "Domains", "language")] %}
@@ -60,16 +79,20 @@
   {% endcall %}
 
   {% if access.operate %}
+  <datalist id="domain-names">{% for name in domain_names %}<option value="{{ name|e }}">{% endfor %}</datalist>
   {% call ui.tab_panel("domain-dkim") %}
   <section class="panel" aria-labelledby="dkim-title">
     <h2 id="dkim-title">DKIM verification</h2>
     <p class="text-muted">Look up the published key at &lt;selector&gt;._domainkey.&lt;domain&gt; and compare its public key with the expected record. A DNS match does not prove that DMS signs mail.</p>
     {% call ui.hx_form("/ui/domains/dkim-check", "DKIM check", "dkim-check") %}
-      {{ ui.field("Domain", "domain", required=True, id_prefix="dkim") }}
-      {{ ui.field("Selector", "selector", required=True, id_prefix="dkim", hint="For example mail.", autocomplete="off") }}
-      {{ ui.field("Expected record", "record", id_prefix="dkim", hint="Optional: v=DKIM1; k=rsa; p=... Without it, any well-formed record passes.", autocomplete="off") }}
+      {{ ui.field("Domain", "domain", value=prefill.get("domain", ""), required=True, id_prefix="dkim", list="domain-names") }}
+      {{ ui.field("Selector", "selector", value=prefill.get("selector", ""), required=True, id_prefix="dkim", hint=("Prefilled from the " ~ prefill.dkim_source ~ " selector.") if prefill.get("dkim_source") else "For example mail.", autocomplete="off") }}
+      {{ ui.field("Expected record", "record", value=prefill.get("dkim_record", ""), id_prefix="dkim", hint=("Prefilled from the staged key." if prefill.get("dkim_record") else "Optional: v=DKIM1; k=rsa; p=... Without an independent source, any well-formed record passes; the published record is never used as the expected one."), autocomplete="off") }}
       <div class="button-row">{{ ui.button("Verify", type="submit") }}</div>
     {% endcall %}
+    {{ lookup_form(prefill.get("domain")) }}
+    {% if prefill.get("dkim_published") %}<p>Published: <code class="u-mono" data-ip-enrichment data-dkim-published>{{ prefill.dkim_published|e }}</code></p>{% endif %}
+    {{ dns_warning_block(dns_warnings, "DKIM", prefill.get("domain", "")) }}
     {% if dkim_report %}
     {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "DKIM check results for " ~ dkim_report.domain) %}
       {% for item in dkim_report.items if item.record == "DKIM" %}
@@ -116,18 +139,21 @@
     <h2 id="spf-title">SPF</h2>
     <p class="text-muted">Compose a record to publish as a TXT record at the domain apex, then verify what DNS serves. Nothing is stored or published by the manager.</p>
     {% call ui.hx_form("/ui/domains/spf-build", "Compose SPF record", "spf-build") %}
-      <div class="ui-field"><label><input type="checkbox" name="use_mx" value="1" checked> Authorize the MX hosts of the domain</label></div>
-      {{ ui.field("Include hosts", "includes", id_prefix="spf", hint="Optional; separate hosts with spaces, for example spf.example.net.", autocomplete="off") }}
-      {{ ui.field("IP addresses or networks", "addresses", id_prefix="spf", hint="Optional; separate with spaces.", autocomplete="off") }}
-      {{ ui.select_field("Policy", "policy", spf_policies, id_prefix="spf") }}
+      {% set spf_form = prefill.get("spf", {"use_mx": True, "includes": [], "addresses": [], "policy": "~all"}) %}
+      <div class="ui-field"><label><input type="checkbox" name="use_mx" value="1"{% if spf_form.use_mx %} checked{% endif %}> Authorize the MX hosts of the domain</label></div>
+      {{ ui.field("Include hosts", "includes", value=spf_form.includes|join(" "), id_prefix="spf", hint=("Prefilled from the published SPF record." if prefill.get("spf_source") == "published" else "Optional; separate hosts with spaces, for example spf.example.net."), autocomplete="off") }}
+      {{ ui.field("IP addresses or networks", "addresses", value=spf_form.addresses|join(" "), id_prefix="spf", hint="Optional; separate with spaces.", autocomplete="off") }}
+      {{ ui.select_field("Policy", "policy", spf_policies, value=spf_form.policy, id_prefix="spf") }}
       <div class="button-row">{{ ui.button("Compose", type="submit") }}</div>
     {% endcall %}
     {% if spf_built %}<p>Record to publish: <code class="u-mono" data-ip-enrichment>{{ spf_built|e }}</code></p>{% endif %}
     {% call ui.hx_form("/ui/domains/spf-check", "SPF check", "spf-check") %}
-      {{ ui.field("Domain", "domain", required=True, id_prefix="spf-verify") }}
+      {{ ui.field("Domain", "domain", value=prefill.get("domain", ""), required=True, id_prefix="spf-verify", list="domain-names") }}
       {{ ui.field("Expected record", "record", id_prefix="spf-verify", value=spf_built or "", hint="Optional; without it, any well-formed record passes.", autocomplete="off") }}
       <div class="button-row">{{ ui.button("Verify", type="submit") }}</div>
     {% endcall %}
+    {{ lookup_form(prefill.get("domain")) }}
+    {{ dns_warning_block(dns_warnings, "SPF", prefill.get("domain", "")) }}
     {% if spf_report %}
     {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "SPF check results for " ~ spf_report.domain) %}
       {% for item in spf_report.items if item.record == "SPF" %}
@@ -143,12 +169,14 @@
     <h2 id="dns-title">DNS check</h2>
     <p class="text-muted">Query MX, SPF, DKIM and DMARC through DNS.</p>
     {% call ui.hx_form("/ui/domains/dns-check", "DNS check", "dns-check") %}
-      {{ ui.field("Domain", "domain", required=True, id_prefix="dns") }}
-      {{ ui.field("Expected MX hosts", "mx_hosts", id_prefix="dns", hint="Optional; separate hosts with spaces.") }}
-      {{ ui.field("Expected SPF record", "spf", id_prefix="dns") }}
-      {{ ui.field("Expected DMARC record", "dmarc", id_prefix="dns") }}
+      {{ ui.field("Domain", "domain", value=prefill.get("domain", ""), required=True, id_prefix="dns", list="domain-names") }}
+      {{ ui.field("Expected MX hosts", "mx_hosts", value=prefill.get("mx_hosts", ""), id_prefix="dns", hint=("Prefilled with the mail host of the setup." if prefill.get("mx_hosts") else "Optional; separate hosts with spaces.")) }}
+      {{ ui.field("Expected SPF record", "spf", value=prefill.get("dns_spf", ""), id_prefix="dns", hint=("Prefilled from the published record; edit it to expect something else." if prefill.get("dns_spf") else None)) }}
+      {{ ui.field("Expected DMARC record", "dmarc", value=prefill.get("dns_dmarc", ""), id_prefix="dns", hint=("Prefilled from the published record; edit it to expect something else." if prefill.get("dns_dmarc") else None)) }}
       <div class="button-row">{{ ui.button("Check", type="submit") }}</div>
     {% endcall %}
+    {{ lookup_form(prefill.get("domain")) }}
+    {{ dns_warning_block(dns_warnings, None, prefill.get("domain", "")) }}
     {% if dns_report %}
     {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "DNS check results for " ~ dns_report.domain) %}
       {% for item in dns_report.items %}

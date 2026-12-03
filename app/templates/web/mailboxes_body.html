@@ -42,8 +42,7 @@
   {% endcall %}
   {% if quota_tile %}
   {% call ui.tab_panel("quota") %}
-  <section class="quota-section" id="quota" aria-labelledby="quota-title" data-quota-section>
-    <h2 id="quota-title">Quota monitoring</h2>
+  <section class="quota-section" id="quota" aria-label="Quota monitoring" data-quota-section>
     {% if quota_tile.value is none %}
       <p data-quota-unavailable>{{ quota_tile.reason|ui_text }}. Usage per mailbox appears here once the quota source is connected and readable.</p>
     {% elif not quota_tile.value.rows %}

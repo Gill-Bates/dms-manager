@@ -38,7 +38,7 @@
     <p class="text-muted">These changes are applied in separate steps, one after the other, each with its own confirmation. Apply step 1 first.</p>
     {% endif %}
     {% set caption = "Staged changes" ~ (", step " ~ block.step if block.own and block.steps > 1 else (" by " ~ change_set.creator if not block.own else "")) %}
-    {% call ui.grid(["Change", "Before", "After", "Action"], caption, empty=not block.rows, empty_message="This change set has no changes.") %}
+    {% call ui.grid(["Change", "Before", "After", "Action"], caption, empty=not block.rows, empty_message="This change set has no changes.", hidden_headers=("Action",)) %}
       {% for row in block.rows %}
       {% set operation = row.operation %}
       <tr>
@@ -50,8 +50,8 @@
         <td><ul class="list-unstyled">{% for line in operation.lines %}<li>{% if operation.lines|length > 1 %}<span class="text-muted">{{ line.label }}:</span> {% endif %}{{ line.before }}</li>{% endfor %}</ul></td>
         <td><ul class="list-unstyled">{% for line in operation.lines %}<li>{% if operation.lines|length > 1 %}<span class="text-muted">{{ line.label }}:</span> {% endif %}{{ line.after }}</li>{% endfor %}</ul></td>
         <td>{% if block.can_edit %}<div class="button-row">
-          {% if row.edit_url %}{{ ui.link_button("Edit", row.edit_url, size="compact", aria_label="Edit: " ~ operation.title) }}{% endif %}
-          {{ ui.button("Remove", size="compact", aria_label="Remove: " ~ operation.title, hx_post="/ui/changes/" ~ change_set.id ~ "/discard-items", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"operation": operation.token}|tojson|forceescape) }}
+          {% if row.edit_url %}{{ ui.link_button("Edit", row.edit_url, size="compact", icon="edit", icon_only=True, aria_label="Edit: " ~ operation.title) }}{% endif %}
+          {{ ui.button("Remove", size="compact", icon="delete", icon_only=True, aria_label="Remove: " ~ operation.title, hx_post="/ui/changes/" ~ change_set.id ~ "/discard-items", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"operation": operation.token}|tojson|forceescape) }}
         </div>{% endif %}</td>
       </tr>
       {% endfor %}
