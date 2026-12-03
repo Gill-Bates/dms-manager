@@ -75,7 +75,7 @@ test("the widget shows locale-specific numbers in the table and the chart toolti
 		expect(result.percent).toMatch(/9\d/);
 		expect(result.unlimitedUsed).toMatch(/GiB|MiB/);
 		expect(result.unlimitedShare).toBe("–");
-		expect(result.unknownStatus).toBe("Unreadable");
+		expect(result.unknownStatus).toBe("Unknown");
 		expect(result.unknownShare).toBe("–");
 		expect(result.labels).toHaveLength(CHARTED);
 		expect(result.labels.join(" ")).not.toMatch(/frank|erika/);

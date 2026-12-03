@@ -77,7 +77,7 @@ test("0, Unknown, Unsupported and an outdated reading are four different present
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "stale");
 	await expect(pageState(page)).toHaveAttribute("data-queue-stale", "true");
 	await expect(total).toHaveText(FIGURES.total);
-	await expect(badge).toHaveText("Outdated");
+	await expect(badge).toHaveText("Unknown");
 });
 
 test("an unreadable queue after a good reading shows no count", async ({ page, request }) => {
@@ -163,7 +163,7 @@ test.describe("dashboard mail-flow card", () => {
 		await expect(deferred(page)).toHaveText(`Deferred: ${FIGURES.deferred}`);
 		await card(page).getByRole("link", { name: /Mail flow/ }).click();
 		await expect(pageState(page)).toHaveAttribute("data-queue-state", "stale");
-		await expect(page.locator(`${PAGE} [data-queue-badge]`)).toHaveText("Outdated");
+		await expect(page.locator(`${PAGE} [data-queue-badge]`)).toHaveText("Unknown");
 		await expect(figure(page, "total").locator("[data-queue-value]")).toHaveText(FIGURES.total);
 	});
 });

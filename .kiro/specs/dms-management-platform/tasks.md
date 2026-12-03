@@ -343,10 +343,10 @@ Testregeln: Property-Tests nutzen Hypothesis mit mindestens 100 Beispielen. Alle
     - _Requirements: 6.4, 6.7, 6.8, 31.9, 32.1, 32.14, 50.1, 50.2, 50.3, 50.4, 50.5, 50.6, 50.7, 50.8, 50.10, 50.11, 50.12, 51.6, 51.8_
   - [x] 15.5 Ansicht Changes implementieren
     - Änderungsliste: eigene Operationen mit Titel, bisherigem und neuem Wert, Hinweisen, „Edit“, „Remove“, „Remove all“; fremde Change_Sets getrennt und ohne Bearbeitung; Ausgangszustand mit Vorschau, solange keiner gespeichert ist
-    - Prüfung: „Review and apply“ führt die Preflight_Validation aus; Plan mit Komponenten, Unterbrechung, Neuerstellung, Management_Backup, technischen Details, Aufteilung „Apply in two steps“ bei gemischten Klassen, Hinweis zur globalen Lerndatenbank beim Aktivieren des Auto-Learning, Risikokennzeichnung ohne DMS_Backup; Bestätigung erst nach vollständig angezeigtem Plan
+    - Prüfung: „Review and apply“ führt die Preflight_Validation aus; Plan mit Komponenten, Unterbrechung, Neuerstellung, Management_Backup, technischen Details, Aufteilung „Apply in two steps“ bei gemischten Klassen, Hinweis zur globalen Lerndatenbank beim Aktivieren des Auto-Learning, Risikokennzeichnung ohne DMS_Backup; Bestätigung erst nach vollständig angezeigtem Plan (Ausnahme nach 49.12: ein Plan ohne Entscheidung wird von „Review and apply“ selbst angewendet, ohne zweite Apply-Schaltfläche)
     - Ergebnisse: Fortschritt, Ergebnis je Änderung, Teilfehler, Verifikation, „Check again“, „Update to the latest state“, AwaitingExternalApply mit Export und Hinweis „noch nicht wirksam“, Historie
     - Abweichungen: Desired-Wert, Actual-Wert, Prüfzeitpunkt, Ursache, Restore, Keep, Adopt
-    - _Requirements: 49.1, 49.2, 49.3, 49.4, 49.5, 49.7, 49.8, 49.9, 49.10, 49.11, 32.12, 32.13, 19.8, 46.9_
+    - _Requirements: 49.1, 49.2, 49.3, 49.4, 49.5, 49.7, 49.8, 49.9, 49.10, 49.11, 49.12, 32.12, 32.13, 19.8, 46.9_
   - [x] 15.6 Demodaten und Startbefehle des Prototyps implementieren
     - `app/db/seed.py`: bei leerer Datenbank mindestens 3 Domains, 50 Postfächer und 20 Aliase sowie simulierte Zeitreihen der letzten 24 Stunden mit Quelle `simulated`; dokumentierter lokaler Startbefehl und `docker/docker-compose.prototype.yml` mit simuliertem Adapter; Sicherheitsmiddleware auch im Demobetrieb aktiv; Ablauf Vormerken, Review, Apply, Drift und Reconciliation navigierbar
     - _Requirements: 33.1, 33.7, 33.8, 33.9, 50.11_

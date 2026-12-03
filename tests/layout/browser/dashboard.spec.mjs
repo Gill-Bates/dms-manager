@@ -270,7 +270,7 @@ test.describe("Mail server status", () => {
 		await expect(page.locator('li[data-service="opendkim"]')).toHaveAttribute("data-condition", "disabled");
 		await expect(page.locator('li[data-service="opendkim"]')).toContainText("Disabled");
 		await expect(page.locator('li[data-service="fail2ban"]')).toHaveAttribute("data-condition", "not_observable");
-		await expect(page.locator('li[data-service="fail2ban"]')).toContainText("Not observable");
+		await expect(page.locator('li[data-service="fail2ban"]')).toContainText("Unknown");
 		await expect(page.locator('li[data-service="smtp"]')).toHaveAttribute("data-condition", "active");
 	});
 	test("an unreadable service source is partially verified, never verification pending", async ({ page, request }) => {

@@ -31,7 +31,7 @@ The page never shows a made-up value. Each reading is one of four states:
 | `0` | *Queue empty* badge, all figures `0` | The queue was read completely and holds no messages. |
 | *Unknown* | *Unknown* instead of numbers | The queue could not be read. This is never shown as `0`. |
 | *Unsupported* | *Unsupported* instead of numbers | This installation has no way to read the queue. |
-| Outdated | Numbers with an *Outdated* badge | The last successful reading is older than 90 seconds, so the numbers may no longer be correct. |
+| Old reading | Numbers with an *Unknown* badge | The last successful reading is older than 90 seconds, so the numbers may no longer be correct. |
 
 The page updates itself when the live update stream reports a
 change. If the stream is interrupted, the page shows that live updates are interrupted, reconnects, and reloads once

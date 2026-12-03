@@ -166,7 +166,11 @@ def test_a_changed_counter_source_starts_a_new_baseline_without_a_traffic_delta(
 
 def test_per_action_counters_are_sampled_only_from_a_live_reader_and_an_unreported_action_is_a_gap():
     def live():
-        return {"scanned": ("rspamd", 10), "action_reject": ("rspamd", REJECT_COUNTER), "action_greylist": ("rspamd", None)}
+        return {
+            "scanned": ("rspamd", 10),
+            "action_reject": ("rspamd", REJECT_COUNTER),
+            "action_greylist": ("rspamd", None),
+        }
 
     database = fresh_database()
     sampler = MetricsSampler(database, SimulatedDmsAdapter(), lambda: ALL, SamplerOptions(live=live))

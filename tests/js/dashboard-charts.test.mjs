@@ -12,7 +12,7 @@ import vm from "node:vm";
 const SOURCE = readFileSync(new URL("../../app/static/js/dashboard-charts.js", import.meta.url), "utf8");
 const context = vm.createContext({});
 vm.runInContext(SOURCE, context);
-const { chartModel, summarize, readConfig, seriesCue } = context.DmsDashboardCharts;
+const { chartModel, summarize, readConfig, seriesCue, totalsText } = context.DmsDashboardCharts;
 
 // Values built inside the vm context have another Array prototype; compare plain copies.
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -98,4 +98,17 @@ test("DMS-CHART-004: every series of the traffic chart has its own line pattern 
 	assert.equal(cues.length, 2);
 	assert.equal(new Set(cues).size, cues.length);
 	assert.equal(new Set(config.metrics.map((_, index) => seriesCue(index).pointStyle)).size, 2);
+});
+
+test("DMS-CHART-004: seven series of the Rspamd chart are told apart by marker shape", () => {
+	assert.equal(new Set([0, 1, 2, 3, 4, 5, 6].map((index) => seriesCue(index).pointStyle)).size, 7);
+});
+
+test("DMS-CHART-001/003: the totals text sums valid values, marks gaps as a lower bound and names a series without data unknown", () => {
+	const model = chartModel([
+		{ state: "available", points: [point("2026-01-01T00:00:00Z", 2), point("2026-01-01T01:00:00Z", 3)] },
+		{ state: "available", points: [point("2026-01-01T00:00:00Z", 4), point("2026-01-01T01:00:00Z", null, true)] },
+		{ state: "unavailable", points: [] },
+	]);
+	assert.equal(totalsText(model, ["A", "B", "C"]), "Totals of the values shown: A: 5; B: at least 4; C: unknown.");
 });

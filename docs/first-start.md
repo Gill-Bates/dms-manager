@@ -125,7 +125,7 @@ unknown. A value that cannot be observed stays *Unknown*. The mail server gets a
 because DMS needs a restart and a start of its own. Inside the window, a missing answer only means the check is
 still running and no message appears; after it, a failed or unknown measurement counts as a failure.
 
-Every check shows one of five states: *Pending*, *Checking*, *Passed*, *Action required* or *Failed*. A green tick
+Every check shows one of five states: *Pending*, *Checking*, *Verified*, *Action required* or *Failed*. A green tick
 means that the check really passed. Only a real error or the end of the start window shows one message with the
 failed check, the affected value and what to do. Ports, probe results and `docker compose` hints sit behind *Show
 technical details*. *Try again* appears only where a new attempt makes sense, and it starts a new start window. If the
