@@ -30,6 +30,9 @@ TIMEOUT = 5.0
 SHORT_DEADLINE = 0.6
 SLACK = 2.0
 TWO_CONNECTIONS = 2
+RESOLUTION_DEADLINE = 0.05
+RESOLUTION_SLACK = 0.5
+QUEUE_OVERFLOW_SLACK = 0.1
 _BLACK_HOLE = ("2001:db8::1", 1, 0, 0)
 
 
@@ -166,6 +169,59 @@ def test_only_dead_addresses_end_at_the_overall_deadline(
     elapsed = time.monotonic() - started
     assert SHORT_DEADLINE <= elapsed < SHORT_DEADLINE + SLACK
     assert len(black_holed_ipv6) == len(resolve())
+
+
+def test_name_resolution_is_included_in_the_connection_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolving = threading.Event()
+    release = threading.Event()
+    original = socket.getaddrinfo
+
+    def slow_resolution(*args: object) -> list[tuple]:
+        resolving.set()
+        release.wait(2)
+        return original(*args)
+
+    monkeypatch.setattr(net_connect, "_getaddrinfo", slow_resolution)
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            net_connect.create_connection(("127.0.0.1", 1), timeout=RESOLUTION_DEADLINE)
+        assert resolving.wait(1)
+        assert time.monotonic() - started < RESOLUTION_SLACK
+        assert net_connect.close_resolver(timeout=0.01) is False
+    finally:
+        release.set()
+        assert net_connect.close_resolver(timeout=1)
+
+
+def test_a_hung_resolution_uses_one_worker_and_a_bounded_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolving = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def slow_resolution(host: str, port: int, *_args: object) -> list[tuple]:
+        calls.append(host)
+        if host == "host-0":
+            resolving.set()
+            release.wait(2)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    monkeypatch.setattr(net_connect, "_getaddrinfo", slow_resolution)
+    try:
+        with pytest.raises(TimeoutError):
+            net_connect.create_connection(("host-0", 1), timeout=0.02)
+        assert resolving.wait(1)
+        for index in range(1, net_connect.RESOLUTION_QUEUE_SIZE + 1):
+            with pytest.raises(TimeoutError):
+                net_connect.create_connection((f"host-{index}", 1), timeout=0.001)
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="queue is full"):
+            net_connect.create_connection(("overflow", 1), timeout=1)
+        assert time.monotonic() - started < QUEUE_OVERFLOW_SLACK
+        assert calls == ["host-0"]
+    finally:
+        release.set()
+        assert net_connect.close_resolver(timeout=1)
 
 
 def test_a_refusal_leaves_a_pending_attempt_running_until_the_deadline(

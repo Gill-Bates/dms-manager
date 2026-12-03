@@ -13,15 +13,20 @@ earlier attempts keep running, so one dead address family costs only that delay.
 
 from __future__ import annotations
 
+import atexit
 import errno
 import http.client
 import imaplib
 import itertools
 import os
+import queue
 import selectors
 import smtplib
 import socket
+import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 # RFC 8305 section 5 recommends 250 ms as the connection attempt delay.
 ATTEMPT_DELAY = 0.25
@@ -29,6 +34,125 @@ _IN_PROGRESS = frozenset({errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY})
 
 _getaddrinfo = socket.getaddrinfo
 _new_socket = socket.socket
+RESOLUTION_QUEUE_SIZE = 16
+
+
+@dataclass
+class _Resolution:
+    host: str | None
+    port: int
+    family: int
+    kind: int
+    protocol: int
+    flags: int
+    lookup: Callable[..., list[tuple]]
+    answer: list[tuple] | None = None
+    error: BaseException | None = None
+    done: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def key(self) -> tuple[object, ...]:
+        return (self.host, self.port, self.family, self.kind, self.protocol, self.flags)
+
+
+class _Resolver:
+    """Keep NSS resolution off the caller while bounding resolver workers and queued lookups."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._queue: queue.Queue[_Resolution | None] = queue.Queue(maxsize=RESOLUTION_QUEUE_SIZE)
+        self._pending: dict[tuple[object, ...], _Resolution] = {}
+        self._worker: threading.Thread | None = None
+        self._closed = False
+
+    def resolve(self, request: _Resolution, *, timeout: float | None) -> list[tuple]:
+        with self._lock:
+            self._reopen_after_close()
+            pending = self._pending.get(request.key)
+            if pending is None:
+                try:
+                    self._queue.put_nowait(request)
+                except queue.Full as error:
+                    raise TimeoutError(errno.EAGAIN, "name resolver queue is full") from error
+                self._pending[request.key] = request
+            else:
+                request = pending
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(target=self._serve, name="nss-resolver", daemon=True)
+                self._worker.start()
+        if not request.done.wait(timeout):
+            raise TimeoutError(errno.ETIMEDOUT, "name resolution timed out")
+        if request.error is not None:
+            raise request.error
+        if request.answer is None:
+            raise OSError(errno.EHOSTUNREACH, "name resolution returned no addresses")
+        return request.answer
+
+    def close(self, *, timeout: float = 0.1) -> bool:
+        """Stop accepting work and wait at most ``timeout`` for the NSS call already in progress."""
+        with self._lock:
+            self._closed = True
+            while True:
+                try:
+                    request = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                if request is not None:
+                    request.error = OSError(errno.ECANCELED, "name resolver is shutting down")
+                    request.done.set()
+                    self._pending.pop(request.key, None)
+            for request in self._pending.values():
+                if not request.done.is_set():
+                    request.error = OSError(errno.ECANCELED, "name resolver is shutting down")
+                    request.done.set()
+            self._pending.clear()
+            worker = self._worker
+            if worker is not None and worker.is_alive():
+                self._queue.put_nowait(None)
+        if worker is None:
+            return True
+        worker.join(max(0.0, timeout))
+        return not worker.is_alive()
+
+    def _reopen_after_close(self) -> None:
+        if not self._closed:
+            return
+        if self._worker is not None and self._worker.is_alive():
+            raise TimeoutError(errno.EAGAIN, "name resolver is still shutting down")
+        self._queue = queue.Queue(maxsize=RESOLUTION_QUEUE_SIZE)
+        self._pending.clear()
+        self._worker = None
+        self._closed = False
+
+    def _serve(self) -> None:
+        while (request := self._queue.get()) is not None:
+            try:
+                answer = request.lookup(
+                    request.host, request.port, request.family, request.kind, request.protocol, request.flags
+                )
+            except (OSError, ValueError, TypeError, OverflowError) as error:
+                with self._lock:
+                    if not request.done.is_set():
+                        request.error = error
+                        request.done.set()
+                    self._pending.pop(request.key, None)
+                continue
+            with self._lock:
+                if not request.done.is_set():
+                    request.answer = answer
+                    request.done.set()
+                self._pending.pop(request.key, None)
+
+
+_resolver = _Resolver()
+
+
+def close_resolver(*, timeout: float = 0.1) -> bool:
+    """Stop the shared NSS worker without waiting beyond ``timeout`` for a blocking lookup."""
+    return _resolver.close(timeout=timeout)
+
+
+atexit.register(close_resolver)
 
 
 def _interleaved(infos: list[tuple]) -> list[tuple]:
@@ -45,7 +169,7 @@ def create_connection(
     timeout: float | None = None,
     source_address: tuple[str, int] | None = None,
 ) -> socket.socket:
-    """Drop-in for ``socket.create_connection``; ``timeout`` bounds the whole connect, not each address.
+    """Drop-in for ``socket.create_connection``; ``timeout`` bounds resolution and all address attempts.
 
     Raises:
         TimeoutError: no address connected before the deadline.
@@ -53,7 +177,22 @@ def create_connection(
     """
     host, port = address
     deadline = None if timeout is None else time.monotonic() + timeout
-    candidates = _interleaved(_getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+    remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+    addresses = _resolver.resolve(
+        _Resolution(
+            host,
+            port,
+            0,
+            socket.SOCK_STREAM,
+            0,
+            0,
+            _getaddrinfo,
+        ),
+        timeout=remaining,
+    )
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError(errno.ETIMEDOUT, "timed out")
+    candidates = _interleaved(addresses)
     if not candidates:
         message = "getaddrinfo returned an empty list"
         raise OSError(message)

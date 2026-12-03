@@ -117,6 +117,17 @@
 		return root.getComputedStyle(doc.documentElement).getPropertyValue(name).trim();
 	}
 
+	// Tokens are unresolved light-dark() values; the probe's computed color resolves them in the active scheme.
+	function color(name) {
+		const probe = doc.createElement("span");
+		probe.hidden = true;
+		probe.style.color = `var(${name})`;
+		doc.body.appendChild(probe);
+		const value = root.getComputedStyle(probe).color;
+		probe.remove();
+		return value;
+	}
+
 	function localize(scope) {
 		if (root.DmsLocale) {
 			root.DmsLocale.init(scope);
@@ -129,9 +140,9 @@
 		chart.$model = model;
 		chart.data.labels = model.labels;
 		chart.data.datasets[0].data = model.values;
-		chart.data.datasets[0].backgroundColor = model.levels.map((level) => token(LEVEL_COLORS[level] || LEVEL_COLORS.ok));
-		const text = token("--color-text-muted");
-		const grid = token("--color-divider");
+		chart.data.datasets[0].backgroundColor = model.levels.map((level) => color(LEVEL_COLORS[level] || LEVEL_COLORS.ok));
+		const text = color("--color-text-muted");
+		const grid = color("--color-divider");
 		chart.options.color = text;
 		chart.options.scales.x.ticks.color = text;
 		chart.options.scales.y.ticks.color = text;

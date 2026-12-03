@@ -368,6 +368,40 @@ test.describe("chart tile", () => {
 		await expect.poll(() => page.evaluate(() => window.__themeRedraws)).toBeGreaterThan(0);
 		expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("system");
 	});
+	test("draws series, grid and tooltip in the resolved token colours of the light and the dark theme", async ({ page }) => {
+		const read = () => page.evaluate((selector) => {
+			const chart = window.Chart.getChart(document.querySelector(selector));
+			const probe = document.createElement("span");
+			document.body.appendChild(probe);
+			const resolve = (name) => {
+				probe.style.color = `var(${name})`;
+				return getComputedStyle(probe).color;
+			};
+			const tokens = { series: resolve("--color-action-primary-bg"), grid: resolve("--color-divider"), surface: resolve("--color-surface") };
+			probe.remove();
+			const drawn = { series: chart.data.datasets[0].borderColor, grid: chart.options.scales.y.grid.color, surface: chart.options.plugins.tooltip.backgroundColor };
+			return { tokens, drawn };
+		}, CHART);
+		const seen = [];
+		for (const scheme of ["light", "dark"]) {
+			await page.emulateMedia({ colorScheme: scheme });
+			if (!seen.length) {
+				await page.goto("/ui/dashboard");
+				await chartReady(page);
+			}
+			await expect.poll(async () => {
+				const { tokens, drawn } = await read();
+				return JSON.stringify(drawn) === JSON.stringify(tokens) ? drawn : null;
+			}).not.toBeNull();
+			const { drawn } = await read();
+			for (const value of Object.values(drawn)) {
+				expect(value).toMatch(/^(rgb|color|oklch|lab)\(/);
+				expect(value).not.toContain("light-dark(");
+			}
+			seen.push(drawn.series);
+		}
+		expect(seen[0]).not.toBe(seen[1]);
+	});
 	test("destroys the chart instance when HTMX removes its fragment", async ({ page }) => {
 		await page.goto("/ui/dashboard");
 		await chartReady(page);

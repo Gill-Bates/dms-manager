@@ -14,6 +14,8 @@
 	// Marker shapes and line patterns cycle independently of the two colours, so up to seven series stay distinct.
 	const POINT_STYLES = ["circle", "triangle", "rect", "rectRot", "cross", "star", "crossRot"];
 	const DASH_PATTERNS = [[], [6, 4], [2, 3], [10, 3, 2, 3]];
+	// Not in POINT_STYLES, so an incomplete point never looks like another series' marker.
+	const PARTIAL_POINT_STYLE = "rectRounded";
 
 	/**
 	 * Turns one time-series answer per metric into chart labels and datasets.
@@ -132,7 +134,25 @@
 		});
 		return `Totals of the values shown: ${parts.join("; ")}.`;
 	}
-	const api = { chartModel, summarize, totalsText, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue };
+	/**
+	 * Resolves colour tokens to concrete colours of the active scheme. Tokens are light-dark() values that
+	 * getPropertyValue returns unresolved, so each one is read back as the computed color of a probe element.
+	 */
+	function resolveColors(doc, view, names) {
+		const probe = doc.createElement("span");
+		probe.hidden = true;
+		doc.body.appendChild(probe);
+		try {
+			return names.map((name) => {
+				probe.style.color = "";
+				probe.style.color = `var(${name})`;
+				return view.getComputedStyle(probe).color;
+			});
+		} finally {
+			probe.remove();
+		}
+	}
+	const api = { chartModel, summarize, totalsText, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue, resolveColors, PARTIAL_POINT_STYLE };
 	root.DmsDashboardCharts = api;
 	const doc = root.document;
 	if (!doc || !doc.body) {
@@ -151,18 +171,18 @@
 	}
 
 	function applyTheme(chart) {
-		const text = token("--color-text-muted");
-		const grid = token("--color-divider");
+		const [text, grid, surface, strong, ...series] = resolveColors(doc, root, ["--color-text-muted", "--color-divider", "--color-surface", "--color-text", ...SERIES_COLORS]);
 		chart.options.color = text;
 		chart.options.scales.x.ticks.color = text;
 		chart.options.scales.y.ticks.color = text;
 		chart.options.scales.x.grid.color = grid;
 		chart.options.scales.y.grid.color = grid;
 		chart.data.datasets.forEach((dataset, index) => {
-			const color = token(SERIES_COLORS[index % SERIES_COLORS.length]);
+			const color = series[index % series.length];
 			dataset.borderColor = color;
 			dataset.backgroundColor = color;
 		});
+		Object.assign(chart.options.plugins.tooltip, { backgroundColor: surface, titleColor: strong, bodyColor: strong, borderColor: grid, borderWidth: 1 });
 	}
 	function isPartial(context) {
 
@@ -186,7 +206,7 @@
 					spanGaps: false,
 					tension: 0,
 					pointRadius: (context) => (isPartial(context) ? 5 : 2),
-					pointStyle: (context) => (isPartial(context) ? "rectRot" : seriesCue(index).pointStyle),
+					pointStyle: (context) => (isPartial(context) ? PARTIAL_POINT_STYLE : seriesCue(index).pointStyle),
 					borderDash: seriesCue(index).borderDash,
 					borderWidth: 2,
 				})),

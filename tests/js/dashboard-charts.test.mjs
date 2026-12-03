@@ -12,7 +12,7 @@ import vm from "node:vm";
 const SOURCE = readFileSync(new URL("../../app/static/js/dashboard-charts.js", import.meta.url), "utf8");
 const context = vm.createContext({});
 vm.runInContext(SOURCE, context);
-const { chartModel, summarize, readConfig, seriesCue, totalsText } = context.DmsDashboardCharts;
+const { chartModel, summarize, readConfig, seriesCue, totalsText, resolveColors, PARTIAL_POINT_STYLE } = context.DmsDashboardCharts;
 
 // Values built inside the vm context have another Array prototype; compare plain copies.
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -98,6 +98,20 @@ test("DMS-CHART-004: every series of the traffic chart has its own line pattern 
 	assert.equal(cues.length, 2);
 	assert.equal(new Set(cues).size, cues.length);
 	assert.equal(new Set(config.metrics.map((_, index) => seriesCue(index).pointStyle)).size, 2);
+});
+
+test("DMS-CHART-003/004: the incomplete-point marker differs from every series marker", () => {
+	const styles = Array.from({ length: 7 }, (_, index) => seriesCue(index).pointStyle);
+	assert.ok(!styles.includes(PARTIAL_POINT_STYLE));
+});
+
+test("DMS-CHART-005: colour tokens are resolved through a probe's computed color, which is removed afterwards", () => {
+	const resolved = { "var(--a)": "rgb(1, 2, 3)", "var(--b)": "rgb(4, 5, 6)" };
+	const body = { children: [], appendChild(node) { this.children.push(node); node.remove = () => this.children.splice(this.children.indexOf(node), 1); } };
+	const doc = { body, createElement: () => ({ style: { color: "" } }) };
+	const view = { getComputedStyle: (node) => ({ color: resolved[node.style.color] }) };
+	assert.deepEqual(plain(resolveColors(doc, view, ["--a", "--b"])), ["rgb(1, 2, 3)", "rgb(4, 5, 6)"]);
+	assert.equal(body.children.length, 0);
 });
 
 test("DMS-CHART-004: seven series of the Rspamd chart are told apart by marker shape", () => {
