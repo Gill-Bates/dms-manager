@@ -137,6 +137,7 @@ def test_a_healthy_system_has_one_green_state_no_action_and_a_verified_core():
     assert overview.action is None
     assert overview.checked_at == CHECKED_AT
     assert overview.production == "Production ready."
+    assert overview.production_ready is True
     assert overview.gaps == ()
     assert [item.id for item in overview.cards] == ["system", "mail-flow", "open-issues", "mailboxes"]
     assert {item.quality for item in overview.cards} == {DataQuality.VERIFIED}
@@ -560,3 +561,4 @@ def test_the_production_notice_counts_and_names_the_open_readiness_items():
         tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(12, 7)
     )
     assert overview.production == "Not yet production ready: 2 checks open (TLS trust, DNS records)."
+    assert overview.production_ready is False

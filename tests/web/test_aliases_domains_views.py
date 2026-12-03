@@ -185,7 +185,7 @@ def test_the_alias_and_mailbox_lists_explain_the_version_lock(
     assert "Unavailable" in page
 
 
-STAGED_NOTICE = "Key generated in staging only. Not installed. DKIM signing is not active."
+STAGED_NOTICE = "Key generated in staging only. This key is not installed and is not used for signing. Existing active selectors remain unchanged."
 
 
 @pytest.fixture

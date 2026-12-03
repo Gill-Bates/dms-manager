@@ -350,6 +350,9 @@ test.describe("guided setup page", () => {
 		const reachable = item(page, "mail_server_reachable");
 		await expect(reachable).toHaveAttribute("data-state", "checking");
 		await expect(reachable).toContainText("The mail server is starting. This is expected.", POLL);
+		// The spinner marks the running check only, and the phase line names it.
+		await expect(reachable.locator("[data-activation-spinner]")).toBeVisible();
+		await expect(page.locator("[data-activation-current]")).toHaveText("Now checking: Mail server reachable (2 of 4).");
 		// Several reloads with the server still down: no new sentence for a screen reader, no write to the checklist, no error.
 		const settled = await watched(page);
 		for (let reload = 0; reload < 3; reload += 1) await resyncAfterReconnect(page, polls);
@@ -367,6 +370,7 @@ test.describe("guided setup page", () => {
 		await expect(heading(page)).toHaveText("The mail server is set up");
 		for (const name of ITEMS) await expect(item(page, name)).toHaveAttribute("data-state", "passed");
 		await expect(spinner(page)).toBeHidden();
+		await expect(page.locator("[data-activation-current]")).toBeHidden();
 		const finished = await watched(page);
 		expect(finished.violations).toEqual([]);
 		expect(finished.live.at(-1)).toBe("Setup complete. Setup checks passed.");

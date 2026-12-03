@@ -126,12 +126,13 @@ test("tables are exposed with a name and column headers, and status words stay r
 	expect(undetermined.filter((badge) => badge.pass)).toEqual([]);
 });
 for (const theme of ["light", "dark"]) {
-	test(`the row action "Check DNS" has an accessible name that contains its visible text in the ${theme} theme`, async ({ page }) => {
+	test(`the icon-only row action "Check DNS" is named, has a tooltip and hides its glyph in the ${theme} theme`, async ({ page }) => {
 		await page.goto("/ui/domains");
 		await setTheme(page, theme);
 		const buttons = page.getByRole("button", { name: /^Check DNS records \(SPF and DKIM\) of / });
 		expect(await buttons.count()).toBeGreaterThan(0);
-		await expect(buttons.first()).toHaveText("Check DNS");
+		await expect(buttons.first()).toHaveAttribute("title", "Check DNS");
+		await expect(buttons.first().locator(".material-icons")).toHaveAttribute("aria-hidden", "true");
 		const result = await new AxeBuilder({ page }).withRules(["label-content-name-mismatch"]).analyze();
 		expect(result.violations.map((violation) => `${violation.id}: ${violation.nodes.map((node) => node.target.join(" ")).join(" | ")}`)).toEqual([]);
 		await resetTheme(page);

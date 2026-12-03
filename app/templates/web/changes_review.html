@@ -11,7 +11,7 @@
       <dt>Mail server parts affected</dt><dd>{{ plan.affected_components|join(", ") or "none" }}</dd>
       <dt>Interruption</dt><dd>{{ "Expected" if plan.interruption_expected else "None expected" }}</dd>
       <dt>Container recreation</dt><dd>{{ plan.recreations|join(", ") or "none" }}</dd>
-      <dt>Management backup before applying</dt><dd>{{ "Taken automatically" if plan.requires_management_backup else "Not needed" }}</dd>
+      <dt>Management backup before applying</dt><dd>{{ "Taken automatically before applying" if plan.requires_management_backup else "Not needed" }}</dd>
     </dl>
     {% if plan.recreations %}<p>The DMS container has to be recreated outside DMS Manager. The change is saved and exported, but it is not effective until the container is recreated.</p>{% endif %}
     {% for note in plan.notes %}<p class="text-muted">{{ note }}</p>{% endfor %}

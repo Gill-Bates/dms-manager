@@ -215,7 +215,7 @@
 	}
 
 	// Screen readers hear one sentence per real change of the server's state marker, never an unchanged reload.
-	function announce(panel, progress) {
+	function announce(panel, progress, current) {
 		const passed = progress.items.filter((item) => item.state === "passed").length;
 		let text;
 		if (progress.phase === "succeeded") {
@@ -225,7 +225,7 @@
 		} else if (progress.phase === "action_required") {
 			text = "The setup stopped. Action required.";
 		} else {
-			text = `Checks in progress. ${passed} of ${progress.items.length} checks passed.`;
+			text = `Checks in progress. ${passed} of ${progress.items.length} checks passed. ${current}`.trim();
 		}
 		const live = panel.querySelector("[data-activation-live]");
 		if (live.textContent !== text) {
@@ -243,7 +243,27 @@
 		if (text !== null) {
 			setText(box, "[data-connection-text]", text);
 		}
-		panel.querySelector("[data-activation-spinner]").hidden = text !== null || panel.dataset.phase !== "checking";
+		panel.querySelector("[data-activation-spinner]").hidden = text !== null || !panel.querySelector("[data-item][data-running]");
+	}
+
+	// The spinner marks only the check the server reports as running, so it never stands in for the checklist.
+	function showRunning(panel, progress) {
+		const running = progress.phase === "checking" ? progress.items.find((item) => ["checking", "waiting"].includes(item.state)) : undefined;
+		for (const row of panel.querySelectorAll("[data-item][data-running]")) {
+			delete row.dataset.running;
+		}
+		const row = running && panel.querySelector(`[data-item="${running.name}"]`);
+		const spinner = panel.querySelector("[data-activation-spinner]");
+		if (row) {
+			row.dataset.running = "true";
+			row.querySelector(".activation-marker").append(spinner);
+		}
+		spinner.hidden = !row;
+		const current = panel.querySelector("[data-activation-current]");
+		const position = running ? progress.items.indexOf(running) + 1 : 0;
+		current.textContent = running ? `Now checking: ${running.label} (${position} of ${progress.items.length}).` : "";
+		current.hidden = !running;
+		return current.textContent;
 	}
 
 	// A usable step answer is a 200 whose markup carries the wizard root; anything else must never replace the page.
@@ -288,7 +308,7 @@
 		if (progress.finished) {
 			fillDone(panel, progress);
 		}
-		announce(panel, progress);
+		announce(panel, progress, showRunning(panel, progress));
 	}
 
 	// Only a changed state marker re-renders; an unchanged reload leaves the DOM, the focus and the live region alone.
@@ -298,7 +318,6 @@
 			panel.dataset.version = progress.version;
 			render(panel, progress);
 		}
-		panel.querySelector("[data-activation-spinner]").hidden = progress.phase !== "checking";
 		await syncPrompt(panel, progress);
 	}
 

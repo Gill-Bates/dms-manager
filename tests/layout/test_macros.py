@@ -255,6 +255,21 @@ def test_form_dialog_is_a_modal_with_close_controls_and_an_error_slot() -> None:
     assert document.one("p").text == "fields"
 
 
+def test_an_icon_only_button_keeps_its_label_as_name_and_tooltip() -> None:
+    document = parse(
+        '{{ ui.button("Stage removal", kind="danger", icon="delete", icon_only=True) }}'
+        '{{ ui.button("Check DNS", icon="sticky_note_2", icon_only=True, aria_label="Check DNS of a.example") }}'
+    )
+    removal, dns = document.find_all("button")
+    assert (removal.get("aria-label"), removal.get("title")) == ("Stage removal", "Stage removal")
+    assert (dns.get("aria-label"), dns.get("title")) == ("Check DNS of a.example", "Check DNS")
+    for button in (removal, dns):
+        assert "ui-button-icon" in button.classes
+        [icon] = button.children
+        assert (icon.tag, icon.get("aria-hidden")) == ("span", "true")
+        assert "material-icons" in icon.classes
+
+
 def test_every_add_or_create_button_leads_with_a_decorative_plus_icon() -> None:
     document = parse(
         '{{ ui.button("Create user", kind="primary", type="submit") }}'

@@ -24,13 +24,13 @@
         {% if access.stage and not row.removal_staged %}
         <form hx-post="/ui/domains/remove" hx-target="#view-body" hx-swap="outerHTML">
           <input type="hidden" name="domain" value="{{ row.name|e }}">
-          {{ ui.button("Stage removal", kind="danger", type="submit", size="compact", aria_label="Stage removal of domain " ~ row.name) }}
+          {{ ui.button("Stage removal", kind="danger", type="submit", size="compact", icon="delete", icon_only=True, aria_label="Stage removal of domain " ~ row.name) }}
         </form>
         {% endif %}
         {% if access.operate and not row.not_in_dms %}
         <form hx-post="/ui/domains/dns-refresh" hx-target="#view-body" hx-swap="outerHTML">
           <input type="hidden" name="domain" value="{{ row.name|e }}">
-          {{ ui.button("Check DNS", type="submit", size="compact", aria_label="Check DNS records (SPF and DKIM) of " ~ row.name) }}
+          {{ ui.button("Check DNS", type="submit", size="compact", icon="sticky_note_2", icon_only=True, aria_label="Check DNS records (SPF and DKIM) of " ~ row.name) }}
         </form>
         {% endif %}
       </td>
@@ -89,7 +89,7 @@
     {% endcall %}
     {% if dkim_generated %}
     <div class="ui-notification ui-notification-warning" role="status" data-dkim-staged>
-      <p><strong>Key generated in staging only. Not installed. DKIM signing is not active.</strong></p>
+      <p><strong>Key generated in staging only. This key is not installed and is not used for signing. Existing active selectors remain unchanged.</strong></p>
       {% if dkim_generated.active_selectors %}
       <p data-dkim-active-selector>Currently active selector: <span class="u-mono">{{ dkim_generated.active_selectors|join(", ")|e }}</span> (from the productive selector map). Signing has not switched to the staged selector <span class="u-mono">{{ dkim_generated.selector|e }}</span>.</p>
       {% endif %}

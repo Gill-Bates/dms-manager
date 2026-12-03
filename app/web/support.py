@@ -52,7 +52,6 @@ from app.services.staging import (
 )
 from app.web.change_text import group_changes
 from app.web.locale_format import local_number, local_time
-from app.web.readiness import readiness_view
 from app.web.text import ERROR_TEXT, audit_action, audit_result, display_text, error_text, version_lock_text
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).resolve().parent.parent / "templates")

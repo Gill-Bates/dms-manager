@@ -261,7 +261,7 @@ def spf_build(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return fragment(ctx, BODY, notice, toast=True, spf_built=built.get("record"), **_context(ctx))
 
 
-DKIM_STAGED_NOTICE = "Key generated in staging only. Not installed. DKIM signing is not active."
+DKIM_STAGED_NOTICE = "Key generated in staging only. This key is not installed and is not used for signing. Existing active selectors remain unchanged."
 _DKIM_FIELD_TEXT = {
     "the domain is not a valid DNS name": ("domain", "Enter a valid domain name, such as example.org."),
     "the domain is not managed by this mail server": (

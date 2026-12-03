@@ -55,8 +55,8 @@
 /* Activation progress: the server measures each check; the page only shows the contract. */
 .activation-heading { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 
-/* Spinner: decorative progress ring; the heading names the state. */
-.activation-spinner {
+/* Spinner: decorative ring on the running check; its state label names the state. */
+.activation-spinner:not([hidden]) {
   display: inline-block;
   flex: none;
   width: var(--space-5);
@@ -92,6 +92,8 @@
   color: var(--color-neutral-fg);
 }
 .activation-marker .material-icons { font-size: var(--font-size-section-title); }
+.activation-item[data-running] [data-item-icon] { display: none; }
+.activation-current:not([hidden]) { margin: 0; font-weight: var(--font-weight-semibold); }
 .activation-item-text { display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
 .activation-item-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); font-weight: var(--font-weight-semibold); }
 .activation-item-detail:not([hidden]) { font-size: var(--font-size-meta); }

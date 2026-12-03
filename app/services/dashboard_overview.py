@@ -126,6 +126,7 @@ class Overview:
     simulated: bool
     cards: tuple[Card, ...]
     gaps: tuple[Gap, ...] = ()
+    production_ready: bool = False
 
 
 @dataclass(frozen=True)
@@ -432,6 +433,7 @@ def build_overview(
         label=STATE_LABELS[state],
         summary=_STATE_SUMMARIES[state] + (_RSPAMD_DOWN if _rspamd_failed(tiles) else ""),
         production=_production(readiness),
+        production_ready=readiness is not None and readiness.level is Level.READY,
         action=_action(state, readiness, tiles),
         checked_at=times.page_updated,
         simulated=simulated,

@@ -142,10 +142,15 @@
 {% macro lead_icon(label, icon=None) -%}
   {{- icon if icon else ("add" if label.split(" ")[0] in ["Create", "Add"] else "") -}}
 {%- endmacro %}
-{% macro button(label, kind="default", type="button", icon=None, pending_label=None, size=None) -%}
+{#- icon_only shows just the icon; the label stays the tooltip and, without an aria_label, the accessible name. #}
+{% macro button(label, kind="default", type="button", icon=None, pending_label=None, size=None, icon_only=False) -%}
   {% autoescape true %}
   {% set icon = lead_icon(label, icon)|trim %}
+  {% if icon_only %}
+  <button class="{{ button_class(kind, size, "ui-button-icon") }}" type="{{ type|e }}" title="{{ label|e }}"{% if "aria_label" not in kwargs %} aria-label="{{ label|e }}"{% endif %}{{ attrs(kwargs) }}><span class="material-icons" aria-hidden="true">{{ icon|e }}</span></button>
+  {% else %}
   <button class="{{ button_class(kind, size, "ui-request-button" if pending_label else "") }}" type="{{ type|e }}"{{ attrs(kwargs) }}>{% if icon %}<span class="material-icons" aria-hidden="true">{{ icon|e }}</span> {% endif %}{% if pending_label %}<span class="ui-request-label">{{ label|e }}</span><span class="ui-request-pending" role="status">{{ pending_label|e }}</span>{% else %}{{ label|e }}{% endif %}</button>
+  {% endif %}
   {% endautoescape %}{%- endmacro %}
 {#- One label and icon for every submit that stages a change; DMS changes only after review and apply. #}
 {% macro stage_button(kind="primary", size=None) -%}

@@ -4,7 +4,6 @@
 <section class="wizard-card ui-card activation" aria-labelledby="wizard-heading" data-activation-panel{% if activation_started %} data-activation-started{% endif %}>
   <header class="wizard-card-header">
     <div class="activation-heading">
-      {% if activation_started %}<span class="activation-spinner" aria-hidden="true" data-activation-spinner></span>{% endif %}
       <h2 id="wizard-heading" tabindex="-1" data-wizard-focus data-activation-title>{% if activation_started %}Checks in progress...{% else %}Ready to set up the mail server{% endif %}</h2>
     </div>
     <p class="text-muted" data-activation-summary>{% if activation_started %}Setting up your mail server. Checks run automatically.{% else %}The setup input is confirmed, but the configuration is not written yet.{% endif %}</p>
@@ -27,7 +26,9 @@
   </div>
   <div class="button-row wizard-actions">{{ ui.button("Set up and start the mail server", kind="primary", type="button", data_activate=true) }}</div>
   {% endif %}
+  <p class="activation-current" data-activation-current hidden></p>
   <p class="u-visually-hidden" role="status" data-activation-live></p>
+  {% if activation_started %}<span class="activation-spinner" aria-hidden="true" data-activation-spinner hidden></span>{% endif %}
   <ol class="activation-checklist" aria-label="Setup checks" data-activation-checklist{% if not activation_started %} hidden{% endif %}>
     {% for name, label in items %}
     <li class="activation-item" data-item="{{ name }}" data-state="pending">
