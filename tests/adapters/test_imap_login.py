@@ -141,8 +141,25 @@ def served(tmp_path: Path) -> Iterator[tuple[_TlsImap, Path, Path]]:
     server.close()
 
 
-def _verifier(port: int, **fields: object) -> ImapLoginVerifier:
-    return ImapLoginVerifier(ImapLoginConfig(LOOPBACK, port, settle_seconds=0, timeout=5, **fields))  # type: ignore[arg-type]
+def _verifier(
+    port: int,
+    *,
+    tls_hostname: str = "",
+    ca_file: Path | None = None,
+    tls_dir: Path | None = None,
+    managed_dir: Path | None = None,
+) -> ImapLoginVerifier:
+    config = ImapLoginConfig(
+        LOOPBACK,
+        port,
+        settle_seconds=0,
+        timeout=5,
+        tls_hostname=tls_hostname,
+        ca_file=ca_file,
+        tls_dir=tls_dir,
+        managed_dir=managed_dir,
+    )
+    return ImapLoginVerifier(config)
 
 
 def test_the_installed_self_signed_certificate_is_trusted_as_the_only_anchor(served) -> None:

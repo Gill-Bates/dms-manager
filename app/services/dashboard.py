@@ -71,7 +71,7 @@ REASON_KIND_UNREADABLE = "unreadable"
 REASON_KIND_LABELS = {
     REASON_KIND_NOT_SUPPORTED: "Not supported by the current DMS Manager adapter",
     REASON_KIND_UNAVAILABLE: "Unavailable",
-    REASON_KIND_UNREADABLE: "Unknown",
+    REASON_KIND_UNREADABLE: "Unreadable",
 }
 # The quota source exists but is not set up or still loading; every other quota reason is a failed read.
 _QUOTA_UNAVAILABLE_REASONS = frozenset(

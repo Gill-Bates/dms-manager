@@ -138,17 +138,19 @@ def test_engine_shutdown_runs_when_metric_finalization_fails(monkeypatch: pytest
     services = build_in_memory_services()
     finalized: list[str] = []
     stopped: list[tuple[float, bool]] = []
+    engine_shutdown = services.engine.shutdown
 
     def fail_finalization() -> None:
         finalized.append("metrics")
-        raise OSError("metric storage unavailable")
+        message = "metric storage unavailable"
+        raise OSError(message)
+
+    def stop_engine(*, timeout: float, close_database: bool) -> bool:
+        stopped.append((timeout, close_database))
+        return engine_shutdown(timeout=timeout, close_database=close_database)
 
     monkeypatch.setattr(services, "metric_store", SimpleNamespace(finalize_shutdown=fail_finalization))
-    monkeypatch.setattr(
-        services.engine,
-        "shutdown",
-        lambda *, timeout, close_database: stopped.append((timeout, close_database)) or True,
-    )
+    monkeypatch.setattr(services.engine, "shutdown", stop_engine)
 
     with pytest.raises(OSError, match="metric storage unavailable"):
         services.shutdown(timeout=12.0)

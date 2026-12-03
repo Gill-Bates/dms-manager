@@ -381,7 +381,8 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
     config_dir = environ.get(CONFIG_DIR_ENV, "").strip()
     managed_dir = environ.get(MANAGED_DIR_ENV, "").strip()
     if config_dir and not managed_dir:
-        raise StartupError(f"{CONFIG_DIR_ENV} is set but {MANAGED_DIR_ENV} is missing")
+        message = f"{CONFIG_DIR_ENV} is set but {MANAGED_DIR_ENV} is missing"
+        raise StartupError(message)
     path = environ[DATABASE_ENV]
     try:
         keyring = load_keyring(environ)
@@ -419,25 +420,25 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
             database, services.auth, services.audit_log, lambda: config_state(Path(config_dir))
         ).with_options(OnboardingOptions(key_ring=lambda: keyring, tls_dir=_optional_path(environ, TLS_DIR_ENV)))
         services.activation = ActivationService(
-                database,
-                services.auth,
-                services.audit_log,
-                services.onboarding,
-                ActivationOptions(
-                    artifact_dir=Path(managed_dir),
-                    staging=services.staging,
-                    deployment_probe=_deployment_probe(environ),
-                    not_measured=_NOT_MEASURED,
-                    endpoint=environ.get(DMS_HOST_ENV, "").strip() or "the mail server",
-                    declared_version=SHIPPED_RELEASE.version,
-                    declared_digest=SHIPPED_RELEASE.digest,
-                    tls_dir=_optional_path(environ, TLS_DIR_ENV),
-                    manager_secrets_dir=_optional_path(environ, SECRETS_DIR_ENV),
-                    config_dir=Path(config_dir),
-                    on_verified=lambda actor, address, recorder: create_starting_point(
-                        services.drift, actor, address, recorder
-                    ),
+            database,
+            services.auth,
+            services.audit_log,
+            services.onboarding,
+            ActivationOptions(
+                artifact_dir=Path(managed_dir),
+                staging=services.staging,
+                deployment_probe=_deployment_probe(environ),
+                not_measured=_NOT_MEASURED,
+                endpoint=environ.get(DMS_HOST_ENV, "").strip() or "the mail server",
+                declared_version=SHIPPED_RELEASE.version,
+                declared_digest=SHIPPED_RELEASE.digest,
+                tls_dir=_optional_path(environ, TLS_DIR_ENV),
+                manager_secrets_dir=_optional_path(environ, SECRETS_DIR_ENV),
+                config_dir=Path(config_dir),
+                on_verified=lambda actor, address, recorder: create_starting_point(
+                    services.drift, actor, address, recorder
                 ),
+            ),
         )
     quota_config = config_from_environment(environ)
     if productive and quota_config is not None:
@@ -482,7 +483,8 @@ def check_database_setting(environ: Mapping[str, str]) -> None:
         message = f"{DATABASE_ENV} is set but empty: name the database file or remove the variable"
         raise StartupError(message)
     if environ.get(DATABASE_ENV, "").strip() == ":memory:":
-        raise StartupError(f"{DATABASE_ENV} must name a persistent database file, not ':memory:'")
+        message = f"{DATABASE_ENV} must name a persistent database file, not ':memory:'"
+        raise StartupError(message)
 
 
 def create_starting_point(drift: DriftService, actor: Actor, address: str, recorder: str | None = None) -> str | None:
