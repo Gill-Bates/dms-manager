@@ -1,0 +1,25 @@
+{% import "components/ui.html" as ui %}
+{% set badges = {"success": ("success", "Success"), "warning": ("pending", "Warning"), "error": ("error", "Error"), "info": ("info", "Info")} %}
+{% macro log_row(event) -%}
+  {% set badge = badges.get(event.kind, badges["info"]) %}
+  <li class="log-row log-row-{{ event.kind|e }}" data-log-key="{{ event.key|e }}">
+    <details class="ui-disclosure log-entry">
+      <summary class="log-summary">
+        {% if event.at %}<time class="log-time" datetime="{{ event.iso|e }}" data-ts data-ts-style="clock">{{ event.clock|e }} UTC</time>{% else %}<span class="log-time"></span>{% endif %}
+        <span class="log-badge">{{ ui.status_badge(badge[0], badge[1]) }}</span>
+        <span class="log-text"><span class="log-title" data-ip-enrichment>{{ event.title|e }}</span>{% if event.detail %}<span class="log-detail" data-ip-enrichment>{{ event.detail|e }}</span>{% endif %}</span>
+      </summary>
+      {% if not event.marker %}
+      <dl class="key-value log-facts">
+        {% if event.at %}<dt>Time</dt><dd>{{ event.at|local_time }}</dd>{% endif %}
+        {% if event.component %}<dt>Component</dt><dd>{{ event.component|e }}</dd>{% endif %}
+        <dt>Event</dt><dd>{{ event.title|e }}</dd>
+        {% if event.address %}<dt>Address</dt><dd><span data-ip-enrichment>{{ event.address|e }}</span></dd>{% endif %}
+        {% if event.client %}<dt>Client</dt><dd><span data-ip-enrichment>{{ event.client|e }}</span></dd>{% endif %}
+        {% if event.host %}<dt>Container</dt><dd>{{ event.host|e }}</dd>{% endif %}
+      </dl>
+      <pre class="log-lines" data-ip-enrichment>{{ event.raw|e }}</pre>
+      {% endif %}
+    </details>
+  </li>
+{%- endmacro %}

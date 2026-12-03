@@ -198,6 +198,8 @@
 		if (generate) {
 			const input = doc.getElementById(generate.dataset.passwordGenerate);
 			input.value = generatePassword();
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+			input.dispatchEvent(new Event("change", { bubbles: true }));
 			input.form.querySelector("[data-password-status]").textContent = "A password was generated.";
 			return;
 		}

@@ -7,7 +7,6 @@
 // A gap is a null value and the line is not bridged; timing comes from live.js.
 "use strict";
 (function initializeDashboardCharts(root) {
-	const REFRESH_MS = 60000;
 	const FETCH_TIMEOUT_MS = 10000;
 	const RANGES = ["24h", "7d", "30d", "90d", "1y"];
 	const DEFAULT_RANGE = "24h";
@@ -113,7 +112,11 @@
 		return { url: data.chartUrl, metrics: splitList(data.chartMetrics), labels: splitList(data.chartLabels) };
 	}
 
-	const api = { chartModel, summarize, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, REFRESH_MS };
+	/** A second cue per series that survives greyscale: line pattern and marker shape (DMS-CHART-004). */
+	function seriesCue(index) {
+		return { borderDash: index % 2 === 0 ? [] : [6, 4], pointStyle: index % 2 === 0 ? "circle" : "triangle" };
+	}
+	const api = { chartModel, summarize, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue };
 	root.DmsDashboardCharts = api;
 	const doc = root.document;
 	if (!doc || !doc.body) {
@@ -167,7 +170,8 @@
 					spanGaps: false,
 					tension: 0,
 					pointRadius: (context) => (isPartial(context) ? 5 : 2),
-					pointStyle: (context) => (isPartial(context) ? "rectRot" : "circle"),
+					pointStyle: (context) => (isPartial(context) ? "rectRot" : seriesCue(index).pointStyle),
+					borderDash: seriesCue(index).borderDash,
 					borderWidth: 2,
 				})),
 			},
@@ -247,7 +251,7 @@
 			})
 			.catch(() => {
 				if (summary && sequence.get(container) === current) {
-					summary.textContent = "The time series could not be loaded. It will be retried automatically.";
+					summary.textContent = "The time series could not be loaded. It loads again with the next live update, range change or return to this tab.";
 				}
 			});
 	}
@@ -296,10 +300,7 @@
 	function startTiming() {
 		const live = root.DmsLive && root.DmsLive.client;
 		if (live) {
-			live.every(REFRESH_MS, refreshAll);
 			live.subscribe(["dashboard.changed"], refreshAll, { resync: refreshAll });
-		} else {
-			root.setInterval(refreshAll, REFRESH_MS);
 		}
 	}
 
@@ -321,7 +322,23 @@
 			}
 		}
 	}
-	new root.MutationObserver(redrawStyles).observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+	doc.addEventListener("dms:theme-change", redrawStyles);
+	// Free Chart.js instances before HTMX removes their canvas, including out-of-band and nested swaps.
+	doc.addEventListener("htmx:beforeCleanupElement", (event) => {
+		const element = event.detail && event.detail.elt ? event.detail.elt : event.target;
+		if (!element || element.nodeType !== 1 || !root.Chart) {
+			return;
+		}
+		const canvases = element.matches("canvas") ? [element] : [...element.querySelectorAll("canvas")];
+		for (const canvas of canvases) {
+			if (canvas.closest("[data-chart]")) {
+				const chart = root.Chart.getChart(canvas);
+				if (chart) {
+					chart.destroy();
+				}
+			}
+		}
+	});
 	if (doc.fonts) {
 		doc.fonts.ready.then(redrawStyles);
 	}

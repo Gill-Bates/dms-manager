@@ -12,6 +12,21 @@ change is a new consecutive migration.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import sqlite3
+from collections.abc import Iterable, Sequence
+from functools import lru_cache
+
+from .connection import Database
+
+SCHEMA_VERSION = 1
+
+
+class DatabaseSchemaError(RuntimeError):
+    """The database is not the current development schema; no upgrade or reset was attempted."""
+
+
 # Statuses of a Change_Set (design D.3); the lifecycle itself belongs to the staging service.
 CHANGE_SET_STATUSES = (
     "staged",
@@ -128,6 +143,7 @@ CREATE TABLE config_snapshots (
     created_at TEXT NOT NULL
 );
 CREATE INDEX config_snapshots_change_set ON config_snapshots (change_set_id);
+CREATE INDEX config_snapshots_file ON config_snapshots (file, id);
 
 CREATE TABLE execution_journals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -264,3 +280,69 @@ BASELINE_SCHEMA = (
     .replace("__STATUS_LIST__", _STATUS_LIST)
     .replace("__APPEND_ONLY_TRIGGERS__", _APPEND_ONLY_TRIGGERS)
 )
+
+_SCHEMA_OBJECTS = (
+    "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+)
+
+
+def initialize_schema(database: Database) -> None:
+    """Create the current schema in an empty database or refuse an incompatible existing schema unchanged."""
+    with database.maintenance_lock():
+        existing = _database_schema_objects(database)
+        if not existing:
+            with database.transaction() as connection:
+                for statement in _statements(BASELINE_SCHEMA):
+                    connection.execute(statement)
+            return
+        if existing != _baseline_schema_objects():
+            message = "the database does not match the current development schema; no upgrade path is available"
+            raise DatabaseSchemaError(message)
+
+
+def schema_matches_current(connection: sqlite3.Connection) -> bool:
+    return _schema_objects(connection.execute(_SCHEMA_OBJECTS)) == _baseline_schema_objects()
+
+
+@lru_cache(maxsize=1)
+def current_schema_hash() -> str:
+    """A backup compatibility identifier for the exact schema shipped with this application."""
+    payload = json.dumps(_baseline_schema_objects(), separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _database_schema_objects(database: Database) -> tuple[tuple[str, str, str, str | None], ...]:
+    return _schema_objects(database.query_all(_SCHEMA_OBJECTS))
+
+
+def _schema_objects(rows: Iterable[Sequence[object]]) -> tuple[tuple[str, str, str, str | None], ...]:
+    return tuple((str(row[0]), str(row[1]), str(row[2]), None if row[3] is None else str(row[3])) for row in rows)
+
+
+@lru_cache(maxsize=1)
+def _baseline_schema_objects() -> tuple[tuple[str, str, str, str | None], ...]:
+    connection = sqlite3.connect(":memory:")
+    try:
+        for statement in _statements(BASELINE_SCHEMA):
+            connection.execute(statement)
+        return _schema_objects(connection.execute(_SCHEMA_OBJECTS))
+    finally:
+        connection.close()
+
+
+def _statements(script: str) -> tuple[str, ...]:
+    statements: list[str] = []
+    buffer = ""
+    for line in script.splitlines(keepends=True):
+        buffer += line
+        if sqlite3.complete_statement(buffer):
+            if buffer.strip():
+                statements.append(buffer.strip())
+            buffer = ""
+    if buffer.strip() and not _only_comments(buffer):
+        statements.append(buffer.strip())
+    return tuple(statements)
+
+
+def _only_comments(text: str) -> bool:
+    return all(not line.strip() or line.strip().startswith("--") for line in text.splitlines())

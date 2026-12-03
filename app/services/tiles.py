@@ -22,6 +22,10 @@ from app.schemas.capabilities import Capability
 GRID_COLUMNS = 12
 MAX_TILE_HEIGHT = 4
 LAYOUT_VERSION = 2
+REASON_SIMULATED = "Sample data from the simulated adapter"
+REASON_NOT_WIRED = "Unavailable: live collection is not connected yet"
+REASON_NOT_VERIFIED = "Unavailable: the backend interface is not verified"
+REASON_NOT_SUPPORTED = "Not supported by the current DMS Manager adapter"
 
 
 class TileKind(StrEnum):
@@ -123,7 +127,7 @@ TILES: tuple[TileDefinition, ...] = (
     ),
     TileDefinition(
         "drift",
-        "Configuration Drift",
+        "Differences",
         TileKind.METRIC,
         "Latest reconciliation result",
         Placement("drift", 0, 5, 3, 1, hidden=True),
@@ -165,16 +169,16 @@ def tile_status(
     if not tile.capabilities:
         return TileStatus(tile.id, TileState.AVAILABLE, "")
     if simulated:
-        return TileStatus(tile.id, TileState.SIMULATED, "Sample data from the simulated adapter")
+        return TileStatus(tile.id, TileState.SIMULATED, REASON_SIMULATED)
     states = [evidence.get(capability, Evidence.UNVERIFIED) for capability in tile.capabilities]
     if Evidence.PROVEN in states:
         if tile.timeseries and not live_sampling:
-            return TileStatus(tile.id, TileState.UNAVAILABLE, "Live time-series collection is not connected")
+            return TileStatus(tile.id, TileState.UNAVAILABLE, REASON_NOT_WIRED)
         return TileStatus(tile.id, TileState.AVAILABLE, "")
     if all(state is Evidence.NOT_FEASIBLE for state in states):
-        return TileStatus(tile.id, TileState.UNAVAILABLE, "No supported integration path is available")
+        return TileStatus(tile.id, TileState.UNAVAILABLE, REASON_NOT_SUPPORTED)
     state = TileState.UNKNOWN if tile.unknown_when_unproven else TileState.UNAVAILABLE
-    return TileStatus(tile.id, state, "The backend interface is not verified")
+    return TileStatus(tile.id, state, REASON_NOT_VERIFIED)
 
 
 def tile_statuses(

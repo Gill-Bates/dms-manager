@@ -11,7 +11,8 @@
       "interface_unreachable",
       "timeout",
       "unexpected_response",
-      "unsupported_operation"
+      "unsupported_operation",
+      "version_unconfirmed"
     ]
   },
   "idempotent": true,
@@ -26,8 +27,71 @@
   "required_role": "read_only",
   "result": {
     "$defs": {
+      "ServiceObservation": {
+        "enum": [
+          "checked",
+          "unavailable",
+          "disabled",
+          "not_observable"
+        ],
+        "title": "ServiceObservation",
+        "type": "string"
+      },
+      "ServiceRole": {
+        "enum": [
+          "core",
+          "monitored",
+          "other"
+        ],
+        "title": "ServiceRole",
+        "type": "string"
+      },
       "ServiceState": {
         "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "When the check finished; None when never",
+            "title": "Checked At"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ServiceObservation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "checked: a check gave a reliable answer; unavailable: a check is intended but gave none; disabled: the service profile disables it; not_observable: the adapter has no check for it"
+          },
+          "role": {
+            "$ref": "#/$defs/ServiceRole",
+            "default": "other",
+            "description": "core: required for the overall status; monitored: shown separately; other: informational"
+          },
           "service": {
             "title": "Service",
             "type": "string"
@@ -62,6 +126,6 @@
     "fixed argument list without shell interpretation",
     "parameters validated before execution"
   ],
-  "semantics": "Report the operational state of each managed service; an unobserved service is unknown.",
+  "semantics": "Report the operational state of each managed service; a service without a reliable check is unknown and says why.",
   "timeout_seconds": 15
 }

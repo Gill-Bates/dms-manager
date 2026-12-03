@@ -49,6 +49,13 @@ THEMES: Final = ("light", "dark", "system")
 OS_SCHEMES: Final = ("light", "dark")
 # Combinations a suite legitimately lacks on an engine; empty because every suite has specs for every engine.
 ABSENT_JOBS: Final[dict[tuple[str, str], str]] = {}
+# Specs that skip on an engine because Playwright cannot emulate the feature there; any other skip fails the gate.
+DECLARED_SKIPS: Final = frozenset(
+    {
+        ("design-contract/layout-rules.spec.mjs", "firefox"),
+        ("design-contract/layout-rules.spec.mjs", "webkit"),
+    }
+)
 
 
 @dataclass(frozen=True, order=True)
@@ -77,17 +84,24 @@ def _norm(file: str) -> str:
     return file.replace("\\", "/").removeprefix("./")
 
 
+def in_dir(file: str, directory: str) -> bool:
+    """Whether a spec file given relative to the test root lies below the directory."""
+    return _norm(file).startswith(f"{directory}/")
+
+
+def is_declared_skip(file: str, browser: str) -> bool:
+    return (_norm(file), browser) in DECLARED_SKIPS
+
+
 def suite_of(file: str) -> str:
     """Suite of a spec file given relative to the test root."""
-    file = _norm(file)
-    if file in RESPONSIVE_FILES or any(file.startswith(f"{directory}/") for directory in RESPONSIVE_DIRS):
+    if _norm(file) in RESPONSIVE_FILES or any(in_dir(file, directory) for directory in RESPONSIVE_DIRS):
         return RESPONSIVE
     return FUNCTIONAL
 
 
 def runs_on(file: str, browser: str) -> bool:
-    file = _norm(file)
-    return all(browser in engines for directory, engines in ENGINES_OF_DIR.items() if file.startswith(f"{directory}/"))
+    return all(browser in engines for directory, engines in ENGINES_OF_DIR.items() if in_dir(file, directory))
 
 
 def baselines_released(root: Path = REPO_ROOT) -> bool:
@@ -106,7 +120,7 @@ def spec_files(spec_root: Path, browser: str, suite: str, held: tuple[str, ...] 
     return sorted(
         file
         for file in files
-        if suite_of(file) == suite and runs_on(file, browser) and not any(file.startswith(f"{d}/") for d in held)
+        if suite_of(file) == suite and runs_on(file, browser) and not any(in_dir(file, d) for d in held)
     )
 
 

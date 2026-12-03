@@ -17,7 +17,18 @@ from fastapi.responses import HTMLResponse
 
 from app.schemas.domain import AliasKind
 from app.settings.registry import KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS, logical_key
-from app.web.support import Ctx, FormValues, attempt, first, fragment, open_items, page, read_view, stage_value
+from app.web.support import (
+    Ctx,
+    FormValues,
+    as_toast,
+    attempt,
+    first,
+    fragment,
+    open_items,
+    page,
+    read_view,
+    stage_value,
+)
 
 router = APIRouter()
 BODY = "web/aliases_body.html"
@@ -61,8 +72,8 @@ def show(ctx: Ctx) -> HTMLResponse:
 
 
 def _answer(ctx: Ctx, work: Callable[[], str]) -> HTMLResponse:
-    notice = attempt(work, "Staged")
-    return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", **_context(ctx))
+    notice = attempt(work, "Staged", "source")
+    return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=as_toast(notice), **_context(ctx))
 
 
 @router.post("/aliases/set")

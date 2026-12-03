@@ -8,10 +8,13 @@
 
 from __future__ import annotations
 
+import re
 from http import HTTPStatus
+from pathlib import Path
 
 import pytest
 
+from app.auth.passwords import _COMMON_PASSWORDS
 from tests.api.support import LOGIN, ApiWorld, build_world
 from tests.web.test_views import OTHER_CREDENTIAL, Browser
 
@@ -97,3 +100,10 @@ def test_a_matching_confirmation_is_accepted_and_the_next_sign_in_reaches_the_da
     assert again.status_code == HTTPStatus.SEE_OTHER
     assert again.headers["location"] == "/ui/dashboard"
     assert browser.client.get("/ui/change-password", follow_redirects=False).status_code == HTTPStatus.SEE_OTHER
+
+
+def test_the_client_list_of_common_passwords_equals_the_server_list() -> None:
+    source = (Path(__file__).parents[2] / "app/static/js/change-password.js").read_text(encoding="utf-8")
+    block = re.search(r"const COMMON = new Set\(\[(.*?)\]\);", source, re.DOTALL)
+    assert block is not None
+    assert set(re.findall(r'"([^"]+)"', block.group(1))) == _COMMON_PASSWORDS

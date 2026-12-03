@@ -16,8 +16,8 @@ until the version provider confirms the declaration for the supported release.
 
 from __future__ import annotations
 
+import logging
 import re
-import socket
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any
@@ -45,9 +45,14 @@ from app.adapters.contract import (
     DeleteAliasParams,
     DetectChangeParams,
     LogLines,
+    LogSourceState,
+    LogTail,
     NoParams,
     ReadLogsParams,
+    ReadLogTailParams,
     ReadStateParams,
+    ServiceObservation,
+    ServiceRole,
     ServiceState,
     SetAliasParams,
     SetPasswordParams,
@@ -66,11 +71,13 @@ from app.adapters.formats import (
     RegexAliasEntry,
     VirtualAliasEntry,
 )
-from app.adapters.formats.base import ConfigFile, Entry, LineFormat
+from app.adapters.formats.base import ConfigFile, Entry, LineFormat, split_targets
 from app.adapters.formats.quotas import quota_bytes, quota_text
-from app.adapters.v17.definitions import SERVICE_ENV
+from app.adapters.v17.definitions import CORE_SERVICES, MONITORED_SERVICES, SERVICE_ENV, SERVICE_NAMES
 from app.adapters.v17.logcursor import CursorStore
+from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources, junk_count
+from app.adapters.version_declaration import LockState
 from app.config.manager import ConfigManagerError
 from app.config.volume import ExternalChange, LockTimeoutError, ManagedVolume
 from app.schemas.capabilities import Capability
@@ -79,11 +86,11 @@ from app.schemas.domain import (
     AliasKind,
     Domain,
     Mailbox,
-    ObservationState,
     Quota,
-    SettingScalar,
     SettingValue,
     alias_kind_of,
+    known_setting,
+    unknown_setting,
 )
 from app.settings.registry import (
     KEY_ALIAS_TARGETS,
@@ -95,6 +102,7 @@ from app.settings.registry import (
     default_registry,
 )
 
+log = logging.getLogger(__name__)
 SUPPORTED_VERSION = "17.0.0"
 MANAGED_FILES = (
     ACCOUNTS_FORMAT.file_name,
@@ -112,12 +120,9 @@ def _validate_quotas(text: str) -> None:
 
 # DMS 17 creates this file as root when `-f` fails on it, so it is a protected file written in place.
 IN_PLACE_FILES: dict[str, Callable[[str], None]] = {QUOTAS_FILE: _validate_quotas}
-IMAP_PORT = 143
 SHA512_CRYPT = re.compile(r"^\{SHA512-CRYPT\}\$6\$[^\s|]+$", re.ASCII)
-_NO_EXPLANATION: Any = object()
 _PRESENT = "present"
 _ABSENT = "absent"
-_TARGET_SPLIT = re.compile(r"[ ,]+")
 _FILE_CAPABILITIES = (
     Capability.MAILBOX_MANAGEMENT,
     Capability.CREDENTIAL_CHANGE,
@@ -137,40 +142,30 @@ _UNPROVEN_CAPABILITIES = (
     Capability.LOG_ACCESS,
 )
 
-type ServiceProbe = Callable[[], Mapping[str, str]]
+# Operations without a handler in this adapter; Rspamd statistics, logs and the queue are implemented.
+_UNIMPLEMENTED_CAPABILITIES = frozenset(
+    {Capability.QUOTA_USAGE, Capability.SPAM_TRAINING, Capability.MAIL_QUEUE_WRITE, Capability.RSPAMD}
+)
+
+type ServiceProbe = Callable[[], Mapping[str, ServiceCheck]]
 type VersionProvider = Callable[[], VersionResult]
 
 
-class TcpServiceProbe:
-    """Services seen through a TCP connect; an unanswered port stays unknown, never inactive."""
+def _service_role(name: str) -> ServiceRole:
+    if name in CORE_SERVICES:
+        return ServiceRole.CORE
+    return ServiceRole.MONITORED if name in MONITORED_SERVICES else ServiceRole.OTHER
 
-    def __init__(self, host: str, *, timeout: float = 3.0) -> None:
-        self._host = host
-        self._timeout = timeout
 
-    def __call__(self) -> Mapping[str, str]:
-        try:
-            with socket.create_connection((self._host, IMAP_PORT), timeout=self._timeout):
-                return {"imap": "active"}
-        except OSError:
-            return {}
+def _unavailable(name: str, role: ServiceRole, detail: str) -> ServiceState:
+    return ServiceState(
+        service=name, state="unknown", role=role, observation=ServiceObservation.UNAVAILABLE, detail=detail
+    )
 
 
 def _scheme_tagged(password_hash: str) -> str:
     """The manager's hasher yields a bare $6$ hash; DMS stores it behind the scheme prefix."""
     return f"{{SHA512-CRYPT}}{password_hash}" if password_hash.startswith("$6$") else password_hash
-
-
-def _known(key: str, value: SettingScalar) -> SettingValue:
-    return SettingValue(key=key, state=ObservationState.KNOWN, value=value)
-
-
-def _unknown(key: str) -> SettingValue:
-    return SettingValue(key=key, state=ObservationState.UNKNOWN)
-
-
-def _targets(text: str) -> list[str]:
-    return [target for target in _TARGET_SPLIT.split(text) if target]
 
 
 def _domain_of(address: str) -> str:
@@ -233,6 +228,7 @@ class DmsAdapterV17:
         self._volume = volume
         self._version = version
         self._probe = probe
+        self._profile = sources.profile
         self._allowed_domains = allowed_domains
         self._registry = default_registry()
         self._executor = OperationExecutor(
@@ -268,12 +264,21 @@ class DmsAdapterV17:
 
     def version_lock_reason(self) -> str | None:
         """Why writing is locked because of the version declaration; None when it is confirmed."""
-        explain = getattr(self._version, "lock_reason", _NO_EXPLANATION)
-        if explain is not _NO_EXPLANATION and explain is not None:
+        explain = getattr(self._version, "lock_reason", None)
+        if explain is not None:
             return explain
         if self._availability()[Capability.VERSION_DETECTION] is Availability.AVAILABLE:
             return None
         return f"the DMS version is not confirmed or not {SUPPORTED_VERSION}"
+
+    def version_lock_state(self) -> str | None:
+        """Stable identifier of ``version_lock_reason``; None when the version is confirmed."""
+        explain = getattr(self._version, "lock_state", None)
+        if explain is not None:
+            return str(explain)
+        if self._availability()[Capability.VERSION_DETECTION] is Availability.AVAILABLE:
+            return None
+        return LockState.UNCONFIRMED
 
     def fingerprint(self) -> str:
         return self._volume.fingerprint()
@@ -288,7 +293,7 @@ class DmsAdapterV17:
 
     def read_state(self, keys: list[str]) -> dict[str, SettingValue]:
         if not self._version_confirmed():
-            return {key: _unknown(key) for key in keys}
+            return {key: unknown_setting(key) for key in keys}
         files = self._load()
         return {key: self._read_one(key, files) for key in keys}
 
@@ -329,15 +334,15 @@ class DmsAdapterV17:
         template, text = definition.key, representation.value
         expected = self._location(template, placeholders)
         if expected is None or (representation.target, representation.name) != expected:
-            return _unknown(key)
+            return unknown_setting(key)
         if template == KEY_MAILBOX_QUOTA:
             limit = quota_bytes(text)
-            return _unknown(key) if limit is None else _known(key, limit)
+            return unknown_setting(key) if limit is None else known_setting(key, limit)
         if template == KEY_MAILBOX_EXISTS and text in {_PRESENT, _ABSENT}:
-            return _known(key, text == _PRESENT)
+            return known_setting(key, text == _PRESENT)
         if template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
-            return _known(key, _targets(text))
-        return _unknown(key)
+            return known_setting(key, list(split_targets(text)))
+        return unknown_setting(key)
 
     def _location(self, template: str, placeholders: Mapping[str, str]) -> tuple[str, str] | None:
         slots = {
@@ -374,7 +379,9 @@ class DmsAdapterV17:
     def _load(self) -> _Files:
         # The file formats are those of the reviewed release; parsing them under another one proves nothing.
         if not self._version_confirmed():
-            raise TechnicalError("version_unconfirmed", "DMS version not confirmed; the configuration is not read")
+            reason = self.version_lock_reason() or "DMS version not confirmed; the configuration is not read"
+            state = self.version_lock_state() or LockState.UNCONFIRMED
+            raise TechnicalError("version_unconfirmed", reason, detail=str(state))
         try:
             return _Files(
                 ACCOUNTS_FORMAT.parse(self._volume.read(ACCOUNTS_FORMAT.file_name)),
@@ -388,20 +395,20 @@ class DmsAdapterV17:
     def _read_one(self, key: str, files: _Files) -> SettingValue:
         definition, placeholders = self._registry.lookup(key)
         if not definition.readable_actual:
-            return _unknown(key)
+            return unknown_setting(key)
         readers: dict[str, Callable[[], SettingValue]] = {
-            KEY_MAILBOX_EXISTS: lambda: _known(key, placeholders["address"] in files.addresses()),
-            KEY_DOMAIN_EXISTS: lambda: _known(key, placeholders["domain"] in files.domains()),
+            KEY_MAILBOX_EXISTS: lambda: known_setting(key, placeholders["address"] in files.addresses()),
+            KEY_DOMAIN_EXISTS: lambda: known_setting(key, placeholders["domain"] in files.domains()),
             KEY_MAILBOX_QUOTA: lambda: self._read_quota(key, placeholders["address"], files),
-            KEY_ALIAS_TARGETS: lambda: _known(key, list(files.alias_targets(placeholders["alias"]))),
-            KEY_REGEX_ALIAS_TARGETS: lambda: _known(key, list(files.regex_targets(placeholders["pattern"]))),
+            KEY_ALIAS_TARGETS: lambda: known_setting(key, list(files.alias_targets(placeholders["alias"]))),
+            KEY_REGEX_ALIAS_TARGETS: lambda: known_setting(key, list(files.regex_targets(placeholders["pattern"]))),
         }
         reader = readers.get(definition.key)
-        return _unknown(key) if reader is None else reader()
+        return unknown_setting(key) if reader is None else reader()
 
     def _read_quota(self, key: str, address: str, files: _Files) -> SettingValue:
         if address not in files.addresses():
-            return _unknown(key)
+            return unknown_setting(key)
         representation = DmsRepr(target=_FILE[QUOTAS_FORMAT], name=address, value=files.quota_text(address))
         return self.from_dms(key, representation)
 
@@ -428,16 +435,23 @@ class DmsAdapterV17:
         handlers: dict[str, Handler] = {}
         if self._rspamd is not None:
             handlers["read-spam-statistics"] = bind(NoParams, lambda _p: self._rspamd.statistics())
-        if self._logs is not None:
-            handlers["read-logs"] = bind(ReadLogsParams, self._read_logs)
+        # Always registered: a missing log directory is "Unavailable", not "Not supported".
+        handlers["read-logs"] = bind(ReadLogsParams, self._read_logs)
+        handlers["read-log-tail"] = bind(ReadLogTailParams, self._read_log_tail)
         if self._queue is not None:
             queue = self._queue
             handlers["list-queue"] = bind(NoParams, lambda _p: queue.reading())
         return handlers
 
     def _read_logs(self, params: ReadLogsParams) -> LogLines:
-        assert self._logs is not None  # noqa: S101 - registered only when a log reader exists
+        if self._logs is None:
+            raise TechnicalError("interface_unreachable", "no log directory is configured")
         return LogLines(lines=self._logs.read(params.category, params.max_lines))
+
+    def _read_log_tail(self, params: ReadLogTailParams) -> LogTail:
+        if self._logs is None:
+            return LogTail(source=LogSourceState.MISSING, lines=[], position=None)
+        return self._logs.tail(params.category, params.position, params.max_lines)
 
     def use_cursor_store(self, store: CursorStore) -> None:
         if self._logs is not None:
@@ -465,9 +479,52 @@ class DmsAdapterV17:
     def _detect_capabilities(self, _params: NoParams) -> list[CapabilityState]:
         return [CapabilityState(capability=c, state=s.value) for c, s in self._availability().items()]
 
+    def unsupported_capabilities(self) -> frozenset[Capability]:
+        """Capabilities this adapter does not implement. A missing or failing data source is not listed here."""
+        return _UNIMPLEMENTED_CAPABILITIES
+
     def _read_service_status(self, _params: NoParams) -> list[ServiceState]:
-        seen = dict(self._probe()) if self._probe is not None else {}
-        return [ServiceState(service=name, state=seen.get(name, "unknown")) for name in SERVICE_ENV]
+        checks: Mapping[str, ServiceCheck] | None = None
+        failure: str | None = None
+        if self._probe is not None:
+            try:
+                checks = self._probe()
+            except Exception:  # a stored probe error is reported as unavailable, never as the older success
+                log.warning("service probe failed", exc_info=True)
+                failure = "The service check could not run"
+        return [self._service_state(name, checks, failure) for name in SERVICE_NAMES]
+
+    def _service_state(self, name: str, checks: Mapping[str, ServiceCheck] | None, failure: str | None) -> ServiceState:
+        role = _service_role(name)
+        variable = SERVICE_ENV.get(name)
+        enabled = None if variable is None or self._profile is None else self._profile.enabled(variable)
+        if enabled is False:
+            detail = "Disabled in the profile (configured, not a runtime state)"
+            return ServiceState(
+                service=name, state="unknown", role=role, observation=ServiceObservation.DISABLED, detail=detail
+            )
+        probed = self._probe is not None and (role is ServiceRole.CORE or (name == "rspamd" and enabled is True))
+        if name == "rspamd" and enabled is None and self._probe is not None:
+            return _unavailable(name, role, "The service profile could not be read")
+        if not probed:
+            detail = "The current DMS Manager adapter has no check for this service"
+            return ServiceState(
+                service=name, state="unknown", role=role, observation=ServiceObservation.NOT_OBSERVABLE, detail=detail
+            )
+        if checks is None:
+            return _unavailable(name, role, failure or "Not checked yet")
+        check = checks.get(name)
+        if check is None:
+            return _unavailable(name, role, "Not checked yet")
+        observation = ServiceObservation.UNAVAILABLE if check.state == "unknown" else ServiceObservation.CHECKED
+        return ServiceState(
+            service=name,
+            state=check.state,
+            role=role,
+            observation=observation,
+            checked_at=check.checked_at,
+            detail=check.detail,
+        )
 
     def _list_mailboxes(self, _params: NoParams) -> list[Mailbox]:
         files = self._load()
@@ -482,6 +539,7 @@ class DmsAdapterV17:
             Alias(source=e.source, kind=alias_kind_of(_managed_source(e.source)), targets=list(e.targets))
             for e in files.virtual.entries
         ]
+        # Raises when the entries of one pattern disagree on their flags.
         for pattern in {e.pattern for e in files.regexp.entries}:
             files.regex_flags(pattern)
         aliases += [

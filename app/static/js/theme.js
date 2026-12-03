@@ -32,6 +32,8 @@
 		const resolved = choice === "system" ? (media.matches ? "dark" : "light") : choice;
 		root.setAttribute("data-theme", choice);
 		root.setAttribute("data-bs-theme", resolved);
+		// Canvas consumers cannot follow CSS, so they redraw on this event for explicit and OS-driven changes alike.
+		doc.dispatchEvent(new window.CustomEvent("dms:theme-change", { detail: { choice, resolved } }));
 		const mode = MODES[choice];
 		const next = MODES[CHOICES[(CHOICES.indexOf(choice) + 1) % CHOICES.length]];
 		for (const button of doc.querySelectorAll("[data-theme-toggle]")) {

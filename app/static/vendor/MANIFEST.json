@@ -68,42 +68,6 @@
       }
     },
     {
-      "directory": "inter",
-      "name": "Inter (latin subset)",
-      "version": "5.3.0",
-      "license": "OFL-1.1",
-      "license_file": "LICENSE",
-      "source": "npm:@fontsource/inter@5.3.0",
-      "source_integrity": "sha512-RofMylZmjlJEfELXeNHFWBRcSs75rGU/6bV2S2jfnvv/3rPXPGe0LgUJTklcHZ9lM4OZmAVFhcJPnACfb91A3g==",
-      "homepage": "https://fontsource.org/fonts/inter",
-      "files": {
-        "LICENSE": "3b0a5fca3d17942cde889069889dedbbbd075e9b599968c82a95f4d944e9b345",
-        "inter-latin-400-normal.woff2": "8909904ab6c872eb994093482a88a28eca2cd95912d7b6fecd72103b0dc07edc",
-        "inter-latin-500-normal.woff2": "f3779f1efccc4bdcdf9c0a02ab95bf6bd092ed09c48c08cedc725889edd1d19f",
-        "inter-latin-600-normal.woff2": "f9a06e79cd3a2a20951c0f0e28f66dd0e6d3fda73911d640a2125c8fcb78f21a",
-        "inter-latin-700-normal.woff2": "6f56409fd3d64bb85f7d070bce20749db2d66b6d63cec586cc22d1c761be2491",
-        "inter.css": "5f8e702e592bc4715d27f9aa45cc3129780dae0a64ebdbccada57b0ca81a3b92"
-      }
-    },
-    {
-      "directory": "plus-jakarta-sans",
-      "name": "Plus Jakarta Sans (latin subset)",
-      "version": "5.3.0",
-      "license": "OFL-1.1",
-      "license_file": "LICENSE",
-      "source": "npm:@fontsource/plus-jakarta-sans@5.3.0",
-      "source_integrity": "sha512-9WRw3G74Ve4cyPApAZSXLPY5DiLOZXDn7Q7dIBjFBpA0Pj56ljDItEdy2UUajjJxRuTg2HkMLO5C3K2nAQORWg==",
-      "homepage": "https://fontsource.org/fonts/plus-jakarta-sans",
-      "files": {
-        "LICENSE": "e07fd1167c2aaaa6fb965dd66e1e73b13c9c95b76b2d648b6e938780f30b37af",
-        "plus-jakarta-sans-latin-400-normal.woff2": "221a4135d06a4b33abbd535e9a0da4e565d19545ddd9267c4e678a916d54d9b6",
-        "plus-jakarta-sans-latin-500-normal.woff2": "bad081c8dbc15aed6c5e4cde5461914f7b3bdc295b7a7aed177e4beddb79bffa",
-        "plus-jakarta-sans-latin-600-normal.woff2": "8872bb5c9111df9bd3162c2394aee6354d782b13408a4dd5bbf65c48207206e6",
-        "plus-jakarta-sans-latin-700-normal.woff2": "2050755bf475817c96ac7d914c7f07cc3c2d11ff4b3fb4747b8d41de584aad17",
-        "plus-jakarta-sans.css": "5411cb5264d909c88c07898e373fde86a2caec4d4c21e8b79a11ac574019592a"
-      }
-    },
-    {
       "directory": "jetbrains-mono",
       "name": "JetBrains Mono (latin subset)",
       "version": "5.3.0",

@@ -5,7 +5,7 @@
 
 // First start and the guided setup page (flow). Each test starts the real application on a data directory of its own, empty
 // unless the scenario names another start state. Waiting is done on state signals only.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test as base } from "./fixtures.mjs";
@@ -103,6 +103,7 @@ async function restartAndResumeSetup(page) {
 
 // --- the guided progress -----------------------------------------------------------------------------------------
 const primary = (page) => page.getByRole("button", { name: "Set up and start the mail server" });
+const WIZARD_ROOT = "#wizard-step";
 const panel = (page) => page.locator("[data-activation-panel]");
 const item = (page, name) => page.locator(`[data-item="${name}"]`);
 const failure = (page) => page.locator("[data-activation-failure]");
@@ -112,7 +113,7 @@ const done = (page) => page.locator("[data-activation-done]");
 const ITEMS = ["configuration_written", "mail_server_reachable", "tls_configuration", "postmaster_authentication"];
 /** Scripts what the running mail server looks like to the measurement (see onboarding_server.py). */
 const scriptServer = (mode, password) => writeFileSync(path.join(flow.root, "probe.json"), JSON.stringify({ mode, password }));
-/** The progress is polled every few seconds and the server paces its measurements; the item state is the signal, not elapsed time. */
+/** The server paces its measurements and sends a hint on each state change; the item state is the signal, not elapsed time. */
 const POLL = { timeout: 15_000 };
 async function startSetup(page) {
 	await primary(page).click();
@@ -130,16 +131,35 @@ async function restartWithWindow(seconds) {
 	flow.server = startServer(serverEnv());
 	await waitUntilServing();
 }
-/** Counts the answers of the progress poll, so a test waits for "N more polls happened" instead of for elapsed time. */
+/** Counts the answers of the progress reload, so a test waits for "N more reloads happened" instead of for elapsed time. */
 function countPolls(page) {
-	const counter = { answers: 0 };
+	const counter = { answers: 0, inFlight: 0 };
+	const isProgress = (request) => new URL(request.url()).pathname === "/ui/setup/activation/progress";
+	page.on("request", (request) => {
+		if (isProgress(request)) counter.inFlight += 1;
+	});
+	page.on("requestfinished", (request) => {
+		if (isProgress(request)) counter.inFlight -= 1;
+	});
+	page.on("requestfailed", (request) => {
+		if (isProgress(request)) counter.inFlight -= 1;
+	});
 	page.on("response", (response) => {
-		if (new URL(response.url()).pathname === "/ui/setup/activation/progress") counter.answers += 1;
+		if (isProgress(response.request())) counter.answers += 1;
 	});
 	return counter;
 }
-// The page polls every 2.5 s, so each awaited poll gets one interval plus margin.
-const expectPollsAfter = (counter, before, more) => expect.poll(() => counter.answers, { timeout: more * 3_500 }).toBeGreaterThanOrEqual(before + more);
+/** A test that ends while a reload is in flight would have it cancelled by the closing page, which the diagnostics report. */
+const reloadsSettled = (counter) => expect.poll(() => counter.inFlight, POLL).toBe(0);
+/** A back/forward-cache round trip reconnects the event stream, whose resync reloads the progress once without a state change. */
+async function resyncAfterReconnect(page, counter) {
+	const before = counter.answers;
+	await page.evaluate(() => {
+		window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+		window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+	});
+	await expect.poll(() => counter.answers, POLL).toBeGreaterThan(before);
+}
 /**
  * Records inside the page what a calm start must never show (an error box, a connection notice, a failed or
  * action-required item, an item passed before its predecessor), every sentence the live region received and every
@@ -203,7 +223,7 @@ test.describe("first start with an empty data directory", () => {
 	test("links the setup requirement on the dashboard to the setup page", async ({ page }) => {
 		await signInAsNewAdministrator(page);
 		await page.goto("/ui/dashboard");
-		await page.getByRole("link", { name: "Open setup" }).click();
+		await page.getByRole("link", { name: "Review readiness" }).click();
 		await expect(page).toHaveURL(/\/ui\/setup$/);
 		await expectStep(page, "identity");
 	});
@@ -261,6 +281,58 @@ test.describe("first-start dialog", () => {
 	});
 });
 test.describe("guided setup page", () => {
+	test("refreshes passed checklist steps when the activation stays in progress", async ({ page }) => {
+		await restartWithWindow(LONG_WINDOW);
+		await reachSummary(page);
+		scriptServer("unreachable");
+		const reloads = countPolls(page);
+		await startSetup(page);
+		await expect(item(page, "mail_server_reachable")).toHaveAttribute("data-state", "checking", POLL);
+		await expect(item(page, "tls_configuration")).toHaveAttribute("data-state", "pending");
+		const before = reloads.answers;
+		scriptServer("ready_waiting_login");
+		await expect.poll(() => reloads.answers, POLL).toBeGreaterThan(before);
+		await expect(item(page, "mail_server_reachable")).toHaveAttribute("data-state", "passed");
+		await expect(item(page, "tls_configuration")).toHaveAttribute("data-state", "passed");
+		await expect(item(page, "postmaster_authentication")).toHaveAttribute("data-state", "checking");
+		await expect(panel(page)).toHaveAttribute("data-phase", "checking");
+		await expect(done(page)).toBeHidden();
+	});
+	test("a lost event stream is shown, requests no progress meanwhile and reloads once after the real reconnect", async ({ page }) => {
+		await restartWithWindow(LONG_WINDOW);
+		await reachSummary(page);
+		scriptServer("unreachable");
+		const reloads = countPolls(page);
+		const requested = { count: 0 };
+		page.on("request", (request) => {
+			if (new URL(request.url()).pathname === "/ui/setup/activation/progress") requested.count += 1;
+		});
+		await startSetup(page);
+		await expect(item(page, "mail_server_reachable")).toHaveAttribute("data-state", "checking", POLL);
+		const attempts = { count: 0 };
+		// An immediately ending event stream simulates a dropped stream; a refused connection would log a console error in Firefox.
+		await page.route("**/ui/events", (route) => {
+			attempts.count += 1;
+			return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+		});
+		// A persisted pagehide closes the real stream as a cache entry does; the pageshow then meets a stream that ends at once.
+		// A served empty stream loses it like an abort would, but Firefox logs no console error for it.
+		await page.evaluate(() => {
+			window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+			window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+		});
+		await expect(page.locator("#live-status")).toHaveAttribute("data-state", "reconnecting", POLL);
+		await expect(page.locator("#live-status")).toContainText("Live updates interrupted. Reconnecting.");
+		scriptServer("ready_waiting_login");
+		// Three refused attempts span the backoff steps, which is longer than any removed progress poll.
+		await expect.poll(() => attempts.count, POLL).toBeGreaterThanOrEqual(3);
+		const lostAt = requested.count;
+		await page.unroute("**/ui/events");
+		await expect(page.locator("#live-status")).toHaveAttribute("data-state", "connected", POLL);
+		await expect.poll(() => requested.count, POLL).toBe(lostAt + 1);
+		await expect(item(page, "mail_server_reachable")).toHaveAttribute("data-state", "passed", POLL);
+		expect(reloads.answers).toBeGreaterThan(0);
+	});
 	test("ticks the checks off by itself during a normal delayed start and stays calm meanwhile", async ({ page }) => {
 		await restartWithWindow(LONG_WINDOW);
 		await reachSummary(page);
@@ -278,9 +350,9 @@ test.describe("guided setup page", () => {
 		const reachable = item(page, "mail_server_reachable");
 		await expect(reachable).toHaveAttribute("data-state", "checking");
 		await expect(reachable).toContainText("The mail server is starting. This is expected.", POLL);
-		// Several polls with the server still down: no new sentence for a screen reader, no write to the checklist, no error.
+		// Several reloads with the server still down: no new sentence for a screen reader, no write to the checklist, no error.
 		const settled = await watched(page);
-		await expectPollsAfter(polls, polls.answers, 3);
+		for (let reload = 0; reload < 3; reload += 1) await resyncAfterReconnect(page, polls);
 		const later = await watched(page);
 		expect(later.live).toEqual(settled.live);
 		expect(later.checklistWrites).toBe(settled.checklistWrites);
@@ -297,13 +369,34 @@ test.describe("guided setup page", () => {
 		await expect(spinner(page)).toBeHidden();
 		const finished = await watched(page);
 		expect(finished.violations).toEqual([]);
-		expect(finished.live.at(-1)).toBe("Setup complete. All checks passed.");
+		expect(finished.live.at(-1)).toBe("Setup complete. Setup checks passed.");
 		expect(new Set(finished.live).size).toBe(finished.live.length);
 		// Running and ready for public production are distinct: a self-signed certificate is running but not production.
 		await expect(page.locator("[data-state-running]")).toHaveText("Yes, measured");
 		await expect(page.locator("[data-state-production]")).toContainText("Not yet");
+		// Passed setup checks never read as proof of production: the open readiness list matches the dashboard banner.
+		await page.reload();
+		const openItems = page.locator("[data-readiness-open] [data-readiness-code]");
+		await expect(openItems.first()).toBeVisible();
+		const names = (await openItems.locator("strong").allTextContents()).map((name) => name.trim());
+		expect(names.length).toBeGreaterThan(0);
+		await expect(page.locator("#readiness-heading")).toHaveText(`Production readiness: ${names.length} open`);
+		await expect(page.locator("main")).not.toContainText("All checks passed");
 		await page.getByRole("link", { name: "Go to the dashboard" }).click();
 		await expect(page).toHaveURL(/\/ui\/dashboard$/);
+		const noun = names.length === 1 ? "check" : "checks";
+		await expect(page.locator("[data-production-warning]")).toContainText(
+			`Not yet production ready: ${names.length} ${noun} open (${names.join(", ")}).`,
+		);
+	});
+	test("keeps the summary and names the problem when the step answer after the activation is unusable", async ({ page }) => {
+		await reachSummary(page);
+		await page.route("**/ui/setup/step", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<p>maintenance</p>" }));
+		await primary(page).click();
+		await expect(page.locator("[data-activate-error]")).toBeVisible();
+		await expect(page.locator("[data-problem-value]")).toHaveText("/ui/setup/step");
+		await expect(primary(page)).toBeEnabled();
+		await expect(page.locator(WIZARD_ROOT)).toHaveCount(1);
 	});
 	test("rebuilds the progress after a reload during the setup without an error", async ({ page }) => {
 		await restartWithWindow(LONG_WINDOW);
@@ -394,19 +487,40 @@ test.describe("guided setup page", () => {
 	});
 	test("keeps the last state and says so while the status cannot be read, then recovers", async ({ page, allow }) => {
 		allow.status(503, "/ui/setup/activation/progress");
+		await page.clock.install();
 		await restartWithWindow(LONG_WINDOW);
 		await reachSummary(page);
 		scriptServer("unreachable");
+		const reloads = countPolls(page);
 		await startSetup(page);
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
+		// The measurement that words the item as "starting" sends one more hint; only after it is no hint left on its way to the route.
+		await expect(item(page, "mail_server_reachable")).toContainText("The mail server is starting. This is expected.", POLL);
 		const progress = "**/ui/setup/activation/progress";
-		await page.route(progress, (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { cause: "The manager is busy." } }) }));
+		const refused = { requests: 0 };
+		await page.route(progress, (route) => {
+			refused.requests += 1;
+			return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { cause: "The manager is busy." } }) });
+		});
+		const reloadStatus = connection(page).getByRole("button", { name: "Reload status" });
+		await resyncAfterReconnect(page, reloads);
 		await expect(connection(page)).toBeVisible(POLL);
-		await expect(connection(page)).toContainText("The last known state stays on screen");
+		await expect(connection(page)).toContainText("The manager is busy. The last known state stays on screen");
+		await expect(reloadStatus).toBeVisible();
 		await expect(spinner(page)).toBeHidden();
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed");
+		// The reconnect resync asked exactly once; the page clock jumps past the former 2.5 s poll, so a timer would have fired.
+		await page.clock.fastForward(6_000);
+		expect(refused.requests).toBe(1);
+		await reloadStatus.click();
+		await expect.poll(() => refused.requests, POLL).toBe(2);
+		await page.clock.fastForward(6_000); // one click is exactly one request
+		expect(refused.requests).toBe(2);
+		await expect(reloadStatus).toBeVisible();
 		await page.unroute(progress);
+		await reloadStatus.click();
 		await expect(connection(page)).toBeHidden(POLL);
+		await expect(reloadStatus).toBeHidden();
 		await expect(spinner(page)).toBeVisible();
 	});
 	test("honours reduced motion and keeps the contrast in the light and the dark theme", async ({ page }) => {
@@ -498,8 +612,6 @@ test.describe("cancel and resume", () => {
 
 test.describe("interrupted first start", () => {
 	const loginPrompt = (page) => page.locator("[data-login-prompt]");
-	// The hidden activation-failure panel shares the class; only a rendered notification is the one the admin reads.
-	const notice = (page) => page.locator(".ui-notification:not([hidden])");
 	const PROMPT = "The mail server is ready for its final authentication check. Enter the postmaster password once to continue.";
 
 	/** A manager restart in the middle of the check: the plaintext postmaster password is gone, the data stays. */
@@ -507,11 +619,33 @@ test.describe("interrupted first start", () => {
 		await restartWithWindow(LONG_WINDOW);
 		await reachSummary(page);
 		scriptServer("unreachable", IDENTITY.postmaster_password);
+		const reloads = countPolls(page);
 		await startSetup(page);
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
+		// Leaving the page cancels a reload in flight; the "starting" wording is the last change that sends a hint during the long window.
+		await expect(item(page, "mail_server_reachable")).toContainText("The mail server is starting. This is expected.", POLL);
+		await reloadsSettled(reloads);
 		expectNotStored(IDENTITY.postmaster_password);
 		await restartAndResumeSetup(page);
 		await expect(panel(page)).toBeVisible();
+		return reloads;
+	}
+	/** Runs a submission while progress reloads wait, so the monitor cannot withdraw the prompt between typing and the click. */
+	async function withProgressHeld(page, submission) {
+		const progress = "**/ui/setup/activation/progress";
+		let release;
+		const gate = new Promise((resolve) => { release = resolve; });
+		const hold = async (route) => {
+			await gate;
+			await route.continue();
+		};
+		await page.route(progress, hold);
+		try {
+			return await submission();
+		} finally {
+			// The released route stays and passes later reloads through; unrouting would hand its held requests over a second time.
+			release();
+		}
 	}
 
 	/** Types the password and submits it through the given control; returns the answer of the check. */
@@ -535,7 +669,7 @@ test.describe("interrupted first start", () => {
 		await restartAfterActivation(page);
 		// The mail server is still down after the manager restart: no prompt, no error, the checks keep running.
 		const polls = countPolls(page);
-		await expectPollsAfter(polls, 0, 2);
+		for (let reload = 0; reload < 2; reload += 1) await resyncAfterReconnect(page, polls);
 		await expect(loginPrompt(page)).toHaveCount(0);
 		await expect(failure(page)).toBeHidden();
 		await expect(connection(page)).toBeHidden();
@@ -554,7 +688,9 @@ test.describe("interrupted first start", () => {
 		await expect(failure(page)).toBeHidden();
 		await expect(spinner(page)).toBeHidden();
 		await typePostmasterPassword(page, "Not-The-Postmaster-1!");
-		await expect(notice(page).first()).toContainText("Authentication check failed");
+		// The refusal is a one-time answer: an error toast only, never also inline in the wizard.
+		await expect(page.locator("[data-toast-alert] .ui-notification-error")).toContainText("Authentication check failed");
+		await expect(panel(page)).not.toContainText("Authentication check failed");
 		await expectNotRendered(page, "Not-The-Postmaster-1!");
 		await expect(loginPrompt(page)).toBeVisible();
 		await expect(loginPrompt(page).locator("#login-check-postmaster_password")).toHaveValue("");
@@ -569,18 +705,64 @@ test.describe("interrupted first start", () => {
 		expectNotStored(IDENTITY.postmaster_password);
 	});
 
-	test("shows a failing probe and an unreachable mail server as their own states and never as verified", async ({ page }) => {
+	test("retries a step answer that contradicts the progress until the password prompt appears", async ({ page }) => {
 		await restartAfterActivation(page);
+		let mismatches = 0;
+		await page.route("**/ui/setup/step", async (route) => {
+			const response = await route.fetch();
+			if (mismatches++ === 0) {
+				await route.fulfill({ response, body: (await response.text()).replaceAll("data-login-prompt", "data-no-prompt") });
+			} else {
+				await route.fulfill({ response });
+			}
+		});
+		const reloads = countPolls(page);
+		scriptServer("healthy", IDENTITY.postmaster_password);
+		// The contradicting answer leaves the page as it is; the next reload of the progress retries the step.
+		await expect.poll(() => mismatches, POLL).toBeGreaterThan(0);
+		if (mismatches === 1) await resyncAfterReconnect(page, reloads);
+		await expect(loginPrompt(page)).toBeVisible(POLL);
+		expect(mismatches).toBeGreaterThan(1);
+		await reloadsSettled(reloads);
+	});
+	test("shows a failing probe and an unreachable mail server as their own states and never as verified", async ({ page }) => {
+		const reloads = await restartAfterActivation(page);
 		scriptServer("healthy", IDENTITY.postmaster_password);
 		await expect(loginPrompt(page)).toBeVisible(POLL);
-		scriptServer("unreachable", IDENTITY.postmaster_password);
-		expect(await (await typePostmasterPassword(page, IDENTITY.postmaster_password)).text()).toContain("Check could not run");
+		await withProgressHeld(page, async () => {
+			scriptServer("unreachable", IDENTITY.postmaster_password);
+			await typePostmasterPassword(page, IDENTITY.postmaster_password);
+		});
+		await expect(page.locator(".ui-toast-stack .ui-notification-warning", { hasText: "Check could not run" })).toBeVisible();
+		// The unreachable state withdraws the prompt; waiting for that keeps the next check from using the stale form.
+		await expect(loginPrompt(page)).toHaveCount(0, POLL);
 		scriptServer("healthy", IDENTITY.postmaster_password);
 		await expect(loginPrompt(page)).toBeVisible(POLL);
-		scriptServer("not_running", IDENTITY.postmaster_password);
-		expect(await (await typePostmasterPassword(page, IDENTITY.postmaster_password)).text()).toContain("Mail server not reachable");
+		await withProgressHeld(page, async () => {
+			scriptServer("not_running", IDENTITY.postmaster_password);
+			await typePostmasterPassword(page, IDENTITY.postmaster_password);
+		});
+		await expect(page.locator(".ui-toast-stack .ui-notification-warning", { hasText: "Mail server not reachable" })).toBeVisible();
 		await expect(done(page)).toBeHidden();
 		await expect(page.locator("main")).not.toContainText("Verified");
+		await reloadsSettled(reloads);
+	});
+	test("two tabs follow one activation and a login check in one tab updates the other without a reload", async ({ page, context }) => {
+		await restartAfterActivation(page);
+		const second = await context.newPage();
+		await second.goto("/ui/setup");
+		await expect(panel(second)).toBeVisible();
+		await second.evaluate(() => { window.__sameDocument = true; });
+		scriptServer("healthy", IDENTITY.postmaster_password);
+		for (const tab of [page, second]) await expect(tab.locator("[data-login-prompt]")).toBeVisible(POLL);
+		const form = page.locator("[data-login-prompt] form");
+		await page.locator("#login-check-postmaster_password").fill(IDENTITY.postmaster_password);
+		await form.locator('button[type="submit"]').click();
+		await expect(done(page)).toBeVisible(POLL);
+		await expect(done(second)).toBeVisible(POLL);
+		await expect(second.locator("[data-login-prompt]")).toHaveCount(0);
+		expect(await second.evaluate(() => window.__sameDocument)).toBe(true);
+		await second.close();
 	});
 });
 
@@ -601,24 +783,6 @@ test.describe("existing installation", () => {
 		await expect(page.getByRole("link", { name: "Open setup" })).toHaveCount(0);
 		await expect(page.locator('.app-nav a[href="/ui/setup"]')).toHaveCount(0);
 		await expect(page.locator("#setup-prompt")).toHaveCount(0);
-	});
-});
-
-test.describe("legacy state of the former setup", () => {
-	test("names the leftover file and the recovery step next to the setup", async ({ page }) => {
-		await stopServer();
-		const managed = path.join(flow.root, "managed");
-		mkdirSync(managed, { recursive: true });
-		writeFileSync(path.join(managed, "dms.env"), "OVERRIDE_HOSTNAME=mail.old.test\n");
-		flow.server = startServer({ DMS_MANAGER_DMS_MANAGED_DIR: managed });
-		await waitUntilServing();
-		await signInAsNewAdministrator(page);
-		await page.goto("/ui/setup");
-		const legacy = page.locator("[data-legacy-state]");
-		await expect(legacy).toBeVisible();
-		await expect(legacy).toContainText("dms.env");
-		await expect(legacy).toContainText("Recovery");
-		await expectStep(page, "identity");
 	});
 });
 

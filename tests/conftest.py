@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import migrate
+from app.db.sqlite.schema import initialize_schema
 from app.security.crypto import EncryptionKey, KeyRing
 from app.services.backup import BackupConfig, BackupService
 
@@ -45,7 +45,7 @@ def backup_service(raw_database: Database, backup_dir: Path, keyring: KeyRing) -
 
 
 @pytest.fixture
-def database(raw_database: Database, backup_service: BackupService) -> Database:
+def database(raw_database: Database) -> Database:
     """A database at the current schema."""
-    migrate(raw_database, backup_service)
+    initialize_schema(raw_database)
     return raw_database

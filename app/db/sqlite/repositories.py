@@ -380,6 +380,8 @@ class ApplyRunRepository(Repository):
                 (instance, change_set_id, kind, plan_id, confirmer, self._now()),
             )
         except sqlite3.IntegrityError as error:
+            if not str(error).startswith("UNIQUE constraint failed"):
+                raise
             message = f"an apply is already running for instance {instance}"
             raise ApplyRunBusyError(message) from error
         return int(cursor.lastrowid or 0)

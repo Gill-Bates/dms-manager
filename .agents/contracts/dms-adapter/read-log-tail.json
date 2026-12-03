@@ -1,0 +1,127 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "log_access"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation",
+      "version_unconfirmed"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-log-tail",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {
+      "category": {
+        "pattern": "^(smtp|imap|spam|security)$",
+        "title": "Category",
+        "type": "string"
+      },
+      "max_lines": {
+        "default": 500,
+        "maximum": 500,
+        "minimum": 1,
+        "title": "Max Lines",
+        "type": "integer"
+      },
+      "position": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9:._-]{1,200}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Position"
+      }
+    },
+    "required": [
+      "category"
+    ],
+    "title": "ReadLogTailParams",
+    "type": "object"
+  },
+  "required_role": "operator",
+  "result": {
+    "$defs": {
+      "LogSourceState": {
+        "enum": [
+          "readable",
+          "missing",
+          "unreadable"
+        ],
+        "title": "LogSourceState",
+        "type": "string"
+      }
+    },
+    "properties": {
+      "gap": {
+        "default": false,
+        "description": "lines between the position and now were skipped",
+        "title": "Gap",
+        "type": "boolean"
+      },
+      "lines": {
+        "description": "complete lines after the position, oldest first, unmasked",
+        "items": {
+          "type": "string"
+        },
+        "title": "Lines",
+        "type": "array"
+      },
+      "position": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "opaque; None while the source is not readable",
+        "title": "Position"
+      },
+      "restarted": {
+        "default": false,
+        "description": "rotated or truncated since the position",
+        "title": "Restarted",
+        "type": "boolean"
+      },
+      "source": {
+        "$ref": "#/$defs/LogSourceState"
+      }
+    },
+    "required": [
+      "source",
+      "lines",
+      "position"
+    ],
+    "title": "LogTail",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Read the log lines of one category appended since an earlier position, bounded.",
+  "timeout_seconds": 10
+}

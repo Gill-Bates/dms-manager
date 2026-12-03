@@ -12,23 +12,7 @@ import dataclasses
 
 import pytest
 
-from app.services.config_lifecycle import ConfigState
-from app.services.readiness import (
-    STATE_LABELS,
-    Level,
-    ReadinessFacts,
-    Stage,
-    assess,
-    change_set_state,
-)
-from app.services.staging import (
-    STATUS_APPLYING,
-    STATUS_AWAITING_EXTERNAL,
-    STATUS_CONFLICTED,
-    STATUS_FAILED,
-    STATUS_IN_REVIEW,
-    STATUS_STAGED,
-)
+from app.services.readiness import Level, ReadinessFacts, Stage, assess, production_reasons
 
 ALL_TRUE = ReadinessFacts(
     setup_offered=False,
@@ -126,33 +110,32 @@ def test_the_stage_labels_say_prepared_only_or_operational() -> None:
     assert assess(ReadinessFacts()).stage_label == "DMS state unknown"
 
 
-def test_all_seven_states_have_a_label() -> None:
-    assert set(STATE_LABELS) == set(ConfigState)
-    assert [STATE_LABELS[state] for state in ConfigState] == [
-        "Staged",
-        "Approved",
-        "Stored in deployment",
-        "Restart required",
-        "Effective in running container",
-        "Confirmed by verification",
-        "Deviating or unknown",
-    ]
+def test_production_reasons_list_only_the_open_production_items_with_name_and_next_step() -> None:
+    facts = dataclasses.replace(ALL_TRUE, tls_trusted=None, dns_configured=False, version_confirmed=None)
+    reasons = production_reasons(assess(facts))
+    assert [(reason.code, reason.status) for reason in reasons] == [("tls", "unknown"), ("dns", "failed")]
+    assert all(reason.label and reason.next_step for reason in reasons)
+    assert production_reasons(assess(ALL_TRUE)) == ()
+    assert production_reasons(None) == ()
 
 
-@pytest.mark.parametrize(
-    ("status", "state"),
-    [
-        (STATUS_STAGED, ConfigState.STAGED),
-        (STATUS_IN_REVIEW, ConfigState.STAGED),
-        (STATUS_APPLYING, ConfigState.APPROVED),
-        (STATUS_AWAITING_EXTERNAL, ConfigState.STORED_IN_DEPLOYMENT),
-        (STATUS_FAILED, ConfigState.DEVIATING_OR_UNKNOWN),
-        (STATUS_CONFLICTED, ConfigState.DEVIATING_OR_UNKNOWN),
-    ],
-)
-def test_a_change_set_status_maps_only_to_a_state_it_proves(status: str, state: ConfigState) -> None:
-    assert change_set_state(status) is state
+def test_a_failed_activation_is_never_production_ready_even_when_every_check_passed() -> None:
+    readiness = assess(dataclasses.replace(ALL_TRUE, activation="failed"))
+    assert readiness.level is Level.NOT_PRODUCTION_READY
+    assert [(reason.code, reason.status) for reason in readiness.reasons] == [("activation", "failed")]
 
 
-def test_an_unrecognised_status_is_unknown_and_never_confirmed() -> None:
-    assert change_set_state("something-new") is ConfigState.DEVIATING_OR_UNKNOWN
+def test_an_activation_awaiting_external_apply_is_never_production_ready() -> None:
+    readiness = assess(dataclasses.replace(ALL_TRUE, activation="awaiting_external_apply"))
+    assert readiness.level is Level.NOT_PRODUCTION_READY
+    [reason] = readiness.reasons
+    assert (reason.code, reason.status) == ("activation", "unknown")
+    assert "External apply pending" in reason.text
+
+
+@pytest.mark.parametrize("field", ["dms_reachable", "tls_trusted", "postmaster_configured"])
+@pytest.mark.parametrize("value", [False, None])
+def test_a_restored_activation_never_stands_in_for_a_measured_check(field: str, value: bool | None) -> None:
+    readiness = assess(dataclasses.replace(ALL_TRUE, activation="restored", **{field: value}))
+    assert readiness.level is Level.NOT_PRODUCTION_READY
+    assert "activation" not in {reason.code for reason in readiness.reasons}

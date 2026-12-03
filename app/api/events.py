@@ -18,9 +18,10 @@ import contextlib
 import json
 import logging
 import sqlite3
+import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any
@@ -41,6 +42,8 @@ HEARTBEAT_SECONDS = 15.0
 SESSION_RECHECK_SECONDS = 10.0
 RECONNECT_HINT_MS = 3000
 QUEUE_LIMIT = 100
+# Hints that only sessions with an extra permission may receive; the frame itself carries no content.
+RESTRICTED_EVENTS = frozenset({"logs.changed", "onboarding.activation"})
 _HEADERS = {
     "Cache-Control": "no-store",
     # Reverse proxies must not buffer the stream, otherwise heartbeats never arrive.
@@ -112,31 +115,40 @@ class EventBus:
     def __init__(self) -> None:
         self._subscriptions: set[Subscription] = set()
         self._closed = False
+        self._lock = threading.Lock()
 
     def subscribe(self) -> Subscription | None:
         """A subscription bound to the running loop; ``None`` after ``close``."""
-        if self._closed:
-            return None
-        subscription = Subscription(self, asyncio.get_running_loop())
-        self._subscriptions.add(subscription)
-        return subscription
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            if self._closed:
+                return None
+            subscription = Subscription(self, loop)
+            self._subscriptions.add(subscription)
+            return subscription
 
     def __len__(self) -> int:
-        return len(self._subscriptions)
+        with self._lock:
+            return len(self._subscriptions)
 
     def discard(self, subscription: Subscription) -> None:
-        self._subscriptions.discard(subscription)
+        with self._lock:
+            self._subscriptions.discard(subscription)
 
     def publish(self, event: LiveEvent) -> None:
-        for subscription in tuple(self._subscriptions):
+        with self._lock:
+            subscriptions = tuple(self._subscriptions)
+        for subscription in subscriptions:
             subscription.deliver(event)
 
     def close(self) -> None:
         """End every open stream so the server can shut down."""
-        self._closed = True
-        for subscription in tuple(self._subscriptions):
+        with self._lock:
+            self._closed = True
+            subscriptions = tuple(self._subscriptions)
+            self._subscriptions.clear()
+        for subscription in subscriptions:
             subscription.end()
-        self._subscriptions.clear()
 
 
 def format_frame(event_type: str, data: dict[str, Any]) -> str:
@@ -156,8 +168,13 @@ async def stream_frames(
     *,
     version: str,
     timing: StreamTiming | None = None,
+    audiences: Mapping[str, Callable[[], Awaitable[bool]]] | None = None,
 ) -> AsyncIterator[str]:
-    """Yield frames until the bus closes, the client leaves or the session is no longer valid."""
+    """Yield frames until the bus closes, the client leaves or the session is no longer valid.
+
+    Each ``audiences`` predicate says whether the session may receive that event type; predicates run at the
+    start and at every session re-check, and missing or failing predicates withhold their hints.
+    """
     timing = timing or StreamTiming()
     clock = timing.clock
     heartbeat_seconds = timing.heartbeat_seconds
@@ -166,9 +183,20 @@ async def stream_frames(
     def heartbeat() -> str:
         return format_frame("system.heartbeat", {"ts": int(time.time()), "version": version})
 
+    async def restricted_allowed() -> dict[str, bool]:
+        allowed: dict[str, bool] = {}
+        for event_type, audience in (audiences or {}).items():
+            try:
+                allowed[event_type] = await audience()
+            except OSError, RuntimeError, sqlite3.Error:
+                _log.warning("SSE audience check failed; withholding %s", event_type, exc_info=True)
+                allowed[event_type] = False
+        return allowed
+
     try:
         yield f"retry: {RECONNECT_HINT_MS}\n\n" + heartbeat()
         last_sent = last_check = clock()
+        restricted = await restricted_allowed()
         while True:
             wait = min(last_sent + heartbeat_seconds, last_check + recheck_seconds) - clock()
             try:
@@ -186,6 +214,9 @@ async def stream_frames(
                 if not valid:
                     yield format_frame("system.auth-lost", {})
                     return
+                restricted = await restricted_allowed()
+            if event is not None and event.type in RESTRICTED_EVENTS and not restricted.get(event.type, False):
+                continue
             if event is not None:
                 last_sent = now
                 yield format_frame(event.type, event.data)
@@ -207,6 +238,21 @@ def _identity(request: Request) -> tuple[int, str] | None:
     if principal is None or principal.user_id is None or principal.must_change_password:
         return None
     return principal.user_id, principal.role.value
+
+
+def _may_read_logs(request: Request) -> bool:
+    """The permission of the Logs page for the session of this stream."""
+    services = request.app.state.services
+    principal = services.auth.authenticate_session(request.cookies.get(SESSION_COOKIE), source_ip=client_ip(request))
+    return principal is not None and services.log_tail.can_read(principal.actor)
+
+
+def _may_follow_activation(request: Request) -> bool:
+    """The setup-progress permissions for this session; the activation service owns the rule."""
+    services = request.app.state.services
+    principal = services.auth.authenticate_session(request.cookies.get(SESSION_COOKIE), source_ip=client_ip(request))
+    activation = services.activation
+    return principal is not None and activation is not None and activation.may_follow(principal.actor)
 
 
 class _SubscribedStream(StreamingResponse):
@@ -239,9 +285,20 @@ async def events(request: Request) -> StreamingResponse | JSONResponse:
     async def session_valid() -> bool:
         return await run_in_threadpool(_identity, request) == identity
 
+    async def logs_audience() -> bool:
+        return await run_in_threadpool(_may_read_logs, request)
+
+    async def activation_audience() -> bool:
+        return await run_in_threadpool(_may_follow_activation, request)
+
     return _SubscribedStream(
         subscription,
-        stream_frames(subscription, session_valid, version=request.app.version),
+        stream_frames(
+            subscription,
+            session_valid,
+            version=request.app.version,
+            audiences={"logs.changed": logs_audience, "onboarding.activation": activation_audience},
+        ),
         media_type="text/event-stream",
         headers=_HEADERS,
     )

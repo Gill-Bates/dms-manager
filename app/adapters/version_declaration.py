@@ -6,7 +6,8 @@
 
 """Operator declaration of the DMS release, checked by behaviour probes (gate operation 1, Requirement 13.5).
 The operator declares release and image digest at deployment; the manager does not read a release
-from DMS. A pair that is not a reviewed combination, a missing declaration or probes that do not
+from DMS; without any declaration the shipped release applies. A pair that is not a reviewed combination, a
+partial declaration or probes that do not
 show the expected behaviour leave the version unconfirmed, and every write stays locked.
 Residual risk: the probes show plausibility, not the release. A false declaration for a
 behaviourally similar image is not detected.
@@ -23,8 +24,10 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
+from app.adapters import net_connect
 from app.adapters.contract import VersionResult
 
 VERSION_ENV = "DMS_MANAGER_DMS_VERSION"
@@ -45,6 +48,29 @@ DEFAULT_CACHE_SECONDS = 15.0
 PENDING_REASON = "the DMS version is still being checked"
 _UNREACHABLE = "the behavior probes could not reach DMS"
 _CHECK_FAILED = "the DMS version check failed unexpectedly"
+_NO_PROBES = "no behavior probes configured (DMS host missing)"
+
+
+class LockState(StrEnum):
+    """Stable identifier of a version-lock reason; consumers match this, never the reason text."""
+
+    CHECKING = "checking"
+    UNREACHABLE = "unreachable"
+    CHECK_FAILED = "check_failed"
+    NO_PROBES = "no_probes"
+    NO_DECLARATION = "no_declaration"
+    BAD_DIGEST = "bad_digest"
+    UNVERIFIED_PAIR = "unverified_pair"
+    BEHAVIOR_MISMATCH = "behavior_mismatch"
+    UNCONFIRMED = "unconfirmed"
+
+
+@dataclass(frozen=True)
+class Lock:
+    state: LockState
+    reason: str
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -97,12 +123,16 @@ class ProbeError(Exception):
 
 
 def declaration_from_environment(environ: Mapping[str, str]) -> Declaration:
-    """The deployment input when both parts are given, otherwise the release shipped with the manager."""
+    """The shipped release when neither part is given, otherwise the deployment input as is.
+
+    A partial declaration is returned unchanged so that ``declaration_lock`` refuses it instead of
+    silently replacing it with the shipped release.
+    """
     version = environ.get(VERSION_ENV, "").strip()
     digest = environ.get(DIGEST_ENV, "").strip().lower()
-    if version and digest:
-        return Declaration(version, digest)
-    return Declaration(SHIPPED_RELEASE.version, SHIPPED_RELEASE.digest)
+    if not version and not digest:
+        return Declaration(SHIPPED_RELEASE.version, SHIPPED_RELEASE.digest)
+    return Declaration(version, digest)
 
 
 class NetworkBehaviourProbe:
@@ -132,28 +162,38 @@ class NetworkBehaviourProbe:
         return min(self._timeout, left)
 
     def _imap(self, timeout: float) -> str:
-        with imaplib.IMAP4(self._host, IMAP_PORT, timeout=timeout) as client:
+        with net_connect.IMAP4(self._host, IMAP_PORT, timeout=timeout) as client:
             return " ".join(part.decode(errors="replace") for part in client.capability()[1] if part)
 
     def _smtp(self, timeout: float) -> str:
-        with smtplib.SMTP(self._host, SMTP_PORT, local_hostname=HELO_NAME, timeout=timeout) as client:
+        with net_connect.SMTP(self._host, SMTP_PORT, local_hostname=HELO_NAME, timeout=timeout) as client:
             client.ehlo()
             return ",".join(sorted(client.esmtp_features))
 
 
-def declaration_lock_reason(declaration: Declaration | None, readings: ProbeReadings | None) -> str | None:
+def declaration_lock(declaration: Declaration | None, readings: ProbeReadings | None) -> Lock | None:
     """Why writing stays locked, or None when declaration and probes agree."""
     if declaration is None:
-        return "no DMS version declaration (version and image digest) given"
+        return Lock(LockState.NO_DECLARATION, "no DMS version declaration (version and image digest) given")
     if not _DIGEST.fullmatch(declaration.image_digest):
-        return "the declared image digest does not have the form sha256:<64 hex characters>"
+        return Lock(LockState.BAD_DIGEST, "the declared image digest does not have the form sha256:<64 hex characters>")
     if REVIEWED_RELEASES.get(declaration.version) != declaration.image_digest:
-        return f"the declared pair {declaration.version} and image digest is not a verified combination"
+        reason = f"the declared pair {declaration.version} and image digest is not a verified combination"
+        return Lock(LockState.UNVERIFIED_PAIR, reason)
     if readings is None:
-        return _UNREACHABLE
+        return Lock(LockState.UNREACHABLE, _UNREACHABLE)
     missing = [m for m in EXPECTED_IMAP if m not in readings.imap_capabilities]
     missing += [m for m in EXPECTED_SMTP if m not in readings.smtp_features]
-    return f"the behavior probes do not match the declaration (missing: {', '.join(missing)})" if missing else None
+    if not missing:
+        return None
+    reason = f"the behavior probes do not match the declaration (missing: {', '.join(missing)})"
+    return Lock(LockState.BEHAVIOR_MISMATCH, reason)
+
+
+def declaration_lock_reason(declaration: Declaration | None, readings: ProbeReadings | None) -> str | None:
+    """Why writing stays locked, or None when declaration and probes agree."""
+    lock = declaration_lock(declaration, readings)
+    return None if lock is None else lock.reason
 
 
 class VersionAttestation:
@@ -177,17 +217,23 @@ class VersionAttestation:
         self._probe_lock = threading.Lock()
         self._refreshing = False
         self._checked_at: float | None = None
-        self._reason: str | None = PENDING_REASON if background else None
+        self._lock: Lock | None = Lock(LockState.CHECKING, PENDING_REASON) if background else None
 
     @property
     def lock_reason(self) -> str | None:
         """The reason of the latest check; None while the declaration is confirmed."""
         self._current()
-        return self._reason
+        return None if self._lock is None else self._lock.reason
+
+    @property
+    def lock_state(self) -> LockState | None:
+        """The state of the latest check; None while the declaration is confirmed."""
+        self._current()
+        return None if self._lock is None else self._lock.state
 
     def __call__(self) -> VersionResult:
         self._current()
-        if self._reason is None and self._declaration is not None:
+        if self._lock is None and self._declaration is not None:
             return VersionResult(version=self._declaration.version, confirmed=True)
         return VersionResult(version=None, confirmed=False)
 
@@ -211,22 +257,22 @@ class VersionAttestation:
             if not force and self._cache_fresh():
                 return
             try:
-                reason = self._derive_reason()
+                lock = self._derive_lock()
             except Exception:
                 logger.warning("the DMS version check failed unexpectedly", exc_info=True)
-                reason = _CHECK_FAILED
+                lock = Lock(LockState.CHECK_FAILED, _CHECK_FAILED)
             with self._guard:
-                self._reason = reason
+                self._lock = lock
                 # Stamped after the probe: a slow or failing probe must not expire its own result.
                 self._checked_at = self._monotonic()
                 self._refreshing = False
 
-    def _derive_reason(self) -> str | None:
+    def _derive_lock(self) -> Lock | None:
         readings = self._read()
-        reason = declaration_lock_reason(self._declaration, readings)
-        if reason == _UNREACHABLE and self._probe is None:
-            return "no behavior probes configured (DMS host missing)"
-        return reason
+        lock = declaration_lock(self._declaration, readings)
+        if lock is not None and lock.state is LockState.UNREACHABLE and self._probe is None:
+            return Lock(LockState.NO_PROBES, _NO_PROBES)
+        return lock
 
     def _cache_fresh(self) -> bool:
         return self._checked_at is not None and self._monotonic() - self._checked_at < self._cache_seconds

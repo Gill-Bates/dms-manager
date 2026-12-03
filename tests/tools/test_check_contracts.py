@@ -19,6 +19,7 @@ import pytest
 from app import contract_export
 
 REAL_CONTRACTS = Path(__file__).resolve().parents[2] / ".agents" / "contracts"
+USAGE_ERROR = 2
 IDENTITY = ("-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false")
 
 
@@ -145,3 +146,12 @@ def test_duplicate_and_keyless_settings_in_the_artifact_are_findings(repo: Path)
     key = document["settings"][0]["key"]
     assert any(f"setting '{key}' appears more than once in the file" in line for line in found)
     assert any("entry" in line and "has no valid 'key'" in line for line in found)
+
+
+def test_a_root_with_its_own_project_code_is_refused_and_not_written(tmp_path: Path) -> None:
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "contract_export.py").write_text("", encoding="utf-8")
+    with pytest.raises(SystemExit) as refused:
+        export_contracts.main(["--root", str(tmp_path)])
+    assert refused.value.code == USAGE_ERROR
+    assert not (tmp_path / ".agents").exists()

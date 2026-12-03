@@ -24,6 +24,10 @@ nav = [
       { "First start" = "first-start.md" },
   ] },
   { "Features" = [
+      { "Changes and drift" = "features/changes-and-drift.md" },
+      { "Domains, mailboxes and aliases" = "features/mail-objects.md" },
+      { "Antispam and logs" = "features/antispam-logs.md" },
+      { "IP geolocation" = "features/ip-geolocation.md" },
       { "Backup & update" = "features/backup-restore.md" },
       { "Dashboard metrics" = "features/dashboard-metrics.md" },
       { "Mail queue" = "features/mail-queue.md" },
@@ -32,7 +36,7 @@ nav = [
   { "Configuration" = [
       { "Environment variables" = "configuration/environment.md" },
       { "Reverse proxy" = "configuration/reverse-proxy.md" },
-      { "DMS version declaration" = "configuration/dms-version.md" },
+      { "DMS version" = "configuration/dms-version.md" },
   ] },
   { "Security" = [
       { "Overview" = "security/overview.md" },
@@ -45,6 +49,9 @@ nav = [
   ] },
   { "Troubleshooting" = "troubleshooting.md" },
   { "Licenses" = "licenses.md" },
+  { "Development" = [
+      { "GUI design tests" = "design/testing.md" },
+  ] },
 ]
 [project.theme]
 variant = "classic"

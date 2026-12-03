@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-import re
+import json
 from http import HTTPStatus
 from typing import Any
 
@@ -27,10 +27,9 @@ READ_PAGES = (
     "/ui/mailboxes",
     "/ui/aliases",
     "/ui/changes",
-    "/ui/changes/1",
-    "/ui/changes/1/apply",
-    "/ui/apply-status",
-    "/ui/drift",
+    "/ui/changes/cart",
+    "/ui/changes/results",
+    "/ui/changes/deviations",
     "/ui/system",
     "/ui/fragments/pending-changes",
 )
@@ -75,29 +74,33 @@ def test_reading_and_staging_never_call_the_adapter(world: ApiWorld, counting: C
 
     staged = [
         browser.post("/ui/domains/add", domain="new.example", password=CREDENTIAL),
-        browser.post("/ui/mailboxes/create", address=f"carl@{'example.org'}", password=CREDENTIAL),
+        browser.post("/ui/mailboxes/create", address="carl@example.org", password=CREDENTIAL),
         browser.post("/ui/mailboxes/quota", address=ANNA, quota_mib="5"),
         browser.post("/ui/aliases/set", source="info@example.org", kind="address", targets=ANNA),
     ]
     assert [answer.status_code for answer in staged] == [HTTPStatus.OK] * len(staged)
     for path in READ_PAGES:
         assert browser.get(path).status_code == HTTPStatus.OK, path
-    item = re.search(r"/ui/changes/1/discard-item", browser.get("/ui/changes/1").text)
-    assert item is not None
-    assert browser.post("/ui/changes/1/discard-item", item_id="1").status_code == HTTPStatus.OK
+    assert "/ui/changes/1/discard-items" in browser.get("/ui/changes").text
+    assert browser.post("/ui/changes/1/discard-items", operation="domain:new.example").status_code == HTTPStatus.OK
     assert browser.post("/ui/changes/1/discard").status_code == HTTPStatus.OK
 
-    # The dashboard queue tile is the one deliberate read-only adapter call on a page read.
-    assert counting.calls == ["run_operation:list-queue"]
+    # The queue tile and the service status are the deliberate read-only adapter calls on a page read; the
+    # service status must not come from the snapshot, whose age is a drift round, because it is a current check.
+    assert set(counting.calls) == {"run_operation:list-queue", "run_operation:read-service-status"}
 
 
-def test_lists_show_the_snapshot_time_and_loading_before_the_first_reading(world: ApiWorld) -> None:
+def test_lists_omit_generic_snapshot_metadata_even_before_the_first_reading(world: ApiWorld) -> None:
     browser = Browser(world)
-    assert "Actual state as of" in browser.get("/ui/mailboxes").text
-
-    world.services.snapshot.reset()
-    page = browser.get("/ui/mailboxes").text
-    assert "Loading actual state…" in page
+    for reset in (False, True):
+        if reset:
+            world.services.snapshot.reset()
+        for path in ("/ui/dashboard", "/ui/domains", "/ui/mailboxes", "/ui/aliases", "/ui/system"):
+            page = browser.get(path).text
+            assert "Actual state as of" not in page, path
+            assert "data-actual-state-time" not in page, path
+            if reset and path == "/ui/domains":
+                assert "Loading actual state…" in page
 
 
 def test_staging_validates_against_the_snapshot_and_refuses_a_missing_mailbox(world: ApiWorld) -> None:
@@ -106,7 +109,8 @@ def test_staging_validates_against_the_snapshot_and_refuses_a_missing_mailbox(wo
 
     answer = browser.post("/ui/mailboxes/quota", address="ghost@example.org", quota_mib="5")
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "Rejected" in answer.text
+    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["title"] == "Rejected"
+    assert "ui-notification-error" not in answer.text
 
     duplicate = browser.post("/ui/mailboxes/create", address=ANNA, password=CREDENTIAL)
     assert duplicate.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
@@ -118,7 +122,7 @@ def test_preflight_reads_dms_fresh(world: ApiWorld, counting: CountingAdapter) -
     browser.stage_quota()
     counting.calls.clear()
 
-    assert browser.post("/ui/changes/1/plan").status_code == HTTPStatus.OK
+    assert browser.post("/ui/changes/1/prepare").status_code == HTTPStatus.OK
 
     assert "read_state" in counting.calls
     assert any(call.startswith("run_operation") for call in counting.calls)
@@ -135,9 +139,9 @@ def test_preflight_rejects_a_mailbox_that_appeared_in_dms_after_the_snapshot(
     )
     counting.inner.state.mailboxes["carl@example.org"] = {"password_hash": "$6$seed$hash", "quota_bytes": None}
 
-    answer = browser.post("/ui/changes/1/plan")
+    answer = browser.post("/ui/changes/1/prepare")
 
-    assert answer.status_code == HTTPStatus.OK
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "carl@example.org" in answer.text
     assert 'name="plan_id"' not in answer.text
 

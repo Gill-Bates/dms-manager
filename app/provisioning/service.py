@@ -22,6 +22,9 @@ MARKER_FILE = ".dms-manager-provisioning.json"
 MARKER_VERSION = 1
 STATE_PENDING = "pending"
 STATE_COMPLETE = "complete"
+# The runtime user of docker/Dockerfile (groupadd/useradd and USER); tests/provisioning checks both stay equal.
+MANAGER_UID = 10001
+MANAGER_GID = 10001
 _MAX_FILE_BYTES = 1_000_000
 
 log = logging.getLogger("dms-provisioning")

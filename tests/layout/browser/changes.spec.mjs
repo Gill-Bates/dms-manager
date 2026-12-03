@@ -1,0 +1,484 @@
+//
+// tests/layout/browser/changes.spec.mjs
+// Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+//
+
+// The Changes view against the simulated adapter: stage, count, cart, review and one confirmation in the same view,
+// deviations of the mail server and their decisions (Requirements 33.9, 32.13, 49). Each scenario starts from the
+// baseline of the server.
+import AxeBuilder from "@axe-core/playwright";
+import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
+import { CONTROL_URL, layoutIssues, overviewValue, resetTheme, settled, unsafeHeaders, visit } from "./support.mjs";
+
+test.use({ viewport: { width: 1280, height: 900 } });
+test.use({ pristine: true });
+
+// A scenario walks through up to twenty page loads and two applies; the default 30 s is for one view.
+const SCENARIO_TIMEOUT_MS = 90_000;
+const NEW_ADDRESS = "new@example.org";
+const NEW_DOMAIN = "cart.example.net";
+const GREYLISTING = "Greylisting";
+const NEW_LOGIN = "a-sufficiently-long-password-1";
+const DRIFT_ADDRESS = "anna@example.org";
+const KEPT_ADDRESS = "bert@example.org";
+const EXTERNAL_QUOTA_BYTES = 7340032;
+// Local parts at the 64 character limit: the longest address the cart has to wrap.
+const LONG_LOCAL = "wrap-long-local-part-in-the-cart-and-not-in-the-page-sideways-ok";
+// Alias targets must be existing mailboxes of the browser server, or staging refuses them.
+const ALIAS_TARGET = "anna@example.org";
+const CART_ALIAS = "cart-alias@example.org";
+const SECOND_ALIAS = "second-apply@example.org";
+const ALIAS_COUNT = 20;
+const CART_COLUMNS = ["Change", "Before", "After", "Action"];
+const BADGE = "#pending-changes .notification-badge";
+const COUNT = /^[1-9]\d*$/;
+const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+
+async function externalQuota(request, address) {
+	const answer = await request.post(`${CONTROL_URL}/external/quota?address=${address}&bytes=${EXTERNAL_QUOTA_BYTES}`);
+	expect(answer.ok()).toBe(true);
+}
+
+function rowOf(page, title) {
+	return page.locator("main tr", { has: page.locator("th", { hasText: title }) });
+}
+
+/** Review and the one confirmation of the cart, in the view that shows the cart. */
+async function reviewAndApply(page) {
+	await settled(page);
+	await page.getByRole("button", { name: "Review and apply" }).first().click();
+	await expect(page).toHaveURL(/\/ui\/changes$/);
+	const confirmation = page.locator('#apply-confirm button[type="submit"]');
+	await expect(confirmation).toHaveCount(1);
+	await settled(page);
+	// The technical plan stays behind its disclosure.
+	await expect(page.locator("#changes-review table")).toBeHidden();
+	await confirmation.click();
+	await expectApplied(page);
+}
+
+/** The result stays in Changes: the outcome of each change in words, and the cart is empty. */
+async function expectApplied(page) {
+	const result = page.locator("#changes-results");
+	await expect(result.locator("h2 .ui-status-success")).toContainText("Applied");
+	await expect(result.locator("tbody .ui-status-success").first()).toContainText("Applied and verified");
+	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
+	// The answer's live refreshes (bell, progress) finish before the next page load would abort them.
+	await page.waitForLoadState("networkidle");
+}
+
+async function stageMailbox(page) {
+	await visit(page, "/ui/mailboxes");
+	await page.getByRole("link", { name: "Create mailbox" }).click();
+	const [localPart, domain] = NEW_ADDRESS.split("@");
+	await page.locator("#create-local-part").fill(localPart);
+	await page.locator("#create-domain-trigger").click();
+	await page.getByRole("option", { name: domain }).click();
+	await page.getByRole("tab", { name: "Mailbox settings" }).click();
+	await page.locator("#create-password").fill(NEW_LOGIN);
+	await page.locator("#mailbox-create").getByRole("button", { name: "Stage changes", exact: true }).click();
+	await expect(page).toHaveURL(/\/ui\/mailboxes$/);
+}
+
+async function stageDomain(page) {
+	await visit(page, "/ui/domains");
+	await page.getByRole("tab", { name: "Domains", exact: true }).click();
+	await page.locator("#domain-add-open").click();
+	const form = page.locator("#domain-add");
+	await form.locator("#add-domain").fill(NEW_DOMAIN);
+	await form.getByRole("button", { name: "Generate" }).click();
+	await form.locator('button[type="submit"]').click();
+	await expect(page.locator("[data-toast-status] .ui-notification-success")).toContainText(`postmaster@${NEW_DOMAIN}`);
+}
+
+const STAGED_TEXT = "is staged; DMS remains unchanged until apply";
+
+/** A staged setting is a one-time answer: a success toast only, never also inline in the page. */
+async function expectStagedToast(page) {
+	await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: STAGED_TEXT }).last()).toBeVisible();
+	await expect(page.locator("main", { hasText: STAGED_TEXT })).toHaveCount(0);
+}
+
+async function stageAntispamToggle(page) {
+	await page.request.post(`${CONTROL_URL}/external/sources?mode=healthy`);
+	await visit(page, "/ui/antispam");
+	await page.getByRole("tab", { name: "Filtering" }).click();
+	const form = page.getByRole("form", { name: "Greylisting stage" });
+	const toggle = form.getByRole("switch", { name: "New value for Greylisting" });
+	const current = await toggle.isChecked();
+	await toggle.focus();
+	await page.keyboard.press("Space");
+	await expect(toggle).toBeChecked({ checked: !current });
+	await form.getByRole("button", { name: "Stage changes" }).click();
+	await expectStagedToast(page);
+}
+
+/** Stages alias changes through the form endpoint of the Aliases view; each is one operation of the cart. */
+async function stageAliases(page, sources) {
+	const badge = page.locator(BADGE);
+	const before = await badge.count() ? Number(await badge.textContent()) : 0;
+	const headers = await unsafeHeaders(page.context());
+	for (const source of sources) {
+		const answer = await page.request.post("/ui/aliases/set", { headers, form: { source, kind: "address", targets: ALIAS_TARGET } });
+		expect(answer.ok(), `staging ${source}: ${answer.status()} ${await answer.text()}`).toBe(true);
+	}
+	// The page learns about the change from its live stream; leaving it before the counter refreshed would abort that fragment request.
+	await expect(badge).toHaveText(String(before + sources.length));
+}
+async function saveTheme(page, theme) {
+	const saved = await page.request.put("/api/v1/me/theme", { headers: await unsafeHeaders(page.context()), data: { theme } });
+	expect(saved.ok()).toBe(true);
+}
+
+async function stageAntispamValue(page, toggle, form, enabled) {
+	if (await toggle.isChecked() !== enabled) {
+		await toggle.focus();
+		await page.keyboard.press("Space");
+	}
+	await expect(toggle).toBeChecked({ checked: enabled });
+	const submitted = page.waitForRequest((request) => request.url().endsWith("/ui/antispam/settings") && request.method() === "POST");
+	await form.getByRole("button", { name: "Stage changes" }).click();
+	const request = await submitted;
+	const values = new URLSearchParams(request.postData() ?? "").getAll("value");
+	expect(values).toEqual(enabled ? ["false", "true"] : ["false"]);
+	await expectStagedToast(page);
+}
+
+test("antispam switches submit staged values by keyboard and mobile touch", async ({ page, browserName, newContext }) => {
+	await page.request.post(`${CONTROL_URL}/external/sources?mode=healthy`);
+	for (const theme of ["light", "dark"]) {
+		for (const width of [1280, 375]) {
+			await page.setViewportSize({ width, height: 812 });
+			await saveTheme(page, theme);
+			await visit(page, "/ui/antispam");
+			await page.getByRole("tab", { name: "Filtering" }).click();
+			const form = page.getByRole("form", { name: "Greylisting stage" });
+			const toggle = form.getByRole("switch", { name: "New value for Greylisting" });
+			await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+			await expect(toggle).toBeVisible();
+			if (width === 375) {
+				const bounds = await toggle.boundingBox();
+				expect(bounds?.width).toBeGreaterThanOrEqual(24);
+				expect(bounds?.height).toBeGreaterThanOrEqual(24);
+			}
+			await stageAntispamValue(page, toggle, form, true);
+			await stageAntispamValue(page, toggle, form, false);
+		}
+	}
+	if (browserName === "chromium") {
+		const context = await newContext({ viewport: { width: 375, height: 812 }, hasTouch: true });
+		const mobilePage = await context.newPage();
+		await visit(mobilePage, "/ui/antispam");
+		await mobilePage.getByRole("tab", { name: "Filtering" }).click();
+		const form = mobilePage.getByRole("form", { name: "Greylisting stage" });
+		const toggle = form.getByRole("switch", { name: "New value for Greylisting" });
+		const submitted = mobilePage.waitForRequest((request) => request.url().endsWith("/ui/antispam/settings") && request.method() === "POST");
+		await toggle.tap();
+		await expect(toggle).toBeChecked({ checked: true });
+		const stageRequest = submitted;
+		await form.getByRole("button", { name: "Stage changes" }).tap();
+		const values = new URLSearchParams((await stageRequest).postData() ?? "").getAll("value");
+		expect(values).toEqual(["false", "true"]);
+		await expectStagedToast(mobilePage);
+	}
+});
+
+async function tabTo(page, target, limit = 60) {
+	for (let step = 0; step < limit; step += 1) {
+		if (await target.evaluate((element) => element === document.activeElement)) return;
+		await page.keyboard.press("Tab");
+	}
+	await expect(target).toBeFocused();
+}
+
+test("staged changes are grouped, trimmed, reviewed once and applied from the Changes view", async ({ page }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	await test.step("staging shows the operation count on every view", async () => {
+		await visit(page, "/ui/dashboard");
+		await expect(page.locator(BADGE)).toHaveCount(0);
+		await stageMailbox(page);
+		// The mailbox and its password are one change, however many values are stored.
+		await expect(page.locator(BADGE)).toHaveText("1");
+		await stageDomain(page);
+		await expect(page.locator(BADGE)).toHaveText("2");
+		await visit(page, "/ui/aliases");
+		await stageAliases(page, [CART_ALIAS]);
+		await expect(page.locator(BADGE)).toHaveText("3");
+		for (const href of ["/ui/aliases", "/ui/system", "/ui/mailboxes", "/ui/dashboard"]) {
+			await visit(page, href);
+			await expect(page.locator(BADGE)).toHaveText("3");
+		}
+		// The dashboard tile counts change sets, the badge counts operations.
+		await expect(overviewValue(page, "open-issues", "Pending changes")).toHaveText(/^1\b/);
+	});
+	await test.step("the cart shows one row per change and never the password", async () => {
+		await settled(page);
+		await page.locator("#pending-changes a").click();
+		await expect(page).toHaveURL(/\/ui\/changes$/);
+		await expect(page.locator("#changes-cart table thead th").first()).toHaveText(CART_COLUMNS[0]);
+		await expect(page.locator("#changes-cart table").first().locator("thead th")).toHaveText(CART_COLUMNS);
+		await expect(page.locator("#changes-cart tbody tr")).toHaveCount(3);
+		const mailbox = rowOf(page, NEW_ADDRESS);
+		await expect(mailbox).toContainText(`Create mailbox ${NEW_ADDRESS} with password`);
+		await expect(mailbox).toContainText("New password set");
+		await expect(rowOf(page, NEW_DOMAIN)).toContainText(`Create domain ${NEW_DOMAIN} with its postmaster mailbox`);
+		await expect(page.locator("main")).not.toContainText(NEW_LOGIN);
+	});
+	await test.step("removing one change leaves the others staged", async () => {
+		await rowOf(page, CART_ALIAS).getByRole("button", { name: /^Remove/ }).click();
+		await expect(rowOf(page, CART_ALIAS)).toHaveCount(0);
+		await expect(page.locator("#changes-cart tbody tr")).toHaveCount(2);
+		await expect(page.locator(BADGE)).toHaveText("2");
+		// The removal's live hint refreshes the cart; a review started meanwhile would be swapped away.
+		await settled(page);
+	});
+	await test.step("one review shows the plan summary and exactly one Apply button", async () => {
+		await page.getByRole("button", { name: "Review and apply" }).click();
+		const review = page.locator("#changes-review");
+		await expect(review.locator("#review-title")).toHaveText("Ready to apply");
+		await expect(review.locator(".key-value").first()).toContainText("Changes");
+		await expect(review.getByRole("button", { name: /^Apply / })).toHaveCount(1);
+		await expect(review.getByRole("button", { name: "Apply 2 changes" })).toBeVisible();
+		await expect(review.locator("table")).toBeHidden();
+		await settled(page);
+	});
+	await test.step("the apply is verified in the results part with its changes and the cart is empty", async () => {
+		await page.locator("#changes-review").getByRole("button", { name: /^Apply / }).click();
+		await expectApplied(page);
+		await expect(page.locator(BADGE)).toHaveCount(0);
+		// The latest apply is the result entry; the history below lists only older applies.
+		const result = page.locator("#changes-results");
+		await expect(result).toContainText(`Create mailbox ${NEW_ADDRESS}`);
+		await expect(result).toContainText(`Create domain ${NEW_DOMAIN}`);
+		await expect(result).not.toContainText(CART_ALIAS);
+	});
+	await test.step("after a second apply the first one is in the history and not repeated in the result", async () => {
+		await visit(page, "/ui/aliases");
+		await stageAliases(page, [SECOND_ALIAS]);
+		await visit(page, "/ui/changes");
+		await reviewAndApply(page);
+		const entries = page.locator("#changes-results section[id^='changes-result-']");
+		await expect(entries).toContainText([`Create alias ${SECOND_ALIAS}`]);
+		await expect(entries).not.toContainText([`Create mailbox ${NEW_ADDRESS}`]);
+		const history = page.locator("#changes-history tbody tr", { hasText: `Create mailbox ${NEW_ADDRESS}` });
+		await expect(history).toHaveCount(1);
+		await expect(history).toContainText(`Create domain ${NEW_DOMAIN}`);
+	});
+	await test.step("the result and the history stay readable on a narrow viewport in both themes", async () => {
+		await page.setViewportSize({ width: 375, height: 812 });
+		try {
+			for (const theme of ["light", "dark"]) {
+				const saved = await page.request.put("/api/v1/me/theme", { headers: await unsafeHeaders(page.context()), data: { theme } });
+				expect(saved.ok()).toBe(true);
+				await visit(page, "/ui/changes");
+				await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+				await expect(page.locator("#changes-results")).toContainText("Changes applied");
+				await expect(page.locator("#changes-results .ui-status").first()).toBeVisible();
+				const issues = await layoutIssues(page, { label: `Changes result (375 px, ${theme})` });
+				expect(issues.lines, issues.lines.join("\n")).toEqual([]);
+			}
+		} finally {
+			await resetTheme(page);
+			await page.setViewportSize({ width: 1280, height: 900 });
+		}
+	});
+	await test.step("the applied mailbox shows in the mailbox list", async () => {
+		await visit(page, "/ui/mailboxes");
+		await expect(page.locator("main th[scope=row]", { hasText: NEW_ADDRESS })).toBeVisible();
+	});
+});
+
+test("the main flow works with the keyboard alone and focus stays visible", async ({ page }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	await stageMailbox(page);
+	await visit(page, "/ui/changes");
+	const review = page.getByRole("button", { name: "Review and apply" });
+	await tabTo(page, review);
+	await expect(review).toBeFocused();
+	expect(await review.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+	await page.keyboard.press("Enter");
+	const apply = page.locator("#changes-review").getByRole("button", { name: /^Apply / });
+	await expect(apply).toHaveCount(1);
+	await tabTo(page, apply);
+	expect(await apply.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+	await page.keyboard.press("Enter");
+	await expectApplied(page);
+	// After the swap focus lands on the view's result target, visibly, never on the document body; the toast itself never takes focus.
+	const notice = page.locator("#view-heading[data-focus-target]");
+	await expect(notice).toBeFocused();
+	await expect(notice).toBeVisible();
+	await expect.poll(() => page.evaluate(() => {
+		const active = document.activeElement;
+		return Boolean(active && active !== document.body && active.getClientRects().length > 0);
+	})).toBe(true);
+});
+
+test("a change that recreates the container is refused in the review while no backup is possible", async ({ page, allow }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	// The refused preparation answers 422 by design; the review renders that answer.
+	allow.status(422, "/ui/changes/1/prepare");
+	await stageAntispamToggle(page);
+	await expect(page.locator(BADGE)).toHaveText("1");
+	await visit(page, "/ui/changes");
+	await expect(rowOf(page, GREYLISTING)).toContainText(/Turn (on|off) Greylisting/);
+	await page.getByRole("button", { name: "Review and apply" }).click();
+	const review = page.locator("#changes-review");
+	await expect(review.locator("#review-title")).toHaveText("These changes cannot be applied yet");
+	await expect(review).toContainText("backup");
+	await expect(review.getByRole("button", { name: /^Apply / })).toHaveCount(0);
+	await visit(page, "/ui/changes");
+	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
+	await expect(page.locator(BADGE)).toHaveText("1");
+});
+
+test("the Changes view has no axe WCAG A/AA violation", async ({ page }) => {
+	await stageMailbox(page);
+	await visit(page, "/ui/changes");
+	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
+	const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+	expect(results.violations.map((violation) => `${violation.id}: ${violation.nodes.map((node) => node.target.join(" ")).join(", ")}`)).toEqual([]);
+});
+
+test("an external change appears under the deviations and Restore puts it into the cart", async ({ page, request }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	const title = `Quota of ${DRIFT_ADDRESS}`;
+	await test.step("the deviation shows the saved and the current value", async () => {
+		await externalQuota(request, DRIFT_ADDRESS);
+		await visit(page, "/ui/changes");
+		const row = rowOf(page, title);
+		await expect(row).toBeVisible();
+		await expect(row.locator("td")).toHaveCount(4);
+		await expect(row.getByRole("button", { name: /^Restore/ })).toBeVisible();
+	});
+	await test.step("Restore runs through review and apply and the deviation is gone", async () => {
+		await rowOf(page, title).getByRole("button", { name: /^Restore/ }).click();
+		await expect(page.locator("[data-toast-status] .ui-notification-success").last()).toBeVisible();
+		await expect(page.locator(BADGE)).toHaveText(COUNT);
+		await reviewAndApply(page);
+		await expect(page.locator(BADGE)).toHaveCount(0);
+		await visit(page, "/ui/changes");
+		await expect(page.locator("#changes-deviations").locator("tr", { hasText: title })).toHaveCount(0);
+	});
+});
+
+test("Keep needs a reason and marks the difference as known", async ({ page, request }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	const title = `Quota of ${KEPT_ADDRESS}`;
+	await externalQuota(request, KEPT_ADDRESS);
+	await visit(page, "/ui/changes");
+	await test.step("the decisions are offered", async () => {
+		await expect(page.locator("form#deviations-adopt")).toBeVisible();
+		await expect(rowOf(page, title).locator('[data-dialog-open="keep-dialog"]')).toBeVisible();
+	});
+	await test.step("Keep with a reason marks the difference as known", async () => {
+		await rowOf(page, title).locator('[data-dialog-open="keep-dialog"]').click();
+		const dialog = page.locator("dialog#keep-dialog");
+		await expect(dialog).toBeVisible();
+		await dialog.locator('textarea[name="reason"]').fill("Quota is managed externally");
+		await dialog.locator('button[type="submit"]').click();
+		await expect(page.locator("[data-toast-status] .ui-notification-success").last()).toBeVisible();
+		await expect(rowOf(page, title).locator(".ui-status-info")).toBeVisible();
+	});
+});
+
+test("an empty cart explains itself, offers no review and has no axe violation", async ({ page }) => {
+	await visit(page, "/ui/changes");
+	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
+	await expect(page.getByRole("button", { name: "Review and apply" })).toHaveCount(0);
+	await expect(page.locator(BADGE)).toHaveCount(0);
+	const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+	expect(results.violations.map((violation) => violation.id)).toEqual([]);
+});
+for (const { label, viewport } of [{ label: "375 px", viewport: { width: 375, height: 812 } }, { label: "1280 px", viewport: { width: 1280, height: 900 } }]) {
+	test(`twenty staged operations with long addresses stay readable and apply at ${label}`, async ({ page }) => {
+		test.setTimeout(SCENARIO_TIMEOUT_MS * 2);
+		await page.setViewportSize(viewport);
+		const sources = Array.from({ length: ALIAS_COUNT }, (_, index) => (index === 0 ? `${LONG_LOCAL}@example.org` : `bulk-${index}@example.org`));
+		await visit(page, "/ui/aliases");
+		await stageAliases(page, sources);
+		try {
+			for (const theme of ["light", "dark"]) {
+				await saveTheme(page, theme);
+				await visit(page, "/ui/changes");
+				await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+				await expect(page.locator(BADGE)).toHaveText(String(ALIAS_COUNT));
+				await expect(page.locator("#changes-cart tbody tr")).toHaveCount(ALIAS_COUNT);
+				const issues = await layoutIssues(page, { label: `Changes cart with ${ALIAS_COUNT} operations (${label}, ${theme})` });
+				expect(issues.lines, issues.lines.join("\n")).toEqual([]);
+				await page.waitForLoadState("networkidle");
+			}
+			await page.getByRole("button", { name: "Review and apply" }).first().click();
+			await expect(page.locator("#changes-review #review-title")).toHaveText("Ready to apply");
+			// The review toast is dismissed like a user would; a fixed desktop toast covers the top bar controls until then (plan.md, Slice 5).
+			await page.getByRole("button", { name: "Dismiss notification" }).click();
+			await expect(page.locator(".ui-toast")).toHaveCount(0);
+			// The pinned top bar legitimately covers whatever scrolled beneath it; measure from the top of the page.
+			await page.evaluate(() => document.querySelectorAll("*").forEach((element) => { if (element.scrollTop > 0) element.scrollTop = 0; }));
+			const review = await layoutIssues(page, { label: `Changes review (${label}, dark)` });
+			expect(review.lines, review.lines.join("\n")).toEqual([]);
+			await page.locator("#changes-review").getByRole("button", { name: `Apply ${ALIAS_COUNT} changes` }).click();
+			await expectApplied(page);
+			await expect(page.locator("#changes-results")).toContainText("Changes applied");
+		} finally {
+			await resetTheme(page);
+		}
+	});
+}
+test("a change staged in one tab reaches the cart and the counter of another tab without a reload", async ({ page, context }) => {
+	await visit(page, "/ui/changes");
+	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
+	const other = await context.newPage();
+	await other.goto("/ui/aliases");
+	// The stream of the first tab must be open before the event, or the hint is lost by design and only a resync would show it.
+	await expect(page.locator("#live-status")).toBeHidden();
+	await stageAliases(other, ["tabs@example.org"]);
+	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
+	await expect(page.locator(BADGE)).toHaveText("1");
+	await other.close();
+});
+test("a lost stream is shown, cannot be mistaken for live data and the cart resyncs once after the reconnect", async ({ page, context, allow, browserName }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	// The provoked failure is exactly this refused stream; Firefox itself also logs it as a console error (DMS-EX-004).
+	allow.status(503, "/ui/events");
+	const refusedStream = browserName === "firefox" ? allow.console(REFUSED_STREAM_CONSOLE, "/ui/events") : null;
+	const fragments = [];
+	page.on("request", (request) => {
+		if (new URL(request.url()).pathname === "/ui/changes/cart") fragments.push(request.url());
+	});
+	await page.route("**/ui/events", (route) => route.fulfill({ status: 503, body: "" }));
+	await visit(page, "/ui/changes");
+	const status = page.locator("#live-status");
+	await expect(status).toBeVisible();
+	await expect(status).toHaveAttribute("data-state", "reconnecting");
+	await expect(status).toContainText("interrupted");
+	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
+	const other = await context.newPage();
+	await other.goto("/ui/aliases");
+	await stageAliases(other, ["lost@example.org"]);
+	await other.close();
+	// While the stream is down the cart is not refreshed by anything else: no timer stands in for it.
+	expect(fragments).toEqual([]);
+	await page.unroute("**/ui/events");
+	await expect(status).toHaveAttribute("data-state", "connected");
+	refusedStream?.end();
+	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
+	await expect(page.locator(BADGE)).toHaveText("1");
+	expect(fragments).toHaveLength(1);
+});
+test("the Changes view starts no timer and has no timed or load-triggered fragment", async ({ page }) => {
+	await page.addInitScript(() => {
+		window.__timers = [];
+		const original = window.setInterval;
+		window.setInterval = (...args) => (window.__timers.push(String(args[1])), original(...args));
+	});
+	await visit(page, "/ui/aliases");
+	await stageAliases(page, ["timer@example.org"]);
+	await visit(page, "/ui/changes");
+	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
+	await page.getByRole("button", { name: "Review and apply" }).click();
+	await expect(page.locator("#changes-review #review-title")).toHaveText("Ready to apply");
+	const triggers = await page.locator("[hx-trigger]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("hx-trigger") ?? ""));
+	expect(triggers.length).toBeGreaterThan(0);
+	expect(triggers.filter((trigger) => /\bevery\b|\bload\b|\bintersect\b/.test(trigger))).toEqual([]);
+	expect(await page.evaluate(() => window.__timers)).toEqual([]);
+});

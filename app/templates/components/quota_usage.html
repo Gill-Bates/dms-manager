@@ -38,7 +38,6 @@
     {% endif %}
     <div data-quota-data>
       <p class="tile-caption" data-quota-summary role="status"></p>
-      <p class="tile-caption">Observed {{ value.observed_at|local_time }}</p>
       <details class="tile-services quota-all"{% if not value.chart_count %} open{% endif %}>
         <summary>All mailboxes ({{ value.rows|length|local_number }})</summary>
         {{ table(tile) }}

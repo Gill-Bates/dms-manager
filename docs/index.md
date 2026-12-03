@@ -24,19 +24,24 @@ It runs as one container next to DMS and stores its data in SQLite.
 | --- | --- |
 | DMS | The official upstream image, pinned to a reviewed version and digest. |
 | Management API and web GUI | One FastAPI application in one container, with a SQLite database. |
-| `dms-prepare` | One-shot job that prepares the manager directories and, on a new installation, creates the session and backup key. |
+| `dms-prepare` | One-shot job that prepares the manager directories and links the managed files into the DMS config directory. On a new installation it also creates the session and backup key, the quota master credential and the Rspamd controller credential. |
 
 ## Features
 
+- [Changes and drift](features/changes-and-drift.md): the staged changes, review, one confirmation, results and the differences from the saved configuration.
+- [Domains, mailboxes and aliases](features/mail-objects.md): staging mail objects.
+- [Antispam and logs](features/antispam-logs.md): spam settings, statistics and log views.
 - [Backup & update](features/backup-restore.md): encrypted management backups and the restore procedure.
+- [Mail queue](features/mail-queue.md): waiting, deferred, active and held messages, read-only.
 - [Dashboard metrics](features/dashboard-metrics.md): mail traffic, spam rate, quota usage and their time ranges.
 - [Time & number display](features/browser-locale.md): times and numbers follow your browser.
 - [Reverse proxy](configuration/reverse-proxy.md): HTTPS, trusted proxies and the origin check.
-- [DMS version declaration](configuration/dms-version.md): when changes to DMS are locked and how to unlock them.
+- [DMS version](configuration/dms-version.md): the DMS release the manager supports and when changes to DMS are locked.
 
 ## Quick start
 
-The release image is pulled from the registry. You need neither the source code nor a build token.
+The Compose file in `docker/` starts the image `docker.cirrio.de/dms-manager:0.2.0` and the pinned DMS image. To build
+the manager image yourself, see [Build the image](first-start.md#build-the-image).
 
 ```bash
 git clone https://github.com/Gill-Bates/dms-manager.git
@@ -48,7 +53,7 @@ docker compose up -d
     `docker compose up -d` starts the manager and the mail server container. You configure host name, domain,
     postmaster and TLS in the browser; the manager then writes the start files and DMS picks them up at its next
     restart. Until then `mailserver` shows as restarting, which is expected. See [First start](first-start.md).
-    The DMS version is part of the release, you do not declare it.
+    The DMS version is part of the release; you do not enter it.
 
 !!! danger "Keep the keys"
     On a new installation `dms-prepare` generates the session and backup key in `docker/manager/secrets`. Copy
@@ -56,7 +61,7 @@ docker compose up -d
     keys, see [Environment variables](configuration/environment.md#keys).
 
 The manager listens on `127.0.0.1:8000` of the Docker host. Open `http://127.0.0.1:8000/`, sign in as `admin` and
-change the initial password, which the manager prints once in its container log (`docker logs dms-manager`).
+change the initial password, which the manager prints in its container log until you change it (`docker logs dms-manager`).
 
 [First start](first-start.md){ .md-button .md-button--primary }
 [Reverse proxy](configuration/reverse-proxy.md){ .md-button }

@@ -17,16 +17,19 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
+from app.adapters import imap_quota
 from app.adapters.base import DmsAdapter
-from app.adapters.capability_matrix import CapabilityMatrix
-from app.adapters.contract import QueueReadingState
+from app.adapters.capability_matrix import CapabilityMatrix, Evidence
+from app.adapters.contract import QueueReadingState, ServiceObservation, ServiceRole, ServiceState
+from app.adapters.v17.definitions import CORE_SERVICES
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, DriftRepository, MetricSampleRepository
 from app.metrics.tsdb import TIER_RAW, MetricStore
 from app.schemas.capabilities import Capability
-from app.services.dms_views import DmsViewService, NotSupportedError
+from app.services.dms_views import DmsUnavailableError, DmsViewService, NotSupportedError
 from app.services.metrics import (
     HOURS_24,
     Delta,
@@ -36,8 +39,12 @@ from app.services.metrics import (
 )
 from app.services.metrics_sampler import SamplerOptions, available_capabilities
 from app.services.ports import Actor, PermissionChecker
+from app.services.quota_tile import (
+    REASON_NO_DETAIL,
+    REASON_NO_SOURCE,
+    quota_tile,
+)
 from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
-from app.services.quota_tile import quota_tile
 from app.services.quota_usage import QuotaUsageSource
 from app.services.staging import PERMISSION_VIEW, STATUS_IN_REVIEW, STATUS_STAGED
 from app.services.tiles import (
@@ -50,12 +57,119 @@ from app.services.tiles import (
     tile_status,
 )
 
-STATE_HEALTHY = "Healthy"
+STATE_HEALTHY = "healthy"
+STATE_PARTIAL = "partially_verified"
 STATE_DEGRADED = "degraded"
-STATE_UNKNOWN = "unknown"
+# A check result older than this is no current proof (cache TTL 10 s + a 15 s SMTP check + one slow refresh).
+SERVICE_STATUS_MAX_AGE = timedelta(seconds=120)
 _TRAFFIC_TILE = next(tile for tile in TILES if tile.id == "traffic-24h")
 _ACTIVE = "active"
-_INACTIVE = "inactive"
+
+REASON_KIND_NOT_SUPPORTED = "not_supported"
+REASON_KIND_UNAVAILABLE = "unavailable"
+REASON_KIND_UNREADABLE = "unreadable"
+REASON_KIND_LABELS = {
+    REASON_KIND_NOT_SUPPORTED: "Not supported by the current DMS Manager adapter",
+    REASON_KIND_UNAVAILABLE: "Unavailable",
+    REASON_KIND_UNREADABLE: "Unreadable",
+}
+# The quota source exists but is not set up or still loading; every other quota reason is a failed read.
+_QUOTA_UNAVAILABLE_REASONS = frozenset(
+    {REASON_NO_SOURCE, REASON_NO_DETAIL, imap_quota.REASON_LOADING, imap_quota.REASON_NOT_PROVISIONED}
+)
+
+
+class ServiceCondition(StrEnum):
+    ACTIVE = "active"
+    FAILED = "failed"
+    DISABLED = "disabled"
+    NOT_OBSERVABLE = "not_observable"
+    UNKNOWN = "unknown"
+
+
+CONDITION_LABELS = {
+    ServiceCondition.ACTIVE: "Active",
+    ServiceCondition.FAILED: "Failed",
+    ServiceCondition.DISABLED: "Disabled in the profile",
+    ServiceCondition.NOT_OBSERVABLE: "Not observable",
+    ServiceCondition.UNKNOWN: "Unknown",
+}
+SERVICE_DISPLAY = {"smtp": "SMTP (25)", "submission": "Submission (587)", "imap": "IMAPS (993)", "rspamd": "Rspamd"}
+_RSPAMD = "rspamd"
+
+
+def service_condition(item: ServiceState, now: datetime, *, force_stale: bool = False) -> tuple[ServiceCondition, bool]:
+    """The condition of one service and whether it rests on an outdated check (then it is only ``unknown``)."""
+    observation = item.observation
+    if observation is ServiceObservation.DISABLED:
+        return ServiceCondition.DISABLED, False
+    if observation is ServiceObservation.NOT_OBSERVABLE:
+        return ServiceCondition.NOT_OBSERVABLE, False
+    if observation is not ServiceObservation.CHECKED:
+        return ServiceCondition.UNKNOWN, False
+    if force_stale or item.checked_at is None or now - item.checked_at > SERVICE_STATUS_MAX_AGE:
+        return ServiceCondition.UNKNOWN, True
+    return (ServiceCondition.ACTIVE if item.state == _ACTIVE else ServiceCondition.FAILED), False
+
+
+def _service_entry(item: ServiceState, now: datetime, *, force_stale: bool) -> dict[str, Any]:
+    condition, stale = service_condition(item, now, force_stale=force_stale)
+    label = CONDITION_LABELS[condition]
+    if stale:
+        last = ServiceCondition.ACTIVE if item.state == _ACTIVE else ServiceCondition.FAILED
+        label = f"{CONDITION_LABELS[last]} (outdated)"
+    return {
+        "service": item.service,
+        "display": SERVICE_DISPLAY.get(item.service, item.service),
+        "state": item.state,
+        "condition": condition.value,
+        "label": label,
+        "role": item.role.value,
+        "checked_at": item.checked_at.isoformat() if item.checked_at else None,
+        "stale": stale,
+        "detail": item.detail,
+    }
+
+
+def overall_service_state(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Overall state from the core checks only: a fresh failure degrades, all confirmed is healthy, else partial.
+
+    Required are the core services that are not disabled. A stale, unknown or not observable result is neither
+    a confirmation nor a failure, so it keeps the state at partially verified.
+    """
+    required = [e for e in entries if e["role"] == ServiceRole.CORE.value and e["condition"] != "disabled"]
+    # A core service the adapter did not report at all is required but unconfirmed.
+    missing = sum(1 for name in CORE_SERVICES if all(e["service"] != name for e in entries))
+    confirmed = [e for e in required if e["condition"] == ServiceCondition.ACTIVE.value]
+    failed = [e for e in required if e["condition"] == ServiceCondition.FAILED.value]
+    if failed:
+        overall = STATE_DEGRADED
+    elif required and not missing and len(confirmed) == len(required):
+        overall = STATE_HEALTHY
+    else:
+        overall = STATE_PARTIAL
+    return {
+        "overall": overall,
+        "required": len(required) + missing,
+        "confirmed": len(confirmed),
+        "failed": len(failed),
+        "outdated": sum(1 for e in required if e["stale"]),
+    }
+
+
+def service_status_value(
+    services: list[ServiceState], now: datetime, *, stale_since: datetime | None = None
+) -> dict[str, Any]:
+    """The value of the service status tile; ``stale_since`` marks every result as outdated."""
+    entries = [_service_entry(item, now, force_stale=stale_since is not None) for item in services]
+    monitor = next((e for e in entries if e["service"] == _RSPAMD and e["role"] == ServiceRole.MONITORED), None)
+    return {
+        **overall_service_state(entries),
+        "readable": True,
+        "services": entries,
+        "monitor": monitor,
+        "stale_since": stale_since.isoformat() if stale_since else None,
+    }
 
 
 @dataclass(frozen=True)
@@ -70,6 +184,7 @@ class TileView:
     reason: str
     simulated: bool
     value: dict[str, Any] | None
+    reason_kind: str = ""
 
 
 @dataclass(frozen=True)
@@ -80,6 +195,14 @@ class DashboardDependencies:
     views: DmsViewService
     permissions: PermissionChecker
     quota_usage: QuotaUsageSource | None = None
+
+
+def traffic_total(deltas: list[Delta], expected_intervals: int) -> tuple[int | None, float]:
+    """Sum of the valid deltas and their share of ``expected_intervals`` (0..1); None without a valid one."""
+    values = [delta.value for delta in deltas if delta.value is not None]
+    if not values:
+        return None, 0.0
+    return sum(values), min(1.0, len(values) / max(1, expected_intervals))
 
 
 class DashboardService:
@@ -130,13 +253,35 @@ class DashboardService:
                 value=quota_value
                 if tile.id == QUOTA_TILE_ID
                 else (self._value(actor, tile) if states[tile.id].value_allowed else None),
+                reason_kind=self._reason_kind(tile, states[tile.id]),
             )
             for tile in TILES
         ]
 
+    def _unsupported(self, tile: TileDefinition) -> bool:
+        """The real adapter has no implementation for every capability of the tile; a missing source is not this."""
+        if self._adapter.simulated or not tile.capabilities:
+            return False
+        reader = getattr(self._adapter, "unsupported_capabilities", None)
+        unsupported = frozenset() if reader is None else reader()
+        capabilities = set(tile.capabilities)
+        not_feasible = all(self._evidence.get(c, Evidence.UNVERIFIED) is Evidence.NOT_FEASIBLE for c in capabilities)
+        return capabilities <= unsupported or not_feasible
+
+    def _reason_kind(self, tile: TileDefinition, status: TileStatus) -> str:
+        """Why a tile has no value: not implemented by the adapter, not available (yet), or a failed read."""
+        if status.state in {TileState.AVAILABLE, TileState.SIMULATED}:
+            return ""
+        if tile.id == QUOTA_TILE_ID:
+            unavailable = status.reason in _QUOTA_UNAVAILABLE_REASONS
+            return REASON_KIND_UNAVAILABLE if unavailable else REASON_KIND_UNREADABLE
+        return REASON_KIND_NOT_SUPPORTED if self._unsupported(tile) else REASON_KIND_UNAVAILABLE
+
     def _status(self, tile: TileDefinition, available: frozenset[Capability]) -> TileStatus:
         if not tile.capabilities:
             return tile_status(tile, self._evidence)
+        if self._unsupported(tile):
+            return TileStatus(tile.id, TileState.UNAVAILABLE, REASON_KIND_LABELS[REASON_KIND_NOT_SUPPORTED])
         if not self._adapter.simulated:
             live = hasattr(self._adapter, "read_live_counters") and bool(available & set(tile.capabilities))
             return tile_status(tile, self._evidence, live_sampling=live)
@@ -181,11 +326,17 @@ class DashboardService:
 
     def _mailbox_value(self, actor: Actor) -> dict[str, Any] | None:
         try:
-            mailboxes = self._views.mailboxes(actor).data
-            domains = self._views.domains(actor).data
+            mailbox_view = self._views.mailboxes(actor)
+            domain_view = self._views.domains(actor)
         except NotSupportedError:
             return None
-        return {"mailboxes": len(mailboxes), "domains": len(domains)}
+        mailboxes, domains = mailbox_view.data, domain_view.data
+        stale = mailbox_view.stale_since or domain_view.stale_since
+        return {
+            "mailboxes": len(mailboxes),
+            "domains": len(domains),
+            "stale_since": stale.isoformat() if stale else None,
+        }
 
     def _queue_value(self, actor: Actor) -> dict[str, Any]:
         """Counts only for a complete reading; unknown and unsupported carry none, so they are never 0."""
@@ -202,17 +353,12 @@ class DashboardService:
 
     def _service_value(self, actor: Actor) -> dict[str, Any] | None:
         try:
-            services = self._views.service_status(actor).data
+            view = self._views.service_status(actor)
         except NotSupportedError:
             return None
-        states = {service.state for service in services}
-        if _INACTIVE in states:
-            overall = STATE_DEGRADED
-        elif states == {_ACTIVE}:
-            overall = STATE_HEALTHY
-        else:
-            overall = STATE_UNKNOWN
-        return {"overall": overall, "services": [{"service": item.service, "state": item.state} for item in services]}
+        except DmsUnavailableError:
+            return {"overall": STATE_PARTIAL, "readable": False, "services": [], "monitor": None, "stale_since": None}
+        return service_status_value(view.data, self._clock(), stale_since=view.stale_since)
 
     def _deltas(self, metric: str, since: datetime, now: datetime) -> list[Delta]:
         if self._store is None:
@@ -222,27 +368,37 @@ class DashboardService:
             for point in self._store.query(metric, TIER_RAW, since, now)
         ]
 
-    def traffic_totals(self) -> tuple[int | None, int | None]:
-        """Inbound and outbound mail of the last 24 hours; None per direction without a single valid interval."""
+    def _expected_intervals(self) -> int:
+        return HOURS_24 * expected_per_hour(self._sampler_options.interval)
+
+    def traffic_totals(self) -> tuple[int | None, int | None, float]:
+        """Inbound and outbound mail of the last 24 hours plus the share of expected intervals that were valid.
+
+        A direction without a single valid interval is None; gaps never count as zero, so a sum with
+        coverage below 1 is a lower bound.
+        """
         if self._status(_TRAFFIC_TILE, available_capabilities(self._adapter.detect_capabilities())).state not in {
             TileState.AVAILABLE,
             TileState.SIMULATED,
         }:
-            return None, None
+            return None, None, 0.0
         now = self._clock()
         since = now - timedelta(hours=HOURS_24)
+        expected = self._expected_intervals()
         totals: list[int | None] = []
+        coverage = 1.0
         for metric in ("mail.inbound", "mail.outbound"):
-            values = [delta.value for delta in self._deltas(metric, since, now) if delta.value is not None]
-            totals.append(sum(values) if values else None)
-        return totals[0], totals[1]
+            total, share = traffic_total(self._deltas(metric, since, now), expected)
+            totals.append(total)
+            coverage = min(coverage, share)
+        return totals[0], totals[1], coverage
 
     def spam_value(self) -> dict[str, Any]:
         now = self._clock()
         since = now - timedelta(hours=HOURS_24)
         spam = self._deltas("spam.rejected_or_junk", since, now)
         scanned = self._deltas("spam.scanned", since, now)
-        expected = HOURS_24 * expected_per_hour(self._sampler_options.interval)
+        expected = self._expected_intervals()
         result = spam_rate(spam, scanned, expected_intervals=expected)
         return {
             "rate": result.rate,

@@ -1,17 +1,19 @@
 [project]
 name = "dms-manager"
-version = "0.2.0"
+version = "0.3.0"
 requires-python = ">=3.14"
 license = "Apache-2.0"
 # Runtime dependencies in fixed versions. Purpose and delimitation from the standard library: docs/licenses.md.
 dependencies = [
     "gillbates-logging",
     "gillbates-shutdown-handler",
-    "cryptography==50.0.2",
+    "gillbates-country-flags",
+    "gillbates-geoip",
+    "cryptography==51.0.0",
     "dnspython==2.9.2",
-    "fastapi==0.165.0",
+    "fastapi==0.165.1",
     "jinja2==3.1.6",
-    "passlib==1.9.5",
+    "passlib==1.9.6",
     "pydantic==2.14.4",
     "uvicorn==0.55.0",
 ]
@@ -19,17 +21,19 @@ dependencies = [
 # Development toolchain, pinned on purpose; none of it ships in the runtime image.
 dev = [
     "httpx2==2.17.0",
-    "hypothesis==6.170.26",
+    "hypothesis==6.170.27",
     "pytest==9.2.0",
     "pytest-xdist==3.8.0",
     "pyyaml==6.0.4",
     "ruff==0.17.6",
 ]
 docs = [
-    "zensical==0.1.4",
+    "zensical==0.1.5",
 ]
 # Same pin as the runtime dependency: the gate container installs only this group (`uv sync --only-group integration-gate`).
-integration-gate = ["passlib==1.9.5"]
+integration-gate = [
+    "passlib==1.9.6",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -116,3 +120,5 @@ line-ending = "lf"
 [tool.uv.sources]
 gillbates-logging = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/logging", rev = "gillbates-logging-v0.10.0" }
 gillbates-shutdown-handler = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/shutdown-handler", rev = "gillbates-shutdown-handler-v0.10.0" }
+gillbates-country-flags = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/country-flags", rev = "gillbates-country-flags-v0.1.0" }
+gillbates-geoip = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/geoip", rev = "gillbates-geoip-v0.10.0" }

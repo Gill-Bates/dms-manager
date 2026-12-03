@@ -111,8 +111,7 @@ def test_threads_sharing_one_ledger_lose_no_update(ledger, tmp_path):
 
 @pytest.mark.usefixtures("ledger")
 def test_processes_with_independent_ledgers_lose_no_accepted_update(tmp_path):
-    accepted, refused = manager_write.run_independent_writers(tmp_path, _NAME, tag="p", workers=_WORKERS, count=_COUNT)
+    accepted, _refused = manager_write.run_independent_writers(tmp_path, _NAME, tag="p", workers=_WORKERS, count=_COUNT)
     stored = {line for line in (tmp_path / _NAME).read_text(encoding="utf-8").splitlines() if line.startswith("p-")}
     assert stored == accepted
     assert len(accepted) == _WORKERS * _COUNT
-    assert refused >= 0

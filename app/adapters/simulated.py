@@ -54,13 +54,18 @@ from app.adapters.contract import (
     ExportBundle,
     ExportDeploymentParams,
     LogLines,
+    LogSourceState,
+    LogTail,
     NoParams,
     Params,
     QueueReading,
     QueueReadingState,
     QueueUnknownReason,
     ReadLogsParams,
+    ReadLogTailParams,
     ReadStateParams,
+    ServiceObservation,
+    ServiceRole,
     ServiceState,
     SetAliasParams,
     SetPasswordParams,
@@ -69,7 +74,13 @@ from app.adapters.contract import (
     VersionResult,
 )
 from app.adapters.formats.quotas import quota_bytes, quota_text
-from app.adapters.v17.definitions import SERVICE_ENV, STARTING_PROPOSAL_ENV
+from app.adapters.v17.definitions import (
+    CORE_SERVICES,
+    MONITORED_SERVICES,
+    SERVICE_ENV,
+    SERVICE_NAMES,
+    STARTING_PROPOSAL_ENV,
+)
 from app.schemas.capabilities import Capability
 from app.schemas.domain import (
     Alias,
@@ -78,11 +89,12 @@ from app.schemas.domain import (
     DkimStatus,
     Domain,
     Mailbox,
-    ObservationState,
     Quota,
     SettingScalar,
     SettingValue,
     alias_kind_of,
+    known_setting,
+    unknown_setting,
 )
 from app.settings.registry import (
     KEY_ALIAS_TARGETS,
@@ -156,6 +168,8 @@ class SimulatedState:
     env: dict[str, str] = field(default_factory=lambda: dict(STARTING_PROPOSAL_ENV))
     running_env: dict[str, str] = field(default_factory=lambda: dict(STARTING_PROPOSAL_ENV))
     operational: dict[str, str] = field(default_factory=dict)
+    # When the simulated service states were checked; None means now (the browser suite sets it to age them).
+    service_checked_at: datetime | None = None
     mailboxes: dict[str, dict[str, Any]] = field(default_factory=dict)
     aliases: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     logs: dict[str, list[str]] = field(default_factory=dict)
@@ -181,9 +195,12 @@ class SimulatedState:
                 "configuration": self.configuration(),
                 "running_env": self.running_env,
                 "operational": self.operational,
+                "service_checked_at": self.service_checked_at,
                 "logs": self.logs,
                 "counters": self.counters,
                 "exports": self.exports,
+                "queue": self.queue,
+                "queue_age_seconds": self.queue_age_seconds,
             }
         )
 
@@ -217,17 +234,6 @@ _ENCODERS: dict[str, Callable[[dict[str, str], SettingScalar], DmsRepr]] = {
 }
 
 
-def _location(key: str, template: str, placeholders: Mapping[str, str]) -> tuple[str, str] | None:
-    """The (target, name) at which a key's representation lives; None when it has none."""
-    service = _SERVICE_KEY.fullmatch(key)
-    if service and service.group(1) in SERVICE_ENV:
-        return TARGET_ENV, SERVICE_ENV[service.group(1)]
-    if key in SETTING_ENV:
-        return TARGET_ENV, SETTING_ENV[key]
-    slot = _FILE_SLOTS.get(template)
-    return None if slot is None else (slot[0], placeholders[slot[1]])
-
-
 _FILE_SLOTS = {
     KEY_MAILBOX_QUOTA: (TARGET_QUOTAS, "address"),
     KEY_MAILBOX_EXISTS: (TARGET_ACCOUNTS, "address"),
@@ -236,12 +242,21 @@ _FILE_SLOTS = {
 }
 
 
-def _known(key: str, value: SettingScalar) -> SettingValue:
-    return SettingValue(key=key, state=ObservationState.KNOWN, value=value)
+def _env_variable(key: str) -> str | None:
+    """The DMS environment variable that carries a setting; None for a setting stored in a file."""
+    service = _SERVICE_KEY.fullmatch(key)
+    if service and service.group(1) in SERVICE_ENV:
+        return SERVICE_ENV[service.group(1)]
+    return SETTING_ENV.get(key)
 
 
-def _unknown(key: str) -> SettingValue:
-    return SettingValue(key=key, state=ObservationState.UNKNOWN)
+def _location(key: str, template: str, placeholders: Mapping[str, str]) -> tuple[str, str] | None:
+    """The (target, name) at which a key's representation lives; None when it has none."""
+    variable = _env_variable(key)
+    if variable is not None:
+        return TARGET_ENV, variable
+    slot = _FILE_SLOTS.get(template)
+    return None if slot is None else (slot[0], placeholders[slot[1]])
 
 
 @dataclass(frozen=True)
@@ -315,11 +330,9 @@ class SimulatedDmsAdapter:
     def to_dms(self, key: str, value: object) -> DmsRepr:
         definition, placeholders = self._registry.lookup(key)
         checked = definition.validate_value(value)
-        service = _SERVICE_KEY.fullmatch(key)
-        if service and service.group(1) in SERVICE_ENV:
-            return _env(SERVICE_ENV[service.group(1)], checked)
-        if key in SETTING_ENV:
-            return _env(SETTING_ENV[key], checked)
+        variable = _env_variable(key)
+        if variable is not None:
+            return _env(variable, checked)
         encoder = _ENCODERS.get(definition.key)
         if encoder is None:
             raise NotTranslatableError(key, "no native representation is proven or simulated")
@@ -330,17 +343,17 @@ class SimulatedDmsAdapter:
         template = definition.key
         text = representation.value
         if (representation.target, representation.name) != _location(key, template, placeholders):
-            return _unknown(key)
+            return unknown_setting(key)
         if representation.target == TARGET_ENV:
-            return _known(key, text == "1") if text in {"0", "1"} else _unknown(key)
+            return known_setting(key, text == "1") if text in {"0", "1"} else unknown_setting(key)
         if template == KEY_MAILBOX_QUOTA:
             limit = quota_bytes(text)
-            return _unknown(key) if limit is None else _known(key, limit)
+            return unknown_setting(key) if limit is None else known_setting(key, limit)
         if template == KEY_MAILBOX_EXISTS and text in {_PRESENT, _ABSENT}:
-            return _known(key, text == _PRESENT)
+            return known_setting(key, text == _PRESENT)
         if template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
-            return _known(key, text.split(" ") if text else [])
-        return _unknown(key)
+            return known_setting(key, text.split(" ") if text else [])
+        return unknown_setting(key)
 
     def run_operation(self, call: OperationCall) -> OperationResult:
         return self._executor.run(call)
@@ -402,23 +415,23 @@ class SimulatedDmsAdapter:
     def _read_one(self, key: str) -> SettingValue:
         definition, placeholders = self._registry.lookup(key)
         if not definition.readable_actual:
-            return _unknown(key)
+            return unknown_setting(key)
         reader = self._readers().get(definition.key)
         if reader is not None:
             return reader(key, placeholders)
         variable = SETTING_ENV.get(key)
         if variable is None or variable not in self.state.env:
-            return _unknown(key)
+            return unknown_setting(key)
         return self.from_dms(key, DmsRepr(target=TARGET_ENV, name=variable, value=self.state.env[variable]))
 
     def _readers(self) -> dict[str, Callable[[str, dict[str, str]], SettingValue]]:
         return {
-            KEY_MAILBOX_EXISTS: lambda key, ph: _known(key, ph["address"] in self.state.mailboxes),
+            KEY_MAILBOX_EXISTS: lambda key, ph: known_setting(key, ph["address"] in self.state.mailboxes),
             KEY_MAILBOX_QUOTA: self._read_quota,
-            KEY_ALIAS_TARGETS: lambda key, ph: _known(
+            KEY_ALIAS_TARGETS: lambda key, ph: known_setting(
                 key, list(self.state.aliases.get((alias_kind_of(ph["alias"]).value, ph["alias"]), []))
             ),
-            KEY_REGEX_ALIAS_TARGETS: lambda key, ph: _known(
+            KEY_REGEX_ALIAS_TARGETS: lambda key, ph: known_setting(
                 key, list(self.state.aliases.get((AliasKind.REGEX.value, ph["pattern"]), []))
             ),
         }
@@ -426,7 +439,7 @@ class SimulatedDmsAdapter:
     def _read_quota(self, key: str, placeholders: dict[str, str]) -> SettingValue:
         entry = self.state.mailboxes.get(placeholders["address"])
         if entry is None:
-            return _unknown(key)
+            return unknown_setting(key)
         text = quota_text(entry["quota_bytes"] or 0)
         return self.from_dms(key, DmsRepr(target=TARGET_QUOTAS, name=placeholders["address"], value=text))
 
@@ -454,6 +467,7 @@ class SimulatedDmsAdapter:
             "read-dkim-status": bind(DomainParams, self._read_dkim_status),
             "read-spam-statistics": bind(NoParams, self._read_spam_statistics),
             "read-logs": bind(ReadLogsParams, self._read_logs),
+            "read-log-tail": bind(ReadLogTailParams, self._read_log_tail),
             "list-queue": bind(NoParams, self._list_queue),
             "read-deployment-state": bind(NoParams, self._read_deployment_state),
             "create-mailbox": bind(CreateMailboxParams, self._create_mailbox),
@@ -493,11 +507,30 @@ class SimulatedDmsAdapter:
     def _detect_capabilities(self, _params: NoParams) -> list[CapabilityState]:
         return [CapabilityState(capability=c, state=state.value) for c, state in self._capabilities.items()]
 
+    def unsupported_capabilities(self) -> frozenset[Capability]:
+        return frozenset()
+
     def _read_service_status(self, _params: NoParams) -> list[ServiceState]:
         with self._lock:
-            return [
-                ServiceState(service=name, state=self.state.operational.get(name, "unknown")) for name in SERVICE_ENV
-            ]
+            checked_at = self.state.service_checked_at or datetime.now(UTC)
+            states = []
+            for name in SERVICE_NAMES:
+                variable = SERVICE_ENV.get(name)
+                disabled = variable is not None and self.state.running_env.get(variable) == "0"
+                role = (
+                    ServiceRole.CORE
+                    if name in CORE_SERVICES
+                    else ServiceRole.MONITORED
+                    if name in MONITORED_SERVICES
+                    else ServiceRole.OTHER
+                )
+                state = self.state.operational.get(name, "unknown")
+                observation = ServiceObservation.DISABLED if disabled else None
+                stamp = None if state == "unknown" else checked_at
+                states.append(
+                    ServiceState(service=name, state=state, role=role, observation=observation, checked_at=stamp)
+                )
+            return states
 
     def _read_state_operation(self, params: ReadStateParams) -> list[SettingValue]:
         return list(self.read_state(params.keys).values())
@@ -539,18 +572,39 @@ class SimulatedDmsAdapter:
         with self._lock:
             return LogLines(lines=list(self.state.logs.get(params.category, []))[-params.max_lines :])
 
+    def _read_log_tail(self, params: ReadLogTailParams) -> LogTail:
+        with self._lock:
+            lines = list(self.state.logs.get(params.category, []))
+        start = int(params.position) if params.position and params.position.isdecimal() else None
+        if start is None:
+            return LogTail(source=LogSourceState.READABLE, lines=[], position=str(len(lines)))
+        if start > len(lines):
+            return LogTail(
+                source=LogSourceState.READABLE,
+                lines=lines[-params.max_lines :],
+                position=str(len(lines)),
+                restarted=True,
+            )
+        fresh = lines[start:]
+        return LogTail(
+            source=LogSourceState.READABLE,
+            lines=fresh[-params.max_lines :],
+            position=str(len(lines)),
+            gap=len(fresh) > params.max_lines,
+        )
+
     def _read_deployment_state(self, _params: NoParams) -> list[SettingValue]:
         keys = {f"services.{service}.enabled": variable for service, variable in SERVICE_ENV.items()}
         keys.update(SETTING_ENV)
         with self._lock:
             values = [self._running_value(key, variable) for key, variable in keys.items()]
-        values.append(_unknown("dkim.signing.engine"))
+        values.append(unknown_setting("dkim.signing.engine"))
         return values
 
     def _running_value(self, key: str, variable: str) -> SettingValue:
         running = self.state.running_env.get(variable)
         if running is None:
-            return _unknown(key)
+            return unknown_setting(key)
         return self.from_dms(key, DmsRepr(target=TARGET_ENV, name=variable, value=running))
 
     def _create_mailbox(self, params: CreateMailboxParams) -> Acknowledged:

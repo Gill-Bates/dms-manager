@@ -18,18 +18,25 @@
   <link rel="stylesheet" href="/static/css/layout.css">
   <link rel="stylesheet" href="/static/css/components.css">
   <link rel="stylesheet" href="/static/css/utilities.css">
+  <link rel="stylesheet" href="/static/css/ip-enrichment.css">
   {% block styles %}{% endblock %}
   <script src="/static/js/theme.js"></script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
   <a class="u-visually-hidden" href="#main-content">Skip to content</a>
+  <section class="ui-toast-region" aria-label="Notifications">
+    <div class="ui-toast-stack" role="status" aria-live="polite" data-toast-status></div>
+    <div class="ui-toast-stack" aria-live="assertive" data-toast-alert></div>
+  </section>
   {% block shell %}<div class="app-shell">
     <aside class="app-sidebar" aria-label="Sidebar" tabindex="-1">
       <a class="app-brand" href="/ui/dashboard">
         <span class="app-brand-mark" aria-hidden="true">D</span>
         <span>DMS Manager<span class="u-visually-hidden"> – Home</span></span>
       </a>
-      <button class="ui-button app-nav-toggle" type="button" aria-expanded="true" aria-controls="main-nav" data-nav-toggle hidden>Navigation</button>
+      <div class="app-header-actions" data-header-actions>
+        <button class="app-nav-toggle" type="button" aria-expanded="true" aria-controls="main-nav" data-nav-toggle hidden><span class="material-icons" aria-hidden="true">menu</span><span class="app-nav-toggle-label">Navigation</span></button>
+      </div>
       {% block navigation %}{% endblock %}
       {% block sidebar_footer %}{% endblock %}
     </aside>
@@ -38,7 +45,7 @@
         <div class="app-topbar-meta">
           {% block topbar %}{% endblock %}
           {{ ui.theme_toggle() }}
-          {% if user %}<button class="ui-button ui-button-ghost" type="button" data-logout hx-post="/ui/logout" hx-swap="none"><span class="material-icons" aria-hidden="true">logout</span><span>Logout</span></button>{% endif %}
+          {% if user %}<button class="ui-button ui-button-ghost" type="button" data-logout hx-post="/ui/logout" hx-swap="none"><span class="material-icons" aria-hidden="true">logout</span><span class="app-logout-label">Logout</span></button>{% endif %}
           <p class="live-status ui-status ui-status-neutral" id="live-status" role="status" hidden></p>
         </div>
       </header>
@@ -51,8 +58,11 @@
   </div>
   {% if user %}
   <footer class="app-footer">
-    <span>DMS Manager v{{ app_version }} (<span class="app-footer-build">{{ build_hash }}</span>) &middot;
-      &copy;&nbsp;{{ copyright_year }}&nbsp;Gill-Bates &middot; <a href="https://github.com/Gill-Bates/dms-manager"
+    <span class="app-footer-line">
+      <span class="app-footer-product">DMS Manager v{{ app_version }}</span>
+      <span class="app-footer-meta">(<span class="app-footer-build">#{{ build_hash }}</span>)</span>
+      <span class="app-footer-extra">&middot; &copy;&nbsp;{{ copyright_year }}&nbsp;Gill-Bates &middot;</span>
+      <a href="https://github.com/Gill-Bates/dms-manager"
         target="_blank" rel="noopener noreferrer" class="app-footer-link"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" class="app-footer-link-icon" aria-hidden="true"><path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>GitHub<span class="u-visually-hidden"> (opens in a new tab)</span></a></span>
   </footer>
   {% endif %}{% endblock %}
@@ -61,7 +71,9 @@
   <script src="/static/js/locale-format.js"></script>
   <script src="/static/js/ui-tabs.js"></script>
   {% if user %}<script src="/static/js/live.js"></script>{% endif %}
+  <script src="/static/js/toast.js"></script>
   <script src="/static/js/ui.js"></script>
+  {% if user %}<script src="/static/js/ip-enrichment.js"></script>{% endif %}
   <script src="/static/js/focus-restore.js"></script>
   {% block scripts %}{% endblock %}
 </body>

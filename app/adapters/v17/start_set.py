@@ -27,11 +27,13 @@ START_VALUE_DIR = "start"
 DMS_MANAGED_MOUNT = f"{SHIPPED_RELEASE.config_root}/managed"
 TLS_MOUNT = "/etc/dms-certs"
 SSL_TYPE_MANUAL = "manual"
+DMS_TIMEZONE = "Etc/UTC"
 _HOSTNAME_VARIABLE = "OVERRIDE_HOSTNAME"
 _TLS_VARIABLES = ("SSL_CERT_PATH", "SSL_KEY_PATH")
 ALLOWED_VARIABLES = frozenset(STARTING_PROPOSAL_ENV) | {
     "SSL_TYPE",
     "POSTMASTER_ADDRESS",
+    "TZ",
     _HOSTNAME_VARIABLE,
     *_TLS_VARIABLES,
 }
@@ -43,7 +45,7 @@ def v17_start_settings(
     *, ssl_type: str, tls_dir: str = TLS_MOUNT, postmaster: str, hostname: str | None = None
 ) -> dict[str, str]:
     """TLS, postmaster, the hostname DMS announces and the function profile of the starting proposal."""
-    settings = {**STARTING_PROPOSAL_ENV, "SSL_TYPE": ssl_type, "POSTMASTER_ADDRESS": postmaster}
+    settings = {**STARTING_PROPOSAL_ENV, "SSL_TYPE": ssl_type, "POSTMASTER_ADDRESS": postmaster, "TZ": DMS_TIMEZONE}
     if hostname is not None:
         settings[_HOSTNAME_VARIABLE] = hostname
     if ssl_type == SSL_TYPE_MANUAL:
@@ -60,6 +62,9 @@ def render_start_set(settings: Mapping[str, str]) -> str:
             raise ValueError(message)
         if not _VALUE.fullmatch(value):
             message = f"start set value of {name} holds characters that are not allowed"
+            raise ValueError(message)
+        if name == "TZ" and value != DMS_TIMEZONE:
+            message = f"start set TZ must be {DMS_TIMEZONE}"
             raise ValueError(message)
     return "".join(f"{name}={settings[name]}\n" for name in sorted(settings))
 
@@ -113,6 +118,9 @@ def render_value_files(settings: Mapping[str, str]) -> dict[str, str]:
     last one to appear; a half-written set then never starts DMS.
     """
     render_start_set(settings)
+    if settings.get("TZ") != DMS_TIMEZONE:
+        message = f"start set TZ must be {DMS_TIMEZONE}"
+        raise ValueError(message)
     names = sorted(name for name in settings if name != _HOSTNAME_VARIABLE)
     if _HOSTNAME_VARIABLE in settings:
         names.append(_HOSTNAME_VARIABLE)

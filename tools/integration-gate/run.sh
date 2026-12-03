@@ -8,6 +8,8 @@
 
 DEPENDENCIES=(docker setsid mount umount findmnt)
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=tools/integration-gate/resolve-digest.sh
+source "$SCRIPT_DIR/resolve-digest.sh"
 COMPOSE=()
 CHILD_PID=""
 ADMIN_PID=""
@@ -220,16 +222,6 @@ function prepare_host_dir() {
     findmnt --mountpoint "$HOST_DIR/managed" >/dev/null || rm -rf "$HOST_DIR"
     HOST_DIR=""
     return 1
-}
-# A version is supported only together with its reviewed image digest.
-function resolve_digest() {
-    case "$1" in
-    17.0.0) printf 'sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2\n' ;;
-    *)
-        printf "Error: no pinned digest for DMS version '%s'\n" "$1" >&2
-        return 1
-        ;;
-    esac
 }
 
 # Runs in the background so that a trapped signal is handled while the step is still running.

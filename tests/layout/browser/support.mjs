@@ -80,8 +80,7 @@ export const VIEWS = [
 	["Antispam", "/ui/antispam"],
 	["Mail queue", "/ui/queue"],
 	["Logs", "/ui/logs"],
-	["Configuration Review", "/ui/changes"],
-	["Configuration Drift", "/ui/drift"],
+	["Changes", "/ui/changes"],
 	["System", "/ui/system"],
 	["System → Services", "/ui/system/services"],
 	["Administration", "/ui/administration"],
@@ -138,8 +137,17 @@ export async function setTheme(page, theme) {
 /** Waits until no finite animation or transition of the page is running, so a measurement never samples a fade or colour transition. */
 export async function animationsSettled(page) {
 	await expect
-		.poll(() => page.evaluate(() => document.getAnimations().filter((animation) => animation.playState === "running" && Number.isFinite(animation.effect?.getComputedTiming().endTime)).length), { message: "animations still running" })
-		.toBe(0);
+		.poll(
+			() =>
+				page.evaluate(() =>
+					document
+						.getAnimations()
+						.filter((animation) => animation.playState === "running" && Number.isFinite(animation.effect?.getComputedTiming().endTime))
+						.map((animation) => `${animation.animationName ?? animation.transitionProperty ?? "animation"} on ${animation.effect?.target?.tagName?.toLowerCase()}.${animation.effect?.target?.className}`),
+				),
+			{ message: "animations still running" },
+		)
+		.toEqual([]);
 	// Two frames let style and layout settle after the last animation ended.
 	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 }
@@ -249,4 +257,49 @@ export async function resetDashboardLayout(page) {
 /** The value cell of one line in a core card of the dashboard overview. */
 export function overviewValue(page, card, label) {
 	return page.locator(`#card-${card} .overview-line`).filter({ has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd");
+}
+
+const LIVE_HINTS = ["dashboard.changed", "queue.changed", "changes.pending", "drift.changed", "apply.progress", "logs.changed", "onboarding.activation"];
+const watchedLive = new WeakSet();
+/** Tracks, from every page load on, the XHRs in flight and the live hints whose coalesced refresh (live.js) has not fired yet. */
+async function watchLiveRefresh(page) {
+	if (watchedLive.has(page)) return;
+	watchedLive.add(page);
+	await page.addInitScript((hints) => {
+		const state = { inflight: 0, hints: new Set() };
+		window.__liveRefresh = state;
+		const names = new Map(hints.map((type) => [`dms-${type.replace(/\./g, "-")}`, type]));
+		for (const name of names.keys()) document.addEventListener(name, () => state.hints.clear(), true);
+		const listen = EventSource.prototype.addEventListener;
+		EventSource.prototype.addEventListener = function watched(type, handler, options) {
+			if (!hints.includes(type) || typeof handler !== "function") return listen.call(this, type, handler, options);
+			return listen.call(this, type, (event) => {
+				state.hints.add(type);
+				return handler.call(this, event);
+			}, options);
+		};
+		const send = XMLHttpRequest.prototype.send;
+		XMLHttpRequest.prototype.send = function counted(...args) {
+			state.inflight += 1;
+			this.addEventListener("loadend", () => { state.inflight -= 1; });
+			return send.apply(this, args);
+		};
+	}, LIVE_HINTS);
+}
+/**
+ * Waits until the page runs no XHR and no received live hint is still waiting for its coalesced refresh. A navigation before that
+ * aborts the refresh, which WebKit reports as a page error (the timer fires between beforeunload and pagehide).
+ */
+export async function settled(page) {
+	if (page.url() === "about:blank" || !watchedLive.has(page)) return;
+	await page.waitForFunction(() => {
+		const state = window.__liveRefresh;
+		return !state || (state.inflight === 0 && state.hints.size === 0);
+	});
+}
+/** `page.goto` that first lets the running live refreshes of the current page finish. */
+export async function visit(page, url, options) {
+	await watchLiveRefresh(page);
+	await settled(page);
+	return page.goto(url, options);
 }

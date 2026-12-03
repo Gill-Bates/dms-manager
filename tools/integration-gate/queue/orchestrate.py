@@ -58,7 +58,7 @@ READER_FLAGS = (
     "-e", f"DMS_MANAGER_SHOWQ_SOCKET={SOCKET_PATH}",
     "--mount", f"type=bind,src={ROOT},dst=/app,readonly",
 )  # fmt: skip
-COMPOSE_FILES = ("docker-compose.yml", "docker-compose-dev.yml", "docker-compose-dev-local.yml")
+COMPOSE_FILES = ("docker-compose.yml", "docker-compose-dev.yml")
 STEP_TIMEOUT = 60
 POLL_SECONDS = 1.0
 MANAGER_UID, POSTDROP = 10001, 106
@@ -143,10 +143,6 @@ def read_once(**options) -> dict[str, object]:
     return json.loads(lines[-1])
 
 
-def sidecar() -> dict[str, object]:
-    return read_once()
-
-
 def start_watcher() -> str:
     name = f"{PROJECT}-watch"
     result = run(
@@ -199,7 +195,10 @@ def counts(state: dict[str, object]) -> dict[str, int] | None:
 
 
 def wait_state(
-    description: str, predicate: Callable[[dict[str, object]], bool], timeout: float = 120, reader=sidecar
+    description: str,
+    predicate: Callable[[dict[str, object]], bool],
+    timeout: float = 120,
+    reader: Callable[[], dict[str, object]] = read_once,
 ) -> dict[str, object]:
     deadline, last = time.monotonic() + timeout, "no reading"
     while time.monotonic() < deadline:
@@ -230,8 +229,8 @@ def record(point: str, name: str, passed: bool, detail: str) -> None:
     log(f"{'PASS' if passed else 'FAIL'} [{point}] {name}: {detail}")
 
 
-def check(point: str, name: str):
-    """Run one proof step; an AssertionError message carries counts only, other errors only their class."""
+def check(point: str, name: str) -> Callable[[Callable[[], str]], Callable[[], None]]:
+    """Run one proof step; a ProofError message carries counts only, other errors only their class."""
 
     def decorate(function: Callable[[], str]) -> Callable[[], None]:
         def wrapper() -> None:
@@ -328,7 +327,7 @@ def check_empty() -> str:
 
 @check("1", "0 is not Unknown: both are distinct, structurally different readings")
 def check_zero_vs_unknown() -> str:
-    zero, unknown = sidecar(), read_once(mount=None)
+    zero, unknown = read_once(), read_once(mount=None)
     require(zero["state"] == "ok" and "reason" not in zero, "zero reading malformed")
     require(
         unknown["state"] == "unknown" and not set(COUNT_KEYS) & set(unknown),
@@ -398,7 +397,7 @@ def check_delivery() -> str:
         if time.monotonic() - last_flush > FLUSH_SECONDS:
             dms("postqueue", "-f")
             last_flush = time.monotonic()
-        state = sidecar()
+        state = read_once()
         if counts(state) is not None and counts(state)["total"] == start["total"] and matches_disk(state):
             delivered = sink_delivered()
             require(delivered == 1, f"peer delivered count {delivered}")
@@ -588,7 +587,11 @@ def check_no_manipulation() -> str:
 )
 def check_compose_rights() -> str:
     notes = []
-    for name in COMPOSE_FILES[:2]:
+    for name in COMPOSE_FILES:
+        if not (REPO / "docker" / name).exists() and name != COMPOSE_FILES[0]:
+            # The dev stack is Git-ignored; its absence is an evidence gap, not a pass.
+            notes.append(f"{name} absent, not compared")
+            continue
         services = yaml.safe_load((REPO / "docker" / name).read_text(encoding="utf-8"))["services"]
         manager = services["manager"]
         require(manager.get("group_add") == [POSTDROP_GID], f"{name}: group_add {manager.get('group_add')}")
@@ -601,7 +604,7 @@ def check_compose_rights() -> str:
         require(not any("docker.sock" in v for v in volumes), f"{name}: docker socket")
         others = [n for n, s in services.items() if n != "manager" and ("group_add" in s or Q_DIR in str(s))]
         require(not others, f"{name}: queue access on {others}")
-        require(len(services) == len({"manager", "mailserver", "dms-prepare"}), f"{name}: services")
+        require(set(services) == {"manager", "mailserver", "dms-prepare"}, f"{name}: services {sorted(services)}")
         notes.append(name)
     return "as designed: " + ", ".join(notes)
 

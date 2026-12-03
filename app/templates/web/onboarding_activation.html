@@ -9,7 +9,6 @@
     </div>
     <p class="text-muted" data-activation-summary>{% if activation_started %}Setting up your mail server. Checks run automatically.{% else %}The setup input is confirmed, but the configuration is not written yet.{% endif %}</p>
   </header>
-  {{ ui.notice(notice) }}
   {% if login_needed %}
   <section class="ui-card ui-card-compact" aria-labelledby="login-prompt-heading" data-login-prompt>
     <h3 class="ui-card-title" id="login-prompt-heading">Final authentication check</h3>
@@ -43,6 +42,7 @@
   <div class="ui-notification ui-notification-warning" data-activation-connection hidden>
     <strong class="ui-notification-title">Status unavailable</strong>
     <span class="ui-notification-text" data-connection-text></span>
+    <button type="button" class="btn btn-secondary" data-activation-reload hidden>Reload status</button>
   </div>
   <div class="ui-notification ui-notification-error activation-error" role="alert" data-activation-failure hidden>
     <strong class="ui-notification-title" data-error-cause></strong>

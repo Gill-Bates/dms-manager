@@ -6,8 +6,9 @@
 
 """Narrow interfaces the services need from the Auth_Module and the Audit_Log.
 
-The real Auth_Module and Audit_Log (Task 10) bind these protocols; until then tests use doubles. The
-interfaces carry only what a service needs: a permission check by name and the append of an audit event.
+The Auth_Module and the Audit_Log implement these protocols and the service container binds them; tests
+use doubles. The interfaces carry only what a service needs: a permission check by name and the append of
+an audit event.
 """
 
 from __future__ import annotations

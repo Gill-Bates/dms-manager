@@ -35,6 +35,7 @@ from app.services.diagnostics import (
     DiagnosticsOptions,
     DiagnosticsService,
     DnsExpectations,
+    TlsEndpoint,
     default_endpoints,
     evaluate_dkim,
     evaluate_dmarc,
@@ -123,8 +124,8 @@ def by_record(report) -> dict:
     return {item.record: item for item in report.items}
 
 
-def check_dns(service, expectations=None, *, actor=ADMIN, confirmed=True):
-    return service.check_dns(actor, DOMAIN, expectations, confirmed=confirmed)
+def check_dns(service, expectations=None, *, actor=ADMIN):
+    return service.check_dns(actor, DOMAIN, expectations)
 
 
 EXPECTED = DnsExpectations(
@@ -254,22 +255,12 @@ def test_permission_is_checked_first_and_nothing_runs_or_is_audited_without_it()
     assert audit.events == []
 
 
-def test_confirmation_is_required_before_anything_runs():
-    resolver = full_dns()
-    service, audit = build(resolver)
-    with pytest.raises(DiagnosticsError) as raised:
-        check_dns(service, confirmed=False)
-    assert raised.value.code == "confirmation_required"
-    assert resolver.timeouts == []
-    assert audit.events == []
-
-
 @pytest.mark.parametrize("domain", ["", "exa mple.org", "-bad.org", "a..b", "x" * 64 + ".org", "example.org/../x"])
 def test_invalid_domain_names_are_rejected_before_any_query(domain):
     resolver = StubResolver()
     service, _ = build(resolver)
     with pytest.raises(DiagnosticsError) as raised:
-        service.check_dns(ADMIN, domain, confirmed=True)
+        service.check_dns(ADMIN, domain)
     assert raised.value.code == "invalid_domain"
     assert resolver.timeouts == []
 
@@ -300,7 +291,7 @@ def certificate(names=("mail.example.org",), *, valid_days=30, started_days=-1) 
 def tls(answers):
     probe = StubProbe(answers)
     service, audit = build(probe=probe)
-    report = service.check_tls(ADMIN, DOMAIN, default_endpoints("mail.example.org"), confirmed=True)
+    report = service.check_tls(ADMIN, DOMAIN, default_endpoints("mail.example.org"))
     return report, probe, audit
 
 
@@ -340,15 +331,13 @@ def test_tls_timeout_and_refused_connection_are_reported_per_endpoint_and_audite
     assert audit.events[0].result == "partial"
 
 
-def test_tls_check_needs_permission_confirmation_and_an_endpoint():
+def test_tls_check_needs_permission_and_an_endpoint():
     probe = StubProbe({})
     service, _ = build(probe=probe)
     with pytest.raises(PermissionDeniedError):
-        service.check_tls(Actor("nobody"), DOMAIN, default_endpoints("mail.example.org"), confirmed=True)
+        service.check_tls(Actor("nobody"), DOMAIN, default_endpoints("mail.example.org"))
     with pytest.raises(DiagnosticsError):
-        service.check_tls(ADMIN, DOMAIN, default_endpoints("mail.example.org"), confirmed=False)
-    with pytest.raises(DiagnosticsError):
-        service.check_tls(ADMIN, DOMAIN, [], confirmed=True)
+        service.check_tls(ADMIN, DOMAIN, [])
     assert probe.calls == []
 
 
@@ -491,7 +480,7 @@ def test_a_tls_probe_that_never_answers_is_a_timeout_item_within_the_deadline() 
     service, audit = build(probe=HangingProbe(), options=DiagnosticsOptions(timeout=0.2, now=lambda: NOW))
     started = time.monotonic()
     try:
-        report = service.check_tls(ADMIN, DOMAIN, default_endpoints("mail.example.org"), confirmed=True)
+        report = service.check_tls(ADMIN, DOMAIN, default_endpoints("mail.example.org"))
     finally:
         release.set()
     assert time.monotonic() - started < DEADLINE_BOUND
@@ -535,3 +524,56 @@ def test_blocked_name_resolutions_hold_a_bounded_number_of_threads(monkeypatch: 
         release.set()
     assert slots.acquire(timeout=5)
     slots.release()
+
+
+WORKER_LIMIT = 4
+
+
+def endpoints_of(count: int) -> list[TlsEndpoint]:
+    return [TlsEndpoint(f"s{index}", "mail.example.org", 1000 + index, TlsMode.IMPLICIT) for index in range(count)]
+
+
+def test_an_oversized_endpoint_list_is_rejected_before_any_probe():
+    probe = StubProbe({})
+    service, audit = build(probe=probe)
+    with pytest.raises(DiagnosticsError) as raised:
+        service.check_tls(ADMIN, DOMAIN, endpoints_of(9))
+    assert raised.value.code == "too_many_endpoints"
+    assert probe.calls == [] and audit.events == []
+
+
+class BlockingProbe:
+    def __init__(self):
+        self.release = threading.Event()
+        self.started = 0
+
+    def fetch(self, *_):
+        self.started += 1
+        self.release.wait(10)
+        return certificate()
+
+
+def test_blocked_probes_keep_their_slots_so_repeated_requests_cannot_pile_up_threads():
+    probe = BlockingProbe()
+    service, _ = build(probe=probe, options=DiagnosticsOptions(timeout=0.05, now=lambda: NOW))
+    try:
+        report = service.check_tls(ADMIN, DOMAIN, endpoints_of(8))
+        assert {item.status for item in report.items} == {CheckStatus.TIMEOUT}
+        with pytest.raises(DiagnosticsError) as raised:
+            service.check_tls(ADMIN, DOMAIN, endpoints_of(5))
+        assert raised.value.code == "busy"
+        assert probe.started <= WORKER_LIMIT
+    finally:
+        probe.release.set()
+
+
+def test_an_unexpected_worker_exception_propagates_and_frees_the_slots():
+    class Exploding:
+        def fetch(self, *_):
+            raise RuntimeError("boom")
+
+    service, audit = build(probe=Exploding())
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            service.check_tls(ADMIN, DOMAIN, endpoints_of(8))
+    assert audit.events == []

@@ -11,19 +11,16 @@ The markup is read through an HTML parser, so a test depends on the semantic str
 
 from __future__ import annotations
 
-from pathlib import Path
+from html_structure import Document, accessible_text, template_environment
 
-from html_structure import Document, accessible_text
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from app.web.support import first
 
 COLUMNS = 2
 BUTTONS = 3
-TEMPLATES = Path(__file__).resolve().parents[2] / "app" / "templates"
 
 
 def render(source: str, **context: object) -> str:
-    environment = Environment(loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape(("html", "xml")))
-    return environment.from_string('{% import "components/ui.html" as ui %}' + source).render(**context)
+    return template_environment().from_string('{% import "components/ui.html" as ui %}' + source).render(**context)
 
 
 def parse(source: str, **context: object) -> Document:
@@ -36,7 +33,7 @@ def parse(source: str, **context: object) -> Document:
 
 def test_attribute_values_of_buttons_and_fields_are_escaped() -> None:
     rendered = render(
-        '{{ ui.button("Los", hx_post=url) }}{{ ui.field("Name", "name", autocomplete=value, required=True) }}',
+        '{{ ui.button("Go", hx_post=url) }}{{ ui.field("Name", "name", autocomplete=value, required=True) }}',
         url='/x" onclick="alert(1)',
         value='"><script>',
     )
@@ -58,27 +55,26 @@ def test_every_button_has_an_explicit_type() -> None:
     buttons = document.find_all("button")
     assert len(buttons) == BUTTONS
     assert {button.get("type") for button in buttons} == {"button", "submit"}
-    assert all(button.get("type") in {"button", "submit"} for button in buttons)
 
 
 def test_grid_has_caption_column_headers_and_its_own_empty_state() -> None:
-    document = parse('{% call ui.grid(["A", "B"], "Titel", empty=True, empty_message="Nichts da.") %}{% endcall %}')
+    document = parse('{% call ui.grid(["A", "B"], "Title", empty=True, empty_message="Nothing here.") %}{% endcall %}')
     table = document.one("table")
     assert [child.tag for child in table.children if child.tag == "caption"] == ["caption"]
-    assert document.one("caption").text == "Titel"
+    assert document.one("caption").text == "Title"
     headers = document.find_all("th")
     assert len(headers) == COLUMNS
     assert all(header.get("scope") == "col" for header in headers)
-    assert document.one("div", **{"class": "empty-state"}).text == "Nichts da."
+    assert document.one("div", **{"class": "empty-state"}).text == "Nothing here."
     assert document.find_all("tbody")
     assert document.one("td").get("colspan") == str(COLUMNS)
     region = document.one("div", role="region")
-    assert accessible_text(document, region) == "Titel"
+    assert accessible_text(document, region) == "Title"
     assert region.has("tabindex")
 
 
 def test_dialog_is_a_native_modal_with_an_accessible_name() -> None:
-    document = parse('{% call ui.dialog("confirm", "Entfernen") %}<p>x</p>{% endcall %}')
+    document = parse('{% call ui.dialog("confirm", "Remove") %}<p>x</p>{% endcall %}')
     dialog = document.one("dialog")
     assert dialog.get("id") == "confirm"
     assert "ui-modal" in dialog.classes
@@ -87,13 +83,13 @@ def test_dialog_is_a_native_modal_with_an_accessible_name() -> None:
     assert title is not None
     assert title.tag == "h2"
     assert title in dialog.descendants()
-    assert accessible_text(document, dialog) == "Entfernen"
+    assert accessible_text(document, dialog) == "Remove"
 
 
 def test_modal_macro_is_named_by_its_title_and_has_a_closing_control() -> None:
-    document = parse('{{ ui.modal("info-dialog", "Hinweis", "<b>body</b>") }}')
+    document = parse('{{ ui.modal("info-dialog", "Notice", "<b>body</b>") }}')
     dialog = document.one("dialog")
-    assert accessible_text(document, dialog) == "Hinweis"
+    assert accessible_text(document, dialog) == "Notice"
     assert document.find_all("b") == []
     close = [button for button in document.find_all("button") if button in dialog.descendants()]
     assert [button.get("type") for button in close] == ["submit"]
@@ -125,27 +121,54 @@ def test_notice_uses_alert_for_errors_and_status_otherwise() -> None:
 
 
 def test_checkbox_label_is_bound_to_its_input_and_ids_stay_unique() -> None:
-    document = parse('{{ ui.checkbox("Ja", "flag", id_prefix="a") }}{{ ui.checkbox("Ja", "flag", id_prefix="b") }}')
+    document = parse('{{ ui.checkbox("Yes", "flag", id_prefix="a") }}{{ ui.checkbox("Yes", "flag", id_prefix="b") }}')
     inputs = document.find_all("input", type="checkbox")
     assert [item.get("id") for item in inputs] == ["a-flag", "b-flag"]
     for control, label in zip(inputs, document.find_all("label"), strict=True):
         assert label.get("for") == control.get("id")
-        assert label.text == "Ja"
+        assert label.text == "Yes"
+
+
+def test_binary_switch_submits_both_boolean_states_and_omits_disabled_values() -> None:
+    def submitted_values(document: Document) -> dict[str, list[str]]:
+        values: dict[str, list[str]] = {}
+        for control in document.find_all("input"):
+            if control.has("disabled") or not control.has("name"):
+                continue
+            if control.get("type") == "checkbox" and not control.has("checked"):
+                continue
+            values.setdefault(control.get("name") or "", []).append(control.get("value") or "")
+        return values
+
+    source = (
+        '{{ ui.binary_switch("New value for Automatic learning", "value", checked=checked, '
+        'id_prefix="learning", disabled=disabled) }}'
+    )
+    for checked, expected in ((False, "false"), (True, "true")):
+        document = parse(source, checked=checked, disabled=False)
+        switch = document.one("input", role="switch")
+        assert switch.get("type") == "checkbox"
+        assert switch.get("name") == "value"
+        assert document.one("label", **{"for": "learning-value"}).text == "New value for Automatic learning"
+        assert first(submitted_values(document), "value") == expected
+
+    disabled = parse(source, checked=False, disabled=True)
+    assert first(submitted_values(disabled), "value") == ""
 
 
 def test_field_label_hint_and_error_are_bound_to_the_input() -> None:
     document = parse(
-        '{{ ui.field("Name", "name", hint="Hilfe", error="Pflichtfeld", required=True, id_prefix="f") }}'
-        '{{ ui.select_field("Art", "kind", [("a", "A")], hint="Wahl", id_prefix="f") }}'
-        '{{ ui.textarea_field("Text", "body", hint="Notiz", id_prefix="f") }}'
+        '{{ ui.field("Name", "name", hint="Help", error="Required", required=True, id_prefix="f") }}'
+        '{{ ui.select_field("Kind", "kind", [("a", "A")], hint="Choice", id_prefix="f") }}'
+        '{{ ui.textarea_field("Text", "body", hint="Note", id_prefix="f") }}'
     )
     name = document.one("input", name="name")
     assert document.one("label", **{"for": name.get("id")}).text.startswith("Name")
     assert name.get("aria-invalid") == "true"
     described = [document.by_id(target) for target in (name.get("aria-describedby") or "").split()]
-    assert [item.text for item in described if item is not None] == ["Pflichtfeld", "Hilfe"]
+    assert [item.text for item in described if item is not None] == ["Required", "Help"]
     assert name.has("required")
-    for tag, hint in (("select", "Wahl"), ("textarea", "Notiz")):
+    for tag, hint in (("select", "Choice"), ("textarea", "Note")):
         control = document.one(tag)
         assert document.one("label", **{"for": control.get("id")})
         target = document.by_id(control.get("aria-describedby") or "")
@@ -190,11 +213,11 @@ def test_chart_exposes_an_image_role_with_a_text_alternative() -> None:
 
 
 def test_unsupported_panel_names_the_reason_with_a_badge() -> None:
-    document = parse('{{ ui.unsupported("Queue", "kein Weg nachgewiesen") }}')
+    document = parse('{{ ui.unsupported("Queue", "no way proven") }}')
     panel = document.one("section")
     assert panel.get("aria-label") == "Queue"
     assert "Not supported" in panel.text
-    assert "kein Weg nachgewiesen" in panel.text
+    assert "no way proven" in panel.text
     assert document.find_all("span", **{"class": "ui-status ui-status-neutral"})
 
 
@@ -230,3 +253,22 @@ def test_form_dialog_is_a_modal_with_close_controls_and_an_error_slot() -> None:
         "submit"
     ]
     assert document.one("p").text == "fields"
+
+
+def test_every_add_or_create_button_leads_with_a_decorative_plus_icon() -> None:
+    document = parse(
+        '{{ ui.button("Create user", kind="primary", type="submit") }}'
+        '{{ ui.link_button("Create mailbox", "/ui/mailboxes/new", kind="primary") }}'
+        '{{ ui.dialog_open("d", "Add record", kind="primary") }}'
+        '{{ ui.button("Stage removal", kind="danger") }}'
+        '{{ ui.dialog_open("e", "Remove", kind="danger") }}'
+    )
+    controls = [*document.find_all("button"), *document.find_all("a")]
+    by_name = {control.name_text: control for control in controls}
+    assert set(by_name) == {"Create user", "Create mailbox", "Add record", "Stage removal", "Remove"}
+    for name in ("Create user", "Create mailbox", "Add record"):
+        icon = by_name[name].children[0]
+        assert (icon.tag, icon.get("aria-hidden"), icon.text) == ("span", "true", "add")
+        assert "material-icons" in icon.classes
+    for name in ("Stage removal", "Remove"):
+        assert by_name[name].children == []

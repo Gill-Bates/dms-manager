@@ -4,9 +4,6 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-# tests/tools/test_browser_shards_layers.py (proposed; needs a user clearance for tests/tools/)
-# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
-#
 """tools/browser_shards.py layers: a required layer needs an executed test per engine, skips and stray engines fail."""
 
 from __future__ import annotations
@@ -139,7 +136,11 @@ def test_layer_is_required_without_spec_root(tmp_path: Path) -> None:
     assert main([str(build(tmp_path / "r", visual_on=(), design_on=())), *BASE, *LAYERS]) == EXIT_INCOMPLETE
 
 
-@pytest.mark.parametrize("value", ["visual", "visual=", "Visual=chromium", "visual=opera", "visual=chromium"])
-def test_invalid_layer_option_fails(tmp_path: Path, value: str) -> None:
-    extra = ["--layer", "visual=chromium"] if value == "visual=chromium" else []
-    assert main([str(build(tmp_path / "r")), *BASE, "--layer", value, *extra]) == EXIT_INCOMPLETE
+@pytest.mark.parametrize(
+    "layers",
+    [["visual"], ["visual="], ["Visual=chromium"], ["visual=opera"], ["visual=chromium", "visual=chromium"]],
+    ids=["no-engine-separator", "no-engine", "uppercase-name", "unknown-engine", "duplicate-layer"],
+)
+def test_invalid_layer_option_fails(tmp_path: Path, layers: list[str]) -> None:
+    options = [argument for layer in layers for argument in ("--layer", layer)]
+    assert main([str(build(tmp_path / "r")), *BASE, *options]) == EXIT_INCOMPLETE

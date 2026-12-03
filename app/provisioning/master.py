@@ -19,7 +19,7 @@ import json
 import os
 import secrets
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
@@ -27,14 +27,12 @@ from passlib.hash import sha512_crypt
 
 from app.security.dms_password_hash import Sha512CryptHasher
 
-from .service import ProvisioningError
+from .service import MANAGER_GID, ProvisioningError
 
 MASTERS_FILE = "dovecot-masters.cf"
 MASTER_USER = "dms-manager-quota"
 CREDENTIAL_FILE = "quota-master.json"
 HASH_PREFIX = "{SHA512-CRYPT}"
-MANAGER_UID = 10001
-MANAGER_GID = 10001
 _PASSWORD_BYTES = 24
 _SECRET_MODE = 0o440
 MIN_PASSWORD_LENGTH = 24
@@ -47,7 +45,7 @@ class MasterMaterial:
 
     masters_file: bytes
     username: str
-    password: str
+    password: str = field(repr=False)
 
 
 class QuotaMasterError(ProvisioningError):
@@ -78,15 +76,24 @@ def verify_masters_file(content: bytes, password: str) -> bool:
 
 
 def store_secret(
-    secrets_dir: Path, material: MasterMaterial, *, uid: int | None = None, gid: int | None = None
+    secrets_dir: Path,
+    material: MasterMaterial,
+    *,
+    uid: int | None = None,
+    gid: int | None = None,
+    exclusive: bool = False,
 ) -> None:
-    """Write the credential as the job user's file, readable for the manager group only (mode 0440)."""
+    """Write the credential as the job user's file, readable for the manager group only (mode 0440).
+
+    With `exclusive` an existing credential is never replaced; the write fails with FileExistsError instead.
+    """
     payload = json.dumps({"username": material.username, "password": material.password}).encode()
     _write_owned(
         secrets_dir / CREDENTIAL_FILE,
         payload,
         os.geteuid() if uid is None else uid,
         MANAGER_GID if gid is None else gid,
+        exclusive=exclusive,
     )
 
 
@@ -119,8 +126,9 @@ def read_credential(secrets_dir: Path) -> tuple[CredentialState, str]:
 def provision_credential(secrets_dir: Path, *, first_install: bool, masters_file: Path | None = None) -> bool:
     """Generate the credential on a first installation; True when it was created.
 
-    A valid existing credential is never regenerated. A damaged one, or one that disagrees with a readable
-    `dovecot-masters.cf`, aborts. Without a credential an installation that is not provably first gets none.
+    A valid existing credential is never regenerated, and a new one is published create-only. A damaged one, or
+    one that disagrees with a readable `dovecot-masters.cf`, aborts. Without a credential an installation that is
+    not provably first gets none.
     """
     state, password = read_credential(secrets_dir)
     if state is CredentialState.VALID:
@@ -128,7 +136,7 @@ def provision_credential(secrets_dir: Path, *, first_install: bool, masters_file
         return False
     if not first_install:
         return False
-    store_secret(secrets_dir, build_master())
+    store_secret(secrets_dir, build_master(), exclusive=True)
     return True
 
 
@@ -165,7 +173,7 @@ def prepare_secret_dir(secrets_dir: Path) -> None:
         secrets_dir.chmod(_DIR_MODE)
 
 
-def _write_owned(path: Path, data: bytes, uid: int, gid: int) -> None:
+def _write_owned(path: Path, data: bytes, uid: int, gid: int, *, exclusive: bool) -> None:
     temporary = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, _SECRET_MODE)
@@ -175,10 +183,12 @@ def _write_owned(path: Path, data: bytes, uid: int, gid: int) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(path)
-    except OSError:
+        if exclusive:
+            os.link(temporary, path)
+        else:
+            temporary.replace(path)
+    finally:
         temporary.unlink(missing_ok=True)
-        raise
 
 
 def _lstat(path: Path) -> os.stat_result | None:

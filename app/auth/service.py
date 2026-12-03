@@ -153,13 +153,13 @@ class _Change:
     permission: str | None
     target: str | None
     critical: bool = False
-    reauth: str | None = None
+    reauth: str | None = field(default=None, repr=False)
     target_of_result: Callable[[Any], str] | None = None
 
 
 @dataclass(frozen=True)
 class LoginResult:
-    token: str
+    token: str = field(repr=False)
     principal: Principal
     expires_at: datetime
 
@@ -169,7 +169,7 @@ class CreatedApiKey:
     """The only moment the plaintext exists (23.3); the database keeps the digest."""
 
     key_id: int
-    plaintext: str
+    plaintext: str = field(repr=False)
     role: Role
     expires_at: datetime | None
 
@@ -339,7 +339,7 @@ class AuthService:
         _check_password(password, name)
         with self._db.transaction():
             if self._users.list_all():
-                message = "an App_Benutzer exists already"
+                message = "a user exists already"
                 raise AuthError(AuthErrorCode.SETUP_DONE, message)
             user_id = self._users.create(name, hash_password(password, self._options.passwords), Role.ADMINISTRATOR)
             self._audit.record(AuditEvent("system", "user.bootstrap", "success", f"user:{name}", source_ip))
@@ -668,8 +668,10 @@ class AuthService:
 
         self._manage(principal, _Change("apikey.delete", PERMISSION_API_KEYS, _key_actor(key_id), critical=False), work)
 
-    def reauthenticate(self, principal: Principal, password: str | None, *, action: str, target: str | None) -> None:
-        """Confirm a security-critical change with the acting user's password (23.10); refusals are audited (23.11)."""
+    def reauthenticate(self, principal: Principal, password: str | None, *, action: str, target: str | None) -> str:
+        """Confirm a security-critical change with the acting user's password (23.10); refusals are audited (23.11).
+        Returns the verified password hash, the proof that _manage_all checks again inside its write transaction.
+        """
         if principal.user_id is None:
             message = "an API key cannot re-authenticate; use a session"
             self._refuse(principal, action, target, AuthError(AuthErrorCode.REAUTH_UNAVAILABLE, message))
@@ -698,9 +700,28 @@ class AuthService:
             message = "too many failed attempts"
             error = AuthError(AuthErrorCode.LOCKED, message, retry_after=locked_now - self._clock())
             self._refuse(principal, action, target, error)
-        if not verified:
+        if not verified or user is None:
             message = "re-authentication failed"
             self._refuse(principal, action, target, AuthError(AuthErrorCode.REAUTH_FAILED, message))
+        return str(user["pwd_hash"])
+
+    def _require_reauth_current(self, principal: Principal, proof: str) -> None:
+        """Refuse when the password changed, the account was disabled or the session was revoked since the proof."""
+        current = self._users.get(principal.user_id) if principal.user_id is not None else None
+        session = self._sessions.get(principal.session_id) if principal.session_id is not None else None
+        session_gone = principal.session_id is not None and (
+            session is None or datetime.fromisoformat(session["expires_at"]) <= self._clock()
+        )
+        if current is None or not current["active"] or current["pwd_hash"] != proof or session_gone:
+            message = "re-authentication is no longer valid"
+            raise AuthError(AuthErrorCode.REAUTH_FAILED, message)
+
+    def confirm_reauth(self, principal: Principal, proof: str, *, action: str, target: str | None) -> None:
+        """Refuse (and audit) an action outside _manage_all whose reauthentication proof is no longer current."""
+        try:
+            self._require_reauth_current(principal, proof)
+        except AuthError as error:
+            self._refuse(principal, action, target, error)
 
     def _manage[T](self, principal: Principal, change: _Change, work: Callable[[], T]) -> T:
         """Authorize, re-authenticate where critical, then run `work` and its audit entry as one transaction."""
@@ -708,17 +729,22 @@ class AuthService:
 
     def _manage_all[T](self, principal: Principal, steps: list[tuple[_Change, Callable[[], T]]]) -> list[T]:
         """Authorize and re-authenticate every step, then run all steps with their audit entries in one transaction."""
-        for change, _ in steps:
+        proofs: dict[int, str] = {}
+        for index, (change, _) in enumerate(steps):
             self._authorize(principal, change.permission, change.action, change.target)
             if change.critical:
-                self.reauthenticate(principal, change.reauth, action=change.action, target=change.target)
+                proofs[index] = self.reauthenticate(
+                    principal, change.reauth, action=change.action, target=change.target
+                )
         results: list[T] = []
         change = steps[0][0]
         try:
             with self._db.transaction():
-                for change, work in steps:
+                for index, (change, work) in enumerate(steps):
                     # The checks above ran outside this write lock; a revocation committed since then must win.
                     self._require_still_held(principal, change.permission)
+                    if index in proofs:
+                        self._require_reauth_current(principal, proofs[index])
                     result = work()
                     target = change.target_of_result(result) if change.target_of_result else change.target
                     self._audit.record(
@@ -775,7 +801,7 @@ class AuthService:
     def _existing_user(self, user_id: int) -> Record:
         user = self._users.get(user_id)
         if user is None:
-            message = "unknown App_Benutzer"
+            message = "unknown user"
             raise AuthError(AuthErrorCode.NOT_FOUND, message)
         return user
 

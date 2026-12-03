@@ -45,6 +45,7 @@ _FOCUS_PAIRS = (
     ("--color-focus", "--color-surface-muted"),
     ("--color-focus-sidebar", "--color-sidebar"),
 )
+_STATE_INDICATOR_PAIRS = (("--color-sidebar-accent", "--color-sidebar-active"),)
 
 
 def _by_state() -> list[tuple[ThemeState, dict[str, str]]]:
@@ -105,6 +106,13 @@ def test_control_borders_reach_non_text_contrast_on_every_surface(state: ThemeSt
 def test_focus_indicators_reach_non_text_contrast(state: ThemeState) -> None:
     tokens = resolved_tokens(state)
     for foreground, background in _FOCUS_PAIRS:
+        assert _ratio(tokens, foreground, background) >= _NON_TEXT, (foreground, background)
+
+
+@pytest.mark.parametrize("state", STATES, ids=lambda state: state.name)
+def test_active_navigation_accent_reaches_non_text_contrast(state: ThemeState) -> None:
+    tokens = resolved_tokens(state)
+    for foreground, background in _STATE_INDICATOR_PAIRS:
         assert _ratio(tokens, foreground, background) >= _NON_TEXT, (foreground, background)
 
 

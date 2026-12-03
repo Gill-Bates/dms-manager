@@ -5,8 +5,9 @@
 #
 
 """Prove from a Trivy JSON report that a scan covered its expected target before it may count as clean.
-A missing, empty or malformed report, an unexpected artifact, missing scanner classes, targets or packages,
-and HIGH or CRITICAL findings all fail. Exit 1 reports findings, exit 2 reports unproven coverage.
+A missing, empty or malformed report, a vulnerability without a valid severity, an unexpected artifact,
+missing scanner classes, targets or packages, and HIGH or CRITICAL findings all fail.
+Exit 1 reports findings, exit 2 reports unproven coverage.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from typing import Any, NoReturn
 
 SUPPORTED_SCHEMA_VERSIONS = frozenset({2})
 GATED_SEVERITIES = frozenset({"HIGH", "CRITICAL"})
+KNOWN_SEVERITIES = GATED_SEVERITIES | {"UNKNOWN", "LOW", "MEDIUM"}
 EXIT_FINDINGS = 1
 EXIT_COVERAGE = 2
 EXIT_CONFIG = 3
@@ -102,7 +104,8 @@ def validate(report: dict[str, Any], expect: Expectation) -> tuple[int, int]:
     seen_packages: set[str] = set()
     findings = 0
     total_packages = 0
-    for result in _object_list(report.get("Results"), "Results"):
+    results = _object_list(report.get("Results"), "Results")
+    for result in results:
         scanner_class, target = result.get("Class"), result.get("Target")
         if not isinstance(scanner_class, str) or not scanner_class or not isinstance(target, str) or not target:
             _unproven("each result requires a scanner Class and a Target")
@@ -112,7 +115,9 @@ def validate(report: dict[str, Any], expect: Expectation) -> tuple[int, int]:
         seen_packages.update(item["Name"] for item in listed if isinstance(item.get("Name"), str))
         total_packages += len(listed)
         vulnerabilities = _object_list(result.get("Vulnerabilities"), f"Vulnerabilities of {target!r}")
-        findings += sum(1 for item in vulnerabilities if item.get("Severity") in GATED_SEVERITIES)
+        if any(item.get("Severity") not in KNOWN_SEVERITIES for item in vulnerabilities):
+            _unproven(f"Vulnerabilities of {target!r} hold an entry without a valid Severity")
+        findings += sum(1 for item in vulnerabilities if item["Severity"] in GATED_SEVERITIES)
     missing_classes = sorted(expect.classes - seen_classes.keys())
     if missing_classes:
         _unproven(f"missing expected scanner classes: {', '.join(missing_classes)}")
@@ -127,7 +132,7 @@ def validate(report: dict[str, Any], expect: Expectation) -> tuple[int, int]:
         _unproven(f"missing expected packages: {', '.join(sorted(expect.packages - seen_packages))}")
     if findings:
         _found(f"{findings} HIGH or CRITICAL vulnerabilities in the report")
-    return len(_object_list(report.get("Results"), "Results")), total_packages
+    return len(results), total_packages
 
 
 def _parser() -> argparse.ArgumentParser:

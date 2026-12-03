@@ -14,8 +14,17 @@ import pytest
 
 from app.adapters.base import Availability, OperationResult
 from app.adapters.capability_matrix import load_matrix
-from app.adapters.contract import OperationStatus, QueueReading, QueueReadingState, QueueUnknownReason, Role
+from app.adapters.contract import (
+    NoParams,
+    OperationStatus,
+    QueueReading,
+    QueueReadingState,
+    QueueUnknownReason,
+    Role,
+    ServiceState,
+)
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.adapters.v17.definitions import SERVICE_ENV
 from app.schemas.capabilities import Capability
 from app.services.dms_views import QUEUE_STALE_AFTER_SECONDS, DmsViewService
 from app.services.ports import Actor, PermissionDeniedError
@@ -23,6 +32,7 @@ from tests.services.doubles import ADMIN, ScriptedPermissions
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 SECOND_READ = 2
+THIRD_BACKLOG = 3
 STRANGER = Actor("stranger", "10.0.0.2")
 
 
@@ -170,3 +180,78 @@ def test_the_status_carries_no_entry_data(adapter: SimulatedDmsAdapter, clock: C
         "simulated",
         "scope",
     }
+
+
+def test_the_live_observation_names_a_queue_or_service_change_once(adapter: SimulatedDmsAdapter, clock: Clock) -> None:
+    service = _service(adapter, clock)
+    assert service.observe_live() == ()  # the first call only takes the baseline
+    clock.advance(10)
+    assert service.observe_live() == ()  # a newer measurement time alone is no change
+    adapter.state.queue = (7, 4, 2, 1)
+    assert service.observe_live() == ("queue.changed", "dashboard.changed")
+    assert service.observe_live() == ()
+    adapter.state.operational = dict.fromkeys(SERVICE_ENV, "active")
+    assert service.observe_live() == ("dashboard.changed",)
+
+
+class _DetailAdapter(SimulatedDmsAdapter):
+    detail = "first detail"
+
+    def _read_service_status(self, params: NoParams) -> list[ServiceState]:
+        return [item.model_copy(update={"detail": self.detail}) for item in super()._read_service_status(params)]
+
+
+def test_a_changed_service_detail_alone_is_a_dashboard_change(clock: Clock) -> None:
+    adapter = _DetailAdapter()
+    service = _service(adapter, clock)
+    assert service.observe_live() == ()
+    clock.advance(10)
+    assert service.observe_live() == ()
+    adapter.detail = "second detail"
+    assert service.observe_live() == ("dashboard.changed",)
+    assert service.observe_live() == ()
+
+
+def test_the_live_observation_refreshes_the_cached_queue_reading(adapter: SimulatedDmsAdapter, clock: Clock) -> None:
+    service = _service(adapter, clock)
+    service.observe_live()
+    adapter.state.queue = (3, 3, 0, 0)
+    service.observe_live()
+    assert service.queue_status(ADMIN).total == THIRD_BACKLOG
+
+
+def test_a_change_back_to_an_older_value_is_announced_after_a_request_served_the_other(
+    adapter: SimulatedDmsAdapter, clock: Clock
+) -> None:
+    service = _service(adapter, clock)
+    adapter.state.queue = (7, 4, 2, 1)
+    service.observe_live()
+    adapter.state.queue = (0, 0, 0, 0)
+    service.forget_queue_reading()
+    service.queue_status(ADMIN)  # a page shows the empty queue
+    adapter.state.queue = (7, 4, 2, 1)
+    assert service.observe_live() == ("queue.changed", "dashboard.changed")
+
+
+@pytest.mark.parametrize(
+    ("state", "counts"),
+    [
+        (QueueReadingState.KNOWN, {"total": 5, "deferred": None, "active": None, "hold": 0}),
+        (QueueReadingState.KNOWN, {"total": 5, "deferred": 5, "active": None, "hold": None}),
+        (QueueReadingState.ZERO, {"total": 0, "deferred": 0, "active": 0, "hold": 5}),
+    ],
+)
+def test_a_counted_reading_with_missing_or_contradicting_counts_is_a_protocol_unknown(
+    clock: Clock, state: QueueReadingState, counts: dict[str, int | None]
+) -> None:
+    class Inconsistent(SimulatedDmsAdapter):
+        def run_operation(self, call):  # type: ignore[no-untyped-def]
+            reading = QueueReading(state=state, reason=None, measured_at=NOW, **counts)
+            return OperationResult(
+                operation=call.operation, status=OperationStatus.SUCCEEDED, duration_ms=1, data=reading, simulated=True
+            )
+
+    status = _service(Inconsistent(), clock).queue_status(ADMIN)
+    assert status.state is QueueReadingState.UNKNOWN
+    assert status.reason is QueueUnknownReason.PROTOCOL
+    assert (status.total, status.deferred, status.active, status.hold) == (None, None, None, None)

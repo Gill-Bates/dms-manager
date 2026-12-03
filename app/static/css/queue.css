@@ -7,11 +7,6 @@
 }
 
 
-.queue-summary {
+.queue-badge {
   margin: var(--space-3) 0;
-}
-
-.queue-measured {
-  margin: var(--space-2) 0;
-  color: var(--color-text-muted);
 }

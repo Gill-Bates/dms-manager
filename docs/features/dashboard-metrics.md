@@ -27,12 +27,12 @@ value or a green state.
 | --- | --- | --- |
 | System status | DMS health, services, last successful check, verification state | Service probes; *Unknown* until they succeed |
 | Mail flow | Queue, delivery state and a compact 24 hour traffic figure | A readable queue socket, see [Mail queue monitoring](mail-queue.md#availability), and a readable `mail.log`, see [Mail log access](#mail-log-access) |
-| Open issues | Pending changes, configuration drift and relevant warnings | none |
+| Open issues | Pending changes and differences from the saved configuration, both opening *Changes*, and relevant warnings | none |
 | Mailboxes | Number of mailboxes and domains, aggregated quota warnings | Mailbox management on the real adapter |
 
 ### Last successful check
 
-The System status card shows the time of the latest drift check that read the complete DMS state (the check behind the *Configuration drift* page). It is the only time on the dashboard that stands for a successful check.
+The System status card shows the time of the latest drift check that read the complete DMS state (the check behind the [differences on the *Changes* page](changes-and-drift.md#differences-from-the-saved-configuration)). It is the only time on the dashboard that stands for a successful check.
 
 - *Never verified* appears while no complete check exists.
 - A later failed or incomplete check does not change the time. The mail server line shows the current state, for example *Degraded* or *Failed*.
@@ -49,7 +49,7 @@ Missing data appears in a short guidance list below the cards, with a link to th
 | Quota usage per mailbox | Dovecot quota per mailbox | Quota master account, see [First start](../first-start.md#quota-master-account) |
 
 Quota details also form the *Quota monitoring* section of the *Mailboxes* page. The quota tile and the Mailboxes card
-link there. A stored layout from an earlier version is migrated automatically.
+link there.
 
 With the simulated adapter, which runs when no managed directory is configured, the dashboard shows demo data.
 
@@ -66,8 +66,9 @@ The time-series tiles offer these ranges. The API serves the same data at
 | 90 d | 6 hours |
 | 1 y | 1 day |
 
-Timestamps are UTC with `Z`. The manager keeps measurements at 5-minute resolution for 30 days and hourly and daily
-aggregates for 366 days. The simulated adapter has no stored history and serves only the 24-hour range.
+Timestamps are UTC with `Z`. By default the manager keeps measurements at 5-minute resolution for 30 days and hourly and daily
+aggregates for 366 days. The settings `metrics.retention.raw_days` (30 to 366) and `metrics.retention.aggregate_days`
+(366 to 1830) change this; they apply at the next hourly maintenance. The simulated adapter has no stored history and serves only the 24-hour range.
 
 ## Gaps and partial data
 

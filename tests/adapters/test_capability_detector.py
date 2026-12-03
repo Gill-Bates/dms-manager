@@ -72,11 +72,6 @@ observation_lists = st.lists(
 )
 
 
-def test_the_matrix_this_detector_works_against_records_the_gate_state() -> None:
-    assert MATRIX.version_detection.state == VersionDetection.CONFIRMED
-    assert MATRIX.write_access.state == WriteAccess.RELEASED
-
-
 def test_default_result_is_version_unknown_with_locked_writes() -> None:
     result = CapabilityDetector(SimulatedDmsAdapter(), MATRIX).detect()
     assert result.version is None

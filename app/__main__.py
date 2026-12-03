@@ -19,12 +19,12 @@ from fastapi import FastAPI
 from gillbates_logging import LineLog
 from gillbates_shutdown_handler import chain_signal_handlers
 
-from .container import BACKUP_DIR_ENV, DATABASE_ENV, MAX_PORT, check_database_setting
+from .container import BACKUP_DIR_ENV, DATABASE_ENV, check_database_setting
 from .db.sqlite.connection import DatabaseBrokenError, InsecureDatabaseFileError
-from .db.sqlite.migrations import MigrationError
+from .db.sqlite.schema import DatabaseSchemaError
 from .main import create_app
 from .settings.banner import print_banner
-from .startup import StartupError
+from .startup import StartupError, parse_port
 
 LOG_LEVEL_ENV = "DMS_MANAGER_LOG_LEVEL"
 DEFAULT_LOG_LEVEL = "WARNING"
@@ -54,15 +54,7 @@ def _default_data_paths() -> None:
 
 
 def _bind_port() -> int:
-    text = os.environ.get(PORT_ENV, "8000").strip()
-    try:
-        port = int(text)
-    except ValueError:
-        port = 0
-    if not 1 <= port <= MAX_PORT:
-        message = f"{PORT_ENV} must be a port number between 1 and {MAX_PORT}"
-        raise StartupError(message)
-    return port
+    return parse_port(PORT_ENV, os.environ.get(PORT_ENV, "8000").strip())
 
 
 def _writable_target(path: Path, *, is_file: bool) -> Path | None:
@@ -99,7 +91,7 @@ def build_application() -> FastAPI:
     """Build the app before Uvicorn starts; an expected startup refusal ends with one log line, not a traceback."""
     try:
         return create_app()
-    except (MigrationError, StartupError, InsecureDatabaseFileError, DatabaseBrokenError) as error:
+    except (DatabaseSchemaError, StartupError, InsecureDatabaseFileError, DatabaseBrokenError) as error:
         _log.error("startup refused: %s", error)
         sys.exit(1)
 

@@ -85,7 +85,7 @@ def test_quoted_and_json_like_secrets_are_masked_each_on_its_own(text: str, expe
 
 
 def test_plain_text_and_other_values_stay_readable() -> None:
-    assert sanitize("abgewiesen: stale_base_revision") == "abgewiesen: stale_base_revision"
+    assert sanitize("rejected: stale_base_revision") == "rejected: stale_base_revision"
     assert sanitize("mailbox:anna@example.org") == "mailbox:anna@example.org"
     assert sanitize("password policy violated") == "password policy violated"
     assert sanitize(None) is None

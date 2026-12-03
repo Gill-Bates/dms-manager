@@ -7,7 +7,6 @@
 // alternative. The canvas is never replaced while the tile keeps its structure; refreshes go through chart.update().
 "use strict";
 (function initializeQuotaUsageChart(root) {
-	const REFRESH_MS = 60000;
 	const FETCH_TIMEOUT_MS = 10000;
 	const TILE_ID = "quota-usage";
 	const TILE_URL = `/ui/dashboard/tiles/${TILE_ID}`;
@@ -26,8 +25,8 @@
 
 	/** Binary units (KiB, MiB, GiB), the number itself in the browser locale. */
 	function formatBytes(bytes) {
-		let value = Number(bytes);
-		if (!Number.isFinite(value)) {
+		let value = optionalNumber(bytes);
+		if (value === null) {
 			return null;
 		}
 		let unit = 0;
@@ -44,7 +43,11 @@
 	}
 
 	function optionalNumber(value) {
-		return value === undefined || value === "" ? null : Number(value);
+		if (value === undefined || value === null || value === "") {
+			return null;
+		}
+		const number = Number(value);
+		return Number.isFinite(number) ? number : null;
 	}
 
 	/** The rows of the table: address, level and raw numbers (null when the row has none). */
@@ -73,8 +76,8 @@
 	}
 
 	function tooltipText(row) {
-		const used = formatBytes(row.used) ?? String(row.used);
-		const limit = formatBytes(row.limit) ?? String(row.limit);
+		const used = formatBytes(row.used) ?? "Unknown";
+		const limit = formatBytes(row.limit) ?? "Unknown";
 		return `${used} / ${limit} (${formatPercent(row.ratio) ?? row.ratio})`;
 	}
 
@@ -100,7 +103,7 @@
 		}
 	}
 
-	const api = { formatBytes, formatPercent, readRows, chartModel, summarize, tooltipText, REFRESH_MS };
+	const api = { formatBytes, formatPercent, readRows, chartModel, summarize, tooltipText };
 	root.DmsQuotaChart = api;
 	const doc = root.document;
 	if (!doc || !doc.body) {
@@ -254,10 +257,7 @@
 	function startTiming() {
 		const live = root.DmsLive && root.DmsLive.client;
 		if (live) {
-			live.every(REFRESH_MS, refresh);
 			live.subscribe(["dashboard.changed"], refresh, { resync: refresh });
-		} else {
-			root.setInterval(refresh, REFRESH_MS);
 		}
 	}
 
@@ -280,7 +280,22 @@
 			refresh();
 		}
 	});
-	new root.MutationObserver(redrawStyles).observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+	doc.addEventListener("dms:theme-change", redrawStyles);
+	// Free Chart.js instances before HTMX removes their canvas, including out-of-band and nested swaps.
+	doc.addEventListener("htmx:beforeCleanupElement", (event) => {
+		const element = event.detail && event.detail.elt ? event.detail.elt : event.target;
+		if (element && element.nodeType === 1 && root.Chart) {
+			const canvases = element.matches("canvas") ? [element] : [...element.querySelectorAll("canvas")];
+			for (const canvas of canvases) {
+				if (canvas.closest("[data-quota-chart]")) {
+					const chart = root.Chart.getChart(canvas);
+					if (chart) {
+						chart.destroy();
+					}
+				}
+			}
+		}
+	});
 	if (doc.fonts) {
 		doc.fonts.ready.then(redrawStyles);
 	}

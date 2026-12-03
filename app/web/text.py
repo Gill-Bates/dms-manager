@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 DISPLAY_TEXT = {
     "read_only": "Read only",
     "success": "Success",
@@ -27,6 +29,11 @@ DISPLAY_TEXT = {
     "available": "Available",
     "unavailable": "Unavailable",
     "unknown": "Unknown",
+    "not_supported": "Not supported by the current DMS Manager adapter",
+    "unreadable": "Unreadable",
+    "healthy": "Healthy",
+    "partially_verified": "Partially verified",
+    "degraded": "Degraded",
     "staged": "Staged",
     "in_review": "In review",
     "applying": "Applying",
@@ -54,15 +61,46 @@ DISPLAY_TEXT = {
     "invalid": "Invalid",
 }
 
-LEGACY_AUDIT_RESULTS = {
-    "gestartet": "started",
-    "gesperrt": "locked",
-    "erfolgreich": "success",
-    "verweigert": "denied",
+_VERSION_LOCK_PREFIX = "The mail server configuration is not read because "
+_VERSION_LOCK_RECHECK = " The version is checked again automatically; reload the page in a minute."
+_VERSION_LOCK_SYSTEM = " Check the mail server status on the System page."
+_VERSION_LOCK_NEUTRAL = "the mail server version is not confirmed." + _VERSION_LOCK_SYSTEM
+VERSION_UNCONFIRMED = "version_unconfirmed"
+# Keys are the LockState values of app/adapters/version_declaration.py.
+VERSION_LOCK_TEXT = {
+    "checking": "the mail server version is still being checked." + _VERSION_LOCK_RECHECK,
+    "unreachable": "the mail server could not be reached to confirm its version."
+    + _VERSION_LOCK_SYSTEM
+    + _VERSION_LOCK_RECHECK,
+    "check_failed": "the version check of the mail server failed unexpectedly." + _VERSION_LOCK_RECHECK,
+    "no_probes": "no mail server host is configured for the version check." + _VERSION_LOCK_SYSTEM,
+    "no_declaration": "the DMS version and image digest are not declared." + _VERSION_LOCK_SYSTEM,
+    "bad_digest": "the declared DMS image digest is malformed." + _VERSION_LOCK_SYSTEM,
+    "unverified_pair": "the declared DMS version and image digest are not a verified combination."
+    + _VERSION_LOCK_SYSTEM,
+    "behavior_mismatch": "the mail server does not behave like the declared DMS version." + _VERSION_LOCK_SYSTEM,
+    "unconfirmed": _VERSION_LOCK_NEUTRAL,
 }
+
+
+def version_lock_text(code: str, state: str | None) -> str | None:
+    """Plain-language text for a version lock; None when the error code is not the version lock."""
+    if code != VERSION_UNCONFIRMED:
+        return None
+    return _VERSION_LOCK_PREFIX + VERSION_LOCK_TEXT.get(state or "", _VERSION_LOCK_NEUTRAL)
+
 
 ERROR_TEXT = {
     "already_staged": "This setting is already staged. Edit the existing change instead.",
+    "inventory_unavailable": (
+        "The current mailboxes and aliases could not be read from the mail server, so nothing was staged. "
+        "Check that the mail server is running on the System page, then try again."
+    ),
+    "sensitive_setting": "This setting holds a secret and cannot be staged here. Use its dedicated form instead.",
+    "operation_not_stageable": "This change cannot be staged directly. Use the form for the object instead.",
+    "unknown_operation": "This operation is not supported. Reload the page and try again.",
+    "invalid_transition": "The change set cannot move to that state. Reload the page to see its current state.",
+    "transition_reserved": "Only the apply run can set this state. Start an apply from the Changes page instead.",
     "password_policy": "The password does not meet the configured password policy.",
     "invalid_value": "The setting value is invalid.",
     "invalid_address": "Enter a valid mail address.",
@@ -77,8 +115,14 @@ ERROR_TEXT = {
     "change_set_not_found": "The change set does not exist.",
     "item_not_found": "The staged change does not exist in this change set.",
     "unmanaged_setting": "This setting is not managed by the settings registry.",
-    "not_initialized": "Adopt the actual state before applying changes.",
+    "not_initialized": "Save the mail server's current state as the starting point before applying changes.",
+    "foreign_configuration": "The mail server holds mailboxes or aliases that the setup did not create.",
+    "volume_changed": "Managed files on the mail server volume were changed outside DMS Manager.",
+    "apply_running": "An apply is running. Try again when it has finished.",
+    "actual_incomplete": "The mail server state could not be read completely.",
+    "not_owner": "These changes belong to another administrator.",
     "nothing_to_restore": "There is no drift to restore.",
+    "volume_unreadable": "The managed volume cannot be read, so nothing was taken over.",
     "invalid_credentials": "The account name or password is incorrect.",
     "locked": "Too many failed sign-in attempts. Try again later.",
     "permission_denied": "You do not have permission to perform this action.",
@@ -91,10 +135,8 @@ ERROR_TEXT = {
 def display_text(value: object) -> object:
     if not isinstance(value, str):
         return value
-    value = LEGACY_AUDIT_RESULTS.get(value, value)
-    for prefix in ("abgewiesen: ", "rejected: "):
-        if value.startswith(prefix):
-            return f"{DISPLAY_TEXT['rejected']}: {value.removeprefix(prefix)}"
+    if value.startswith("rejected: "):
+        return f"{DISPLAY_TEXT['rejected']}: {value.removeprefix('rejected: ')}"
     return DISPLAY_TEXT.get(value, value)
 
 
@@ -103,4 +145,45 @@ def error_text(error: object) -> str:
     if code is None:
         return str(display_text(str(error)))
     code = str(code)
-    return ERROR_TEXT.get(code, f"The request was rejected ({code}).")
+    return ERROR_TEXT.get(code, f"The request was rejected ({code}). Reload the page and try again.")
+
+
+AUDIT_ACTION_TEXT = {
+    "login": "Sign in",
+    "theme.preference.update": "Theme preference updated",
+    "changeset.stage": "Stage change",
+}
+
+# Keys are `ui.status_badge` statuses chosen for their tone; refusals never use a success tone.
+_AUDIT_RESULT_BADGE = {
+    "success": ("success", "Success"),
+    "failed": ("failed", "Failed"),
+    "rejected": ("deviating", "Rejected"),
+    "denied": ("failed", "Denied"),
+    "locked": ("failed", "Locked"),
+    "started": ("pending", "Started"),
+    "pending": ("pending", "Pending"),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class AuditResult:
+    status: str
+    label: str
+    reason: str
+    explanation: str | None
+
+
+def audit_action(code: object) -> str | None:
+    """Readable name of a recorded audit action, or None when the code has no approved wording."""
+    return AUDIT_ACTION_TEXT.get(code) if isinstance(code, str) else None
+
+
+def audit_result(value: object) -> AuditResult:
+    """Badge status, label and known reason explanation for a stored `result` such as `rejected: <code>`."""
+    raw = "" if value is None else str(value)
+    outcome, _, reason = raw.partition(": ")
+    badge = _AUDIT_RESULT_BADGE.get(outcome)
+    if badge is None:
+        return AuditResult("unknown", raw or "Unknown", "", None)
+    return AuditResult(badge[0], badge[1], reason, ERROR_TEXT.get(reason) if reason else None)

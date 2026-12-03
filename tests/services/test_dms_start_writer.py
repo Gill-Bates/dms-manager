@@ -91,6 +91,7 @@ def test_one_value_file_per_variable_matches_the_compose_pointers(dirs: WriterDi
     DmsStartWriter(dirs).write(plan)
     written = {path.name: path.read_text() for path in (dirs.managed / START_VALUE_DIR).iterdir()}
     assert written == dict(plan.variables)
+    assert written["TZ"] == "Etc/UTC"
     pointers = value_file_pointers()
     assert set(pointers) == {f"{name}__FILE" for name in ALLOWED_VARIABLES}
     for variable, target in pointers.items():
@@ -182,6 +183,32 @@ def test_other_accounts_stay_when_the_postmaster_is_added(dirs: WriterDirectorie
     assert [entry.address for entry in entries] == ["alice@acme-corp.de", ADDRESS]
 
 
+def _accounts_of_size(size: int) -> bytes:
+    head = f"alice@acme-corp.de|{PREFIX}$6$salt$hash\n".encode()
+    count = size // len(head) - 1
+    tail = f"bob@acme-corp.de|{PREFIX}$6$salt$".encode()
+    return head * count + tail + b"h" * (size - len(head) * count - len(tail) - 1) + b"\n"
+
+
+def test_an_account_file_at_the_size_limit_is_read_completely(dirs: WriterDirectories) -> None:
+    path = dirs.managed / "postfix-accounts.cf"
+    path.write_bytes(_accounts_of_size(1_000_000))
+    path.chmod(0o644)
+    DmsStartWriter(dirs).write(make_plan())
+    assert path.read_bytes().startswith(_accounts_of_size(1_000_000))
+    assert ADDRESS in path.read_text()
+
+
+def test_an_oversized_account_file_is_refused_and_stays_byte_identical(dirs: WriterDirectories) -> None:
+    path = dirs.managed / "postfix-accounts.cf"
+    original = _accounts_of_size(1_000_001)
+    path.write_bytes(original)
+    path.chmod(0o644)
+    with pytest.raises(StartWriteError, match="larger than"):
+        DmsStartWriter(dirs).write(make_plan())
+    assert path.read_bytes() == original
+
+
 def test_a_symlinked_target_is_refused_and_left_alone(dirs: WriterDirectories, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.write_text("keep")
@@ -197,6 +224,56 @@ def test_a_foreign_writable_target_is_refused(dirs: WriterDirectories) -> None:
     target.chmod(0o666)
     with pytest.raises(StartWriteError, match="writable by group or others"):
         DmsStartWriter(dirs).write(make_plan())
+
+
+def _plant_timezone_target(dirs: WriterDirectories, kind: str, tmp_path: Path) -> Path:
+    directory = dirs.managed / START_VALUE_DIR
+    directory.mkdir()
+    target = directory / "TZ"
+    if kind == "symlink":
+        outside = tmp_path / "outside-tz"
+        outside.write_text("Europe/Berlin")
+        target.symlink_to(outside)
+        return outside
+    if kind == "directory":
+        target.mkdir()
+    else:
+        target.write_text("Etc/UTC")
+        target.chmod(0o666)
+    return target
+
+
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [
+        ("symlink", "symbolic link"),
+        ("directory", "not a regular file"),
+        ("foreign-writable", "writable by group or others"),
+    ],
+)
+def test_an_unsafe_timezone_value_file_is_refused_and_left_alone(
+    dirs: WriterDirectories, tmp_path: Path, kind: str, message: str
+) -> None:
+    protected = _plant_timezone_target(dirs, kind, tmp_path)
+    before = protected.read_text() if protected.is_file() else None
+    with pytest.raises(StartWriteError, match=message):
+        DmsStartWriter(dirs).write(make_plan())
+    assert (protected.read_text() if protected.is_file() else None) == before
+    assert not (dirs.managed / START_VALUE_DIR / "OVERRIDE_HOSTNAME").exists()
+
+
+def test_a_start_plan_with_another_timezone_writes_no_value_file(dirs: WriterDirectories) -> None:
+    plan = make_plan()
+    bad = StartPlan(
+        variables={**plan.variables, "TZ": "Europe/Berlin"},
+        hostname=plan.hostname,
+        postmaster_address=plan.postmaster_address,
+        postmaster_hash=plan.postmaster_hash,
+        self_signed=plan.self_signed,
+    )
+    with pytest.raises(StartWriteError, match="TZ must be Etc/UTC"):
+        DmsStartWriter(dirs).write(bad)
+    assert not (dirs.managed / START_VALUE_DIR / "TZ").exists()
 
 
 def test_a_missing_tls_mount_names_the_cause(dirs: WriterDirectories) -> None:
@@ -237,8 +314,7 @@ def test_an_interruption_never_leaves_a_hostname_with_missing_dependencies(
     plan = make_plan()
     total = len(plan.variables)
     for position in range(total):
-        for directory in (dirs.managed / START_VALUE_DIR,):
-            shutil.rmtree(directory, ignore_errors=True)
+        shutil.rmtree(dirs.managed / START_VALUE_DIR, ignore_errors=True)
         calls = 0
 
         def fail_at_position(*_args: object, _position: int = position) -> None:

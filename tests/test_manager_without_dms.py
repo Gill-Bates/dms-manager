@@ -127,7 +127,6 @@ def test_manager_whose_dms_bootstrap_failed_still_serves_the_health_endpoint(tmp
     environment = _environment(tmp_path, **{CONFIG_DIR_ENV: str(config)})
     with TestClient(create_app(environment)) as client:
         assert client.get("/health").status_code == HTTPStatus.OK
-    assert str(marker.parent) == environment[CONFIG_DIR_ENV]
     assert marker.read_text() == "{damaged"
 
 

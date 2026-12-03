@@ -4,32 +4,27 @@
 //
 
 // Live updates of the Web_GUI (Requirement 22.3 to 22.5, 50.5): one Server-Sent Events stream per tab
-// (/ui/events) with a polling fallback of at least 5 seconds. Updates pause while the tab is hidden.
-// A lost stream shows a connection status and reconnects with growing delay up to 60 seconds.
+// (/ui/events) that the server feeds from its own observation of DMS. The stream is the only automatic update
+// channel of the client: a lost stream never starts a refresh timer. Updates pause while the tab is hidden.
+// A lost stream shows a connection status, reconnects with growing delay up to 60 seconds and, once connected
+// again, makes every fragment reload exactly once (dms-live-sync).
 // External file, so the enforced Content-Security-Policy needs no inline script.
 "use strict";
 (function initializeLive(root) {
-	const MIN_POLL_MS = 5000;
+	const REQUEST_TIMEOUT_MS = 5000;
 	const BASE_BACKOFF_MS = 1000;
 	const MAX_BACKOFF_MS = 60000;
 	const HEARTBEAT_TIMEOUT_MS = 45000;
 	const COALESCE_MS = 300;
-	const FALLBACK_AFTER_ATTEMPTS = 3;
 	const EVENT_TYPES = [
-		"dashboard.changed", "changes.pending", "drift.changed", "apply.progress",
-		"system.heartbeat", "system.resync", "system.auth-lost",
+		"dashboard.changed", "queue.changed", "changes.pending", "drift.changed", "apply.progress",
+		"system.heartbeat", "system.resync", "system.auth-lost", "logs.changed", "onboarding.activation",
 	];
 
 	/** Delay before reconnect attempt `attempt` (1-based): 1 s, doubling, never above 60 s. */
 	function backoffDelay(attempt) {
 		const exponent = Math.max(1, Math.floor(attempt)) - 1;
 		return Math.min(BASE_BACKOFF_MS * 2 ** exponent, MAX_BACKOFF_MS);
-	}
-
-	/** A polling interval is never shorter than 5 seconds. */
-	function clampInterval(ms) {
-		const value = Number(ms);
-		return Number.isFinite(value) ? Math.max(MIN_POLL_MS, value) : MIN_POLL_MS;
 	}
 
 	function parsePayload(text) {
@@ -46,19 +41,19 @@
 
 	/**
 	 * @param {object} deps Injected environment (EventSource, timers, visibility, fetch) so the logic is testable.
-	 * States: connecting | connected | reconnecting | fallback | authentication-lost
+	 * States: connecting | connected | reconnecting | fallback (no EventSource: no live updates, no timer-based refresh) | authentication-lost
 	 */
 	function createLiveClient(deps) {
 		let state = "connecting";
 		let source = null;
 		let closed = false;
 		let suspended = false;
+		// Bumped by suspend, resume and close, so a session check started before them is dropped.
+		let generation = 0;
 		let attempts = 0;
 		let hadProblem = false;
-		let stopPolling = null;
 		let domDirty = false;
 		let subscribers = [];
-		let tickers = [];
 		let listeners = [];
 		let pendingNames = new Set();
 		const timers = { heartbeat: null, reconnect: null, dom: null };
@@ -84,59 +79,12 @@
 			}
 			const previous = state;
 			state = next;
-			if (next === "fallback") {
-				startPolling();
-			} else {
-				endPolling();
-			}
 			for (const listener of listeners.slice()) {
 				try {
 					listener(next, previous);
 				} catch {
 					// A listener must not break the client.
 				}
-			}
-		}
-
-		// Tickers run only while the tab is visible; a tick missed while hidden runs once on return.
-		function arm(ticker) {
-			ticker.handle = deps.setTimer(() => {
-				ticker.handle = null;
-				if (ticker.cancelled) {
-					return;
-				}
-				if (deps.isHidden()) {
-					ticker.overdue = true;
-					return;
-				}
-				ticker.run();
-				arm(ticker);
-			}, ticker.interval);
-		}
-
-		function every(intervalMs, run) {
-			const ticker = { interval: clampInterval(intervalMs), run, handle: null, overdue: false, cancelled: false };
-			tickers.push(ticker);
-			arm(ticker);
-			return () => {
-				ticker.cancelled = true;
-				if (ticker.handle !== null) {
-					deps.clearTimer(ticker.handle);
-					ticker.handle = null;
-				}
-				tickers = tickers.filter((item) => item !== ticker);
-			};
-		}
-
-		function startPolling() {
-			endPolling();
-			stopPolling = every(MIN_POLL_MS, () => deps.dispatchDom("dms-live-sync"));
-		}
-
-		function endPolling() {
-			if (stopPolling) {
-				stopPolling();
-				stopPolling = null;
 			}
 		}
 
@@ -214,7 +162,7 @@
 		}
 
 		function connect() {
-			if (closed || source || !deps.EventSource || state === "authentication-lost") {
+			if (closed || suspended || source || !deps.EventSource || state === "authentication-lost") {
 				return;
 			}
 			let opened;
@@ -274,20 +222,29 @@
 			}
 			hadProblem = true;
 			attempts += 1;
-			setState(attempts >= FALLBACK_AFTER_ATTEMPTS || !deps.EventSource ? "fallback" : "reconnecting");
+			setState("reconnecting");
 			setTimer("reconnect", reconnect, backoffDelay(attempts));
 		}
 
 		function reconnect() {
+			const started = generation;
+			const current = () => started === generation && !closed && !suspended;
 			Promise.resolve()
 				.then(() => deps.fetchSession())
 				.then((status) => {
+					if (!current()) {
+						return;
+					}
 					if (status === 401 || status === 403) {
 						authLost();
 					} else {
 						connect();
 					}
-				}, lost);
+				}, () => {
+					if (current()) {
+						lost();
+					}
+				});
 		}
 
 		function authLost() {
@@ -299,8 +256,6 @@
 		return {
 			start() {
 				if (!deps.EventSource) {
-					hadProblem = true;
-					attempts = FALLBACK_AFTER_ATTEMPTS;
 					setState("fallback");
 					return;
 				}
@@ -321,18 +276,9 @@
 					subscribers = subscribers.filter((item) => item !== subscriber);
 				};
 			},
-			/** Run `run` every `intervalMs` (at least 5 s) while the tab is visible. Returns a cancel function. */
-			every,
 			notifyVisible() {
 				if (deps.isHidden()) {
 					return;
-				}
-				for (const ticker of tickers.slice()) {
-					if (ticker.overdue) {
-						ticker.overdue = false;
-						ticker.run();
-						arm(ticker);
-					}
 				}
 				for (const subscriber of subscribers.slice()) {
 					if (subscriber.dirty) {
@@ -347,40 +293,31 @@
 					deps.dispatchDom("dms-live-sync");
 				}
 			},
-			/** Stop the stream and all timers but keep subscribers, listeners and tickers; `resume()` restarts them (BFCache). */
+			/** Stop the stream and all timers but keep subscribers and listeners; `resume()` restarts them (BFCache). */
 			suspend() {
 				if (closed || suspended) {
 					return;
 				}
 				suspended = true;
+				generation += 1;
 				teardown();
-				endPolling();
 				for (const name of Object.keys(timers)) {
 					clearTimer(name);
 				}
 				pendingNames.clear();
-				for (const ticker of tickers) {
-					if (ticker.handle !== null) {
-						deps.clearTimer(ticker.handle);
-						ticker.handle = null;
-					}
-				}
 			},
-			/** Restart after `suspend()`: reconnect, re-arm tickers and reload what may have been missed. */
+			/** Restart after `suspend()`: reconnect and reload what may have been missed. */
 			resume() {
 				if (closed || !suspended) {
 					return;
 				}
 				suspended = false;
+				generation += 1;
 				if (state === "authentication-lost") {
 					return;
 				}
 				attempts = 0;
 				hadProblem = true;
-				for (const ticker of tickers) {
-					ticker.overdue = false;
-					arm(ticker);
-				}
 				if (state !== "connecting") {
 					setState("connecting");
 				}
@@ -388,25 +325,18 @@
 			},
 			close() {
 				closed = true;
+				generation += 1;
 				teardown();
-				endPolling();
 				for (const name of Object.keys(timers)) {
 					clearTimer(name);
 				}
-				for (const ticker of tickers.slice()) {
-					ticker.cancelled = true;
-					if (ticker.handle !== null) {
-						deps.clearTimer(ticker.handle);
-					}
-				}
-				tickers = [];
 				subscribers = [];
 				listeners = [];
 			},
 		};
 	}
 
-	root.DmsLive = { createLiveClient, backoffDelay, clampInterval, MIN_POLL_MS, MAX_BACKOFF_MS, client: null };
+	root.DmsLive = { createLiveClient, backoffDelay, MAX_BACKOFF_MS, client: null };
 
 	const doc = root.document;
 	if (!doc || !doc.body) {
@@ -426,14 +356,14 @@
 		clearTimer: (id) => root.clearTimeout(id),
 		isHidden: () => doc.hidden,
 		dispatchDom: (name) => doc.body.dispatchEvent(new root.CustomEvent(name)),
-		fetchSession: () => timedFetch("/ui/events/session", MIN_POLL_MS).then((response) => response.status),
+		fetchSession: () => timedFetch("/ui/events/session", REQUEST_TIMEOUT_MS).then((response) => response.status),
 	});
 	root.DmsLive.client = client;
 
 	const status = doc.getElementById("live-status");
 	const TEXT = {
 		reconnecting: "Live updates interrupted. Reconnecting.",
-		fallback: "Live updates unavailable. Refreshing every 5 seconds.",
+		fallback: "Live updates are not supported by this browser. Reload the page to see changes.",
 		connected: "Live updates reconnected.",
 		"authentication-lost": "Your session expired. Please sign in again.",
 	};

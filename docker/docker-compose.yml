@@ -95,6 +95,7 @@ services:
       SSL_CERT_PATH__FILE: /tmp/docker-mailserver/managed/start/SSL_CERT_PATH
       SSL_KEY_PATH__FILE: /tmp/docker-mailserver/managed/start/SSL_KEY_PATH
       SSL_TYPE__FILE: /tmp/docker-mailserver/managed/start/SSL_TYPE
+      TZ__FILE: /tmp/docker-mailserver/managed/start/TZ
       # --- DANGER AREA ---
     ports:
       - "25:25"

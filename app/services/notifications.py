@@ -28,5 +28,6 @@ class ChangeNotifications:
         for name in names:
             try:
                 publisher(name)
-            except RuntimeError:
+            except Exception:
+                # Hints are best effort: a failing publisher must not fail the change it announces.
                 logger.exception("Live event delivery failed")

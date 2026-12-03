@@ -82,6 +82,7 @@ VALID_PARAMETERS: dict[str, st.SearchStrategy[dict[str, Any]]] = {
     "read-dkim-status": st.fixed_dictionaries({"domain": domains}),
     "read-spam-statistics": st.just({}),
     "read-logs": st.fixed_dictionaries({"category": CATEGORIES, "max_lines": st.integers(1, 2000)}),
+    "read-log-tail": st.fixed_dictionaries({"category": CATEGORIES, "max_lines": st.integers(1, 500)}),
     "read-deployment-state": st.just({}),
     "create-mailbox": st.fixed_dictionaries({"address": addresses, "password_hash": HASHES, "quota_bytes": LIMITS}),
     "set-mailbox-password": st.fixed_dictionaries({"address": addresses, "password_hash": HASHES}),
@@ -236,7 +237,6 @@ def test_operations_without_a_proven_channel_answer_unsupported_without_executio
     executor, spy = spy_executor()
     fixed = {
         "read-quota-usage": {"address": "a@example.org"},
-        "list-queue": {},
         "train-spam": {"address": "a@example.org", "verdict": "spam"},
         "delete-queue-entries": {"entry_ids": ["ABC123"]},
     }
@@ -303,6 +303,23 @@ def test_an_error_code_outside_the_contract_does_not_pass_as_a_business_error() 
     answer = _executor_with(invented).run(call_for(CREATE, CREATE_PARAMETERS))
     assert answer.functional_error is None
     assert answer.technical_error == "unexpected_response"
+
+
+def test_the_version_lock_keeps_its_code_and_state_and_an_unknown_code_drops_the_detail() -> None:
+    def locked(_params: object) -> None:
+        raise TechnicalError("version_unconfirmed", "probes could not reach DMS", detail="unreachable")
+
+    def invented(_params: object) -> None:
+        raise TechnicalError("something_else", "boom", detail="unreachable")
+
+    answer = _executor_with(locked).run(call_for(LIST, {}))
+    assert (answer.status, answer.technical_error, answer.technical_detail) == (
+        OperationStatus.FAILED,
+        "version_unconfirmed",
+        "unreachable",
+    )
+    other = _executor_with(invented).run(call_for(LIST, {}))
+    assert (other.technical_error, other.technical_detail) == ("unexpected_response", None)
 
 
 def test_messages_are_sanitized_and_implementation_errors_stay_out_of_the_result() -> None:

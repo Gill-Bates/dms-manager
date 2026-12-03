@@ -16,7 +16,7 @@ import hashlib
 import multiprocessing
 import os
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -55,7 +55,7 @@ class Ledger:
         self.hashes[name] = sha256(self.directory / name)
 
     @contextmanager
-    def locked(self):
+    def locked(self) -> Iterator[None]:
         # flock on the data file would not survive the rename that swaps its inode.
         with (self.directory / LOCK_NAME).open("a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
@@ -94,8 +94,7 @@ class Ledger:
                     before_commit()
                 _exchange(temporary, path)
                 keep = True
-                # A foreign write in the window between compare and swap shows up in the
-                # displaced file; the swap is reverted, so a reader can see the new version briefly.
+                # A foreign write between compare and swap shows up in the displaced file.
                 if sha256(temporary) != self.hashes[name]:
                     _exchange(temporary, path)
                     keep = False

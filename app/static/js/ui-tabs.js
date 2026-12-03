@@ -36,7 +36,7 @@
 			const button = buttonForPanel(panel);
 			const strip = button?.closest("[data-ui-tabs]");
 			if (!button || !strip) return;
-			if (button !== activeButton(strip)) activate(strip, button);
+			if (button !== activeButton(strip)) activate(button);
 			panel = panel.parentElement?.closest(".ui-tab-panel");
 		}
 	}
@@ -82,29 +82,14 @@
 		button.scrollIntoView({ block: "nearest", inline: "nearest" });
 	}
 
-	function activate(strip, button) {
-		if (window.bootstrap?.Tab) {
-			window.bootstrap.Tab.getOrCreateInstance(button).show();
-			return;
-		}
-		for (const tab of buttonsFor(strip)) {
-			const selected = tab === button;
-			tab.classList.toggle("active", selected);
-			tab.setAttribute("aria-selected", String(selected));
-			tab.tabIndex = selected ? 0 : -1;
-			const pane = document.getElementById(paneIdFor(tab));
-			pane?.classList.toggle("active", selected);
-			pane?.classList.toggle("show", selected);
-		}
-		syncOwnedGroups();
+	function activate(button) {
+		window.bootstrap.Tab.getOrCreateInstance(button).show();
 	}
 
 	function restore(strip) {
 		const buttons = buttonsFor(strip);
 		if (!buttons.length) return;
-		if (window.bootstrap?.Tab) {
-			for (const button of buttons) window.bootstrap.Tab.getOrCreateInstance(button);
-		}
+		for (const button of buttons) window.bootstrap.Tab.getOrCreateInstance(button);
 		const hashId = window.location.hash.slice(1);
 		const hashTarget = hashId ? document.getElementById(`${hashId}-tab`) : null;
 		const hashButton = buttons.find((button) => button === hashTarget || ancestorTabFor(strip, hashTarget) === button);
@@ -112,7 +97,7 @@
 			?? buttons.find((button) => tabIdFor(button) === storedId(strip))
 			?? activeButton(strip)
 			?? buttons[0];
-		if (wanted !== activeButton(strip)) activate(strip, wanted);
+		if (wanted !== activeButton(strip)) activate(wanted);
 		if (hashButton) {
 			const pane = document.getElementById(paneIdFor(hashButton));
 			if (pane) activateParents(pane);

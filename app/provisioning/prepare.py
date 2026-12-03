@@ -25,15 +25,12 @@ from typing import TYPE_CHECKING
 from app.adapters.v17 import MANAGED_FILES, QUOTAS_FILE
 
 from .master import MASTERS_FILE
-from .rspamd import COMMANDS_FILE, RspamdOutcome, provision_rspamd
-from .service import StorageError
+from .rspamd import COMMANDS_FILE
+from .service import MANAGER_GID, MANAGER_UID, StorageError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-# The runtime user of docker/Dockerfile (groupadd/useradd and USER); tests/deploy checks both stay equal.
-MANAGER_UID = 10001
-MANAGER_GID = 10001
 OWNED_DIRS_ENV = "DMS_MANAGER_OWNED_DIRS"
 DEFAULT_OWNED_DIRS = ("/var/lib/dms-manager", "/var/backups/dms-manager", "/srv/dms-managed", "/srv/dms-tls")
 PRIVATE_DIR_MODE = 0o700
@@ -170,11 +167,6 @@ def link_managed_files(config_dir: Path) -> list[Path]:
     for path in created:
         log.info("linked %s -> %s/%s", path, LINK_DIR, path.name)
     return created
-
-
-def provision_rspamd_access(secrets_dir: Path, managed_dir: Path, config_dir: Path) -> RspamdOutcome:
-    """Provision the Rspamd controller access (credential, root-owned hashes file, link); see `rspamd.py`."""
-    return provision_rspamd(secrets_dir, managed_dir, config_dir)
 
 
 def _lstat_at(handle: int, name: str) -> os.stat_result | None:

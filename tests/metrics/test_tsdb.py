@@ -32,6 +32,7 @@ from app.services.metrics import METRIC_DEFINITIONS
 PRIVATE_DIR, PRIVATE_FILE, TOTAL, DAY_POINTS = 0o700, 0o600, 100, 24
 RAW_TOTAL = 60
 LEFTOVERS, THREE, HOUR_SUM = 2, 3, 200
+CORRECTED = 20
 T0 = datetime(2026, 11, 1, 0, 0, tzinfo=UTC)
 STEP = timedelta(minutes=5)
 METRIC = "mail.inbound"
@@ -197,7 +198,7 @@ def test_a_snapshot_holds_the_store_lock_and_copies_a_consistent_set(tmp_path: P
     stamps = [p.ts for p in points]
     assert names
     assert stamps == [T0 + i * STEP for i in range(len(stamps))]  # no hole, no half rotation
-    assert oct((tmp_path / "snap").stat().st_mode & 0o777) == "0o700"
+    assert stat.S_IMODE((tmp_path / "snap").stat().st_mode) == PRIVATE_DIR
 
 
 def test_a_crash_during_prune_loses_no_raw_data_and_a_rerun_finishes(
@@ -253,6 +254,62 @@ def test_two_rotations_in_the_same_second_never_overwrite_an_archive(tmp_path: P
     store.append_point(METRIC, TIER_RAW, Point(T0, 3, "log"))
     assert len(list(tmp_path.glob("mail-inbound.raw.*.jsonl.gz"))) == THREE
     assert store.query(METRIC, TIER_RAW, T0, T0 + STEP)[0].value == THREE
+
+
+def test_a_late_correction_in_an_archive_with_an_older_stamp_wins_across_rotation_restart_and_restore(
+    tmp_path: Path,
+) -> None:
+    store = MetricStore(tmp_path / "tsdb", max_file_bytes=80)  # two lines per archive
+    store.append_point(METRIC, TIER_RAW, Point(T0, 10, "log"))
+    store.append_point(METRIC, TIER_RAW, Point(T0 + 12 * STEP, 13, "log"))
+    store.append_points(METRIC, TIER_RAW, [Point(T0, CORRECTED, "log"), Point(T0 + 6 * STEP, 7, "log")])
+    assert len(list((tmp_path / "tsdb").glob("mail-inbound.raw.*.jsonl.gz"))) == LEFTOVERS
+    store.snapshot_to(tmp_path / "snap")
+    for reader in (store, MetricStore(tmp_path / "tsdb")):
+        assert reader.query(METRIC, TIER_RAW, T0, T0 + STEP)[0].value == CORRECTED
+    restored = MetricStore(tmp_path / "restored")
+    restored.replace_from(tmp_path / "snap")
+    assert restored.query(METRIC, TIER_RAW, T0, T0 + STEP)[0].value == CORRECTED
+
+
+def test_snapshot_and_restore_take_only_the_store_layout_and_no_symlink(tmp_path: Path) -> None:
+    store = MetricStore(tmp_path / "tsdb", max_file_bytes=1)
+    fill(store, T0, 2)
+    (tmp_path / "tsdb" / ".imported-metric-samples").write_text("{}")
+    (tmp_path / "tsdb" / "stray.txt").write_text("x")
+    (tmp_path / "tsdb" / "mail-inbound.raw.2026-bad.jsonl.gz").write_bytes(b"")
+    (tmp_path / "outside").write_text("secret")
+    (tmp_path / "tsdb" / "mail-outbound.raw.jsonl").symlink_to(tmp_path / "outside")
+    names = store.snapshot_to(tmp_path / "snap")
+    assert ".imported-metric-samples" in names and "mail-inbound.raw.jsonl" in names
+    assert not {"stray.txt", "mail-inbound.raw.2026-bad.jsonl.gz", "mail-outbound.raw.jsonl"} & set(names)
+    (tmp_path / "snap" / "stray.txt").write_text("x")
+    with pytest.raises(ValueError, match="outside the store layout"):
+        MetricStore(tmp_path / "restored").replace_from(tmp_path / "snap")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "content"),
+    [
+        ("mail-inbound.raw.*.jsonl.gz", b"\x1f\x8b truncated"),
+        ("mail-inbound.raw.jsonl", b'{"t": "not a time", "v": 1, "s": "log"}\n'),
+        ("mail-inbound.raw.jsonl", b"\xff\xfe\n"),
+    ],
+)
+def test_a_restore_with_an_undecodable_file_is_refused_before_the_live_store_changes(
+    tmp_path: Path, pattern: str, content: bytes
+) -> None:
+    donor = MetricStore(tmp_path / "donor", max_file_bytes=80)
+    fill(donor, T0, 4)
+    donor.snapshot_to(tmp_path / "snap")
+    target = min((tmp_path / "snap").glob(pattern))
+    target.write_bytes(content)
+    live = MetricStore(tmp_path / "live")
+    live.append_point(METRIC, TIER_RAW, Point(T0, 5, "log"))
+    before = sorted((p.name, p.read_bytes()) for p in (tmp_path / "live").iterdir())
+    with pytest.raises(ValueError, match="restore source file"):
+        live.replace_from(tmp_path / "snap")
+    assert sorted((p.name, p.read_bytes()) for p in (tmp_path / "live").iterdir()) == before
 
 
 def test_a_bucket_with_one_of_three_samples_has_a_third_coverage_and_a_gap_sample_does_not_count(
@@ -414,5 +471,4 @@ def test_points_the_writer_would_refuse_are_refused_when_read_too(tmp_path: Path
 
 
 def test_the_series_registry_matches_the_metric_definitions() -> None:
-
     assert set(SERIES_STEMS) == {definition.name for definition in METRIC_DEFINITIONS}

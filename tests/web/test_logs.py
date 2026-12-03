@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+#
+# tests/web/test_logs.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""The Logs view: structured newest-first events, server-side filters, masking, RBAC and the tail fragment."""
+
+from __future__ import annotations
+
+import re
+from html import escape
+from http import HTTPStatus
+
+import pytest
+
+from app.adapters.contract import Role
+from app.services.dms_views import DmsUnavailableError
+from app.services.log_tail import TailState
+from tests.api.support import ApiWorld, SignedInBrowser, build_world
+
+STAMP = "2026-12-02T18:{minute:02d}:00.000000+00:00 9ca7caa6420a dovecot: imap-login:"
+HTMX = {"HX-Request": "true", "HX-Target": "view-body"}
+PAYLOAD = "c2VjcmV0LXBheWxvYWQ="
+LOGIN_PAYLOAD = "bG9naW4tcGF5bG9hZC0yMw=="
+
+
+class Browser(SignedInBrowser):
+    """The signed-in browser of the log tests."""
+
+
+@pytest.fixture
+def world() -> ApiWorld:
+    return build_world(users={"viewer": Role.READ_ONLY, "operator": Role.OPERATOR})
+
+
+def imap_lines() -> list[str]:
+    first = f"{STAMP.format(minute=1)} Login: user=<postmaster@example.org>, method=PLAIN, rip=192.0.2.1"
+    failed = (
+        f"{STAMP.format(minute=2)} Disconnected: Connection closed (auth failed, 1 attempts in 2 secs): "
+        "user=<a@example.org>, rip=192.0.2.2"
+    )
+    probe = f"{STAMP.format(minute=3)} Login aborted: Logged out (no auth attempts in 0 secs): user=<>, rip=192.0.2.3"
+    return [first, failed, probe]
+
+
+def cursor_of(html: str) -> str:
+    found = re.search(r'data-cursor="([0-9a-f]{8}-\d+)"', html)
+    assert found is not None
+    return found.group(1)
+
+
+def tail(browser: Browser, cursor: str, **query: str) -> str:
+    parameters = "&".join(f"{name}={value}" for name, value in {"category": "imap", "after": cursor, **query}.items())
+    answer = browser.get(f"/ui/logs/tail?{parameters}")
+    assert answer.status_code == HTTPStatus.OK
+    return answer.text
+
+
+def test_events_are_structured_and_newest_first(world: ApiWorld) -> None:
+    world.adapter.state.logs["imap"] = imap_lines()
+    text = Browser(world).get("/ui/logs?category=imap").text
+    assert text.index("Login aborted") < text.index("Authentication failed") < text.index("Login successful")
+    assert "imap-login · No authentication attempted" in text
+    assert "postmaster@example.org · PLAIN" in text
+    assert ">No.<" not in text
+    assert 'datetime="2026-12-02T18:03:00.000Z"' in text
+    assert "<dd><span data-ip-enrichment>192.0.2.1</span></dd>" in text
+    assert f'<pre class="log-lines" data-ip-enrichment>{escape(imap_lines()[2])}</pre>' in text
+    assert escape(imap_lines()[2]) in text
+
+
+def test_filters_cover_more_than_the_visible_page(world: ApiWorld) -> None:
+    success = f"{STAMP.format(minute=1)} Login: user=<old@example.org>, method=PLAIN, rip=192.0.2.1"
+    world.adapter.state.logs["imap"] = [success, *[f"connect from {number}" for number in range(150)]]
+    browser = Browser(world)
+    assert "old@example.org" not in browser.get("/ui/logs?category=imap").text
+    found = browser.get("/ui/logs?category=imap&event=success").text
+    assert "old@example.org" in found and "1 lines" in found
+    assert "connect from 3" in browser.get("/ui/logs?category=imap&q=connect+from+3&event=info").text
+    assert "0 lines" in browser.get("/ui/logs?category=imap&event=error").text
+    assert "0 lines" in browser.get("/ui/logs?category=imap&event=success&range=15m").text
+
+
+def test_secrets_are_masked_and_markup_is_escaped_in_page_and_fragment(world: ApiWorld) -> None:
+    browser = Browser(world)
+    cursor = cursor_of(browser.get("/ui/logs?category=imap").text)
+    world.services.log_tail.observe()
+    world.adapter.state.logs["imap"] = [
+        f"password=hunter2 AUTH PLAIN {PAYLOAD} <script>alert(1)</script> <img src=x onerror=alert(1)>",
+        f"AUTH LOGIN {LOGIN_PAYLOAD}",
+        "Authorization: Bearer tok3n.value.sig",
+    ]
+    page = browser.get("/ui/logs?category=imap").text
+    world.services.log_tail.observe()
+    batch = tail(browser, cursor)
+    for text in (page, batch):
+        assert "hunter2" not in text and PAYLOAD not in text
+        assert LOGIN_PAYLOAD not in text and "tok3n.value.sig" not in text
+        assert "<script>alert(1)" not in text and "<img src=x" not in text
+    assert "&lt;script&gt;" in batch
+
+
+def test_the_page_has_no_polling_trigger(world: ApiWorld) -> None:
+    world.adapter.state.logs["imap"] = imap_lines()
+    text = Browser(world).get("/ui/logs?category=imap", **HTMX).text
+    assert "every " not in text and "dms-live-sync" not in text
+
+
+def test_page_beyond_the_last_page_redirects_and_page_two_starts_with_the_newest_of_the_rest(world: ApiWorld) -> None:
+    world.adapter.state.logs["smtp"] = [f"connect from {number}" for number in range(150)]
+    browser = Browser(world)
+    beyond = browser.client.get("/ui/logs?category=smtp&q=connect&page=999", follow_redirects=False)
+    assert beyond.status_code == HTTPStatus.SEE_OTHER
+    assert beyond.headers["location"] == "/ui/logs?category=smtp&q=connect&page=2"
+    last = browser.get("/ui/logs?category=smtp&q=connect&page=2").text
+    assert "page 2 of 2" in last and "connect from 49" in last and "connect from 50" not in last
+    empty = browser.client.get("/ui/logs?category=imap&page=5", follow_redirects=False)
+    assert empty.headers["location"] == "/ui/logs?category=imap&q=&page=1"
+
+
+def test_fragment_request_returns_the_body_only(world: ApiWorld) -> None:
+    world.adapter.state.logs["smtp"] = ["connect from a", "password=hunter2 login"]
+    fragment = Browser(world).get("/ui/logs?category=smtp&q=connect", **HTMX).text
+    assert "<html" not in fragment and 'id="view-body"' in fragment and "hunter2" not in fragment
+
+
+def test_tail_delivers_new_events_once_in_newest_first_order(world: ApiWorld) -> None:
+    browser = Browser(world)
+    world.services.log_tail.observe()
+    cursor = cursor_of(browser.get("/ui/logs?category=imap").text)
+    world.adapter.state.logs["imap"] = imap_lines()
+    assert world.services.log_tail.observe() == ("logs.changed",)
+    answer = browser.get(f"/ui/logs/tail?category=imap&after={cursor}")
+    assert "hx-trigger" not in answer.text.lower() and "HX-Trigger" not in answer.headers
+    assert (
+        answer.text.index("Login aborted")
+        < answer.text.index("Authentication failed")
+        < answer.text.index("Login successful")
+    )
+    following = cursor_of(answer.text)
+    assert 'data-count="3"' in answer.text and following != cursor
+    assert 'data-count="0"' in tail(browser, following)
+    assert world.services.log_tail.observe() == ()
+
+
+def test_tail_applies_the_same_filters_and_peek_counts_only(world: ApiWorld) -> None:
+    browser = Browser(world)
+    world.services.log_tail.observe()
+    cursor = cursor_of(browser.get("/ui/logs?category=imap").text)
+    world.adapter.state.logs["imap"] = imap_lines()
+    world.services.log_tail.observe()
+    only_warnings = tail(browser, cursor, event="warning")
+    assert "Authentication failed" in only_warnings and "Login successful" not in only_warnings
+    peeked = tail(browser, cursor, peek="true")
+    assert 'data-count="3"' in peeked and "log-row" not in peeked
+    assert "Login aborted" in tail(browser, cursor, q="no+auth")
+
+
+def test_tail_rejects_malformed_and_resets_foreign_cursors(world: ApiWorld) -> None:
+    browser = Browser(world)
+    assert browser.get("/ui/logs/tail?category=imap&after=nonsense").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert browser.get("/ui/logs/tail?category=other&after=aaaaaaaa-1").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    reset = tail(browser, "ffffffff-5")
+    assert 'data-reset="true"' in reset and "log-row" not in reset
+
+
+def test_read_only_users_and_anonymous_visitors_get_nothing(world: ApiWorld) -> None:
+    viewer = Browser(world, "viewer")
+    for path in ("/ui/logs?category=imap", "/ui/logs/tail?category=imap&after=aaaaaaaa-0"):
+        assert viewer.get(path).status_code == HTTPStatus.FORBIDDEN
+    anonymous = Browser(world).client
+    anonymous.cookies.clear()
+    answer = anonymous.get("/ui/logs/tail?category=imap&after=aaaaaaaa-0", follow_redirects=False)
+    assert answer.status_code == HTTPStatus.SEE_OTHER and "/ui/login" in answer.headers["location"]
+
+
+def test_an_unreadable_source_is_shown_as_unreadable_not_as_an_empty_list(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise DmsUnavailableError("interface_unreachable", "mail.log is not readable")
+
+    monkeypatch.setattr(world.services.views, "log_lines", refuse)
+    text = Browser(world).get("/ui/logs?category=imap").text
+    assert "mail.log is not readable" in text and "No log events match" not in text
+
+
+def test_a_stale_failed_tail_state_does_not_hide_a_successful_history_read(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.adapter.state.logs["imap"] = imap_lines()
+    monkeypatch.setattr(world.services.log_tail, "state", lambda *_args: TailState.UNREADABLE)
+    text = Browser(world).get("/ui/logs?category=imap").text
+    assert "Login aborted" in text and "cannot read it" not in text
+    assert 'data-tail-state="readable"' in text

@@ -11,7 +11,8 @@
       "interface_unreachable",
       "timeout",
       "unexpected_response",
-      "unsupported_operation"
+      "unsupported_operation",
+      "version_unconfirmed"
     ]
   },
   "idempotent": true,

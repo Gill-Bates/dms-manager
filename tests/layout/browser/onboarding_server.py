@@ -67,7 +67,11 @@ def _observation(root: Path, target: ProbeTarget) -> DeploymentObservation | Non
     now = datetime.now(UTC)
     certificate = CertificateInfo((target.hostname,), now - timedelta(days=1), now + timedelta(days=60))
     greeting = "mail.other-name.test" if mode == "deviating" else target.hostname
-    login = _login_observation(scripted.get("password"), target.postmaster_password)
+    login = (
+        {"postmaster_exists": None, "login_accepted": None, "wrong_login_rejected": None}
+        if mode == "ready_waiting_login"
+        else _login_observation(scripted.get("password"), target.postmaster_password)
+    )
     return DeploymentObservation(
         running=True,
         version=DECLARED_VERSION,

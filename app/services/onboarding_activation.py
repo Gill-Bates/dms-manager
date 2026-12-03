@@ -42,7 +42,7 @@ from app.services.onboarding_verification import (
     VerificationReport,
     verify_deployment,
 )
-from app.services.ports import PermissionDeniedError
+from app.services.ports import Actor, PermissionDeniedError
 from app.services.staging import PERMISSION_APPLY, ChangeSetView, StagingService
 
 if TYPE_CHECKING:
@@ -57,6 +57,11 @@ if TYPE_CHECKING:
 
 SETTING_KEY = "onboarding.activation"
 OPERATION = "container_recreate"
+# Audit actor of the activation monitor; it is no user, so it can never log in or hold a permission.
+MONITOR_ACTOR = "system:activation-monitor"
+# Invalidation hint on the event stream; browsers then read the stored progress again.
+ACTIVATION_EVENT = "onboarding.activation"
+ACTIVATION_MONITOR_SECONDS = 1.0
 # Probe pacing follows the start window: first interval window/60 (min 2 s), backoff 1.5 up to window/10.
 MIN_PROBE_INTERVAL = 2.0
 _BACKOFF = 1.5
@@ -206,6 +211,8 @@ class ActivationOptions:
     manager_secrets_dir: Path | None = None
     config_dir: Path | None = None
     verification_time: Callable[[], datetime] = _aware_now
+    # Called once the activation is verified; returns None when the starting point exists, else the refusal code.
+    on_verified: Callable[[Actor, str, str | None], str | None] | None = None
 
 
 class ActivationService:
@@ -273,6 +280,7 @@ class ActivationService:
                 "self_signed": plan.self_signed,
                 "tls_trusted": bool(progress.tls and progress.tls.production_ready),
                 "not_measured": sorted(name.value for name in self._options.not_measured),
+                "authorized_by": _authorization(principal),
             }
         )
         self._record(principal, action, ActivationState.AWAITING_EXTERNAL_APPLY.value)
@@ -281,6 +289,32 @@ class ActivationService:
     def status(self, principal: Principal) -> ActivationStatus:
         self._gate(principal, "onboarding.activation.status", apply=False)
         return self._status(self._load())
+
+    def starting_point_refusal(self, principal: Principal) -> str | None:
+        """The code that kept the starting point back after the verified setup, else None."""
+        self._gate(principal, "onboarding.activation.starting_point", apply=False)
+        record = self._load()
+        return None if record is None else record.get("starting_point_refused")
+
+    def _settle(self, actor: Actor, before: str | None, *, recorder: str | None = None) -> None:
+        """The transition to verified creates the starting point once; a refusal is stored, never hidden."""
+        hook = self._options.on_verified
+        record = self._load()
+        if hook is None or record is None or record.get("state") != ActivationState.VERIFIED.value:
+            return
+        if before == ActivationState.VERIFIED.value or record.get("starting_point_refused"):
+            return
+        address = str(record.get("expected", {}).get("POSTMASTER_ADDRESS", ""))
+        refused = hook(actor, address, recorder)
+        if refused:
+            self._store({**record, "starting_point_refused": refused})
+            action = "onboarding.activation.starting_point"
+            if recorder is None:
+                event = AuditEvent(actor.name, action, f"refused: {refused}", "onboarding", actor.source_ip)
+            else:
+                result = f"refused: {refused}; authorized by {actor.name}"
+                event = AuditEvent(recorder, action, result, "onboarding", None)
+            self._audit.record(event)
 
     def previous_artifact(self, principal: Principal) -> str | None:
         """The artifact text that was replaced, for the rollback instruction; None when there was none."""
@@ -308,20 +342,11 @@ class ActivationService:
         return self.progress(principal)
 
     def progress(self, principal: Principal) -> ActivationProgress:
-        """Measure the running mail server once (single flight) and return the three stages."""
+        """The stored stages; reads only, the activation monitor (``advance``) runs the measurements."""
         self._gate(principal, "onboarding.activation.progress", apply=True)
-        record = self._load()
-        if self._due(record) and self._measuring.acquire(blocking=False):
-            try:
-                record = self._load()
-                if self._due(record):
-                    before = (record or {}).get("state")
-                    record = self._measure(record or {})
-                    if record["state"] != before:
-                        self._record(principal, "onboarding.activation.progress", str(record["state"]))
-            finally:
-                self._measuring.release()
-        record = self._load()
+        return self._progress_of(self._load())
+
+    def _progress_of(self, record: dict[str, Any] | None) -> ActivationProgress:
         return build_progress(
             record,
             endpoint=self._options.endpoint,
@@ -329,6 +354,67 @@ class ActivationService:
             window_seconds=self._options.grace_seconds,
             window_remaining=self._window_remaining(record),
         )
+
+    def advance(self) -> bool:
+        """Run one due measurement; return whether the visible progress changed.
+
+        The step runs under the authorizing user's current permissions and is audited as ``MONITOR_ACTOR``.
+        """
+        if not self._measuring.acquire(blocking=False):
+            return False
+        try:
+            claimed = self._claim()
+            if claimed is None:
+                return False
+            record, actor = claimed
+            before = record.get("state")
+            previous_version = self._progress_of(record).version
+            stored = self._measure(record)
+            state_changed = stored["state"] != before
+            if state_changed:
+                result = f"{stored['state']}; authorized by {actor.name}"
+                event = AuditEvent(MONITOR_ACTOR, "onboarding.activation.measure", result, "onboarding", None)
+                self._audit.record(event)
+            self._settle(actor, before, recorder=MONITOR_ACTOR)
+            return self._progress_of(self._load() or stored).version != previous_version
+        finally:
+            self._measuring.release()
+
+    def _claim(self) -> tuple[dict[str, Any], Actor] | None:
+        """Take the due measurement for this process; the lease keeps other server workers off it."""
+        with self._db.transaction():
+            record = self._load()
+            if record is None or not self._due(record):
+                return None
+            actor = self._authorizer(record)
+            if actor is None:
+                return None
+            lease = self._options.verification_time() + timedelta(seconds=self._options.grace_seconds / _CAP_DIVISOR)
+            self._store({**record, "probe": {**(record.get("probe") or {}), "next_at": lease.isoformat()}})
+        return record, actor
+
+    def _authorizer(self, record: dict[str, Any]) -> Actor | None:
+        """The user who started this activation, while that user still holds both permissions; never a stand-in."""
+        authorized = record.get("authorized_by") or {}
+        name = authorized.get("name")
+        if not isinstance(name, str) or not name:
+            return None
+        actor = Actor(name, None)
+        try:
+            self._auth.require(actor, PERMISSION_SETTINGS)
+            self._auth.require(actor, PERMISSION_APPLY)
+        except PermissionDeniedError:
+            return None
+        return actor
+
+    def may_follow(self, actor: Actor) -> bool:
+        """Whether the session can read activation progress and may receive its invalidation hint."""
+        try:
+            self._auth.require(actor, PERMISSION_SETTINGS)
+            self._auth.require(actor, PERMISSION_APPLY)
+        except PermissionDeniedError:
+            return False
+        return True
 
     def login_needed(self, principal: Principal) -> bool:
         """Whether the postmaster password must be entered again; reads the stored record, measures nothing."""
@@ -342,9 +428,12 @@ class ActivationService:
         record = self._load()
         if not self._measurable(record) or record is None:
             self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
-        address = str(record.get("expected", {}).get("POSTMASTER_ADDRESS", ""))
         with self._measuring:
             record = self._load() or record
+            if not self._measurable(record):
+                self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
+            address = str(record.get("expected", {}).get("POSTMASTER_ADDRESS", ""))
+            started = record.get("state")
             evaluation = self._evaluate(record, (address, password))
             outcome = _login_outcome(evaluation)
             if outcome is LoginOutcome.VERIFIED:
@@ -354,6 +443,7 @@ class ActivationService:
                 self._store(_refused(record, evaluation.record))
             elif evaluation.record["login_proven"]:
                 self._store({**record, "login_proven": True, "login_refused": False})
+            self._settle(principal.actor, started)
         self._record(principal, action, outcome.value)
         return outcome
 
@@ -379,6 +469,8 @@ class ActivationService:
                 "probe": {},
                 "login_proven": False,
                 "login_refused": False,
+                "starting_point_refused": None,
+                "authorized_by": _authorization(principal),
             }
             if was_failed:
                 fresh |= {"window_started_at": now, "retries": int(record.get("retries", 0)) + 1}
@@ -393,7 +485,13 @@ class ActivationService:
         record = self._load()
         if record is None or record.get("state") in (None, *_NOT_VERIFIABLE) or record.get("failed_stage"):
             self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
-        stored = self._measure(record)
+        with self._measuring:
+            record = self._load() or record
+            if not self._measurable(record) or record.get("failed_stage"):
+                self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
+            started = record.get("state")
+            stored = self._measure(record)
+            self._settle(principal.actor, started)
         self._record(principal, action, str(stored["state"]))
         return self._status(self._load())
 
@@ -409,22 +507,34 @@ class ActivationService:
         """Whether the next paced measurement may run; a failed activation stays as it is until a manual retry."""
         if not self._measurable(record) or record is None:
             return False
-        if record.get("state") == ActivationState.FAILED.value:
+        if record.get("state") != ActivationState.AWAITING_EXTERNAL_APPLY.value:
             return False
-        due = (record.get("probe") or {}).get("next_at")
-        return not due or self._expired(record) or self._options.verification_time() >= datetime.fromisoformat(due)
+        probe = record.get("probe") or {}
+        if probe.get("final"):
+            return False
+        due = probe.get("next_at")
+        return not due or self._options.verification_time() >= datetime.fromisoformat(due)
 
     def _paced(self, before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         """Schedule the next measurement; a newly passed check lets the next one start at once."""
         previous = before.get("probe") or {}
         passed = sum(1 for check in after.get("checks", []) if check["result"] == CheckResult.PASSED.value)
         now = self._options.verification_time()
+        started = after.get("window_started_at") or after.get("written_at")
+        window_end = (
+            datetime.fromisoformat(started) + timedelta(seconds=self._options.grace_seconds) if started else now
+        )
+        final = now >= window_end
         if "passed" in previous and passed > previous["passed"]:
-            attempts, next_at = 0, now
+            attempts, scheduled = 0, now
         else:
             attempts = int(previous.get("attempts", 0)) + 1
-            next_at = now + timedelta(seconds=_probe_interval(self._options.grace_seconds, attempts - 1))
-        return {**after, "probe": {"attempts": attempts, "passed": passed, "next_at": next_at.isoformat()}}
+            scheduled = now + timedelta(seconds=_probe_interval(self._options.grace_seconds, attempts - 1))
+        next_at = min(scheduled, window_end)
+        return {
+            **after,
+            "probe": {"attempts": attempts, "passed": passed, "next_at": next_at.isoformat(), "final": final},
+        }
 
     def _expired(self, record: dict[str, Any]) -> bool:
         written = record.get("window_started_at") or record.get("written_at")
@@ -723,6 +833,11 @@ def _refused(record: dict[str, Any], measured: dict[str, Any]) -> dict[str, Any]
         for item in measured["checks"]
     ]
     return {**record, "checks": checks, "login_proven": False, "login_refused": True}
+
+
+def _authorization(principal: Principal) -> dict[str, Any]:
+    """Who explicitly started the activation; the monitor continues only this activation, under this user."""
+    return {"name": principal.name, "user_id": principal.user_id, "at": utc_now().isoformat()}
 
 
 def _sha(text: str) -> str:

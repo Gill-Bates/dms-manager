@@ -18,6 +18,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
+from gillbates_country_flags import bundled_flags_dir
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from . import __version__
@@ -28,7 +29,8 @@ from .middleware.body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
 from .middleware.csrf import CsrfMiddleware
 from .middleware.rate_limit import RateLimitConfigError, RateLimitMiddleware, rules_from_environment
 from .middleware.security_headers import CSP_REPORT_PATH, SecurityHeadersMiddleware
-from .startup import StartupError, load_session_key, warn_about_legacy_state
+from .services.ip_enrichment import IpEnrichment
+from .startup import StartupError, load_session_key
 from .web import install as install_web
 
 _LOG = logging.getLogger(__name__)
@@ -66,6 +68,7 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
     app.state.environ = env
     app.state.services = services
     app.state.owns_services = owned
+    app.state.ip_enrichment = IpEnrichment()
     app.state.event_bus = events.EventBus()
     if services is not None:
         bus = app.state.event_bus
@@ -76,6 +79,7 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
         api_v1.install(app)
         app.include_router(events.router)
         install_web(app)
+    app.mount("/static/country-flags", StaticFiles(directory=bundled_flags_dir()), name="country-flags")
     app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
     _add_middleware(app, env, session_key)
     return app
@@ -93,23 +97,25 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Start the services, the sampler and the drift check; stop them and, if the app built the services, SQLite."""
     services: Services = app.state.services
     try:
-        await asyncio.to_thread(warn_about_legacy_state, app.state.environ)
         await asyncio.to_thread(services.start)
         stop = asyncio.Event()
         sampler = _watched(asyncio.create_task(services.run_sampler(stop), name="sampler"))
         drift = _watched(asyncio.create_task(services.run_drift(stop), name="drift check"))
         detection = _watched(asyncio.create_task(services.run_detection(), name="capability detection"))
+        live = _watched(asyncio.create_task(services.run_live_watch(stop), name="live watch"))
+        monitor = _watched(asyncio.create_task(services.run_activation_monitor(stop), name="activation monitor"))
         try:
             yield
         finally:
             app.state.event_bus.close()
             stop.set()
             # All tasks must finish before SQLite closes; the first failure is re-raised afterwards.
-            results = await asyncio.gather(sampler, drift, detection, return_exceptions=True)
+            results = await asyncio.gather(sampler, drift, detection, live, monitor, return_exceptions=True)
             failures = [result for result in results if isinstance(result, BaseException)]
             if failures:
                 raise failures[0]
     finally:
+        await asyncio.to_thread(app.state.ip_enrichment.close)
         if app.state.owns_services:
             await asyncio.to_thread(services.shutdown)
         else:

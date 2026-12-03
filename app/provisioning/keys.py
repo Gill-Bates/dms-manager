@@ -23,9 +23,10 @@ from typing import TYPE_CHECKING
 
 from app.adapters.v17 import QUOTAS_FILE
 from app.config.volume import LOCK_NAME
-from app.security.crypto import KEY_FILE_ENV, CryptoError, generate_key_text, load_keyring
+from app.security.crypto import KEY_FILE_ENV, KEY_FILE_NAME, CryptoError, generate_key_text, load_keyring
 from app.startup import MIN_SESSION_KEY_LENGTH, SESSION_KEY_FILE_ENV, StartupError, load_session_key
 
+from .prepare import MANAGER_GID, MANAGER_UID
 from .rspamd import COMMANDS_FILE
 from .service import ProvisioningError, StorageError, log
 
@@ -33,11 +34,11 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 SESSION_KEY_FILE = "session-key"
-BACKUP_KEY_FILE = "backup-key"
+BACKUP_KEY_FILE = KEY_FILE_NAME
 MARKER_FILE = ".keys-initializing"
-MANAGER_UID = 10001
-MANAGER_GID = 10001
 _SECRET_MODE = 0o400
+# Exactly these modes are accepted on an existing key; 0660 or 0644 would let a foreign reader or writer in.
+_ACCEPTED_MODES = frozenset({0o400, 0o600, 0o440})
 _SESSION_KEY_BYTES = 48
 
 
@@ -127,10 +128,19 @@ def _exists(path: Path) -> bool:
 
 
 def _require_usable(path: Path, uid: int, gid: int) -> None:
-    """Refuse an existing key the manager cannot use; the file itself is never touched."""
+    """Refuse an existing key the manager cannot use or others can reach; the file itself is never touched."""
     info = os.lstat(path)
     if not _readable_by(info, uid, gid):
         problem = f"mode {stat.S_IMODE(info.st_mode):04o} of {info.st_uid}:{info.st_gid} is unreadable for {uid}:{gid}"
+    elif unsafe := _unsafe_permissions(info, uid, gid):
+        message = (
+            f"existing key file {path} has unsafe permissions ({unsafe}): run "
+            f'"chmod 0400 {path} && chown {uid}:{gid} {path}" on the host for both key files and start again; '
+            "the key content is kept and no new key is generated. A key that others could already read stays "
+            "exposed after the chmod: rotate it only with a recovery plan, because a rotated backup key "
+            "cannot decrypt older backups"
+        )
+        raise KeysInvalidError(message)
     elif not os.access(path, os.R_OK):
         # The job runs as root with only CAP_CHOWN and cannot read a 0600 key the manager owns; the manager
         # validates the content itself at its start, so the metadata check above is all this job can prove.
@@ -145,8 +155,19 @@ def _require_usable(path: Path, uid: int, gid: int) -> None:
         raise KeysInvalidError(message)
 
 
+def _unsafe_permissions(info: os.stat_result, uid: int, gid: int) -> str | None:
+    mode = stat.S_IMODE(info.st_mode)
+    if mode not in _ACCEPTED_MODES:
+        return f"mode {mode:04o}; only 0400, 0600 and 0440 are accepted"
+    if info.st_uid not in (uid, 0):
+        return f"owner {info.st_uid}; only {uid} or root may own it"
+    if mode & stat.S_IRGRP and info.st_gid != gid:
+        return f"group {info.st_gid}; a group-readable key must belong to the manager group {gid}"
+    return None
+
+
 def _readable_by(info: os.stat_result, uid: int, gid: int) -> bool:
-    """Earlier versions wrote 0400 for the manager; looser modes stay valid while the manager can read them."""
+    """Whether the manager's identity reads the file under the classic owner, group, other order."""
     if info.st_uid == uid:
         return bool(info.st_mode & stat.S_IRUSR)
     if info.st_gid == gid:

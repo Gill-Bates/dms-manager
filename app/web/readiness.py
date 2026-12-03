@@ -12,15 +12,13 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from app.provisioning.inputs import directories
-from app.provisioning.legacy import detect_legacy_state
 from app.services.dms_views import DmsUnavailableError, NotSupportedError
 from app.services.drift import StateView
 from app.services.onboarding_activation import ActivationError, ActivationState
 from app.services.onboarding_verification import CheckResult
 from app.services.ports import PermissionDeniedError
-from app.services.provisioning_status import provisioning_status
+from app.services.provisioning_status import prepared_status
 from app.services.readiness import Readiness, ReadinessFacts, assess
-from app.web.support import request_environment
 
 if TYPE_CHECKING:
     from app.web.support import WebContext
@@ -54,20 +52,17 @@ def _observe(ctx: WebContext) -> tuple[StateView | None, bool | None]:
 
 def collect_facts(ctx: WebContext) -> ReadinessFacts:
     """Only what was observed; everything else stays None. The Docker healthcheck is never consulted."""
-    environment = request_environment(ctx.request)
+    environment = ctx.request.app.state.environ
     state, reachable = _observe(ctx)
     prepared = None
     if state is not None:
-        marker = provisioning_status(
-            directories(environment)[0], initialized=state.initialized, dms_reachable=bool(reachable)
-        )[0]
+        marker = prepared_status(directories(environment)[0])
         prepared = {_READY: True, _PENDING: False}.get(marker.status)
     facts = ReadinessFacts(
         setup_offered=_setup_offered(ctx),
         prepared=prepared,
         dms_reachable=reachable,
         version_confirmed=_version_confirmed(ctx),
-        legacy=detect_legacy_state(environment),
     )
     return _with_activation(ctx, facts)
 

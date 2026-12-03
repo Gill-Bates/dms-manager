@@ -84,7 +84,12 @@ async def _execute(command: Sequence[str], limit: float) -> Outcome:
     process = await asyncio.create_subprocess_exec(
         *command, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
-    out, err = await asyncio.wait_for(process.communicate(), limit)
+    try:
+        out, err = await asyncio.wait_for(process.communicate(), limit)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+        raise
     return Outcome(process.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace"))
 
 
@@ -117,6 +122,19 @@ def _seed(host_dir: Path) -> None:
         (config / name).symlink_to(Path("managed") / name)
 
 
+def _wait_healthy(identifier: str) -> str:
+    """Wait until the container is healthy and return its address on the internal network."""
+    deadline = time.monotonic() + HEALTH_TIMEOUT
+    status = ""
+    while time.monotonic() < deadline and status != "healthy":
+        time.sleep(5)
+        status = _docker("inspect", "--format", "{{.State.Health.Status}}", identifier).stdout.strip()
+    if status != "healthy":
+        pytest.fail(f"DMS stayed {status}: {_docker('logs', '--tail', '40', identifier, check=False).stdout}")
+    address = _docker("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", identifier)
+    return address.stdout.strip()
+
+
 @pytest.fixture(scope="module")
 def stack() -> Iterator[Stack]:
     if not os.environ.get("DMS_MANAGER_RUN_LIMITED") and os.environ.get("GITHUB_ACTIONS") != "true":
@@ -141,15 +159,7 @@ def stack() -> Iterator[Stack]:
             *("--health-cmd", "dms-healthcheck", "--health-interval", "5s", "--health-start-period", "120s"),
             IMAGE,
         )
-        deadline = time.monotonic() + HEALTH_TIMEOUT
-        status = ""
-        while time.monotonic() < deadline and status != "healthy":
-            time.sleep(5)
-            status = _docker("inspect", "--format", "{{.State.Health.Status}}", identifier).stdout.strip()
-        if status != "healthy":
-            pytest.fail(f"DMS stayed {status}: {_docker('logs', '--tail', '40', identifier, check=False).stdout}")
-        address = _docker("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", identifier)
-        yield Stack(host_dir, identifier, address.stdout.strip())
+        yield Stack(host_dir, identifier, _wait_healthy(identifier))
     finally:
         _docker("rm", "--force", "--volumes", identifier, check=False)
         _docker("network", "rm", identifier, check=False)

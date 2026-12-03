@@ -21,7 +21,7 @@ from app.adapters.registry import MANAGED_DIR_ENV
 from app.adapters.version_declaration import DIGEST_ENV, HOST_ENV, REVIEWED_RELEASES, VERSION_ENV
 from app.config.volume import ManagedVolume
 from app.db.sqlite.connection import InsecureDatabaseFileError
-from app.db.sqlite.migrations import PRE_BASELINE_MESSAGE, MigrationError
+from app.db.sqlite.schema import DatabaseSchemaError
 from app.security.crypto import KEY_ENV as BACKUP_KEY_ENV
 from app.startup import SESSION_KEY_ENV, StartupError
 
@@ -48,9 +48,7 @@ def test_unwritable_directory_ends_with_one_hint_and_no_traceback(
 @pytest.mark.parametrize(
     "error",
     [
-        MigrationError("database schema 2 is newer than this application (1)"),
-        MigrationError(PRE_BASELINE_MESSAGE),
-        MigrationError("an applied migration differs from the version shipped with this application"),
+        DatabaseSchemaError("the database does not match the current development schema; no upgrade path is available"),
         StartupError("no backup key"),
         InsecureDatabaseFileError("state.db is a symbolic link"),
     ],

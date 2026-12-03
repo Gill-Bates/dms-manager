@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+#
+# app/adapters/v17/service_probe.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Protocol-level liveness checks of the DMS 17 mail services and the service profile they depend on.
+
+An open TCP port proves nothing here: a check is active only after a valid protocol answer (SMTP 220
+greeting and EHLO 250, IMAPS welcome line over TLS, Rspamd ping). Only a refused connection is proof of
+an outage; a timeout, a reset, a TLS error or an unexpected answer stays unknown. No check sends a credential.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import http
+import http.client
+import imaplib
+import os
+import smtplib
+import ssl
+import stat
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from app.adapters import net_connect
+from app.adapters.v17.definitions import SERVICE_ENV
+from app.adapters.v17.start_set import START_VALUE_DIR
+from app.adapters.version_declaration import HELO_NAME
+
+SMTP_PORT = 25
+EHLO_OK = 250
+SUBMISSION_PORT = 587
+IMAPS_PORT = 993
+SMTP_TIMEOUT = 15.0  # postscreen delays the greeting
+SERVICE_TIMEOUT = 5.0
+PROFILE_VALUE_LIMIT = 16
+ACTIVE = "active"
+INACTIVE = "inactive"
+UNKNOWN = "unknown"
+_RSPAMD_VARIABLE = SERVICE_ENV["rspamd"]
+_IMAP_VARIABLE = SERVICE_ENV["imap"]
+
+
+@dataclass(frozen=True)
+class ServiceCheck:
+    """One finished check: its state, the UTC time it finished and a short English detail."""
+
+    state: str
+    checked_at: datetime
+    detail: str
+
+
+type Clock = Callable[[], datetime]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _unknown(error: BaseException, timeout: float) -> tuple[str, str]:
+    if isinstance(error, TimeoutError) or isinstance(error.__context__, TimeoutError):
+        return UNKNOWN, f"No answer within {timeout:g} s"
+    return UNKNOWN, f"No usable answer ({type(error).__name__})"
+
+
+def _starttls_failure(client: smtplib.SMTP) -> str | None:
+    """Why the STARTTLS handshake did not complete, or None when it did."""
+    if not client.has_extn("starttls"):
+        return "STARTTLS not advertised"
+    client.starttls(context=_liveness_context())
+    return None if client.ehlo()[0] == EHLO_OK else "EHLO after STARTTLS failed"
+
+
+def _smtp_like(host: str, port: int, *, timeout: float, require_starttls: bool) -> tuple[str, str]:
+    try:
+        with net_connect.SMTP(host, port, local_hostname=HELO_NAME, timeout=timeout) as client:
+            code, _ = client.ehlo()
+            failure = f"EHLO answered {code}" if code != EHLO_OK else None
+            if failure is None and require_starttls:
+                failure = _starttls_failure(client)
+    except ConnectionRefusedError:
+        return INACTIVE, "Connection refused"
+    except smtplib.SMTPConnectError as error:
+        return UNKNOWN, f"Greeting {error.smtp_code}"
+    except (OSError, smtplib.SMTPException) as error:
+        return _unknown(error, timeout)
+    if failure is not None:
+        return UNKNOWN, failure
+    return ACTIVE, "220 greeting, EHLO 250 and STARTTLS handshake" if require_starttls else "220 greeting and EHLO 250"
+
+
+def check_smtp(host: str, *, port: int = SMTP_PORT, timeout: float = SMTP_TIMEOUT) -> tuple[str, str]:
+    return _smtp_like(host, port, timeout=timeout, require_starttls=False)
+
+
+def check_submission(host: str, *, port: int = SUBMISSION_PORT, timeout: float = SERVICE_TIMEOUT) -> tuple[str, str]:
+    return _smtp_like(host, port, timeout=timeout, require_starttls=True)
+
+
+def _liveness_context() -> ssl.SSLContext:
+    # Liveness only: never a credential, so skipping trust is safe; certificate trust is checked by the TLS probe.
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def check_imaps(host: str, *, port: int = IMAPS_PORT, timeout: float = SERVICE_TIMEOUT) -> tuple[str, str]:
+    try:
+        client = net_connect.IMAP4TLS(host, port, ssl_context=_liveness_context(), timeout=timeout)
+    except ConnectionRefusedError:
+        return INACTIVE, "Connection refused"
+    except (OSError, imaplib.IMAP4.error) as error:
+        return _unknown(error, timeout)
+    try:
+        welcome = bytes(client.welcome)
+    finally:
+        with contextlib.suppress(OSError, imaplib.IMAP4.error):
+            client.logout()
+    if welcome.startswith(b"* OK"):
+        return ACTIVE, "TLS session and IMAP welcome"
+    return UNKNOWN, "Unexpected IMAP welcome"
+
+
+def check_rspamd_ping(host: str, port: int, *, timeout: float = SERVICE_TIMEOUT) -> tuple[str, str]:
+    connection = net_connect.HTTPConnection(host, port, timeout=timeout)
+    try:
+        connection.request("GET", "/ping")
+        response = connection.getresponse()
+        body = response.read(64)
+    except ConnectionRefusedError:
+        return INACTIVE, "Connection refused"
+    except (OSError, http.client.HTTPException) as error:
+        return _unknown(error, timeout)
+    finally:
+        connection.close()
+    if response.status == http.HTTPStatus.OK and body.startswith(b"pong"):
+        return ACTIVE, "Ping answered"
+    return UNKNOWN, f"Unexpected ping answer {response.status}"
+
+
+class StartProfile:
+    """The enabled/disabled switches the manager wrote into the start value files; None when not readable."""
+
+    def __init__(self, managed_dir: Path) -> None:
+        self._directory = managed_dir / START_VALUE_DIR
+
+    def enabled(self, variable: str) -> bool | None:
+        try:
+            descriptor = os.open(self._directory / variable, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return None
+            raw = os.read(descriptor, PROFILE_VALUE_LIMIT + 1)
+        except OSError:
+            return None
+        finally:
+            os.close(descriptor)
+        if len(raw) > PROFILE_VALUE_LIMIT:
+            return None
+        return {b"1": True, b"0": False}.get(raw.strip())
+
+
+class MailServiceProbe:
+    """Runs the checks of the enabled services concurrently; Rspamd only when the profile enables it."""
+
+    def __init__(
+        self,
+        host: str,
+        profile: StartProfile,
+        *,
+        rspamd: tuple[str, int],
+        clock: Clock = _now,
+    ) -> None:
+        self._host = host
+        self._profile = profile
+        self._rspamd = rspamd
+        self._clock = clock
+
+    def __call__(self) -> Mapping[str, ServiceCheck]:
+        checks: dict[str, Callable[[], tuple[str, str]]] = {
+            "smtp": lambda: check_smtp(self._host),
+            "submission": lambda: check_submission(self._host),
+        }
+        if self._profile.enabled(_IMAP_VARIABLE) is not False:
+            checks["imap"] = lambda: check_imaps(self._host)
+        if self._profile.enabled(_RSPAMD_VARIABLE) is True:
+            rspamd_host, rspamd_port = self._rspamd
+            checks["rspamd"] = lambda: check_rspamd_ping(rspamd_host, rspamd_port)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = {name: pool.submit(self._run, check) for name, check in checks.items()}
+            return {name: future.result() for name, future in futures.items()}
+
+    def _run(self, check: Callable[[], tuple[str, str]]) -> ServiceCheck:
+        state, detail = check()
+        return ServiceCheck(state, self._clock(), detail)

@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Contracts for integration-test assignment in the CI workflow."""
+"""Contracts of the CI, security, docs and image-build workflows and their composite actions."""
 
 import contextlib
 import copy
@@ -34,6 +34,10 @@ def _yaml_files(directory: Path, *, recursive: bool = False) -> list[Path]:
 
 def _workflow(name: str) -> dict[str, object]:
     return yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+
+
+def _workflow_action(name: str) -> dict[str, object]:
+    return yaml.safe_load((ROOT / ".github/actions" / name / "action.yml").read_text(encoding="utf-8"))
 
 
 def test_dms_restore_is_assigned_only_to_its_dedicated_job() -> None:
@@ -196,7 +200,7 @@ def test_playwright_config_keeps_one_worker_and_bounds_the_run() -> None:
 
 
 def test_private_package_access_is_defined_only_in_the_setup_action() -> None:
-    action = yaml.safe_load((ROOT / ".github/actions/setup-python-env/action.yml").read_text(encoding="utf-8"))
+    action = _workflow_action("setup-python-env")
     assert set(action["inputs"]) == {"python-version", "dependency-group", "release-token"}
     holders = [step for step in action["runs"]["steps"] if "RELEASE_TOKEN" in str(step.get("env", {}))]
     assert [step["name"] for step in holders] == ["Sync locked dependencies"]
@@ -562,10 +566,7 @@ def test_pinned_zizmor_reports_a_low_severity_finding_with_the_productive_option
 
 
 def test_zizmor_tests_use_the_same_pin_as_the_workflow_job() -> None:
-    for job in ("workflows", "tests"):
-        env = _step(job, "Install zizmor")["env"]
-        assert env == _step("workflows", "Install zizmor")["env"], job
-    assert _step("tests", "Install zizmor") is not None
+    assert _step("tests", "Install zizmor")["env"] == _step("workflows", "Install zizmor")["env"]
 
 
 def test_dockerfile_is_checked_before_every_image_build() -> None:
@@ -621,10 +622,6 @@ def test_version_and_lock_consistency_is_checked_before_every_python_job() -> No
     assert "manifest" in jobs["coverage"]["needs"]
     sync = _workflow_action("setup-python-env")["runs"]["steps"][-1]["run"]
     assert "uv sync --locked" in sync
-
-
-def _workflow_action(name: str) -> dict[str, object]:
-    return yaml.safe_load((ROOT / ".github/actions" / name / "action.yml").read_text(encoding="utf-8"))
 
 
 def test_ruff_job_installs_the_pinned_ruff_without_the_project_resolver_or_secrets() -> None:

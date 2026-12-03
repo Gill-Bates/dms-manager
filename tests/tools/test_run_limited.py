@@ -63,7 +63,7 @@ def _budget(tmp_path: Path, **extra: str) -> dict[str, int]:
     env = _env(tmp_path, **extra)
     del env["DMS_MANAGER_TEST_SLOTS"]
     out = subprocess.run(  # noqa: S603 resolved Node executable and repository budget script, no shell
-        [NODE, str(BUDGET), "--json"], env=env, capture_output=True, text=True, check=True
+        [NODE, str(BUDGET), "--json"], env=env, capture_output=True, text=True, timeout=30, check=True
     )
     return json.loads(out.stdout)
 
@@ -138,3 +138,45 @@ def test_invalid_settings_and_symlinked_lock_dir_are_rejected(tmp_path: Path) ->
     (tmp_path / "real").mkdir()
     (tmp_path / "link").symlink_to(tmp_path / "real")
     assert _run(tmp_path, "true", DMS_MANAGER_TEST_LOCK_DIR=str(tmp_path / "link")).returncode == SETUP_ERROR
+
+
+def _signalled_run(tmp_path: Path, on_term: str) -> int:
+    """Exit code of a wrapper run that receives SIGTERM while its child reacts with ``on_term``."""
+    script = f'trap "{on_term}" TERM; echo $$ > "$1/pid"; while :; do sleep 0.1; done'
+    argv = [str(WRAPPER), "sh", "-c", script, "job", str(tmp_path)]
+    wrapper = os.posix_spawn(argv[0], argv, _env(tmp_path))
+    deadline = time.monotonic() + 15
+    pid_file = tmp_path / "pid"
+    while not (pid_file.exists() and pid_file.read_text().strip()):
+        assert time.monotonic() < deadline, "job did not start"
+        time.sleep(0.05)
+    os.kill(wrapper, signal.SIGTERM)
+    while time.monotonic() < deadline:
+        done, status = os.waitpid(wrapper, os.WNOHANG)
+        if done:
+            return os.waitstatus_to_exitcode(status)
+        time.sleep(0.05)
+    os.kill(wrapper, signal.SIGKILL)
+    os.waitpid(wrapper, 0)
+    pytest.fail("the wrapper did not end after SIGTERM")
+
+
+# The pause keeps the child alive after the signal, which is when its own status used to replace the signal code.
+@pytest.mark.parametrize("on_term", ["exit 0", "sleep 1; exit 0", "sleep 1; exit 1", "sleep 1; exit 143"])
+def test_an_interrupted_run_never_looks_successful(tmp_path: Path, on_term: str) -> None:
+    assert _signalled_run(tmp_path, on_term) == SIGTERM_EXIT
+
+
+@pytest.mark.parametrize(("value", "expected"), [("08", 8), ("09", 9), ("010", 10), ("0", 0)])
+def test_wait_settings_with_leading_zeros_are_decimal(tmp_path: Path, value: str, expected: int) -> None:
+    script = 'source "$1"; validate_settings; echo $((WAIT_SECONDS + 0)) $((LOAD_WAIT_SECONDS + 0))'
+    out, err = tmp_path / "out", tmp_path / "err"
+    actions = [
+        (os.POSIX_SPAWN_OPEN, 1, str(out), os.O_WRONLY | os.O_CREAT, 0o600),
+        (os.POSIX_SPAWN_OPEN, 2, str(err), os.O_WRONLY | os.O_CREAT, 0o600),
+    ]
+    env = {**os.environ, "DMS_MANAGER_TEST_WAIT": value, "DMS_MANAGER_TEST_LOAD_WAIT": value}
+    argv = ["/bin/bash", "-c", script, "check", str(WRAPPER)]
+    pid = os.posix_spawn(argv[0], argv, env, file_actions=actions)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+    assert (out.read_text().strip(), err.read_text()) == (f"{expected} {expected}", "")

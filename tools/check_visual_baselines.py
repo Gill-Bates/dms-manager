@@ -24,8 +24,9 @@ SUFFIXES = {".yml", ".yaml", ".json", ".mjs", ".js", ".sh", ".py", ".toml", ".co
 # A flag on a Playwright command line: --update-snapshots[=mode], --update-source-mode, or the short -u.
 _FLAG = re.compile(r"playwright\b.*?(?:--update-(?:snapshots|source-mode)\b|\s-u\b)")
 # The only config value that never writes a reference image: "missing" would create absent ones.
-_SETTING = re.compile(r"""updateSnapshots["']?\s*[:=]\s*["']?(\w+)""")
-_SAFE_MODES = frozenset({"none"})
+# Any other form, such as a variable or a conditional expression, cannot be proven safe statically.
+_SETTING = re.compile(r"""updateSnapshots["'`]?\s*[:=]""")
+_SAFE_VALUE = re.compile(r"""\s*(["'`])none\1\s*(?:[,;})]|//|$)""")
 # This file names the patterns it searches for.
 _SELF = Path(__file__).resolve()
 
@@ -80,7 +81,7 @@ def check(root: Path) -> list[str]:
             at for at, command in _commands(lines) if _FLAG.search(command) or "PLAYWRIGHT_UPDATE_SNAPSHOTS" in command
         ]
         # The setting may be written over several lines, so it is searched in the whole text.
-        found += [_line(text, m.start()) for m in _SETTING.finditer(text) if m.group(1) not in _SAFE_MODES]
+        found += [_line(text, m.start()) for m in _SETTING.finditer(text) if not _SAFE_VALUE.match(text, m.end())]
         findings += [f"{path.relative_to(root)}:{at}: updates visual reference images" for at in found]
     return findings
 

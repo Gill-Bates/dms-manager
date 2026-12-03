@@ -4,16 +4,11 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Test doubles for the Auth_Module and Audit_Log interfaces and builders for the staging service.
-
-The real Auth_Module and Audit_Log (Task 10) bind the same protocols; the doubles keep the services
-testable until then.
-"""
+"""Test doubles for the permission and audit ports, the real security on one database, and staging builders."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from pathlib import Path
 from typing import Any
 
 from app.adapters.contract import VersionResult
@@ -23,8 +18,8 @@ from app.auth.passwords import MIN_ITERATIONS, PasswordParameters, hash_password
 from app.auth.roles import Role
 from app.auth.service import AuthOptions, AuthService
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import migrate
 from app.db.sqlite.repositories import AuditEvent, AuditLogRepository, UserRepository
+from app.db.sqlite.schema import initialize_schema
 from app.schemas.domain import AliasKind
 from app.security.dms_password_hash import Sha512CryptHasher
 from app.services.drift import PERMISSION_DECIDE
@@ -74,16 +69,6 @@ class RealSecurity:
         return self.auth
 
 
-class NoBackup:
-    """A fresh database needs no backup before its first migration."""
-
-    def check_ready(self) -> None:
-        return None
-
-    def create_pre_migration_backup(self, database: Database, *, schema_version: int) -> Path:
-        raise NotImplementedError
-
-
 class ScriptedPermissions:
     """Grants permissions per actor name; only `admin` holds all of them by default, unknown actors none."""
 
@@ -126,7 +111,7 @@ class AuditThenFail:
 
 def fresh_database() -> Database:
     database = Database(":memory:")
-    migrate(database, NoBackup())
+    initialize_schema(database)
     return database
 
 

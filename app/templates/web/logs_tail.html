@@ -1,0 +1,4 @@
+{% import "web/logs_rows.html" as rows %}
+<ol class="log-list" data-logs-batch data-cursor="{{ cursor|e }}" data-reset="{{ 'true' if reset else 'false' }}" data-more="{{ 'true' if more else 'false' }}" data-state="{{ state|e }}" data-count="{{ count|e }}">
+  {% for event in events %}{{ rows.log_row(event) }}{% endfor %}
+</ol>

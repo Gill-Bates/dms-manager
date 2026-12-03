@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -94,9 +95,7 @@ def test_every_suite_shard_clean_passes(results: Path) -> None:
 
 def test_missing_suite_shard_fails(results: Path, capsys: pytest.CaptureFixture[str]) -> None:
     name = shard_name("firefox", 2, 2, "responsive")
-    for path in sorted((results / name).rglob("*"), reverse=True):
-        path.rmdir() if path.is_dir() else path.unlink()
-    (results / name).rmdir()
+    shutil.rmtree(results / name)
     assert main([str(results), *SUITE_ARGS]) == EXIT_INCOMPLETE
     assert f"{name}: result artifact is missing" in capsys.readouterr().err
 

@@ -99,23 +99,20 @@ def test_shipped_sources_contain_no_german_text() -> None:
     )
 
 
-# Former German status values; they live on only where stored data of the first release is read or converted.
+# Former German status values; none may remain in shipped code.
 FORMER_STATUS_VALUES = re.compile(
     r"[\"'](vorgemerkt|in_pruefung|in_anwendung|erfolgreich|teilweise|fehlgeschlagen|konfliktbehaftet|verworfen"
     r"|verweigert|unbekannt|nachgewiesen)[\"']"
 )
-# This UI reader translates immutable audit values for display without rewriting stored rows.
-LEGACY_DATA_READERS = {"app/db/sqlite/schema.py", "app/services/dms_backup.py", "app/web/text.py"}
 
 
-def test_former_german_status_values_only_remain_where_stored_data_is_converted() -> None:
+def test_no_former_german_status_values_remain_in_shipped_code() -> None:
     found = [
         str(path.relative_to(ROOT))
         for path in sorted((ROOT / "app").rglob("*"))
         if path.is_file()
         and path.suffix in APP_SUFFIXES
         and "__pycache__" not in path.parts
-        and str(path.relative_to(ROOT)) not in LEGACY_DATA_READERS
         and FORMER_STATUS_VALUES.search(path.read_text(encoding="utf-8"))
     ]
     assert not found, f"German status values in shipped code: {found}"

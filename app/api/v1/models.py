@@ -310,7 +310,6 @@ class DnsCheckBody(Body):
     dkim_selector: str | None = None
     dkim_record: str | None = None
     dmarc: str | None = None
-    confirmed: StrictBool = False
 
 
 class TlsEndpointBody(Body):
@@ -323,7 +322,6 @@ class TlsEndpointBody(Body):
 class TlsCheckBody(Body):
     domain: DomainName
     endpoints: list[TlsEndpointBody] = Field(default_factory=list, max_length=10)
-    confirmed: StrictBool = False
 
 
 class BackupResponse(BaseModel):

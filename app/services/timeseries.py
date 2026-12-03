@@ -33,10 +33,9 @@ from app.services.metrics import (
 from app.services.metrics_sampler import SamplerOptions, available_capabilities
 from app.services.ports import Actor, PermissionChecker
 from app.services.staging import PERMISSION_VIEW
-from app.services.tiles import TileState
+from app.services.tiles import REASON_NOT_VERIFIED, REASON_NOT_WIRED, REASON_SIMULATED, TileState
 
-REASON_NOT_WIRED = "Live time-series collection is not connected"
-REASON_NO_CAPABILITY = "The backend interface is not verified"
+REASON_NO_CAPABILITY = REASON_NOT_VERIFIED
 # range -> (tier, bucket label, bucket length, span); at most 720 points, below MAX_POINTS.
 RANGES: dict[str, tuple[str, str, timedelta, timedelta]] = {
     "24h": (TIER_RAW, "5m", timedelta(minutes=5), timedelta(hours=24)),
@@ -94,7 +93,7 @@ class TimeseriesService:
         return {
             **payload,
             "state": TileState.SIMULATED.value,
-            "reason": "Sample data from the simulated adapter",
+            "reason": REASON_SIMULATED,
             "simulated": True,
         }
 
@@ -120,7 +119,7 @@ class TimeseriesService:
             "sources": sources,
             "simulated": simulated,
             "state": (TileState.SIMULATED if simulated else TileState.AVAILABLE).value,
-            "reason": "Sample data from the simulated adapter" if simulated else "",
+            "reason": REASON_SIMULATED if simulated else "",
             "points": [
                 {
                     "ts": item["ts"].strftime("%Y-%m-%dT%H:%M:%SZ"),

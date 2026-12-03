@@ -20,9 +20,13 @@ sys.path.insert(0, str(ROOT))
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=ROOT, help="repository root (default: this repository)")
+    parser.add_argument(
+        "--root", type=Path, default=ROOT, help="output tree; the artifacts always come from this repository's code"
+    )
     parser.add_argument("--with-openapi", action="store_true", help="also write the OpenAPI document")
     args = parser.parse_args(argv)
+    if args.root.resolve() != ROOT and (args.root / "app" / "contract_export.py").exists():
+        parser.error(f"{args.root} holds its own project code, which this script does not use; run it from that tree")
     contract_export = importlib.import_module("app.contract_export")
     base = args.root / contract_export.CONTRACTS_DIR
     artifacts = dict(contract_export.generated_artifacts())

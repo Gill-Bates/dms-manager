@@ -17,6 +17,7 @@ from app.web.views import (
     changes,
     dashboard,
     domains,
+    ip_enrichment,
     logs,
     mailboxes,
     onboarding,
@@ -30,6 +31,7 @@ def build_router() -> APIRouter:
     router = APIRouter(prefix="/ui", include_in_schema=False)
     for module in (
         session,
+        ip_enrichment,
         dashboard,
         domains,
         mailboxes,

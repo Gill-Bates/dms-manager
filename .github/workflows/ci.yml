@@ -441,7 +441,13 @@ jobs:
           set -euo pipefail
           {
             echo '### Design contract rule status'
+            python3 tools/check_design_contract.py --rule-status markdown --only-open
+            echo
+            echo '<details><summary>All rules</summary>'
+            echo
             python3 tools/check_design_contract.py --rule-status markdown
+            echo
+            echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"
 
       # No CI path may regenerate reference images; the update stays a deliberate local command.

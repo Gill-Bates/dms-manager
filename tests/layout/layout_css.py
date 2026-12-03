@@ -151,7 +151,7 @@ def root_cascade(state: ThemeState, blocks: Iterable[tuple[str, Block]] | None =
 
 def effective_scheme(state: ThemeState, cascade: dict[str, str] | None = None) -> str:
     """The colour scheme the root renders in: the declared color-scheme, with OS preference for 'light dark'."""
-    declared_scheme = (cascade or root_cascade(state)).get("color-scheme", "normal").split()
+    declared_scheme = (root_cascade(state) if cascade is None else cascade).get("color-scheme", "normal").split()
     if declared_scheme == ["light"]:
         return "light"
     if declared_scheme == ["dark"]:

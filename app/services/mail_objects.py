@@ -235,10 +235,9 @@ class MailObjectValidator:
             return [problem]
         candidate.touched.add(address)
         if change.value:
-            if address not in inventory.mailboxes:
-                candidate.created_mailboxes.add(address)
-            else:
+            if address in inventory.mailboxes:
                 return [self._duplicate(address, change.key, "as a mailbox")]
+            candidate.created_mailboxes.add(address)
             candidate.mailboxes.add(address)
             return []
         if address not in candidate.mailboxes:

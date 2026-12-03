@@ -36,8 +36,6 @@ export default {
 			rules: {
 				"color-no-hex": null,
 				"color-named": null,
-				"function-disallowed-list": null,
-				"declaration-property-value-disallowed-list": null,
 			},
 		},
 		{

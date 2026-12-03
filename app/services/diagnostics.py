@@ -7,13 +7,14 @@
 """DNS and TLS diagnostics as Operational_Action (Requirements 16.4 to 16.6, 42.10).
 
 The checks reach the network, never DMS: no adapter, no Change_Set and no Desired_State are involved. An
-action needs its own permission and a confirmation, runs directly and is audited with its outcome (26.1).
+action needs its own permission, runs directly and is audited with its outcome (26.1).
 Each query is bounded by ``DiagnosticsOptions.timeout`` and reported as "timeout" when it runs out.
 """
 
 from __future__ import annotations
 
 import re
+import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -35,7 +36,7 @@ RESULT_PARTIAL = "partial"
 DEFAULT_TIMEOUT_SECONDS = 10.0
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-_HOSTNAME = re.compile(rf"^{_LABEL}(?:\.{_LABEL})*$")
+_HOSTNAME = re.compile(rf"^{_LABEL}(?:\.{_LABEL})*\Z")
 _MAX_NAME_LENGTH = 253
 _DKIM_PREFIX = "v=dkim1"
 _SPF_PREFIX = "v=spf1"
@@ -50,6 +51,7 @@ _DKIM_KEY = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 _DMARC_POLICIES = frozenset({"none", "quarantine", "reject"})
 _MALFORMED = "malformed entry"
 _WORKERS = 4
+_MAX_ENDPOINTS = 8
 _DEADLINE_GRACE_SECONDS = 2.0
 _NO_ANSWER = "no answer within the time limit"
 
@@ -73,7 +75,7 @@ class DiagnosticsError(Exception):
 
 @dataclass(frozen=True)
 class DnsExpectations:
-    """Soll values; an absent value only requires that a well-formed record exists."""
+    """Expected values; an absent value only requires that a well-formed record exists."""
 
     mx_hosts: tuple[str, ...] = ()
     spf: str | None = None
@@ -307,15 +309,16 @@ class DiagnosticsService:
     def __init__(self, dependencies: DiagnosticsDependencies, options: DiagnosticsOptions | None = None) -> None:
         self._deps = dependencies
         self._options = options or DiagnosticsOptions()
+        # Shared pool and slots: a probe past the deadline keeps its slot, so repeated requests cannot pile up threads.
+        self._pool = ThreadPoolExecutor(max_workers=_WORKERS)
+        self._slots = threading.BoundedSemaphore(_MAX_ENDPOINTS)
 
-    def check_dns(
-        self, actor: Actor, domain: str, expectations: DnsExpectations | None = None, *, confirmed: bool
-    ) -> DnsReport:
+    def check_dns(self, actor: Actor, domain: str, expectations: DnsExpectations | None = None) -> DnsReport:
         name = _valid_domain(domain)
         expected = expectations or DnsExpectations()
         if expected.dkim_selector is not None and not _HOSTNAME.match(expected.dkim_selector.lower()):
             raise DiagnosticsError("invalid_selector", "The DKIM selector is invalid.")
-        self._authorize(actor, confirmed=confirmed)
+        self._authorize(actor)
         selector = None if expected.dkim_selector is None else expected.dkim_selector.lower()
         checks: list[tuple[Callable[[], DnsCheckItem], Callable[[], DnsCheckItem]]] = [
             (lambda: self._mx(name, expected), lambda: _dns_timeout("MX", name)),
@@ -330,13 +333,15 @@ class DiagnosticsService:
         self._audit(actor, ACTION_DNS, name, items)
         return DnsReport(name, tuple(items))
 
-    def check_tls(self, actor: Actor, domain: str, endpoints: Sequence[TlsEndpoint], *, confirmed: bool) -> TlsReport:
+    def check_tls(self, actor: Actor, domain: str, endpoints: Sequence[TlsEndpoint]) -> TlsReport:
         name = _valid_domain(domain)
         if not endpoints:
             raise DiagnosticsError("no_endpoint", "No endpoint is given for the TLS check.")
+        if len(endpoints) > _MAX_ENDPOINTS:
+            raise DiagnosticsError("too_many_endpoints", f"At most {_MAX_ENDPOINTS} endpoints can be checked at once.")
         for endpoint in endpoints:
             _valid_domain(endpoint.host)
-        self._authorize(actor, confirmed=confirmed)
+        self._authorize(actor)
         items = self._run(
             [
                 (lambda endpoint=endpoint: self._tls(endpoint), lambda endpoint=endpoint: _tls_timeout(endpoint))
@@ -346,17 +351,25 @@ class DiagnosticsService:
         self._audit(actor, ACTION_TLS, name, items)
         return TlsReport(name, tuple(items))
 
-    def _authorize(self, actor: Actor, *, confirmed: bool) -> None:
+    def _authorize(self, actor: Actor) -> None:
         self._deps.permissions.require(actor, PERMISSION_OPERATIONAL_ACTION)
-        if not confirmed:
-            raise DiagnosticsError("confirmation_required", "The diagnostic must be confirmed.")
 
     def _run[T](self, checks: Sequence[tuple[Callable[[], T], Callable[[], T]]]) -> list[T]:
         """Parallel, so one slow query does not add its limit to the next; a check past the deadline times out."""
         deadline = time.monotonic() + self._options.timeout + _DEADLINE_GRACE_SECONDS
-        pool = ThreadPoolExecutor(max_workers=_WORKERS)
+        acquired = 0
+        for _ in checks:
+            if not self._slots.acquire(blocking=False):
+                for _ in range(acquired):
+                    self._slots.release()
+                raise DiagnosticsError("busy", "Too many diagnostics are still running; try again shortly.")
+            acquired += 1
+        futures = []
         try:
-            futures = [(pool.submit(check), on_timeout) for check, on_timeout in checks]
+            for check, on_timeout in checks:
+                future = self._pool.submit(check)
+                future.add_done_callback(lambda _: self._slots.release())
+                futures.append((future, on_timeout))
             results: list[T] = []
             for future, on_timeout in futures:
                 try:
@@ -366,7 +379,10 @@ class DiagnosticsService:
                     results.append(on_timeout())
             return results
         finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+            for future, _ in futures:
+                future.cancel()
+            for _ in range(acquired - len(futures)):
+                self._slots.release()
 
     def _audit(self, actor: Actor, action: str, domain: str, items: Sequence[DnsCheckItem | TlsCheckItem]) -> None:
         complete = all(item.status not in {CheckStatus.TIMEOUT, CheckStatus.UNAVAILABLE} for item in items)

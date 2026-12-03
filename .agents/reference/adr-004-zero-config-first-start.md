@@ -1,6 +1,6 @@
 # ADR-004: Zero-configuration first start (manager first, generated `dms.env`)
 
-Status: accepted (project owner decision, 2026-11-29, gate after phase A; full text of the decision: `.agents/reports/zero-config-first-start-decisions.md`, which is local and not versioned).
+Status: superseded. This record preserves the historical decision of 2026-11-29; it is not the current first-start contract. See [AGENTS.md](../../AGENTS.md) and [Requirement 52](../../.kiro/specs/dms-management-platform/requirements.md#requirement-52-automated-dms-first-start).
 
 Relation to earlier ADRs: ADR-001 (two-container architecture, model M2b) stays valid and unchanged. ADR-002 (automated first provisioning, job `dms-bootstrap`) is amended: its start order and input path are superseded as described below; its text is not rewritten. Historical gate results (`gate-result-17.0.0`) are not touched.
 

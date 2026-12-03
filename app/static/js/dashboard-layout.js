@@ -3,16 +3,16 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// Per-user dashboard editing: GridStack pointers, a keyboard editor, and explicit save or cancel.
+// Per-user dashboard editing: GridStack pointer layout, a widget dialog for show and hide, and explicit save or cancel.
 "use strict";
 (function initializeDashboardLayout(root) {
 	const GRID_COLUMNS = 12;
-	const CELL_HEIGHT = 224;
-	const GRID_MARGIN = 8;
-	const METRIC_REFRESH_MS = 15000;
+	// Fallbacks only; the geometry comes from the CSS custom properties on the grid (see readGeometry).
+	const FALLBACK_CELL_HEIGHT = 224;
+	const FALLBACK_GRID_MARGIN = 8;
 	const PARK_ROW = 10000;
 	const MAX_LAYOUT_ROW = 1000;
-	const MIN_POINTER_GRID_WIDTH = 768;
+	const FALLBACK_MIN_POINTER_GRID_WIDTH = 768;
 
 	function flow(entries) {
 		let x = 0;
@@ -33,18 +33,7 @@
 		});
 	}
 
-	function move(entries, id, direction) {
-		const result = entries.slice();
-		const position = result.findIndex((entry) => entry.id === id);
-		const target = position + (direction === "up" ? -1 : 1);
-		if (position < 0 || target < 0 || target >= result.length) {
-			return result;
-		}
-		[result[position], result[target]] = [result[target], result[position]];
-		return result;
-	}
-
-	root.DmsDashboardLayout = { flow, move, GRID_COLUMNS };
+	root.DmsDashboardLayout = { flow, GRID_COLUMNS };
 	const doc = root.document;
 	if (!doc || !doc.body) {
 		return;
@@ -88,6 +77,36 @@
 	let stacked = false;
 	let fitFrame = 0;
 	const fitRows = new Map();
+	let cellHeight = FALLBACK_CELL_HEIGHT;
+	let gridMargin = FALLBACK_GRID_MARGIN;
+	let minPointerGridWidth = FALLBACK_MIN_POINTER_GRID_WIDTH;
+
+	// A custom property holds unresolved text such as "14rem"; a probe lets the browser turn it into pixels.
+	function measureLength(property, fallback) {
+		const probe = doc.createElement("div");
+		probe.style.setProperty("position", "absolute");
+		probe.style.setProperty("visibility", "hidden");
+		probe.style.setProperty("pointer-events", "none");
+		probe.style.setProperty("border", "0");
+		probe.style.setProperty("padding", "0");
+		probe.style.setProperty("width", `var(${property}, 0px)`);
+		gridElement.append(probe);
+		const pixels = probe.getBoundingClientRect().width;
+		probe.remove();
+		return Number.isFinite(pixels) && pixels > 0 ? pixels : fallback;
+	}
+
+	// Returns true when the geometry differs from the one GridStack was configured with.
+	function readGeometry() {
+		const next = [
+			measureLength("--dashboard-cell-height", FALLBACK_CELL_HEIGHT),
+			measureLength("--dashboard-grid-margin", FALLBACK_GRID_MARGIN),
+			measureLength("--dashboard-pointer-min-width", FALLBACK_MIN_POINTER_GRID_WIDTH),
+		];
+		const changed = next[0] !== cellHeight || next[1] !== gridMargin;
+		[cellHeight, gridMargin, minPointerGridWidth] = next;
+		return changed;
+	}
 
 	function announce(message) {
 		if (status) {
@@ -214,11 +233,12 @@
 		if (!tile || !content) {
 			return 1;
 		}
-		const saved = ["position", "width", "height", "flex", "transition"].map((name) => [
-			name,
-			content.style.getPropertyValue(name),
-			content.style.getPropertyPriority(name),
-		]);
+		const save = (element, names) =>
+			names.map((name) => [element, name, element.style.getPropertyValue(name), element.style.getPropertyPriority(name)]);
+		const saved = [
+			...save(content, ["position", "width", "height", "flex", "transition"]),
+			...save(tile, ["height", "min-height", "flex-shrink"]),
+		];
 		const width = content.getBoundingClientRect().width;
 		try {
 			content.style.setProperty("transition", "none", "important");
@@ -230,14 +250,11 @@
 			tile.style.minHeight = "0";
 			tile.style.flexShrink = "0";
 			const height = Math.ceil(tile.getBoundingClientRect().height);
-			return Math.min(MAX_TILE_ROWS, Math.max(1, Math.ceil((height + GRID_MARGIN * 2) / CELL_HEIGHT)));
+			return Math.min(MAX_TILE_ROWS, Math.max(1, Math.ceil((height + gridMargin * 2) / cellHeight)));
 		} finally {
-			for (const [name, value, priority] of saved) {
-				if (value) content.style.setProperty(name, value, priority);
-				else content.style.removeProperty(name);
-			}
-			for (const name of ["height", "min-height", "flex-shrink"]) {
-				tile.style.removeProperty(name);
+			for (const [element, name, value, priority] of saved) {
+				if (value) element.style.setProperty(name, value, priority);
+				else element.style.removeProperty(name);
 			}
 			for (const element of [content, tile]) {
 				if (!element.getAttribute("style")) {
@@ -288,6 +305,10 @@
 		}
 		fitFrame = root.requestAnimationFrame(() => {
 			fitFrame = 0;
+			if (grid && readGeometry()) {
+				grid.cellHeight(cellHeight);
+				grid.margin(gridMargin);
+			}
 			updatePointerMode();
 			fitLayout();
 		});
@@ -297,7 +318,7 @@
 		if (!grid) {
 			return;
 		}
-		stacked = gridElement.clientWidth < MIN_POINTER_GRID_WIDTH;
+		stacked = gridElement.clientWidth < minPointerGridWidth;
 		gridElement.classList.toggle("dashboard-grid-stacked", stacked);
 		const pointerEditing = editing && !stacked;
 		grid.enableMove(pointerEditing);
@@ -307,16 +328,8 @@
 		}
 		widgetDialog.querySelector("[data-dashboard-pointer-hint]").hidden = pointerEditing;
 		if (editing) {
-			announce(pointerEditing ? "Drag a tile by its grip to move it and drag its lower right corner to resize it." : "Use Edit widgets to arrange tiles at this width.");
+			announce(pointerEditing ? "Drag a tile by its grip to move it and drag its lower right corner to resize it." : "Tiles can be arranged on wider screens. Use Edit widgets to add or remove tiles.");
 		}
-	}
-
-	function refreshMoveButtons() {
-		const rows = [...editor.querySelectorAll("[data-arrange-row]")];
-		rows.forEach((row, index) => {
-			row.querySelector('[data-arrange-move="up"]').disabled = index === 0;
-			row.querySelector('[data-arrange-move="down"]').disabled = index === rows.length - 1;
-		});
 	}
 
 	function refreshEditor() {
@@ -327,15 +340,21 @@
 			if (!row) {
 				continue;
 			}
-			row.querySelector("[data-arrange-visible]").checked = !entry.hidden;
-			row.querySelector("[data-arrange-width]").value = String(entry.w);
-			row.querySelector("[data-arrange-height]").value = String(entry.h);
+			setVisibleControl(row.querySelector("[data-arrange-visible]"), !entry.hidden);
 			if (position !== row) {
 				editor.insertBefore(row, position);
 			}
 			position = row.nextElementSibling;
 		}
-		refreshMoveButtons();
+	}
+
+	function setVisibleControl(button, visible) {
+		button.checked = visible;
+		button.setAttribute("aria-pressed", String(visible));
+		button.classList.toggle("ui-button-primary", !visible);
+		button.textContent = visible ? "Remove" : "Add";
+		const title = button.closest("[data-arrange-row]").querySelector(".arrange-title").textContent.trim();
+		button.setAttribute("aria-label", `${visible ? "Remove" : "Add"} widget: ${title}`);
 	}
 
 	function setEditing(value) {
@@ -359,17 +378,6 @@
 		} else {
 			editButton.focus();
 		}
-	}
-
-	function keyboardMove(id, direction) {
-		resetRequested = false;
-		const shifted = move(orderedLayout(), id, direction);
-		applyLayout(flow(shifted));
-		const row = editor.querySelector(`[data-arrange-row="${CSS.escape(id)}"]`);
-		const preferred = row.querySelector(`[data-arrange-move="${direction}"]`);
-		const fallback = row.querySelector(`[data-arrange-move="${direction === "up" ? "down" : "up"}"]`);
-		(preferred.disabled ? fallback : preferred).focus();
-		announce(`Moved ${row.querySelector(".arrange-title").textContent.trim()}. Select Done to save the layout.`);
 	}
 
 	function defaultLayout() {
@@ -442,28 +450,13 @@
 		announce("Unsaved dashboard changes discarded.");
 	}
 
-	function controlChanged(event) {
-		const row = event.target.closest("[data-arrange-row]");
-		if (!row) {
-			return;
-		}
+	function visibilityChanged(checkbox) {
+		const row = checkbox.closest("[data-arrange-row]");
 		const old = draft.get(row.dataset.arrangeRow);
 		if (!old) {
 			return;
 		}
-		const checkbox = event.target.closest("[data-arrange-visible]");
-		const width = event.target.closest("[data-arrange-width]");
-		const height = event.target.closest("[data-arrange-height]");
-		if (checkbox) {
-			draft.set(old.id, { ...old, hidden: !checkbox.checked });
-		} else if (width || height) {
-			const key = width ? "w" : "h";
-			const value = Number(event.target.value);
-			if (!Number.isInteger(value) || value < 1 || value > (width ? GRID_COLUMNS : MAX_TILE_ROWS)) {
-				return;
-			}
-			draft.set(old.id, { ...old, [key]: value });
-		}
+		draft.set(old.id, { ...old, hidden: !checkbox.checked });
 		applyLayout(orderedLayout());
 		announce(`${row.querySelector(".arrange-title").textContent.trim()} updated. Select Done to save the layout.`);
 	}
@@ -483,10 +476,11 @@
 		// Bootstrap gutters distort GridStack's temporary 1px probe used to calculate pointer coordinates.
 		gridElement.classList.remove("row", "g-3");
 		gridElement.classList.add("grid-stack");
+		readGeometry();
 		grid = root.GridStack.init({
 			column: GRID_COLUMNS,
-			cellHeight: CELL_HEIGHT,
-			margin: GRID_MARGIN,
+			cellHeight,
+			margin: gridMargin,
 			mode: "float",
 			animate: false,
 			disableDrag: true,
@@ -536,6 +530,8 @@
 			void doc.fonts.ready.then(scheduleFit);
 		}
 		root.addEventListener("load", scheduleFit);
+		// Text zoom changes rem based geometry without resizing the grid element.
+		root.addEventListener("resize", scheduleFit);
 		const contentObserver = new root.MutationObserver((mutations) => {
 			const tileContentChanged = mutations.some((mutation) => {
 				if (mutation.type === "characterData") {
@@ -554,11 +550,11 @@
 		resetButton.addEventListener("click", resetDraft);
 		cancelButton.addEventListener("click", cancelEditing);
 		doneButton.addEventListener("click", saveLayout);
-		editor.addEventListener("change", controlChanged);
 		editor.addEventListener("click", (event) => {
-			const button = event.target.closest("[data-arrange-move]");
-			if (button && !button.disabled) {
-				keyboardMove(button.closest("[data-arrange-row]").dataset.arrangeRow, button.dataset.arrangeMove);
+			const visible = event.target.closest("[data-arrange-visible]");
+			if (visible) {
+				visible.checked = !visible.checked;
+				visibilityChanged(visible);
 			}
 		});
 		doc.addEventListener("keydown", (event) => {
@@ -573,73 +569,82 @@
 	// Without GridStack the widget dialog is the only editor and every change is saved at once.
 	function initializeWithoutGrid() {
 		widgetButton.hidden = false;
-		async function saveRows() {
+		for (const button of editor.querySelectorAll("[data-arrange-visible]")) {
+			setVisibleControl(button, button.getAttribute("aria-pressed") === "true");
+		}
+		let saveInFlight = false;
+		let saveQueued = false;
+		const unsavedNotice = doc.querySelector("[data-dashboard-unsaved]");
+		function collectRows() {
 			const rows = [...editor.querySelectorAll("[data-arrange-row]")];
-			const layout = flow(rows.map((row) => ({
+			return flow(rows.map((row) => ({
 				id: row.dataset.arrangeRow,
-				w: Number(row.querySelector("[data-arrange-width]").value),
-				h: Number(row.querySelector("[data-arrange-height]").value),
+				w: Number(byId.get(row.dataset.arrangeRow).getAttribute("gs-w")),
+				h: Number(byId.get(row.dataset.arrangeRow).getAttribute("gs-h")),
 				hidden: !row.querySelector("[data-arrange-visible]").checked,
 			})));
-			let response;
+		}
+		function markUnsaved(unsaved) {
+			editor.dataset.saveState = unsaved ? "unsaved" : "saved";
+			if (unsavedNotice) {
+				unsavedNotice.hidden = !unsaved;
+			}
+		}
+		async function putRows(layout) {
 			try {
-				response = await root.fetch(editor.dataset.layoutUrl, {
+				const response = await root.fetch(editor.dataset.layoutUrl, {
 					method: "PUT",
 					credentials: "same-origin",
 					headers: { "Content-Type": "application/json", "X-CSRF-Token": root.dmsCsrfToken?.() ?? "" },
 					body: JSON.stringify({ version: Number(editor.dataset.layoutVersion), layout }),
 				});
+				return response.ok ? "" : "The layout could not be saved. Correct the layout and retry.";
 			} catch {
-				announce("The layout could not be saved because the server cannot be reached. Retry the change.");
-				return;
+				return "The layout could not be saved because the server cannot be reached. Retry the change.";
 			}
-			if (!response.ok) {
-				announce("The layout could not be saved. Correct the layout and retry.");
-				return;
-			}
-			for (const entry of layout) {
-				const slot = byId.get(entry.id);
-				slot.hidden = entry.hidden;
-				slot.className = slot.className.replace(/col-lg-\d+/, `col-lg-${entry.w}`);
-				gridElement.append(slot);
-			}
-			refreshMoveButtons();
-			announce("Dashboard layout saved.");
 		}
-		editor.addEventListener("change", () => void saveRows());
-		editor.addEventListener("click", (event) => {
-			const button = event.target.closest("[data-arrange-move]");
-			if (!button || button.disabled) {
+		// One PUT at a time; changes made meanwhile collapse into a single follow-up with the latest state.
+		async function saveRows() {
+			if (saveInFlight) {
+				saveQueued = true;
 				return;
 			}
-			const row = button.closest("[data-arrange-row]");
-			const up = button.dataset.arrangeMove === "up";
-			const sibling = up ? row.previousElementSibling : row.nextElementSibling;
-			if (sibling) {
-				if (up) {
-					sibling.before(row);
-				} else {
-					sibling.after(row);
-				}
+			saveInFlight = true;
+			try {
+				do {
+					saveQueued = false;
+					const layout = collectRows();
+					const failure = await putRows(layout);
+					if (saveQueued) {
+						continue;
+					}
+					if (failure) {
+						markUnsaved(true);
+						announce(failure);
+						return;
+					}
+					for (const entry of layout) {
+						byId.get(entry.id).hidden = entry.hidden;
+					}
+					markUnsaved(false);
+					announce("Dashboard layout saved.");
+				} while (saveQueued);
+			} finally {
+				saveInFlight = false;
 			}
-			refreshMoveButtons();
-			const other = row.querySelector(`[data-arrange-move="${up ? "down" : "up"}"]`);
-			(button.disabled ? other : button).focus();
-			void saveRows();
+		}
+		editor.addEventListener("click", (event) => {
+			const visible = event.target.closest("[data-arrange-visible]");
+			if (visible) {
+				setVisibleControl(visible, !visible.checked);
+				void saveRows();
+			}
 		});
-		refreshMoveButtons();
 	}
 
-	function startMetricRefresh() {
-		const live = root.DmsLive && root.DmsLive.client;
-		if (live) {
-			live.every(METRIC_REFRESH_MS, () => doc.body.dispatchEvent(new root.CustomEvent("dms-dashboard-poll")));
-		}
-	}
 	if (root.GridStack) {
 		initialize();
 	} else {
 		initializeWithoutGrid();
 	}
-	startMetricRefresh();
 })(typeof window === "undefined" ? globalThis : window);

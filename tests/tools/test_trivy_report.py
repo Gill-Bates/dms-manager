@@ -70,31 +70,34 @@ def test_missing_report_fails_as_unproven_coverage(tmp_path: Path, capsys: pytes
 
 
 @pytest.mark.parametrize(
-    "content",
+    ("content", "message"),
     [
-        "",
-        "{",
-        "[]",
-        "null",
-        '{"SchemaVersion": 99, "Results": [{}]}',
-        '{"Results": [{}]}',
-        '{"SchemaVersion": true, "Results": [{}]}',
+        ("", "not valid JSON"),
+        ("{", "not valid JSON"),
+        ("[]", "root must be an object"),
+        ("null", "root must be an object"),
+        ('{"SchemaVersion": 99, "Results": [{}]}', "SchemaVersion"),
+        ('{"Results": [{}]}', "SchemaVersion"),
+        ('{"SchemaVersion": true, "Results": [{}]}', "SchemaVersion"),
     ],
 )
-def test_unusable_reports_fail(tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str) -> None:
-    code, _ = run(tmp_path, content, [], capsys)
+def test_unusable_reports_fail(tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str, message: str) -> None:
+    code, error = run(tmp_path, content, [], capsys)
     assert code == EXIT_COVERAGE
+    assert message in error
 
 
 @pytest.mark.parametrize("results", [None, [], {}, ["text"]])
 def test_reports_without_usable_results_fail(tmp_path: Path, capsys: pytest.CaptureFixture[str], results: Any) -> None:
-    code, _ = run(tmp_path, {"SchemaVersion": 2, "Results": results}, [], capsys)
+    code, error = run(tmp_path, {"SchemaVersion": 2, "Results": results}, [], capsys)
     assert code == EXIT_COVERAGE
+    assert "Results" in error
 
 
 def test_results_without_class_or_target_fail(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    code, _ = run(tmp_path, {"SchemaVersion": 2, "Results": [{"Class": "lang-pkgs"}]}, [], capsys)
+    code, error = run(tmp_path, {"SchemaVersion": 2, "Results": [{"Class": "lang-pkgs"}]}, [], capsys)
     assert code == EXIT_COVERAGE
+    assert "requires a scanner Class and a Target" in error
 
 
 @pytest.mark.parametrize(
@@ -152,6 +155,19 @@ def test_findings_outside_the_gate_do_not_fail(tmp_path: Path, capsys: pytest.Ca
     assert run(tmp_path, report, [], capsys)[0] == 0
 
 
+@pytest.mark.parametrize(
+    "vulnerability", [{"VulnerabilityID": "CVE-2000-0001"}, {"Severity": "SEVERE"}, {"Severity": None}]
+)
+def test_a_vulnerability_without_a_valid_severity_is_unproven(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], vulnerability: dict[str, str | None]
+) -> None:
+    report = lock_report()
+    report["Results"][0]["Vulnerabilities"] = [{"Severity": "LOW"}, vulnerability]
+    code, error = run(tmp_path, report, [], capsys)
+    assert code == EXIT_COVERAGE
+    assert "valid Severity" in error
+
+
 def test_failed_scan_with_clean_report_still_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     code, error = run(tmp_path, lock_report(), ["--scan-status", "1"], capsys)
     assert code == EXIT_COVERAGE
@@ -161,7 +177,9 @@ def test_failed_scan_with_clean_report_still_fails(tmp_path: Path, capsys: pytes
 def test_malformed_vulnerability_list_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     report = lock_report()
     report["Results"][0]["Vulnerabilities"] = "none"
-    assert run(tmp_path, report, [], capsys)[0] == EXIT_COVERAGE
+    code, error = run(tmp_path, report, [], capsys)
+    assert code == EXIT_COVERAGE
+    assert "Vulnerabilities" in error
 
 
 @pytest.mark.parametrize("args", [[], ["--class", "lang-pkgs"], ["--package", "fastapi"]])

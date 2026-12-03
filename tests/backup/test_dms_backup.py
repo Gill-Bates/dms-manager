@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ from tests.conftest import OTHER_KEY_TEXT
 PRIVATE_MODE = 0o600
 HASH_MARKER = "{SHA512-CRYPT}$6$marker-hash-that-must-not-appear-in-a-backup-file"
 ACCOUNTS = MANAGED_FILES[0]
+DISK_FULL = "disk full"
 ORIGINAL = {ACCOUNTS: f"user@example.test|{HASH_MARKER}\n", MANAGED_FILES[1]: "news@example.test user@example.test\n"}
 
 
@@ -110,6 +112,30 @@ def test_a_restore_returns_the_files_and_names_what_it_did_not_restore(
     assert protocol.recovery_coverage == COVERAGE_PARTIAL
     assert protocol.safety_backup is not None
     assert all(check["ok"] for check in protocol.checks)
+
+
+@pytest.mark.parametrize("failing_write", range(len(ORIGINAL)))
+def test_a_restore_that_fails_on_any_file_write_leaves_the_original_state(
+    service: DmsBackupService, volume: ManagedVolume, root: Path, monkeypatch: pytest.MonkeyPatch, failing_write: int
+) -> None:
+    result = service.create()
+    changed = {name: f"changed-{index}\n" for index, name in enumerate(ORIGINAL)}
+    for name, text in changed.items():
+        (root / name).write_text(text, encoding="utf-8")
+    real_update = volume.update
+    calls: list[str] = []
+
+    def flaky(name: str, change: Callable[[str], str]) -> None:
+        calls.append(name)
+        if len(calls) == failing_write + 1:
+            raise OSError(DISK_FULL)
+        real_update(name, change)
+
+    monkeypatch.setattr(volume, "update", flaky)
+    with pytest.raises(BackupError) as raised:
+        service.restore(result.path)
+    assert raised.value.code == "restore_failed"
+    assert {name: volume.read(name) for name in ORIGINAL} == changed
 
 
 def test_a_damaged_artifact_aborts_the_restore_before_anything_is_written(

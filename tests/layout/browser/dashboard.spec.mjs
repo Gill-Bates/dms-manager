@@ -20,7 +20,6 @@ const QUOTA_KEY = "mailbox.anna@example.org.quota";
 const QUOTA_BYTES = 4096;
 const CHART = "#chart-traffic-24h";
 const HOURS = 24;
-const WIDE = 6;
 const FIT_VIEWPORTS = [{ width: 1440, height: 900 }, { width: 1366, height: 768 }];
 const V1_CORE = [
 	{ id: "mailboxes", x: 0, y: 0, w: 3, h: 1 },
@@ -49,7 +48,11 @@ async function storedLayout(page) {
 	return (await page.request.get("/api/v1/me/dashboard-layout")).json();
 }
 const showOptional = showOptionalTiles;
-/** "partial": no readable service status, queue, spam statistics, logs or quota source; "healthy": every service runs. */
+/**
+ * "partial": no readable service status, queue, spam statistics, logs or quota source; "healthy": every service
+ * has a current successful check; "core-partial", "core-failed", "rspamd-failed", "stale" and "profile-gaps" change
+ * one aspect of that (see server.py).
+ */
 async function setSources(request, mode) {
 	expect((await request.post(`${CONTROL_URL}/external/sources?mode=${mode}`)).ok()).toBe(true);
 }
@@ -131,11 +134,9 @@ test.describe("Operator overview", () => {
 		await setSources(request, "healthy");
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto("/ui/dashboard");
-		const header = page.locator("[data-overview-state]");
+		const header = page.locator("#card-system[data-overview-state]");
 		await expect(header).toHaveAttribute("data-overview-state", "healthy");
 		await expect(header.locator("[data-overview-label]")).toHaveText("Healthy");
-		await expect(header).toContainText("Page updated:");
-		await expect(page.locator("#dashboard-overview .overview-action").locator("a.ui-button, [data-overview-no-action]")).toHaveCount(1);
 		await expect(page.locator(".overview-card")).toHaveCount(CARDS.length);
 		for (const id of CARDS) {
 			await expect(page.locator(`#card-${id}`)).toBeVisible();
@@ -148,20 +149,20 @@ test.describe("Operator overview", () => {
 		await expect(page.locator("main")).not.toContainText(/read-only|readonly/i);
 		await shoot(page, "healthy", "desktop");
 	});
-	test("partial state: verification pending, one guided action, gaps with links and no green indicator", async ({ page, request }) => {
+	test("partial state: partially verified, one guided action, gaps with links and no green indicator", async ({ page, request }) => {
 		await setSources(request, "partial");
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.goto("/ui/dashboard");
-		const header = page.locator("[data-overview-state]");
-		await expect(header).toHaveAttribute("data-overview-state", "verification_pending");
-		await expect(header.locator("[data-overview-label]")).toHaveText("Verification pending");
-		await expect(page.locator("#dashboard-overview .overview-action a.ui-button")).toHaveCount(1);
-		const gaps = page.locator("[data-overview-gaps] li");
-		await expect(gaps.first()).toBeVisible();
-		for (const gap of await gaps.all()) {
-			await expect(gap.locator("a")).toHaveAttribute("href", /^\/ui\//);
+		const header = page.locator("#card-system[data-overview-state]");
+		await expect(header).toHaveAttribute("data-overview-state", "partially_verified");
+		await expect(header.locator("[data-overview-label]")).toHaveText("Partially verified");
+		await expect(header).not.toContainText("Verification pending");
+		await expect(header.locator("a.ui-card-hero-link")).toHaveAttribute("href", "/ui/system/services");
+		await expect(page.locator("#card-system")).toContainText("Core checks: Unknown");
+		await expect(page.locator("#card-mail-flow [data-overview-gaps]")).toBeVisible();
+		for (const gap of await page.locator("[data-overview-gaps] a[data-gap]").all()) {
+			await expect(gap).toHaveAttribute("href", /^\/ui\//);
 		}
-		await expect(page.locator("#card-system .overview-unknown").first()).toHaveText("Unknown");
 		expect(await greenElements(page)).toEqual([]);
 		await expect(page.locator("#dashboard-overview canvas, #dashboard-overview table, article[data-tile]:visible, .tile-placeholder:visible")).toHaveCount(0);
 		await expect(page.locator("main")).not.toContainText(/Available\b/);
@@ -197,15 +198,85 @@ test.describe("Operator overview", () => {
 			}
 		});
 	}
-	test("open services in the system card stay inside their card at every width", async ({ page }) => {
+	test("the system card stays inside its box and links to the services page", async ({ page }) => {
 		for (const width of [1440, 390]) {
 			await page.setViewportSize({ width, height: 844 });
 			await page.goto("/ui/dashboard");
-			await page.locator("#card-system .overview-details summary").click();
-			await expect(page.locator("#card-system .overview-details li").first()).toBeVisible();
+			const card = page.locator("#card-system");
+			await expect(card).not.toContainText(/Postfix|Dovecot|ClamAV/);
+			await expect(card.locator("li, table")).toHaveCount(0);
 			expect((await fit(page)).noHorizontal).toBe(true);
 			expect(await page.locator(".overview-card").evaluateAll((items) => items.filter((item) => item.scrollWidth > item.clientWidth + 1).length)).toBe(0);
+			await card.locator('a[href="/ui/system/services"]').first().click();
+			await expect(page).toHaveURL(/\/ui\/system\/services$/);
+			await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 		}
+	});
+});
+test.describe("Mail server status", () => {
+	test.beforeEach(async ({ page }) => {
+		await resetLayout(page);
+	});
+	test.afterEach(async ({ request }) => {
+		await setSources(request, "normal");
+	});
+	/** Opens the dashboard and returns the header; the state attribute is the state signal. */
+	async function open(page, request, mode) {
+		await setSources(request, mode);
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto("/ui/dashboard");
+		return page.locator("#card-system[data-overview-state]");
+	}
+	test("every enabled core check answered: healthy, with the core checks named", async ({ page, request }) => {
+		const header = await open(page, request, "healthy");
+		await expect(header).toHaveAttribute("data-overview-state", "healthy");
+		await expect(page.locator("#card-system")).toContainText("Core checks: 3 of 3 confirmed");
+	});
+	test("one unconfirmed core check is never healthy and stays recognizable", async ({ page, request }) => {
+		const header = await open(page, request, "core-partial");
+		await expect(header).toHaveAttribute("data-overview-state", "partially_verified");
+		await expect(header.locator("[data-overview-label]")).toHaveText("Partially verified");
+		await expect(page.locator("#card-system")).toContainText("Core checks: 2 of 3 confirmed");
+		await expect(page.locator("#card-open-issues")).not.toContainText("Rspamd down");
+		expect(await greenElements(page)).toEqual([]);
+	});
+	test("a proven failed core check is degraded", async ({ page, request }) => {
+		const header = await open(page, request, "core-failed");
+		await expect(header).toHaveAttribute("data-overview-state", "degraded");
+		await expect(header.locator("[data-overview-label]")).toHaveText("Degraded");
+		await expect(page.locator("#card-system")).toContainText("Core checks: 2 of 3 confirmed (1 failed)");
+		expect(await greenElements(page)).toEqual([]);
+	});
+	test("a failed Rspamd is reported separately and does not turn healthy core checks into an outage", async ({ page, request }) => {
+		const header = await open(page, request, "rspamd-failed");
+		await expect(header).toHaveAttribute("data-overview-state", "healthy");
+		await expect(page.locator("#card-open-issues")).toContainText("Rspamd down");
+		await expect(page.locator("#card-system")).toContainText("Core checks: 3 of 3 confirmed");
+	});
+	test("an outdated successful check no longer counts as a current proof", async ({ page, request }) => {
+		const header = await open(page, request, "stale");
+		await expect(header).toHaveAttribute("data-overview-state", "partially_verified");
+		await expect(page.locator("#card-system")).toContainText("(outdated)");
+		expect(await greenElements(page)).toEqual([]);
+	});
+	test("services disabled in the profile or without a check do not block healthy and are labelled in the service list", async ({ page, request }) => {
+		const header = await open(page, request, "profile-gaps");
+		await expect(header).toHaveAttribute("data-overview-state", "healthy");
+		const answer = await page.request.get("/ui/dashboard/tiles/dms-status");
+		expect(answer.ok()).toBe(true);
+		await page.setContent(await answer.text());
+		await expect(page.locator("[data-dms-overall]")).toHaveAttribute("data-dms-overall", "healthy");
+		await expect(page.locator("[data-dms-core]")).toHaveText("Core checks 3 of 3 confirmed");
+		await expect(page.locator('li[data-service="opendkim"]')).toHaveAttribute("data-condition", "disabled");
+		await expect(page.locator('li[data-service="opendkim"]')).toContainText("Disabled");
+		await expect(page.locator('li[data-service="fail2ban"]')).toHaveAttribute("data-condition", "not_observable");
+		await expect(page.locator('li[data-service="fail2ban"]')).toContainText("Not observable");
+		await expect(page.locator('li[data-service="smtp"]')).toHaveAttribute("data-condition", "active");
+	});
+	test("an unreadable service source is partially verified, never verification pending", async ({ page, request }) => {
+		const header = await open(page, request, "partial");
+		await expect(header).not.toHaveAttribute("data-overview-state", "verification_pending");
+		await expect(header).toHaveAttribute("data-overview-state", "partially_verified");
 	});
 });
 test.describe("overview and tile fragments", () => {
@@ -234,17 +305,16 @@ test.describe("overview and tile fragments", () => {
 		await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed")));
 		await expect(value).toHaveText("0");
 	});
-	test("the overview and the optional tiles are polled every 15 seconds through the shared live timer", async ({ page }) => {
+	test("the overview and the optional tiles refresh on the live events and run no timer of their own", async ({ page }) => {
 		await showOptional(page, ["spam-rate"]);
-		await page.clock.install();
 		await page.goto("/ui/dashboard");
 		await expect(page.locator("#dashboard-overview")).toHaveAttribute("hx-get", "/ui/dashboard/overview");
-		await expect(page.locator("#dashboard-overview")).toHaveAttribute("hx-trigger", /dms-dashboard-poll from:body/);
-		await expect(page.locator("#tile-spam-rate")).toHaveAttribute("hx-trigger", /dms-dashboard-poll from:body/);
-		await expect(page.locator("#tile-spam-rate")).not.toHaveAttribute("hx-trigger", /every 15s/);
+		await expect(page.locator("#dashboard-overview")).toHaveAttribute("hx-trigger", /dms-live-sync from:body/);
+		await expect(page.locator("#tile-spam-rate")).toHaveAttribute("hx-trigger", /dms-dashboard-changed from:body/);
+		await expect(page.locator("#tile-spam-rate")).not.toHaveAttribute("hx-trigger", /dms-dashboard-poll|every /);
 		const overview = page.waitForRequest((request) => request.url().endsWith("/ui/dashboard/overview"));
 		const tile = page.waitForRequest((request) => request.url().endsWith("/ui/dashboard/tiles/spam-rate"));
-		await page.clock.fastForward("00:16");
+		await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed")));
 		await overview;
 		await tile;
 	});
@@ -278,6 +348,36 @@ test.describe("chart tile", () => {
 		expect(await canvasHandle.evaluate((element, selector) => element === document.querySelector(selector), CHART)).toBe(true);
 		expect(await page.evaluate((selector) => window.Chart.getChart(document.querySelector(selector)) === window.__chart, CHART)).toBe(true);
 		expect(await page.locator(CHART).count()).toBe(1);
+	});
+	test("redraws with the new colours when the operating system switches light and dark in system mode", async ({ page }) => {
+		await page.emulateMedia({ colorScheme: "light" });
+		await page.goto("/ui/dashboard");
+		await chartReady(page);
+		// The colour tokens are light-dark() expressions that only resolve when the canvas is drawn, so a redraw is the observable.
+		await page.evaluate((selector) => {
+			const chart = window.Chart.getChart(document.querySelector(selector));
+			window.__themeRedraws = 0;
+			const original = chart.update.bind(chart);
+			chart.update = (...args) => {
+				window.__themeRedraws += 1;
+				return original(...args);
+			};
+		}, CHART);
+		expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("system");
+		await page.emulateMedia({ colorScheme: "dark" });
+		await expect.poll(() => page.evaluate(() => window.__themeRedraws)).toBeGreaterThan(0);
+		expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("system");
+	});
+	test("destroys the chart instance when HTMX removes its fragment", async ({ page }) => {
+		await page.goto("/ui/dashboard");
+		await chartReady(page);
+		const removed = await page.evaluate((selector) => {
+			const canvas = document.querySelector(selector);
+			const host = canvas.closest("[data-chart]").parentElement;
+			window.htmx.swap(host, "<p>replaced</p>", { swapStyle: "innerHTML" });
+			return window.Chart.getChart(canvas) === undefined;
+		}, CHART);
+		expect(removed).toBe(true);
 	});
 	test("keeps the canvas through an HTMX refresh of the overview", async ({ page }) => {
 		await page.goto("/ui/dashboard");
@@ -357,6 +457,10 @@ test.describe("optional tiles without data", () => {
 			await expect(tile.locator("canvas, table")).toHaveCount(0);
 			await expect(tile.locator(".tile-empty")).toHaveCount(1);
 			await expect(tile.locator(".tile-empty")).not.toBeEmpty();
+// A missing source is "Unavailable", never a read error and never a claim about the mail server.
+await expect(tile.locator("[data-tile-reason-kind]")).toHaveAttribute("data-tile-reason-kind", "unavailable");
+await expect(tile.locator(".tile-empty")).toHaveText("Unavailable");
+await expect(tile).not.toContainText(/Unreadable|could not be read|DMS 17/);
 		}
 		expect(await page.locator("#dashboard-grid .tile .tile-body").evaluateAll((bodies) => bodies.filter((body) => body.scrollHeight > body.clientHeight + 1).length)).toBe(0);
 		expect(await overflowsHorizontally(page)).toBe(false);
@@ -385,7 +489,6 @@ test.describe("Content-Security-Policy", () => {
 		await expect(page.locator("[data-dashboard-done]")).toBeVisible();
 		await page.locator("[data-dashboard-widgets]").click();
 		await expect(page.locator("#dashboard-widgets")).toBeVisible();
-		await page.locator("#w-traffic-24h").selectOption(String(WIDE));
 		await page.keyboard.press("Escape");
 		await page.locator("[data-dashboard-cancel]").click();
 		await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -445,7 +548,7 @@ test.describe("Edit dashboard", () => {
 		await page.locator("[data-dashboard-widgets]").click();
 		await expect(page.locator("[data-arrange-row]")).toHaveCount(OPTIONAL.length);
 		for (const id of OPTIONAL) {
-			await expect(page.locator(`#visible-${id}`)).not.toBeChecked();
+			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("aria-pressed", "false");
 		}
 		await expect(page.locator("#dashboard-overview")).toBeVisible();
 		await expect(page.locator(".overview-card")).toHaveCount(CARDS.length);
@@ -456,7 +559,7 @@ test.describe("Edit dashboard", () => {
 	test("shows an optional tile, saves with Done as version 2 and keeps the choice after a reload", async ({ page }) => {
 		await resetLayout(page);
 		await openWidgets(page);
-		await page.locator("#visible-traffic-24h").check();
+		await page.locator("#visible-traffic-24h").click();
 		await expect(page.locator('[data-tile-slot="traffic-24h"]')).toBeVisible();
 		await page.keyboard.press("Escape");
 		await page.locator("[data-dashboard-done]").click();
@@ -546,7 +649,7 @@ test.describe("Edit dashboard", () => {
 					}
 					requestAnimationFrame(step);
 				};
-				document.body.dispatchEvent(new CustomEvent("dms-dashboard-poll"));
+				document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed"));
 				requestAnimationFrame(step);
 			}));
 			expect(changes).toBe(0);
@@ -554,6 +657,35 @@ test.describe("Edit dashboard", () => {
 			expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 		});
 	}
+	test("the grid geometry follows the CSS tokens and the text size", async ({ page }) => {
+		await resetLayout(page);
+		await showOptional(page);
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto("/ui/dashboard");
+		await chartReady(page);
+		await settle(page);
+		const readCell = () => page.locator("#dashboard-grid").evaluate((grid) => {
+			const probe = document.createElement("div");
+			probe.style.setProperty("width", "var(--dashboard-cell-height)");
+			grid.append(probe);
+			const expected = probe.getBoundingClientRect().width;
+			probe.remove();
+			return { expected, actual: grid.gridstack.getCellHeight(), margin: grid.gridstack.opts.margin };
+		});
+		const base = await readCell();
+		expect(base.actual).toBe(base.expected);
+		await page.evaluate(() => {
+			document.documentElement.style.setProperty("font-size", "200%");
+			window.dispatchEvent(new Event("resize"));
+		});
+		await expect.poll(async () => (await readCell()).actual).toBe(base.expected * 2);
+		const zoomed = await readCell();
+		expect(zoomed.expected).toBe(base.expected * 2);
+		expect(zoomed.margin).toBe(base.margin * 2);
+		await page.evaluate(() => document.getElementById("dashboard-grid").style.setProperty("--dashboard-cell-height", "10rem"));
+		await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+		await expect.poll(async () => (await readCell()).actual).toBe(base.expected * 2 * 10 / 14);
+	});
 	test("fitting leaves the saved layout alone and edit mode restores the saved placements and manual sizes", async ({ page }) => {
 		await resetLayout(page);
 		await showOptional(page);
@@ -652,35 +784,10 @@ test.describe("Edit dashboard", () => {
 		await expect(page.locator('[data-tile-slot="quota-usage"]')).toBeHidden();
 		await expect(page.locator('[data-tile-slot="traffic-24h"]')).toBeVisible();
 	});
-	test("moves a tile with the keyboard and keeps the focus on the control", async ({ page }) => {
-		await resetLayout(page);
-		await showOptional(page);
-		await openWidgets(page);
-		const before = (await storedLayout(page)).layout;
-		const rank = (layout, id) => [...layout.filter((entry) => !entry.hidden)].sort((a, b) => a.y - b.y || a.x - b.x).findIndex((entry) => entry.id === id);
-		const move = page.locator('[data-arrange-row="spam-rate"] [data-arrange-move="down"]');
-		await move.focus();
-		await page.keyboard.press("Enter");
-		expect(await page.evaluate(() => document.activeElement?.closest("[data-arrange-row]")?.dataset.arrangeRow)).toBe("spam-rate");
-		await page.keyboard.press("Escape");
-		await page.locator("[data-dashboard-done]").click();
-		await expect.poll(async () => rank((await storedLayout(page)).layout, "spam-rate")).toBe(rank(before, "spam-rate") + 1);
-	});
-	test("changes the width of a tile with the keyboard", async ({ page }) => {
-		await resetLayout(page);
-		await showOptional(page);
-		await openWidgets(page);
-		const select = page.locator("#w-traffic-24h");
-		await select.focus();
-		await select.selectOption(String(WIDE));
-		await page.keyboard.press("Escape");
-		await page.locator("[data-dashboard-done]").click();
-		await expect.poll(async () => (await storedLayout(page)).layout.find((entry) => entry.id === "traffic-24h").w).toBe(WIDE);
-	});
 	test("Cancel discards the unsaved change", async ({ page }) => {
 		await resetLayout(page);
 		await openWidgets(page);
-		await page.locator("#visible-spam-rate").check();
+		await page.locator("#visible-spam-rate").click();
 		await expect(page.locator('[data-tile-slot="spam-rate"]')).toBeVisible();
 		await page.keyboard.press("Escape");
 		await page.locator("[data-dashboard-cancel]").click();
@@ -691,11 +798,11 @@ test.describe("Edit dashboard", () => {
 		await resetLayout(page);
 		await showOptional(page);
 		await openWidgets(page);
-		await expect(page.locator("#visible-quota-usage")).toBeChecked();
+		await expect(page.locator("#visible-quota-usage")).toHaveAttribute("aria-pressed", "true");
 		await page.keyboard.press("Escape");
 		await page.locator("[data-dashboard-reset]").click();
 		await page.locator("[data-dashboard-widgets]").click();
-		await expect(page.locator("#visible-quota-usage")).not.toBeChecked();
+		await expect(page.locator("#visible-quota-usage")).toHaveAttribute("aria-pressed", "false");
 		await expect(page.locator('[data-tile-slot="quota-usage"]')).toBeHidden();
 	});
 });
@@ -736,7 +843,59 @@ test.describe("without GridStack", () => {
 		await expect(page.locator("article[data-tile]:visible")).toHaveCount(1);
 		await chartReady(page);
 	});
-	test("the keyboard alternative for the arrangement is available", async ({ page }) => {
+	test("concurrent saves are serialised, the newest state wins and a failure is shown as unsaved", async ({ page, allow }) => {
+		allow.status(500, "/api/v1/me/dashboard-layout");
+		await resetLayout(page);
+		const [first] = OPTIONAL;
+		const bodies = [];
+		let release;
+		const held = new Promise((resolve) => {
+			release = resolve;
+		});
+		let inFlight = 0;
+		let maxInFlight = 0;
+		let failNext = false;
+		await page.route("**/api/v1/me/dashboard-layout", async (route) => {
+			if (route.request().method() !== "PUT") {
+				await route.continue();
+				return;
+			}
+			bodies.push(route.request().postDataJSON().layout.find((entry) => entry.id === first));
+			inFlight += 1;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			if (bodies.length === 1) {
+				await held;
+			}
+			inFlight -= 1;
+			if (failNext) {
+				await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+				return;
+			}
+			await route.continue();
+		});
+		await page.goto("/ui/dashboard");
+		await page.locator("[data-dashboard-widgets]").click();
+		const toggle = page.locator(`#visible-${first}`);
+		const hiddenAfterFirstClick = (await toggle.getAttribute("aria-pressed")) === "true";
+		await toggle.click();
+		await expect.poll(() => bodies.length).toBe(1);
+		await toggle.click();
+		await toggle.click();
+		await toggle.click();
+		release();
+		await expect.poll(() => bodies.length).toBe(2);
+		expect(bodies.map((entry) => entry.hidden)).toEqual([hiddenAfterFirstClick, !hiddenAfterFirstClick]);
+		expect(maxInFlight).toBe(1);
+		await expect(page.locator("[data-dashboard-status]")).toHaveText("Dashboard layout saved.");
+		failNext = true;
+		await toggle.click();
+		await expect(page.locator("[data-dashboard-unsaved]")).toBeVisible();
+		await expect(page.locator("#arrange-form")).toHaveAttribute("data-save-state", "unsaved");
+		failNext = false;
+		await toggle.click();
+		await expect(page.locator("[data-dashboard-unsaved]")).toBeHidden();
+	});
+	test("a widget control is available without GridStack", async ({ page }) => {
 		await page.goto("/ui/dashboard");
 		const control = page.locator("[data-dashboard-edit], [data-dashboard-widgets]").filter({ visible: true });
 		await expect(control.first(), "an arrangement control must be visible without GridStack (Requirement 50.6, 50.10)").toBeVisible();
@@ -800,7 +959,7 @@ for (const spec of RANGE_LOCALES) {
 			await expect.poll(async () => (await labels())[0]).toMatch(spec.day);
 			await expect.poll(async () => (await labels())[0]).not.toContain(":");
 			await page.evaluate(() => {
-				window.htmx?.trigger(document.body, "dms-dashboard-poll");
+				window.htmx?.trigger(document.body, "dms-dashboard-changed");
 				document.body.dispatchEvent(new Event("htmx:load"));
 			});
 			await expect(page.locator('[data-chart-range="1y"]')).toHaveAttribute("aria-pressed", "true");

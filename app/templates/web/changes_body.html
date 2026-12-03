@@ -1,15 +1,14 @@
 {% import "components/ui.html" as ui %}
+{% if own_count %}
+  {% set lead = own_count ~ " change" ~ ("" if own_count == 1 else "s") ~ " staged. DMS stays unchanged until you review and apply them." %}
+{% else %}
+  {% set lead = "Collect changes from domains, mailboxes, aliases and antispam here, then review and apply them once." %}
+{% endif %}
 <div id="view-body" class="view-body">
-  {% call ui.page_heading(heading|default("Configuration Review"), intro|default("Review staged configuration changes before apply.")) %}{% endcall %}
+  <div id="view-heading" tabindex="-1" data-focus-target>{% call ui.page_heading("Changes", lead) %}{% endcall %}</div>
   <div id="view-notices">{{ ui.notice(notice) }}</div>
-  {% call ui.grid(["No.", "Created by", "Status", "Changes", "Updated", "Actions"], "Change sets", empty=not change_sets, empty_message=empty|default("No change sets yet. Staging a configuration change creates one.")) %}
-    {% for item in change_sets %}
-    <tr>
-      <th scope="row">{{ item.id }}</th><td>{{ item.creator }}</td>
-      <td>{{ ui.status_badge(item.status, item.status_label) }}</td>
-      <td>{{ item.items|length|local_number }}</td><td>{{ item.updated_at|local_time }}</td>
-      <td><div class="button-row">{{ ui.icon_link("visibility", "Review change set " ~ item.id, "/ui/changes/" ~ item.id, size="compact") }}{{ ui.link_button("Apply Status", "/ui/changes/" ~ item.id ~ "/apply", size="compact") }}</div></td>
-    </tr>
-    {% endfor %}
-  {% endcall %}
+  {% include "web/changes_cart.html" %}
+  <div id="changes-review"></div>
+  {% include "web/changes_results.html" %}
+  {% include "web/changes_deviations.html" %}
 </div>

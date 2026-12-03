@@ -51,7 +51,7 @@ const TOKEN_KINDS = {
 // Typography roles of DESIGN.md 3.2: size px, weight, line-height ratio. KPI line height 1.1 is the table value.
 const ROLES = [
 	{ name: "page title", selector: "main#main-content h1", size: 28, weight: "600", ratio: 1.25 },
-	{ name: "section title", selector: "main#main-content h2", size: 20, weight: "600", ratio: 1.25 },
+	{ name: "section title", selector: "main#main-content h2:not(.ui-metric-label)", size: 20, weight: "600", ratio: 1.25 },
 	{ name: "card title", selector: ".ui-card-title", size: 16, weight: "600", ratio: 1.25 },
 	{ name: "body (table cell)", selector: ".ui-table td:not(.u-mono)", size: 16, weight: "400", ratio: 1.5 },
 	{ name: "label (table header)", selector: ".ui-table th[scope=col]", size: 14, weight: "600", ratio: 1.4 },
@@ -59,10 +59,11 @@ const ROLES = [
 	{ name: "label (metric)", selector: ".ui-metric-label", size: 14, weight: "600", ratio: 1.4 },
 	{ name: "meta (metric note)", selector: ".ui-metric-note", size: 14, weight: "400", ratio: 1.4 },
 	{ name: "meta (field help)", selector: ".ui-field small.text-muted", size: 14, weight: "400", ratio: 1.4 },
-	{ name: "KPI value", selector: ".ui-metric-value", size: 32, weight: "600", ratio: 1.1 },
+	{ name: "KPI value", selector: ".ui-metric-value:not(.ui-metric-state .ui-metric-value)", size: 32, weight: "600", ratio: 1.1 },
+	{ name: "metric state", selector: ".ui-metric-state .ui-metric-value", size: 20, weight: "600", ratio: 1.25 },
 ];
 // `form-panel` is a bare form wrapper without a frame (components.css), so it is not a frame member; see the handoff finding on DESIGN.md 5.2.
-const FRAME_MEMBERS = ["overview-card", "tile", "queue-figure", "panel", "table-wrap", "chart-panel", "diff-panel"];
+const FRAME_MEMBERS = ["overview-card", "tile", "queue-figure", "panel", "table-wrap", "chart-panel"];
 const CARD_SELECTOR = [".ui-card", ...FRAME_MEMBERS.map((name) => `.${name}`)].join(", ");
 const TONES = ["success", "warning", "danger", "info", "neutral"];
 // The notification tone `error` takes the danger tokens (DMS-NOTE-001, tokens.css names no `-error` colour).
@@ -99,9 +100,13 @@ async function survey(page, groups, { dialogs = false, tiles = false, pages = PA
 		await take(href);
 		if (!dialogs) continue;
 		const openers = page.locator("[data-dialog-open]:visible");
+		// A list page repeats one opener per row for the same dialog; one opening per dialog id measures every dialog and keeps the run bounded.
+		const opened = new Set();
 		for (let index = 0; index < (await openers.count()); index += 1) {
 			const opener = openers.nth(index);
 			const id = await opener.getAttribute("data-dialog-open");
+			if (opened.has(id)) continue;
+			opened.add(id);
 			await opener.click();
 			const dialog = page.locator(`dialog[id="${id}"]`);
 			await expect(dialog).toBeVisible();
@@ -371,7 +376,9 @@ const BINDINGS = [
 	{ rule: "DMS-TYPE-001", selector: ".ui-table td:not(.u-mono)", property: "fontSize", token: "--font-size-body", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-TYPE-001", selector: ".ui-table th", property: "fontSize", token: "--font-size-label", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-TYPE-001", selector: ".ui-metric-note", property: "fontSize", token: "--font-size-meta", sentinel: "37px", expected: "37px" },
-	{ rule: "DMS-KPI-001", selector: ".ui-metric-value", property: "fontSize", token: "--font-size-kpi", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-TYPE-001", selector: ".ui-metric-label", property: "fontSize", token: "--font-size-label", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-KPI-001", selector: ".ui-metric-value:not(.ui-metric-state .ui-metric-value)", property: "fontSize", token: "--font-size-kpi", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-KPI-002", selector: ".ui-metric-state .ui-metric-value", property: "fontSize", token: "--font-size-section-title", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-STATUS-001", selector: ".ui-status", property: "fontSize", token: "--font-size-meta", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-STATUS-001", selector: ".ui-status", property: "borderTopLeftRadius", token: "--radius-pill", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-CARD-002", selector: "[data-design-probe].ui-card:not(.ui-card-compact)", probe: { tag: "div", className: "ui-card" }, property: "paddingTop", token: "--card-padding", sentinel: "37px", expected: "37px" },

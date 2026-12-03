@@ -17,7 +17,6 @@ from dataclasses import dataclass
 
 # Each context entry is an enclosing at-rule prelude such as "@media (min-width: 48rem)" with its line.
 Context = tuple[tuple[str, int], ...]
-_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 _IMPORTANT = re.compile(r"\s*!\s*important\s*$", re.IGNORECASE)
 _NESTING_AT_RULES = ("@media", "@supports", "@layer", "@container", "@scope", "@keyframes", "@-webkit-keyframes")
 _FUNCTIONAL_PSEUDO = re.compile(r":(?:not|where|is|has)\([^()]*\)")
@@ -197,8 +196,29 @@ class Block:
     line: int
 
 
-def _blank_comment(match: re.Match[str]) -> str:
-    return re.sub(r"[^\n]", " ", match.group())
+def _blank_comments(text: str) -> str:
+    """Replace comments by spaces, keeping newlines; comment markers inside quoted strings stay."""
+    out: list[str] = []
+    pos, quote = 0, ""
+    while pos < len(text):
+        char = text[pos]
+        if quote:
+            if char == "\\" and pos + 1 < len(text):
+                out.append(text[pos : pos + 2])
+                pos += 2
+                continue
+            quote = "" if char in (quote, "\n") else quote
+        elif char in "\"'":
+            quote = char
+        elif text.startswith("/*", pos):
+            close = text.find("*/", pos + 2)
+            end = len(text) if close < 0 else close + 2
+            out.append(re.sub(r"[^\n]", " ", text[pos:end]))
+            pos = end
+            continue
+        out.append(char)
+        pos += 1
+    return "".join(out)
 
 
 def _scan(text: str, pos: int, end: int, stops: str) -> int:
@@ -290,7 +310,7 @@ def classes_of(compound: str) -> list[str]:
 
 class _Reader:
     def __init__(self, text: str) -> None:
-        self.text = _COMMENT.sub(_blank_comment, text)
+        self.text = _blank_comments(text)
         self.newlines = [index for index, char in enumerate(self.text) if char == "\n"]
         self.blocks: list[Block] = []
 

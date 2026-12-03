@@ -52,6 +52,7 @@ from app.services.actual_state import (
 )
 from app.services.ports import Actor, AuditSink, PermissionChecker, PermissionDeniedError
 from app.services.staging import (
+    EDITABLE_STATUSES,
     OPEN_STATUSES,
     PERMISSION_VIEW,
     STATUS_AWAITING_EXTERNAL,
@@ -61,6 +62,7 @@ from app.services.staging import (
 from app.settings.registry import (
     KEY_ALIAS_TARGETS,
     KEY_MAILBOX_EXISTS,
+    KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
     SettingsRegistry,
 )
@@ -112,6 +114,8 @@ class ExternalChangeSource(Protocol):
 
 class DriftError(Exception):
     """A reconciliation request is refused; ``code`` is stable."""
+
+    audited = True
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -231,6 +235,13 @@ class DriftOptions:
     poll_every: timedelta = DEFAULT_POLL_EVERY
     changed: Callable[[], None] = lambda: None
     snapshot: ActualSnapshotStore | None = None
+
+
+@dataclass(frozen=True)
+class _ActContext:
+    target: str | None = None
+    after_commit: Callable[[], None] | None = None
+    recorder: str | None = None
 
 
 class DriftService:
@@ -434,11 +445,19 @@ class DriftService:
         # The lock order is _busy, then the database lock, as in check(); the reverse deadlocks against a running check.
         with self._busy:
             return self._act(
-                actor, "drift.keep", work, target=key, after_commit=lambda: self._accept_volume_changes(accepted)
+                actor,
+                "drift.keep",
+                work,
+                context=_ActContext(target=key, after_commit=lambda: self._accept_volume_changes(accepted)),
             )
 
-    def restore_desired_state(self, actor: Actor, keys: list[str] | None = None) -> RestoreResult:
-        """Restore_Desired_State: stage a Change_Set that the regular Apply executes (Requirement 44.7)."""
+    def restore_desired_state(
+        self, actor: Actor, keys: list[str] | None = None, change_set_id: int | None = None
+    ) -> RestoreResult:
+        """Restore_Desired_State: stage a Change_Set that the regular Apply executes (Requirement 44.7).
+
+        With ``change_set_id`` the values go into that editable change set of ``actor``; else a new one is opened.
+        """
 
         def work() -> RestoreResult:
             if not self.is_initialized():
@@ -448,18 +467,18 @@ class DriftService:
             candidates, skipped = self._restore_candidates(report, wanted)
             if not candidates:
                 raise DriftError("nothing_to_restore", "no restorable drift")
-            change_set = self._staging.create_change_set(actor)
+            target = self._restore_target(actor, change_set_id)
             staged: list[str] = []
             for key, value in candidates:
                 try:
-                    self._staging.stage_change(actor, change_set.id, key, value)
+                    self._staging.stage_change(actor, target, key, value)
                 except StagingError as error:
                     skipped[key] = error.code
                 else:
                     staged.append(key)
             if not staged:
                 raise DriftError("nothing_staged", "no drift could be taken over into a change set")
-            return RestoreResult(change_set_id=change_set.id, staged=staged, skipped=skipped)
+            return RestoreResult(change_set_id=target, staged=staged, skipped=skipped)
 
         # Match check's lock order; the outer transaction makes staging and its audit atomic.
         with self._busy:
@@ -545,7 +564,13 @@ class DriftService:
 
     def _external_changes(self) -> list[Any]:
         source = self._volume_source()
-        return [] if source is None else source.external_changes()
+        if source is None:
+            return []
+        try:
+            return source.external_changes()
+        except OSError as error:
+            logger.warning("reading the managed volume failed", exc_info=True)
+            raise DriftError("volume_unreadable", "the managed volume cannot be read; nothing is taken over") from error
 
     @staticmethod
     def _confirmation_digest(actual: ActualState, changes: list[Any]) -> str:
@@ -642,35 +667,107 @@ class DriftService:
                 skipped[item.key] = "Operational_Drift is not configuration; the service needs to be checked"
         return candidates, skipped
 
+    def _restore_target(self, actor: Actor, change_set_id: int | None) -> int:
+        """The change set a restore stages into: the given editable one of ``actor``, else a new one."""
+        if change_set_id is None:
+            return self._staging.create_change_set(actor).id
+        record = self._change_sets.get(change_set_id)
+        if record is None:
+            raise StagingError("change_set_not_found", f"change set {change_set_id} does not exist")
+        if record["creator"] != actor.name:
+            raise StagingError("not_owner", "the restore stages only into a change set of the same administrator")
+        if record["status"] not in EDITABLE_STATUSES:
+            raise StagingError("status_conflict", "a change set in this status cannot be edited")
+        return change_set_id
+
     def _take_over(self, actor: Actor, origin: str, digest: str) -> TakeoverResult:
         accepted: list[str] = []
 
-        def work() -> TakeoverResult:
-            latest = self._desired.latest()
-            if origin == ORIGIN_BOOTSTRAP and latest is not None:
-                raise DriftError("already_initialized", "a Desired_State_Snapshot already exists")
-            if origin == ORIGIN_ADOPT and latest is None:
-                raise DriftError("not_initialized", "Adopt requires an existing Desired_State_Snapshot")
-            if self._runs.running():
-                raise DriftError("apply_running", "no state is taken over while an apply is running")
-            actual = self._read(latest)
-            self._remember(actual)
-            if not actual.complete:
-                raise DriftError("actual_incomplete", "the actual state is not fully readable")
-            changes = self._external_changes()
+        def confirmed(actual: ActualState, changes: list[Any]) -> None:
             if self._confirmation_digest(actual, changes) != digest:
                 raise DriftError("state_changed", "the actual state has changed since it was displayed; check again")
-            payload = payload_from_actual(actual, self._registry)
-            accepted.extend(change.name for change in changes)
-            revision = self._desired.append(
-                origin,
-                actor.name,
-                payload,
-                base_revision=_revision(latest),
-            )
-            return TakeoverResult(origin=origin, revision=revision, unknown=payload["unknown"])
 
-        return self._act(actor, f"drift.{origin}", work, after_commit=lambda: self._accept_volume_changes(accepted))
+        def work() -> TakeoverResult:
+            return self._write_snapshot(actor, origin, accepted, confirmed)
+
+        return self._act(
+            actor,
+            f"drift.{origin}",
+            work,
+            context=_ActContext(after_commit=lambda: self._accept_volume_changes(accepted)),
+        )
+
+    def initialize_after_onboarding(
+        self, actor: Actor, mailboxes: Collection[str], *, recorder: str | None = None
+    ) -> TakeoverResult | None:
+        """The starting point of a verified onboarding: a `bootstrap` snapshot of what the setup itself created.
+
+        None without any read when a snapshot exists. Nothing is adopted unless a fresh, complete reading
+        holds no mailbox or alias beyond ``mailboxes`` and no externally changed managed file; a refusal
+        writes nothing and leaves no audit entry. Unobservable values stay Unknown in the snapshot.
+        """
+        if self.is_initialized():
+            return None
+        accepted: list[str] = []
+        allowed = frozenset(mailboxes)
+
+        def eligible(actual: ActualState, changes: list[Any]) -> None:
+            if changes:
+                raise DriftError("volume_changed", "a managed file was changed outside the manager write path")
+            if any(not self._created_by_setup(key, allowed) for key in _inventory_keys(actual)):
+                raise DriftError("foreign_configuration", "the mail server holds objects the setup did not create")
+
+        def work() -> TakeoverResult:
+            try:
+                return self._write_snapshot(actor, ORIGIN_BOOTSTRAP, accepted, eligible)
+            except DriftError as error:
+                error.audited = False  # a refusal that adopted nothing leaves no audit entry
+                raise
+
+        try:
+            return self._act(
+                actor,
+                f"drift.{ORIGIN_BOOTSTRAP}",
+                work,
+                context=_ActContext(
+                    target="onboarding",
+                    after_commit=lambda: self._accept_volume_changes(accepted),
+                    recorder=recorder,
+                ),
+            )
+        except DriftError as error:
+            logger.info("no starting point was created after the onboarding: %s", error.code)
+            raise
+
+    def _created_by_setup(self, key: str, mailboxes: frozenset[str]) -> bool:
+        definition, placeholders = self._registry.lookup(key)
+        return definition.key in {KEY_MAILBOX_EXISTS, KEY_MAILBOX_QUOTA} and placeholders["address"] in mailboxes
+
+    def _write_snapshot(
+        self,
+        actor: Actor,
+        origin: str,
+        accepted: list[str],
+        admit: Callable[[ActualState, list[Any]], None],
+    ) -> TakeoverResult:
+        """The body both takeovers share; ``admit`` refuses the freshly read state before anything is written."""
+        latest = self._desired.latest()
+        if origin == ORIGIN_BOOTSTRAP and latest is not None:
+            raise DriftError("already_initialized", "a Desired_State_Snapshot already exists")
+        if origin == ORIGIN_ADOPT and latest is None:
+            raise DriftError("not_initialized", "Adopt requires an existing Desired_State_Snapshot")
+        if self._runs.running():
+            raise DriftError("apply_running", "no state is taken over while an apply is running")
+        actual = self._read(latest)
+        self._remember(actual)
+        if not actual.complete:
+            raise DriftError("actual_incomplete", "the actual state is not fully readable")
+        changes = self._external_changes()
+        admit(actual, changes)
+        payload = payload_from_actual(actual, self._registry)
+        accepted.extend(change.name for change in changes)
+        revision = self._desired.append(origin, actor.name, payload, base_revision=_revision(latest))
+        return TakeoverResult(origin=origin, revision=revision, unknown=payload["unknown"])
 
     def _act(
         self,
@@ -678,8 +775,7 @@ class DriftService:
         action: str,
         work: Callable[[], Any],
         *,
-        target: str | None = None,
-        after_commit: Callable[[], None] | None = None,
+        context: _ActContext = _ActContext(),
     ) -> Any:
         """Permission, one transaction and the audit entry of the same transaction (Requirement 26.6)."""
         try:
@@ -687,16 +783,39 @@ class DriftService:
                 # Checked under the write lock, so a revocation committed meanwhile is honoured.
                 self._permissions.require(actor, PERMISSION_DECIDE)
                 outcome = work()
-                self._audit.record(AuditEvent(actor.name, action, "success", target, actor.source_ip))
+                audit_actor = context.recorder or actor.name
+                result = "success" if context.recorder is None else f"success; authorized by {actor.name}"
+                self._audit.record(
+                    AuditEvent(
+                        audit_actor,
+                        action,
+                        result,
+                        context.target,
+                        actor.source_ip if context.recorder is None else None,
+                    )
+                )
         except PermissionDeniedError:
-            self._audit.record(AuditEvent(actor.name, action, "denied", target, actor.source_ip))
+            audit_actor = context.recorder or actor.name
+            result = "denied" if context.recorder is None else f"denied; authorized by {actor.name}"
+            self._audit.record(
+                AuditEvent(
+                    audit_actor,
+                    action,
+                    result,
+                    context.target,
+                    actor.source_ip if context.recorder is None else None,
+                )
+            )
             raise
         except DriftError as error:
-            self._audit.record(AuditEvent(actor.name, action, f"abgewiesen: {error.code}", target, actor.source_ip))
+            if error.audited:
+                self._audit.record(
+                    AuditEvent(actor.name, action, f"rejected: {error.code}", context.target, actor.source_ip)
+                )
             raise
         # External side effects run only once the decision and its audit entry are durable.
-        if after_commit is not None:
-            after_commit()
+        if context.after_commit is not None:
+            context.after_commit()
         self._options.changed()
         return outcome
 
@@ -724,6 +843,11 @@ class _Check:
             cause=cause,
             known_deviation=known,
         )
+
+
+def _inventory_keys(actual: ActualState) -> list[str]:
+    """The known keys that exist only because DMS lists them (mailboxes and aliases)."""
+    return [key for key, observed in actual.values.items() if observed.known and observed.source == SOURCE_INVENTORY]
 
 
 def _revision(latest: Record | None) -> int | None:

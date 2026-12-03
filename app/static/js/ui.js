@@ -13,60 +13,6 @@
 	}
 	const NARROW = root.matchMedia("(width <= 48rem)");
 
-	function positionPending(menu) {
-		const panel = menu.querySelector(".pending-popover");
-		panel.style.translate = "0 0";
-		const bounds = panel.getBoundingClientRect();
-		const margin = Number.parseFloat(root.getComputedStyle(doc.documentElement).fontSize);
-		const width = doc.documentElement.clientWidth;
-		const shift = bounds.left < margin ? margin - bounds.left : Math.min(0, width - margin - bounds.right);
-		panel.style.translate = `${shift}px 0`;
-		panel.style.maxHeight = `${Math.max(0, root.innerHeight - bounds.top - margin)}px`;
-		panel.style.overflowY = "auto";
-	}
-
-	doc.addEventListener("toggle", (event) => {
-		if (event.target.matches("[data-pending-menu]") && event.target.open) {
-			positionPending(event.target);
-		}
-	}, true);
-	root.addEventListener("resize", () => {
-		const menu = doc.querySelector("[data-pending-menu][open]");
-		if (menu) {
-			positionPending(menu);
-		}
-	});
-	doc.addEventListener("click", (event) => {
-		for (const menu of doc.querySelectorAll("[data-pending-menu][open]")) {
-			if (!menu.contains(event.target)) {
-				menu.open = false;
-			}
-		}
-	});
-	doc.addEventListener("keydown", (event) => {
-		if (event.key !== "Escape" || event.isComposing || doc.querySelector("dialog:modal")) {
-			return;
-		}
-		const menu = doc.querySelector("[data-pending-menu][open]");
-		if (menu) {
-			menu.open = false;
-			menu.querySelector("summary").focus();
-		}
-	});
-
-	// A refresh of the Pending-Changes fragment (live sync) replaces the menu; keep it open when the user had it open.
-	let pendingWasOpen = false;
-	doc.body.addEventListener("htmx:beforeSwap", (event) => {
-		if (event.detail.target?.id === "pending-changes") {
-			pendingWasOpen = Boolean(event.detail.target.querySelector("[data-pending-menu][open]"));
-		}
-	});
-	doc.body.addEventListener("htmx:afterSwap", (event) => {
-		const menu = event.detail.target?.id === "pending-changes" && pendingWasOpen ? event.detail.target.querySelector("[data-pending-menu]") : null;
-		if (menu) {
-			menu.open = true;
-		}
-	});
 	// The session cookie is HttpOnly; the token cookie is readable on purpose (double submit).
 	doc.body.addEventListener("htmx:configRequest", (event) => {
 		const token = root.dmsCsrfToken?.() ?? "";
@@ -75,7 +21,8 @@
 		}
 	});
 
-	// A refused action answers with a 4xx fragment that carries the notice; show it instead of dropping it.
+	// A refused action answers with a 4xx fragment; a general refusal arrives as a dms-toast header,
+	// so only the field-bound error inside the fragment is swapped into the form.
 	doc.body.addEventListener("htmx:beforeSwap", (event) => {
 		const xhr = event.detail.xhr;
 		if (event.detail.requestConfig?.elt?.closest?.("[data-wizard]")) {
@@ -99,24 +46,63 @@
 		}
 	});
 
-	// htmx re-enables the button itself; without this notice a lost request would end silently.
-	const reportFailure = (event, text) => {
-		const notices = doc.getElementById("view-notices");
-		if (!notices || !event.detail.elt?.matches("[data-request-notice]")) {
+	// A refusal tied to one control names it in data-field; the control then points at the error text.
+	// Only attributes set here are tracked (data-field-error), so server-rendered bindings stay untouched.
+	let errorSequence = 0;
+	const unbindField = (field) => {
+		const id = field.getAttribute("data-field-error");
+		const rest = (field.getAttribute("aria-describedby") || "").split(/\s+/).filter((token) => token && token !== id);
+		if (rest.length) {
+			field.setAttribute("aria-describedby", rest.join(" "));
+		} else {
+			field.removeAttribute("aria-describedby");
+		}
+		field.removeAttribute("aria-invalid");
+		field.removeAttribute("data-field-error");
+	};
+	const clearFieldErrors = (form) => {
+		for (const field of form.querySelectorAll("[data-field-error]")) {
+			unbindField(field);
+		}
+	};
+	const bindFieldError = (errors) => {
+		const form = errors.closest?.("form");
+		if (!form) {
 			return;
 		}
-		const notice = doc.createElement("div");
-		notice.className = "ui-notification ui-notification-error";
-		notice.setAttribute("role", "alert");
-		const title = doc.createElement("strong");
-		title.className = "ui-notification-title";
-		title.textContent = "Request failed";
-		const message = doc.createElement("span");
-		message.className = "ui-notification-text";
-		message.textContent = text;
-		notice.append(title, message);
-		notices.replaceChildren(notice);
-		notice.scrollIntoView({ block: "nearest" });
+		clearFieldErrors(form);
+		const notice = errors.querySelector(".ui-notification-error[data-field]");
+		const name = notice?.getAttribute("data-field");
+		const field = name ? [...form.elements].find((control) => control.name === name && control.type !== "hidden") : null;
+		if (!field) {
+			return;
+		}
+		errorSequence += 1;
+		notice.id ||= `${form.id || "form"}-${name}-error-${errorSequence}`;
+		const described = (field.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+		field.setAttribute("aria-invalid", "true");
+		field.setAttribute("aria-describedby", [...described, notice.id].join(" "));
+		field.setAttribute("data-field-error", notice.id);
+		field.addEventListener("input", () => {
+			if (field.getAttribute("data-field-error") === notice.id) {
+				unbindField(field);
+				errors.replaceChildren();
+			}
+		}, { once: true });
+	};
+	doc.body.addEventListener("htmx:beforeRequest", (event) => {
+		const form = event.detail?.elt?.closest?.("form");
+		if (form) {
+			clearFieldErrors(form);
+		}
+	});
+
+	// htmx re-enables the button itself; without this toast a lost request would end silently.
+	const reportFailure = (event, text) => {
+		if (!event.detail.elt?.matches("[data-request-notice]")) {
+			return;
+		}
+		root.dmsToast?.error("Request failed", text);
 	};
 	doc.body.addEventListener("htmx:timeout", (event) => reportFailure(event, "No answer in time. The check may still be running; reload the page before trying again."));
 	doc.body.addEventListener("htmx:sendError", (event) => reportFailure(event, "The server cannot be reached. Check the connection and try again."));
@@ -144,6 +130,7 @@
 				for (const form of dialog.querySelectorAll("form")) {
 					form.reset();
 					form.querySelector("[data-form-error]")?.replaceChildren();
+					clearFieldErrors(form);
 				}
 			}
 			dialogEntities.set(dialog, entity);
@@ -184,6 +171,7 @@
 			for (const form of dialog.querySelectorAll("form")) {
 				form.reset();
 				form.querySelector("[data-form-error]")?.replaceChildren();
+				clearFieldErrors(form);
 			}
 		}
 		const target = invoker && doc.contains(invoker) ? invoker : (invokerId ? doc.getElementById(invokerId) : null);
@@ -200,6 +188,7 @@
 	});
 	doc.body.addEventListener("htmx:afterSwap", (event) => {
 		if (event.target.matches?.("[data-form-error]")) {
+			bindFieldError(event.target);
 			event.target.scrollIntoView({ block: "nearest" });
 		}
 	});
@@ -244,9 +233,21 @@
 			toggle.setAttribute("aria-expanded", String(open));
 			nav.hidden = !open;
 		};
+		// On narrow screens the theme and logout controls join the hamburger in the header row; without script they stay in the topbar.
+		const actions = doc.querySelector("[data-header-actions]");
+		const topbarMeta = doc.querySelector(".app-topbar-meta");
+		const moving = actions && topbarMeta ? [...topbarMeta.querySelectorAll("[data-theme-toggle], [data-logout]")] : [];
 		const adapt = () => {
 			toggle.hidden = !NARROW.matches;
 			setOpen(!NARROW.matches);
+			for (const control of moving) {
+				if (NARROW.matches) {
+					actions.insertBefore(control, toggle);
+				} else {
+					topbarMeta.insertBefore(control, topbarMeta.querySelector("#live-status"));
+				}
+			}
+			doc.body.toggleAttribute("data-header-actions-moved", NARROW.matches && moving.length > 0);
 		};
 		toggle.addEventListener("click", () => setOpen(toggle.getAttribute("aria-expanded") !== "true"));
 		NARROW.addEventListener("change", adapt);

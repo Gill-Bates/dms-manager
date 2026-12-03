@@ -20,8 +20,9 @@ _IMAGE = re.compile(
     r"""^\s*(?:image:|x-[\w-]+:\s*&[\w-]+)\s*(["']?)(?:[\w.-]+(?::\d+)?/)*dms-manager:([^\s"']+)\1\s*(?:#.*)?$""",
     re.MULTILINE,
 )
-# `image: *anchor` reuses an anchored image; the release file needs one such reference per manager service.
-_IMAGE_ALIAS = re.compile(r"^\s*image:\s*\*[\w-]+\s*(?:#.*)?$", re.MULTILINE)
+_ANCHOR = re.compile(r"^x-[\w-]+:\s*&([\w-]+)\s+(.+)$", re.MULTILINE)
+_MANAGER_REF = re.compile(r"(?:[\w.-]+(?::\d+)?/)*dms-manager:[^\s]+")
+# The release file runs the manager image in two services (the one-shot preparation job and the manager).
 _MANAGER_SERVICES = 2
 # The release Compose file must pin the manager image; the other files may use a dev build.
 _RELEASE_COMPOSE = "docker-compose.yml"
@@ -46,6 +47,33 @@ def compose_tags(compose: Path) -> list[str]:
     return [match[1] for match in _IMAGE.findall(compose.read_text(encoding="utf-8"))]
 
 
+def _image_value(raw: str) -> str:
+    return re.sub(r"\s+#.*$", "", raw).strip().strip("\"'")
+
+
+def manager_services(compose: Path) -> list[str]:
+    """Names of the services whose image, after resolving ``*anchor`` references, is a ``dms-manager`` image."""
+    text = compose.read_text(encoding="utf-8")
+    anchors = {name: _image_value(value) for name, value in _ANCHOR.findall(text)}
+    found: list[str] = []
+    in_services, service = False, None
+    for line in text.splitlines():
+        if re.match(r"^\S", line):
+            in_services = line.startswith("services:")
+            continue
+        if not in_services:
+            continue
+        if header := re.match(r"^  ([\w-]+):\s*(?:#.*)?$", line):
+            service = header[1]
+        elif service and (image := re.match(r"^    image:\s*(.+)$", line)):
+            value = _image_value(image[1])
+            if value.startswith("*"):
+                value = anchors.get(value[1:], "")
+            if _MANAGER_REF.fullmatch(value):
+                found.append(service)
+    return found
+
+
 def problems(root: Path = ROOT) -> list[str]:
     """Every place whose version differs from the one in pyproject.toml."""
     name, version = project_version(root / "pyproject.toml")
@@ -56,8 +84,8 @@ def problems(root: Path = ROOT) -> list[str]:
     release = root / "docker" / _RELEASE_COMPOSE
     if not release.is_file() or not compose_tags(release):
         found.append(f"{release.relative_to(root)} names no dms-manager image tag to compare with {version}")
-    elif 0 < len(_IMAGE_ALIAS.findall(release.read_text(encoding="utf-8"))) < _MANAGER_SERVICES:
-        found.append(f"{release.relative_to(root)} must give both manager services the same release image")
+    elif len(manager_services(release)) < _MANAGER_SERVICES:
+        found.append(f"{release.relative_to(root)} must run the dms-manager image in both manager services")
     found.extend(
         f"{compose.relative_to(root)} uses image tag {tag}, pyproject.toml declares {version}"
         for compose in sorted((root / "docker").glob("docker-compose*.yml"))

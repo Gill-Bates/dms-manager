@@ -15,7 +15,7 @@ const NAME_WAIT_MS = 1000;
 
 test.use({ viewport: { width: 1280, height: 900 } });
 
-const FORM_VIEWS = ["/ui/domains", "/ui/mailboxes", "/ui/aliases", "/ui/logs", "/ui/administration", "/ui/drift"];
+const FORM_VIEWS = ["/ui/domains", "/ui/mailboxes", "/ui/aliases", "/ui/logs", "/ui/administration"];
 
 const CONTROLS = "main input:not([type=hidden]), main select, main textarea, main button";
 
@@ -95,7 +95,7 @@ test("native validation opens the first invalid field tab, including nested tabs
 	await expect(page.locator("#alias-targets")).toBeFocused();
 });
 
-test("a refused input is announced as an alert and the form keeps its place", async ({ page, allow }) => {
+test("a refused input is announced as an error toast and the form keeps its place", async ({ page, allow }) => {
 	allow.status(422, "/ui/mailboxes/create");
 	await page.goto("/ui/mailboxes/new");
 	await page.locator("#create-local-part").fill("no,address");
@@ -104,15 +104,35 @@ test("a refused input is announced as an alert and the form keeps its place", as
 	await page.getByRole("tab", { name: "Mailbox settings" }).click();
 	await page.locator("#create-password").fill("A-sufficiently-long-password-1");
 	await page.locator("#mailbox-create").getByRole("button", { name: "Stage changes", exact: true }).click();
-	const alert = page.locator("main [role=alert]");
-	await expect(alert).toBeVisible();
-	await expect(alert).toContainText(TEXT.refused);
+	const toast = page.locator("[data-toast-alert] .ui-notification-error");
+	await expect(toast).toBeVisible();
+	await expect(toast).toContainText(TEXT.refused);
+	await expect(page.locator("main")).not.toContainText(TEXT.refused);
 	await page.getByRole("tab", { name: "Address" }).click();
 	await expect(page.locator("#create-local-part")).toBeVisible();
 	await expect(page.locator("#create-local-part")).toHaveValue("no,address");
-	await expect(page.locator("#pending-changes [data-pending-count]")).toHaveCount(0);
+	await expect(page.locator("#pending-changes .notification-badge")).toHaveCount(0);
 });
 
+test("a refused domain is bound to its field until the field is corrected", async ({ page, allow }) => {
+	allow.status(422, "/ui/domains/add");
+	await page.goto("/ui/domains");
+	await page.getByRole("tab", { name: "Domains", exact: true }).click();
+	await page.locator("#domain-add-open").click();
+	const form = page.locator("#domain-add");
+	const field = form.locator("#add-domain");
+	await field.fill("not a domain");
+	await form.locator("#domain-postmaster-password").fill("A-sufficiently-long-password-1");
+	await form.getByRole("button", { name: "Stage changes", exact: true }).click();
+	const error = form.locator("[data-form-error] .ui-notification-error");
+	await expect(error).toBeVisible();
+	await expect(field).toHaveAttribute("aria-invalid", "true");
+	const described = await field.getAttribute("aria-describedby");
+	expect(described.split(" ")).toContain(await error.getAttribute("id"));
+	await field.pressSequentially("x");
+	await expect(field).not.toHaveAttribute("aria-invalid");
+	await expect(error).toHaveCount(0);
+});
 test("creating a domain with a generated password stages the domain and its postmaster", async ({ page }) => {
 	await watchCsp(page);
 	await page.goto("/ui/domains");
@@ -121,12 +141,19 @@ test("creating a domain with a generated password stages the domain and its post
 	const form = page.locator("#domain-add");
 	const secret = form.locator("#domain-postmaster-password");
 	await form.locator("#add-domain").fill("browser.example.net");
+	// A generated value must reach the form reactions like a typed one: one input and one change event.
+	await secret.evaluate((element) => {
+		element.dataset.events = "";
+		for (const type of ["input", "change"]) element.addEventListener(type, () => { element.dataset.events += `${type} `; });
+	});
 	await form.getByRole("button", { name: "Generate" }).click();
 	await expect(secret).toHaveValue(/^(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{16}$/);
+	await expect(secret).toHaveAttribute("data-events", "input change ");
 	await form.getByRole("button", { name: "Show password" }).click();
 	await expect(secret).toHaveAttribute("type", "text");
 	await form.locator('button[type="submit"]').click();
-	await expect(page.locator("main .ui-notification-success")).toContainText("postmaster@browser.example.net");
+	await expect(page.locator("[data-toast-status] .ui-notification-success")).toContainText("postmaster@browser.example.net");
+	await expect(page.locator("main .ui-notification-success")).toHaveCount(0);
 	// The success answer swaps #view-body: the dialog is gone and the reopened form is empty and works again.
 	await expect(page.locator("#domain-add-dialog")).not.toBeVisible();
 	await expect(page.locator("#domain-add-open")).toBeFocused();
@@ -137,14 +164,13 @@ test("creating a domain with a generated password stages the domain and its post
 	expect(await cspViolations(page)).toEqual([]);
 
 	await page.goto("/ui/changes");
-	await page.getByRole("link", { name: /^Review change set \d+$/ }).click();
-	const diff = page.locator("#diff");
-	await expect(diff).toContainText("Create domain browser.example.net");
-	await expect(diff).toContainText("Create mailbox postmaster@browser.example.net");
-	// Discarded, because the workflow spec expects to start without staged changes.
-	await page.getByRole("button", { name: "Discard change set" }).click();
-	await page.locator("#discard-change-set-dialog").getByRole("button", { name: "Discard change set" }).click();
-	await expect(page.locator("#pending-changes [data-pending-count]")).toHaveCount(0);
+	const cart = page.locator("#changes-cart");
+	await expect(cart).toContainText("Create domain browser.example.net with its postmaster mailbox");
+	await expect(cart).toContainText("Postmaster mailbox");
+	// Removed, because the changes spec expects to start without staged changes.
+	await page.locator('[data-dialog-open^="discard-change-set-"]').click();
+	await page.locator('dialog[id^="discard-change-set-"]').getByRole("button", { name: "Remove all" }).click();
+	await expect(page.locator("#pending-changes .notification-badge")).toHaveCount(0);
 });
 
 test("a value that cannot be shown carries its state and no number", async ({ page, request }) => {

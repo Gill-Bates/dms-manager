@@ -22,7 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from tarfile import TarError, TarInfo
 
-from app.metrics.tsdb import MetricStore
+from app.metrics.tsdb import MetricStore, is_store_file_name
 
 CHUNK_BYTES = 1024 * 1024
 MAX_FRAME_BYTES = 4 * 1024 * 1024
@@ -144,7 +144,6 @@ def _extract(archive_path: Path, target: Path) -> list[str]:
 
 
 def _check_member(member: TarInfo) -> None:
-    plain = Path(member.name).name == member.name and member.name not in {"", ".", ".."}
-    if not member.isreg() or not plain or member.name == ".lock" or member.name.endswith((".part", ".new")):
+    if not member.isreg() or not is_store_file_name(member.name):
         message = "the metric archive holds an unexpected member"
         raise MetricsArchiveError(message)

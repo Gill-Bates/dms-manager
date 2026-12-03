@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import tempfile
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import pairwise
 from pathlib import Path
@@ -35,7 +35,7 @@ ACKNOWLEDGE = "acknowledge_untrusted"
 _MAX_CERTIFICATE_CHARS = 65_536
 _MAX_KEY_CHARS = 16_384
 _MIN_RSA_BITS = 2048
-_EXPIRY_WARNING = timedelta(days=30)
+_SELF_SIGNED_ACK = "confirm that a self-signed certificate is for local tests only"
 
 
 class TlsMode(StrEnum):
@@ -86,7 +86,7 @@ def assess_tls(
     problems = _unexpected_material(data)
     if data.mode is TlsMode.SELF_SIGNED:
         if not data.acknowledge_untrusted:
-            problems[ACKNOWLEDGE] = "confirm that a self-signed certificate is for local tests only"
+            problems[ACKNOWLEDGE] = _SELF_SIGNED_ACK
         warning = (
             "A self-signed certificate is not trusted by mail clients or other servers; use it for local tests "
             "and the setup phase only."
@@ -134,7 +134,7 @@ def _existing(data: TlsInput, hostname: str, moment: datetime, trust_cafile: Pat
         warnings.append(f"The certificate expires on {not_after.date().isoformat()}; renew it soon.")
     if chain[0].issuer == chain[0].subject:
         if not data.acknowledge_untrusted:
-            problems[ACKNOWLEDGE] = "confirm that a self-signed certificate is for local tests only"
+            problems[ACKNOWLEDGE] = _SELF_SIGNED_ACK
         warnings.append("The certificate is self-signed and not trusted by mail clients or other servers.")
         trust = TrustLevel.LOCAL_TEST_ONLY
     elif problems:

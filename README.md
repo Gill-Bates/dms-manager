@@ -26,8 +26,9 @@ DMS Manager sits next to an unmodified [Docker Mailserver](https://github.com/do
 Changes reach DMS through an apply engine and versioned DMS adapters.
 
 > [!NOTE]
-> Version 0.2.0 is in development. There is no published image or release yet; the stack is built
-> from source.
+> Version 0.2.0 is in development. The Compose file in `docker/` starts the image
+> `docker.cirrio.de/dms-manager:0.2.0`; to build it yourself, see
+> [First Start](https://gill-bates.github.io/dms-manager/first-start/#build-the-image).
 
 ---
 
@@ -37,7 +38,7 @@ Changes reach DMS through an apply engine and versioned DMS adapters.
   which you confirm before anything is written.
 - **Configuration drift:** differences between the desired and the actual DMS state are shown,
   with restore, keep or adopt per item.
-- **REST API** under `/api/v1/` next to the GUI, with roles (`admin`, `operator`, `viewer`).
+- **REST API** under `/api/v1/` next to the GUI, with roles (Administrator, Operator, Read only).
 - **Dashboard:** mailbox quota usage and long-term metrics from an in-process time-series store.
 - **Backup and restore:** encrypted management backups from the GUI and the API.
 - **Zero-configuration first start:** `docker compose up -d` starts the manager without any mail
@@ -60,9 +61,9 @@ DMS_MANAGER_DEMO_PASSWORD='<at-least-12-characters>' uv run --no-sync python -m 
 Open `http://127.0.0.1:8000/` and log in as `admin`, `operator` or `viewer` with that password.
 `uv sync` needs access to the private Git libraries listed in `uv.lock`.
 
-The full stack starts with `docker compose up -d --build`. Then sign in and finish the setup wizard; there is no
-second command. See [First Start](https://gill-bates.github.io/dms-manager/first-start/) for the host
-mount, the keys and the migration of existing data.
+The full stack starts from the `docker/` directory with `docker compose up -d`. Then sign in and finish the setup
+wizard; there is no second command. See [First Start](https://gill-bates.github.io/dms-manager/first-start/) for
+the directories, the keys and the wizard.
 
 > [!WARNING]
 > Reachable beyond localhost? Terminate TLS in a reverse proxy and set the trusted proxies.

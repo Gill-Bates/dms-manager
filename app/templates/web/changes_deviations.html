@@ -1,0 +1,44 @@
+{% import "components/ui.html" as ui %}
+<div id="changes-deviations" class="view-body" hx-get="/ui/changes/deviations" hx-trigger="dms-drift-changed from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
+  {% if deviations %}
+  <section class="panel" aria-labelledby="deviations-title">
+    <h2 id="deviations-title">The mail server differs from the saved configuration</h2>
+    <p class="text-muted">Last checked {{ deviations.checked_at|local_time }}.{% if not deviations.complete %} {{ ui.status_badge("unknown", "Incomplete") }} Some settings could not be checked.{% endif %}</p>
+    {% call ui.grid(["Setting", "Saved", "Mail server", "Cause", "Action"], "Differences", empty=not deviations.rows, empty_message="No differences were found.") %}
+      {% for row in deviations.rows %}
+      <tr>
+        <th scope="row">{{ row.title }}</th>
+        <td>{{ row.desired }}</td><td>{{ row.actual }}</td>
+        <td>{{ row.cause }}{% if row.known %}<p class="text-muted">{{ ui.status_badge("info", "Kept") }} {{ row.known.reason }} ({{ row.known.actor }})</p>{% endif %}</td>
+        <td>{% if access.decide %}<div class="button-row">
+          {% if row.restorable and access.stage %}{{ ui.button("Restore", size="compact", aria_label="Restore: " ~ row.title, hx_post="/ui/changes/deviations/restore", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"keys": row.key}|tojson|forceescape) }}{% endif %}
+          {{ ui.dialog_open("keep-dialog", "Keep", size="compact", data_fill_key=row.key, aria_label="Keep: " ~ row.title) }}
+        </div>{% else %}{{ ui.status_badge("disabled", "Permission required") }}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    {% endcall %}
+    {% if deviations.unknown %}<p>{{ ui.status_badge("unknown") }} {{ deviations.unknown|local_number }} setting(s) were not observed or compared.</p>{% endif %}
+    <p class="text-muted">Restore puts the saved value back into your changes; nothing is replaced before you review and apply. Keep records that the difference is intended.</p>
+    {% if deviations.adopt %}
+    {% call ui.hx_form("/ui/changes/deviations/adopt", "Use the mail server's values", "deviations-adopt") %}
+      <p>Use the mail server's {{ deviations.adopt.count|local_number }} current values as the saved configuration. This changes nothing on the mail server and cannot be undone.</p>
+      <input type="hidden" name="digest" value="{{ deviations.adopt.digest }}">
+      <div class="button-row">{{ ui.button("Use the mail server's values", type="submit") }}</div>
+    {% endcall %}
+    {% endif %}
+  </section>
+  {% if access.decide %}
+  {% call ui.dialog("keep-dialog", "Keep this difference", intent="confirm", size="compact") %}
+    <form id="keep-form" hx-post="/ui/changes/deviations/keep" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']">
+      <div class="ui-modal-body">
+        <div id="keep-form-notice"></div>
+        <p>Keep the difference for <strong class="u-mono" data-fill-text="key"></strong> as intended.</p>
+        <input type="hidden" name="key" value="">
+        {{ ui.textarea_field("Reason", "reason", id_prefix="keep", rows=3, required=True) }}
+      </div>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Keep", kind="primary", type="submit") }}</footer>
+    </form>
+  {% endcall %}
+  {% endif %}
+  {% endif %}
+</div>

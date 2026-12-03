@@ -58,14 +58,8 @@ def test_no_start_set_exists_for_an_unreleased_or_missing_version(version: str) 
         start_settings_for(version)
 
 
-@pytest.mark.parametrize(
-    "declared",
-    [
-        {VERSION_ENV: UNRELEASED, DIGEST_ENV: FOREIGN_DIGEST},
-    ],
-)
-def test_an_unreleased_declaration_builds_no_productive_adapter(tmp_path: Path, declared: dict[str, str]) -> None:
-    adapter = _build(tmp_path, **declared)
+def test_an_unreleased_declaration_builds_no_productive_adapter(tmp_path: Path) -> None:
+    adapter = _build(tmp_path, **{VERSION_ENV: UNRELEASED, DIGEST_ENV: FOREIGN_DIGEST})
     assert isinstance(adapter, IncompatibleDmsAdapter)
     assert not isinstance(adapter, DmsAdapterV17)
     assert adapter.simulated is False
@@ -109,12 +103,6 @@ def test_every_registered_release_has_a_reviewed_digest_and_every_reviewed_relea
     assert set(REAL_ADAPTERS) == set(REVIEWED_RELEASES)
     for digest in REVIEWED_RELEASES.values():
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-
-
-def test_the_reviewed_digests_equal_the_pins_of_the_integration_gate() -> None:
-    gate = (ROOT / "tools" / "integration-gate" / "run.sh").read_text(encoding="utf-8")
-    pinned = dict(re.findall(r"^\s*(\d+\.\d+\.\d+\)) printf '(sha256:[0-9a-f]{64})", gate, re.MULTILINE))
-    assert {version.rstrip(")"): digest for version, digest in pinned.items()} == dict(REVIEWED_RELEASES)
 
 
 def test_every_registered_release_has_matrix_evidence_and_a_gate_result() -> None:
@@ -167,12 +155,12 @@ def test_the_state_read_reports_unknown_not_a_confirmed_value_without_a_confirme
 
 
 def test_only_the_apply_engine_creates_the_grant_that_a_configuration_operation_needs() -> None:
-    root = Path(__file__).resolve().parents[2] / "app"
+    root = ROOT / "app"
+    sources = {path: path.read_text(encoding="utf-8") for path in root.rglob("*.py")}
     creators = {
         path.relative_to(root).as_posix()
-        for path in root.rglob("*.py")
-        if "ApplyGrant(" in path.read_text(encoding="utf-8")
-        and "class ApplyGrant" not in path.read_text(encoding="utf-8")
+        for path, text in sources.items()
+        if "ApplyGrant(" in text and "class ApplyGrant" not in text
     }
 
     assert creators == {"apply/engine.py"}

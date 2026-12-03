@@ -197,7 +197,10 @@ def timeseries_payload(
     interval: timedelta,
     range_: str = RANGE_24H,
 ) -> dict[str, Any]:
-    """JSON body of ``GET /api/v1/metrics/timeseries``: gaps are ``null`` values flagged ``gap``."""
+    """24-hour series from SQLite samples; gaps are ``null`` values flagged ``gap``.
+
+    Not a complete response body: ``TimeseriesService`` adds ``state`` and ``reason``.
+    """
     if metric not in CUMULATIVE_METRICS:
         message = f"unknown metric: {metric}"
         raise UnknownMetricError(message)
@@ -215,7 +218,7 @@ def timeseries_payload(
         "simulated": "simulated" in sources,
         "points": [
             {
-                "ts": bucket.ts.isoformat(),
+                "ts": bucket.ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "value": bucket.value,
                 "gap": bucket.gap,
                 "partial": bucket.partial,

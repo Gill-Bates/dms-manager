@@ -95,10 +95,10 @@ function main() {
     credential_checks "$address"
     check "no-published-port" test -z "$(docker port "$NAME")"
     check "other-network-cannot-reach" test "$(code "$NET_OTHER" "$address" /stat -H @/header)" != 200
-    docker restart -t 5 "$NAME" >/dev/null; address="$(wait_controller)" && check "restart-stat" test "$(code "$NET_MGMT" "$address" /stat -H @/header)" = 200
+    docker restart -t 5 "$NAME" >/dev/null; if address="$(wait_controller)"; then check "restart-stat" test "$(code "$NET_MGMT" "$address" /stat -H @/header)" = 200; else printf 'FAIL restart-stat\n'; FAILED=1; fi
     docker rm -f "$NAME" >/dev/null; check "prepare-rerun-keeps-access" prepare_job
     check "credential-unchanged" test "$before" = "$(sha256sum "$WORK/secrets/rspamd-controller-password" "$WORK/managed/rspamd-custom-commands.conf")"
-    start_dms; address="$(wait_controller)" && check "recreate-stat" test "$(code "$NET_MGMT" "$address" /stat -H @/header)" = 200
+    start_dms; if address="$(wait_controller)"; then check "recreate-stat" test "$(code "$NET_MGMT" "$address" /stat -H @/header)" = 200; else printf 'FAIL recreate-stat\n'; FAILED=1; fi
     return "$FAILED"
 }
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; exit $?; fi

@@ -8,13 +8,17 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import socket
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 
+from app.adapters import net_connect
 from app.services.deployment_probe import ProbeEndpoints, SocketDeploymentProbe
 from app.services.onboarding_verification import ProbeTarget
 from app.services.tls_probe import CertificateInfo, TlsMode, TlsProbeError, TlsTimeoutError
@@ -79,8 +83,57 @@ def serve_greeting(banner: bytes) -> Iterator[int]:
             client.close()
 
     threading.Thread(target=serve, daemon=True).start()
-    yield server.getsockname()[1]
-    server.close()
+    try:
+        yield server.getsockname()[1]
+    finally:
+        server.close()
+
+
+class _Unanswered:
+    """A connect that never completes: the read end of a pipe never becomes writable."""
+
+    def __init__(self) -> None:
+        self._read, self._write = os.pipe()
+        self.closed = False
+
+    def setblocking(self, _flag: bool) -> None:
+        pass
+
+    def connect_ex(self, _address: object) -> int:
+        return errno.EINPROGRESS
+
+    def fileno(self) -> int:
+        return self._read
+
+    def close(self) -> None:
+        if not self.closed:
+            os.close(self._read)
+            os.close(self._write)
+        self.closed = True
+
+
+@pytest.fixture
+def black_holed_ipv6(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_Unanswered]]:
+    """Every name resolves to a dead IPv6 address first and to 127.0.0.1 with the requested port second."""
+    losers: list[_Unanswered] = []
+
+    def resolve(_host: str | None, port: int, *_args: object) -> list[tuple]:
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::1", 1, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+        ]
+
+    def new_socket(family: int, kind: int, proto: int) -> object:
+        if family == socket.AF_INET6:
+            losers.append(_Unanswered())
+            return losers[-1]
+        return socket.socket(family, kind, proto)
+
+    monkeypatch.setattr(net_connect, "_getaddrinfo", resolve)
+    monkeypatch.setattr(net_connect, "_new_socket", new_socket)
+    yield losers
+    for loser in losers:
+        assert loser.closed
 
 
 @pytest.fixture
@@ -91,6 +144,61 @@ def greeting_server() -> Iterator[int]:
 @pytest.fixture
 def postscreen_server() -> Iterator[int]:
     yield from serve_greeting(f"220-{HOSTNAME} ESMTP\r\n".encode())
+
+
+def serve_chunks(chunks: list[bytes], *, pause: float = 0.05, hold: float = 0.0) -> Iterator[int]:
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+
+    def serve() -> None:
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            for chunk in chunks:
+                client.sendall(chunk)
+                time.sleep(pause)
+            time.sleep(hold)
+            client.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield server.getsockname()[1]
+    finally:
+        server.close()
+
+
+def greeting_of(chunks: list[bytes], *, hold: float = 0.0) -> tuple[str | None, bool | None]:
+    server = serve_chunks(chunks, hold=hold)
+    try:
+        endpoints = ProbeEndpoints("127.0.0.1", smtp_port=next(server), timeout=0.6)
+        seen = SocketDeploymentProbe(endpoints, FakeTls(CERT), FakeLogin(good=True))(
+            ProbeTarget(HOSTNAME, ADDRESS, None)
+        )
+    finally:
+        server.close()
+    return seen.variables["OVERRIDE_HOSTNAME"], seen.smtp
+
+
+def test_a_greeting_split_across_segments_is_evaluated_as_a_whole() -> None:
+    assert greeting_of([b"220 mail.acme-", b"corp.de ESMTP\r", b"\n"]) == ("mail.acme-corp.de", True)
+
+
+def test_a_multiline_greeting_is_evaluated_by_its_final_line() -> None:
+    assert greeting_of([b"220-first.example ESMTP\r\n220-more\r\n", b"220 final.example ESMTP\r\n"]) == (
+        "final.example",
+        True,
+    )
+
+
+def test_a_greeting_without_line_end_is_not_verified() -> None:
+    assert greeting_of([b"220 mail.acme-corp.de ESMTP"], hold=1.0) == (None, None)
+
+
+def test_a_greeting_beyond_the_size_limit_is_not_verified() -> None:
+    assert greeting_of([b"220 " + b"a" * 600]) == (None, None)
 
 
 def unused_port() -> int:
@@ -183,3 +291,15 @@ def test_the_self_signed_certificate_of_the_wizard_is_the_login_trust_anchor(
         ProbeTarget(HOSTNAME, ADDRESS, CREDENTIAL, self_signed=True)
     )
     assert login.configs[0].ca_file == tmp_path / "fullchain.pem"
+
+
+def test_a_black_holed_ipv6_address_does_not_cost_the_greeting_its_timeout(
+    black_holed_ipv6: list[_Unanswered], greeting_server: int
+) -> None:
+    timeout = 10.0
+    endpoints = ProbeEndpoints("mail.test", smtp_port=greeting_server, timeout=timeout)
+    started = time.monotonic()
+    seen = SocketDeploymentProbe(endpoints, FakeTls(CERT), FakeLogin(good=True))(ProbeTarget(HOSTNAME, ADDRESS, None))
+    assert time.monotonic() - started < timeout / 4
+    assert (seen.variables["OVERRIDE_HOSTNAME"], seen.smtp) == (HOSTNAME, True)
+    assert len(black_holed_ipv6) == 1

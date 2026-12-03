@@ -10,7 +10,7 @@
  * The lowest contrast per tier of the visible text and icons below `root`.
  * Tiers (WCAG 2.2 1.4.3 and 1.4.11): normal text 4.5:1, large text 3:1, icon glyphs 3:1.
  * Disabled controls are exempt; DESIGN.md states no stricter standard for them.
- * Gradients and image backgrounds cannot be measured and are listed as unmeasured.
+ * The application shell's radial tint is sampled at the text box; other gradients and images are unmeasured.
  */
 export function measureContrast({ root }) {
 	const scope = document.querySelector(root) ?? document.body;
@@ -39,6 +39,64 @@ export function measureContrast({ root }) {
 		const [high, low] = [luminance(one), luminance(two)].sort((x, y) => y - x);
 		return (high + 0.05) / (low + 0.05);
 	};
+	const gradientAt = (node, target) => {
+		const image = getComputedStyle(node).backgroundImage;
+		const prefix = "radial-gradient(";
+		if (!node.matches(".app-main") || !image.startsWith(prefix) || !image.endsWith(")")) return null;
+		const parts = [];
+		let depth = 0;
+		let start = prefix.length;
+		for (let index = start; index < image.length - 1; index += 1) {
+			if (image[index] === "(") depth += 1;
+			else if (image[index] === ")") depth -= 1;
+			else if (image[index] === "," && depth === 0) {
+				parts.push(image.slice(start, index).trim());
+				start = index + 1;
+			}
+		}
+		parts.push(image.slice(start, -1).trim());
+		if (parts.length !== 3) return null;
+		const shape = parts[0].match(/^(?:ellipse\s+)?([\d.]+)%\s+([\d.]+)%(?:\s+at\s+([\d.]+)%\s+([\d.]+)%)?$/);
+		if (!shape) return null;
+		const parseStop = (stop) => {
+			const open = stop.indexOf("(");
+			let end = stop.search(/\s/);
+			if (open >= 0) {
+				depth = 0;
+				for (let index = open; index < stop.length; index += 1) {
+					if (stop[index] === "(") depth += 1;
+					else if (stop[index] === ")") {
+						depth -= 1;
+						if (depth === 0) {
+							end = index + 1;
+							break;
+						}
+					}
+				}
+			}
+			if (end < 0) end = stop.length;
+			const value = stop.slice(0, end).trim();
+			const position = stop.slice(end).trim();
+			if (!CSS.supports("color", value) || (position && !/^\d*\.?\d+%$/.test(position))) return null;
+			return { color: parse(value), position: position ? Number.parseFloat(position) / 100 : null };
+		};
+		const first = parseStop(parts[1]);
+		const last = parseStop(parts[2]);
+		if (!first || !last || (first.position !== null && first.position !== 0) || (last.position !== null && last.position !== 1) || last.color.a !== 0) return null;
+		const bounds = node.getBoundingClientRect();
+		const targetBounds = target.getBoundingClientRect();
+		const rx = bounds.width * Number(shape[1]) / 100;
+		const ry = bounds.height * Number(shape[2]) / 100;
+		if (rx <= 0 || ry <= 0) return null;
+		const cx = bounds.left + bounds.width * Number(shape[3] ?? 50) / 100;
+		const cy = bounds.top + bounds.height * Number(shape[4] ?? 50) / 100;
+		const x = Math.min(Math.max(cx, targetBounds.left), targetBounds.right);
+		const y = Math.min(Math.max(cy, targetBounds.top), targetBounds.bottom);
+		const progress = Math.min(1, Math.hypot((x - cx) / rx, (y - cy) / ry));
+		const alpha = first.color.a * (1 - progress) + last.color.a * progress;
+		const channel = (name) => alpha === 0 ? 0 : (first.color[name] * first.color.a * (1 - progress) + last.color[name] * last.color.a * progress) / alpha;
+		return { r: channel("r"), g: channel("g"), b: channel("b"), a: alpha };
+	};
 	const canvasColor = () => {
 		const sample = document.createElement("span");
 		sample.style.backgroundColor = "Canvas";
@@ -48,14 +106,16 @@ export function measureContrast({ root }) {
 		return color;
 	};
 	// Composites the stacked ancestor backgrounds (semi-transparent layers included) from the first opaque one down.
-	const backdrop = (start) => {
+	const backdrop = (start, target = start) => {
 		const layers = [];
 		for (let node = start; node; node = node.parentElement) {
 			const style = getComputedStyle(node);
-			if (style.backgroundImage !== "none") return null;
 			const color = parse(style.backgroundColor);
-			if (color.a > 0) layers.push(color);
-			if (color.a >= 1) break;
+			const gradient = style.backgroundImage === "none" ? null : gradientAt(node, target);
+			if (style.backgroundImage !== "none" && !gradient) return null;
+			const layer = gradient ? over(gradient, color) : color;
+			if (layer.a > 0) layers.push(layer);
+			if (layer.a >= 1) break;
 		}
 		return layers.reduceRight((below, layer) => over(layer, below), canvasColor());
 	};
@@ -76,7 +136,7 @@ export function measureContrast({ root }) {
 		const box = element.getBoundingClientRect();
 		if (!element.checkVisibility({ checkVisibilityCSS: true }) || box.width <= 1 || box.height <= 1 || style.clipPath !== "none") continue;
 		if (element.closest(":disabled, [aria-disabled='true']")) continue;
-		const below = backdrop(element);
+		const below = backdrop(element, element);
 		if (!below) {
 			result.unmeasured.push(describe(element));
 			continue;
@@ -124,14 +184,74 @@ export function measureControlBoundaries() {
 		const [high, low] = [luminance(one), luminance(two)].sort((x, y) => y - x);
 		return (high + 0.05) / (low + 0.05);
 	};
-	const backdrop = (start) => {
+	const gradientAt = (node, target) => {
+		const image = getComputedStyle(node).backgroundImage;
+		const prefix = "radial-gradient(";
+		if (!node.matches(".app-main") || !image.startsWith(prefix) || !image.endsWith(")")) return null;
+		const parts = [];
+		let depth = 0;
+		let start = prefix.length;
+		for (let index = start; index < image.length - 1; index += 1) {
+			if (image[index] === "(") depth += 1;
+			else if (image[index] === ")") depth -= 1;
+			else if (image[index] === "," && depth === 0) {
+				parts.push(image.slice(start, index).trim());
+				start = index + 1;
+			}
+		}
+		parts.push(image.slice(start, -1).trim());
+		if (parts.length !== 3) return null;
+		const shape = parts[0].match(/^(?:ellipse\s+)?([\d.]+)%\s+([\d.]+)%(?:\s+at\s+([\d.]+)%\s+([\d.]+)%)?$/);
+		if (!shape) return null;
+		const parseStop = (stop) => {
+			const open = stop.indexOf("(");
+			let end = stop.search(/\s/);
+			if (open >= 0) {
+				depth = 0;
+				for (let index = open; index < stop.length; index += 1) {
+					if (stop[index] === "(") depth += 1;
+					else if (stop[index] === ")") {
+						depth -= 1;
+						if (depth === 0) {
+							end = index + 1;
+							break;
+						}
+					}
+				}
+			}
+			if (end < 0) end = stop.length;
+			const value = stop.slice(0, end).trim();
+			const position = stop.slice(end).trim();
+			if (!CSS.supports("color", value) || (position && !/^\d*\.?\d+%$/.test(position))) return null;
+			return { color: parse(value), position: position ? Number.parseFloat(position) / 100 : null };
+		};
+		const first = parseStop(parts[1]);
+		const last = parseStop(parts[2]);
+		if (!first || !last || (first.position !== null && first.position !== 0) || (last.position !== null && last.position !== 1) || last.color.a !== 0) return null;
+		const bounds = node.getBoundingClientRect();
+		const targetBounds = target.getBoundingClientRect();
+		const rx = bounds.width * Number(shape[1]) / 100;
+		const ry = bounds.height * Number(shape[2]) / 100;
+		if (rx <= 0 || ry <= 0) return null;
+		const cx = bounds.left + bounds.width * Number(shape[3] ?? 50) / 100;
+		const cy = bounds.top + bounds.height * Number(shape[4] ?? 50) / 100;
+		const x = Math.min(Math.max(cx, targetBounds.left), targetBounds.right);
+		const y = Math.min(Math.max(cy, targetBounds.top), targetBounds.bottom);
+		const progress = Math.min(1, Math.hypot((x - cx) / rx, (y - cy) / ry));
+		const alpha = first.color.a * (1 - progress) + last.color.a * progress;
+		const channel = (name) => alpha === 0 ? 0 : (first.color[name] * first.color.a * (1 - progress) + last.color[name] * last.color.a * progress) / alpha;
+		return { r: channel("r"), g: channel("g"), b: channel("b"), a: alpha };
+	};
+	const backdrop = (start, target = start) => {
 		const layers = [];
 		for (let node = start; node; node = node.parentElement) {
 			const style = getComputedStyle(node);
-			if (style.backgroundImage !== "none") return null;
 			const color = parse(style.backgroundColor);
-			if (color.a > 0) layers.push(color);
-			if (color.a >= 1) break;
+			const gradient = style.backgroundImage === "none" ? null : gradientAt(node, target);
+			if (style.backgroundImage !== "none" && !gradient) return null;
+			const layer = gradient ? over(gradient, color) : color;
+			if (layer.a > 0) layers.push(layer);
+			if (layer.a >= 1) break;
 		}
 		return layers.reduceRight((below, layer) => over(layer, below), { r: 255, g: 255, b: 255, a: 1 });
 	};
@@ -144,7 +264,7 @@ export function measureControlBoundaries() {
 	for (const control of document.querySelectorAll(selector)) {
 		if (!control.checkVisibility({ checkVisibilityCSS: true }) || control.matches(":disabled")) continue;
 		const style = getComputedStyle(control);
-		const around = backdrop(control.parentElement);
+		const around = backdrop(control.parentElement, control.parentElement);
 		if (!around) continue;
 		measured += 1;
 		// A control is identified by its border or, alternatively, by a fill that contrasts with its surroundings.
@@ -189,20 +309,80 @@ export function measureFocus() {
 		const [high, low] = [luminance(one), luminance(two)].sort((x, y) => y - x);
 		return (high + 0.05) / (low + 0.05);
 	};
-	const backdrop = (start) => {
+	const gradientAt = (node, target) => {
+		const image = getComputedStyle(node).backgroundImage;
+		const prefix = "radial-gradient(";
+		if (!node.matches(".app-main") || !image.startsWith(prefix) || !image.endsWith(")")) return null;
+		const parts = [];
+		let depth = 0;
+		let start = prefix.length;
+		for (let index = start; index < image.length - 1; index += 1) {
+			if (image[index] === "(") depth += 1;
+			else if (image[index] === ")") depth -= 1;
+			else if (image[index] === "," && depth === 0) {
+				parts.push(image.slice(start, index).trim());
+				start = index + 1;
+			}
+		}
+		parts.push(image.slice(start, -1).trim());
+		if (parts.length !== 3) return null;
+		const shape = parts[0].match(/^(?:ellipse\s+)?([\d.]+)%\s+([\d.]+)%(?:\s+at\s+([\d.]+)%\s+([\d.]+)%)?$/);
+		if (!shape) return null;
+		const parseStop = (stop) => {
+			const open = stop.indexOf("(");
+			let end = stop.search(/\s/);
+			if (open >= 0) {
+				depth = 0;
+				for (let index = open; index < stop.length; index += 1) {
+					if (stop[index] === "(") depth += 1;
+					else if (stop[index] === ")") {
+						depth -= 1;
+						if (depth === 0) {
+							end = index + 1;
+							break;
+						}
+					}
+				}
+			}
+			if (end < 0) end = stop.length;
+			const value = stop.slice(0, end).trim();
+			const position = stop.slice(end).trim();
+			if (!CSS.supports("color", value) || (position && !/^\d*\.?\d+%$/.test(position))) return null;
+			return { color: parse(value), position: position ? Number.parseFloat(position) / 100 : null };
+		};
+		const first = parseStop(parts[1]);
+		const last = parseStop(parts[2]);
+		if (!first || !last || (first.position !== null && first.position !== 0) || (last.position !== null && last.position !== 1) || last.color.a !== 0) return null;
+		const bounds = node.getBoundingClientRect();
+		const targetBounds = target.getBoundingClientRect();
+		const rx = bounds.width * Number(shape[1]) / 100;
+		const ry = bounds.height * Number(shape[2]) / 100;
+		if (rx <= 0 || ry <= 0) return null;
+		const cx = bounds.left + bounds.width * Number(shape[3] ?? 50) / 100;
+		const cy = bounds.top + bounds.height * Number(shape[4] ?? 50) / 100;
+		const x = Math.min(Math.max(cx, targetBounds.left), targetBounds.right);
+		const y = Math.min(Math.max(cy, targetBounds.top), targetBounds.bottom);
+		const progress = Math.min(1, Math.hypot((x - cx) / rx, (y - cy) / ry));
+		const alpha = first.color.a * (1 - progress) + last.color.a * progress;
+		const channel = (name) => alpha === 0 ? 0 : (first.color[name] * first.color.a * (1 - progress) + last.color[name] * last.color.a * progress) / alpha;
+		return { r: channel("r"), g: channel("g"), b: channel("b"), a: alpha };
+	};
+	const backdrop = (start, target = start) => {
 		const layers = [];
 		for (let node = start; node; node = node.parentElement) {
 			const style = getComputedStyle(node);
 			const color = parse(style.backgroundColor);
-			if (style.backgroundImage !== "none" && color.a < 1) return null;
-			if (color.a > 0) layers.push(color);
-			if (color.a >= 1) break;
+			const gradient = style.backgroundImage === "none" ? null : gradientAt(node, target);
+			if (style.backgroundImage !== "none" && !gradient) return null;
+			const layer = gradient ? over(gradient, color) : color;
+			if (layer.a > 0) layers.push(layer);
+			if (layer.a >= 1) break;
 		}
 		return layers.reduceRight((below, layer) => over(layer, below), { r: 255, g: 255, b: 255, a: 1 });
 	};
 	const style = getComputedStyle(element);
 	const box = element.getBoundingClientRect();
-	const around = backdrop(element.parentElement);
+	const around = backdrop(element.parentElement, element);
 	const indicators = [];
 	const outlineWidth = Number.parseFloat(style.outlineWidth);
 	if (style.outlineStyle !== "none" && outlineWidth > 0) {

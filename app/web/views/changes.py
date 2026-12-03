@@ -4,59 +4,77 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Configuration Review, Apply Status and Configuration Drift (Requirement 49, 42 to 44).
-Every action calls the Service_Layer function the Management_API calls. The confirmation of an Apply is
-part of the answer that shows the complete plan and of no other answer (Requirement 49.7).
+"""The Changes view: the administrator's cart, review and apply in one place, and the deviations of the mail server
+(Requirements 42 to 44, 49). Every action calls the Service_Layer function the Management_API calls. The confirmation
+of an Apply is part of the answer that shows the plan and of no other answer (Requirement 49.7).
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app.api.events import LiveEvent
-from app.apply.model import (
-    CODE_NOT_INITIALIZED,
-    CODE_NOT_TRANSLATABLE,
-    ApplyConfirmation,
-    ApplyError,
-    ReviewPackage,
+from app.apply.deployment_export import DeploymentExportError
+from app.apply.model import ApplyConfirmation, ApplyError, ApplyOutcome, Finding, ReviewPackage
+from app.services.drift import TRIGGER_VIEW, DriftError, DriftItem
+from app.services.onboarding_activation import ActivationError
+from app.services.ports import PermissionDeniedError
+from app.services.staging import (
+    STATUS_APPLYING,
+    STATUS_AWAITING_EXTERNAL,
+    STATUS_CONFLICTED,
+    STATUS_FAILED,
+    STATUS_PARTIAL,
+    STATUS_SUCCEEDED,
+    ChangeSetView,
+    ConflictView,
 )
-from app.provisioning.inputs import directories
-from app.services.drift import TRIGGER_VIEW, DriftError
-from app.services.provisioning_status import provisioning_status
-from app.services.staging import STATUS_AWAITING_EXTERNAL, ChangeSetView
-from app.settings.registry import KEY_DOMAIN_EXISTS, KEY_MAILBOX_EXISTS, KEY_MAILBOX_QUOTA, template_value
-from app.web.change_text import describe_change, format_quota
+from app.settings.registry import KEY_DOMAIN_EXISTS, KEY_MAILBOX_EXISTS, UnknownSettingError, template_value
+from app.web.change_results import (
+    FINISHED_STATUSES,
+    FINISHED_WINDOW,
+    compact_history,
+    describe_run,
+    shown_results,
+)
+from app.web.change_text import Operation, edit_url, format_value, group_changes, subject_title
 from app.web.forms import confirmation as confirmed_flag
 from app.web.support import (
     CHANGES_URL,
     OPEN_STATUSES,
-    PENDING_TRIGGER,
     TEMPLATES,
     Ctx,
     FormValues,
     Notice,
+    as_toast,
     attempt,
+    draft,
     first,
     fragment,
     page,
+    read_view,
+    render,
 )
-from app.web.text import display_text, error_text
+from app.web.text import ERROR_TEXT, display_text, error_text
 
 router = APIRouter()
 LOGGER = logging.getLogger(__name__)
 SLOW_PREPARE_SECONDS = 10.0
 # Browser limit: above the summed adapter read timeouts of one prepare (10+30+30+3*15 s, contract.py).
 PREPARE_TIMEOUT_MS = 120_000
+BODY = "web/changes_body.html"
+CART = "web/changes_cart.html"
+DEVIATIONS = "web/changes_deviations.html"
+REVIEW = "web/changes_review.html"
+RESULTS = "web/changes_results.html"
 
 
 def _show(value: Any) -> str:
@@ -70,32 +88,53 @@ def _show(value: Any) -> str:
     return str(display_text(value))
 
 
+def _finding_text(finding: Finding) -> str:
+    return ERROR_TEXT.get(finding.code) or finding.message
+
+
 TEMPLATES.env.filters["show"] = _show
-EFFECTS = {
-    "runtime_change": "Runtime change; no restart",
-    "service_reload": "Service reload",
-    "container_recreate": "Recreate the DMS container",
-    "operational_action": "Operational_Action",
-    "unsupported": "Not supported",
-}
+TEMPLATES.env.filters["subject_title"] = subject_title
+TEMPLATES.env.filters["finding_text"] = _finding_text
+
 MAILDATA_NOTE = (
     "The delete-mailbox contract removes the account entry only. Whether DMS deletes or retains its mail data "
     "has not been verified."
 )
 LEARNING_NOTE = "Training any mailbox affects the shared global learning database."
 LEARNING_KEY = "spam.learning.auto.enabled"
-LIST_BODY = "web/changes_body.html"
-REVIEW_BODY = "web/review_body.html"
-APPLY_BODY = "web/apply_body.html"
-DRIFT_BODY = "web/drift_body.html"
+RECREATE_ELSEWHERE = "The DMS container has to be recreated outside DMS Manager."
+RECREATE_NOTE = (
+    "The DMS container has to be recreated, which DMS Manager cannot do itself. "
+    "The change takes effect only after you recreate it."
+)
+CLASS_HINTS = {
+    "service_reload": (
+        "pending",
+        "Reload",
+        "A service is reloaded when this is applied; connections may drop briefly.",
+    ),
+    "container_recreate": ("pending", "Restart", RECREATE_NOTE),
+    "unsupported": ("failed", "Not supported", "The current adapter cannot apply this change."),
+}
+STARTING_POINT_REASONS = {
+    "foreign_configuration": "The mail server already holds mailboxes or aliases that the setup did not create.",
+    "volume_changed": "Managed files on the mail server volume were changed outside DMS Manager.",
+    "apply_running": "Another apply was running when the setup finished.",
+    "actual_incomplete": "Part of the mail server state could not be read when the setup finished.",
+    "volume_unreadable": "The managed files on the mail server volume could not be read.",
+    "permission_denied": "The setup was not allowed to save the starting point.",
+}
+STARTING_POINT_DEFAULT = "No starting point has been saved for this mail server yet."
+SUMMARY_LIMIT = 200
 
 
-def _publish(ctx: Ctx, *types: str) -> None:
-    """Tell open browsers to reload what changed; the stream carries hints only."""
-    bus = getattr(ctx.request.app.state, "event_bus", None)
-    if bus is not None:
-        for kind in types:
-            bus.publish(LiveEvent(kind))
+@dataclass(frozen=True)
+class Hint:
+    """One note on a change; the label names the kind, so colour is never the only cue."""
+
+    status: str
+    label: str
+    text: str
 
 
 def _run(action: Callable[[], str], title: str) -> Notice:
@@ -106,37 +145,304 @@ def _run(action: Callable[[], str], title: str) -> Notice:
         return Notice("error", "Not run", error_text(error))
 
 
-def _notes(change_set: ChangeSetView) -> dict[str, str]:
-    notes: dict[str, str] = {}
-    for item in change_set.items:
+# The cart
+
+
+def _descriptions(ctx: Ctx, sets: list[ChangeSetView]) -> dict[str, str]:
+    described: dict[str, str] = {}
+    for change_set in sets:
+        for item in change_set.items:
+            try:
+                described[item.logical_key] = ctx.services.staging.registry.lookup(item.logical_key)[0].description
+            except UnknownSettingError:
+                continue
+    return described
+
+
+def _conflict_text(conflict: ConflictView, creators: dict[int, str]) -> str:
+    other = creators.get(conflict.other_change_set_id or 0, "another administrator")
+    subject = subject_title(conflict.key) if conflict.key else "These changes"
+    if conflict.other_change_set_id is None:
+        return "The saved configuration changed after you staged these changes. Update them before applying."
+    if conflict.kind == "overlapping_key":
+        return f"{subject} is also staged by {other}."
+    return f"{subject} is related to a change staged by {other}."
+
+
+def _hints(operation: Operation, keyed: dict[str, list[Hint]]) -> list[Hint]:
+    classes: list[str] = []
+    hints: list[Hint] = []
+    for item in operation.items:
+        if item.apply_class in CLASS_HINTS and item.apply_class not in classes:
+            classes.append(item.apply_class)
         if template_value(KEY_MAILBOX_EXISTS, item.logical_key) is not None and item.new_value is False:
-            notes[item.logical_key] = MAILDATA_NOTE
+            hints.append(Hint("info", "Note", MAILDATA_NOTE))
         if item.logical_key == LEARNING_KEY and item.new_value is True:
-            notes[item.logical_key] = LEARNING_NOTE
-    return notes
+            hints.append(Hint("info", "Note", LEARNING_NOTE))
+        hints += keyed.get(item.logical_key, [])
+    return [Hint(*CLASS_HINTS[name]) for name in classes] + hints
 
 
-def _components(package: ReviewPackage | None) -> dict[str, list[str]]:
-    mapping: dict[str, list[str]] = {}
-    if package is not None and package.plan is not None:
-        for step in package.plan.steps:
-            for key in step.logical_keys:
-                mapping[key] = step.components
-    return mapping
-
-
-def _next_steps(package: ReviewPackage | None) -> dict[str, Any]:
-    findings = package.preflight.findings if package is not None and package.preflight is not None else []
-    domains = [
-        template_value(KEY_DOMAIN_EXISTS, key)
-        for finding in findings
-        if finding.code == CODE_NOT_TRANSLATABLE
-        for key in finding.keys
+def _cart_block(
+    ctx: Ctx, change_set: ChangeSetView, creators: dict[int, str], descriptions: dict[str, str]
+) -> dict[str, Any]:
+    staging = ctx.services.staging
+    conflicts = staging.conflicts(ctx.actor, change_set.id)
+    keyed: dict[str, list[Hint]] = {}
+    for conflict in conflicts:
+        if conflict.key:
+            keyed.setdefault(conflict.key, []).append(Hint("failed", "Conflict", _conflict_text(conflict, creators)))
+    for dependency in staging.dependencies(ctx.actor, change_set.id):
+        if not dependency.satisfied:
+            keyed.setdefault(dependency.key, []).append(Hint("failed", "Dependency", dependency.reason))
+    rows = [
+        {"operation": operation, "hints": _hints(operation, keyed), "edit_url": edit_url(operation)}
+        for operation in group_changes(change_set.items, descriptions)
     ]
+    own = change_set.creator == ctx.actor.name
     return {
-        "adopt": any(finding.code == CODE_NOT_INITIALIZED for finding in findings),
-        "domains": [domain for domain in domains if domain is not None],
+        "change_set": change_set,
+        "own": own,
+        "rows": rows,
+        "conflicts": [_conflict_text(item, creators) for item in conflicts if not item.key],
+        "stale": any(item.kind == "stale_base_revision" for item in conflicts),
+        "can_edit": own and ctx.access.stage and change_set.status in OPEN_STATUSES,
+        "can_review": ctx.access.apply,
     }
+
+
+def _starting_point(ctx: Ctx) -> dict[str, Any] | None:
+    """Why changes cannot be applied yet and the one confirmed way forward; None once a starting point exists.
+
+    The preview reads the background snapshot and the fingerprint of the managed volume files; it never asks DMS. An
+    incomplete preview or a failed read shows the reason and no button.
+    """
+    drift = ctx.services.drift
+    if drift.is_initialized():
+        return None
+    reason = STARTING_POINT_DEFAULT
+    activation = ctx.services.activation
+    if activation is not None:
+        try:
+            refusal = activation.starting_point_refusal(ctx.principal)
+        except PermissionDeniedError, ActivationError:
+            refusal = None
+        reason = STARTING_POINT_REASONS.get(refusal or "", reason)
+    info: dict[str, Any] = {"reason": reason, "preview": None, "problem": None, "can_save": False}
+    if not ctx.access.decide:
+        return info
+    try:
+        preview = drift.preview_baseline(ctx.actor, cached=True)
+    except (DriftError, PermissionDeniedError) as error:
+        info["problem"] = error_text(error)
+        return info
+    info["preview"] = {
+        "digest": preview.digest,
+        "settings": sorted((subject_title(key), format_value(key, value)) for key, value in preview.values.items())[
+            :SUMMARY_LIMIT
+        ],
+        "count": len(preview.values),
+        "unknown": len(preview.unknown),
+        "complete": preview.complete,
+    }
+    info["can_save"] = preview.complete and bool(preview.values)
+    if not info["can_save"]:
+        info["problem"] = "The mail server state could not be read completely, so it cannot be saved yet."
+    return info
+
+
+def _cart_context(ctx: Ctx) -> dict[str, Any]:
+    staging = ctx.services.staging
+    if not ctx.access.view:
+        return {"blocks": [], "own_count": 0, "other_count": 0, "starting_point": None}
+    everything = staging.list_change_sets(ctx.actor, (*OPEN_STATUSES, STATUS_AWAITING_EXTERNAL))
+    creators = {change_set.id: change_set.creator for change_set in everything}
+    editable = sorted((c for c in everything if c.status in OPEN_STATUSES and c.items), key=lambda c: c.id)
+    own = [c for c in editable if c.creator == ctx.actor.name]
+    descriptions = _descriptions(ctx, editable)
+    blocks = [
+        _cart_block(ctx, change_set, creators, descriptions)
+        for change_set in (*own, *(c for c in editable if c.creator != ctx.actor.name))
+    ]
+    for index, block in enumerate(item for item in blocks if item["own"]):
+        block["step"], block["steps"] = index + 1, len(own)
+    return {
+        "blocks": blocks,
+        "own_count": sum(len(group_changes(c.items)) for c in own),
+        "other_count": sum(len(group_changes(c.items)) for c in editable if c.creator != ctx.actor.name),
+        "starting_point": _starting_point(ctx),
+        "prepare_timeout_ms": PREPARE_TIMEOUT_MS,
+    }
+
+
+# The deviations
+
+
+def _deviation_row(item: DriftItem) -> dict[str, Any]:
+    return {
+        "key": item.key,
+        "title": subject_title(item.key),
+        "desired": format_value(item.key, item.desired),
+        "actual": format_value(item.key, item.actual),
+        "cause": str(display_text(item.cause)) if item.cause else "Unknown",
+        "known": item.known_deviation,
+        "restorable": item.kind == "configuration",
+    }
+
+
+def _deviation_context(ctx: Ctx) -> dict[str, Any]:
+    """The last drift report of this process and the digest-bound offer to adopt the mail server's values."""
+    drift = ctx.services.drift
+    empty: dict[str, Any] = {"deviations": None}
+    if not ctx.access.view or not drift.is_initialized():
+        return empty
+    report = drift.latest_report(ctx.actor)
+    if report is None or not (report.has_drift or not report.complete):
+        return empty
+    adopt = None
+    if ctx.access.decide:
+        try:
+            preview = drift.preview_baseline(ctx.actor, cached=True)
+        except DriftError, PermissionDeniedError:
+            preview = None
+        if preview is not None and preview.complete:
+            adopt = {"digest": preview.digest, "count": len(preview.values)}
+    return {
+        "deviations": {
+            "rows": [_deviation_row(item) for item in (*report.configuration_drift, *report.operational_drift)],
+            "complete": report.complete,
+            "unknown": len(report.unknown),
+            "checked_at": report.checked_at,
+            "adopt": adopt,
+        }
+    }
+
+
+# The results: what is running, what waits for the external apply, what needs attention, the recent history
+
+
+def _result_entry(ctx: Ctx, change_set: ChangeSetView) -> dict[str, Any]:
+    """One change set with its journal-based outcome; the export is shown only to those who may apply."""
+    engine = ctx.services.engine
+    export, export_problem = None, False
+    if change_set.status == STATUS_AWAITING_EXTERNAL and ctx.access.apply:
+        try:
+            export = engine.export_of(change_set.id)
+        except DeploymentExportError:
+            export_problem = True
+    return {
+        "run": describe_run(change_set, engine.history_of(ctx.actor, change_set.id)),
+        "export": export,
+        "export_problem": export_problem,
+        "can_check": ctx.access.apply and change_set.status in {STATUS_PARTIAL, STATUS_FAILED},
+        "can_update": ctx.access.stage
+        and change_set.creator == ctx.actor.name
+        and change_set.status == STATUS_CONFLICTED,
+    }
+
+
+def _results_context(ctx: Ctx) -> dict[str, Any]:
+    """Applies in progress, changes waiting for the external apply, failures that need an answer, and the history.
+
+    Everything comes from SQLite: the change sets and the journal. A failed or partly applied set stays in front until
+    a later apply succeeded, and the last apply stays until the next one; older ones move on into the history.
+    """
+    if not ctx.access.view:
+        return {"results": None}
+    staging = ctx.services.staging
+    running = staging.list_change_sets(ctx.actor, (STATUS_APPLYING, STATUS_AWAITING_EXTERNAL))
+    finished = staging.list_change_sets(ctx.actor, FINISHED_STATUSES, newest=FINISHED_WINDOW)
+    shown = shown_results(finished)
+    history = compact_history(finished, shown)
+    entries = [_result_entry(ctx, change_set) for change_set in (*running, *shown)]
+    return {"results": {"entries": entries, "history": history} if entries or history else None}
+
+
+def _apply_notice(outcome: ApplyOutcome) -> Notice:
+    """The one sentence after a confirmed apply; the results below carry the detail."""
+    texts = {
+        STATUS_SUCCEEDED: ("success", "The changes were applied. The result of each change is shown below."),
+        STATUS_AWAITING_EXTERNAL: (
+            "warning",
+            ("The changes are saved and exported, but they are not effective yet. " + RECREATE_ELSEWHERE),
+        ),
+        STATUS_PARTIAL: (
+            "warning",
+            "Some changes were applied and others were not. Nothing is repeated or undone automatically.",
+        ),
+        STATUS_FAILED: ("warning", "The changes could not be applied. Nothing is repeated automatically."),
+        STATUS_CONFLICTED: (
+            "warning",
+            "The saved configuration changed after these changes were reviewed, so DMS Manager did not apply them.",
+        ),
+    }
+    kind, text = texts.get(outcome.status, ("info", f"Apply finished with status {display_text(outcome.status)}."))
+    return Notice(kind, "Apply", text)
+
+
+def _external_notice(ctx: Ctx, change_set_id: int, outcome: ApplyOutcome) -> Notice:
+    """The answer of the check against the export; an unfinished check names what is not effective yet."""
+    if outcome.status == STATUS_SUCCEEDED:
+        return Notice(
+            "success", "Verification", "The running configuration matches the export. The changes are effective."
+        )
+    if outcome.status != STATUS_AWAITING_EXTERNAL:
+        return _apply_notice(outcome)
+    parts = ["Not effective yet."]
+    if outcome.message:
+        parts.append(outcome.message[:1].upper() + outcome.message[1:] + ".")
+    engine = ctx.services.engine
+    try:
+        environment, _ = read_view(lambda: engine.environment_status(change_set_id))
+        awaiting, _ = read_view(lambda: engine.awaiting_view(change_set_id))
+    except ApplyError:
+        environment = awaiting = None
+    waiting = [entry.variable for entry in environment or [] if not entry.active]
+    if waiting:
+        parts.append(f"Not active in the running container: {', '.join(waiting)}.")
+    if awaiting is not None and awaiting.wait_exceeded:
+        parts.append(
+            "The expected wait time has passed. Check that the export was applied and the container recreated."
+        )
+    if awaiting is not None and awaiting.drift_outside_export:
+        parts.append("Other settings differ from the saved configuration; see the differences below.")
+    return Notice("warning", "Verification", " ".join(parts))
+
+
+def _body_checked(ctx: Ctx, notice: Notice) -> HTMLResponse:
+    """The body after a decision about the deviations; the check that follows shows what the decision changed."""
+    ctx.services.drift.check(TRIGGER_VIEW)
+    return _body(ctx, notice)
+
+
+def _body(ctx: Ctx, notice: Notice | None = None, **extra: Any) -> HTMLResponse:
+    context = {**_cart_context(ctx), **_results_context(ctx), **_deviation_context(ctx), **extra}
+    if ctx.request.headers.get("HX-Request"):
+        return fragment(ctx, BODY, notice, stage_changed=True, toast=notice is not None and as_toast(notice), **context)
+    return page(ctx, BODY, title="Changes", active="changes", notice=notice, **context)
+
+
+@router.get("/changes")
+def index(ctx: Ctx) -> HTMLResponse:
+    return _body(ctx)
+
+
+@router.get("/changes/cart")
+def cart_fragment(ctx: Ctx) -> HTMLResponse:
+    return render(ctx, CART, _cart_context(ctx))
+
+
+@router.get("/changes/results")
+def results_fragment(ctx: Ctx) -> HTMLResponse:
+    return render(ctx, RESULTS, _results_context(ctx))
+
+
+@router.get("/changes/deviations")
+def deviations_fragment(ctx: Ctx) -> HTMLResponse:
+    return render(ctx, DEVIATIONS, _deviation_context(ctx))
+
+
+# Review and apply
 
 
 @contextmanager
@@ -155,241 +461,57 @@ def _warn_if_slow(change_set_id: int) -> Iterator[None]:
         timer.cancel()
 
 
-def _prepare_package(ctx: Ctx, change_set_id: int) -> ReviewPackage:
-    with _warn_if_slow(change_set_id):
-        return ctx.services.engine.prepare(ctx.actor, change_set_id)
+def _own_open_set(ctx: Ctx, change_set_id: int, *, conflicted: bool = False) -> ChangeSetView:
+    """The change set of this administrator that can still be edited; a foreign or closed set is refused.
+
+    A conflicted set is open for exactly one thing: moving it to the latest saved configuration.
+    """
+    change_set = ctx.services.staging.get_change_set(ctx.actor, change_set_id)
+    if change_set.creator != ctx.actor.name:
+        message = "These changes were staged by another administrator. Only that administrator can change them."
+        raise ValueError(message)
+    if change_set.status not in OPEN_STATUSES and not (conflicted and change_set.status == STATUS_CONFLICTED):
+        message = "These changes can no longer be edited."
+        raise ValueError(message)
+    return change_set
 
 
-def _review_value(key: str, value: Any) -> Any:
-    if template_value(KEY_MAILBOX_QUOTA, key) is not None and isinstance(value, int) and not isinstance(value, bool):
-        return format_quota(value)
-    return value
-
-
-@router.get("/changes")
-def index(ctx: Ctx) -> HTMLResponse:
-    sets = sorted(ctx.services.staging.list_change_sets(ctx.actor), key=lambda item: item.id, reverse=True)
-    return page(ctx, LIST_BODY, title="Configuration Review", active="changes", change_sets=sets, notice=None)
-
-
-@router.get("/apply-status")
-def apply_status_index(ctx: Ctx) -> HTMLResponse:
-    """Every Change_Set that is applied or waits for the external apply, newest first."""
-    sets = ctx.services.staging.list_change_sets(ctx.actor)
-    sets = sorted((item for item in sets if item.status not in OPEN_STATUSES), key=lambda item: item.id, reverse=True)
-    return page(
-        ctx,
-        LIST_BODY,
-        title="Apply Status",
-        active="apply",
-        change_sets=sets,
-        notice=None,
-        heading="Apply Status",
-        intro="Applied, discarded and externally pending change sets.",
-        empty="No change set has been applied yet.",
-    )
-
-
-def _review_context(ctx: Ctx, change_set_id: int, package: ReviewPackage | None = None) -> dict[str, Any]:
-    staging = ctx.services.staging
-    change_set = staging.get_change_set(ctx.actor, change_set_id)
-    diff = staging.diff(ctx.actor, change_set_id)
-    items = {item.logical_key: item for item in change_set.items}
-    rows = []
-    for entry in diff:
-        item = items.get(entry.logical_key)
-        rows.append(
-            {
-                "key": entry.logical_key,
-                "title": describe_change(entry.logical_key, entry.old_value, entry.new_value),
-                "id": None if item is None else item.id,
-                "change": entry.change,
-                "old": _review_value(entry.logical_key, entry.old_value),
-                "new": _review_value(entry.logical_key, entry.new_value),
-                "sensitive": entry.sensitive,
-                "apply_class": "" if item is None else item.apply_class,
-                "effect": "" if item is None else EFFECTS.get(item.apply_class, ""),
-            }
-        )
-    return {
-        "change_set": change_set,
-        "rows": rows,
-        "diff": diff,
-        "dependencies": staging.dependencies(ctx.actor, change_set_id),
-        "conflicts": staging.conflicts(ctx.actor, change_set_id),
+def _review(ctx: Ctx, change_set_id: int, notice: Notice | None, package: ReviewPackage | None) -> HTMLResponse:
+    context: dict[str, Any] = {
         "package": package,
-        "next_steps": _next_steps(package),
+        "change_set_id": change_set_id,
         "prepare_timeout_ms": PREPARE_TIMEOUT_MS,
-        "components": _components(package),
-        "notes": _notes(change_set),
-        "editable": change_set.status in OPEN_STATUSES,
-        "can_discard": ctx.access.apply
-        if change_set.status == STATUS_AWAITING_EXTERNAL
-        else change_set.status in OPEN_STATUSES and ctx.access.stage and change_set.creator == ctx.actor.name,
     }
-
-
-def _review(
-    ctx: Ctx, change_set_id: int, notice: Notice | None = None, package: ReviewPackage | None = None
-) -> HTMLResponse:
-    context = _review_context(ctx, change_set_id, package)
-    title = f"Changes {change_set_id}"
-    if ctx.request.headers.get("HX-Request"):
-        return fragment(ctx, REVIEW_BODY, notice, stage_changed=True, **context)
-    return page(ctx, REVIEW_BODY, title=title, active="changes", notice=notice, **context)
-
-
-@router.get("/changes/{change_set_id}")
-def review(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    return _review(ctx, change_set_id)
-
-
-@router.get("/changes/{change_set_id}/diff")
-def diff(change_set_id: int) -> RedirectResponse:
-    """The review page already shows the diff; the old address stays valid."""
-    return RedirectResponse(f"/ui/changes/{change_set_id}#diff", status_code=HTTPStatus.SEE_OTHER)
+    if package is not None:
+        context["operation_count"] = len(group_changes(package.change_set.items))
+        findings = package.preflight.findings if package.preflight is not None else []
+        context["domains"] = [
+            domain
+            for finding in findings
+            if finding.code == "not_translatable"
+            for key in finding.keys
+            if (domain := template_value(KEY_DOMAIN_EXISTS, key)) is not None
+        ]
+    return fragment(ctx, REVIEW, notice, toast=notice is not None and as_toast(notice), **context)
 
 
 @router.post("/changes/{change_set_id}/prepare")
 def prepare(change_set_id: int, ctx: Ctx) -> HTMLResponse:
+    """Check the changes and show the plan; the one confirmation is part of this answer and of no other."""
     result: dict[str, ReviewPackage] = {}
 
     def work() -> str:
-        result["package"] = _prepare_package(ctx, change_set_id)
+        with _warn_if_slow(change_set_id):
+            result["package"] = ctx.services.engine.prepare(ctx.actor, change_set_id)
         if result["package"].ready:
-            return "Changes checked. Confirm to apply them."
+            return "Changes checked. Confirm once to apply them."
         return "These changes cannot be applied yet."
 
-    notice = _run(work, "Changes")
+    notice = _run(work, "Review")
     package = result.get("package")
     if package is not None and not package.ready:
-        notice = Notice("error", "Changes", notice.text)
-    _publish(ctx, "changes.pending")
-    if package is not None and package.ready:
-        response = _apply(ctx, change_set_id, notice, package)
-        response.headers["HX-Push-Url"] = f"/ui/changes/{change_set_id}/apply"
-        return response
+        notice = Notice("error", "Review", notice.text)
     return _review(ctx, change_set_id, notice, package)
-
-
-@router.post("/changes/{change_set_id}/discard")
-def discard(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    """Discard a whole staged Change_Set from its review page; DMS stays unchanged."""
-
-    def work() -> str:
-        ctx.services.staging.discard_change_set(ctx.actor, change_set_id)
-        return "The staged change set was discarded."
-
-    notice = _run(work, "Discarded")
-    if notice.kind == "error":
-        return _review(ctx, change_set_id, notice)
-    _publish(ctx, "changes.pending")
-    return HTMLResponse("", headers={"HX-Redirect": CHANGES_URL})
-
-
-@router.post("/changes/{change_set_id}/discard-item")
-def discard_item(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
-    def work() -> str:
-        item_id = int(first(values, "item_id"))
-        ctx.services.staging.discard_change(ctx.actor, change_set_id, item_id)
-        return "The change was removed from the change set; DMS remains unchanged."
-
-    notice = _run(work, "Discarded")
-    _publish(ctx, "changes.pending")
-    return _review(ctx, change_set_id, notice)
-
-
-@router.post("/changes/{change_set_id}/rebase")
-def rebase(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    def work() -> str:
-        ctx.services.staging.rebase_change_set(ctx.actor, change_set_id)
-        return "The change set now uses the latest revision."
-
-    notice = _run(work, "Updated")
-    _publish(ctx, "changes.pending")
-    return _review(ctx, change_set_id, notice)
-
-
-@router.post("/changes/{change_set_id}/split")
-def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    """Move the Container_Recreate changes into a Change_Set of their own (Requirement 49.9)."""
-
-    def work() -> str:
-        staging, actor = ctx.services.staging, ctx.actor
-        with staging.atomic_changes():
-            change_set = staging.get_change_set(actor, change_set_id)
-            moved = [item for item in change_set.items if item.apply_class == "container_recreate"]
-            if not moved or len(moved) == len(change_set.items):
-                message = "This change set contains only one apply class; there is nothing to split."
-                raise ValueError(message)
-            if any(item.sensitive for item in moved):
-                message = "Secret values cannot be moved. Remove them first."
-                raise ValueError(message)
-            new_id = staging.create_change_set(actor).id
-            for item in moved:
-                staging.stage_change(actor, new_id, item.logical_key, item.new_value)
-            for item in moved:
-                staging.discard_change(actor, change_set_id, item.id)
-        return f"The container recreation changes are now in change set {new_id}."
-
-    notice = _run(work, "Split")
-    _publish(ctx, "changes.pending")
-    return _review(ctx, change_set_id, notice)
-
-
-def _apply(
-    ctx: Ctx,
-    change_set_id: int,
-    notice: Notice | None = None,
-    package: ReviewPackage | None = None,
-    outcome: Any = None,
-) -> HTMLResponse:
-    engine = ctx.services.engine
-    history = engine.history_of(ctx.actor, change_set_id)
-    external = history.status == STATUS_AWAITING_EXTERNAL and ctx.access.apply
-    context = {
-        "history": history,
-        "change_set_id": change_set_id,
-        "package": package,
-        "outcome": outcome,
-        "awaiting": engine.awaiting_view(change_set_id) if external else None,
-        "export": engine.export_of(change_set_id) if external else None,
-        "environment": engine.environment_status(change_set_id) if external else [],
-    }
-    if ctx.request.headers.get("HX-Request"):
-        return fragment(ctx, APPLY_BODY, notice, stage_changed=True, **context)
-    title = f"Apply Status: Change_Set {change_set_id}"
-    return page(ctx, APPLY_BODY, title=title, active="changes", notice=notice, **context)
-
-
-@router.get("/changes/{change_set_id}/apply")
-def apply_status(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    return _apply(ctx, change_set_id)
-
-
-@router.get("/changes/{change_set_id}/progress")
-def apply_progress(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    return fragment(
-        ctx,
-        "web/apply-progress.html",
-        change_set_id=change_set_id,
-        history=ctx.services.engine.history_of(ctx.actor, change_set_id),
-        outcome=None,
-    )
-
-
-@router.post("/changes/{change_set_id}/plan")
-def plan(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    """Load the plan the confirmation refers to; the confirmation form is part of this answer only."""
-    result: dict[str, ReviewPackage] = {}
-
-    def work() -> str:
-        result["package"] = _prepare_package(ctx, change_set_id)
-        return "The complete execution plan is loaded."
-
-    notice = _run(work, "Plan")
-    _publish(ctx, "changes.pending")
-    return _apply(ctx, change_set_id, notice, result.get("package"))
 
 
 @router.post("/changes/{change_set_id}/confirm")
@@ -397,9 +519,6 @@ def confirm(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
     result: dict[str, Any] = {}
 
     def work() -> str:
-        if not confirmed_flag(values, "plan_read"):
-            message = "Confirm that you have read the complete execution plan first."
-            raise ValueError(message)
         base = first(values, "base_revision")
         confirmation = ApplyConfirmation(
             content_digest=first(values, "content_digest"),
@@ -411,121 +530,175 @@ def confirm(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
         return f"Apply finished with status {display_text(result['outcome'].status)}."
 
     notice = _run(work, "Apply")
-    outcome = result.get("outcome")
-    if outcome is not None and outcome.status != "succeeded" and notice.kind == "success":
-        notice = Notice("info", "Apply", notice.text)
-    _publish(ctx, "changes.pending", "apply.progress", "drift.changed", "dashboard.changed")
-    return _apply(ctx, change_set_id, notice, outcome=outcome)
+    if "outcome" in result:
+        notice = _apply_notice(result["outcome"])
+    return _body(ctx, notice)
+
+
+@router.post("/changes/{change_set_id}/discard", response_model=None)
+def discard(change_set_id: int, ctx: Ctx) -> Response:
+    """Remove every staged change of a change set; DMS stays unchanged."""
+
+    def work() -> str:
+        change_set = ctx.services.staging.get_change_set(ctx.actor, change_set_id)
+        if change_set.status != STATUS_AWAITING_EXTERNAL:
+            _own_open_set(ctx, change_set_id)
+        ctx.services.staging.discard_change_set(ctx.actor, change_set_id)
+        return "The staged changes were removed."
+
+    notice = _run(work, "Removed")
+    if notice.kind == "error":
+        return _body(ctx, notice)
+    if ctx.request.headers.get("HX-Request"):
+        return HTMLResponse("", headers={"HX-Redirect": CHANGES_URL})
+    return RedirectResponse(CHANGES_URL, status_code=HTTPStatus.SEE_OTHER)
+
+
+@router.post("/changes/{change_set_id}/discard-items")
+def discard_items(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Remove one change as a whole; the server groups the stored items, the token only names a group."""
+
+    def work() -> str:
+        change_set = _own_open_set(ctx, change_set_id)
+        token = first(values, "operation")
+        operation = next((item for item in group_changes(change_set.items) if item.token == token), None)
+        if operation is None:
+            message = "That change is no longer part of your changes."
+            raise ValueError(message)
+        # Discarding a domain creation removes its postmaster mailbox with it.
+        members = operation.items[:1] if token.startswith("domain:") else operation.items
+        with ctx.services.staging.atomic_changes():
+            for item in members:
+                ctx.services.staging.discard_change(ctx.actor, change_set_id, item.id)
+        return f"{operation.title} was removed; DMS remains unchanged."
+
+    notice = _run(work, "Removed")
+    return _body(ctx, notice)
+
+
+@router.post("/changes/{change_set_id}/rebase")
+def rebase(change_set_id: int, ctx: Ctx) -> HTMLResponse:
+    def work() -> str:
+        _own_open_set(ctx, change_set_id, conflicted=True)
+        ctx.services.staging.rebase_change_set(ctx.actor, change_set_id)
+        return "Your changes now use the latest saved configuration."
+
+    notice = _run(work, "Updated")
+    return _body(ctx, notice)
+
+
+@router.post("/changes/{change_set_id}/split")
+def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
+    """Move the Container_Recreate changes into a second step of the same administrator (Requirement 49.9)."""
+
+    def work() -> str:
+        staging, actor = ctx.services.staging, ctx.actor
+        with staging.atomic_changes():
+            change_set = _own_open_set(ctx, change_set_id)
+            moved = [item for item in change_set.items if item.apply_class == "container_recreate"]
+            if not moved or len(moved) == len(change_set.items):
+                message = "These changes contain only one apply class; there is nothing to split."
+                raise ValueError(message)
+            if any(item.sensitive for item in moved):
+                message = "Secret values cannot be moved. Remove them first."
+                raise ValueError(message)
+            new_id = staging.create_change_set(actor).id
+            for item in moved:
+                staging.stage_change(actor, new_id, item.logical_key, item.new_value)
+            for item in moved:
+                staging.discard_change(actor, change_set_id, item.id)
+        return (
+            "Your changes are now applied in two steps: first the other changes, then the one that recreates "
+            "the DMS container."
+        )
+
+    notice = _run(work, "Two steps")
+    return _body(ctx, notice)
+
+
+# Verification of a finished apply; neither route executes an operation again
 
 
 @router.post("/changes/{change_set_id}/verify-external")
 def verify_external(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
-    result: dict[str, Any] = {}
+    result: dict[str, ApplyOutcome] = {}
 
     def work() -> str:
         result["outcome"] = ctx.services.engine.verify_external_apply(
             change_set_id, actor=ctx.actor, reported_applied=confirmed_flag(values, "reported_applied")
         )
-        return f"Status: {display_text(result['outcome'].status)}"
+        return ""
 
     notice = _run(work, "Verification")
-    if notice.kind == "success":
-        notice = Notice("info", "Verification", notice.text)
-    _publish(ctx, "changes.pending", "apply.progress", "drift.changed")
-    return _apply(ctx, change_set_id, notice, outcome=result.get("outcome"))
+    if "outcome" in result:
+        notice = _external_notice(ctx, change_set_id, result["outcome"])
+    return _body(ctx, notice)
 
 
 @router.post("/changes/{change_set_id}/reverify")
 def reverify(change_set_id: int, ctx: Ctx) -> HTMLResponse:
+    """Compare the mail server with the finished apply again; the engine repeats the verify phase only."""
+    result: dict[str, bool] = {}
+
     def work() -> str:
-        report = ctx.services.engine.reverify(ctx.actor, change_set_id)
-        return "All steps are verified." if report.all_verified else "At least one step has not been verified."
+        result["verified"] = ctx.services.engine.reverify(ctx.actor, change_set_id).all_verified
+        return "All steps are verified."
 
-    return _apply(ctx, change_set_id, _run(work, "Verification"))
-
-
-def _drift_context(ctx: Ctx, *, refresh: bool = False) -> dict[str, Any]:
-    drift = ctx.services.drift
-    report = drift.check(TRIGGER_VIEW) if refresh else None
-    state = drift.state_view(ctx.actor, cached=True)
-    return {
-        "state": state,
-        "provisioning": provisioning_status(
-            directories(os.environ)[0],
-            initialized=state.initialized,
-            dms_reachable=state.actual.complete and not state.actual.simulated,
-        ),
-        "report": report or drift.latest_report(ctx.actor),
-        "baseline": drift.preview_baseline(ctx.actor, cached=True) if ctx.access.decide else None,
-    }
+    notice = _run(work, "Verification")
+    if result.get("verified") is False:
+        notice = Notice(
+            "warning",
+            "Verification",
+            "At least one step is still not verified. Nothing was executed again. See what to do next below.",
+        )
+    return _body(ctx, notice)
 
 
-def _drift(ctx: Ctx, notice: Notice | None = None, *, refresh: bool = False) -> HTMLResponse:
-    context = _drift_context(ctx, refresh=refresh)
-    if ctx.request.headers.get("HX-Request"):
-        return fragment(ctx, DRIFT_BODY, notice, **context)
-    return page(ctx, DRIFT_BODY, title="Configuration Drift", active="drift", notice=notice, **context)
+# The starting point and the deviations
 
 
-@router.get("/drift")
-def drift_view(ctx: Ctx) -> HTMLResponse:
-    return _drift(ctx)
-
-
-@router.post("/drift/initialize")
-def drift_initialize(ctx: Ctx, values: FormValues) -> HTMLResponse:
+@router.post("/changes/starting-point")
+def starting_point(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         result = ctx.services.drift.confirm_initialization(ctx.actor, first(values, "digest"))
-        return f"The actual state is recorded as revision {result.revision} ({result.origin}). DMS was not changed."
+        return f"The mail server's current state is saved as the starting point (revision {result.revision})."
 
-    notice = _run(work, "Adopted")
-    _publish(ctx, "drift.changed", "dashboard.changed")
-    return _drift(ctx, notice, refresh=True)
+    notice = _run(work, "Starting point")
+    return _body_checked(ctx, notice)
 
 
-@router.post("/drift/adopt")
-def drift_adopt(ctx: Ctx, values: FormValues) -> HTMLResponse:
+@router.post("/changes/deviations/adopt")
+def deviations_adopt(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         result = ctx.services.drift.adopt_actual_state(ctx.actor, first(values, "digest"))
-        return f"The actual state is now revision {result.revision}. DMS was not changed."
+        return f"The mail server's values are now the saved configuration (revision {result.revision})."
 
     notice = _run(work, "Adopted")
-    _publish(ctx, "drift.changed", "dashboard.changed")
-    return _drift(ctx, notice, refresh=True)
+    return _body_checked(ctx, notice)
 
 
-@router.post("/drift/keep")
-def drift_keep(ctx: Ctx, values: FormValues) -> HTMLResponse:
+@router.post("/changes/deviations/keep")
+def deviations_keep(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         key, reason = first(values, "key"), first(values, "reason")
         if not key or not reason:
             message = "A key and a reason are required."
             raise ValueError(message)
         ctx.services.drift.keep_drift(ctx.actor, key, reason)
-        return f"Drift for {key} is retained with the supplied reason."
+        return f"The difference for {subject_title(key)} is kept with the supplied reason."
 
-    notice = _run(work, "Acknowledged")
-    _publish(ctx, "drift.changed")
-    return _drift(ctx, notice, refresh=True)
+    notice = _run(work, "Kept")
+    return _body_checked(ctx, notice)
 
 
-@router.post("/drift/restore")
-def drift_restore(ctx: Ctx, values: FormValues) -> HTMLResponse:
+@router.post("/changes/deviations/restore")
+def deviations_restore(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Stage the saved values into the own cart; nothing is replaced before review and confirmation."""
+
     def work() -> str:
         keys = first(values, "keys").split() or None
-        result = ctx.services.drift.restore_desired_state(ctx.actor, keys)
-        return (
-            f"Change set {result.change_set_id} with {len(result.staged)} restoration changes is staged. "
-            "It requires review and apply."
-        )
+        result = ctx.services.drift.restore_desired_state(ctx.actor, keys, change_set_id=draft(ctx).id)
+        return f"{len(result.staged)} restoring change(s) were added to your changes. Review and apply them above."
 
     notice = _run(work, "Staged")
-    _publish(ctx, "changes.pending", "drift.changed")
-    response = _drift(ctx, notice, refresh=True)
-    response.headers["HX-Trigger"] = PENDING_TRIGGER
-    return response
-
-
-@router.get("/apply", include_in_schema=False)
-def apply_entry() -> RedirectResponse:
-    return RedirectResponse(CHANGES_URL, status_code=HTTPStatus.SEE_OTHER)
+    return _body_checked(ctx, notice)

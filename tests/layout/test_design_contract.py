@@ -20,6 +20,15 @@ from pathlib import Path
 import check_design_contract as gate
 import pytest
 from design_contract_css import Block, parse_css
+from design_contract_status import (
+    Demonstration,
+    StatusInputs,
+    apply_demonstration,
+    build_status,
+    load_demonstrations,
+    open_records,
+    render_markdown,
+)
 from layout_css import ROOT, own_blocks, stylesheet
 
 # Defect classes of the architecture checks and the DESIGN.md rules each one enforces.
@@ -62,6 +71,9 @@ def _copy_project(target: Path) -> Path:
     shutil.copy2(ROOT / "DESIGN.md", target / "DESIGN.md")
     for relative in COPIED:
         shutil.copytree(ROOT / relative, target / relative)
+    config = target / gate.STYLELINT_CONFIG
+    config.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / gate.STYLELINT_CONFIG, config)
     for stylesheet_path in (ROOT / "app/static/vendor").rglob("*.css"):
         destination = target / stylesheet_path.relative_to(ROOT)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -78,15 +90,20 @@ def pristine_findings(tmp_path_factory: pytest.TempPathFactory) -> list[gate.Fin
     return findings
 
 
+def _new_since(project: Path, baseline: list[gate.Finding]) -> list[gate.Finding]:
+    """Findings of the gate on ``project`` that the pristine ``baseline`` does not have."""
+    findings, loaded = gate.run(project)
+    assert loaded is not None, _describe(findings)
+    known = {(item.rule, item.path, item.message) for item in baseline}
+    return [item for item in findings if (item.rule, item.path, item.message) not in known]
+
+
 def _new_findings(tmp_path: Path, baseline: list[gate.Finding], relative: str, appended: str) -> list[gate.Finding]:
     """Findings that appear only after ``appended`` is added to the end of ``relative`` in a copy."""
     project = _copy_project(tmp_path)
     target = project / relative
     target.write_text(target.read_text(encoding="utf-8") + "\n" + appended + "\n", encoding="utf-8")
-    findings, loaded = gate.run(project)
-    assert loaded is not None, _describe(findings)
-    known = {(item.rule, item.path, item.message) for item in baseline}
-    return [item for item in findings if (item.rule, item.path, item.message) not in known]
+    return _new_since(project, baseline)
 
 
 @pytest.mark.parametrize("defect_class", sorted(CLASSES))
@@ -156,6 +173,229 @@ def test_gate_reports_each_violation_of_the_architecture_rules(
     assert matching, f"{rule} did not report {fragment!r}; new findings:\n{_describe(new)}"
 
 
+LOGIN = "app/static/css/login.css"
+EX_002_AGREEMENT = "Agreed by the user on 2026-12-02 for `/ui/events` only"
+# Rules the gate decides through another gate rule or through a table row: one deliberate violation each.
+# The rule status replays the same violation from tools/design_contract_demonstrations.json.
+REPORTED_THROUGH = {
+    demo.rule: demo
+    for demo in (
+        Demonstration("CARD-001", LOGIN, ".ui-card{padding:3px}", reports="PAGE-002"),
+        Demonstration("CASC-002", LOGIN, ".demo{color:red !important}", reports="TOK-007"),
+        Demonstration("COLOR-001", "app/static/css/tokens.css", ":root{--color-text:#fdfdfd}", reports="A11Y-001"),
+        Demonstration("DESIGN-001", LOGIN, ".ui-card{padding:3px}", reports="PAGE-002"),
+        Demonstration("EX-001", TILES, ".demo{color:red !important}", reports="TOK-007"),
+        Demonstration("EXC-001", "DESIGN.md", f"{EX_002_AGREEMENT}|-", mode="replace"),
+        Demonstration("EXT-001", LOGIN, ".demo{color:#123456}", reports="TOK-002"),
+        Demonstration("KPI-001", LOGIN, ".demo{font-size:17px}", reports="TYPE-001"),
+        Demonstration("PRIN-001", LOGIN, ".ui-card{padding:3px}", reports="PAGE-002"),
+        Demonstration("PRIN-004", LOGIN, ".demo{border-radius:7px}", reports="SIZE-003"),
+        Demonstration("THEME-005", LOGIN, ".demo{color:var(--color-does-not-exist)}", reports="TOK-004"),
+    )
+}
+
+
+@pytest.mark.parametrize("rule", sorted(REPORTED_THROUGH))
+def test_gate_reports_the_deliberate_violation_of_each_rule_it_reports_through_another(
+    tmp_path: Path, pristine_findings: list[gate.Finding], rule: str
+) -> None:
+    demo = REPORTED_THROUGH[rule]
+    project = _copy_project(tmp_path)
+    assert (problem := apply_demonstration(project, demo)) is None, problem
+    reported = f"DMS-{demo.reports or demo.rule}"
+    new = _new_since(project, pristine_findings)
+    assert any(item.rule == reported for item in new), f"{reported} stayed silent; new findings:\n{_describe(new)}"
+
+
+def test_rule_status_replays_the_violations_tested_here() -> None:
+    recorded, problem = load_demonstrations(gate.DEMONSTRATIONS)
+    assert problem is None, problem
+    assert {rule: recorded.get(rule) for rule in REPORTED_THROUGH} == REPORTED_THROUGH
+
+
+# Rules with their own gate check: one deliberate violation each, replayed by the rule status.
+OWN_CHECK_DEMONSTRATIONS = {
+    demo.rule: demo
+    for demo in (
+        Demonstration("EXC-005", LOGIN, "/* stylelint-disable color-no-hex */"),
+        Demonstration(
+            "EXC-006",
+            "DESIGN.md",
+            "Until Firefox no longer reports this abort on stream closure|2000-01-01",
+            mode="replace",
+        ),
+        Demonstration("TABLE-004", "app/static/css/components.css", ".ui-table th{font-size:var(--font-size-caption)}"),
+    )
+}
+
+
+@pytest.mark.parametrize("rule", sorted(OWN_CHECK_DEMONSTRATIONS))
+def test_gate_reports_the_deliberate_violation_of_the_rule_with_its_own_check(
+    tmp_path: Path, pristine_findings: list[gate.Finding], rule: str
+) -> None:
+    project = _copy_project(tmp_path)
+    assert (problem := apply_demonstration(project, OWN_CHECK_DEMONSTRATIONS[rule])) is None, problem
+    new = _new_since(project, pristine_findings)
+    assert any(item.rule == f"DMS-{rule}" for item in new), f"DMS-{rule} stayed silent:\n{_describe(new)}"
+
+
+def test_rule_status_replays_the_violations_of_the_rules_with_their_own_check() -> None:
+    recorded, problem = load_demonstrations(gate.DEMONSTRATIONS)
+    assert problem is None, problem
+    assert {rule: recorded.get(rule) for rule in OWN_CHECK_DEMONSTRATIONS} == OWN_CHECK_DEMONSTRATIONS
+
+
+_CONFIG_END = "\t],\n};"
+UNDOCUMENTED_OVERRIDE = '\t\t{ files: ["login.css"], rules: { "color-no-hex": null } },\n'
+
+
+@pytest.mark.parametrize(
+    ("entry", "problem"),
+    [
+        pytest.param(UNDOCUMENTED_OVERRIDE, "names no DMS-EX-<nnn> row", id="relaxing-override-without-row"),
+        pytest.param(
+            "\t\t// DMS-EX-099 does not exist\n" + UNDOCUMENTED_OVERRIDE,
+            "DMS-EX-099, which has no row",
+            id="relaxing-override-names-unknown-row",
+        ),
+        pytest.param(
+            "\t\t// DMS-EX-001 covers this override\n" + UNDOCUMENTED_OVERRIDE, None, id="relaxing-override-with-row"
+        ),
+        pytest.param(
+            '\t\t{ files: ["login.css"], rules: { "color-no-hex": true } },\n', None, id="override-that-adds-a-rule"
+        ),
+        pytest.param(
+            '\t\t{ files: ["tokens.css"], rules: { "color-no-hex": null, "color-named": null } },\n',
+            None,
+            id="tokens-override-of-the-two-colour-rules",
+        ),
+        pytest.param(
+            '\t\t{ files: ["tokens.css"], rules: { "color-no-hex": null, "z-index": null } },\n',
+            "names no DMS-EX-<nnn> row",
+            id="tokens-override-of-a-further-rule",
+        ),
+        pytest.param(
+            '\t\t{ files: ["tokens.css"], rules: { "function-disallowed-list": null } },\n',
+            "names no DMS-EX-<nnn> row",
+            id="tokens-override-of-another-rule-only",
+        ),
+        pytest.param(
+            '\t\t{ files: ["login.css"], rules: { "color-no-hex": null, "color-named": null } },\n',
+            "names no DMS-EX-<nnn> row",
+            id="colour-rules-override-for-another-file",
+        ),
+        pytest.param(
+            '\t\t{ files: ["tokens.css", "login.css"], rules: { "color-no-hex": null } },\n',
+            "names no DMS-EX-<nnn> row",
+            id="colour-rules-override-for-a-wider-file-scope",
+        ),
+    ],
+)
+def test_gate_reports_a_stylelint_config_override_that_names_no_exception_row(
+    tmp_path: Path, pristine_findings: list[gate.Finding], entry: str, problem: str | None
+) -> None:
+    project = _copy_project(tmp_path)
+    config = project / gate.STYLELINT_CONFIG
+    text = config.read_text(encoding="utf-8")
+    assert _CONFIG_END in text
+    config.write_text(text.replace(_CONFIG_END, entry + _CONFIG_END), encoding="utf-8")
+    new = [item for item in _new_since(project, pristine_findings) if item.rule == "DMS-EXC-005"]
+    if problem is None:
+        assert not new, _describe(new)
+    else:
+        assert any(problem in item.message for item in new), _describe(new)
+
+
+@pytest.mark.parametrize(
+    ("comment", "reported"),
+    [
+        pytest.param("/* stylelint-disable-next-line color-no-hex */", True, id="without-row"),
+        pytest.param("/* stylelint-disable color-no-hex -- DMS-EX-099 */", True, id="unknown-row"),
+        pytest.param("/* stylelint-disable-next-line color-no-hex -- DMS-EX-001: GridStack */", False, id="with-row"),
+        pytest.param("/* stylelint-enable */", False, id="enable-is-no-suppression"),
+    ],
+)
+def test_gate_reads_stylelint_disable_comments_against_the_exception_rows(
+    tmp_path: Path, pristine_findings: list[gate.Finding], comment: str, reported: bool
+) -> None:
+    new = _new_findings(tmp_path, pristine_findings, LOGIN, comment)
+    assert any(item.rule == "DMS-EXC-005" for item in new) is reported, _describe(new)
+
+
+@pytest.mark.parametrize(
+    ("expiry", "reported"),
+    [
+        pytest.param("2000-01-01", True, id="past-date"),
+        pytest.param("Until 2000-01-01 or the layer change", True, id="past-date-in-a-condition"),
+        pytest.param("9999-12-31", False, id="future-date"),
+        pytest.param("Until the layer change of DMS-CASC-003 re-verifies it", False, id="named-condition"),
+    ],
+)
+def test_gate_treats_an_iso_expiry_date_in_the_past_as_a_finding(
+    tmp_path: Path, pristine_findings: list[gate.Finding], expiry: str, reported: bool
+) -> None:
+    project = _copy_project(tmp_path)
+    design = project / "DESIGN.md"
+    design.write_text(_exception_row_with(design.read_text(encoding="utf-8"), 6, expiry), encoding="utf-8")
+    new = _new_since(project, pristine_findings)
+    assert any(item.rule == "DMS-EXC-006" for item in new) is reported, _describe(new)
+    assert not any(item.rule == "DMS-EXC-001" for item in new), "an empty-expiry finding belongs to DMS-EXC-001"
+
+
+def test_empty_expiry_is_reported_by_exc_001_and_not_by_exc_006(
+    tmp_path: Path, pristine_findings: list[gate.Finding]
+) -> None:
+    project = _copy_project(tmp_path)
+    design = project / "DESIGN.md"
+    design.write_text(_exception_row_with(design.read_text(encoding="utf-8"), 6, ""), encoding="utf-8")
+    rules = {item.rule for item in _new_since(project, pristine_findings)}
+    assert "DMS-EXC-001" in rules
+    assert "DMS-EXC-006" not in rules
+
+
+def test_gate_reports_a_table_header_without_the_label_size_token(
+    tmp_path: Path, pristine_findings: list[gate.Finding]
+) -> None:
+    project = _copy_project(tmp_path)
+    components = project / "app/static/css/components.css"
+    text = components.read_text(encoding="utf-8")
+    stripped = re.sub(r"(\.ui-table th \{[^}]*?)\n\s*font-size: var\(--font-size-label\);", r"\1", text, count=1)
+    assert stripped != text
+    components.write_text(stripped, encoding="utf-8")
+    new = _new_since(project, pristine_findings)
+    assert any(item.rule == "DMS-TABLE-004" and "sets no font-size" in item.message for item in new), _describe(new)
+
+
+def _exception_row_with(text: str, index: int, value: str | None) -> str:
+    """DESIGN.md text with cell ``index`` of the DMS-EX-001 row set to ``value`` (None drops it and all after)."""
+    lines = text.splitlines()
+    number = next(n for n, line in enumerate(lines) if line.startswith("| DMS-EX-001 |"))
+    cells = lines[number].strip().strip("|").split("|")
+    cells = cells[:index] if value is None else [*cells[:index], f" {value} ", *cells[index + 1 :]]
+    lines[number] = "|" + "|".join(cells) + "|"
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize(
+    ("index", "value", "missing"),
+    [
+        pytest.param(4, "", "check", id="empty-check"),
+        pytest.param(5, "", "agreement", id="empty-agreement"),
+        pytest.param(5, "TBD", "agreement", id="placeholder-agreement"),
+        pytest.param(6, "", "expiry", id="empty-expiry"),
+        pytest.param(5, None, "agreement", id="agreement-and-expiry-columns-dropped"),
+    ],
+)
+def test_gate_reports_an_exception_row_without_check_agreement_or_expiry(
+    tmp_path: Path, pristine_findings: list[gate.Finding], index: int, value: str | None, missing: str
+) -> None:
+    project = _copy_project(tmp_path)
+    design = project / "DESIGN.md"
+    design.write_text(_exception_row_with(design.read_text(encoding="utf-8"), index, value), encoding="utf-8")
+    new = _new_since(project, pristine_findings)
+    assert any(item.rule == "DMS-EXC-001" and f"no {missing}" in item.message for item in new), _describe(new)
+
+
 @pytest.mark.parametrize(
     "appended",
     [
@@ -206,6 +446,8 @@ def test_repeated_size_literal_check_reads_values_and_not_comments() -> None:
 
 MAP_ROW_CELLS = 5
 MAP_STATES = frozenset({"present", "partial", "to add", "manual", "none", "n/a"})
+# States that name a gap; a rule that is due carries a check or a manual procedure instead (DMS-MAP-004).
+MAP_OPEN = frozenset({"to add", "none"})
 # Mechanisms of DESIGN.md 10.1 that stand for one fixed file.
 MAP_FILES = {
     "GATE": "tools/check_design_contract.py",
@@ -218,8 +460,9 @@ MAP_FILES = {
     "T-ARCH": "tests/layout/test_css_architecture.py",
     "T-FONT": "tests/layout/test_typography_assets.py",
     "T-DC": "tests/layout/test_design_contract.py",
+    "T-SCR": "tests/layout/test_scroll_and_pinned.py",
 }
-_MAP_FIXED = re.compile(r"\b(?:GATE|LINT|AXE|T-(?:TPL|MAC|SAFE|THEME|ARCH|FONT|DC))\b")
+_MAP_FIXED = re.compile(r"\b(?:GATE|LINT|AXE|T-(?:TPL|MAC|SAFE|THEME|ARCH|FONT|DC|SCR))\b")
 _MAP_NAMED = re.compile(r"\b(PW|T-JS|T-WEB) ([a-z][\w-]*)")
 _MAP_ANY = re.compile(r"\b(?:GATE|LINT|AXE|T-[A-Z]+|PW [a-z])")
 _MAP_PROCEDURE = re.compile(r"\bMP-(\d+)\b")
@@ -258,6 +501,8 @@ def map_problems(text: str, root: Path = ROOT) -> list[str]:
             problems.append(f"{where}: level {level} differs from the gate classification {gate.RULES[rule][0]}")
         if state not in MAP_STATES:
             problems.append(f"{where}: state '{state}' is not one of {sorted(MAP_STATES)}")
+        if state in MAP_OPEN and level != "N":
+            problems.append(f"{where}: state '{state}' leaves a due rule without a check or a manual procedure")
         if state == "n/a" and level != "N":
             problems.append(f"{where}: only a rule of level N has the state n/a")
         named = {f"MP-{number}" for number in _MAP_PROCEDURE.findall(check)}
@@ -283,6 +528,7 @@ def map_problems(text: str, root: Path = ROOT) -> list[str]:
 
 
 def test_every_rule_has_one_valid_map_row_with_resolvable_checks() -> None:
+    """DMS-MAP-001: every rule has exactly one valid map row; the negative cases are MAP_MUTATIONS below."""
     problems = map_problems((ROOT / "DESIGN.md").read_text(encoding="utf-8"))
     assert not problems, "\n".join(problems)
 
@@ -319,6 +565,10 @@ MAP_MUTATIONS = {
         lambda t: _edit_row(t, "PRIN-006", "MP-1", "MP-99"),
         "MP-99, which 10.3 does not define",
     ),
+    "a due rule whose check is still to add": (
+        lambda t: _edit_row(t, "SIZE-004", "| present |", "| to add |"),
+        "leaves a due rule without a check",
+    ),
     "a browser spec that does not exist": (
         lambda t: _edit_row(t, "VP-004", "PW reflow", "PW landscapes"),
         "PW landscapes resolves to no file",
@@ -335,3 +585,67 @@ def test_rule_map_check_reports_each_defect_of_the_map(case) -> None:
     mutate, expected = case
     problems = map_problems(mutate((ROOT / "DESIGN.md").read_text(encoding="utf-8")))
     assert any(expected in problem for problem in problems), f"expected {expected!r} in {problems}"
+
+
+def test_open_only_rule_status_lists_just_rules_the_gate_does_not_show_as_verified() -> None:
+    records = [
+        {
+            "rule": "DMS-A-001",
+            "layer": "static gate",
+            "implemented": "gate",
+            "verified": "verified",
+            "reason": "ok",
+            "specified": True,
+            "verified_scope": "",
+        },
+        {
+            "rule": "DMS-A-002",
+            "layer": "manual acceptance",
+            "implemented": "manual",
+            "verified": "not decided by the gate",
+            "reason": "owning layer",
+            "specified": True,
+            "verified_scope": "",
+        },
+        {
+            "rule": "DMS-A-003",
+            "layer": "unknown",
+            "implemented": "n/a",
+            "verified": "not applicable",
+            "reason": "n/a",
+            "specified": True,
+            "verified_scope": "",
+        },
+        {
+            "rule": "DMS-A-004",
+            "layer": "static gate",
+            "implemented": "gate",
+            "verified": "unknown",
+            "reason": "silent",
+            "specified": True,
+            "verified_scope": "",
+        },
+    ]
+    assert [item["rule"] for item in open_records(records)] == ["DMS-A-004"]
+    table = render_markdown(records, only_open=True)
+    assert "1 of 4 rules are open" in table and "1 rules are decided by another layer (1 manual acceptance)" in table
+    assert "DMS-A-004" in table and not {"DMS-A-001", "DMS-A-002", "DMS-A-003"} & set(table.split())
+
+
+@pytest.mark.parametrize(
+    ("level", "implemented"),
+    [
+        pytest.param("M", "manual", id="manual-rule-ignores-an-id-mention"),
+        pytest.param("B", "test", id="test-rule-cites"),
+    ],
+)
+def test_rule_status_attributes_a_manual_rule_to_the_manual_layer_not_to_a_test_that_mentions_it(
+    tmp_path: Path, level: str, implemented: str
+) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_mention.py").write_text(
+        '"""A new element needs its row (DMS-ZZZ-001)."""\n', encoding="utf-8"
+    )
+    inputs = StatusInputs(tmp_path, {"ZZZ-001": 1}, {"ZZZ-001": (level, "note")}, set(), [], lambda _: [], {})
+    (record,) = build_status(inputs)
+    assert record["implemented"] == implemented, record

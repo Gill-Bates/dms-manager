@@ -157,10 +157,10 @@ def _only_regular_files(path: Path) -> bool:
         return all(entry.is_file(follow_symlinks=False) for entry in entries)
 
 
-def _has_entries(directory: Path, ignored: frozenset[str] = frozenset()) -> bool:
+def _has_entries(directory: Path) -> bool:
     try:
         with os.scandir(directory) as entries:
-            return any(entry.name not in ignored for entry in entries)
+            return any(True for _ in entries)
     except FileNotFoundError:
         return False
     except OSError:

@@ -7,43 +7,14 @@
 """What the GUI says about operational readiness (Requirements 8 and 12 of the first-start task).
 Pure: it adds up facts that their owners observed. A fact nobody observed is None and counts as unknown,
 and the container healthcheck is deliberately no input, so reachability alone never means production ready.
+READY follows only from the freshly measured check facts. The activation state can block READY ("failed",
+"awaiting_external_apply") but never grants it: "restored" and every other state add no reason and imply no success.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-
-from app.provisioning.legacy import LegacyFinding
-from app.services.config_lifecycle import ConfigState
-from app.services.staging import (
-    STATUS_APPLYING,
-    STATUS_AWAITING_EXTERNAL,
-    STATUS_IN_REVIEW,
-    STATUS_STAGED,
-)
-
-STATE_LABELS: dict[ConfigState, str] = {
-    ConfigState.STAGED: "Staged",
-    ConfigState.APPROVED: "Approved",
-    ConfigState.STORED_IN_DEPLOYMENT: "Stored in deployment",
-    ConfigState.RESTART_REQUIRED: "Restart required",
-    ConfigState.EFFECTIVE_IN_RUNNING: "Effective in running container",
-    ConfigState.CONFIRMED_BY_VERIFICATION: "Confirmed by verification",
-    ConfigState.DEVIATING_OR_UNKNOWN: "Deviating or unknown",
-}
-
-_STATUS_STATES = {
-    STATUS_STAGED: ConfigState.STAGED,
-    STATUS_IN_REVIEW: ConfigState.STAGED,
-    STATUS_APPLYING: ConfigState.APPROVED,
-    STATUS_AWAITING_EXTERNAL: ConfigState.STORED_IN_DEPLOYMENT,
-}
-
-
-def change_set_state(status: str) -> ConfigState:
-    """The state a Change_Set status proves; no running-container observation is implied, so never beyond stored."""
-    return _STATUS_STATES.get(status, ConfigState.DEVIATING_OR_UNKNOWN)
 
 
 class Level(StrEnum):
@@ -84,7 +55,6 @@ class ReadinessFacts:
     dns_configured: bool | None = None
     postmaster_configured: bool | None = None
     activation: str | None = None
-    legacy: tuple[LegacyFinding, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,6 +62,8 @@ class Reason:
     code: str
     status: str
     text: str
+    label: str = ""
+    next_step: str = ""
 
 
 @dataclass(frozen=True)
@@ -102,7 +74,6 @@ class Readiness:
     stage_label: str
     reasons: tuple[Reason, ...]
     activation: str | None = None
-    legacy: tuple[LegacyFinding, ...] = ()
 
 
 # code, fact name, text when failed, text when not observed
@@ -130,12 +101,62 @@ _CHECKS = (
 )
 
 
+# Open reasons the dashboard banner and the setup page both count.
+PRODUCTION_CODES = frozenset({"tls", "dns", "postmaster"})
+_LABELS = {
+    "dms": ("Mail server", "Check the service status page."),
+    "version": ("DMS version", "Check the service status page."),
+    "tls": ("TLS trust", "Install a certificate from a public authority and verify it."),
+    "dns": (
+        "DNS records",
+        "Create the MX, SPF, DKIM, DMARC and PTR records at your DNS provider; the manager does not check them.",
+    ),
+    "postmaster": ("Postmaster mailbox", "Create the postmaster mailbox and verify its login."),
+}
+
+
+_ACTIVATION_FAILED = "failed"
+_ACTIVATION_AWAITING_APPLY = "awaiting_external_apply"
+
+
+def production_reasons(readiness: Readiness | None) -> tuple[Reason, ...]:
+    """The open production readiness items; the one list behind the banner count and the setup page."""
+    if readiness is None or readiness.level is Level.READY:
+        return ()
+    return tuple(reason for reason in readiness.reasons if reason.code in PRODUCTION_CODES)
+
+
 def assess(facts: ReadinessFacts) -> Readiness:
     reasons = tuple(
-        Reason(code, "failed" if value is False else "unknown", failed if value is False else unknown)
+        Reason(
+            code,
+            "failed" if value is False else "unknown",
+            failed if value is False else unknown,
+            *_LABELS[code],
+        )
         for code, name, failed, unknown in _CHECKS
         if (value := getattr(facts, name)) is not True
     )
+    if facts.activation == _ACTIVATION_FAILED:
+        reasons += (
+            Reason(
+                "activation",
+                "failed",
+                "The automatic activation failed.",
+                "Activation",
+                "Open the setup page and retry the activation.",
+            ),
+        )
+    elif facts.activation == _ACTIVATION_AWAITING_APPLY:
+        reasons += (
+            Reason(
+                "activation",
+                "unknown",
+                "External apply pending; the written configuration is not confirmed active yet.",
+                "Activation",
+                "Wait for the mail server to apply the configuration, then check again.",
+            ),
+        )
     if facts.setup_offered:
         level = Level.SETUP_REQUIRED
     elif reasons:
@@ -143,7 +164,7 @@ def assess(facts: ReadinessFacts) -> Readiness:
     else:
         level = Level.READY
     stage = _stage(facts)
-    return Readiness(level, _HEADLINES[level], stage, _STAGE_LABELS[stage], reasons, facts.activation, facts.legacy)
+    return Readiness(level, _HEADLINES[level], stage, _STAGE_LABELS[stage], reasons, facts.activation)
 
 
 def _stage(facts: ReadinessFacts) -> Stage:

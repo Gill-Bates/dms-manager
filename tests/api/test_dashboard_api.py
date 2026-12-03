@@ -22,7 +22,7 @@ from app.services.metrics import HOURS_24
 from app.services.metrics_sampler import SamplerOptions
 from app.services.ports import AuditWriteError
 from app.services.tiles import LAYOUT_VERSION, TILE_IDS, default_layout
-from tests.api.support import ORIGIN, SIMULATED_HEADER, Api, ApiWorld, build_world
+from tests.api.support import LOGIN, ORIGIN, SIMULATED_HEADER, Api, ApiWorld, build_world
 
 LAYOUT_SQL = "SELECT * FROM dashboard_layouts ORDER BY user_id"
 AUDIT_SQL = "SELECT * FROM audit_log WHERE action LIKE 'dashboard_layout.%' ORDER BY id"
@@ -36,7 +36,7 @@ def shown() -> list[dict]:
     return [{**item, "hidden": False} for item in standard()]
 
 
-def moved() -> list[dict]:
+def first_tile_shown() -> list[dict]:
     layout = standard()
     layout[0] = {**layout[0], "hidden": False}
     return layout
@@ -45,11 +45,6 @@ def moved() -> list[dict]:
 @pytest.fixture
 def world() -> ApiWorld:
     return build_world(users={"clerk": Role.OPERATOR, "viewer": Role.READ_ONLY})
-
-
-@pytest.fixture
-def admin(world: ApiWorld) -> Api:
-    return world.signed_in("root")
 
 
 def test_without_a_stored_layout_the_standard_layout_applies(admin: Api) -> None:
@@ -61,12 +56,12 @@ def test_without_a_stored_layout_the_standard_layout_applies(admin: Api) -> None
 def test_saving_stores_the_layout_in_one_direct_transaction_and_audits_it(world: ApiWorld, admin: Api) -> None:
     change_sets_before = world.rows("SELECT * FROM change_sets")
 
-    saved = admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": moved()})
+    saved = admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": first_tile_shown()})
 
     assert saved.status_code == HTTPStatus.OK
     assert admin.get("/me/dashboard-layout").json() == {
         "version": LAYOUT_VERSION,
-        "layout": moved(),
+        "layout": first_tile_shown(),
         "is_default": False,
     }
     assert world.rows("SELECT * FROM change_sets") == change_sets_before
@@ -76,14 +71,14 @@ def test_saving_stores_the_layout_in_one_direct_transaction_and_audits_it(world:
 
 def test_a_layout_is_kept_per_user(world: ApiWorld, admin: Api) -> None:
     other = world.signed_in("clerk")
-    admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": moved()})
+    admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": first_tile_shown()})
 
     assert other.get("/me/dashboard-layout").json()["is_default"] is True
     assert len(world.rows(LAYOUT_SQL)) == 1
 
 
 def test_resetting_removes_the_layout_with_an_audit_entry(world: ApiWorld, admin: Api) -> None:
-    admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": moved()})
+    admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": first_tile_shown()})
 
     reset = admin.delete("/me/dashboard-layout")
 
@@ -122,14 +117,16 @@ def missing_tile() -> list[dict]:
 
 
 @pytest.mark.parametrize(
-    "layout", [overlapping(), unknown_tile(), duplicate_tile(), out_of_bounds(), missing_tile()], ids=lambda _: "bad"
+    "layout",
+    [overlapping(), unknown_tile(), duplicate_tile(), out_of_bounds(), missing_tile()],
+    ids=["overlapping", "unknown-tile", "duplicate-tile", "out-of-bounds", "missing-tile"],
 )
 def test_an_invalid_layout_is_refused_with_422_and_nothing_is_stored(
     world: ApiWorld, admin: Api, layout: list[dict]
 ) -> None:
     refused = admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": layout})
 
-    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
     assert refused.json()["code"] == "layout_invalid"
     assert world.rows(LAYOUT_SQL) == []
     assert world.rows(AUDIT_SQL) == []
@@ -139,14 +136,14 @@ def test_a_foreign_version_and_a_malformed_body_are_refused_with_422(world: ApiW
     foreign = admin.put("/me/dashboard-layout", {"version": 3, "layout": standard()})
     wrong_type = admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": [{"id": "queue", "x": "0"}]})
 
-    assert foreign.status_code == wrong_type.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert foreign.status_code == wrong_type.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
     assert foreign.json()["code"] == "layout_invalid"
     assert wrong_type.json()["code"] == "validation_error"
     assert world.rows(LAYOUT_SQL) == []
 
 
 def test_a_stored_layout_that_became_invalid_falls_back_without_an_error(world: ApiWorld, admin: Api) -> None:
-    admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": moved()})
+    admin.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": first_tile_shown()})
     world.services.database.execute('UPDATE dashboard_layouts SET layout_json = \'[{"id": "gone"}]\'')
 
     answer = admin.get("/me/dashboard-layout")
@@ -157,9 +154,7 @@ def test_a_stored_layout_that_became_invalid_falls_back_without_an_error(world: 
 
 
 def test_an_api_key_has_no_layout(world: ApiWorld, admin: Api) -> None:
-    created = admin.post(
-        "/api-keys", {"role": "administrator", "label": "ci", "reauth_password": "Correct horse battery 1"}
-    )
+    created = admin.post("/api-keys", {"role": "administrator", "label": "ci", "reauth_password": LOGIN})
     key = created.json()["key"]
 
     answer = world.client().get("/me/dashboard-layout", headers={"Authorization": f"Bearer {key}"})
@@ -191,12 +186,10 @@ def test_theme_preference_is_per_user_and_saved_with_a_direct_audited_transactio
 
 def test_theme_preference_rejects_unknown_values_and_api_keys(world: ApiWorld, admin: Api) -> None:
     invalid = admin.put("/me/theme", {"theme": "blue"})
-    assert invalid.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert invalid.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
     assert world.rows("SELECT * FROM user_theme_preferences") == []
 
-    created = admin.post(
-        "/api-keys", {"role": "administrator", "label": "ci", "reauth_password": "Correct horse battery 1"}
-    )
+    created = admin.post("/api-keys", {"role": "administrator", "label": "ci", "reauth_password": LOGIN})
     key = created.json()["key"]
     answer = world.client().get("/me/theme", headers={"Authorization": f"Bearer {key}"})
     assert answer.status_code == HTTPStatus.FORBIDDEN
@@ -222,12 +215,12 @@ def test_the_layout_needs_a_signed_in_caller_and_a_csrf_token(world: ApiWorld, a
     anonymous = world.client()
     assert anonymous.get("/me/dashboard-layout").status_code == HTTPStatus.UNAUTHORIZED
     assert anonymous.get("/me/theme").status_code == HTTPStatus.UNAUTHORIZED
-    assert anonymous.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": standard()}).status_code in {
-        HTTPStatus.UNAUTHORIZED,
-        HTTPStatus.FORBIDDEN,
-    }
+    unsigned_write = anonymous.put("/me/dashboard-layout", {"version": LAYOUT_VERSION, "layout": standard()})
+    assert unsigned_write.status_code == HTTPStatus.UNAUTHORIZED
     without_token = admin.client.put(
-        "/api/v1/me/dashboard-layout", json={"version": LAYOUT_VERSION, "layout": moved()}, headers={"Origin": ORIGIN}
+        "/api/v1/me/dashboard-layout",
+        json={"version": LAYOUT_VERSION, "layout": first_tile_shown()},
+        headers={"Origin": ORIGIN},
     )
     assert without_token.status_code == HTTPStatus.FORBIDDEN
     assert without_token.json()["code"] == "csrf_failed"
@@ -279,9 +272,35 @@ def test_simulated_tiles_are_marked_and_carry_demo_values(admin: Api) -> None:
     assert answer.headers[SIMULATED_HEADER] == "true"
     assert by_id["dms-status"]["state"] == "simulated"
     assert by_id["dms-status"]["simulated"] is True
-    assert by_id["dms-status"]["value"]["overall"] == "unknown"
+    value = by_id["dms-status"]["value"]
+    assert value["overall"] == "partially_verified"
+    assert value["readable"] is True
+    assert {item["service"] for item in value["services"]} >= {"smtp", "submission", "imap", "rspamd"}
+    assert {"condition", "label", "role", "checked_at", "stale"} <= set(value["services"][0])
     assert by_id["pending-changes"]["state"] == "available"
     assert by_id["pending-changes"]["simulated"] is False
+
+
+class RealLikeAdapter(SimulatedDmsAdapter):
+    """Reports itself as a real adapter that does not implement the spam statistics and log access functions."""
+
+    simulated = False
+
+    def unsupported_capabilities(self) -> frozenset[Capability]:
+        return frozenset({Capability.SPAM_STATISTICS, Capability.LOG_ACCESS})
+
+
+def test_a_tile_without_an_implementation_in_the_adapter_is_not_supported_and_a_missing_source_is_unavailable() -> None:
+    world = build_world(parts=ServiceParts(adapter=RealLikeAdapter()))
+    actor = world.services.auth.login("root", LOGIN).principal
+    by_id = {tile.id: tile for tile in world.services.dashboard.tiles(actor)}
+
+    for tile_id in ("spam-rate", "traffic-24h"):
+        assert by_id[tile_id].reason_kind == "not_supported", tile_id
+        assert by_id[tile_id].reason == "Not supported by the current DMS Manager adapter", tile_id
+        assert by_id[tile_id].value is None
+    assert by_id["quota-usage"].reason_kind == "unavailable"
+    assert by_id["pending-changes"].reason_kind == ""
 
 
 def test_a_tile_never_reports_the_rspamd_access_as_read_only(admin: Api) -> None:
@@ -372,9 +391,9 @@ def test_without_a_proven_capability_the_series_is_unavailable_with_a_reason_and
 def test_unknown_metric_and_range_are_refused_with_422() -> None:
     _, _, api = sampled_world()
 
-    assert api.get("/metrics/timeseries?metric=queue.size").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert api.get("/metrics/timeseries?metric=spam.scanned&range=7d").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert api.get("/metrics/timeseries").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert api.get("/metrics/timeseries?metric=queue.size").status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+    assert api.get("/metrics/timeseries?metric=spam.scanned&range=7d").status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+    assert api.get("/metrics/timeseries").status_code == HTTPStatus.UNPROCESSABLE_CONTENT
 
 
 def test_the_timeseries_needs_a_signed_in_caller(world: ApiWorld) -> None:

@@ -133,11 +133,13 @@ class ActivationProgress:
     @property
     def version(self) -> str:
         """A marker that changes only with what the admin sees; time-dependent values are left out."""
-        problem = None if self.error is None or self.error.problem is None else self.error.problem
+        error = self.error
+        problem = None if error is None else error.problem
         state = {
             "phase": self.phase.value,
             "timed_out": self.timed_out,
             "login_needed": self.login_needed,
+            "blockers": list(self.production_blockers),
             "items": [[item.name.value, item.state.value, item.detail] for item in self.items],
             "error": None if problem is None else [problem.cause, problem.value, problem.correction],
         }
@@ -209,9 +211,7 @@ def build_progress(
         )
         failed = (_item(ItemName.CONFIGURATION_WRITTEN, ItemState.FAILED, "", problem),)
         return _assemble(record, login_needed, failed)
-    checks = tuple(
-        Check(CheckName(item["name"]), CheckResult(item["result"]), item["detail"]) for item in record.get("checks", [])
-    )
+    checks = record_checks(record)
     timed_out = state == "failed"
     items = [_item(ItemName.CONFIGURATION_WRITTEN, ItemState.PASSED, "The start files are in place.")]
     context = _Context(checks, record, endpoint, timed_out, login_needed, window_seconds)
@@ -236,6 +236,13 @@ class _Context:
 
     def tls(self) -> list[Check]:
         return [check for check in self.checks if check.name not in _REACHABLE and check.name not in _AUTHENTICATION]
+
+
+def record_checks(record: Mapping[str, Any]) -> tuple[Check, ...]:
+    """The measured checks stored in an activation record."""
+    return tuple(
+        Check(CheckName(item["name"]), CheckResult(item["result"]), item["detail"]) for item in record.get("checks", [])
+    )
 
 
 def _item(name: ItemName, state: ItemState, detail: str, problem: StageProblem | None = None) -> ProgressItem:
@@ -270,7 +277,7 @@ def _reachable(context: _Context) -> ProgressItem:
         return _item(name, ItemState.PASSED, "SMTP 25 and IMAPS 993 answer.")
     if context.timed_out:
         open_checks = [check for check in group if check.result is not CheckResult.PASSED]
-        ports = "25 and 993" if not open_checks else _ports(open_checks)
+        ports = _ports(open_checks)
         problem = StageProblem(
             f"The mail server did not become reachable within {_window_text(context.window_seconds)}",
             f"{context.endpoint}:{ports}",
@@ -388,8 +395,7 @@ def ready_for_login(checks: tuple[Check, ...]) -> bool:
 
 def _legacy_stages(items: tuple[ProgressItem, ...]) -> tuple[Stage, ...]:
     by_name = {item.name: item for item in items}
-    pending = _item(ItemName.CONFIGURATION_WRITTEN, ItemState.PENDING, "")
-    written = by_name.get(ItemName.CONFIGURATION_WRITTEN, pending)
+    written = by_name.get(ItemName.CONFIGURATION_WRITTEN, _pending_item(ItemName.CONFIGURATION_WRITTEN))
     reachable = by_name.get(ItemName.MAIL_SERVER_REACHABLE, _pending_item(ItemName.MAIL_SERVER_REACHABLE))
     later = [
         by_name.get(name, _pending_item(name))
@@ -452,7 +458,7 @@ def _assemble(
     *,
     timed_out: bool = False,
 ) -> ActivationProgress:
-    full = tuple(_item(name, ItemState.PENDING, "") for name in ItemName)[len(items) :]
+    full = tuple(_pending_item(name) for name in ItemName)[len(items) :]
     items = (*items, *full)
     failed = any(item.state is ItemState.FAILED for item in items)
     finished = all(item.state is ItemState.PASSED for item in items)
@@ -464,6 +470,14 @@ def _assemble(
     if not (record or {}).get("tls_trusted", False):
         blockers.append(
             "The TLS certificate is not publicly trusted: mail clients and other servers will warn or refuse."
+        )
+    unmeasured = tuple((record or {}).get("not_measured", ()))
+    if unmeasured:
+        blockers.append("Production readiness is unverified because required deployment checks were not measured.")
+    refused = (record or {}).get("starting_point_refused")
+    if refused:
+        blockers.append(
+            f"No starting point was saved after the setup ({refused}); review the changes page before applying changes."
         )
     if finished:
         phase, mail_server = Phase.SUCCEEDED, MailServerState.RUNNING
@@ -484,7 +498,7 @@ def _assemble(
         production_ready=running and not blockers,
         production_blockers=tuple(blockers),
         advisories=(DNS_ADVISORY,),
-        not_measured=tuple(str(name) for name in (record or {}).get("not_measured", [])),
+        not_measured=tuple(str(name) for name in unmeasured),
         checks=checks,
         message=LOGIN_PROMPT if login_needed else "",
         login_needed=login_needed,

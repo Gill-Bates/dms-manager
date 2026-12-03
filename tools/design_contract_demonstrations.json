@@ -11,10 +11,20 @@
     "append": ".ui-table .ui-button{padding:1px}",
     "file": "app/static/css/login.css"
   },
+  "DMS-CARD-001": {
+    "append": ".ui-card{padding:3px}",
+    "file": "app/static/css/login.css",
+    "reports": "DMS-PAGE-002"
+  },
   "DMS-CASC-001": {
     "append": "tokens.css|components.css",
     "file": "app/templates/base.html",
     "mode": "swap"
+  },
+  "DMS-CASC-002": {
+    "append": ".demo{color:red !important}",
+    "file": "app/static/css/login.css",
+    "reports": "DMS-TOK-007"
   },
   "DMS-CASC-003": {
     "append": "@layer demo{.demo{color:var(--color-text)}}",
@@ -24,6 +34,11 @@
     "append": "const demoColor = \"#ff0000\";",
     "file": "app/static/js/dashboard-charts.js"
   },
+  "DMS-COLOR-001": {
+    "append": ":root{--color-text:#fdfdfd}",
+    "file": "app/static/css/tokens.css",
+    "reports": "DMS-A11Y-001"
+  },
   "DMS-COLOR-002": {
     "append": ":root{--color-border:#aaaaaa;--color-border-strong:#aaaaaa}",
     "file": "app/static/css/tokens.css"
@@ -31,6 +46,11 @@
   "DMS-COLOR-003": {
     "append": ".demo{--bs-body-color:red}",
     "file": "app/static/css/login.css"
+  },
+  "DMS-DESIGN-001": {
+    "append": ".ui-card{padding:3px}",
+    "file": "app/static/css/login.css",
+    "reports": "DMS-PAGE-002"
   },
   "DMS-ELEV-001": {
     "append": ".demo{box-shadow:0 1px 2px rgba(0,0,0,.5)}",
@@ -44,6 +64,30 @@
     "append": ":root{--z-modal:1;--z-skip-link:0}",
     "file": "app/static/css/tokens.css"
   },
+  "DMS-EX-001": {
+    "append": ".demo{color:red !important}",
+    "file": "app/static/css/tiles.css",
+    "reports": "DMS-TOK-007"
+  },
+  "DMS-EXC-001": {
+    "append": "Agreed by the user on 2026-12-02 for `/ui/events` only|-",
+    "file": "DESIGN.md",
+    "mode": "replace"
+  },
+  "DMS-EXC-005": {
+    "append": "/* stylelint-disable color-no-hex */",
+    "file": "app/static/css/login.css"
+  },
+  "DMS-EXC-006": {
+    "append": "Until Firefox no longer reports this abort on stream closure|2000-01-01",
+    "file": "DESIGN.md",
+    "mode": "replace"
+  },
+  "DMS-EXT-001": {
+    "append": ".demo{color:#123456}",
+    "file": "app/static/css/login.css",
+    "reports": "DMS-TOK-002"
+  },
   "DMS-EXT-003": {
     "append": "<div style=\"color:red\"></div>",
     "file": "app/templates/web/domains_body.html"
@@ -55,6 +99,11 @@
   "DMS-FORM-002": {
     "append": ".login-form .ui-input{min-height:50px}",
     "file": "app/static/css/login.css"
+  },
+  "DMS-KPI-001": {
+    "append": ".demo{font-size:17px}",
+    "file": "app/static/css/login.css",
+    "reports": "DMS-TYPE-001"
   },
   "DMS-MODAL-004": {
     "append": ".ui-modal{padding:1px}",
@@ -72,6 +121,16 @@
   "DMS-PAGE-002": {
     "append": ".ui-card{padding:3px}",
     "file": "app/static/css/login.css"
+  },
+  "DMS-PRIN-001": {
+    "append": ".ui-card{padding:3px}",
+    "file": "app/static/css/login.css",
+    "reports": "DMS-PAGE-002"
+  },
+  "DMS-PRIN-004": {
+    "append": ".demo{border-radius:7px}",
+    "file": "app/static/css/login.css",
+    "reports": "DMS-SIZE-003"
   },
   "DMS-PRIN-005": {
     "append": ".demo{font-family:Comic Sans MS}",
@@ -105,6 +164,10 @@
     "append": ".ju-tabs .nav-link{padding:1px}",
     "file": "app/static/css/login.css"
   },
+  "DMS-TABLE-004": {
+    "append": ".ui-table th{font-size:var(--font-size-caption)}",
+    "file": "app/static/css/components.css"
+  },
   "DMS-THEME-002": {
     "append": "[data-bs-theme=dark] .demo{color:var(--color-text)}",
     "file": "app/static/css/login.css"
@@ -116,6 +179,11 @@
   "DMS-THEME-004": {
     "append": "[data-theme=\"dark\"]{--color-text:#eeeeee;--color-text:#dddddd}",
     "file": "app/static/css/tokens.css"
+  },
+  "DMS-THEME-005": {
+    "append": ".demo{color:var(--color-does-not-exist)}",
+    "file": "app/static/css/login.css",
+    "reports": "DMS-TOK-004"
   },
   "DMS-THEME-006": {
     "append": "[data-theme=\"dark\"]{color-scheme:light}",

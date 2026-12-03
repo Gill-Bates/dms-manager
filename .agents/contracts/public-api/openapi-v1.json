@@ -1742,11 +1742,6 @@
       "DnsCheckBody": {
         "additionalProperties": false,
         "properties": {
-          "confirmed": {
-            "default": false,
-            "title": "Confirmed",
-            "type": "boolean"
-          },
           "dkim_record": {
             "anyOf": [
               {
@@ -3711,8 +3706,68 @@
         "title": "ServiceList",
         "type": "object"
       },
+      "ServiceObservation": {
+        "enum": [
+          "checked",
+          "unavailable",
+          "disabled",
+          "not_observable"
+        ],
+        "title": "ServiceObservation",
+        "type": "string"
+      },
+      "ServiceRole": {
+        "enum": [
+          "core",
+          "monitored",
+          "other"
+        ],
+        "title": "ServiceRole",
+        "type": "string"
+      },
       "ServiceState": {
         "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the check finished; None when never",
+            "title": "Checked At"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceObservation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "checked: a check gave a reliable answer; unavailable: a check is intended but gave none; disabled: the service profile disables it; not_observable: the adapter has no check for it"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ServiceRole",
+            "default": "other",
+            "description": "core: required for the overall status; monitored: shown separately; other: informational"
+          },
           "service": {
             "title": "Service",
             "type": "string"
@@ -4313,11 +4368,6 @@
       "TlsCheckBody": {
         "additionalProperties": false,
         "properties": {
-          "confirmed": {
-            "default": false,
-            "title": "Confirmed",
-            "type": "boolean"
-          },
           "domain": {
             "maxLength": 253,
             "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
@@ -9980,7 +10030,7 @@
     },
     "/api/v1/metrics/timeseries": {
       "get": {
-        "description": "Buckets of the chosen range (24h to 1y); an incomplete bucket is null and flagged as a gap.",
+        "description": "Buckets of the chosen range (24h to 1y); an incomplete bucket has a null value, an empty one is a gap.",
         "operationId": "timeseries_api_v1_metrics_timeseries_get",
         "parameters": [
           {

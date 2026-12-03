@@ -5,7 +5,7 @@
 
 // The mobile navigation, the data table as a deliberate scroll region, the theme choice (DMS-THEME-001 to 006) and
 // the tiered contrast of text, icons and control boundaries (DMS-A11Y-001, DMS-COLOR-002) in both themes.
-import { measureControlBoundaries, themeSnapshot } from "./a11y-measure.mjs";
+import { measureContrast, measureControlBoundaries, measureFocus, themeSnapshot } from "./a11y-measure.mjs";
 import { expect, isolatedTest as test } from "./fixtures.mjs";
 import { animationsSettled, expectContrastTiers, layoutIssues, overflowsHorizontally, resetTheme, setTheme } from "./support.mjs";
 
@@ -40,11 +40,49 @@ test("the navigation collapses behind a button on narrow screens", async ({ page
 	await expect(page).toHaveURL(/\/ui\/mailboxes$/);
 });
 
+test("the narrow status bar follows its visible contents", async ({ page }) => {
+	await page.setViewportSize({ width: NARROW, height: HEIGHT });
+	await page.goto("/ui/domains");
+	const bar = page.locator(".app-topbar");
+	await expect(bar).toBeVisible();
+	await page.locator("#dms-offline").evaluate((node) => node.remove());
+	await page.locator("#pending-changes").evaluate((node) => node.replaceChildren());
+	await expect(bar).toBeHidden();
+	await page.locator("#live-status").evaluate((node) => {
+		node.textContent = "Live updates unavailable";
+		node.hidden = false;
+	});
+	await expect(bar).toBeVisible();
+	await expect(page.locator("#live-status")).toBeVisible();
+});
+
 test("the navigation is permanent on wide screens", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: HEIGHT });
 	await page.goto("/ui/domains");
 	await expect(page.locator("[data-nav-toggle]")).toBeHidden();
 	await expect(page.locator("nav.app-nav")).toBeVisible();
+});
+
+test("narrow navigation labels stay on one line at normal and double text size", async ({ page }) => {
+	for (const width of [320, 360, 768]) {
+		for (const scale of [100, 200]) {
+			await page.setViewportSize({ width, height: HEIGHT });
+			await page.goto("/ui/domains");
+			await page.evaluate((percent) => { document.documentElement.style.fontSize = `${percent}%`; }, scale);
+			await page.getByRole("button", { name: "Navigation", exact: true }).click();
+			await animationsSettled(page);
+			const labels = await page.locator("nav.app-nav a > span:not(.material-icons)").evaluateAll((nodes) => nodes.map((node) => {
+				const range = document.createRange();
+				range.selectNodeContents(node);
+				return { text: node.textContent, lines: range.getClientRects().length, fits: node.getBoundingClientRect().right <= node.closest("a").getBoundingClientRect().right + 1 };
+			}));
+			expect(labels.length).toBeGreaterThan(5);
+			expect(labels.filter((label) => label.lines !== 1 || !label.fits), `${width}px at ${scale}%`).toEqual([]);
+			const columns = await page.locator("nav.app-nav a").evaluateAll((nodes) => new Set(nodes.map((node) => Math.round(node.getBoundingClientRect().left))).size);
+			expect(columns, `${width}px at ${scale}%`).toBe(width === 768 || (width >= 360 && scale === 100) ? 2 : 1);
+			expect(await overflowsHorizontally(page)).toBe(false);
+		}
+	}
 });
 
 // DMS-SHELL-004: the navigation collapses at 48rem (768 px) and narrower, so 767 and 768 are narrow and 769 is wide.
@@ -99,6 +137,85 @@ test("a data table that scrolls sideways is a named, keyboard reachable region w
 	const table = regions.find((region) => region.selector.includes("table-wrap"));
 	expect(table, `scroll regions: ${regions.map((region) => region.selector).join(", ")}`).toMatchObject({ named: true, tabbable: true, reachable: true, inViewport: true });
 });
+test("contrast measurements sample text and control boundaries on an ambient gradient", async ({ page }) => {
+	await page.setViewportSize({ width: 200, height: 100 });
+	await page.setContent(`
+		<style>
+			body { margin: 0; }
+			.app-main {
+				position: relative;
+				width: 200px;
+				height: 100px;
+				background-color: #000;
+				background-image: radial-gradient(ellipse 50% 50% at 50% 50%, #fff 0%, transparent 100%);
+			}
+			#low-contrast-text,
+			#low-contrast-control-wrap {
+				position: absolute;
+				left: 75%;
+				top: 50%;
+				transform: translate(-50%, -50%);
+			}
+			#low-contrast-text { color: #777; font: 16px sans-serif; }
+			#low-contrast-control { width: 20px; height: 20px; padding: 0; border: 1px solid #999; background: transparent; }
+		</style>
+		<main class="app-main" id="contrast-fixture">
+			<span id="low-contrast-text">Text</span>
+			<div id="low-contrast-control-wrap"><input id="low-contrast-control"></div>
+		</main>
+	`);
+	const text = await page.evaluate(measureContrast, { root: "#contrast-fixture" });
+	expect(text.measured).toBe(1);
+	expect(text.worst.ratio).toBeLessThan(4.5);
+	const boundaries = await page.evaluate(measureControlBoundaries);
+	expect(boundaries.measured).toBe(1);
+	expect(boundaries.findings).toHaveLength(1);
+	expect(Number(boundaries.findings[0].match(/: ([\d.]+):1$/)?.[1])).toBeLessThan(3);
+});
+
+for (const [viewport, theme] of [{ width: 320, height: 640 }, { width: 375, height: 812 }].flatMap((size) => ["light", "dark"].map((choice) => [size, choice]))) {
+	test(`persistent toast stacks stay reachable without covering controls at 200% text and ${viewport.width}px in the ${theme} theme`, async ({ page }) => {
+		await page.setViewportSize(viewport);
+		await page.goto("/ui/mailboxes/new");
+		try {
+			await setTheme(page, theme);
+			const rootSize = await page.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).fontSize));
+			await page.evaluate(() => {
+				document.documentElement.style.fontSize = "200%";
+			});
+			await expect.poll(() => page.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).fontSize))).toBeCloseTo(rootSize * 2, 0);
+			const themeToggle = page.locator("[data-theme-toggle]").first();
+			// Late font loading can move the control after the page loaded, so it is scrolled into view explicitly first.
+			await themeToggle.scrollIntoViewIfNeeded();
+			await themeToggle.focus();
+			expect((await page.evaluate(measureFocus)).covered).toBe(false);
+			const message = "This persistent notification explains that the requested settings could not be verified and needs review before continuing. ".repeat(4);
+			await page.evaluate((text) => {
+				window.dmsToast.error("First failure", text);
+				window.dmsToast.error("Second failure", text);
+				window.dmsToast.warning("Review required", text);
+			}, message);
+
+			const region = page.locator(".ui-toast-region");
+			const closeButtons = region.locator(".ui-toast-close");
+			await expect(region.locator(".ui-toast")).toHaveCount(3);
+			expect(await region.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+			expect(await region.evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(viewport.height);
+
+			const focus = await page.evaluate(measureFocus);
+			expect(focus.covered, JSON.stringify(focus)).toBe(false);
+			for (let index = 0; index < 3; index += 1) {
+				const close = closeButtons.nth(index);
+				expect(await close.evaluate((element) => element.tabIndex)).toBe(0);
+				await close.focus();
+				await expect(close).toBeFocused();
+				expect((await page.evaluate(measureFocus)).covered).toBe(false);
+			}
+		} finally {
+			await resetTheme(page);
+		}
+	});
+}
 
 test.describe("themes", () => {
 	test.afterEach(async ({ page }) => {
@@ -191,6 +308,13 @@ test.describe("themes", () => {
 				await animationsSettled(page);
 				await expectContrastTiers(page, "body", `${href} (${theme})`);
 			}
+			const viewport = page.viewportSize();
+			await page.setViewportSize({ width: 360, height: HEIGHT });
+			await page.goto("/ui/domains");
+			await page.getByRole("button", { name: "Navigation", exact: true }).click();
+			await animationsSettled(page);
+			await expectContrastTiers(page, ".app-sidebar", `open navigation (${theme})`);
+			await page.setViewportSize(viewport);
 			// Decorative dividers and card frames carry no information and have no contrast demand (DMS-COLOR-002);
 			// only functional control boundaries do.
 			let measured = 0;
@@ -204,3 +328,84 @@ test.describe("themes", () => {
 		});
 	}
 });
+// DMS-SHELL-005: the footer is one line and the mobile header stays compact at every phone width, also at 200 % text.
+const FOOTER_CASES = [320, 375, 430].flatMap((width) => ["light", "dark"].flatMap((theme) => [100, 200].map((zoom) => ({ width, theme, zoom }))));
+for (const { width, theme, zoom } of FOOTER_CASES) {
+	test(`the footer is a single line and the header stays compact at ${width}px in the ${theme} theme at ${zoom}% text`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 800 });
+		await page.goto("/ui/dashboard");
+		try {
+			await setTheme(page, theme);
+			await page.evaluate((percent) => {
+				document.documentElement.style.fontSize = `${percent}%`;
+			}, zoom);
+			await expect.poll(() => page.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).fontSize))).toBeGreaterThan(zoom === 200 ? 30 : 15);
+			await expect(page.locator(".app-footer-build")).toHaveText(/^#[0-9a-zA-Z.-]+$/);
+			const footer = await page.evaluate(() => {
+				const line = document.querySelector(".app-footer-line");
+				const tops = [];
+				const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+				for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+					if (!node.textContent.trim() || !node.parentElement.checkVisibility() || node.parentElement.closest(".u-visually-hidden")) continue;
+					const range = document.createRange();
+					range.selectNodeContents(node);
+					for (const rect of range.getClientRects()) if (rect.width > 0) tops.push(rect.top + rect.height / 2);
+				}
+				const rect = document.querySelector(".app-footer").getBoundingClientRect();
+				return { spread: Math.max(...tops) - Math.min(...tops), count: tops.length, right: line.getBoundingClientRect().right, viewport: window.innerWidth, scrolls: line.scrollWidth > line.clientWidth + 1 && getComputedStyle(line).overflow === "visible", footerBottom: rect.bottom, innerHeight: window.innerHeight };
+			});
+			expect(footer.count).toBeGreaterThan(0);
+			expect(footer.spread).toBeLessThan(2);
+			expect(footer.right).toBeLessThanOrEqual(footer.viewport);
+			expect(await overflowsHorizontally(page)).toBe(false);
+			if (zoom === 100) {
+				const header = await page.evaluate(() => document.querySelector(".app-sidebar").getBoundingClientRect().height + document.querySelector(".app-topbar").getBoundingClientRect().height);
+				expect(header).toBeLessThan(150);
+			}
+		} finally {
+			await resetTheme(page);
+		}
+	});
+}
+// DMS-BTN-005 and DMS-BTN-006: the primary page action is the right end of the header row and leads with the plus icon.
+const ACTION_PAGES = [["/ui/domains", "Create domain"], ["/ui/aliases", "Create alias"], ["/ui/mailboxes", "Create mailbox"]];
+for (const width of [320, 375, 1280]) {
+	for (const [href, label] of ACTION_PAGES) {
+		test(`the "${label}" action is right-aligned in the page header with a plus icon at ${width} px`, async ({ page }) => {
+			await page.setViewportSize({ width, height: HEIGHT });
+			await page.goto(href);
+			const action = page.locator(".page-heading .page-actions").getByRole("button", { name: label, exact: true }).or(page.locator(".page-heading .page-actions").getByRole("link", { name: label, exact: true }));
+			await expect(action).toBeVisible();
+			const found = await page.evaluate(() => {
+				const heading = document.querySelector(".page-heading");
+				const title = heading.querySelector("h1").getBoundingClientRect();
+				const control = heading.querySelector(".page-actions .ui-button").getBoundingClientRect();
+				const tabs = heading.querySelector("[data-ui-tabs]")?.getBoundingClientRect() ?? null;
+				const icon = heading.querySelector(".page-actions .ui-button > .material-icons");
+				const iconRect = icon?.getBoundingClientRect();
+				const text = [...heading.querySelector(".page-actions .ui-button").childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+				const range = document.createRange();
+				range.selectNodeContents(text);
+				const labelRect = range.getBoundingClientRect();
+				return {
+					content: heading.getBoundingClientRect().right, right: control.right, top: control.top, height: control.height, width: control.width, titleTop: title.top, titleBottom: title.bottom,
+					tabsTop: tabs?.top ?? null, tabsBottom: tabs?.bottom ?? null, icon: icon ? { text: icon.textContent, hidden: icon.getAttribute("aria-hidden"), before: icon.nextSibling !== null && icon === icon.parentElement.firstElementChild, middle: iconRect.top + iconRect.height / 2 } : null,
+					labelMiddle: labelRect.top + labelRect.height / 2,
+				};
+			});
+			expect(Math.abs(found.right - found.content)).toBeLessThanOrEqual(1);
+			expect(found.height).toBeGreaterThanOrEqual(44);
+			expect(found.width).toBeGreaterThanOrEqual(44);
+			if (width >= 1280) {
+				expect(found.top).toBeGreaterThanOrEqual(found.titleTop - 1);
+				expect(found.top).toBeLessThan(found.titleBottom);
+				if (found.tabsTop !== null) expect(found.tabsTop).toBeGreaterThanOrEqual(Math.min(found.titleBottom, found.top + found.height) - 1);
+			} else if (found.tabsBottom !== null) {
+				expect(found.top).toBeGreaterThanOrEqual(found.tabsBottom - 1);
+			}
+			expect(found.icon).toMatchObject({ text: "add", hidden: "true", before: true });
+			expect(Math.abs(found.icon.middle - found.labelMiddle)).toBeLessThan(4);
+			expect(await overflowsHorizontally(page)).toBe(false);
+		});
+	}
+}

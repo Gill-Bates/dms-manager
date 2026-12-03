@@ -12,10 +12,9 @@ import re
 from pathlib import Path
 
 import pytest
+from layout_css import ROOT, TEMPLATES
 
-ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "app" / "static"
-TEMPLATES = ROOT / "app" / "templates"
 SANS = "IBM Plex Sans"
 MONO = "JetBrains Mono"
 # The weight tokens of DESIGN.md 3.2 that the sans face has to provide: regular, medium, semibold, bold.

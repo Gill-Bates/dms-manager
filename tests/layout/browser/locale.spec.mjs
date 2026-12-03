@@ -35,15 +35,56 @@ for (const spec of CONTEXTS) {
 			await expect(time).toHaveAttribute("data-init", "1");
 			await expect(time).toHaveText(spec.time);
 			await expect(page.locator("#locale-host [data-number]")).toHaveText(spec.number);
+			await expect(time).toHaveAttribute("datetime", STAMP);
+			await expect(page.locator("#locale-host [data-number]")).toHaveAttribute("data-number", "1234567.5");
 		});
 		test("chart axis labels follow the locale", async ({ page }) => {
-			await showOptionalTiles(page, ["traffic-24h"]);
+			await showOptionalTiles(page, ["traffic-24h", "spam-rate"]);
 			await page.goto("/ui/dashboard");
 			await chartReady(page);
 			const labels = await page.evaluate((selector) => window.Chart.getChart(document.querySelector(selector)).data.labels, CHART);
 			for (const label of labels) {
 				expect(label).toMatch(spec.hour);
 			}
+			const evidence = await page.evaluate((selector) => {
+				const chart = window.Chart.getChart(document.querySelector(selector));
+				const stamp = chart.$stamps[0];
+				const callbacks = chart.options.plugins.tooltip.callbacks;
+				return {
+					locale: navigator.language,
+					stamp,
+					title: callbacks.title([{ chart, dataIndex: 0 }]),
+					expectedTitle: window.DmsLocale.formatDateTime(stamp),
+					decimalTick: chart.options.scales.y.ticks.callback(1234.5),
+					expectedDecimal: new Intl.NumberFormat().format(1234.5),
+					url: document.querySelector(selector).closest("[data-chart-url]").dataset.chartUrl,
+				};
+			}, CHART);
+			expect(evidence.stamp).toMatch(/Z$/);
+			expect(evidence.title).toBe(evidence.expectedTitle);
+			expect(evidence.decimalTick).toBe(evidence.expectedDecimal);
+			const rate = page.locator('[data-number-style="percent"][data-fraction="1"]').first();
+			await expect(rate).toHaveAttribute("data-init", "1");
+			const rateEvidence = await rate.evaluate((node) => ({
+				raw: node.dataset.number,
+				text: node.textContent,
+				expected: new Intl.NumberFormat(undefined, {
+					style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1,
+				}).format(Number(node.dataset.number)),
+			}));
+			expect(rateEvidence.text).toBe(rateEvidence.expected);
+			const response = await page.request.get(`${evidence.url}?metric=mail.inbound&range=24h`);
+			expect(response.ok()).toBe(true);
+			const transport = await response.json();
+			expect(transport.points.length).toBe(24);
+			for (const point of transport.points) {
+				expect(point.ts).toMatch(/Z$/);
+				expect(point.value === null || Number.isInteger(point.value)).toBe(true);
+			}
+			await test.info().attach("locale-transport", {
+				body: JSON.stringify({ ...evidence, rate: rateEvidence, transport: transport.points[0] }),
+				contentType: "application/json",
+			});
 			await resetDashboardLayout(page);
 		});
 	});

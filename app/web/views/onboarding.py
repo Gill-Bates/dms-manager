@@ -4,10 +4,11 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Setup wizard pages: the HTML face of OnboardingService; no rule of its own, no second configuration model."""
+"""Setup wizard pages: presentation and orchestration over OnboardingService, whose rules stay in the service."""
 
 from __future__ import annotations
 
+import json
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
@@ -25,12 +26,13 @@ from app.services.onboarding import (
     OnboardingStep,
     Progress,
 )
-from app.services.onboarding_activation import ActivationError, ActivationState, LoginOutcome
+from app.services.onboarding_activation import ACTIVATION_EVENT, ActivationError, ActivationState, LoginOutcome
 from app.services.onboarding_profile import assess_profile
 from app.services.onboarding_progress import ItemState
 from app.services.onboarding_tls import TlsInput, TlsMode
 from app.services.ports import PermissionDeniedError
-from app.web.support import Ctx, FormValues, Notice, first, page, raw_value, render
+from app.web.forms import confirmation
+from app.web.support import TOAST_TRIGGER, Ctx, FormValues, Notice, first, page, raw_value, render
 from app.web.text import error_text
 
 if TYPE_CHECKING:
@@ -43,13 +45,15 @@ router = APIRouter()
 BODY = "web/onboarding_body.html"
 STEP = "web/onboarding_step.html"
 _STEPS = tuple(OnboardingStep)
-_TRUE = frozenset({"1", "on", "true"})
 _PAGE_STYLES = ["/static/css/onboarding.css"]
 _PAGE_SCRIPTS = ["/static/js/onboarding.js"]
 
 
 def _flag(values: dict[str, list[str]], name: str) -> bool:
-    return first(values, name) in _TRUE
+    try:
+        return confirmation(values, name)
+    except ValueError:
+        return False
 
 
 def _service(ctx: Ctx) -> OnboardingService | None:
@@ -128,7 +132,6 @@ def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any
         "administrator": ctx.principal.name,
         "values": {},
         "errors": {},
-        "notice": None,
         "reason": None,
         "owner": None,
         "login_needed": False,
@@ -172,10 +175,20 @@ def _summary(ctx: Ctx, progress: Progress) -> dict[str, Any]:
     }
 
 
-def _answer(ctx: Ctx, progress: Progress | None, *, status: int = HTTPStatus.OK, **extra: Any) -> HTMLResponse:
-    return render(
-        ctx, STEP, _context(ctx, progress, **extra), status_code=status, headers={"Cache-Control": "no-store"}
-    )
+def _answer(
+    ctx: Ctx,
+    progress: Progress | None,
+    *,
+    status: int = HTTPStatus.OK,
+    notice: Notice | None = None,
+    **extra: Any,
+) -> HTMLResponse:
+    """The step again; an action's one-time response travels only as a toast (DMS-TOAST-001), never inline."""
+    headers = {"Cache-Control": "no-store"}
+    if notice is not None:
+        toast = {"kind": notice.kind, "title": notice.title, "text": notice.text}
+        headers["HX-Trigger"] = json.dumps({TOAST_TRIGGER: toast})
+    return render(ctx, STEP, _context(ctx, progress, **extra), status_code=status, headers=headers)
 
 
 def _current(ctx: Ctx, service: OnboardingService) -> Progress:
@@ -192,7 +205,7 @@ def _progress_or_none(ctx: Ctx, service: OnboardingService | None) -> Progress |
 
 
 def _refused(ctx: Ctx, service: OnboardingService | None, error: Exception, **extra: Any) -> HTMLResponse:
-    """A refused action: the step again with the notice and the field errors, status 422, input kept."""
+    """A refused action: the step again with a toast and the field errors, status 422, input kept."""
     problems: dict[str, str] = {}
     if isinstance(error, OnboardingError):
         problems = error.problems
@@ -328,7 +341,7 @@ def _problem_payload(cause: str, value: str, correction: str) -> dict[str, str]:
 
 
 def _progress_payload(progress: ActivationProgress) -> dict[str, Any]:
-    """The polled activation progress: one contract the setup page renders, never a second verification."""
+    """The activation progress the page reloads on a hint: one contract, never a second verification."""
     failing = progress.error
     problem = None if failing is None else failing.problem
     return {
@@ -405,10 +418,32 @@ def _progress_answer(ctx: Ctx, work: Callable[[ActivationService], ActivationPro
     return JSONResponse(_progress_payload(progress), headers={"Cache-Control": "no-store"})
 
 
+def _version(ctx: Ctx) -> str | None:
+    """The visible progress version for a session that may follow it; None when it cannot be read."""
+    service = ctx.services.activation
+    if service is None or not service.may_follow(ctx.principal.actor):
+        return None
+    try:
+        return service.progress(ctx.principal).version
+    except ActivationError, PermissionDeniedError:
+        return None
+
+
+def _hint_if_changed(ctx: Ctx, before: str | None) -> None:
+    """Tell the other tabs only when the action changed what the administrator sees; the hint carries no data."""
+    after = _version(ctx)
+    if after is not None and after != before:
+        ctx.services.notifications.emit(ACTIVATION_EVENT)
+
+
 @router.post("/setup/activate")
 def activate(ctx: Ctx) -> JSONResponse:
     """The summary's primary action: confirm, write the start files and report the first progress."""
-    return _progress_answer(ctx, lambda service: service.activate(ctx.principal))
+    before = _version(ctx)
+    answer = _progress_answer(ctx, lambda service: service.activate(ctx.principal))
+    if answer.status_code < HTTPStatus.BAD_REQUEST:
+        _hint_if_changed(ctx, before)
+    return answer
 
 
 @router.get("/setup/activation/progress")
@@ -418,7 +453,11 @@ def activation_progress(ctx: Ctx) -> JSONResponse:
 
 @router.post("/setup/activation/retry")
 def activation_retry(ctx: Ctx) -> JSONResponse:
-    return _progress_answer(ctx, lambda service: service.retry(ctx.principal))
+    before = _version(ctx)
+    answer = _progress_answer(ctx, lambda service: service.retry(ctx.principal))
+    if answer.status_code < HTTPStatus.BAD_REQUEST:
+        _hint_if_changed(ctx, before)
+    return answer
 
 
 @router.post("/setup/activation/postmaster-login")
@@ -427,12 +466,14 @@ def postmaster_login(ctx: Ctx, values: FormValues) -> HTMLResponse:
     service = ctx.services.activation
     if service is None:
         return _answer(ctx, None, status=HTTPStatus.UNPROCESSABLE_ENTITY, reason="unavailable")
+    before = _version(ctx)
     try:
         outcome = service.check_postmaster_login(ctx.principal, raw_value(values, "postmaster_password"))
     except (ActivationError, OnboardingError, AuthError, PermissionDeniedError) as error:
         return _refused(ctx, _service(ctx), error)
     notice = _LOGIN_NOTICES[outcome]
     progress = _progress_or_none(ctx, _service(ctx))
+    _hint_if_changed(ctx, before)
     return _answer(ctx, progress, status=notice.status, notice=notice)
 
 

@@ -9,8 +9,8 @@
 Only the files of the managed volume are saved: mailboxes with their password hashes, aliases, regex
 aliases and quota targets. Maildata, DKIM keys, Sieve filters, Rspamd learning data, mail-state and the
 rest of the DMS configuration volume have no gate-proven access; they are listed as "not backed up"
-with the operator procedure that must cover them, and the recovery coverage stays "unverified"
-until a procedure carries a test evidence. A restore therefore never claims a complete mail server.
+with the operator procedure that must cover them, and the recovery coverage stays "partial"
+until every procedure carries a test evidence. A restore therefore never claims a complete mail server.
 
 Artifact: magic, header length, JSON header, then the AES-256-GCM sealed payload (all file contents,
 password hashes included). The header (versions, manifest with per-file SHA-256, key id) is authenticated
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -32,31 +33,29 @@ from typing import Any
 
 from app.config.volume import ManagedVolume
 from app.security.crypto import (
-    AuthenticationError,
     CryptoError,
     KeyRing,
     MissingKeyError,
-    UnknownKeyError,
     seal,
-    unseal,
 )
 from app.services.backup import (
     ARTIFACT_SUFFIX,
     INCLUDED,
     BackupError,
     BackupResult,
+    decrypt_sealed,
     sha256_file,
     sidecar_path,
     verify_checksum_file,
     write_private,
 )
 
+log = logging.getLogger(__name__)
+
 LABEL = "DMS configuration backup"
 LEVEL = "dms"
 FORMAT_VERSION = 1
 UNKNOWN_DMS_VERSION = "unknown"
-# Backups written before the English status values carry the former German marker; both mean no confirmed version.
-_UNKNOWN_DMS_VERSIONS = {UNKNOWN_DMS_VERSION, "unbekannt"}
 ARTIFACT_PREFIX = "dms-backup"
 _MAGIC = b"DMSDBAK1"
 _LENGTH_BYTES = 4
@@ -71,7 +70,7 @@ COVERAGE_VERIFIED = "verified"
 BACKED_UP_KINDS = {
     "mailboxes_and_credentials": "Mailboxes with password hashes (postfix-accounts.cf)",
     "aliases": "Aliases and regex aliases (postfix-virtual.cf, postfix-regexp.cf)",
-    "quota_targets": "Quota-Soll (dovecot-quotas.cf)",
+    "quota_targets": "Quota targets (dovecot-quotas.cf)",
 }
 
 
@@ -267,7 +266,7 @@ class DmsBackupService:
             raise BackupError("incompatible", message)
         current = self._dms_version()
         saved = header["dms_version"]
-        if current is None or _UNKNOWN_DMS_VERSIONS & {saved, current}:
+        if current is None or UNKNOWN_DMS_VERSION in {saved, current}:
             message = "the DMS version of the backup or of the running system is not confirmed"
             raise BackupError("version_unconfirmed", message)
         if saved != current:
@@ -275,22 +274,12 @@ class DmsBackupService:
             raise BackupError("incompatible", message)
 
     def _decrypt(self, header: dict[str, Any], sealed: bytes, aad: bytes) -> bytes:
-        if self._keyring is None:
-            message = "no backup key is available"
-            raise BackupError("missing_key", message)
-        try:
-            return unseal(self._keyring.lookup(header["key_id"]), sealed, aad)
-        except UnknownKeyError as exc:
-            message = "the backup was encrypted with a different key"
-            raise BackupError("unknown_key", message) from exc
-        except AuthenticationError as exc:
-            message = "the backup is damaged or was changed"
-            raise BackupError("authentication_failed", message) from exc
+        return decrypt_sealed(self._keyring, header, sealed, aad)
 
     def _write_files(self, contents: dict[str, str], protocol: DmsRestoreProtocol, change_set_id: int | None) -> None:
         try:
             if change_set_id is None:
-                self._replace(contents, protocol)
+                self._replace(contents, protocol, rollback=True)
             else:
                 with self._volume.change_set(change_set_id):
                     self._replace(contents, protocol)
@@ -299,10 +288,26 @@ class DmsBackupService:
             message = f"the managed files could not be written ({type(exc).__name__}): {exc}"
             raise BackupError("restore_failed", message) from exc
 
-    def _replace(self, contents: dict[str, str], protocol: DmsRestoreProtocol) -> None:
-        for name, text in contents.items():
-            self._volume.update(name, lambda _old, new=text: new)
-            protocol.restored.append(name)
+    def _replace(self, contents: dict[str, str], protocol: DmsRestoreProtocol, *, rollback: bool = False) -> None:
+        originals = {name: self._volume.read(name) for name in contents} if rollback else {}
+        try:
+            for name, text in contents.items():
+                self._volume.update(name, lambda _old, new=text: new)
+                protocol.restored.append(name)
+        except Exception:
+            if rollback:
+                self._roll_back(originals, protocol)
+            raise
+
+    def _roll_back(self, originals: dict[str, str], protocol: DmsRestoreProtocol) -> None:
+        """Best effort: files that cannot be put back stay in protocol.restored (result "incomplete")."""
+        for name in list(reversed(protocol.restored)):
+            try:
+                self._volume.update(name, lambda _old, old=originals[name]: old)
+            except Exception:
+                log.exception("restore rollback of %s failed", name)
+            else:
+                protocol.restored.remove(name)
 
     def _consistent_read(self) -> dict[str, str]:
         for _ in range(_READ_ATTEMPTS):

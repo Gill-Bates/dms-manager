@@ -44,6 +44,7 @@ from app.auth.roles import CONFIGURABLE_ROLES, PERMISSION_USERS, Role
 from app.auth.service import ApiKeyChange
 
 router = APIRouter()
+_INVALID_TIME = "The timestamp is not an ISO 8601 date with a time zone."
 
 
 def _role(name: str) -> Role:
@@ -60,8 +61,7 @@ def _moment(text: str | None) -> datetime | None:
     try:
         return datetime.fromisoformat(text)
     except ValueError:
-        message = "The timestamp is not an ISO 8601 date with a time zone."
-        raise ApiError(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_time", message) from None
+        raise ApiError(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_time", _INVALID_TIME) from None
 
 
 def _zoned_moment(text: str | None) -> datetime | None:
@@ -69,8 +69,7 @@ def _zoned_moment(text: str | None) -> datetime | None:
     if moment is None:
         return None
     if moment.tzinfo is None:
-        message = "The timestamp is not an ISO 8601 date with a time zone."
-        raise ApiError(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_time", message)
+        raise ApiError(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_time", _INVALID_TIME)
     return moment.astimezone(UTC)
 
 

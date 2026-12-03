@@ -129,22 +129,6 @@
   </figure>
   {% endautoescape %}{%- endmacro %}
 
-{% macro diff(changes, title="Change preview") -%}
-  {% autoescape true %}
-  <div class="diff-panel">
-    <h2>{{ title|e }}</h2>
-    <ul class="ui-diff">
-      {% for change in changes %}
-      <li>
-        {% if (change.logical_key|default("")).endswith(".password_hash") %}<span>Password change staged.</span>
-        {% elif change.change == "added" %}<ins>{{ change.text|e }}</ins>
-        {% elif change.change == "removed" %}<del>{{ change.text|e }}</del>
-        {% else %}<span>{{ change.text|e }}</span>{% endif %}
-      </li>
-      {% else %}<li class="empty-state">No changes.</li>{% endfor %}
-    </ul>
-  </div>
-  {% endautoescape %}{%- endmacro %}
 {% macro attrs(extra) -%}
   {%- for name, value in extra|dictsort -%}
     {%- if value is sameas true %} {{ name|replace("_", "-")|e }}{% elif value is not none and value is not sameas false %} {{ name|replace("_", "-")|e }}="{{ value|e }}"{% endif -%}
@@ -154,26 +138,28 @@
 {% macro button_class(kind="default", size=None, extra="") -%}
   ui-button{% if kind in ["primary", "secondary", "danger", "ghost"] %} ui-button-{{ kind }}{% endif %}{% if size in ["compact", "large"] %} ui-button-{{ size }}{% endif %}{% if extra %} {{ extra }}{% endif %}
 {%- endmacro %}
+{#- Every button that adds or creates something ("Create ..." or "Add ...") leads with the plus icon; Remove and Delete never do. #}
+{% macro lead_icon(label, icon=None) -%}
+  {{- icon if icon else ("add" if label.split(" ")[0] in ["Create", "Add"] else "") -}}
+{%- endmacro %}
 {% macro button(label, kind="default", type="button", icon=None, pending_label=None, size=None) -%}
   {% autoescape true %}
+  {% set icon = lead_icon(label, icon)|trim %}
   <button class="{{ button_class(kind, size, "ui-request-button" if pending_label else "") }}" type="{{ type|e }}"{{ attrs(kwargs) }}>{% if icon %}<span class="material-icons" aria-hidden="true">{{ icon|e }}</span> {% endif %}{% if pending_label %}<span class="ui-request-label">{{ label|e }}</span><span class="ui-request-pending" role="status">{{ pending_label|e }}</span>{% else %}{{ label|e }}{% endif %}</button>
   {% endautoescape %}{%- endmacro %}
 {#- One label and icon for every submit that stages a change; DMS changes only after review and apply. #}
 {% macro stage_button(kind="primary", size=None) -%}
   {{ button("Stage changes", kind=kind, type="submit", icon="layers", size=size, **kwargs) }}
 {%- endmacro %}
-{% macro link_button(label, href, kind="default", size=None) -%}
+{% macro link_button(label, href, kind="default", size=None, icon=None) -%}
   {% autoescape true %}
-  <a class="{{ button_class(kind, size) }}" href="{{ href|e }}"{{ attrs(kwargs) }}>{{ label|e }}</a>
+  {% set icon = lead_icon(label, icon)|trim %}
+  <a class="{{ button_class(kind, size) }}" href="{{ href|e }}"{{ attrs(kwargs) }}>{% if icon %}<span class="material-icons" aria-hidden="true">{{ icon|e }}</span> {% endif %}{{ label|e }}</a>
   {% endautoescape %}{%- endmacro %}
-{% macro icon_link(icon, label, href, size=None) -%}
-  {% autoescape true %}
-  <a class="{{ button_class("default", size, "ui-button-icon") }}" href="{{ href|e }}" aria-label="{{ label|e }}" title="{{ label|e }}"><span class="material-icons" aria-hidden="true">{{ icon|e }}</span></a>
-  {% endautoescape %}{%- endmacro %}
-{% macro notice(item) -%}
+{% macro notice(item, focus_target=False) -%}
   {% autoescape true %}
   {% if item %}
-  <div class="ui-notification ui-notification-{{ item.kind|e }}" role="{{ 'alert' if item.kind == 'error' else 'status' }}">
+  <div class="ui-notification ui-notification-{{ item.kind|e }}" role="{{ 'alert' if item.kind == 'error' else 'status' }}"{% if item.field %} data-field="{{ item.field|e }}"{% endif %}{% if focus_target %} tabindex="-1" data-focus-target{% endif %}>
     <strong class="ui-notification-title">{{ item.title|e }}</strong>
     <span class="ui-notification-text">{{ item.text|e }}</span>
   </div>
@@ -219,6 +205,19 @@
     {% if hint %}<small id="{{ control_id|e }}-hint" class="text-muted">{{ hint|e }}</small>{% endif %}
   </div>
   {% endautoescape %}{%- endmacro %}
+{% macro binary_switch(label, name, checked=False, id_prefix=None, hint=None, disabled=False) -%}
+  {% autoescape true %}
+  {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ name %}
+  {% set hint_id = control_id ~ "-hint" %}
+  <div class="ui-field">
+    <div class="form-check form-switch">
+      <input type="hidden" name="{{ name|e }}" value="false"{% if disabled %} disabled{% endif %}>
+      <input class="form-check-input" type="checkbox" role="switch" id="{{ control_id|e }}" name="{{ name|e }}" value="true"{% if checked %} checked{% endif %}{% if disabled %} disabled aria-disabled="true"{% endif %}{% if hint %} aria-describedby="{{ hint_id|e }}"{% endif %}>
+      <label class="form-check-label" for="{{ control_id|e }}">{{ label|e }}</label>
+    </div>
+    {% if hint %}<small id="{{ hint_id|e }}" class="text-muted">{{ hint|e }}</small>{% endif %}
+  </div>
+  {% endautoescape %}{%- endmacro %}
 {% macro grid(headers, caption, empty=False, empty_message="No entries.") -%}
   {% autoescape true %}
   <div class="table-wrap" role="region" aria-label="{{ caption|e }}" tabindex="0">
@@ -242,6 +241,7 @@
   {% endautoescape %}{%- endmacro %}
 {% macro dialog_open(dialog_id, label, kind="default", icon=None, size=None) -%}
   {% autoescape true %}
+  {% set icon = lead_icon(label, icon)|trim %}
   <button class="{{ button_class(kind, size) }}" type="button" data-dialog-open="{{ dialog_id|e }}"{{ attrs(kwargs) }}>{% if icon %}<span class="material-icons" aria-hidden="true">{{ icon|e }}</span> {% endif %}{{ label|e }}</button>
   {% endautoescape %}{%- endmacro %}
 {#- A create form in a modal dialog: Esc, the close button and a click on the backdrop of an untouched form close it. A refused input is swapped into data-form-error and keeps the fields; success swaps the view. #}
@@ -286,29 +286,17 @@
 {% macro local_path(value, fallback="/") -%}
   {{- (value if value is string and value.startswith("/") and not value.startswith(("//", "/\\")) else fallback)|e -}}
 {%- endmacro %}
-{% macro capability(status) -%}
-  {% autoescape true %}
-  {% if status %}
-  {% set evidence = {"unverified": "Not verified", "verified": "Verified", "not_feasible": "Not feasible"} %}
-  <p class="capability-line text-muted">
-    <span class="u-mono">{{ status.capability|e }}</span>
-    · Evidence: {{ evidence.get(status.evidence, status.evidence)|e }} · Availability: {{ status.availability|e }}
-  </p>
-  {% endif %}
-  {% endautoescape %}{%- endmacro %}
 {% macro actual_as_of(as_of) -%}
-  {% autoescape true %}
-  <p class="capability-line text-muted" data-actual-state-time role="status">
-    {% if as_of %}Actual state as of {{ as_of|local_time }}{% else %}Loading actual state…{% endif %}
-  </p>
-  {% endautoescape %}{%- endmacro %}
-{% macro page_heading(title, lead=None) -%}
+{%- endmacro %}
+{#- The one page header: title and lead left, the primary actions at the right end of the same row. Optional tabs follow the title in the DOM and sit on their own row, so focus runs tabs first, then actions. #}
+{% macro page_heading(title, lead=None, tabs=None) -%}
   {% autoescape true %}
   <div class="page-heading">
-    <div>
+    <div class="page-heading-title">
       <h1>{{ title|e }}</h1>
       {% if lead %}<p>{{ lead|e }}</p>{% endif %}
     </div>
+    {% if tabs %}<div class="page-heading-tabs">{{ tabs }}</div>{% endif %}
     <div class="page-actions">{{ caller() if caller else "" }}</div>
   </div>
   {% endautoescape %}{%- endmacro %}

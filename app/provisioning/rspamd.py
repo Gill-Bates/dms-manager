@@ -38,6 +38,7 @@ LINK_TARGET = f"../managed/{COMMANDS_FILE}"
 # Parameters of `$1$` (PBKDF2-blake2b) in Rspamd 4.1.5, the version of the pinned DMS 17 image.
 HASH_ID = "1"
 _HASH_PARTS = 4
+_COMMAND_LINES = 3
 ROUNDS = 16000
 SALT_BYTES = 20
 KEY_BYTES = 32
@@ -140,21 +141,15 @@ def build_commands(password: str, enable_hash: str | None = None) -> str:
 def commands_match(content: str, password: str) -> bool:
     """True when the file is exactly the expected three commands and the read hash verifies the password."""
     lines = content.splitlines()
-    if len(lines) != len(_expected_prefixes()):
+    if len(lines) != _COMMAND_LINES or lines[2] != _FILE_INPUT_COMMAND:
         return False
     hashes = []
-    for line, prefix in zip(lines[:2], _expected_prefixes(), strict=False):
+    for line, prefix in zip(lines[:2], (_READ_COMMAND, _ENABLE_COMMAND), strict=True):
         if not (line.startswith(f'{prefix} "') and line.endswith('"')):
             return False
         hashes.append(line[len(prefix) + 2 : -1])
-    if lines[2] != _FILE_INPUT_COMMAND:
-        return False
     read_hash, enable_hash = hashes
     return verify_hash(read_hash, password) and is_well_formed(enable_hash) and not verify_hash(enable_hash, password)
-
-
-def _expected_prefixes() -> tuple[str, str, str]:
-    return _READ_COMMAND, _ENABLE_COMMAND, _FILE_INPUT_COMMAND
 
 
 def read_credential(secrets_dir: Path) -> str | None:
@@ -181,7 +176,8 @@ def read_credential(secrets_dir: Path) -> str | None:
 def provision_rspamd(secrets_dir: Path, managed_dir: Path, config_dir: Path) -> RspamdOutcome:
     """Set up the controller access once; never replaces an existing configuration or credential.
 
-    Any failure raises before the link into the config root exists, so DMS never sees a half-written setup.
+    Both files are published create-only, so a concurrent run fails instead of mixing its files with ours. Any
+    failure raises before the link into the config root exists, so DMS never sees a half-written setup.
     """
     self_test()
     link = _link_state(config_dir)
@@ -276,6 +272,9 @@ def _read_commands(managed_dir: Path) -> str | None:
         raise RspamdError(_recovery(path, f"cannot inspect it: {error.strerror or error}")) from error
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
         raise RspamdError(_recovery(path, "it is not a regular, root-owned, unlinked file"))
+    if stat.S_IMODE(info.st_mode) != _COMMANDS_MODE:
+        found = f"mode {stat.S_IMODE(info.st_mode):04o}, expected {_COMMANDS_MODE:04o}"
+        raise RspamdError(_recovery(path, f"its {found}"))
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, ValueError) as error:
@@ -292,10 +291,10 @@ def _write_atomic(directory: Path, name: str, data: bytes, mode: int, gid: int) 
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.rename(directory / name)
-    except OSError:
+        # A hard link publishes create-only: a file another run placed meanwhile is never replaced.
+        os.link(temporary, directory / name)
+    finally:
         temporary.unlink(missing_ok=True)
-        raise
 
 
 def _recovery(path: Path, problem: str) -> str:

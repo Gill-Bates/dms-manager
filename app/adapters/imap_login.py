@@ -21,15 +21,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.startup import StartupError
+from app.adapters.net_connect import IMAP4TLS
+from app.startup import parse_port
 
 HOST_ENV = "DMS_MANAGER_DMS_HOST"
 PORT_ENV = "DMS_MANAGER_IMAP_PORT"
 TLS_HOSTNAME_ENV = "DMS_MANAGER_IMAP_TLS_HOSTNAME"
 CA_FILE_ENV = "DMS_MANAGER_IMAP_CA_FILE"
 DEFAULT_PORT = 993
-MIN_PORT = 1
-MAX_PORT = 65535
 DEFAULT_TIMEOUT = 10.0
 # DMS reloads its account file by polling, so a fresh account may be refused for a short while.
 DEFAULT_SETTLE_SECONDS = 20.0
@@ -59,7 +58,8 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapLoginConfig | Non
     host = environ.get(HOST_ENV, "").strip()
     if not host:
         return None
-    port = _port(environ.get(PORT_ENV, ""))
+    port_text = environ.get(PORT_ENV, "").strip()
+    port = parse_port(PORT_ENV, port_text) if port_text else DEFAULT_PORT
     ca_file = environ.get(CA_FILE_ENV, "").strip()
     return ImapLoginConfig(
         host,
@@ -69,24 +69,11 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapLoginConfig | Non
     )
 
 
-def _port(raw: str) -> int:
-    text = raw.strip()
-    if not text:
-        return DEFAULT_PORT
-    if text.isascii() and text.isdigit() and MIN_PORT <= int(text) <= MAX_PORT:
-        return int(text)
-    message = f"{PORT_ENV} must be a TCP port from {MIN_PORT} to {MAX_PORT}"
-    raise StartupError(message)
-
-
-class _GuardedImap(imaplib.IMAP4_SSL):
+class _GuardedImap(IMAP4TLS):
     def __init__(self, config: ImapLoginConfig, context: ssl.SSLContext) -> None:
-        self._tls_hostname = config.tls_hostname or config.host
-        super().__init__(config.host, config.port, ssl_context=context, timeout=config.timeout)
-
-    def _create_socket(self, timeout: float | None) -> ssl.SSLSocket:
-        sock = imaplib.IMAP4._create_socket(self, timeout)  # noqa: SLF001 - the stdlib hook for the TLS wrap
-        return self.ssl_context.wrap_socket(sock, server_hostname=self._tls_hostname)
+        super().__init__(
+            config.host, config.port, tls_hostname=config.tls_hostname, ssl_context=context, timeout=config.timeout
+        )
 
     def _command(self, name: str, *args: object) -> str:
         if name.upper() not in _ALLOWED:

@@ -9,10 +9,18 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.services.dashboard import STATE_DEGRADED, STATE_HEALTHY, STATE_UNKNOWN, TileView
+from app.adapters.contract import ServiceObservation, ServiceRole, ServiceState
+from app.services.dashboard import (
+    REASON_KIND_LABELS,
+    SERVICE_STATUS_MAX_AGE,
+    TileView,
+    service_status_value,
+    traffic_total,
+)
 from app.services.dashboard_overview import (
     CheckTimes,
     DataQuality,
@@ -20,6 +28,7 @@ from app.services.dashboard_overview import (
     TrafficSummary,
     build_overview,
 )
+from app.services.metrics import Delta
 from app.services.readiness import ReadinessFacts, assess
 from app.services.tiles import TILES, TileState
 
@@ -37,7 +46,7 @@ OBSERVED = ReadinessFacts(
 _TITLES = {tile.id: tile for tile in TILES}
 
 
-def tile(tile_id, value, state=TileState.AVAILABLE, reason=""):
+def tile(tile_id, value, state=TileState.AVAILABLE, reason="", reason_kind=""):
     definition = _TITLES[tile_id]
     return TileView(
         tile_id,
@@ -48,11 +57,30 @@ def tile(tile_id, value, state=TileState.AVAILABLE, reason=""):
         reason,
         False,
         None if state is TileState.UNAVAILABLE else value,
+        reason_kind,
     )
 
 
-def services(overall, *states):
-    return {"overall": overall, "services": [{"service": f"s{i}", "state": state} for i, state in enumerate(states)]}
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+FRESH = NOW - timedelta(seconds=5)
+OUTDATED = NOW - SERVICE_STATUS_MAX_AGE - timedelta(seconds=1)
+
+
+def checked(name, state="active", *, at=FRESH, role=ServiceRole.CORE):
+    return ServiceState(service=name, state=state, role=role, observation=ServiceObservation.CHECKED, checked_at=at)
+
+
+def unobserved(name, observation, *, role=ServiceRole.OTHER):
+    state = "inactive" if observation is ServiceObservation.DISABLED and role is ServiceRole.OTHER else "unknown"
+    return ServiceState(service=name, state=state, role=role, observation=observation)
+
+
+def core(smtp="active", submission="active", imap="active", *, at=FRESH):
+    return [checked("smtp", smtp, at=at), checked("submission", submission, at=at), checked("imap", imap, at=at)]
+
+
+def services(*items, stale_since=None):
+    return service_status_value(list(items), NOW, stale_since=stale_since)
 
 
 def queue(total=0, deferred=0):
@@ -63,7 +91,7 @@ def tiles_of(**values):
     defaults = {
         "mailboxes": {"mailboxes": 1, "domains": 1},
         "queue": queue(),
-        "dms-status": services(STATE_HEALTHY, "active", "active"),
+        "dms-status": services(*core(), *[unobserved(f"o{i}", ServiceObservation.NOT_OBSERVABLE) for i in range(11)]),
         "pending-changes": {"count": 0},
         "drift": {"checked": True, "complete": True, "drift_count": 0},
         "spam-rate": {"rate": 0.02, "reason": None, "coverage": {"valid": 24, "expected": 24}},
@@ -86,7 +114,9 @@ def partial_tiles():
             },
         ),
         "dms-status": tile("dms-status", None, TileState.UNAVAILABLE, "Not verified"),
-        "quota-usage": tile("quota-usage", None, TileState.UNAVAILABLE, "Quota data could not be read"),
+        "quota-usage": tile(
+            "quota-usage", None, TileState.UNAVAILABLE, "Quota data could not be read", reason_kind="unreadable"
+        ),
     }
 
 
@@ -125,7 +155,7 @@ def test_the_partial_first_state_is_verification_pending_with_one_action_and_no_
     assert overview.action is not None
     assert overview.action.href == "/ui/system/services"
     system = card(overview, "system")
-    assert figures(system)["Services"] is None
+    assert figures(system)["Core checks"] is None
     assert system.quality is DataQuality.UNKNOWN
     flow = card(overview, "mail-flow")
     assert figures(flow)["Queued"] == "0"
@@ -133,7 +163,7 @@ def test_the_partial_first_state_is_verification_pending_with_one_action_and_no_
     assert flow.quality is DataQuality.PARTIAL
     issues = figures(card(overview, "open-issues"))
     assert issues["Pending changes"] == "1"
-    assert issues["Configuration drift"] == "0"
+    assert issues["Differences"] == "0"
     mailboxes = card(overview, "mailboxes")
     assert figures(mailboxes)["Quota monitoring"] == "Unreadable"
     assert mailboxes.quality is DataQuality.PARTIAL
@@ -141,19 +171,157 @@ def test_the_partial_first_state_is_verification_pending_with_one_action_and_no_
     assert all(gap.link.href.startswith("/ui/") for gap in overview.gaps)
 
 
-def test_a_service_status_that_is_unknown_is_not_counted_as_observed():
-    tiles = tiles_of(**{"dms-status": services(STATE_UNKNOWN, "active", "unknown")})
-    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
-    assert overview.state is OperatingState.VERIFICATION_PENDING
-    assert figures(card(overview, "system"))["Services"] is None
+def overview_of(*items, readiness=OBSERVED, **kwargs):
+    tiles = tiles_of(**{"dms-status": services(*items, **kwargs)})
+    return build_overview(tiles, assess(readiness), simulated=False, times=CheckTimes(CHECKED_AT))
 
 
-def test_an_inactive_service_is_degraded_and_points_to_the_service_status():
-    tiles = tiles_of(**{"dms-status": services(STATE_DEGRADED, "active", "inactive")})
-    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+def system_figures(overview):
+    return figures(card(overview, "system"))
+
+
+def test_only_an_open_imaps_check_never_makes_the_mail_server_healthy():
+    overview = overview_of(checked("imap"))
+    assert overview.state is OperatingState.PARTIALLY_VERIFIED
+    assert overview.label == "Partially verified"
+    assert system_figures(overview)["Core checks"] == "1 of 3 confirmed"
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        unobserved("imap", ServiceObservation.NOT_OBSERVABLE, role=ServiceRole.CORE),
+        ServiceState(
+            service="imap",
+            state="unknown",
+            role=ServiceRole.CORE,
+            observation=ServiceObservation.UNAVAILABLE,
+            detail="Not checked yet",
+        ),
+    ],
+    ids=["not-observable", "unavailable"],
+)
+def test_a_core_check_that_is_unknown_keeps_the_state_partially_verified_and_not_failed(missing):
+    overview = overview_of(*core()[:2], missing)
+    assert overview.state is OperatingState.PARTIALLY_VERIFIED
+    assert system_figures(overview)["Core checks"] == "2 of 3 confirmed"
+    assert overview.action.href == "/ui/system/services"
+    assert {gap.code for gap in overview.gaps} >= {"services"}
+
+
+def test_a_core_result_older_than_the_freshness_bound_is_outdated_and_no_current_proof():
+    overview = overview_of(*core()[:2], checked("imap", at=OUTDATED))
+    assert overview.state is OperatingState.PARTIALLY_VERIFIED
+    system = card(overview, "system")
+    assert figures(system)["Core checks"] == "2 of 3 confirmed (outdated)"
+    assert system.quality is DataQuality.STALE
+    assert "IMAPS (993): Active (outdated)" in system.details
+
+
+def test_a_core_result_without_a_check_time_is_outdated():
+    overview = overview_of(*core()[:2], checked("imap", at=None))
+    assert overview.state is OperatingState.PARTIALLY_VERIFIED
+
+
+def test_all_core_checks_fresh_and_active_is_healthy_with_unobservable_and_disabled_services():
+    others = [unobserved(f"o{i}", ServiceObservation.NOT_OBSERVABLE) for i in range(11)]
+    others.append(unobserved("opendkim", ServiceObservation.DISABLED))
+    overview = overview_of(*core(), *others)
+    assert overview.state is OperatingState.HEALTHY
+    assert system_figures(overview)["Core checks"] == "3 of 3 confirmed"
+    labels = card(overview, "system").details
+    assert "opendkim: Disabled in the profile" in labels
+    assert "o0: Not observable" in labels
+    assert "SMTP (25): Active" in labels
+
+
+def test_a_disabled_core_service_is_not_required():
+    imap = unobserved("imap", ServiceObservation.DISABLED, role=ServiceRole.CORE)
+    overview = overview_of(*core()[:2], imap)
+    assert overview.state is OperatingState.HEALTHY
+    assert system_figures(overview)["Core checks"] == "2 of 2 confirmed"
+
+
+def test_a_fresh_failed_core_check_is_degraded_and_points_to_the_service_status():
+    overview = overview_of(*core(submission="inactive"))
     assert overview.state is OperatingState.DEGRADED
     assert overview.action.href == "/ui/system/services"
-    assert figures(card(overview, "system"))["Services"] == "1 of 2 active"
+    assert system_figures(overview)["Core checks"] == "2 of 3 confirmed (1 failed)"
+    assert "Submission (587): Failed" in card(overview, "system").details
+
+
+def test_an_outdated_failure_is_not_a_current_proof_of_an_outage():
+    overview = overview_of(*core()[:2], checked("imap", "inactive", at=OUTDATED))
+    assert overview.state is OperatingState.PARTIALLY_VERIFIED
+    assert "IMAPS (993): Failed (outdated)" in card(overview, "system").details
+
+
+def test_a_result_served_after_a_failed_read_is_outdated_even_if_it_is_young():
+    overview = overview_of(*core(), stale_since=NOW - timedelta(minutes=1))
+    assert overview.state is OperatingState.PARTIALLY_VERIFIED
+    assert card(overview, "system").quality is DataQuality.STALE
+
+
+def rspamd(state="active", observation=ServiceObservation.CHECKED, at=FRESH):
+    return ServiceState(
+        service="rspamd",
+        state=state,
+        role=ServiceRole.MONITORED,
+        observation=observation,
+        checked_at=at if observation is ServiceObservation.CHECKED else None,
+    )
+
+
+def test_a_failed_rspamd_keeps_the_core_state_but_is_named_and_listed_as_an_issue():
+    overview = overview_of(*core(), rspamd("inactive"))
+    assert overview.state is OperatingState.HEALTHY
+    assert overview.summary.endswith("Rspamd is down.")
+    assert system_figures(overview)["Rspamd"] == "Failed"
+    assert figures(card(overview, "open-issues"))["Rspamd down"] == "Yes"
+
+
+@pytest.mark.parametrize(
+    "monitor",
+    [rspamd("unknown", ServiceObservation.NOT_OBSERVABLE), rspamd("unknown", ServiceObservation.UNAVAILABLE)],
+    ids=["not-observable", "unavailable"],
+)
+def test_missing_rspamd_observability_is_no_outage(monitor):
+    overview = overview_of(*core(), monitor)
+    assert overview.state is OperatingState.HEALTHY
+    assert "Rspamd is down" not in overview.summary
+    assert "Rspamd down" not in figures(card(overview, "open-issues"))
+
+
+def test_a_disabled_rspamd_is_not_shown_on_the_system_card():
+    overview = overview_of(*core(), rspamd("unknown", ServiceObservation.DISABLED))
+    assert overview.state is OperatingState.HEALTHY
+    assert "Rspamd" not in system_figures(overview)
+
+
+@pytest.mark.parametrize(
+    "tile_value",
+    [
+        services(*core(), stale_since=None) | {"readable": False},
+        services(unobserved("imap", ServiceObservation.NOT_OBSERVABLE, role=ServiceRole.CORE)),
+    ],
+    ids=["unreadable", "nothing-confirmed"],
+)
+def test_a_verified_onboarding_with_missing_service_observability_is_never_verification_pending(tile_value):
+    tiles = tiles_of(**{"dms-status": tile_value})
+    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    assert overview.state is OperatingState.PARTIALLY_VERIFIED
+    assert system_figures(overview)["Onboarding verification"] == "Complete"
+
+
+def test_a_service_status_that_could_not_be_read_has_no_core_checks_and_an_unknown_card():
+    unreadable = {"overall": "partially_verified", "readable": False, "services": [], "monitor": None}
+    overview = build_overview(
+        tiles_of(**{"dms-status": unreadable}), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT)
+    )
+    assert overview.state is OperatingState.PARTIALLY_VERIFIED
+    assert system_figures(overview)["Core checks"] is None
+    assert card(overview, "system").quality is DataQuality.UNKNOWN
+    assert next(gap.text for gap in overview.gaps if gap.code == "services") == "Service status: Unreadable"
 
 
 @pytest.mark.parametrize(
@@ -195,13 +363,13 @@ def test_a_healthy_system_with_a_pending_change_names_the_review_as_its_only_act
 def test_drift_is_the_action_when_nothing_is_pending():
     tiles = tiles_of(drift={"checked": True, "complete": True, "drift_count": 3})
     overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
-    assert overview.action.href == "/ui/drift"
+    assert overview.action.href == "/ui/changes#changes-deviations"
 
 
 def test_drift_that_was_never_checked_is_not_shown_as_zero():
     tiles = tiles_of(drift={"checked": False})
     overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
-    assert figures(card(overview, "open-issues"))["Configuration drift"] == "Not checked yet"
+    assert figures(card(overview, "open-issues"))["Differences"] == "Not checked yet"
 
 
 def test_an_unreadable_queue_has_no_numbers_and_an_unknown_card():
@@ -232,12 +400,55 @@ def test_partly_unreadable_quota_never_claims_that_no_mailbox_is_near_its_limit(
     assert "quota" in {gap.code for gap in overview.gaps}
 
 
-def test_a_quota_source_that_is_not_connected_is_guidance_not_an_error_value():
-    tiles = tiles_of(
-        **{"quota-usage": tile("quota-usage", None, TileState.UNAVAILABLE, "The quota source is not connected")}
+def test_a_quota_warning_beside_unreadable_rows_is_counted_but_never_verified():
+    rows = [{"address": "a", "level": "warning"}, {"address": "b", "level": "unknown"}]
+    overview = build_overview(
+        tiles_of(**{"quota-usage": {"rows": rows}}), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT)
     )
+    mailboxes = card(overview, "mailboxes")
+    assert figures(mailboxes)["Quota monitoring"] == "1 near or over limit, partly unreadable"
+    assert mailboxes.quality is DataQuality.PARTIAL
+    assert figures(card(overview, "open-issues"))["Mailboxes near quota"] == "1"
+    assert "quota" in {gap.code for gap in overview.gaps}
+
+
+@pytest.mark.parametrize(
+    ("kind", "label"),
+    [
+        ("unavailable", "Unavailable"),
+        ("unreadable", "Unreadable"),
+        ("not_supported", "Not supported by the current DMS Manager adapter"),
+    ],
+)
+def test_the_quota_tile_names_why_it_has_no_value_without_suggesting_a_read_error(kind, label):
+    assert REASON_KIND_LABELS[kind] == label
+    tiles = tiles_of(**{"quota-usage": tile("quota-usage", None, TileState.UNAVAILABLE, "x", reason_kind=kind)})
     overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
-    assert figures(card(overview, "mailboxes"))["Quota monitoring"] == "Not configured"
+    assert figures(card(overview, "mailboxes"))["Quota monitoring"] == label
+    assert next(gap.text for gap in overview.gaps if gap.code == "quota") == f"Quota usage: {label}"
+
+
+def test_spam_and_traffic_gaps_distinguish_not_supported_from_unavailable_and_are_never_unreadable():
+    tiles = tiles_of(
+        **{
+            "spam-rate": tile("spam-rate", None, TileState.UNAVAILABLE, "x", reason_kind="not_supported"),
+            "traffic-24h": tile("traffic-24h", None, TileState.UNAVAILABLE, "x", reason_kind="unreadable"),
+        }
+    )
+    overview = build_overview(
+        tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(None, None)
+    )
+    texts = {gap.code: gap.text for gap in overview.gaps}
+    assert texts["spam"] == "Spam statistics: Not supported by the current DMS Manager adapter"
+    assert texts["traffic"] == "Mail traffic: Unavailable"
+
+
+def test_an_available_spam_tile_without_a_measured_rate_is_unavailable_not_unsupported():
+    no_rate = {"rate": None, "reason": "no valid interval", "coverage": {"valid": 0, "expected": 24}}
+    overview = build_overview(
+        tiles_of(**{"spam-rate": no_rate}), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT)
+    )
+    assert next(gap.text for gap in overview.gaps if gap.code == "spam") == "Spam statistics: Unavailable"
 
 
 def test_the_simulated_adapter_never_counts_as_failed():
@@ -259,14 +470,14 @@ def test_healthy_needs_a_completed_verification_and_the_card_agrees_with_the_hea
     facts = replace(OBSERVED, activation=None)
     overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
     assert overview.state is not OperatingState.HEALTHY
-    assert figures(card(overview, "system"))["Verification"] == "Pending"
+    assert figures(card(overview, "system"))["Onboarding verification"] == "Pending"
 
 
 def test_an_activation_waiting_for_the_postmaster_login_is_pending_and_points_to_the_setup_page():
     facts = replace(OBSERVED, activation="awaiting_external_apply")
     overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
     assert overview.state is OperatingState.VERIFICATION_PENDING
-    assert figures(card(overview, "system"))["Verification"] == "Pending"
+    assert figures(card(overview, "system"))["Onboarding verification"] == "Pending"
     assert overview.action is not None
     assert overview.action.href == "/ui/setup"
 
@@ -308,3 +519,44 @@ def test_a_failed_check_after_a_success_keeps_the_last_successful_time_and_shows
 def test_the_simulated_adapter_has_no_successful_dms_check():
     overview = build_overview(tiles_of(), assess(OBSERVED), simulated=True, times=CheckTimes(CHECKED_AT, LAST_OK))
     assert figures(card(overview, "system"))["Last successful check"] == "Not applicable"
+
+
+@pytest.mark.parametrize(
+    ("coverage", "quality", "suffix"),
+    [(1.0, DataQuality.VERIFIED, ""), (1 / 24, DataQuality.PARTIAL, " (partial, 4% of intervals)")],
+)
+def test_the_traffic_sum_is_verified_only_with_sufficient_interval_coverage(coverage, quality, suffix):
+    traffic = TrafficSummary(12, 7, coverage)
+    overview = build_overview(
+        tiles_of(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT), traffic=traffic
+    )
+    flow = card(overview, "mail-flow")
+    assert figures(flow)["Last 24 h"] == f"12 in, 7 out{suffix}"
+    assert flow.quality is quality
+
+
+def _delta(value):
+    return Delta(datetime(2026, 11, 29, tzinfo=UTC), value, None if value is not None else "missed")
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ([1] * 4, (4, 1.0)),
+        ([5, None, None, None], (5, 0.25)),
+        ([2, None, 3, None], (5, 0.5)),
+        ([None, 4, 1, 2], (7, 0.75)),
+        ([None] * 4, (None, 0.0)),
+        ([], (None, 0.0)),
+    ],
+)
+def test_traffic_total_reports_sum_and_coverage_of_valid_intervals(values, expected):
+    assert traffic_total([_delta(value) for value in values], 4) == expected
+
+
+def test_the_production_notice_counts_and_names_the_open_readiness_items():
+    facts = replace(OBSERVED, tls_trusted=None, dns_configured=None)
+    overview = build_overview(
+        tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(12, 7)
+    )
+    assert overview.production == "Not yet production ready: 2 checks open (TLS trust, DNS records)."

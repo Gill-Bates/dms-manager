@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import MIGRATIONS, SCHEMA_VERSION, ledger_matches
+from app.db.sqlite.schema import SCHEMA_VERSION, current_schema_hash, schema_matches_current
 from app.metrics.tsdb import MetricStore
 from app.metrics.tsdb_backup import MetricsArchiveError, pack_sealed, sha256_of, unpack_sealed
 from app.security.crypto import (
@@ -48,15 +48,14 @@ from app.security.crypto import (
 
 LABEL = "Management data backup"
 LEVEL = "management"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 UNKNOWN_DMS_VERSION = "unknown"
 ARTIFACT_SUFFIX = ".dmsbak"
 CHECKSUM_SUFFIX = ".sha256"
-_MAGIC = b"DMSMBAK1"
+_MAGIC = b"DMSMBAK2"
 METRICS_SUFFIX = ".tsdb"
 _METRICS_AAD = b"DMSMTSDB2"
-# The pre-migration copy carries no TSDB: migrations never touch the metric files and the store is not attached
-# yet at that point. The pre-restore copy does, because a restore replaces the store.
+# A restore replaces the metric store, so its safety copy includes the encrypted metrics archive.
 _METRICS_KINDS = frozenset({"manual", "pre-restore"})
 _LENGTH_BYTES = 4
 _MAX_HEADER_BYTES = 64 * 1024
@@ -138,7 +137,7 @@ class _LiveState:
 
 @dataclass
 class RestoreProtocol:
-    """Restore-Protokoll (Requirement 46.7): level, backup, check results, restored parts and result."""
+    """Restore protocol (Requirement 46.7): level, backup, check results, restored parts and result."""
 
     level: str
     backup: str
@@ -194,9 +193,6 @@ class BackupService:
             raise MissingKeyError(message)
         return self._keyring
 
-    def create_pre_migration_backup(self, database: Database, *, schema_version: int) -> Path:
-        return self._create(database, f"pre-migration-v{schema_version}").path
-
     def create_management_backup(self) -> BackupResult:
         return self._create(self._db, "manual")
 
@@ -212,11 +208,15 @@ class BackupService:
             raise BackupError("backup_not_found", "the backup file does not exist")
         return path
 
-    def restore_management_backup(self, artifact: Path) -> RestoreProtocol:
-        """Restore after checksum, compatibility, key and integrity checks; a failure changes nothing."""
+    def restore_management_backup(self, artifact: Path, *, gate: Callable[[], None] | None = None) -> RestoreProtocol:
+        """Restore after checksum, compatibility, key and integrity checks; a failure changes nothing.
+
+        `gate` runs under the connection lock that is held through the safety backup and the swap;
+        when it raises, nothing is replaced.
+        """
         protocol = RestoreProtocol(LEVEL, artifact.name, self._clock().isoformat())
         try:
-            self._restore(artifact, protocol)
+            self._restore(artifact, protocol, gate)
         except BackupError as exc:
             protocol.reason = f"{exc.code}: {exc}"
             raise
@@ -224,7 +224,7 @@ class BackupService:
             self._write_protocol(protocol)
         return protocol
 
-    def _restore(self, artifact: Path, protocol: RestoreProtocol) -> None:
+    def _restore(self, artifact: Path, protocol: RestoreProtocol, gate: Callable[[], None] | None) -> None:
         try:
             self.verify_checksum(artifact)
         except BackupError as exc:
@@ -259,18 +259,28 @@ class BackupService:
                 raise BackupError("restore_failed", message) from exc
             try:
                 _check_database(staging, header["schema_version"])
-                _check_ledger(staging)
             except BackupError as exc:
                 protocol.check("integrity", ok=False, detail=str(exc))
                 raise
             protocol.check("integrity", ok=True)
-            safety = self._create(self._db, "pre-restore")
-            protocol.safety_backup = safety.path.name
-            self._replace_keeping_security_state(staging, protocol)
+            self._gated_swap(staging, protocol, gate)
         finally:
             staging.unlink(missing_ok=True)
         protocol.restored = list(header["manifest"]["included"])
         protocol.result = RESULT_RESTORED if self._restore_metrics(artifact, header, protocol) else RESULT_PARTIAL
+
+    def _gated_swap(self, staging: Path, protocol: RestoreProtocol, gate: Callable[[], None] | None) -> None:
+        # Every in-process writer, credential changes included, waits on this lock until the swap is done.
+        with self._db.exclusive():
+            if gate is not None:
+                try:
+                    gate()
+                except Exception as exc:
+                    protocol.check("gate", ok=False, detail=type(exc).__name__)
+                    raise
+            safety = self._create(self._db, "pre-restore")
+            protocol.safety_backup = safety.path.name
+            self._replace_keeping_security_state(staging, protocol)
 
     def _replace_keeping_security_state(self, staging: Path, protocol: RestoreProtocol) -> None:
         """Replace the data, then keep what must not come back: audit entries, revoked keys and users, sessions."""
@@ -367,18 +377,7 @@ class BackupService:
             self._db.execute(sql, (values[column], row_id))
 
     def _decrypt(self, header: dict[str, Any], sealed: bytes, aad: bytes) -> bytes:
-        if self._keyring is None:
-            message = "no backup key is available"
-            raise BackupError("missing_key", message)
-        try:
-            key = self._keyring.lookup(header["key_id"])
-            return unseal(key, sealed, aad)
-        except UnknownKeyError as exc:
-            message = "the backup was encrypted with a different key"
-            raise BackupError("unknown_key", message) from exc
-        except AuthenticationError as exc:
-            message = "the backup is damaged or was changed"
-            raise BackupError("authentication_failed", message) from exc
+        return decrypt_sealed(self._keyring, header, sealed, aad)
 
     def _create(self, database: Database, kind: str) -> BackupResult:
         self.check_ready()
@@ -400,6 +399,7 @@ class BackupService:
                 "dms_version": self._dms_version() or UNKNOWN_DMS_VERSION,
                 "app_version": self._app_version,
                 "schema_version": schema_version,
+                "schema_hash": current_schema_hash(),
                 "key_id": keyring.active.key_id,
                 "manifest": {"included": list(INCLUDED), "not_backed_up": list(NOT_BACKED_UP)},
             }
@@ -432,7 +432,7 @@ class BackupService:
         )
 
     def _seal_metrics(self, keyring: KeyRing, kind: str, target: Path) -> dict[str, Any] | None:
-        """Write the metric part next to ``target`` in sealed blocks; None without a store or for a migration copy."""
+        """Write the metric part next to ``target`` in sealed blocks; None without a store or for a manual backup."""
         if self._metrics is None or kind not in _METRICS_KINDS:
             return None
         key = keyring.active
@@ -541,6 +541,21 @@ def verify_checksum_file(artifact: Path) -> str:
     return actual
 
 
+def decrypt_sealed(keyring: KeyRing | None, header: dict[str, Any], sealed: bytes, aad: bytes) -> bytes:
+    """Decrypt a backup payload, mapping key and authentication failures to BackupError."""
+    if keyring is None:
+        message = "no backup key is available"
+        raise BackupError("missing_key", message)
+    try:
+        return unseal(keyring.lookup(header["key_id"]), sealed, aad)
+    except UnknownKeyError as exc:
+        message = "the backup was encrypted with a different key"
+        raise BackupError("unknown_key", message) from exc
+    except AuthenticationError as exc:
+        message = "the backup is damaged or was changed"
+        raise BackupError("authentication_failed", message) from exc
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -578,6 +593,7 @@ def _read_artifact(artifact: Path) -> tuple[dict[str, Any], bytes, bytes]:
             header["format"],
             header["level"],
             header["schema_version"],
+            header["schema_hash"],
             header["key_id"],
             header["manifest"]["included"],
         )
@@ -596,27 +612,11 @@ def _check_compatibility(header: dict[str, Any]) -> None:
     if version != SCHEMA_VERSION:
         message = (
             f"the backup has schema {version}, this application uses schema {SCHEMA_VERSION}; "
-            "a backup of a pre-baseline development database is no longer compatible and cannot be restored"
+            "this development schema is not compatible and cannot be restored"
         )
         raise BackupError("incompatible", message)
-
-
-def _check_ledger(path: Path) -> None:
-    """The copy's migration ledger must equal the shipped baseline, not only share its version number."""
-    try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-        try:
-            rows = connection.execute("SELECT version, checksum FROM schema_migrations").fetchall()
-        finally:
-            connection.close()
-    except sqlite3.Error as exc:
-        message = "the database copy is not a valid database of this application"
-        raise BackupError("integrity_failed", message) from exc
-    if len(rows) != len(MIGRATIONS) or not ledger_matches(rows, MIGRATIONS):
-        message = (
-            "the backup was taken from a database with a different schema history; a pre-baseline development "
-            "backup is no longer compatible and cannot be restored"
-        )
+    if header["schema_hash"] != current_schema_hash():
+        message = "the backup schema does not match this development build and cannot be restored"
         raise BackupError("incompatible", message)
 
 
@@ -631,13 +631,15 @@ def _check_database(path: Path, expected_schema: int | None) -> int:
             if connection.execute("PRAGMA foreign_key_check").fetchall():
                 message = "the database copy violates foreign keys"
                 raise BackupError("integrity_failed", message)
-            row = connection.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
+            if not schema_matches_current(connection):
+                message = "the database copy does not match the current development schema"
+                raise BackupError("incompatible", message)
         finally:
             connection.close()
     except sqlite3.Error as exc:
         message = "the database copy is not a valid database of this application"
         raise BackupError("integrity_failed", message) from exc
-    version = int(row[0])
+    version = SCHEMA_VERSION
     if expected_schema is not None and version != expected_schema:
         message = f"the database has schema {version}, the header says {expected_schema}"
         raise BackupError("integrity_failed", message)

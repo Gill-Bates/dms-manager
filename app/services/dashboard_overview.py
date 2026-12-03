@@ -16,19 +16,26 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from app.services.dashboard import STATE_DEGRADED, STATE_HEALTHY, STATE_UNKNOWN, TileView
-from app.services.quota_tile import LEVEL_CRITICAL, LEVEL_UNKNOWN, LEVEL_WARNING, REASON_NO_SOURCE
-from app.services.readiness import Level, Readiness, Stage
+from app.services.dashboard import (
+    REASON_KIND_LABELS,
+    REASON_KIND_UNAVAILABLE,
+    REASON_KIND_UNREADABLE,
+    STATE_DEGRADED,
+    STATE_HEALTHY,
+    TileView,
+)
+from app.services.quota_tile import LEVEL_CRITICAL, LEVEL_UNKNOWN, LEVEL_WARNING
+from app.services.readiness import Level, Readiness, Stage, production_reasons
 from app.services.tiles import TileState
 
 _ACTIVATION_VERIFIED = "verified"
 _ACTIVATION_FAILED = "failed"
-_PRODUCTION_CODES = frozenset({"tls", "dns", "postmaster"})
 _SIMULATED_FAILURES = frozenset({"dms", "version"})
 
 
 class OperatingState(StrEnum):
     HEALTHY = "healthy"
+    PARTIALLY_VERIFIED = "partially_verified"
     DEGRADED = "degraded"
     FAILED = "failed"
     SETUP_REQUIRED = "setup_required"
@@ -44,6 +51,7 @@ class DataQuality(StrEnum):
 
 STATE_LABELS = {
     OperatingState.HEALTHY: "Healthy",
+    OperatingState.PARTIALLY_VERIFIED: "Partially verified",
     OperatingState.DEGRADED: "Degraded",
     OperatingState.FAILED: "Failed",
     OperatingState.SETUP_REQUIRED: "Setup required",
@@ -51,12 +59,16 @@ STATE_LABELS = {
 }
 
 _STATE_SUMMARIES = {
-    OperatingState.HEALTHY: "The mail server runs and every observed service is active.",
-    OperatingState.DEGRADED: "The mail server answers, but a service is not active or a check failed.",
+    OperatingState.HEALTHY: "Every required mail service answered a current protocol check.",
+    OperatingState.PARTIALLY_VERIFIED: (
+        "Nothing is proven down, but not every required mail service is confirmed by a current check."
+    ),
+    OperatingState.DEGRADED: "A required mail service is down or a check failed.",
     OperatingState.FAILED: "The mail server could not be read or its activation failed.",
     OperatingState.SETUP_REQUIRED: "The mail server is not set up yet.",
-    OperatingState.VERIFICATION_PENDING: "Nothing failed, but some operating data is not verified yet.",
+    OperatingState.VERIFICATION_PENDING: "The onboarding verification has not completed yet.",
 }
+_RSPAMD_DOWN = " Rspamd is down."
 
 QUALITY_LABELS = {
     DataQuality.PARTIAL: "Partial data",
@@ -124,10 +136,14 @@ class CheckTimes:
     last_successful: str | None = None
 
 
+MIN_TRAFFIC_COVERAGE = 0.9
+
+
 @dataclass(frozen=True)
 class TrafficSummary:
     inbound: int | None
     outbound: int | None
+    coverage: float = 1.0
 
 
 def _value(tiles: Mapping[str, TileView], tile_id: str) -> dict[str, Any] | None:
@@ -140,13 +156,19 @@ def _allowed(tiles: Mapping[str, TileView], tile_id: str) -> bool:
     return tile is not None and tile.state in {TileState.AVAILABLE, TileState.SIMULATED}
 
 
-def _services(tiles: Mapping[str, TileView]) -> tuple[str | None, int, int]:
-    """Overall service state, active count and total; overall is None when nobody could read the services."""
+def _allowed_value(tiles: Mapping[str, TileView], tile_id: str) -> dict[str, Any] | None:
+    return _value(tiles, tile_id) if _allowed(tiles, tile_id) else None
+
+
+def _services(tiles: Mapping[str, TileView]) -> dict[str, Any] | None:
+    """The service status value; None when nobody could read the services."""
     value = _value(tiles, "dms-status")
-    if value is None:
-        return None, 0, 0
-    services = value.get("services", [])
-    return value.get("overall"), sum(1 for item in services if item["state"] == "active"), len(services)
+    return value if value is not None and value.get("readable", True) else None
+
+
+def _rspamd_failed(tiles: Mapping[str, TileView]) -> bool:
+    monitor = (_services(tiles) or {}).get("monitor")
+    return monitor is not None and monitor["condition"] == "failed"
 
 
 def _failed(readiness: Readiness | None, *, simulated: bool) -> bool:
@@ -166,25 +188,25 @@ def _failed_checks(readiness: Readiness | None, *, simulated: bool) -> list[Any]
 
 def _verified(readiness: Readiness | None, *, simulated: bool) -> bool:
     if simulated:
-        return True
+        return readiness is None or readiness.activation in (None, _ACTIVATION_VERIFIED)
     return (
         readiness is not None and readiness.stage is Stage.OPERATIONAL and readiness.activation == _ACTIVATION_VERIFIED
     )
 
 
 def operating_state(tiles: Mapping[str, TileView], readiness: Readiness | None, *, simulated: bool) -> OperatingState:
-    overall, _, _ = _services(tiles)
+    """Header state. "Verification pending" only describes the onboarding activation, never missing service checks."""
+    services = _services(tiles)
+    overall = None if services is None else services["overall"]
     if readiness is not None and readiness.level is Level.SETUP_REQUIRED:
-        state = OperatingState.SETUP_REQUIRED
-    elif _failed(readiness, simulated=simulated):
-        state = OperatingState.FAILED
-    elif overall == STATE_DEGRADED or _failed_checks(readiness, simulated=simulated):
-        state = OperatingState.DEGRADED
-    elif overall != STATE_HEALTHY or not _verified(readiness, simulated=simulated):
-        state = OperatingState.VERIFICATION_PENDING
-    else:
-        state = OperatingState.HEALTHY
-    return state
+        return OperatingState.SETUP_REQUIRED
+    if _failed(readiness, simulated=simulated):
+        return OperatingState.FAILED
+    if overall == STATE_DEGRADED or _failed_checks(readiness, simulated=simulated):
+        return OperatingState.DEGRADED
+    if not _verified(readiness, simulated=simulated):
+        return OperatingState.VERIFICATION_PENDING
+    return OperatingState.HEALTHY if overall == STATE_HEALTHY else OperatingState.PARTIALLY_VERIFIED
 
 
 def _production(readiness: Readiness | None) -> str:
@@ -192,11 +214,12 @@ def _production(readiness: Readiness | None) -> str:
         return "Production readiness is unknown."
     if readiness.level is Level.READY:
         return "Production ready."
-    open_checks = sum(1 for reason in readiness.reasons if reason.code in _PRODUCTION_CODES)
+    open_checks = production_reasons(readiness)
     if not open_checks:
         return "Not yet production ready."
-    noun = "check" if open_checks == 1 else "checks"
-    return f"Not yet production ready: {open_checks} {noun} open."
+    noun = "check" if len(open_checks) == 1 else "checks"
+    names = ", ".join(reason.label for reason in open_checks)
+    return f"Not yet production ready: {len(open_checks)} {noun} open ({names})."
 
 
 def _count(value: dict[str, Any] | None, key: str) -> int:
@@ -221,8 +244,19 @@ def _action(state: OperatingState, readiness: Readiness | None, tiles: Mapping[s
     if _count(_value(tiles, "pending-changes"), "count"):
         return Link("Review changes", "/ui/changes")
     if _count(_value(tiles, "drift"), "drift_count"):
-        return Link("Open configuration drift", "/ui/drift")
+        return Link("Review differences", "/ui/changes#changes-deviations")
     return None
+
+
+def _core_checks(value: dict[str, Any] | None) -> str | None:
+    if value is None:
+        return None
+    text = f"{value['confirmed']} of {value['required']} confirmed"
+    if value["failed"]:
+        text += f" ({value['failed']} failed)"
+    if value["outdated"]:
+        text += " (outdated)"
+    return text
 
 
 def _system_card(
@@ -233,9 +267,7 @@ def _system_card(
     simulated: bool,
     last_successful_check: str | None,
 ) -> Card:
-    overall, active, total = _services(tiles)
-    observed = overall not in (None, STATE_UNKNOWN)
-    services = f"{active} of {total} active" if observed else None
+    value = _services(tiles)
     verification = "Not applicable" if simulated else "Complete" if _verified(readiness, simulated=False) else "Pending"
     if simulated:
         last_ok = Line("Last successful check", "Not applicable")
@@ -243,25 +275,25 @@ def _system_card(
         last_ok = Line("Last successful check", "Never verified")
     else:
         last_ok = Line("Last successful check", last_successful_check, as_time=True)
-    value = _value(tiles, "dms-status") or {}
-    details = tuple(f"{item['service']}: {item['state']}" for item in value.get("services", []))
-    return Card(
-        "system",
-        "System status",
-        DataQuality.VERIFIED if observed else DataQuality.UNKNOWN,
-        (
-            Line("Mail server", STATE_LABELS[state], tone=state.value),
-            Line("Services", services),
-            last_ok,
-            Line("Verification", verification),
-        ),
-        _SERVICES,
-        details,
-    )
+    lines = [Line("Mail server", STATE_LABELS[state], tone=state.value), Line("Core checks", _core_checks(value))]
+    monitor = None if value is None else value.get("monitor")
+    if monitor is not None and monitor["condition"] != "disabled":
+        lines.append(Line("Rspamd", monitor["label"], tone="danger" if monitor["condition"] == "failed" else ""))
+    lines += [last_ok, Line("Onboarding verification", verification)]
+    details = tuple(f"{item['display']}: {item['label']}" for item in (value or {}).get("services", []))
+    if value is None:
+        quality = DataQuality.UNKNOWN
+    elif value["outdated"] or value.get("stale_since"):
+        quality = DataQuality.STALE
+    elif value["overall"] == STATE_HEALTHY:
+        quality = DataQuality.VERIFIED
+    else:
+        quality = DataQuality.PARTIAL
+    return Card("system", "System status", quality, tuple(lines), _SERVICES, details)
 
 
 def _flow_card(tiles: Mapping[str, TileView], traffic: TrafficSummary | None) -> Card:
-    queue = _value(tiles, "queue") if _allowed(tiles, "queue") else None
+    queue = _allowed_value(tiles, "queue")
     total = None if queue is None else queue.get("total")
     stale = queue is not None and queue.get("state") == "stale"
     lines = [
@@ -273,32 +305,44 @@ def _flow_card(tiles: Mapping[str, TileView], traffic: TrafficSummary | None) ->
         ),
     ]
     measured = traffic is not None and traffic.inbound is not None and traffic.outbound is not None
+    complete = measured and traffic.coverage >= MIN_TRAFFIC_COVERAGE
     if measured:
-        lines.append(Line("Last 24 h", f"{traffic.inbound} in, {traffic.outbound} out"))
+        suffix = "" if complete else f" (partial, {round(traffic.coverage * 100)}% of intervals)"
+        lines.append(Line("Last 24 h", f"{traffic.inbound} in, {traffic.outbound} out{suffix}"))
     if total is None:
         quality = DataQuality.UNKNOWN
     elif stale:
         quality = DataQuality.STALE
-    elif not measured:
+    elif not complete:
         quality = DataQuality.PARTIAL
     else:
         quality = DataQuality.VERIFIED
     return Card("mail-flow", "Mail flow", quality, tuple(lines), Link("Open mail queue", "/ui/queue"))
 
 
-def _quota_counts(tiles: Mapping[str, TileView]) -> tuple[str, int | None]:
-    """Quota monitoring status text and the number of mailboxes at or over the warning level (None if unknown)."""
+def _kind_label(tile: TileView | None, *, allow_unreadable: bool) -> str:
+    """The label of why a tile has no value; a read failure is only named where the dashboard can observe one."""
+    kind = REASON_KIND_UNAVAILABLE if tile is None else tile.reason_kind or REASON_KIND_UNAVAILABLE
+    if kind == REASON_KIND_UNREADABLE and not allow_unreadable:
+        kind = REASON_KIND_UNAVAILABLE
+    return REASON_KIND_LABELS[kind]
+
+
+def _quota_counts(tiles: Mapping[str, TileView]) -> tuple[str, int | None, bool]:
+    """Status text, mailboxes at or over the warning level (None if unknown), and whether every row was read."""
     tile = tiles.get("quota-usage")
     if tile is None or tile.value is None:
-        reason = "" if tile is None else tile.reason
-        return ("Not configured" if reason == REASON_NO_SOURCE else "Unreadable"), None
+        return _kind_label(tile, allow_unreadable=True), None, False
     rows = tile.value.get("rows", [])
     if rows and all(row["level"] == LEVEL_UNKNOWN for row in rows):
-        return "Unreadable", None
+        return REASON_KIND_LABELS[REASON_KIND_UNREADABLE], None, False
     near = sum(1 for row in rows if row["level"] in (LEVEL_WARNING, LEVEL_CRITICAL))
-    if not near and any(row["level"] == LEVEL_UNKNOWN for row in rows):
-        return "Partly unreadable", None
-    return ("No mailbox near its limit" if not near else f"{near} near or over limit"), near
+    complete = not any(row["level"] == LEVEL_UNKNOWN for row in rows)
+    if not complete and not near:
+        return "Partly unreadable", None, False
+    if not complete:
+        return f"{near} near or over limit, partly unreadable", near, False
+    return ("No mailbox near its limit" if not near else f"{near} near or over limit"), near, True
 
 
 def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, simulated: bool) -> Card:
@@ -313,17 +357,21 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
         )
     ]
     if drift is None or not drift.get("checked"):
-        lines.append(Line("Configuration drift", "Not checked yet", Link("Check", "/ui/drift")))
+        lines.append(
+            Line("Differences", "Not checked yet", Link("Review differences", "/ui/changes#changes-deviations"))
+        )
     else:
         count = drift["drift_count"]
-        link = Link("Open", "/ui/drift") if count else None
-        lines.append(Line("Configuration drift", str(count), link, "warning" if count else ""))
-    queue = _value(tiles, "queue") if _allowed(tiles, "queue") else None
+        link = Link("Review differences", "/ui/changes#changes-deviations") if count else None
+        lines.append(Line("Differences", str(count), link, "warning" if count else ""))
+    queue = _allowed_value(tiles, "queue")
     if queue and queue.get("deferred"):
         lines.append(Line("Deferred mail", str(queue["deferred"]), Link("Open", "/ui/queue"), "warning"))
-    _, near = _quota_counts(tiles)
+    _, near, _ = _quota_counts(tiles)
     if near:
         lines.append(Line("Mailboxes near quota", str(near), Link("Open", "/ui/mailboxes#quota"), "warning"))
+    if _rspamd_failed(tiles):
+        lines.append(Line("Rspamd down", "Yes", Link("Open", _SERVICES.href), "danger"))
     failed = _failed_checks(readiness, simulated=simulated)
     if failed:
         lines.append(Line("Failed checks", str(len(failed)), tone="danger"))
@@ -332,9 +380,9 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
 
 
 def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
-    value = _value(tiles, "mailboxes") if _allowed(tiles, "mailboxes") else None
-    quota_text, near = _quota_counts(tiles)
-    quality = DataQuality.UNKNOWN if value is None else DataQuality.PARTIAL if near is None else DataQuality.VERIFIED
+    value = _allowed_value(tiles, "mailboxes")
+    quota_text, _, complete = _quota_counts(tiles)
+    quality = DataQuality.UNKNOWN if value is None else DataQuality.VERIFIED if complete else DataQuality.PARTIAL
     return Card(
         "mailboxes",
         "Mailboxes",
@@ -348,23 +396,25 @@ def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
     )
 
 
-def _gaps(tiles: Mapping[str, TileView], traffic: TrafficSummary | None) -> tuple[Gap, ...]:
+def _gaps(tiles: Mapping[str, TileView], traffic: TrafficSummary | None, *, state: OperatingState) -> tuple[Gap, ...]:
     gaps: list[Gap] = []
-    if _services(tiles)[0] is None:
-        gaps.append(Gap("services", "Service status not verified yet", _SERVICES))
-    queue = _value(tiles, "queue") if _allowed(tiles, "queue") else None
+    if _services(tiles) is None:
+        gaps.append(Gap("services", "Service status: Unreadable", _SERVICES))
+    elif state is OperatingState.PARTIALLY_VERIFIED:
+        gaps.append(Gap("services", "Core checks: not all confirmed by a current check", _SERVICES))
+    queue = _allowed_value(tiles, "queue")
     if queue is None or queue.get("total") is None:
         gaps.append(Gap("queue", "Mail queue could not be read", Link("Open mail queue", "/ui/queue")))
     if traffic is None or traffic.inbound is None:
-        gaps.append(Gap("traffic", "Traffic data not yet verified", Link("Open system status", "/ui/system")))
-    quota_text, _ = _quota_counts(tiles)
-    if quota_text == "Not configured":
-        gaps.append(Gap("quota", "Quota access not configured", Link("Open quota details", "/ui/mailboxes#quota")))
-    elif quota_text in ("Unreadable", "Partly unreadable"):
-        gaps.append(Gap("quota", "Quota data could not be read", Link("Open quota details", "/ui/mailboxes#quota")))
-    spam = _value(tiles, "spam-rate") if _allowed(tiles, "spam-rate") else None
+        label = _kind_label(tiles.get("traffic-24h"), allow_unreadable=False)
+        gaps.append(Gap("traffic", f"Mail traffic: {label}", Link("Open system status", "/ui/system")))
+    quota_text, _, complete = _quota_counts(tiles)
+    if not complete:
+        gaps.append(Gap("quota", f"Quota usage: {quota_text}", Link("Open quota details", "/ui/mailboxes#quota")))
+    spam = _allowed_value(tiles, "spam-rate")
     if spam is None or spam.get("rate") is None:
-        gaps.append(Gap("spam", "Spam statistics not available yet", Link("Open anti-spam", "/ui/antispam")))
+        label = _kind_label(tiles.get("spam-rate"), allow_unreadable=False)
+        gaps.append(Gap("spam", f"Spam statistics: {label}", Link("Open anti-spam", "/ui/antispam")))
     return tuple(gaps)
 
 
@@ -380,7 +430,7 @@ def build_overview(
     return Overview(
         state=state,
         label=STATE_LABELS[state],
-        summary=_STATE_SUMMARIES[state],
+        summary=_STATE_SUMMARIES[state] + (_RSPAMD_DOWN if _rspamd_failed(tiles) else ""),
         production=_production(readiness),
         action=_action(state, readiness, tiles),
         checked_at=times.page_updated,
@@ -391,5 +441,5 @@ def build_overview(
             _issues_card(tiles, readiness, simulated=simulated),
             _mailbox_card(tiles),
         ),
-        gaps=_gaps(tiles, traffic),
+        gaps=_gaps(tiles, traffic, state=state),
     )

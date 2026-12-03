@@ -5,7 +5,7 @@
 
 // The shared fixture must catch each error class. Each test asserts the count and kind of what was recorded
 // before `diagnostics.drain()` hands the findings over, so an additional unexpected problem fails the test.
-import { expect, test } from "./fixtures.mjs";
+import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
 
 /**
  * Waits for the required problems, asserts that every recorded one is expected and each kind stays within its count, then drains them.
@@ -77,4 +77,57 @@ test("a declared negative case is not recorded, a different status still is", as
 test("a declaration needs a concrete URL part", async ({ allow }) => {
 	expect(() => allow.status(404, "")).toThrow("non-empty URL part");
 	expect(() => allow.requestFailure(undefined)).toThrow("non-empty URL part");
+	expect(() => allow.console(REFUSED_STREAM_CONSOLE, "")).toThrow("non-empty URL part");
+	expect(() => allow.console("can\u2019t establish", "/ui/events")).toThrow("must be a RegExp");
+});
+test("the refused-stream console allowance hides only that message inside its window", async ({ page, allow, diagnostics }) => {
+	const origin = new URL(page.url()).origin;
+	const refused = (path) => `[JavaScript Error: "Firefox can\u2019t establish a connection to the server at ${origin}${path}." {file: "${origin}/static/js/live.js" line: 168}]`;
+	const log = (text) => page.evaluate((message) => console.error(message), text);
+	await log(refused("/ui/events"));
+	await expectRecorded(diagnostics, [[/^console: \[JavaScript Error: "Firefox can\u2019t establish .*\/ui\/events\." /]]);
+	const window = allow.console(REFUSED_STREAM_CONSOLE, "/ui/events");
+	await page.route("**/provoked-5xx", (route) => route.fulfill({ status: 500, body: "down" }));
+	await page.route("**/provoked-failure", (route) => route.abort());
+	await log(refused("/ui/events"));
+	await log(refused("/ui/logs/tail"));
+	await log("provoked console error");
+	await page.evaluate(() => Promise.all([fetch("/provoked-5xx"), fetch("/provoked-failure").catch(() => undefined)]));
+	await expectRecorded(diagnostics, [
+		[/^console: \[JavaScript Error: "Firefox can\u2019t establish .*\/ui\/logs\/tail\." /],
+		[/^console: provoked console error$/],
+		[/^http 500: GET \S+\/provoked-5xx$/],
+		[/^request failed: GET \S+\/provoked-failure \(/],
+	]);
+	window.end();
+	await log(refused("/ui/events"));
+	await expectRecorded(diagnostics, [[/^console: \[JavaScript Error: "Firefox can\u2019t establish .*\/ui\/events\." /]]);
+});
+test("a live-tail fetch aborted by a navigation is not recorded, any other failure at its path still is", async ({ page, diagnostics }) => {
+	const failures = [];
+	page.on("requestfailed", (request) => failures.push(request.url()));
+	await page.route("**/ui/logs/tail?probe=hang", () => {});
+	await page.route("**/ui/logs/tail?probe=error", (route) => route.fulfill({ status: 500, body: "down" }));
+	await page.route("**/ui/logs/tail?probe=timeout", (route) => route.abort("timedout"));
+	await page.evaluate(() => {
+		for (const probe of ["error", "timeout"]) fetch(`/ui/logs/tail?probe=${probe}`).catch(() => undefined);
+	});
+	await expectRecorded(diagnostics, [[/^http 500: GET \S+\/ui\/logs\/tail\?probe=error$/], [/^request failed: GET \S+\/ui\/logs\/tail\?probe=timeout \(/]]);
+	await page.evaluate(() => {
+		fetch("/ui/logs/tail?probe=hang").catch(() => undefined);
+	});
+	await page.goto("/ui/login");
+	await expect.poll(() => failures.filter((url) => url.endsWith("probe=hang")).length).toBe(1);
+	expect(diagnostics.pending).toEqual([]);
+	expect(diagnostics.problems).toEqual([]);
+});
+test("a live-tail fetch aborted without any navigation is still reported", async ({ page, diagnostics }) => {
+	await page.route("**/ui/logs/tail?probe=abort", (route) => route.abort("aborted"));
+	await page.evaluate(() => fetch("/ui/logs/tail?probe=abort").catch(() => undefined));
+	// An engine reports the injected abort as a plain failure at once or as an abort that waits for a navigation until teardown.
+	await expect.poll(() => diagnostics.pending.length + diagnostics.problems.length).toBe(1);
+	const reported = [...diagnostics.pending.map((entry) => entry.problem), ...diagnostics.problems];
+	expect(reported[0]).toMatch(/^request failed: GET \S+\/ui\/logs\/tail\?probe=abort \(/);
+	diagnostics.pending.splice(0);
+	diagnostics.drain();
 });

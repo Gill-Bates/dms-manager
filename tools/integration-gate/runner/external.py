@@ -69,8 +69,10 @@ def _settle_unresolved(ctx: Context) -> None:
 
 def external_action(ctx: Context, action: str) -> bool:
     """Ask run.sh for one of its fixed actions and return whether it succeeded.
+
     Returns:
         True for an explicit ok, False for an explicit failure of the action itself.
+
     Raises:
         ExternalUnknownActionError: run.sh does not know the action.
         ExternalUnresolvedError: an earlier action is still unanswered after a timeout.

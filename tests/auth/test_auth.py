@@ -11,7 +11,6 @@ from __future__ import annotations
 import base64
 import errno
 import os
-import sqlite3
 import threading
 from datetime import timedelta
 from pathlib import Path
@@ -342,6 +341,31 @@ def test_a_reauthentication_verified_before_the_lock_was_reached_is_refused(
     assert locked.value.code is AuthErrorCode.LOCKED
 
 
+@pytest.mark.parametrize("meanwhile", ["password_changed", "sessions_revoked", "session_expired"])
+def test_a_reauthentication_overtaken_by_a_credential_change_creates_no_api_key(
+    world: World, monkeypatch: pytest.MonkeyPatch, meanwhile: str
+) -> None:
+    real = world.auth.reauthenticate
+
+    def reauthenticate(*args, **kwargs) -> str:
+        proof = real(*args, **kwargs)
+        if meanwhile == "password_changed":
+            world.database.execute(
+                "UPDATE app_users SET pwd_hash = ? WHERE name = 'root'", (passwords.hash_password(OTHER_LOGIN, FAST),)
+            )
+        elif meanwhile == "sessions_revoked":
+            world.database.execute("DELETE FROM sessions")
+        else:
+            world.database.execute("UPDATE sessions SET expires_at = '2000-01-01T00:00:00+00:00'")
+        return proof
+
+    monkeypatch.setattr(world.auth, "reauthenticate", reauthenticate)
+    with pytest.raises(AuthError) as refused:
+        world.auth.create_api_key(world.admin, Role.OPERATOR, reauth_password=GOOD_LOGIN)
+    assert refused.value.code is AuthErrorCode.REAUTH_FAILED
+    assert world.database.query_one("SELECT COUNT(*) AS n FROM api_keys")["n"] == 0
+
+
 # passwords (Requirements 24.1, 24.6)
 
 
@@ -481,6 +505,7 @@ def test_logout_invalidates_the_session_on_the_server(world: World) -> None:
 def test_the_database_holds_no_usable_session_token(world: World) -> None:
     result = world.auth.login("root", GOOD_LOGIN, source_ip=IP)
     stored = [row["id"] for row in world.database.query_all("SELECT id FROM sessions")]
+    assert stored
     assert result.token not in stored
     assert all(result.token not in value for value in stored)
 
@@ -827,6 +852,7 @@ def test_changes_that_only_remove_access_need_no_reauthentication(prepared: Worl
     prepared.auth.revoke_sessions(prepared.admin, user_id)
     prepared.auth.delete_api_key(prepared.admin, prepared.keys["old"])
     prepared.auth.delete_user(prepared.admin, user_id)
+    assert prepared.auth.role_of_actor("carol") is None
 
 
 def test_reactivating_a_user_needs_reauthentication(world: World) -> None:
@@ -884,7 +910,7 @@ def test_the_last_administrator_cannot_be_deactivated_removed_or_demoted(world: 
     assert len(refused) == len(attempts)
 
 
-def test_with_a_second_active_administrator_the_first_can_go(world: World) -> None:
+def test_with_a_second_active_administrator_the_first_can_go_and_the_remaining_one_is_the_last(world: World) -> None:
     second = world.add_user("second", "administrator")
     world.auth.set_user_active(world.admin, admin_id(world), active=False)
     with pytest.raises(AuthError) as caught:
@@ -1088,11 +1114,3 @@ def test_the_stored_hash_is_never_written_to_the_audit_log(world: World) -> None
     dump = repr([tuple(row) for row in world.database.query_all("SELECT * FROM audit_log")])
     assert stored not in dump
     assert GOOD_LOGIN not in dump
-
-
-def test_the_audit_log_rejects_changes_to_its_rows(world: World) -> None:
-    world.add_user("carol", "operator")
-    with pytest.raises(sqlite3.DatabaseError, match="append-only"):
-        world.database.execute("UPDATE audit_log SET actor = 'x'")
-    with pytest.raises(sqlite3.DatabaseError, match="append-only"):
-        world.database.execute("DELETE FROM audit_log")

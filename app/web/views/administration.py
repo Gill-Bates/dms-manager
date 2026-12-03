@@ -16,7 +16,7 @@ from fastapi.responses import HTMLResponse
 
 from app.audit.service import AuditFilter
 from app.auth.roles import CONFIGURABLE_ROLES, Role
-from app.web.support import Ctx, FormValues, attempt, first, fragment, page, raw_value, read_view
+from app.web.support import Ctx, FormValues, as_toast, attempt, first, fragment, page, raw_value, read_view
 from app.web.text import display_text
 
 router = APIRouter()
@@ -46,7 +46,8 @@ def _context(ctx: Ctx) -> dict[str, Any]:
 
 
 def _answer(ctx: Ctx, work: Callable[[], str], title: str) -> HTMLResponse:
-    return fragment(ctx, BODY, attempt(work, title), **_context(ctx))
+    notice = attempt(work, title)
+    return fragment(ctx, BODY, notice, toast=as_toast(notice), **_context(ctx))
 
 
 @router.get("/administration")

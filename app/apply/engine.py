@@ -59,6 +59,7 @@ from app.apply.deployment_export import (
     export_settings,
 )
 from app.apply.model import (
+    CODE_EMPTY,
     STEP_DONE,
     STEP_FAILED,
     STEP_NOT_RUN,
@@ -266,14 +267,27 @@ class ApplyEngine:
         record = self._load(change_set_id)
         if record["status"] not in {STATUS_STAGED, STATUS_IN_REVIEW}:
             raise self._refused(actor, "apply.prepare", change_set_id, "status_conflict", record["status"])
+        if not self._change_sets.items(change_set_id):
+            self._audit.record(self._event(actor, "apply.prepare", "rejected", change_set_id))
+            return ReviewPackage(
+                change_set=self._staging.get_change_set(actor, change_set_id),
+                ready=False,
+                plan=None,
+                preflight=PreflightResult(
+                    ok=False,
+                    findings=[Finding(code=CODE_EMPTY, message="the change set contains no change")],
+                    apply_classes=[],
+                ),
+            )
         assessment = self._assess(change_set_id, actor)
         ready = assessment.plan is not None
+        moved = (ready and record["status"] == STATUS_STAGED) or (not ready and record["status"] == STATUS_IN_REVIEW)
         with self._db.transaction():
-            if ready and record["status"] == STATUS_STAGED:
-                self._set_status(change_set_id, STATUS_IN_REVIEW)
-            elif not ready and record["status"] == STATUS_IN_REVIEW:
-                self._set_status(change_set_id, STATUS_STAGED)
-            self._audit.record(self._event(actor, "apply.prepare", "bereit" if ready else "abgewiesen", change_set_id))
+            if moved:
+                self._set_status(change_set_id, STATUS_IN_REVIEW if ready else STATUS_STAGED)
+            self._audit.record(self._event(actor, "apply.prepare", "ready" if ready else "rejected", change_set_id))
+        if moved:
+            self._options.progress()
         return ReviewPackage(
             change_set=self._staging.get_change_set(actor, change_set_id),
             ready=ready,
@@ -296,7 +310,7 @@ class ApplyEngine:
                 record = self._recheck(actor, "apply.confirm", change_set_id, {STATUS_IN_REVIEW})
                 return self._apply_locked(actor, record, confirmation, run_id)
             except ApplyError, PermissionDeniedError:
-                self._release(run_id, RUN_FINISHED, "abgewiesen")
+                self._release(run_id, RUN_FINISHED, "rejected")
                 raise
             except BaseException:
                 self._release_after_writers(run_id, RUN_INTERRUPTED, "unexpected error")
@@ -714,7 +728,7 @@ class ApplyEngine:
             self._store_snapshot(change_set_id, before)
             self._set_status(change_set_id, STATUS_APPLYING, journal_id=journal_id)
             self._runs.set_plan(run_id, plan.plan_id, plan.model_dump(mode="json"))
-            self._log_raw(_Ref(journal_id, change_set_id), "begin", "konfigurations_snapshot", "erstellt")
+            self._log_raw(_Ref(journal_id, change_set_id), "begin", "configuration_snapshot", "created")
             if backup_name is not None:
                 self._log_raw(_Ref(journal_id, change_set_id), "backup", "management_backup", backup_name)
             self._audit.record(
@@ -786,7 +800,7 @@ class ApplyEngine:
             return StepOutcome(index=step.index, operation=step.operation, status=STEP_FAILED, message=message)
         executed, detail, data, timed_out = self._call(step, change_set_id, run.plan.plan_id, items)
         if timed_out and not self._adapter.wait_for_writers(self._options.handler_end_wait):
-            run.in_doubt = f"Schritt {step.index} ({step.operation})"
+            run.in_doubt = f"step {step.index} ({step.operation})"
         try:
             self._log_raw(
                 _Ref(run.journal_id, change_set_id),
@@ -979,7 +993,7 @@ class ApplyEngine:
         )
         try:
             with self._db.transaction():
-                self._log_raw(_Ref(run.journal_id, change_set_id), "hold", "apply_lock", "operation_laeuft_noch")
+                self._log_raw(_Ref(run.journal_id, change_set_id), "hold", "apply_lock", "operation_still_running")
                 self._change_sets.set_status(change_set_id, STATUS_APPLYING, result=message)
                 self._audit.record(self._event(actor, "apply.in_doubt", str(run.in_doubt), change_set_id))
         except _STORE_ERRORS:
@@ -1082,7 +1096,7 @@ class ApplyEngine:
         )
         status = STATUS_PARTIAL if executed else STATUS_FAILED
         try:
-            self._change_sets.set_status(change_set_id, status, result=f"unterbrochen: {message}")
+            self._change_sets.set_status(change_set_id, status, result=f"interrupted: {message}")
             self._runs.finish(run.run_id, RUN_INTERRUPTED, message)
         except sqlite3.Error:
             logger.exception("the interrupted apply could not be recorded; the next start will recover it")
@@ -1092,7 +1106,7 @@ class ApplyEngine:
             journal_id=run.journal_id,
             steps=outcomes,
             reconciliation_offer=True,
-            message=f"unterbrochen, neu abzugleichen: {message}",
+            message=f"interrupted, reconciliation needed: {message}",
             run_id=run.run_id,
         )
 
@@ -1104,9 +1118,7 @@ class ApplyEngine:
         if run["kind"] != KIND_APPLY or plan is None or record["status"] not in _RUNNING_STATES:
             with self._db.transaction():
                 self._runs.finish(int(run["id"]), RUN_INTERRUPTED, reason)
-                self._audit.record(
-                    self._event(SYSTEM_ACTOR, "apply.recovery", f"unterbrochen: {reason}", change_set_id)
-                )
+                self._audit.record(self._event(SYSTEM_ACTOR, "apply.recovery", f"interrupted: {reason}", change_set_id))
             return
         journal_id = record["journal_id"] or ""
         entries = self._run_entries(change_set_id, journal_id)
@@ -1349,7 +1361,7 @@ class ApplyEngine:
             raise
 
     def _refused(self, actor: Actor, action: str, change_set_id: int, code: str, detail: str) -> ApplyError:
-        self._audit.record(self._event(actor, action, f"abgewiesen: {code}", change_set_id))
+        self._audit.record(self._event(actor, action, f"rejected: {code}", change_set_id))
         return ApplyError(code, f"{code}: {detail}")
 
     @staticmethod
@@ -1426,7 +1438,7 @@ class ApplyEngine:
                 actor, "apply.confirm", change_set_id, "management_backup_failed", type(error).__name__
             ) from error
         path = getattr(result, "path", None)
-        return getattr(path, "name", "erstellt")
+        return getattr(path, "name", "created")
 
     def _store_snapshot(self, change_set_id: int, state: ActualState) -> None:
         """The configuration snapshot of the affected configuration; secrets are not part of it (Requirement 43.10)."""
@@ -1473,9 +1485,9 @@ class ApplyEngine:
                 run_id = self._runs.start(
                     self._options.instance, change_set_id, kind=kind, plan_id=plan_id, confirmer=actor.name
                 )
-                self._audit.record(self._event(actor, "apply.lock", "erworben", change_set_id))
+                self._audit.record(self._event(actor, "apply.lock", "acquired", change_set_id))
         except ApplyRunBusyError:
-            self._audit.record(self._event(actor, "apply.lock", "abgewiesen: apply_busy", change_set_id))
+            self._audit.record(self._event(actor, "apply.lock", "rejected: apply_busy", change_set_id))
             raise ApplyBusyError from None
         return run_id
 

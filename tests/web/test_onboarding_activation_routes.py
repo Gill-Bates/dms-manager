@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from typing import TYPE_CHECKING
@@ -16,10 +18,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.auth.roles import Role
+from app.container import create_starting_point
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
-from app.services.onboarding_activation import ActivationOptions, ActivationService
+from app.services.drift import PERMISSION_DECIDE
+from app.services.onboarding_activation import ACTIVATION_EVENT, ActivationOptions, ActivationService
 from app.services.onboarding_progress import LOGIN_PROMPT
 from app.services.onboarding_verification import DeploymentObservation, ProbeError, ProbeTarget
+from app.services.ports import Actor, PermissionDeniedError
 from app.services.tls_probe import CertificateInfo
 from tests.api.support import LOGIN, ORIGIN, ApiWorld, build_world
 from tests.web.test_onboarding import POSTMASTER_CREDENTIAL, SETUP, attach, to_step
@@ -33,6 +38,19 @@ ACTIVATE = f"{SETUP}/activate"
 PROGRESS = f"{SETUP}/activation/progress"
 RETRY = f"{SETUP}/activation/retry"
 LOGIN_CHECK = f"{SETUP}/activation/postmaster-login"
+WRONG_CREDENTIAL = "Not-The-Postmaster-1!"
+
+
+def monitored(browser: Browser) -> Response:
+    """One activation monitor step, then the read-only progress the page loads on the event-stream hint."""
+    activation = browser.world.services.activation
+    assert activation is not None
+    activation.advance()
+    return browser.get(PROGRESS)
+
+
+def _toast(answer: Response) -> dict[str, str]:
+    return json.loads(answer.headers["HX-Trigger"])["dms-toast"]
 
 
 @pytest.fixture
@@ -87,6 +105,89 @@ def test_after_the_primary_action_the_page_is_the_guided_progress(world: ApiWorl
         assert "data-activate>" not in page
         for abolished in ("reported_applied", "activate-dms", "I ran the activation command", "Restore previous"):
             assert abolished not in page
+    full = browser.get(SETUP).text
+    assert 'id="readiness"' in full
+    assert "Production readiness: " in full
+    assert 'data-readiness-code="tls"' in full
+    assert 'data-readiness-code="dns"' in full
+    assert 'id="readiness"' not in browser.get(f"{SETUP}/step").text
+
+
+def _hints(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    emitted: list[str] = []
+    monkeypatch.setattr(world.services.notifications, "emit", lambda *names: emitted.extend(names))
+    return emitted
+
+
+def test_the_readiness_block_is_on_the_setup_page_in_the_first_start_state_and_apart_from_the_setup_checks(
+    world: ApiWorld,
+) -> None:
+    browser = Browser(world)
+    full = browser.get(SETUP).text
+    assert "data-activation-panel" not in full
+    assert 'id="readiness"' in full
+    assert "Production readiness: " in full
+    assert 'data-readiness-code="tls"' in full
+    assert 'data-readiness-code="dns"' in full
+    assert "Not production ready" in full
+    assert 'id="readiness"' not in browser.get(f"{SETUP}/step").text
+
+
+def test_activating_announces_one_hint_and_a_repeated_activation_announces_nothing(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    emitted = _hints(world, monkeypatch)
+    browser = at_summary(world)
+    assert browser.post(ACTIVATE).status_code == HTTPStatus.OK
+    assert emitted == [ACTIVATION_EVENT]
+    emitted.clear()
+    assert browser.post(ACTIVATE).status_code == HTTPStatus.OK
+    assert emitted == []
+
+
+def test_a_refused_activation_post_announces_nothing(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    emitted = _hints(world, monkeypatch)
+    early = Browser(world)
+    assert early.get(SETUP).status_code == HTTPStatus.OK
+    assert early.post(ACTIVATE).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert early.post(RETRY).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert early.post(LOGIN_CHECK, postmaster_password=WRONG_CREDENTIAL).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    operator = Browser(world, "operator")
+    for route in (ACTIVATE, RETRY):
+        assert operator.post(route).status_code == HTTPStatus.FORBIDDEN
+    refused = operator.post(LOGIN_CHECK, postmaster_password=WRONG_CREDENTIAL)
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert emitted == []
+
+
+def test_a_retry_announces_a_hint_only_when_it_changes_what_is_shown(
+    restarted_world: tuple[ApiWorld, WebProbe, Browser], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, browser = restarted_world
+    emitted = _hints(world, monkeypatch)
+    assert browser.post(RETRY).status_code == HTTPStatus.OK
+    assert emitted == [ACTIVATION_EVENT]
+    emitted.clear()
+    assert browser.post(RETRY).status_code == HTTPStatus.OK
+    assert emitted == []
+
+
+def test_a_login_check_announces_a_hint_only_for_a_visible_change(
+    restarted_world: tuple[ApiWorld, WebProbe, Browser], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, browser = restarted_world
+    emitted = _hints(world, monkeypatch)
+    wrong = browser.post(LOGIN_CHECK, postmaster_password=WRONG_CREDENTIAL)
+    assert wrong.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    emitted.clear()
+    again = browser.post(LOGIN_CHECK, postmaster_password=WRONG_CREDENTIAL)
+    assert again.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert emitted == []
+    assert browser.post(LOGIN_CHECK, postmaster_password=POSTMASTER_CREDENTIAL).status_code == HTTPStatus.OK
+    assert emitted.count(ACTIVATION_EVENT) == 1
+    emitted.clear()
+    browser.post(LOGIN_CHECK, postmaster_password=POSTMASTER_CREDENTIAL)
+    assert ACTIVATION_EVENT not in emitted
 
 
 def test_a_failed_write_keeps_the_progress_page_with_a_retry(world: ApiWorld, tmp_path: Path) -> None:
@@ -107,7 +208,8 @@ def test_a_take_over_replaces_the_session_of_the_other_administrator(world: ApiW
     assert "already in progress" in other.get(SETUP).text
     taken = other.post(f"{SETUP}/take-over")
     assert taken.status_code == HTTPStatus.OK
-    assert 'name="hostname"' in taken.text or "Step" in taken.text
+    assert "Step 1 of 6" in taken.text
+    assert 'name="hostname"' in taken.text
 
 
 # Sensitive setup routes keep session, CSRF, origin, role and API-key restrictions without a password prompt.
@@ -178,7 +280,8 @@ def test_a_role_without_the_rights_is_refused_on_every_sensitive_route(
     world.services.database.execute("UPDATE app_users SET role = ? WHERE name = 'operator'", (role,))
     answer = Browser(world, "operator").post(route, confirm_review="1")
     assert answer.status_code == (HTTPStatus.FORBIDDEN if route in JSON_ROUTES else HTTPStatus.UNPROCESSABLE_ENTITY)
-    assert "Not authorized" in answer.text or route in JSON_ROUTES
+    if route not in JSON_ROUTES:
+        assert _toast(answer)["title"] == "Not authorized"
     _nothing_happened(world, tmp_path, answer)
 
 
@@ -214,7 +317,7 @@ def test_the_primary_action_writes_the_files_and_reports_the_ordered_checklist(w
     assert body["mail_server_running"] is False
     assert body["production_ready"] is False
     assert (tmp_path / "start" / "POSTMASTER_ADDRESS").is_file()
-    polled = browser.get(PROGRESS)
+    polled = monitored(browser)
     assert polled.status_code == HTTPStatus.OK
     assert polled.json()["finished"] is False
     assert polled.headers["cache-control"] == "no-store"
@@ -237,7 +340,7 @@ def test_a_failed_write_is_reported_and_retried_through_the_routes(world: ApiWor
     refused = browser.post(ACTIVATE)
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert refused.json()["error"]["value"] == str(tmp_path)
-    failed = browser.get(PROGRESS).json()
+    failed = monitored(browser).json()
     assert failed["items"][0]["state"] == "failed"
     assert failed["phase"] == "action_required"
     assert failed["error"]["item"] == "configuration_written"
@@ -248,7 +351,7 @@ def test_a_failed_write_is_reported_and_retried_through_the_routes(world: ApiWor
 
 def test_the_progress_routes_need_the_rights(world: ApiWorld) -> None:
     to_step(Browser(world), "summary")
-    assert Browser(world, "operator").get(PROGRESS).status_code == HTTPStatus.FORBIDDEN
+    assert monitored(Browser(world, "operator")).status_code == HTTPStatus.FORBIDDEN
     assert Browser(world, "operator").post(ACTIVATE).status_code == HTTPStatus.FORBIDDEN
 
 
@@ -266,7 +369,6 @@ def test_the_sensitive_setup_routes_need_a_session_and_no_password_confirmation(
 
 # --- restart with the postmaster password lost -------------------------------------------------------------------
 DIGEST = "sha256:" + "d" * 64
-TYPED = "Typed-again-Pm-Passw0rd"
 
 
 def database_bytes(world: ApiWorld, directory: Path) -> bytes:
@@ -281,8 +383,10 @@ class WebProbe:
 
     def __init__(self) -> None:
         self.mode = "up"
+        self.calls = 0
 
     def __call__(self, target: ProbeTarget) -> DeploymentObservation:
+        self.calls += 1
         if self.mode == "error":
             raise ProbeError
         now = datetime.now(UTC)
@@ -292,13 +396,13 @@ class WebProbe:
             "login_accepted": None,
             "wrong_login_rejected": None,
         }
-        if self.mode == "down":
+        down = self.mode == "down"
+        if down:
             pass  # the real probe attempts no login while IMAPS does not answer
         elif target.postmaster_password == POSTMASTER_CREDENTIAL:
             login = {"postmaster_exists": True, "login_accepted": True, "wrong_login_rejected": True}
         elif target.postmaster_password is not None:
             login["login_accepted"] = False
-        down = self.mode == "down"
         return DeploymentObservation(
             running=not down,
             version="17.0.0",
@@ -328,18 +432,17 @@ def restarted_world(tmp_path: Path) -> tuple[ApiWorld, WebProbe, Browser]:
         declared_version="17.0.0",
         declared_digest=DIGEST,
         verification_time=lambda: moment[0],
+        on_verified=lambda actor, address, recorder: create_starting_point(services.drift, actor, address, recorder),
     )
     services.activation = ActivationService(services.database, services.auth, services.audit_log, first, options)
     browser = Browser(built)
     to_step(browser, "summary")
     assert browser.post(ACTIVATE).status_code == HTTPStatus.OK
-    services.activation = ActivationService(
-        services.database, services.auth, services.audit_log, attach(built), options
-    )
+    _restart(built, options)
     probe.mode = "up"
     moment[0] += timedelta(seconds=10)
     # The prompt follows a measurement that proved the server ready, so one poll comes first.
-    assert browser.get(PROGRESS).status_code == HTTPStatus.OK
+    assert monitored(browser).status_code == HTTPStatus.OK
     return built, probe, browser
 
 
@@ -352,7 +455,7 @@ def test_after_a_restart_the_setup_page_asks_for_the_postmaster_password_and_is_
         assert LOGIN_PROMPT in page
         assert 'type="password"' in page
         assert "Verified" not in page
-    progress = browser.get(PROGRESS).json()
+    progress = monitored(browser).json()
     assert progress["login_needed"] is True
     assert progress["finished"] is False
     assert progress["production_ready"] is False
@@ -373,14 +476,17 @@ def test_a_failed_login_check_shows_its_own_state_keeps_the_prompt_and_never_say
     world, probe, browser = restarted_world
     probe.mode = mode
     answer = browser.post(LOGIN_CHECK, postmaster_password=typed)
-    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert title in answer.text
+    # A refusal is an error toast (422); an unreachable or failed check is a warning toast (200), never inline.
+    assert answer.status_code == (HTTPStatus.UNPROCESSABLE_ENTITY if mode == "up" else HTTPStatus.OK)
+    toast = _toast(answer)
+    assert toast["title"] == title
+    assert title not in answer.text
     if mode == "up":
-        assert "Trying again makes sense" in answer.text
+        assert "Trying again makes sense" in toast["text"]
     assert "data-login-prompt" in answer.text
     assert typed not in answer.text
     assert "Verified" not in answer.text
-    assert browser.get(PROGRESS).json()["finished"] is False
+    assert monitored(browser).json()["finished"] is False
     assert typed.encode() not in database_bytes(world, tmp_path)
 
 
@@ -390,10 +496,12 @@ def test_the_correct_password_gives_verified_and_the_prompt_goes_away(
     world, _, browser = restarted_world
     answer = browser.post(LOGIN_CHECK, postmaster_password=POSTMASTER_CREDENTIAL)
     assert answer.status_code == HTTPStatus.OK
-    assert "The postmaster login works" in answer.text
+    toast = _toast(answer)
+    assert (toast["kind"], toast["title"]) == ("success", "Verified")
+    assert "The postmaster login works" not in answer.text
     assert "data-login-prompt" not in answer.text
     assert POSTMASTER_CREDENTIAL not in answer.text
-    assert browser.get(PROGRESS).json()["finished"] is True
+    assert monitored(browser).json()["finished"] is True
     assert "data-login-prompt" not in browser.get(f"{SETUP}/step").text
     assert POSTMASTER_CREDENTIAL.encode() not in database_bytes(world, tmp_path)
 
@@ -403,8 +511,8 @@ def test_the_dashboard_shows_verification_pending_and_links_to_the_setup_page_af
 ) -> None:
     _, _, browser = restarted_world
     page = browser.get("/ui/dashboard").text
-    assert "overview-state-verification-pending" in page
-    assert "overview-state-healthy" not in page
+    assert 'data-overview-state="verification_pending"' in page
+    assert 'data-overview-state="healthy"' not in page
     assert 'href="/ui/setup"' in page
     assert "data-setup-open" not in page
 
@@ -433,7 +541,9 @@ CONTRACT_KEYS = {
 }
 
 
-def _timed_world(tmp_path: Path, mode: str) -> tuple[ApiWorld, WebProbe, Browser, list[datetime], ActivationOptions]:
+def _timed_world(
+    tmp_path: Path, mode: str, *, baseline: bool = False
+) -> tuple[ApiWorld, WebProbe, Browser, list[datetime], ActivationOptions]:
     built = build_world(users={"operator": Role.OPERATOR})
     probe = WebProbe()
     probe.mode = mode
@@ -448,6 +558,13 @@ def _timed_world(tmp_path: Path, mode: str) -> tuple[ApiWorld, WebProbe, Browser
         grace_seconds=float(GRACE),
     )
     services = built.services
+    if baseline:
+        options = replace(
+            options,
+            on_verified=lambda actor, address, recorder: create_starting_point(
+                services.drift, actor, address, recorder
+            ),
+        )
     services.activation = ActivationService(
         services.database, services.auth, services.audit_log, attach(built), options
     )
@@ -467,7 +584,7 @@ def _restart(built: ApiWorld, options: ActivationOptions) -> None:
 def test_a_starting_server_is_one_calm_contract_without_an_error(tmp_path: Path) -> None:
     _, _, browser, moment, _ = _timed_world(tmp_path, "down")
     moment[0] += timedelta(seconds=5)
-    body = browser.get(PROGRESS).json()
+    body = monitored(browser).json()
     assert set(body) == CONTRACT_KEYS
     assert body["phase"] == "checking"
     assert [item["state"] for item in body["items"]] == ["passed", "waiting", "pending", "pending"]
@@ -484,19 +601,19 @@ def test_the_version_changes_only_with_what_the_admin_sees(tmp_path: Path) -> No
     versions = []
     for _ in range(3):
         moment[0] += timedelta(seconds=10)
-        body = browser.get(PROGRESS).json()
+        body = monitored(browser).json()
         versions.append((body["version"], body["window_remaining_seconds"]))
     assert len({version for version, _ in versions}) == 1
     assert len({remaining for _, remaining in versions}) == len(versions)
     probe.mode = "up"
     moment[0] += timedelta(seconds=60)
-    assert browser.get(PROGRESS).json()["version"] != versions[0][0]
+    assert monitored(browser).json()["version"] != versions[0][0]
 
 
 def test_a_timeout_is_one_main_error_and_the_diagnostics_stay_in_the_technical_block(tmp_path: Path) -> None:
     _, _, browser, moment, _ = _timed_world(tmp_path, "down")
     moment[0] += timedelta(seconds=GRACE + 1)
-    body = browser.get(PROGRESS).json()
+    body = monitored(browser).json()
     assert body["phase"] == "action_required"
     assert body["timed_out"] is True
     assert body["retryable"] is True
@@ -516,9 +633,9 @@ def test_a_timeout_is_one_main_error_and_the_diagnostics_stay_in_the_technical_b
 def test_a_reload_during_setup_rebuilds_the_same_progress_from_the_server_state(tmp_path: Path) -> None:
     built, probe, browser, moment, options = _timed_world(tmp_path, "down")
     moment[0] += timedelta(seconds=5)
-    before = browser.get(PROGRESS).json()
+    before = monitored(browser).json()
     _restart(built, options)
-    reloaded = Browser(built).get(PROGRESS).json()
+    reloaded = monitored(Browser(built)).json()
     assert reloaded["items"] == before["items"]
     assert reloaded["version"] == before["version"]
     assert reloaded["phase"] == "checking"
@@ -526,21 +643,150 @@ def test_a_reload_during_setup_rebuilds_the_same_progress_from_the_server_state(
     assert reloaded["window_remaining_seconds"] == before["window_remaining_seconds"]
     probe.mode = "up"
     moment[0] += timedelta(seconds=30)
-    ready = Browser(built).get(PROGRESS).json()
+    ready = monitored(Browser(built)).json()
     assert [item["state"] for item in ready["items"]] == ["passed", "passed", "passed", "action_required"]
     assert ready["phase"] == "action_required"
     assert ready["login_needed"] is True
     assert ready["window_remaining_seconds"] is None
     assert ready["error"] is None
-    again = Browser(built).get(PROGRESS).json()
+    again = monitored(Browser(built)).json()
     assert again["version"] == ready["version"]
+
+
+def test_a_progress_read_with_a_due_measurement_probes_nothing_and_writes_nothing(tmp_path: Path) -> None:
+    world, probe, browser, moment, _ = _timed_world(tmp_path, "down")
+    world.services.activation.advance()
+    probe.mode = "up"
+    moment[0] += timedelta(seconds=60)
+    calls = probe.calls
+    stored = "SELECT key, value FROM settings_values"
+    record, audit = world.rows(stored), world.rows("SELECT * FROM audit_log")
+    for _ in range(3):
+        answer = browser.get(PROGRESS)
+        assert answer.status_code == HTTPStatus.OK
+    assert answer.json()["finished"] is False
+    assert probe.calls == calls
+    assert world.rows(stored) == record
+    assert world.rows("SELECT * FROM audit_log") == audit
+    assert snapshot_rows(world) == []  # neither a starting point nor a baseline
 
 
 def test_the_contract_never_carries_a_password(restarted_world: tuple[ApiWorld, WebProbe, Browser]) -> None:
     _, _, browser = restarted_world
     wrong = browser.post(LOGIN_CHECK, postmaster_password=TYPED)
     assert wrong.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    polled = browser.get(PROGRESS)
+    polled = monitored(browser)
     assert TYPED not in polled.text
     assert POSTMASTER_CREDENTIAL not in polled.text
     assert polled.json()["login_needed"] is True
+
+
+WRONG_TYPED = "wrong-typed-secret"
+
+
+def snapshot_rows(world: ApiWorld) -> list[dict[str, object]]:
+    return world.rows("SELECT origin, actor FROM desired_state_snapshots")
+
+
+def test_a_verified_setup_creates_the_starting_point_and_changes_can_then_be_prepared(
+    restarted_world: tuple[ApiWorld, WebProbe, Browser],
+) -> None:
+    world, _, browser = restarted_world
+    assert snapshot_rows(world) == []
+
+    answer = browser.post(LOGIN_CHECK, postmaster_password=POSTMASTER_CREDENTIAL)
+
+    assert answer.status_code == HTTPStatus.OK
+    assert _toast(answer)["title"] == "Verified"
+    assert snapshot_rows(world) == [{"origin": "bootstrap", "actor": "root"}]
+    audit = world.rows("SELECT result, target FROM audit_log WHERE action = 'drift.bootstrap'")
+    assert audit == [{"result": "success", "target": "onboarding"}]
+    actor = world.services.auth.login("root", LOGIN).principal.actor
+    change_set = world.services.staging.create_change_set(actor)
+    world.services.staging.stage_change(actor, change_set.id, "spam.greylisting.enabled", True)
+    package = world.services.engine.prepare(actor, change_set.id)
+    assert package.preflight is not None
+    assert "not_initialized" not in package.preflight.codes()
+    assert monitored(browser).json()["finished"] is True
+    assert monitored(browser).status_code == HTTPStatus.OK
+    assert snapshot_rows(world) == [{"origin": "bootstrap", "actor": "root"}]  # a read adds no revision
+    assert len(world.rows("SELECT id FROM audit_log WHERE action = 'drift.bootstrap'")) == 1
+
+
+def test_a_setup_that_is_not_verified_creates_no_starting_point(
+    restarted_world: tuple[ApiWorld, WebProbe, Browser],
+) -> None:
+    world, _, browser = restarted_world
+    browser.post(LOGIN_CHECK, postmaster_password=WRONG_TYPED)
+    assert monitored(browser).status_code == HTTPStatus.OK
+    assert snapshot_rows(world) == []
+
+
+def test_foreign_mailboxes_keep_the_starting_point_out_and_the_wizard_answer_unchanged(
+    restarted_world: tuple[ApiWorld, WebProbe, Browser],
+) -> None:
+    world, _, browser = restarted_world
+    world.adapter.state.mailboxes["eve@example.org"] = {"password_hash": "$6$x$y", "quota_bytes": None}
+
+    answer = browser.post(LOGIN_CHECK, postmaster_password=POSTMASTER_CREDENTIAL)
+
+    assert answer.status_code == HTTPStatus.OK
+    assert _toast(answer)["title"] == "Verified"
+    assert snapshot_rows(world) == []
+    assert world.rows("SELECT id FROM audit_log WHERE action LIKE 'drift.bootstrap%'") == []
+    admin = world.services.auth.login("root", LOGIN).principal
+    assert world.services.activation.starting_point_refusal(admin) == "foreign_configuration"
+
+
+def audit_of_baseline(world: ApiWorld) -> list[dict[str, object]]:
+    return world.rows("SELECT actor, result, source_ip FROM audit_log WHERE action = 'drift.bootstrap'")
+
+
+def test_the_automatic_baseline_is_audited_as_the_monitor_and_names_the_authorizing_administrator(
+    tmp_path: Path,
+) -> None:
+    world, _, browser, moment, _ = _timed_world(tmp_path, "up", baseline=True)
+    moment[0] += timedelta(seconds=10)
+    assert monitored(browser).json()["finished"] is True
+    assert snapshot_rows(world) == [{"origin": "bootstrap", "actor": "root"}]
+    assert audit_of_baseline(world) == [
+        {"actor": "system:activation-monitor", "result": "success; authorized by root", "source_ip": None}
+    ]
+    assert len(audit_of_baseline(world)) == 1
+
+
+def test_a_baseline_written_by_an_administrator_action_keeps_the_administrator_attribution(
+    restarted_world: tuple[ApiWorld, WebProbe, Browser],
+) -> None:
+    world, _, browser = restarted_world
+    assert browser.post(LOGIN_CHECK, postmaster_password=POSTMASTER_CREDENTIAL).status_code == HTTPStatus.OK
+    (row,) = audit_of_baseline(world)
+    assert (row["actor"], row["result"]) == ("root", "success")
+
+
+def test_a_missing_baseline_permission_is_refused_traceably_and_shown_as_a_blocker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, _, browser, moment, _ = _timed_world(tmp_path, "up", baseline=True)
+    auth = world.services.auth
+    require = auth.require
+
+    def without_decide(actor: Actor, permission: str) -> None:
+        if permission == PERMISSION_DECIDE:
+            raise PermissionDeniedError(actor.name, permission)
+        require(actor, permission)
+
+    monkeypatch.setattr(auth, "require", without_decide)
+    moment[0] += timedelta(seconds=10)
+    body = monitored(browser).json()
+    assert body["finished"] is True
+    assert body["production_ready"] is False
+    assert any("No starting point was saved" in blocker for blocker in body["production_blockers"])
+    assert snapshot_rows(world) == []
+    assert audit_of_baseline(world) == [
+        {"actor": "system:activation-monitor", "result": "denied; authorized by root", "source_ip": None}
+    ]
+    refusals = world.rows("SELECT actor, result FROM audit_log WHERE action = 'onboarding.activation.starting_point'")
+    assert refusals == [
+        {"actor": "system:activation-monitor", "result": "refused: permission_denied; authorized by root"}
+    ]

@@ -8,6 +8,8 @@
 DEPENDENCIES=(docker python3 setsid mount umount findmnt tar sha256sum)
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../../.." && pwd)"
+# shellcheck source=tools/integration-gate/resolve-digest.sh
+source "$SCRIPT_DIR/../resolve-digest.sh"
 GATE_HOSTNAME="mail.gate-check.org"
 GATE_DOMAIN="gate-check.org"
 START_WAIT=420
@@ -161,7 +163,7 @@ declare -A PROBE_IDS=(
     [send]="mail-send"
     [fetch]="mail-fetch"
 )
-WIZARD_IDS="wizard-finished wizard-mail-server-running wizard-production-readiness-separate"
+WIZARD_IDS="wizard-finished wizard-mail-server-running wizard-production-readiness-separate wizard-dashboard-core-checks wizard-item-configuration_written wizard-item-mail_server_reachable wizard-item-tls_configuration wizard-item-postmaster_authentication"
 PERSISTED_TAGS=(FS-13-restart FS-14-recreate FS-15-compose-up-again FS-16-after-restore Q-09-mail-after-recreate)
 Q_ATTACKS=(unlink rename-over symlink-chain-q symlink-chain-r chmod chown rename-parent)
 # Every result id the stages emit once; emit_report fails when one is missing or repeated.
@@ -176,7 +178,7 @@ function declare_required() {
         FS-18-managed-read-only FS-18-managed-not-writable FS-18-no-docker-access-in-dms FS-19-value-files-bare
         FS-20-manager-hardening FS-20-job-hardening FS-21-existing-data-intact FS-21-installation-recognised
         FS-22-rspamd-statistics
-        Q-01-layout Q-03-quota-change Q-03-quota-file-content Q-04-dms-sees-the-change Q-05-dms-restart
+        Q-01-layout Q-10-reset-for-garbage Q-12-control-recreate Q-03-quota-change Q-03-quota-file-content Q-04-dms-sees-the-change Q-05-dms-restart
         Q-06-manager-restart Q-12-control-plant Q-12-control-effect Q-12-control-restore
         Q-06-manager-restart-update Q-07-dms-recreate Q-07-dms-recreate-quota Q-07-layout-after-recreate
         Q-08-targets-absent-before Q-08-no-write-effect Q-08-no-pending-record
@@ -198,7 +200,8 @@ function declare_required() {
         ids+=("$tag-fetch/mail-fetch" "$tag-start-files-unchanged")
         for id in ${PROBE_IDS[auth]}; do ids+=("$tag-auth/$id"); done
     done
-    ids+=(wizard-finished wizard-mail-server-running wizard-production-readiness-separate)
+    read -r -a wizard_ids <<<"$WIZARD_IDS"
+    ids+=("${wizard_ids[@]}")
     printf '%s\n' "${ids[@]}" >"$REQUIRED_FILE"
 }
 function check() {
@@ -413,9 +416,13 @@ function up_and_wait() {
 }
 # The restore starts from nothing: no managed file, no key, no mail may be left when the archive is unpacked.
 function wiped_data() {
-    [[ -z "$(find "$STACK/mailserver/managed" -mindepth 1 -print -quit)" &&
-        -z "$(find "$STACK/mailserver/mail" -mindepth 1 -print -quit 2>/dev/null)" &&
-        ! -e "$STACK/manager/secrets/session-key" ]]
+    local path entries
+    for path in "$STACK/mailserver/managed" "$STACK/mailserver/config" "$STACK/mailserver/mail" \
+        "$STACK/mailserver/state" "$STACK/mailserver/certs" "$STACK/manager/secrets" "$STACK/manager/data"; do
+        [[ -e "$path" ]] || continue
+        entries="$(find "$path" -mindepth 1 -print -quit 2>/dev/null)" || return 1
+        [[ -z "$entries" ]] || return 1
+    done
 }
 function stage_lifecycle() {
     if [[ -z "${MARKER:-}" ]]; then
@@ -475,6 +482,10 @@ sys.exit(0 if job.get("cap_add") == ["CHOWN"] and job.get("network_mode") == "no
 function dms_exec() {
     mc exec -T mailserver bash -c "$1"
 }
+# True only when the exec worked and the path is absent; a failed exec is not an absent path.
+function dms_path_absent() {
+    [[ "$(dms_exec "if test -e '$1'; then echo present; else echo absent; fi" 2>/dev/null)" == absent ]]
+}
 # Every start value file holds one bare value: no newline, no shell syntax DMS could mistake for more.
 function value_files_bare() {
     python3 - "$STACK/mailserver/managed/start" <<'PY'
@@ -533,7 +544,7 @@ out="$(cat /tmp/docker-mailserver/managed/gate-link 2>&1 >/dev/null)"; [[ "$out"
 EOS
 )"
     else
-        check FS-18-symlink-accepted-risk "default install: a planted link can be read inside the DMS container only (read-only residual risk; the write effect via dovecot-quotas.cf is closed by Q-02/Q-08)" \
+        check FS-18-symlink-accepted-risk "default install: DMS follows planted symlinks; this remains an accepted risk, demonstrated by the Q-12 control" \
             dms_exec "$(cat <<'EOS'
 grep -q '^root:' /tmp/docker-mailserver/managed/gate-link
 EOS
@@ -716,11 +727,11 @@ function control_plant() {
     cp -p "$managed/$QUOTA_FILE" "$WORK/quota.control" &&
         rm -f "$managed/$QUOTA_FILE" &&
         ln -s "$CONTROL_TARGET" "$managed/$QUOTA_FILE" &&
-        ! dms_exec "test -e $CONTROL_TARGET"
+        dms_path_absent "$CONTROL_TARGET"
 }
 function control_effect() {
     if [[ "${DMS_GATE_NOSYMFOLLOW:-0}" == 1 ]]; then
-        ! dms_exec "test -e $CONTROL_TARGET"
+        dms_path_absent "$CONTROL_TARGET"
     else
         dms_exec "test -e $CONTROL_TARGET"
     fi
@@ -730,12 +741,16 @@ function control_restore() {
     dms_exec "rm -f $CONTROL_TARGET" &&
         rm -f "$managed/$QUOTA_FILE" &&
         install -m 0664 -o 0 -g 10001 "$WORK/quota.control" "$managed/$QUOTA_FILE" &&
-        recreate_and_wait mailserver 300 && quota_layout_ok && ! dms_exec "test -e $CONTROL_TARGET"
+        recreate_and_wait mailserver 300 && quota_layout_ok && dms_path_absent "$CONTROL_TARGET"
 }
 function stage_quota_control() {
     check Q-12-control-plant "as host root the quota file was replaced by a dangling link to an absent target" control_plant
-    mc up --detach --no-build --no-deps --force-recreate mailserver >&2
-    wait_healthy mailserver 300 || true
+    if mc up --detach --no-build --no-deps --force-recreate mailserver >&2 && wait_healthy mailserver 300; then
+        record Q-12-control-recreate pass "DMS recreate completed and became healthy with the dangling link"
+    else
+        record Q-12-control-recreate fail "DMS recreate failed or did not become healthy with the dangling link"
+        return 0
+    fi
     check Q-12-control-effect "the recreate created the target in a default install and refused it under nosymfollow" control_effect
     check Q-12-control-restore "the protected regular file is restored, DMS is healthy and the control target is removed" control_restore
 }
@@ -746,7 +761,12 @@ function stage_quota_recovery() {
     check Q-10-manager-restart "the manager restarts with a pending record and a torn quota file" restart_and_wait manager 120
     check Q-10-roll-forward "the restart completed the interrupted write from the record" quota_file_is_rolled_forward
     check Q-10-no-pending-record "no pending record is left after the recovery" no_pending_record
-    restore_quota_file
+    if restore_quota_file; then
+        record Q-10-reset-for-garbage pass "the original quota file was restored before the invalid-record scenario"
+    else
+        record Q-10-reset-for-garbage fail "the original quota file could not be restored before the invalid-record scenario"
+        return 0
+    fi
     plant_crash garbage
     check Q-11-manager-restart "the manager still starts with an unusable record" restart_and_wait manager 120
     check Q-11-file-untouched "an unusable record leaves the torn file exactly as it was" quota_file_is_torn
@@ -841,6 +861,11 @@ for identifier in required:
         checks.append({"id": identifier, "status": "fail", "detail": "required result is missing"})
     elif counts[identifier] > 1:
         checks.append({"id": identifier, "status": "fail", "detail": f"required result reported {counts[identifier]} times"})
+    else:
+        for check in checks:
+            if check["id"] == identifier and check["status"] == "info":
+                check["detail"] = f"required result reported info, only pass counts: {check['detail']}"
+                check["status"] = "fail"
 report = {
     "kind": "first-start-gate",
     "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -860,15 +885,6 @@ report = {
 print(json.dumps(report, indent=2))
 sys.exit(1 if report["summary"]["fail"] else 0)
 PY
-}
-function resolve_digest() {
-    case "$1" in
-    17.0.0) printf 'sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2\n' ;;
-    *)
-        printf "Error: no pinned digest for DMS version '%s'\n" "$1" >&2
-        return 1
-        ;;
-    esac
 }
 function cleanup() {
     local status=$? index keep=0

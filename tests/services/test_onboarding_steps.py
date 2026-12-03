@@ -168,27 +168,22 @@ def test_the_installed_key_never_reaches_the_database_the_audit_or_the_log(
     assert "PRIVATE KEY" not in stored_text(rig) + caplog.text
 
 
-@pytest.mark.parametrize("fault", ["key", "host"])
+@pytest.mark.parametrize("fault", ["key", "host", "expired"])
 def test_a_refused_certificate_installs_nothing(rig: Rig, fault: str) -> None:
     to_tls(rig)
     if fault == "key":
         authority = issue("Test Root CA", ca=True, valid=(VALID_START, timedelta(days=3650)))
         leaf = issue(HOSTNAME, authority, san=HOSTNAME, valid=(VALID_START, timedelta(days=90)))
         data = existing(leaf, authority, key=issue(HOSTNAME, authority, san=HOSTNAME))
+    elif fault == "expired":
+        authority = issue("Test Root CA", ca=True, valid=(VALID_START, timedelta(days=3650)))
+        leaf = issue(HOSTNAME, authority, san=HOSTNAME, valid=(timedelta(days=-100), timedelta(days=-3)))
+        data = existing(leaf, authority)
     else:
         data, _ = supplied(san="other.example.org")
     with pytest.raises(OnboardingError) as caught:
         rig.service.submit_tls(rig.admin, data)
     assert caught.value.code is OnboardingErrorCode.INVALID_INPUT
-    assert not rig.tls.exists()
-
-
-def test_an_expired_certificate_installs_nothing(rig: Rig) -> None:
-    to_tls(rig)
-    authority = issue("Test Root CA", ca=True, valid=(VALID_START, timedelta(days=3650)))
-    leaf = issue(HOSTNAME, authority, san=HOSTNAME, valid=(timedelta(days=-100), timedelta(days=-3)))
-    with pytest.raises(OnboardingError):
-        rig.service.submit_tls(rig.admin, existing(leaf, authority))
     assert not rig.tls.exists()
 
 

@@ -38,13 +38,13 @@ test("the read-only user cannot administer accounts", async ({ page }) => {
 const DASHBOARD_TILES = ["spam-rate", "traffic-24h", "quota-usage"];
 const CARDS = ["system", "mail-flow", "open-issues", "mailboxes"];
 
-test("the read-only user has the dashboard but no write control on the drift view", async ({ page }) => {
+test("the read-only user has the dashboard but no write control on the Changes view", async ({ page }) => {
 	await page.goto("/ui/dashboard");
 	for (const card of CARDS) await expect(page.locator(`#card-${card}`)).toBeVisible();
 	const tiles = page.locator("article[data-tile]");
 	await expect(tiles).toHaveCount(DASHBOARD_TILES.length);
 	expect((await tiles.evaluateAll((nodes) => nodes.map((node) => node.dataset.tile))).sort()).toEqual([...DASHBOARD_TILES].sort());
-	await page.goto("/ui/drift");
-	await expect(page.locator('main [hx-post="/ui/drift/restore"]')).toHaveCount(0);
-	await expect(page.locator("main form#drift-restore, main form#drift-adopt")).toHaveCount(0);
+	await page.goto("/ui/changes");
+	await expect(page.locator('main [hx-post^="/ui/changes/"]')).toHaveCount(0);
+	await expect(page.locator("main form#deviations-adopt, main form#starting-point")).toHaveCount(0);
 });

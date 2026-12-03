@@ -15,7 +15,7 @@ import logging
 from typing import Any
 
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot, QuotaUsageSource
-from app.services.tiles import TileState, TileStatus
+from app.services.tiles import REASON_SIMULATED, TileState, TileStatus
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +23,9 @@ TILE_ID = "quota-usage"
 TOP_N = 10
 WARNING_RATIO = 0.80
 CRITICAL_RATIO = 0.95
-REASON_NO_SOURCE = "The quota source is not connected"
-REASON_UNREADABLE = "Quota data could not be read"
-REASON_NO_DETAIL = "Quota data is not available"
+REASON_NO_SOURCE = "Unavailable: quota access is not configured"
+REASON_UNREADABLE = "Unreadable: quota data could not be read"
+REASON_NO_DETAIL = "Unavailable: quota data has not been read yet"
 _RATIO_DIGITS = 6
 
 LEVEL_OK = "ok"
@@ -88,5 +88,5 @@ def quota_tile(source: QuotaUsageSource | None, *, simulated: bool) -> tuple[Til
     if not snapshot.available:
         return TileStatus(TILE_ID, TileState.UNAVAILABLE, snapshot.reason or REASON_NO_DETAIL), None
     if simulated:
-        return TileStatus(TILE_ID, TileState.SIMULATED, "Sample data from the simulated adapter"), tile_value(snapshot)
+        return TileStatus(TILE_ID, TileState.SIMULATED, REASON_SIMULATED), tile_value(snapshot)
     return TileStatus(TILE_ID, TileState.AVAILABLE, ""), tile_value(snapshot)

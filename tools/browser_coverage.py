@@ -27,7 +27,6 @@ import json
 import re
 import sys
 from collections import Counter
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -71,22 +70,6 @@ class Evidence:
     problems: list[str] = field(default_factory=list)
 
 
-def _walk(suites: Any, inherited: str = "") -> Iterator[tuple[str, dict[str, Any], dict[str, Any]]]:
-    """Yield (file, spec, test) of every test in a JSON report."""
-    for suite in suites if isinstance(suites, list) else []:
-        if not isinstance(suite, dict):
-            continue
-        file = suite["file"] if isinstance(suite.get("file"), str) else inherited
-        for spec in suite.get("specs") or []:
-            if not isinstance(spec, dict):
-                continue
-            spec_file = spec["file"] if isinstance(spec.get("file"), str) else file
-            for test in spec.get("tests") or []:
-                if isinstance(test, dict):
-                    yield spec_file, spec, test
-        yield from _walk(suite.get("suites"), file)
-
-
 def _passed(test: dict[str, Any]) -> bool:
     """A test ran and passed: expected result, expected to pass, and the last attempt passed."""
     results = test.get("results")
@@ -113,7 +96,7 @@ class _Candidate(NamedTuple):
 
 def json_evidence(report: dict[str, Any], job: matrix.Job) -> Evidence:
     evidence = Evidence()
-    for file, spec, test in _walk(report.get("suites")):
+    for file, spec, test in shards.walk_tests(report.get("suites")):
         if test.get("projectName") != job.browser:
             continue
         notes = [

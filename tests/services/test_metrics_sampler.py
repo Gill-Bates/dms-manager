@@ -139,6 +139,29 @@ def test_a_counter_source_that_is_not_simulated_is_never_written():
     assert database.query_all("SELECT * FROM metric_samples") == []
 
 
+@pytest.mark.parametrize("interval", [timedelta(0), timedelta(seconds=-5), timedelta(milliseconds=500)])
+def test_a_sampling_interval_below_one_second_is_rejected(interval):
+    with pytest.raises(ValueError, match="at least one second"):
+        SamplerOptions(interval=interval)
+    assert SamplerOptions().interval == timedelta(minutes=5)
+
+
+def test_a_changed_counter_source_starts_a_new_baseline_without_a_traffic_delta():
+    source = {"name": "simulated", "value": 100}
+
+    def live():
+        return {"scanned": (source["name"], source["value"])}
+
+    database = fresh_database()
+    sampler = MetricsSampler(database, SimulatedDmsAdapter(), lambda: ALL, SamplerOptions(live=live))
+    sampler.sample_once(T0)
+    source.update(name="rspamd", value=100_000)
+    sampler.sample_once(T0 + OPTIONS.interval)
+    second = rows(database)[1]
+    assert second["source"] == "rspamd"
+    assert second["value"] is None
+
+
 def test_purge_keeps_a_sample_exactly_at_the_age_limit_and_removes_older_ones(adapter):
     options = SamplerOptions(retention=timedelta(days=7))
     sampler, database = build(adapter, options=options)
@@ -178,7 +201,7 @@ def test_timeseries_json_marks_gaps_and_the_simulation(adapter):
         "spam.scanned", rows(database), now=datetime(2026, 11, 27, 10, 30, tzinfo=UTC), interval=OPTIONS.interval
     )
     by_ts = {point["ts"]: point for point in payload["points"]}
-    hour_8, hour_9 = (by_ts[datetime(2026, 11, 27, hour, tzinfo=UTC).isoformat()] for hour in (8, 9))
+    hour_8, hour_9 = (by_ts[f"2026-11-27T{hour:02d}:00:00Z"] for hour in (8, 9))
     assert hour_8["gap"] is True
     assert hour_8["value"] is None
     assert hour_8["partial"] == PARTIAL_INTERVALS
@@ -207,7 +230,6 @@ def test_the_background_task_samples_until_it_is_stopped(adapter):
 
 
 def test_the_configured_retention_reaches_the_store_at_the_next_purge_and_invalid_values_are_ignored(adapter, tmp_path):
-
     sampler, database = build(adapter)
     store = MetricStore(tmp_path / "tsdb")
     sampler.attach_store(store)

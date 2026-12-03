@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Restoring a Konfigurations_Snapshot and the external verification permission (Requirement 14.8, 45.11)."""
+"""Restoring a Configuration_Snapshot and the external verification permission (Requirement 14.8, 45.11)."""
 
 from __future__ import annotations
 

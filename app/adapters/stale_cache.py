@@ -105,13 +105,13 @@ class StaleCache[T]:
 class CachedServiceProbe:
     """A service probe answered from the cache; an unread probe reports nothing, which stays unknown."""
 
-    def __init__(self, probe: Callable[[], Mapping[str, str]], *, ttl: float = DEFAULT_TTL_SECONDS) -> None:
-        self._cache: StaleCache[Mapping[str, str]] = StaleCache(probe, ttl=ttl, pending=dict, errors=(Exception,))
+    def __init__(self, probe: Callable[[], Mapping[str, Any]], *, ttl: float = DEFAULT_TTL_SECONDS) -> None:
+        self._cache: StaleCache[Mapping[str, Any]] = StaleCache(probe, ttl=ttl, pending=dict, errors=(Exception,))
 
-    def __call__(self) -> Mapping[str, str]:
+    def __call__(self) -> Mapping[str, Any]:
         return self._cache.get()
 
-    def refresh(self) -> Mapping[str, str]:
+    def refresh(self) -> Mapping[str, Any]:
         return self._cache.refresh()
 
 

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -148,8 +149,6 @@ def test_translation_follows_the_starting_proposal_names() -> None:
     )
     assert adapter.to_dms("spam.learning.auto.enabled", False).value == "0"
     assert adapter.to_dms("services.rspamd.enabled", True).name == "ENABLE_RSPAMD"
-    assert adapter.to_dms("mailbox.a@example.org.quota", 0).value == "0"
-    assert adapter.to_dms("mailbox.a@example.org.quota", 2048).value == "2048B"
     assert STARTING_PROPOSAL_ENV["RSPAMD_LEARN"] == "0"
 
 
@@ -180,9 +179,16 @@ def test_a_deployment_export_changes_the_declared_environment_but_not_the_runnin
     adapter.simulate_recreate()
     running = {v.key: v for v in read(adapter, "read-deployment-state").data}
     assert running["spam.greylisting.enabled"].value is True
-    status = {s.service: s.state for s in read(adapter, "read-service-status").data}
-    assert status["rspamd"] == "active"
-    assert status["opendkim"] == "inactive"
+    status = {s.service: s for s in read(adapter, "read-service-status").data}
+    assert status["rspamd"].state == "active"
+    assert status["rspamd"].role.value == "monitored"
+    assert status["opendkim"].state == "inactive"
+    assert status["opendkim"].observation.value == "disabled"
+    assert status["smtp"].role.value == "core"
+    assert status["smtp"].observation.value == "not_observable"
+    aged = datetime(2026, 1, 1, tzinfo=UTC)
+    adapter.state.service_checked_at = aged
+    assert {s.service: s.checked_at for s in read(adapter, "read-service-status").data}["rspamd"] == aged
 
 
 def test_a_deployment_export_rejects_unmanaged_and_wrongly_classified_settings_and_broken_dependencies() -> None:
@@ -239,3 +245,31 @@ def test_logs_come_from_the_simulated_buffer_and_are_bounded() -> None:
 def test_dkim_status_stays_unknown_in_the_simulation() -> None:
     adapter = SimulatedDmsAdapter()
     assert read(adapter, "read-dkim-status", domain="example.org").data.state.value == "unknown"
+
+
+def test_log_tail_delivers_only_appended_lines_and_bounds_a_burst() -> None:
+    adapter = SimulatedDmsAdapter()
+    adapter.append_log("imap", "old")
+    baseline = read(adapter, "read-log-tail", category="imap").data
+    assert baseline.lines == [] and baseline.position == "1"
+    adapter.append_log("imap", "new one")
+    adapter.append_log("imap", "new two")
+    fresh = read(adapter, "read-log-tail", category="imap", position=baseline.position).data
+    assert fresh.lines == ["new one", "new two"] and not fresh.gap
+    burst = read(adapter, "read-log-tail", category="imap", position=fresh.position, max_lines=1)
+    assert burst.data.lines == [] and not burst.data.gap
+    adapter.append_log("imap", "a")
+    adapter.append_log("imap", "b")
+    bounded = read(adapter, "read-log-tail", category="imap", position=fresh.position, max_lines=1).data
+    assert bounded.lines == ["b"] and bounded.gap
+    adapter.state.logs["imap"] = ["restarted"]
+    restarted = read(adapter, "read-log-tail", category="imap", position=bounded.position).data
+    assert restarted.restarted and restarted.lines == ["restarted"]
+
+
+def test_log_tail_needs_the_operator_role() -> None:
+    adapter = SimulatedDmsAdapter()
+    with pytest.raises(ExecutionNotPermittedError):
+        adapter.run_operation(
+            OperationCall(operation="read-log-tail", parameters={"category": "imap"}, role=Role.READ_ONLY)
+        )

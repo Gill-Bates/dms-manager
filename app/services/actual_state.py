@@ -138,7 +138,10 @@ class ActualStateReader:
         values = dict(base.values)
         discovered, complete = self._discover()
         for key, value in discovered.items():
-            values.setdefault(key, Observed(ObservationState.KNOWN, value, SOURCE_INVENTORY))
+            # A successful inventory reading may fill an Unknown; it never replaces another observation.
+            current = values.get(key)
+            if current is None or current.state is ObservationState.UNKNOWN:
+                values[key] = Observed(ObservationState.KNOWN, value, SOURCE_INVENTORY)
         return ActualState(base.read_at, values, base.simulated, base.complete and complete)
 
     def _channel(self, key: str) -> str | None:
@@ -199,6 +202,7 @@ class ActualStateReader:
         found: dict[str, Any] = {}
         for box in mailboxes:
             found[mailbox_key(box.address, "exists")] = True
+            # A mailbox without a limit has quota 0 by contract (Quota.limit_bytes None means no limit).
             found[mailbox_key(box.address, "quota")] = box.quota.limit_bytes or 0
         for alias in aliases:
             found[alias_key(alias.kind, alias.source)] = list(alias.targets)

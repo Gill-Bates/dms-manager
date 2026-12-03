@@ -9,10 +9,12 @@
 (function initializeLocaleFormat(root) {
 	const DATE_TIME = { dateStyle: "medium", timeStyle: "medium" };
 	const HOUR = { hour: "numeric", minute: "2-digit" };
+	const CLOCK = { hour: "2-digit", minute: "2-digit", second: "2-digit" };
 	const DAY = { day: "numeric", month: "short" };
 	const DAY_HOUR = { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" };
 	function parseUtc(text) {
-		const value = String(text || "").trim();
+		// Engines only guarantee millisecond fractions; audit stamps carry microseconds.
+		const value = String(text || "").trim().replace(/(\.\d{3})\d+/, "$1");
 		const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value);
 		return new Date(hasOffset ? value : `${value.replace(" ", "T")}Z`);
 	}
@@ -25,6 +27,9 @@
 	}
 	function formatHour(value) {
 		return validDate(value)?.toLocaleTimeString(undefined, HOUR) ?? null;
+	}
+	function formatClock(value) {
+		return validDate(value)?.toLocaleTimeString(undefined, CLOCK) ?? null;
 	}
 	function formatDay(value, withHour) {
 		return validDate(value)?.toLocaleString(undefined, withHour ? DAY_HOUR : DAY) ?? null;
@@ -47,6 +52,10 @@
 		}
 		return options;
 	}
+	function formatTime(node) {
+		const value = node.getAttribute("datetime");
+		return node.dataset.tsStyle === "clock" ? formatClock(value) : formatDateTime(value);
+	}
 	/** Formats every unprocessed node below `scope`; an invalid value keeps its fallback text. */
 	function init(scope) {
 		const base = scope || root.document;
@@ -61,7 +70,7 @@
 			if (node.dataset.init) {
 				continue;
 			}
-			const text = node.matches("time") ? formatDateTime(node.getAttribute("datetime")) : formatNumber(node.dataset.number, numberOptions(node));
+			const text = node.matches("time") ? formatTime(node) : formatNumber(node.dataset.number, numberOptions(node));
 			if (text !== null) {
 				node.textContent = text;
 				if (node.matches("time")) {
@@ -71,7 +80,7 @@
 			node.dataset.init = "1";
 		}
 	}
-	root.DmsLocale = { init, formatDateTime, formatHour, formatDay, formatNumber, parseUtc };
+	root.DmsLocale = { init, formatDateTime, formatHour, formatClock, formatDay, formatNumber, parseUtc };
 	const doc = root.document;
 	if (!doc || !doc.addEventListener) {
 		return;

@@ -1,7 +1,7 @@
-# DMS version declaration
+# DMS version
 
-DMS Manager does not read the DMS release from DMS. You declare it, and the manager checks the declaration with
-protocol probes. Without a confirmed version the manager does not write to DMS.
+The DMS release belongs to the manager release. The manager checks it against the running mail server with protocol
+probes. Without a confirmed version the manager does not write to DMS.
 
 ## Where the version comes from
 
@@ -21,7 +21,7 @@ the managed directory are listed in [Environment variables](environment.md#dms-c
   credentials.
 - The result is cached for 15 seconds and then checked again.
 
-## Without a usable declaration
+## Without a confirmed version
 
 | Situation | Effect |
 | --- | --- |

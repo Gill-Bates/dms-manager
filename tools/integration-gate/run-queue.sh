@@ -18,7 +18,7 @@ real queue backlog, reads it through the showq reader (group 106, read-only publ
 network) and checks counts, restart and recreate, missing access and the reader's rights.
 It removes its containers, networks and volumes again, also on SIGINT and SIGTERM.
 
-Supported DMS versions: those pinned in tools/integration-gate/run.sh (17.0.0)
+Supported DMS versions: those pinned in app/adapters/dms_release.json
 Exit codes: 0 all checks passed; 1 a check failed; 2 usage or setup error.
 Local only: never part of GitHub Actions.
 Dependencies: docker with the compose plugin, uv
@@ -37,9 +37,8 @@ function main() {
         printf 'Error: start through tools/run-limited.sh\n' >&2
         exit 2
     fi
-    # The reviewed digest table lives in run.sh; sourcing it does not start the gate.
-    # shellcheck source=tools/integration-gate/run.sh
-    source "$SCRIPT_DIR/run.sh"
+    # shellcheck source=tools/integration-gate/resolve-digest.sh
+    source "$SCRIPT_DIR/resolve-digest.sh"
     digest="$(resolve_digest "$version")" || exit 2
     export DMS_VERSION="$version" DMS_DIGEST="$digest"
     cd "$SCRIPT_DIR/../.." && exec uv run --no-sync python "$SCRIPT_DIR/queue/orchestrate.py"

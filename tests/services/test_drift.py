@@ -24,6 +24,7 @@ from app.auth.roles import Role
 from app.db.sqlite.repositories import MetricSample, MetricSampleRepository
 from app.schemas.domain import AliasKind
 from app.services.drift import CAUSE_UNMANAGED, DriftDependencies, DriftError, DriftOptions, DriftService
+from app.services.onboarding_activation import MONITOR_ACTOR
 from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
 from app.services.staging import StagingError
 from tests.apply.support import FaultyAdapter, World, WorldOptions, build_world
@@ -117,6 +118,135 @@ def test_values_that_cannot_be_observed_stay_marked_unknown_in_the_baseline(worl
     assert "dkim.signing.engine" not in payload["values"]
     package = world.engine.prepare(ADMIN, world.stage({"dkim.signing.engine": "rspamd"}))
     assert not package.ready
+
+
+ONBOARDED = {"anna@example.org", "bob@example.org"}
+
+
+def bootstrap_audit(world: World) -> list[tuple[str, str | None]]:
+    rows = world.database.query_all("SELECT result, target FROM audit_log WHERE action = 'drift.bootstrap'")
+    return [(row["result"], row["target"]) for row in rows]
+
+
+def test_the_starting_point_after_the_onboarding_is_a_bootstrap_snapshot_for_what_the_setup_created(
+    world: World,
+) -> None:
+    before = world.adapter.state.snapshot()
+
+    result = world.drift.initialize_after_onboarding(ADMIN, ONBOARDED)
+
+    assert result is not None
+    (snapshot,) = world.snapshots()
+    assert (snapshot["origin"], snapshot["revision"], snapshot["base_revision"]) == ("bootstrap", 1, None)
+    assert "dkim.signing.engine" in json.loads(snapshot["payload"])["unknown"]  # unobservable stays unknown
+    assert bootstrap_audit(world) == [("success", "onboarding")]
+    assert world.adapter.state.snapshot() == before
+    assert configuration_calls(world.adapter) == []
+
+
+def test_monitor_recording_keeps_the_authorizer_on_the_snapshot_and_names_both_in_audit(world: World) -> None:
+    world.drift.initialize_after_onboarding(ADMIN, ONBOARDED, recorder=MONITOR_ACTOR)
+
+    (snapshot,) = world.snapshots()
+    (audit,) = world.database.query_all(
+        "SELECT actor, result, source_ip FROM audit_log WHERE action = 'drift.bootstrap'"
+    )
+    assert snapshot["actor"] == ADMIN.name
+    assert (audit["actor"], audit["result"], audit["source_ip"]) == (
+        MONITOR_ACTOR,
+        f"success; authorized by {ADMIN.name}",
+        None,
+    )
+
+
+def test_monitor_audit_recorder_does_not_replace_the_authorizer_for_permission_checks(world: World) -> None:
+    actor = Actor("unrecognized-user")
+    with pytest.raises(PermissionDeniedError):
+        world.drift.initialize_after_onboarding(actor, ONBOARDED, recorder=MONITOR_ACTOR)
+
+    (audit,) = world.database.query_all("SELECT actor, result FROM audit_log WHERE action = 'drift.bootstrap'")
+    assert (audit["actor"], audit["result"]) == (
+        MONITOR_ACTOR,
+        f"denied; authorized by {actor.name}",
+    )
+    assert world.snapshots() == []
+
+
+def test_the_starting_point_after_the_onboarding_is_not_created_twice(initialized: World) -> None:
+    calls = len(initialized.adapter.executed)
+    audited = bootstrap_audit(initialized)
+
+    assert initialized.drift.initialize_after_onboarding(ADMIN, ONBOARDED) is None
+
+    assert len(initialized.snapshots()) == 1
+    assert len(initialized.adapter.executed) == calls  # nothing was read
+    assert bootstrap_audit(initialized) == audited
+
+
+def add_mailbox(world: World) -> None:
+    world.adapter.state.mailboxes["eve@example.org"] = {"password_hash": "$6$x$y", "quota_bytes": None}
+
+
+def add_alias(world: World) -> None:
+    world.adapter.state.aliases[(AliasKind.ADDRESS.value, "sales@example.org")] = ["anna@example.org"]
+
+
+def running_apply(world: World) -> None:
+    world.database.execute(
+        "INSERT INTO change_sets (creator, created_at, updated_at, base_revision, status) "
+        "VALUES ('admin', 'x', 'x', NULL, 'applying')"
+    )
+    world.database.execute(
+        "INSERT INTO apply_runs (instance, change_set_id, kind, plan_id, confirmer, state, started_at) "
+        "VALUES ('default', 1, 'apply', 'p', 'admin', 'running', 'x')"
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "arrange"),
+    [
+        ("foreign_configuration", add_mailbox),
+        ("foreign_configuration", add_alias),
+        ("apply_running", running_apply),
+    ],
+)
+def test_an_ineligible_state_adopts_nothing_and_leaves_no_audit_entry(world: World, code: str, arrange: Any) -> None:
+    arrange(world)
+
+    with pytest.raises(DriftError) as caught:
+        world.drift.initialize_after_onboarding(ADMIN, ONBOARDED)
+
+    assert caught.value.code == code
+    assert world.snapshots() == []
+    assert bootstrap_audit(world) == []
+    assert world.database.query_all("SELECT id FROM audit_log WHERE action LIKE 'drift.bootstrap%'") == []
+
+
+def test_an_incomplete_reading_or_an_external_volume_change_blocks_the_starting_point() -> None:
+    faulty = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(faulty)
+    faulty.fail.add("list-mailboxes")
+    with pytest.raises(DriftError) as incomplete:
+        prepared.drift.initialize_after_onboarding(ADMIN, ONBOARDED)
+    assert incomplete.value.code == "actual_incomplete"
+    assert prepared.snapshots() == []
+
+    world = build_world()
+    drift, _ = volume_drift(world, ["a.cf"])
+    with pytest.raises(DriftError) as changed:
+        drift.initialize_after_onboarding(ADMIN, ONBOARDED)
+    assert changed.value.code == "volume_changed"
+    assert world.snapshots() == []
+    assert bootstrap_audit(world) == []
+
+
+def test_the_starting_point_after_the_onboarding_needs_the_reconciliation_permission() -> None:
+    restricted = build_world(options=WorldOptions(users={"operator": Role.OPERATOR}))
+
+    with pytest.raises(PermissionDeniedError):
+        restricted.drift.initialize_after_onboarding(Actor("operator"), ONBOARDED)
+
+    assert restricted.snapshots() == []
 
 
 def test_a_takeover_needs_the_confirmation_of_the_state_that_was_shown(world: World) -> None:
@@ -347,7 +477,7 @@ def test_restore_does_not_leave_a_staged_change_when_its_audit_fails(initialized
     assert initialized.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == EXTERNAL_QUOTA
 
 
-def test_restore_without_a_drift_or_without_the_permission_does_nothing(initialized: World) -> None:
+def test_restore_without_a_drift_is_refused_and_stages_nothing(initialized: World) -> None:
     with pytest.raises(DriftError) as caught:
         initialized.drift.restore_desired_state(ADMIN)
     assert caught.value.code == "nothing_to_restore"
@@ -563,7 +693,7 @@ def test_the_loop_checks_on_the_interval_and_after_a_detected_restart_without_ch
     assert len(initialized.snapshots()) == 1
 
 
-def test_a_failing_round_is_logged_and_the_loop_continues(initialized: World) -> None:
+def test_a_failing_round_is_logged_and_the_loop_continues(initialized: World, caplog: pytest.LogCaptureFixture) -> None:
     service = scheduled(initialized)
     calls: list[int] = []
 
@@ -581,7 +711,9 @@ def test_a_failing_round_is_logged_and_the_loop_continues(initialized: World) ->
 
         await asyncio.wait_for(service.run(stop, restart_detected), timeout=10)
 
-    asyncio.run(scenario())
+    with caplog.at_level("ERROR", logger="app.services.drift"):
+        asyncio.run(scenario())
+    assert "drift check round failed" in caplog.text
     assert recorded_triggers(initialized) == ["start", "restart_or_version_change"]
 
 
@@ -612,8 +744,16 @@ class _VolumeChange:
         self.found = "external"
 
 
-def volume_drift(world: World, names: list[str], audit: Any = None) -> tuple[DriftService, ExternalVolumeAdapter]:
-    adapter = ExternalVolumeAdapter(world.adapter, names)
+class UnreadableVolumeAdapter(ExternalVolumeAdapter):
+    def external_changes(self) -> list[Any]:
+        message = "volume unreadable"
+        raise OSError(message)
+
+
+def volume_drift(
+    world: World, names: list[str], audit: Any = None, adapter_type: type[ExternalVolumeAdapter] = ExternalVolumeAdapter
+) -> tuple[DriftService, ExternalVolumeAdapter]:
+    adapter = adapter_type(world.adapter, names)
     drift = DriftService(
         DriftDependencies(
             world.database,
@@ -673,3 +813,55 @@ def test_adopt_refuses_a_volume_file_changed_after_the_preview(initialized: Worl
 
     assert refused.value.code == "state_changed"
     assert adapter.accepted == []
+
+
+def test_an_unreadable_volume_refuses_the_preview_instead_of_reading_no_change(initialized: World) -> None:
+    drift, _ = volume_drift(initialized, ["a.cf"], adapter_type=UnreadableVolumeAdapter)
+
+    with pytest.raises(DriftError) as refused:
+        drift.preview_baseline(ADMIN)
+
+    assert refused.value.code == "volume_unreadable"
+
+
+def test_an_unreadable_volume_takes_nothing_over_and_audits_the_refusal(initialized: World) -> None:
+    drift, adapter = volume_drift(initialized, ["a.cf"], adapter_type=UnreadableVolumeAdapter)
+    revisions = initialized.database.query_all("SELECT * FROM desired_state_snapshots")
+
+    with pytest.raises(DriftError) as refused:
+        drift.adopt_actual_state(ADMIN, "any-digest")
+
+    assert refused.value.code == "volume_unreadable"
+    assert adapter.accepted == []
+    assert initialized.database.query_all("SELECT * FROM desired_state_snapshots") == revisions
+    refusal = initialized.database.query_all("SELECT result FROM audit_log WHERE action = 'drift.adopt'")
+    assert [row["result"] for row in refusal] == ["rejected: volume_unreadable"]
+
+
+def test_restore_stages_into_the_given_change_set_of_the_same_administrator(initialized: World) -> None:
+    initialized.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = EXTERNAL_QUOTA
+    cart = initialized.staging.create_change_set(ADMIN)
+    initialized.staging.stage_change(ADMIN, cart.id, GREYLISTING, True)
+
+    result = initialized.drift.restore_desired_state(ADMIN, change_set_id=cart.id)
+
+    assert result.change_set_id == cart.id
+    assert len(initialized.database.query_all("SELECT id FROM change_sets")) == 1
+    keys = {row["logical_key"] for row in initialized.database.query_all("SELECT logical_key FROM change_items")}
+    assert keys == {GREYLISTING, QUOTA_ANNA}
+
+
+def test_restore_refuses_a_foreign_or_closed_change_set_and_stages_nothing() -> None:
+    initialized = build_world(options=WorldOptions(users={"other": Role.ADMINISTRATOR}))
+    initialized.initialize()
+    initialized.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = EXTERNAL_QUOTA
+    foreign = initialized.staging.create_change_set(Actor("other"))
+    with pytest.raises(StagingError) as caught:
+        initialized.drift.restore_desired_state(ADMIN, change_set_id=foreign.id)
+    assert caught.value.code == "not_owner"
+    own = initialized.staging.create_change_set(ADMIN)
+    initialized.database.execute("UPDATE change_sets SET status = 'succeeded' WHERE id = ?", (own.id,))
+    with pytest.raises(StagingError) as closed:
+        initialized.drift.restore_desired_state(ADMIN, change_set_id=own.id)
+    assert closed.value.code == "status_conflict"
+    assert initialized.database.query_all("SELECT id FROM change_items") == []

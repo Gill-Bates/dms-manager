@@ -23,10 +23,10 @@ from app.adapters.simulated import SimulatedDmsAdapter
 from app.audit.service import AuditLog
 from app.auth.roles import Role
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import migrate
 from app.db.sqlite.repositories import AuditLogRepository, DesiredStateRepository
-from app.db.sqlite.schema import CHANGE_SET_STATUSES
+from app.db.sqlite.schema import CHANGE_SET_STATUSES, initialize_schema
 from app.services import staging as staging_module
+from app.services.notifications import ChangeNotifications
 from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
 from app.services.staging import (
     CONFLICT_DEPENDENCY,
@@ -45,7 +45,6 @@ from tests.services.doubles import (
     ADMIN,
     AuditThenFail,
     FailingAudit,
-    NoBackup,
     RealSecurity,
     build_staging,
     fresh_database,
@@ -88,7 +87,7 @@ def test_atomic_refusal_does_not_reference_a_reused_change_set_id(
 ) -> None:
     database = Database(tmp_path / "state.db")
     request.addfinalizer(database.close)
-    migrate(database, NoBackup())
+    initialize_schema(database)
     other_database = Database(tmp_path / "state.db", busy_timeout_ms=0)
     request.addfinalizer(other_database.close)
     other = build_staging(other_database, adapter)
@@ -136,41 +135,43 @@ def test_property_3_staging_edit_and_discard_never_change_the_simulated_dms(
     seed_mailboxes(adapter, ["anna@example.org", "bob@example.org"])
     database = fresh_database()
     service = build_staging(database, adapter)
-    before = adapter.state.snapshot()
-    change_set = service.create_change_set(ADMIN)
-    service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
-    assert len(service.get_change_set(ADMIN, change_set.id).items) == 1
-    assert adapter.state.snapshot() == before
-    for step in steps:
-        try:
-            if step == "stage":
-                definition = data.draw(st.sampled_from(STAGEABLE))
-                service.stage_change(
-                    ADMIN, change_set.id, data.draw(keys_for(definition)), data.draw(values_for(definition))
-                )
-            elif step == "edit" and (items := service.get_change_set(ADMIN, change_set.id).items):
-                item = data.draw(st.sampled_from(items))
-                definition, _ = REGISTRY.lookup(item.logical_key)
-                if not definition.sensitive:
-                    service.edit_change(ADMIN, change_set.id, item.id, data.draw(values_for(definition)))
-            elif step == "discard_item" and (items := service.get_change_set(ADMIN, change_set.id).items):
-                service.discard_change(ADMIN, change_set.id, data.draw(st.sampled_from(items)).id)
-            elif step == "discard_all":
-                service.discard_change_set(ADMIN, change_set.id)
-                change_set = service.create_change_set(ADMIN)
-            elif step == "operation":
-                with pytest.raises(StagingError):
-                    service.stage_operation(
-                        ADMIN, change_set.id, data.draw(st.sampled_from(["train-spam", "create-mailbox"]))
-                    )
-            elif step == "password":
-                service.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
-        except StagingError:
-            pass
+    try:
+        before = adapter.state.snapshot()
+        change_set = service.create_change_set(ADMIN)
+        service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
+        assert len(service.get_change_set(ADMIN, change_set.id).items) == 1
         assert adapter.state.snapshot() == before
-    service.discard_change_set(ADMIN, change_set.id)
-    assert adapter.state.snapshot() == before
-    database.close()
+        for step in steps:
+            try:
+                if step == "stage":
+                    definition = data.draw(st.sampled_from(STAGEABLE))
+                    service.stage_change(
+                        ADMIN, change_set.id, data.draw(keys_for(definition)), data.draw(values_for(definition))
+                    )
+                elif step == "edit" and (items := service.get_change_set(ADMIN, change_set.id).items):
+                    item = data.draw(st.sampled_from(items))
+                    definition, _ = REGISTRY.lookup(item.logical_key)
+                    if not definition.sensitive:
+                        service.edit_change(ADMIN, change_set.id, item.id, data.draw(values_for(definition)))
+                elif step == "discard_item" and (items := service.get_change_set(ADMIN, change_set.id).items):
+                    service.discard_change(ADMIN, change_set.id, data.draw(st.sampled_from(items)).id)
+                elif step == "discard_all":
+                    service.discard_change_set(ADMIN, change_set.id)
+                    change_set = service.create_change_set(ADMIN)
+                elif step == "operation":
+                    with pytest.raises(StagingError):
+                        service.stage_operation(
+                            ADMIN, change_set.id, data.draw(st.sampled_from(["train-spam", "create-mailbox"]))
+                        )
+                elif step == "password":
+                    service.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
+            except StagingError:
+                pass
+            assert adapter.state.snapshot() == before
+        service.discard_change_set(ADMIN, change_set.id)
+        assert adapter.state.snapshot() == before
+    finally:
+        database.close()
 
 
 def test_staging_reads_dms_only_through_read_operations(service: StagingService, adapter: SimulatedDmsAdapter) -> None:
@@ -289,7 +290,7 @@ def test_change_sets_survive_a_restart(tmp_path: Path) -> None:
     adapter = SimulatedDmsAdapter()
     seed_mailboxes(adapter, ["anna@example.org"])
     first_db = Database(path)
-    migrate(first_db, NoBackup())
+    initialize_schema(first_db)
     first = build_staging(first_db, adapter)
     change_set = first.create_change_set(ADMIN)
     first.stage_change(ADMIN, change_set.id, "mailbox.anna@example.org.quota", 4096)
@@ -298,12 +299,20 @@ def test_change_sets_survive_a_restart(tmp_path: Path) -> None:
     before = first.get_change_set(ADMIN, change_set.id)
     first_db.close()
     second_db = Database(path)
-    migrate(second_db, NoBackup())
+    initialize_schema(second_db)
     second = build_staging(second_db, adapter)
     after = second.get_change_set(ADMIN, change_set.id)
     assert after == before
     assert [view.id for view in second.list_change_sets(ADMIN)] == [change_set.id]
     second_db.close()
+
+
+def test_newest_keeps_the_last_change_sets_of_the_selected_statuses(service: StagingService) -> None:
+    ids = [service.create_change_set(ADMIN).id for _ in range(3)]
+    service.discard_change_set(ADMIN, ids[1])
+    assert [view.id for view in service.list_change_sets(ADMIN, newest=2)] == ids[1:]
+    assert [view.id for view in service.list_change_sets(ADMIN, ("staged",), newest=1)] == [ids[2]]
+    assert [view.id for view in service.list_change_sets(ADMIN, newest=10)] == ids
 
 
 def test_the_diff_shows_old_and_new_values_and_the_kind_of_change(
@@ -591,7 +600,7 @@ def test_when_the_audit_entry_cannot_be_written_the_action_is_aborted(adapter: S
     assert len(working.list_change_sets(ADMIN)) == 1
 
 
-def test_the_audit_table_holds_the_entry_of_the_same_transaction(adapter: SimulatedDmsAdapter) -> None:
+def test_the_real_audit_log_stores_one_entry_for_a_created_change_set(adapter: SimulatedDmsAdapter) -> None:
     database = fresh_database()
     service = build_staging(database, adapter, audit=AuditLog(database))
     service.create_change_set(ADMIN)
@@ -624,6 +633,52 @@ def test_a_remembered_password_exists_only_for_a_committed_stage(adapter: Simula
     assert remembered == []
     build_staging(database, adapter, options=options).stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
     assert [(address, plain) for address, _, plain in remembered] == [("anna@example.org", PHRASE)]
+
+
+def test_a_grouped_stage_defers_password_and_notifications_until_the_outer_commit(
+    adapter: SimulatedDmsAdapter,
+) -> None:
+    database = fresh_database()
+    remembered: list[tuple[str, str, str]] = []
+    notified: list[int] = []
+    options = StagingOptions(
+        remember_password=lambda *args: remembered.append(args), changed=lambda: notified.append(1)
+    )
+    service = build_staging(database, adapter, options=options)
+    change_set = service.create_change_set(ADMIN)
+    notified.clear()
+    with pytest.raises(RuntimeError, match="late failure"), service.atomic_changes():
+        service.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
+        message = "late failure"
+        raise RuntimeError(message)
+    assert (remembered, notified) == ([], [])
+    with service.atomic_changes():
+        service.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE)
+        assert (remembered, notified) == ([], [])
+    assert [plain for _, _, plain in remembered] == [PHRASE]
+    assert notified == [1]
+
+
+def test_a_failing_change_publisher_does_not_fail_the_committed_action_and_later_publishers_run(
+    adapter: SimulatedDmsAdapter, caplog: pytest.LogCaptureFixture
+) -> None:
+    delivered: list[str] = []
+    notifications = ChangeNotifications()
+
+    def publisher(name: str) -> None:
+        if name == "first":
+            message = "bad event"
+            raise ValueError(message)
+        delivered.append(name)
+
+    notifications.bind(publisher)
+    options = StagingOptions(changed=lambda: notifications.emit("first", "second"))
+    service = build_staging(fresh_database(), adapter, options=options)
+    with caplog.at_level("ERROR"):
+        change_set = service.create_change_set(ADMIN)
+    assert change_set.id
+    assert delivered == ["second"]
+    assert "Live event delivery failed" in caplog.text
 
 
 def test_an_unknown_identity_holds_no_permission_for_any_action() -> None:

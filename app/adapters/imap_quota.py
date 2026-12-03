@@ -17,7 +17,6 @@ import imaplib
 import json
 import logging
 import re
-import socket
 import ssl
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -27,9 +26,11 @@ from pathlib import Path
 
 from app.adapters.base import DmsAdapter, OperationCall
 from app.adapters.contract import OperationStatus, Role
+from app.adapters.imap_login import DEFAULT_PORT
+from app.adapters.net_connect import create_connection
 from app.adapters.version_declaration import HOST_ENV
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
-from app.startup import StartupError
+from app.startup import parse_port
 
 MASTER_FILE_ENV = "DMS_MANAGER_QUOTA_MASTER_FILE"
 PORT_ENV = "DMS_MANAGER_QUOTA_IMAP_PORT"
@@ -40,9 +41,6 @@ MANAGED_DIR_ENV = "DMS_MANAGER_DMS_MANAGED_DIR"
 TRUST_ANCHOR_FILE = "fullchain.pem"
 HOSTNAME_VALUE_FILE = "start/OVERRIDE_HOSTNAME"
 DEFAULT_HOST = "mailserver"
-DEFAULT_PORT = 993
-MIN_PORT = 1
-MAX_PORT = 65535
 IMAP_TIMEOUT_SECONDS = 10.0
 CACHE_SECONDS = 60.0
 REASON_LOADING = "Quota usage is being read in the background"
@@ -120,7 +118,8 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapQuotaConfig | Non
     if not master_file:
         return None
     host = environ.get(HOST_ENV, "").strip() or DEFAULT_HOST
-    port = _port(environ.get(PORT_ENV, ""))
+    port_text = environ.get(PORT_ENV, "").strip()
+    port = parse_port(PORT_ENV, port_text) if port_text else DEFAULT_PORT
     return ImapQuotaConfig(
         Path(master_file),
         host,
@@ -136,16 +135,6 @@ def _optional_path(raw: str) -> Path | None:
     return Path(text) if text else None
 
 
-def _port(raw: str) -> int:
-    text = raw.strip()
-    if not text:
-        return DEFAULT_PORT
-    if text.isascii() and text.isdigit() and MIN_PORT <= int(text) <= MAX_PORT:
-        return int(text)
-    message = f"{PORT_ENV} must be a TCP port from {MIN_PORT} to {MAX_PORT}"
-    raise StartupError(message)
-
-
 class _GuardedImap(imaplib.IMAP4_SSL):
     """IMAP over implicit TLS with certificate checks against `tls_hostname` and a command allow-list."""
 
@@ -156,7 +145,7 @@ class _GuardedImap(imaplib.IMAP4_SSL):
     def open(self, host: str = "", port: int = DEFAULT_PORT, timeout: float | None = None) -> None:
         self.host = host
         self.port = port
-        raw = socket.create_connection((host, port), timeout)
+        raw = create_connection((host, port), timeout)
         try:
             self.sock = self.ssl_context.wrap_socket(raw, server_hostname=self._tls_hostname)
         except BaseException:
@@ -187,11 +176,13 @@ class ImapQuotaUsageReader:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         *,
         background: bool = False,
+        changed: Callable[[], None] = lambda: None,
     ) -> None:
         self._config = config
         self._list_addresses = list_addresses
         self._clock = clock
         self._background = background
+        self._changed = changed
         self._lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._running = False
@@ -215,6 +206,7 @@ class ImapQuotaUsageReader:
         return cached if cached is not None else _unavailable(now, REASON_LOADING)
 
     def _refresh_in_background(self) -> None:
+        before = _visible(self._cached)
         try:
             self._read_now()
         except Exception:
@@ -222,6 +214,12 @@ class ImapQuotaUsageReader:
         finally:
             with self._state_lock:
                 self._running = False
+        if _visible(self._cached) != before:
+            # Only what the dashboard shows counts, never the bare observation time.
+            try:
+                self._changed()
+            except Exception:
+                log.warning("quota change hint failed", exc_info=True)
 
     def _read_now(self) -> QuotaUsageSnapshot:
         with self._lock:
@@ -344,6 +342,11 @@ class ImapQuotaUsageReader:
             raise _LoginRejectedError from error
         except (imaplib.IMAP4.abort, OSError) as error:
             raise _MailboxFailedError from error
+
+
+def _visible(snapshot: QuotaUsageSnapshot | None) -> tuple[object, ...] | None:
+    """The part of a snapshot a reader of the dashboard can see."""
+    return None if snapshot is None else (snapshot.available, snapshot.reason, snapshot.mailboxes)
 
 
 def _usage(address: str, quota_lines: Sequence[bytes | None]) -> MailboxQuotaUsage:

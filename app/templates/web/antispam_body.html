@@ -6,8 +6,8 @@
   <p class="text-muted">{{ setting.hint|e }}</p>
   {% set availability = setting.availability %}
   {% set blocked = availability is not none and availability.status.value == "unsupported" %}
-  {% if availability is not none %}
-  <p id="{{ setting_id }}-availability">{{ ui.status_badge(availability.status.value, "Availability: " ~ availability.status.value) }}
+  {% if blocked %}
+  <p id="{{ setting_id }}-availability">{{ ui.status_badge("unsupported", "Cannot be changed") }}
     {{ availability.reason|e }}</p>
   {% endif %}
   <p>Last approved: {{ ("Yes" if setting.approved else "No") if setting.approved is not none else "Default" }}
@@ -15,14 +15,14 @@
   {% if access.stage and rspamd_state != "inactive" %}
   <form class="form-panel" hx-post="/ui/antispam/settings" hx-target="#view-body" hx-swap="outerHTML" aria-label="{{ setting.label|e }} stage">
     <input type="hidden" name="key" value="{{ setting.key|e }}">
-    {{ ui.select_field("New value", "value", [("true", "Enable"), ("false", "Disable")], id_prefix=setting_id) }}
-    <div class="button-row">{{ ui.stage_button(kind="default", disabled=blocked, aria_describedby=(setting_id ~ "-availability") if availability is not none else none) }}</div>
+    {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
+    {{ ui.binary_switch("New value for " ~ setting.label, "value", checked=(selected_value == true), id_prefix=setting_id, disabled=blocked) }}
+    <div class="button-row">{{ ui.stage_button(kind="default", disabled=blocked, aria_describedby=(setting_id ~ "-availability") if blocked else none) }}</div>
   </form>
   {% endif %}
 </section>
 {% endmacro %}
 <div id="view-body" class="view-body">
-  {{ ui.notice(notice) }}
   {{ ui.page_heading("Antispam", "Rspamd statistics, settings, training and filter rules.") }}
   {% if rspamd_state == "inactive" %}
   <section class="panel unsupported-panel" aria-labelledby="rspamd-off-title">
@@ -46,7 +46,6 @@
     {% if stats_problem %}
       {{ ui.problem_panel("Statistics", stats_problem) }}
     {% elif statistics %}
-      {{ ui.capability(statistics.status) }}
       {% call ui.grid(["Metric", "Value"], "Spam filter statistics") %}
         <tr><th scope="row">Scanned messages</th><td>{{ (statistics.data.scanned if statistics.data.scanned is not none else "Unknown")|e }}</td></tr>
         {% for action, count in statistics.data.actions.items() %}<tr><th scope="row">Action {{ action|e }}</th><td>{{ count|e }}</td></tr>{% endfor %}
@@ -61,7 +60,7 @@
     {{ setting_card(ui, setting, access, rspamd_state) }}
   {% endfor %}
   {% if rspamd_state != "inactive" %}
-    {{ ui.unsupported("Allow lists, block lists and scores", "not supported: no integration path has been verified", "unsupported") }}
+    {{ ui.unsupported("Allow lists, block lists and scores", "Not supported by the current DMS Manager adapter.", "unsupported") }}
     {% if filter_problem %}{{ ui.unsupported("Filter rules", filter_problem.reason, filter_problem.state) }}{% endif %}
   {% endif %}
   {% endcall %}
@@ -71,11 +70,7 @@
     {{ setting_card(ui, setting, access, rspamd_state) }}
   {% endfor %}
   {% if rspamd_state != "inactive" %}
-    {% if training and training.evidence != "verified" %}
-      {{ ui.unsupported("Bayes training and learning status", "not supported: no integration path has been verified (Evidence: " ~ (training.evidence|ui_text) ~ ")", "unsupported") }}
-    {% elif training %}
-      {{ ui.unsupported("Bayes training", "The integration path is verified; controls will be added in a later version.", "info") }}
-    {% endif %}
+    <p class="text-muted">Manual Bayes training is not available in DMS Manager.</p>
   {% endif %}
   {% endcall %}
   </div>

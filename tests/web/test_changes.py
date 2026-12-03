@@ -4,54 +4,74 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Configuration Review, Apply Status and Configuration Drift: review, apply, drift and reconciliation flow."""
+"""The Changes view: one cart per administrator, review and apply in the same view, results and deviations."""
 
 from __future__ import annotations
 
 import json
 import re
+import threading
+from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.adapters.simulated import SimulatedDmsAdapter
 from app.auth.roles import Role
 from app.container import ServiceParts
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import migrate
+from app.db.sqlite.schema import initialize_schema
 from app.metrics.tsdb import MetricStore
 from app.security.crypto import EncryptionKey, KeyRing
 from app.services.backup import BackupConfig, BackupService
-from app.services.drift import TRIGGER_VIEW
+from app.services.drift import TRIGGER_VIEW, BaselinePreview
 from app.services.ports import Actor
+from app.services.staging import ChangeItemView
+from app.web.change_text import group_changes, subject_title
 from tests.api.support import LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
+from tests.apply.support import FaultyAdapter
 from tests.conftest import KEY_TEXT
-from tests.services.doubles import NoBackup
+from tests.web.test_views import CREDENTIAL as PASSWORD
 
 ANNA = "anna@example.org"
 QUOTA_KEY = f"mailbox.{ANNA}.quota"
 MIB = 1024 * 1024
 DRIFTED_QUOTA = 99
 SAFETY_PLUS_ORIGINAL = 2
+STEPS = 2
+HISTORY_ROWS = 10
 TEMPLATES = Path(__file__).resolve().parents[2] / "app" / "templates" / "web"
-BODIES = ("changes_body", "review_body", "apply_body", "drift_body")
+BODIES = (
+    "changes_body",
+    "changes_cart",
+    "changes_deviations",
+    "changes_review",
+    "changes_macros",
+    "changes_results",
+)
+DIGEST = re.compile(r'name="digest" value="([0-9a-f]+)"')
 
 
 class Browser(SignedInBrowser):
-    """The signed-in browser of the change-set tests."""
+    """The signed-in browser of the change tests."""
 
     def take_over(self) -> None:
-        """The initial takeover of the Actual_State through the drift view."""
-        digest = re.search(r'name="digest" value="([0-9a-f]+)"', self.get("/ui/drift").text)
+        """Save the starting point through the cart, as the administrator confirms it."""
+        digest = DIGEST.search(self.get("/ui/changes").text)
         assert digest is not None
-        assert self.post("/ui/drift/initialize", digest=digest.group(1)).status_code == HTTPStatus.OK
+        answer = self.post("/ui/changes/starting-point", digest=digest.group(1))
+        assert answer.status_code == HTTPStatus.OK
 
     def stage_quota(self, mebibytes: int = 3) -> None:
         assert self.post("/ui/mailboxes/quota", address=ANNA, quota_mib=str(mebibytes)).status_code == HTTPStatus.OK
 
-    def load_plan(self, change_set: int = 1) -> dict[str, str]:
-        answer = self.post(f"/ui/changes/{change_set}/plan")
+    def review(self, change_set: int = 1) -> dict[str, str]:
+        """Check the changes and return the fields of the one confirmation that the answer carries."""
+        answer = self.post(f"/ui/changes/{change_set}/prepare")
         assert answer.status_code == HTTPStatus.OK
         fields = {}
         for name in ("content_digest", "base_revision", "plan_id"):
@@ -65,127 +85,413 @@ class Browser(SignedInBrowser):
 def world() -> ApiWorld:
     return build_world(
         mailboxes={ANNA: 1 * MIB, "bert@example.org": None},
-        users={"viewer": Role.READ_ONLY, "operator": Role.OPERATOR},
+        users={"viewer": Role.READ_ONLY, "operator": Role.OPERATOR, "second": Role.ADMINISTRATOR},
+    )
+
+
+def _root(world: ApiWorld) -> Actor:
+    return world.services.auth.login("root", LOGIN).principal.actor
+
+
+def _item(key: str, new: object, *, old: object = None, sensitive: bool = False, item_id: int = 1) -> ChangeItemView:
+    return ChangeItemView(
+        id=item_id, logical_key=key, apply_class="runtime_change", old_value=old, new_value=new, sensitive=sensitive
     )
 
 
 def test_views_need_a_session(world: ApiWorld) -> None:
     client = TestClient(world.app, base_url=ORIGIN)
-    for path in ("/ui/changes", "/ui/changes/1", "/ui/changes/1/apply", "/ui/apply-status", "/ui/drift"):
+    for path in (
+        "/ui/changes",
+        "/ui/changes/cart",
+        "/ui/changes/results",
+        "/ui/changes/deviations",
+    ):
         answer = client.get(path, follow_redirects=False)
         assert answer.status_code == HTTPStatus.SEE_OTHER
         assert answer.headers["location"] == "/ui/login"
 
 
-def test_review_shows_old_and_new_value_class_and_dependencies_without_changing_dms(world: ApiWorld) -> None:
+def test_one_change_is_one_operation_however_many_values_it_stores() -> None:
+    items = [
+        _item("domain.new.example.exists", True, item_id=1),
+        _item("mailbox.postmaster@new.example.exists", True, item_id=2),
+        _item("mailbox.postmaster@new.example.password_hash", "x", sensitive=True, item_id=3),
+        _item("mailbox.carl@new.example.exists", True, item_id=4),
+        _item("mailbox.carl@new.example.password_hash", "x", sensitive=True, item_id=5),
+        _item("mailbox.carl@new.example.quota", 3 * MIB, item_id=6),
+        _item("mailbox.anna@example.org.quota", 0, old=MIB, item_id=7),
+        _item("alias.info@example.org.targets", ["anna@example.org"], item_id=8),
+        _item("spam.greylisting.enabled", True, old=False, item_id=9),
+    ]
+    operations = group_changes(items, {"spam.greylisting.enabled": "Defer unknown senders."})
+    assert [operation.token for operation in operations] == [
+        "domain:new.example",
+        "mailbox:carl@new.example",
+        "mailbox:anna@example.org",
+        "alias:info@example.org",
+        "setting:spam.greylisting.enabled",
+    ]
+    assert operations[0].title == "Create domain new.example with its postmaster mailbox"
+    assert [len(operation.items) for operation in operations] == [3, 3, 1, 1, 1]
+    assert operations[1].title == "Create mailbox carl@new.example with password and quota"
+    assert operations[2].title == f"Set quota of {ANNA} to unlimited"
+    assert operations[4].detail == "Defer unknown senders."
+    password = next(line for line in operations[1].lines if line.label == "Password")
+    assert (password.before, password.after) == ("Not shown", "New password set")
+
+
+def test_settings_are_named_readably_and_an_unknown_key_only_appears_as_technical_detail() -> None:
+    items = [
+        _item("services.rspamd.enabled", True, old=False, item_id=1),
+        _item("services.clamav.enabled", False, old=True, item_id=2),
+        _item("dkim.signing.engine", "opendkim", old="rspamd", item_id=3),
+        _item("experimental.knob", 5, old=4, item_id=4),
+    ]
+    rspamd, clamav, dkim, unknown = group_changes(items)
+    assert (rspamd.title, clamav.title) == ("Enable Rspamd", "Disable ClamAV")
+    assert dkim.title == "Change DKIM signing engine"
+    assert (dkim.lines[0].before, dkim.lines[0].after) == ("rspamd", "opendkim")
+    assert unknown.title == "Change an advanced setting"
+    assert (rspamd.technical_key, dkim.technical_key, unknown.technical_key) == ("", "", "experimental.knob")
+    assert subject_title("experimental.knob") == "An advanced setting"
+
+
+def test_a_postmaster_without_its_domain_stays_a_mailbox_operation() -> None:
+    items = [_item("mailbox.postmaster@old.example.exists", True), _item("domain.old.example.exists", False, item_id=2)]
+    assert [operation.token for operation in group_changes(items)] == [
+        "mailbox:postmaster@old.example",
+        "domain:old.example",
+    ]
+
+
+def test_the_cart_collects_changes_from_every_area_in_one_view(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    assert browser.post("/ui/domains/add", domain="new.example", password=PASSWORD).status_code == HTTPStatus.OK
+    assert (
+        browser.post("/ui/mailboxes/create", address="carl@new.example", password=PASSWORD).status_code == HTTPStatus.OK
+    )
+    browser.stage_quota()
+    assert (
+        browser.post("/ui/aliases/set", source="info@example.org", kind="address", targets=ANNA).status_code
+        == HTTPStatus.OK
+    )
+    assert (
+        browser.post("/ui/antispam/settings", key="spam.greylisting.enabled", value="true").status_code == HTTPStatus.OK
+    )
+    assert len(world.rows("SELECT id FROM change_sets")) == 1
+    page = browser.get("/ui/changes").text
+    assert "5 changes staged" in page
+    for expected in (
+        "Create domain new.example with its postmaster mailbox",
+        "Create mailbox carl@new.example with password",
+        f"Set quota of {ANNA} to 3 MiB",
+        "Create alias info@example.org",
+        "Turn on Greylisting",
+        "1 MiB",
+        "3 MiB",
+    ):
+        assert expected in page
+    assert "Turn on spam.greylisting.enabled" not in page
+    assert page.count('hx-post="/ui/changes/1/prepare"') == 1
+    assert "Review and apply" in page
+    assert 'class="material-icons" aria-hidden="true">layers' in browser.get("/ui/dashboard").text
+    assert 'aria-label="Pending changes: 5"' in browser.get("/ui/fragments/pending-changes").text
+    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
+    world.services.staging.stage_change(_root(world), 1, "services.rspamd.enabled", False)
+    world.services.staging.stage_change(_root(world), 1, "dkim.signing.engine", "opendkim")
+    page = browser.get("/ui/changes").text
+    assert "Disable Rspamd" in page
+    assert "Change DKIM signing engine" in page
+    visible = re.sub(r"<[^>]*>", "", page)
+    assert "services.rspamd.enabled" not in visible
+    assert "dkim.signing.engine" not in visible
+
+
+def test_staging_the_same_key_again_changes_the_one_row(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota(3)
+    browser.stage_quota(7)
+    page = browser.get("/ui/changes").text
+    assert page.count('<th scope="row">Set quota of') == 1
+    assert "7 MiB" in page and "3 MiB" not in page
+    assert [item.new_value for item in world.services.staging.get_change_set(_root(world), 1).items] == [7 * MIB]
+
+
+def test_passwords_never_leave_the_server_in_any_answer(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    answers = [browser.post("/ui/mailboxes/create", address="carl@example.org", password=PASSWORD)]
+    answers += [browser.get(path) for path in ("/ui/changes", "/ui/changes/cart", "/ui/fragments/pending-changes")]
+    fields = browser.review()
+    answers.append(browser.post("/ui/changes/1/confirm", **fields))
+    answers += [browser.get("/ui/changes"), browser.get("/ui/changes/results")]
+    assert all(PASSWORD not in answer.text for answer in answers)
+    assert "New password set" in answers[1].text
+    assert "Create mailbox carl@example.org with password" in answers[-1].text
+    assert all("$6$" not in answer.text for answer in answers)
+    assert "carl@example.org" in world.adapter.state.mailboxes
+
+
+def test_removing_one_change_removes_all_its_stored_items_and_audits_each(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.post("/ui/mailboxes/create", address="carl@example.org", password=PASSWORD)
+    browser.stage_quota()
+    before = len(world.rows("SELECT id FROM audit_log WHERE action = 'changeset.discard_change'"))
+    answer = browser.post("/ui/changes/1/discard-items", operation="mailbox:carl@example.org")
+    assert answer.status_code == HTTPStatus.OK
+    assert '<th scope="row">Create mailbox carl' not in answer.text
+    assert [item.logical_key for item in world.services.staging.get_change_set(_root(world), 1).items] == [QUOTA_KEY]
+    audited = world.rows("SELECT result FROM audit_log WHERE action = 'changeset.discard_change'")
+    assert len(audited) - before == STEPS
+
+
+def test_removing_a_domain_takes_its_postmaster_with_it(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.post("/ui/domains/add", domain="new.example", password=PASSWORD)
+    assert browser.post("/ui/changes/1/discard-items", operation="domain:new.example").status_code == HTTPStatus.OK
+    assert world.services.staging.get_change_set(_root(world), 1).items == []
+
+
+def test_the_server_decides_what_belongs_to_a_change_never_the_submitted_ids(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.post("/ui/mailboxes/create", address="carl@example.org", password=PASSWORD)
+    browser.stage_quota()
+    original = world.services.staging.get_change_set(_root(world), 1)
+    for forged in ("mailbox:nobody@example.org", "item:1", "", "1"):
+        answer = browser.post("/ui/changes/1/discard-items", operation=forged)
+        assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    forged_ids = browser.post("/ui/changes/1/discard-items", item_id="1", item_ids="1 2", operation="")
+    assert forged_ids.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.services.staging.get_change_set(_root(world), 1) == original
+
+
+def test_remove_all_asks_first_and_empties_the_cart(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     browser.stage_quota()
-    page = browser.get("/ui/changes/1").text
-    for expected in (QUOTA_KEY, "1 MiB", "3 MiB", "runtime_change", "Runtime change; no restart", "Technical details"):
-        assert expected in page
-    assert "Before" in page
-    assert "After" in page
-    assert "Compare the current and proposed configuration." not in page
-    assert 'hx-post="/ui/changes/1/prepare"' in page
-    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
+    page = browser.get("/ui/changes").text
+    assert 'data-dialog-open="discard-change-set-1-dialog"' in page
+    assert 'hx-post="/ui/changes/1/discard"' in page
+    answer = browser.post("/ui/changes/1/discard")
+    assert answer.status_code == HTTPStatus.OK
+    assert answer.headers["HX-Redirect"] == "/ui/changes"
+    assert "Nothing staged" in browser.get("/ui/changes").text
+    assert 'aria-label="Pending changes: 0"' in browser.get("/ui/fragments/pending-changes").text
 
 
-def test_preflight_before_the_takeover_is_refused_with_its_reason(world: ApiWorld) -> None:
+def test_staging_after_a_review_stays_in_the_same_cart_and_voids_the_review(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    browser.review()
+    assert world.services.staging.get_change_set(_root(world), 1).status == "in_review"
+    browser.stage_quota(5)
+    browser.post("/ui/aliases/set", source="info@example.org", kind="address", targets=ANNA)
+    assert [row["id"] for row in world.rows("SELECT id FROM change_sets")] == [1]
+    assert world.services.staging.get_change_set(_root(world), 1).status == "staged"
+
+
+def test_each_administrator_has_a_cart_and_the_other_ones_are_read_only(world: ApiWorld) -> None:
+    root, second = Browser(world), Browser(world, "second")
+    root.take_over()
+    root.stage_quota(3)
+    second.stage_quota(4)
+    assert len(world.rows("SELECT id FROM change_sets")) == STEPS
+    own = root.get("/ui/changes").text
+    assert "Your changes" in own and "Staged by second" in own
+    assert f"Quota of {ANNA} is also staged by second" in own
+    assert own.count('hx-post="/ui/changes/1/discard-items"') == 1
+    assert 'hx-post="/ui/changes/2/discard-items"' not in own
+    assert 'data-dialog-open="discard-change-set-2-dialog"' not in own
+    before = world.services.staging.get_change_set(_root(world), 2)
+    for path in ("/ui/changes/2/discard-items", "/ui/changes/2/discard", "/ui/changes/2/rebase", "/ui/changes/2/split"):
+        refused = root.post(path, operation="mailbox:anna@example.org")
+        assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
+        assert "another administrator" in refused.text
+    assert world.services.staging.get_change_set(_root(world), 2) == before
+
+
+def test_parallel_drafts_stay_visible_as_steps_and_staging_goes_into_the_newest(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    second = world.services.staging.create_change_set(_root(world)).id
+    world.services.staging.stage_change(_root(world), second, "spam.greylisting.enabled", True)
+    page = browser.get("/ui/changes").text
+    assert "Step 1 of 2" in page and "Step 2 of 2" in page
+    assert "applied in separate steps" in page
+    browser.post("/ui/aliases/set", source="info@example.org", kind="address", targets=ANNA)
+    assert len(world.rows("SELECT id FROM change_sets")) == STEPS
+    assert {item.logical_key for item in world.services.staging.get_change_set(_root(world), second).items} == {
+        "spam.greylisting.enabled",
+        "alias.info@example.org.targets",
+    }
+
+
+def test_without_a_starting_point_the_cart_explains_the_blocker_and_offers_one_confirmed_way(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
     browser = Browser(world)
     browser.stage_quota()
-    answer = browser.post("/ui/changes/1/prepare")
-    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert answer.headers["X-UI-Fragment"] == "1"
-    assert "HX-Push-Url" not in answer.headers
-    assert 'id="apply-confirm"' not in answer.text
-    assert "Adopt the actual state" in answer.text
-    assert 'role="alert"' in answer.text
+    monkeypatch.setattr(
+        world.services, "activation", SimpleNamespace(starting_point_refusal=lambda _principal: "foreign_configuration")
+    )
+    page = browser.get("/ui/changes").text
+    assert "Changes can be staged, but not applied yet" in page
+    assert "holds mailboxes or aliases that the setup did not create" in page
+    assert "Use the current mail server state as the starting point" in page
+    refused = browser.post("/ui/changes/1/prepare")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert 'id="apply-confirm"' not in refused.text
+    assert "starting point" in refused.text
+    stale = browser.post("/ui/changes/starting-point", digest="0" * 64)
+    assert stale.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert not world.services.drift.is_initialized()
+    browser.take_over()
+    assert world.services.drift.is_initialized()
+    assert "not applied yet" not in browser.get("/ui/changes").text
+    assert world.rows("SELECT result FROM audit_log WHERE action = 'drift.bootstrap'")
 
 
-def test_the_confirmation_exists_only_after_the_complete_plan_is_shown(world: ApiWorld) -> None:
+def test_an_incomplete_or_unreadable_preview_offers_no_button(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    browser = Browser(world)
+    drift = world.services.drift
+    preview = BaselinePreview(
+        origin="bootstrap", digest="a" * 64, read_at="now", values={"k": 1}, unknown=[], complete=False
+    )
+    monkeypatch.setattr(drift, "preview_baseline", lambda *_args, **_kwargs: preview)
+    page = browser.get("/ui/changes").text
+    assert "cannot be saved yet" in page
+    assert 'hx-post="/ui/changes/starting-point"' not in page
+    operator = Browser(world, "operator").get("/ui/changes").text
+    assert 'hx-post="/ui/changes/starting-point"' not in operator
+    assert "confirm the starting point" in operator
+
+
+def test_prepare_shows_the_plan_and_exactly_one_confirmation(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     browser.stage_quota()
     prepared = browser.post("/ui/changes/1/prepare")
     assert prepared.status_code == HTTPStatus.OK
-    assert prepared.headers["HX-Push-Url"] == "/ui/changes/1/apply"
-    assert 'id="apply-confirm"' in prepared.text
-    assert 'name="plan_id"' in prepared.text
-    assert 'name="plan_read"' in prepared.text
+    assert "HX-Push-Url" not in prepared.headers
+    assert prepared.text.count('id="apply-confirm"') == 1
+    assert prepared.text.count("data-focus-result") == 1
+    assert prepared.text.count('type="submit"') == 1
+    assert "Apply 1 change" in prepared.text
+    for name in ("plan_id", "content_digest", "base_revision"):
+        assert f'name="{name}"' in prepared.text
+    assert 'name="plan_read"' not in prepared.text and 'name="risk_acknowledged"' not in prepared.text
+    assert "Technical details" in prepared.text
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
-    before = browser.get("/ui/changes/1/apply").text
-    assert "Load plan" in before
-    assert "Confirm apply" not in before
-    plan = browser.post("/ui/changes/1/plan").text
-    assert "set-quota" in plan or "Execution plan" in plan
-    assert 'name="plan_read"' in plan
-    assert "Confirm apply" in plan
+    assert 'id="apply-confirm"' not in browser.get("/ui/changes").text
 
 
-def test_apply_needs_the_read_confirmation_and_then_changes_only_the_simulation(world: ApiWorld) -> None:
+def test_refused_domain_removal_leaves_an_empty_cart_that_can_be_checked_and_reused(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    refused = browser.post("/ui/domains/remove", domain="example.org")
+    assert "domain_has_dependents" in str(world.rows("SELECT result FROM audit_log"))
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "Nothing staged" in browser.get("/ui/changes").text
+    assert not world.services.staging.get_change_set(_root(world), 1).items
+    with monkeypatch.context() as patch:
+
+        def unavailable() -> None:
+            pytest.fail("An empty draft must not probe DMS")
+
+        patch.setattr(world.services.detector, "detect", unavailable)
+        for _ in range(2):
+            checked = browser.post("/ui/changes/1/prepare")
+            assert checked.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+            assert "the change set contains no change" in checked.text
+            assert 'id="apply-confirm"' not in checked.text
+    browser.stage_quota()
+    assert browser.review()["plan_id"]
+    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
+
+
+def test_the_confirmation_applies_the_reviewed_plan_to_the_simulation_only(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     browser.stage_quota()
-    browser.post("/ui/changes/1/prepare")
-    fields = browser.load_plan()
-    refused = browser.post("/ui/changes/1/confirm", **fields)
-    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "read the complete execution plan" in refused.text
-    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
-    negative = browser.post("/ui/changes/1/confirm", plan_read="false", **fields)
-    assert negative.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
-    answer = browser.post("/ui/changes/1/confirm", plan_read="1", **fields)
+    fields = browser.review()
+    answer = browser.post("/ui/changes/1/confirm", **fields)
     assert answer.status_code == HTTPStatus.OK
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == 3 * MIB
-    assert "Simulated" not in answer.text
-    assert browser.get("/ui/changes/1/apply").text.count("DMS offline") == 1
-    status = browser.get("/ui/changes/1/apply").text
-    assert "Applied" in status
-    assert "Verified" in status
-    progress = browser.get("/ui/changes/1/progress")
-    assert progress.status_code == HTTPStatus.OK
-    assert "Applied" in progress.text
-    assert "Verified" in progress.text
-    assert "Confirm apply" not in progress.text
-    assert 'name="plan_read"' not in progress.text
-    assert "Staged changes" not in browser.get("/ui/fragments/pending-changes").text
+    assert "Nothing staged" in answer.text
+    assert answer.text.count("data-focus-target") == 1
+    assert 'tabindex="-1" data-focus-target' in answer.text
+    assert _toast(answer)["kind"] == "success"
+    assert "ui-notification-success" not in answer.text
+    for expected in (
+        "Changes applied",
+        f"Set quota of {ANNA} to 3 MiB",
+        "Applied and verified",
+        "Every change was applied",
+    ):
+        assert expected in answer.text
+    assert "Nothing staged" in browser.get("/ui/changes").text
+    assert "Changes applied" in browser.get("/ui/changes/results").text
+    audit = [row["action"] for row in world.rows("SELECT action FROM audit_log")]
+    assert "apply.confirm" in audit or "apply.finalize" in audit
 
 
-def test_a_changed_change_set_voids_the_shown_confirmation(world: ApiWorld) -> None:
+@pytest.mark.parametrize("tamper", ["content_digest", "base_revision", "plan_id"])
+def test_a_confirmation_bound_to_another_plan_executes_nothing(world: ApiWorld, tamper: str) -> None:
     browser = Browser(world)
     browser.take_over()
     browser.stage_quota()
-    browser.post("/ui/changes/1/prepare")
-    fields = browser.load_plan()
-    actor = world.services.auth.login("root", LOGIN).principal.actor
-    item = world.services.staging.get_change_set(actor, 1).items[0]
-    world.services.staging.edit_change(actor, 1, item.id, 5 * MIB)
-    answer = browser.post("/ui/changes/1/confirm", plan_read="1", **fields)
+    fields = browser.review()
+    fields[tamper] = "1234" if tamper != "base_revision" else "99"
+    answer = browser.post("/ui/changes/1/confirm", **fields)
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _toast(answer)["kind"] == "error"
+    assert "ui-notification-error" not in answer.text
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
 
 
-def test_mixed_apply_classes_name_the_classes_and_offer_a_split(world: ApiWorld) -> None:
+def test_a_changed_cart_voids_the_shown_confirmation(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     browser.stage_quota()
-    actor = world.services.auth.login("root", LOGIN).principal.actor
-    world.services.staging.stage_change(actor, 1, "services.clamav.enabled", True)
+    fields = browser.review()
+    browser.stage_quota(5)
+    answer = browser.post("/ui/changes/1/confirm", **fields)
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
+    fresh = browser.review()
+    assert browser.post("/ui/changes/1/confirm", **fresh).status_code == HTTPStatus.OK
+    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == 5 * MIB
+
+
+def test_mixed_apply_classes_are_explained_and_offered_as_two_visible_steps(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    world.services.staging.stage_change(_root(world), 1, "services.clamav.enabled", True)
     answer = browser.post("/ui/changes/1/prepare")
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "Mixed apply classes" in answer.text
-    assert "Split change set" in answer.text
-    assert "container_recreate" in answer.text
+    assert "Apply in two steps" in answer.text
+    assert "Step 1 applies the other changes" in answer.text
     moved = browser.post("/ui/changes/1/split")
     assert moved.status_code == HTTPStatus.OK
-    assert "change set 2" in moved.text
-    assert [item.logical_key for item in world.services.staging.get_change_set(actor, 2).items] == [
+    assert "Step 1 of 2" in moved.text and "Step 2 of 2" in moved.text
+    assert "two steps" in _toast(moved)["text"]
+    assert [item.logical_key for item in world.services.staging.get_change_set(_root(world), 2).items] == [
         "services.clamav.enabled"
     ]
-    assert [item.logical_key for item in world.services.staging.get_change_set(actor, 1).items] == [QUOTA_KEY]
+    assert [item.logical_key for item in world.services.staging.get_change_set(_root(world), 1).items] == [QUOTA_KEY]
     assert browser.post("/ui/changes/1/prepare").status_code == HTTPStatus.OK
+    assert "Recreate" not in moved.text or "DMS container" in moved.text
 
 
 def test_split_rolls_back_when_removing_an_original_change_fails(
@@ -194,7 +500,7 @@ def test_split_rolls_back_when_removing_an_original_change_fails(
     browser = Browser(world)
     browser.take_over()
     browser.stage_quota()
-    actor = world.services.auth.login("root", LOGIN).principal.actor
+    actor = _root(world)
     staging = world.services.staging
     for key in ("services.clamav.enabled", "services.rspamd.enabled"):
         staging.stage_change(actor, 1, key, True)
@@ -223,7 +529,7 @@ def test_split_records_refusal_after_rollback(
     browser = Browser(world)
     browser.take_over()
     browser.stage_quota()
-    actor = world.services.auth.login("root", LOGIN).principal.actor
+    actor = _root(world)
     staging = world.services.staging
     for key in ("services.clamav.enabled", "services.rspamd.enabled"):
         staging.stage_change(actor, 1, key, True)
@@ -251,94 +557,286 @@ def test_split_records_refusal_after_rollback(
     assert after[-1]["change_set_id"] == 1
 
 
+def test_a_stale_base_revision_is_explained_and_offers_the_update(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    actor = _root(world)
+    world.services.drift.adopt_actual_state(actor, world.services.drift.preview_baseline(actor).digest)
+    page = browser.get("/ui/changes").text
+    assert "Out of date" in page and "Update to the latest state" in page
+    assert 'hx-post="/ui/changes/1/rebase"' in page
+    assert browser.post("/ui/changes/1/rebase").status_code == HTTPStatus.OK
+    assert "Out of date" not in browser.get("/ui/changes").text
+
+
 def _backup_stack(tmp_path: Path) -> tuple[Database, BackupService]:
     database = Database(tmp_path / "state.db")
-    migrate(database, NoBackup())
+    initialize_schema(database)
     config = BackupConfig(tmp_path / "backups", KeyRing(EncryptionKey.from_text(KEY_TEXT)), "0.1.0")
     return database, BackupService(database, config)
 
 
-def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(tmp_path: Path) -> None:
+def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     database, backup = _backup_stack(tmp_path)
     world = build_world(
         {ANNA: MIB}, users={"viewer": Role.READ_ONLY}, parts=ServiceParts(backup=backup), database=database
     )
     browser = Browser(world)
     browser.take_over()
-    actor = world.services.auth.login("root", LOGIN).principal.actor
+    actor = _root(world)
     world.services.staging.create_change_set(actor)
     world.services.staging.stage_change(actor, 1, "services.clamav.enabled", True)
-    browser.post("/ui/changes/1/prepare")
-    fields = browser.load_plan()
-    browser.post("/ui/changes/1/confirm", plan_read="1", risk_acknowledged="1", **fields)
-    status = browser.get("/ui/changes/1/apply").text
-    assert "Awaiting external apply" in status
-    assert "not effective yet" in status
-    browser.post("/ui/changes/1/verify-external", reported_applied="false")
-    assert "Awaiting external apply" in browser.get("/ui/changes/1/apply").text
-    assert "Export variables" in status
-    assert "Verify" in status
-    assert "Export variables" not in Browser(world, "viewer").get("/ui/changes/1/apply").text
-    listing = browser.get("/ui/apply-status").text
-    assert "Awaiting external apply" in listing
-    assert 'href="/ui/changes/1/apply"' in listing
-    pending = browser.get("/ui/fragments/pending-changes").text
-    assert "Awaiting external apply" in pending
-    assert "not effective yet" in pending
+    review = browser.post("/ui/changes/1/prepare")
+    assert "not effective until the container is recreated" in review.text
+    assert 'name="risk_acknowledged"' in review.text
+    unconfirmed = browser.post("/ui/changes/1/confirm", **browser.review())
+    assert unconfirmed.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    answer = browser.post("/ui/changes/1/confirm", risk_acknowledged="1", **browser.review())
+    assert answer.status_code == HTTPStatus.OK
+    assert "not effective yet" in answer.text
+    calls: list[str] = []
+    for name in ("read_state", "run_operation"):
+        original = getattr(world.services.adapter, name)
+        monkeypatch.setattr(
+            world.services.adapter, name, lambda *a, _n=name, _o=original, **k: (calls.append(_n), _o(*a, **k))[1]
+        )
+    page = browser.get("/ui/changes").text
+    assert browser.get("/ui/changes/results").status_code == HTTPStatus.OK
+    assert calls == []
+    for expected in (
+        "Saved, not effective yet",
+        "still runs with the old settings",
+        "Awaiting external apply",
+        "Not effective yet",
+        "Export variables",
+        "Check running configuration",
+    ):
+        assert expected in page
+    for promised in ("Changes applied", "Every change was applied", "Applied and verified"):
+        assert promised not in page
+    viewer = Browser(world, "viewer").get("/ui/changes").text
+    assert "Saved, not effective yet" in viewer and "Export variables" not in viewer
+    assert "Check running configuration" not in viewer
+    waiting = browser.post("/ui/changes/1/verify-external", reported_applied="false")
+    assert waiting.status_code == HTTPStatus.OK
+    assert _toast(waiting)["kind"] == "warning" and "Not effective yet." in _toast(waiting)["text"]
+    assert "keeps waiting" in _toast(waiting)["text"]
+    assert world.services.staging.get_change_set(actor, 1).status == "awaiting_external_apply"
+    world.adapter.simulate_recreate()
+    done = browser.post("/ui/changes/1/verify-external", reported_applied="true")
+    assert "running configuration matches the export" in _toast(done)["text"]
+    assert world.services.staging.get_change_set(actor, 1).status == "succeeded"
+    assert "Changes applied" in browser.get("/ui/changes/results").text
 
 
-def test_review_names_the_mail_data_note_and_the_global_learning_database(world: ApiWorld) -> None:
+def _faulty_world() -> tuple[ApiWorld, FaultyAdapter]:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    adapter.inner.state.mailboxes[ANNA] = {"password_hash": "$6$seed$hash", "quota_bytes": MIB}
+    return build_world(parts=ServiceParts(adapter=adapter), users={"viewer": Role.READ_ONLY}), adapter
+
+
+def _partial_apply(world: ApiWorld, adapter: FaultyAdapter) -> tuple[Browser, str]:
+    """Apply two aliases of which the second one fails; returns the browser and the confirm answer."""
+    browser = Browser(world)
+    browser.take_over()
+    for source in ("info@example.org", "sales@example.org"):
+        assert browser.post("/ui/aliases/set", source=source, kind="address", targets=ANNA).status_code == HTTPStatus.OK
+    fields = browser.review()
+
+    def fail_the_following_alias(operation: str) -> None:
+        if operation == "set-alias":
+            adapter.fail.add("set-alias")
+
+    adapter.after_run = fail_the_following_alias
+    answer = browser.post("/ui/changes/1/confirm", **fields)
+    adapter.after_run = None
+    adapter.fail.clear()
+    assert answer.status_code == HTTPStatus.OK
+    return browser, answer.text
+
+
+def test_a_partial_apply_names_every_outcome_and_the_next_step_and_repeats_nothing() -> None:
+    world, adapter = _faulty_world()
+    browser, answer = _partial_apply(world, adapter)
+    assert world.services.staging.get_change_set(_root(world), 1).status == "partial"
+    for expected in (
+        "Changes partly applied",
+        "Create alias info@example.org",
+        "Create alias sales@example.org",
+        "Applied and verified",
+        "Failed",
+        "not repeated automatically",
+        "Nothing was undone",
+        "What to do next",
+        'hx-post="/ui/changes/1/reverify"',
+        'href="#changes-deviations"',
+    ):
+        assert expected in answer
+    assert "Nothing staged" in answer
+    executed = list(adapter.executed)
+    assert "Changes partly applied" in browser.get("/ui/changes").text
+    assert list(adapter.executed) == executed
+    journal = len(world.rows("SELECT id FROM execution_journals"))
+    checked = browser.post("/ui/changes/1/reverify")
+    assert checked.status_code == HTTPStatus.OK
+    assert "Nothing was executed again" in _toast(checked)["text"]
+    assert "ui-notification-warning" not in checked.text.split('id="changes-results"')[0]
+    assert list(adapter.executed) == executed
+    added = world.rows("SELECT step FROM execution_journals ORDER BY id")[journal:]
+    assert added and {row["step"] for row in added} == {"reverify"}
+    assert world.services.staging.get_change_set(_root(world), 1).status == "partial"
+    assert Browser(world, "viewer").get("/ui/changes").text.count('hx-post="/ui/changes/1/reverify"') == 0
+    viewer = Browser(world, "viewer")
+    assert viewer.post("/ui/changes/1/reverify").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert viewer.post("/ui/changes/1/verify-external", reported_applied="true").status_code == (
+        HTTPStatus.UNPROCESSABLE_ENTITY
+    )
+    audited = world.rows("SELECT result FROM audit_log WHERE action = 'apply.reverify'")
+    assert [row["result"] for row in audited].count("mismatch") == 1
+
+
+def test_a_running_apply_shows_its_progress_to_every_other_tab() -> None:
+    world, adapter = _faulty_world()
+    runner = Browser(world)
+    runner.take_over()
+    for source in ("info@example.org", "sales@example.org"):
+        runner.post("/ui/aliases/set", source=source, kind="address", targets=ANNA)
+    fields = runner.review()
+    confirming = Browser(world)
+    answers: list[str] = []
+    adapter.gate = "set-alias"
+    thread = threading.Thread(target=lambda: answers.append(confirming.post("/ui/changes/1/confirm", **fields).text))
+    thread.start()
+    try:
+        assert adapter.entered.wait(timeout=10)
+        page = Browser(world, "viewer").get("/ui/changes/results").text
+        assert "Applying changes" in page and "steps are done" in page
+        assert page.count("In progress") == 1 and page.count("Waiting") == 1
+        assert 'role="status"' in page
+    finally:
+        adapter.gate = None
+        adapter.release.set()
+        thread.join(timeout=20)
+    assert "Changes applied" in answers[0]
+    assert "Applying changes" not in Browser(world).get("/ui/changes/results").text
+
+
+def test_a_partial_result_stays_in_front_until_a_later_apply_succeeded_and_then_moves_to_the_history() -> None:
+    world, adapter = _faulty_world()
+    browser, _ = _partial_apply(world, adapter)
+    browser.stage_quota()
+    unchanged = browser.get("/ui/changes/results").text
+    assert "Changes partly applied" in unchanged and "Recent changes" not in unchanged
+    assert browser.post("/ui/changes/2/confirm", **browser.review(2)).status_code == HTTPStatus.OK
+    page = browser.get("/ui/changes/results").text
+    assert page.count("Changes partly applied") == 0 and page.count("Changes applied") == 1
+    history = page[page.index("Recent changes") :]
+    assert "Partially applied" in history and "<summary>2 changes</summary>" in history
+    assert "Create alias sales@example.org" in history
+
+
+def test_the_history_is_newest_first_bounded_and_skips_a_cart_that_was_only_removed(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    for number in range(HISTORY_ROWS + 2):
+        browser.stage_quota(number + 2)
+        assert (
+            browser.post(f"/ui/changes/{number + 1}/confirm", **browser.review(number + 1)).status_code == HTTPStatus.OK
+        )
+    browser.stage_quota(40)
+    assert browser.post(f"/ui/changes/{HISTORY_ROWS + 3}/discard").status_code == HTTPStatus.OK
+    page = browser.get("/ui/changes/results").text
+    history = page[page.index("Recent changes") :]
+    assert history.count("<summary>1 change</summary>") == HISTORY_ROWS
+    assert "Discarded" not in history
+    assert page.count("Changes applied") == 1
+
+
+def test_a_conflicted_set_offers_the_update_to_its_owner_only(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    world.services.database.execute("UPDATE change_sets SET status = 'conflicted' WHERE id = 1")
+    page = browser.get("/ui/changes/results").text
+    assert "Changes not applied" in page and "Update to the latest state" in page
+    assert 'hx-post="/ui/changes/1/rebase"' in page
+    other = Browser(world, "second")
+    assert 'hx-post="/ui/changes/1/rebase"' not in other.get("/ui/changes/results").text
+    assert other.post("/ui/changes/1/rebase").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert browser.post("/ui/changes/1/rebase").status_code == HTTPStatus.OK
+    assert world.services.staging.get_change_set(_root(world), 1).status == "staged"
+    assert "Review and apply" in browser.get("/ui/changes").text
+
+
+def test_results_follow_the_permission_to_view(world: ApiWorld) -> None:
+    admin = Browser(world)
+    admin.take_over()
+    admin.stage_quota()
+    admin.post("/ui/changes/1/confirm", **admin.review())
+    viewer = Browser(world, "viewer").get("/ui/changes").text
+    assert "Changes applied" in viewer
+    assert "/reverify" not in viewer and "verify-external" not in viewer
+
+
+def test_the_cart_names_effects_notes_and_dependencies_without_changing_dms(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     assert browser.post("/ui/mailboxes/remove", address=ANNA, confirm_address=ANNA).status_code == HTTPStatus.OK
-    assert "mail data" in browser.get("/ui/changes/1").text
-    actor = world.services.auth.login("root", LOGIN).principal.actor
-    second = world.services.staging.create_change_set(actor).id
-    world.services.staging.stage_change(actor, second, "spam.learning.auto.enabled", True)
-    assert "shared global learning database" in browser.get(f"/ui/changes/{second}").text
+    actor = _root(world)
+    world.services.staging.stage_change(actor, 1, "spam.learning.auto.enabled", True)
+    world.services.staging.stage_change(actor, 1, "services.clamav.enabled", True)
+    page = browser.get("/ui/changes").text
+    assert "mail data" in page
+    assert "shared global learning database" in page
+    assert "The DMS container has to be recreated" in page
+    assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
 
 
-def test_drift_shows_both_values_and_the_three_reconciliation_options(world: ApiWorld) -> None:
+def test_deviations_show_both_values_and_the_decisions_that_replace_nothing(world: ApiWorld) -> None:
     browser = Browser(world)
-    assert "Save the current configuration" in browser.get("/ui/drift").text
     browser.take_over()
+    assert "differs from the saved configuration" not in browser.get("/ui/changes").text
     world.adapter.state.mailboxes[ANNA]["quota_bytes"] = DRIFTED_QUOTA
     world.services.drift.check(TRIGGER_VIEW)
-    page = browser.get("/ui/drift").text
-    assert QUOTA_KEY in page
-    assert "Desired" in page and "Actual" in page
-    assert "Restore desired state" in page
-    assert "Keep drift" in page
-    assert "Adopt actual state" in page
+    page = browser.get("/ui/changes").text
+    for expected in (f"Quota of {ANNA}", "1 MiB", "99 B", "Restore", "Keep", "Use the mail server&#39;s values"):
+        assert expected in page
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == DRIFTED_QUOTA
 
 
-def test_keep_restore_and_adopt_are_decisions_that_replace_nothing_silently(world: ApiWorld) -> None:
+def test_restoring_a_deviation_lands_in_the_own_cart_and_keeping_needs_a_reason(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     world.adapter.state.mailboxes[ANNA]["quota_bytes"] = DRIFTED_QUOTA
     world.services.drift.check(TRIGGER_VIEW)
-    kept = browser.post("/ui/drift/keep", key=QUOTA_KEY, reason="Absicht des Betriebs")
-    assert kept.status_code == HTTPStatus.OK
-    assert "Absicht des Betriebs" in kept.text
-    refused = browser.post("/ui/drift/keep", key=QUOTA_KEY, reason="")
+    refused = browser.post("/ui/changes/deviations/keep", key=QUOTA_KEY, reason="")
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    restored = browser.post("/ui/drift/restore", keys=QUOTA_KEY)
+    kept = browser.post("/ui/changes/deviations/keep", key=QUOTA_KEY, reason="Intended by operations")
+    assert kept.status_code == HTTPStatus.OK
+    assert "Intended by operations" in kept.text
+    assert _toast(kept)["kind"] == "success"
+    restored = browser.post("/ui/changes/deviations/restore", keys=QUOTA_KEY)
     assert restored.status_code == HTTPStatus.OK
-    assert restored.headers["HX-Trigger"] == "pending-changed"
+    triggers = json.loads(restored.headers["HX-Trigger"])
+    assert triggers["pending-changed"] is True and triggers["dms-toast"]["kind"] == "success"
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == DRIFTED_QUOTA
-    assert QUOTA_KEY in browser.get("/ui/changes/1").text
+    assert f"Set quota of {ANNA} to 1 MiB" in browser.get("/ui/changes").text
+    assert len(world.rows("SELECT id FROM change_sets")) == 1
 
 
-def test_adopt_binds_the_confirmation_to_the_shown_state(world: ApiWorld) -> None:
+def test_adopting_the_mail_servers_values_is_bound_to_the_shown_state(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     world.adapter.state.mailboxes[ANNA]["quota_bytes"] = DRIFTED_QUOTA
-    page = browser.get("/ui/drift").text
-    digest = re.search(r'hx-post="/ui/drift/adopt".*?name="digest" value="([0-9a-f]+)"', page, re.DOTALL)
+    world.services.drift.check(TRIGGER_VIEW)
+    page = browser.get("/ui/changes").text
+    digest = re.search(r'hx-post="/ui/changes/deviations/adopt".*?name="digest" value="([0-9a-f]+)"', page, re.DOTALL)
     assert digest is not None
     world.adapter.state.mailboxes[ANNA]["quota_bytes"] = 5
-    answer = browser.post("/ui/drift/adopt", digest=digest.group(1))
+    answer = browser.post("/ui/changes/deviations/adopt", digest=digest.group(1))
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
 
@@ -346,18 +844,29 @@ def test_controls_without_permission_are_not_rendered_and_actions_are_refused(wo
     admin = Browser(world)
     admin.take_over()
     admin.stage_quota()
+    world.adapter.state.mailboxes["bert@example.org"]["quota_bytes"] = DRIFTED_QUOTA
+    world.services.drift.check(TRIGGER_VIEW)
     viewer = Browser(world, "viewer")
-    review = viewer.get("/ui/changes/1").text
-    assert 'hx-post="/ui/changes/1/prepare"' not in review
-    assert QUOTA_KEY in review
-    assert "Restore desired state" not in viewer.get("/ui/drift").text
-    refused = viewer.post("/ui/changes/1/prepare")
-    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "Not authorized" in refused.text
-    assert viewer.post("/ui/drift/restore", keys=QUOTA_KEY).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    page = viewer.get("/ui/changes").text
+    assert QUOTA_KEY.split(".")[1] in page
+    for absent in ('hx-post="/ui/changes/1/prepare"', "/discard-items", "deviations/restore", "deviations/adopt"):
+        assert absent not in page
+    assert "Review and apply" not in page
+    for path in ("/ui/changes/1/prepare", "/ui/changes/1/discard-items", "/ui/changes/deviations/restore"):
+        refused = viewer.post(path, operation="mailbox:anna@example.org", keys=QUOTA_KEY)
+        assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
+    operator = Browser(world, "operator")
+    own = operator.get("/ui/changes").text
+    assert "Review and apply" not in own and "reviews and applies" in own
+    operator.stage_quota(9)
+    assert operator.post("/ui/changes/1/prepare").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert (
+        operator.post("/ui/changes/1/discard-items", operation=f"mailbox:{ANNA}").status_code
+        == HTTPStatus.UNPROCESSABLE_ENTITY
+    )
 
 
-def test_the_new_templates_have_no_inline_script_style_or_external_reference() -> None:
+def test_the_templates_have_no_inline_script_style_or_external_reference() -> None:
     for name in BODIES:
         source = (TEMPLATES / f"{name}.html").read_text(encoding="utf-8")
         assert not re.search(r"<script\b", source, re.IGNORECASE)
@@ -365,15 +874,70 @@ def test_the_new_templates_have_no_inline_script_style_or_external_reference() -
         assert not re.search(r"https?://", source)
 
 
+def test_the_changes_view_refreshes_only_from_events_never_on_a_timer(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    triggers = []
+    for path in ("/ui/changes", "/ui/changes/cart", "/ui/changes/results", "/ui/changes/deviations"):
+        text = browser.get(path).text
+        triggers += re.findall(r'hx-trigger="([^"]*)"', text)
+    assert triggers
+    for trigger in triggers:
+        assert "every" not in trigger and "load" not in trigger
+        assert all(part.strip().startswith(("dms-", "pending-changed")) for part in trigger.split(","))
+    assert "setInterval" not in browser.get("/ui/changes").text
+    layout = TEMPLATES.parent / "layout"
+    for source in [*(TEMPLATES / f"{name}.html" for name in BODIES), layout / "page.html", layout / "pending.html"]:
+        text = source.read_text(encoding="utf-8")
+        assert not re.search(r"hx-trigger=\"[^\"]*\bevery\b|setInterval|dms-live-poll", text), source.name
+
+
+EVENT_NAMES = {"changes.pending", "apply.progress", "drift.changed", "dashboard.changed"}
+
+
+def _hints(world: ApiWorld, action: Callable[[], object]) -> set[str]:
+    """The invalidation hint names that one user action publishes."""
+    names: list[str] = []
+    world.services.notifications.bind(names.append)
+    action()
+    return set(names)
+
+
+def test_every_change_action_publishes_its_invalidation_hint_with_names_only(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    assert "changes.pending" in _hints(world, browser.stage_quota)
+    assert "changes.pending" in _hints(
+        world, lambda: browser.post("/ui/mailboxes/create", address="carl@example.org", password=PASSWORD)
+    )
+    token = group_changes(world.services.staging.get_change_set(_root(world), 1).items)[0].token
+    assert "changes.pending" in _hints(world, lambda: browser.post("/ui/changes/1/discard-items", operation=token))
+    browser.stage_quota()
+    seen = _hints(world, lambda: browser.post("/ui/changes/1/prepare"))
+    assert "apply.progress" in seen
+    fields = browser.review()
+    seen = _hints(world, lambda: browser.post("/ui/changes/1/confirm", **fields))
+    assert {"apply.progress", "changes.pending"} <= seen
+    assert "apply.progress" in _hints(world, lambda: browser.post("/ui/changes/1/reverify"))
+    world.adapter.state.mailboxes[ANNA]["quota_bytes"] = DRIFTED_QUOTA
+    world.services.drift.check(TRIGGER_VIEW)
+    assert "drift.changed" in _hints(
+        world, lambda: browser.post("/ui/changes/deviations/keep", key=QUOTA_KEY, reason="Intended")
+    )
+    assert "changes.pending" in _hints(world, lambda: browser.post("/ui/changes/deviations/restore", keys=QUOTA_KEY))
+    assert "changes.pending" in _hints(world, lambda: browser.post("/ui/changes/2/discard"))
+    everything = _hints(world, lambda: [browser.stage_quota(), browser.post("/ui/changes/2/prepare")])
+    assert everything <= EVENT_NAMES
+    assert all(PASSWORD not in name and "@" not in name for name in everything)
+
+
 def test_history_of_reads_the_journal_without_executing_anything(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     browser.stage_quota()
-    browser.post("/ui/changes/1/prepare")
-    fields = browser.load_plan()
-    browser.post("/ui/changes/1/confirm", plan_read="1", **fields)
-    actor = world.services.auth.login("root", LOGIN).principal.actor
-    history = world.services.engine.history_of(actor, 1)
+    browser.post("/ui/changes/1/confirm", **browser.review())
+    history = world.services.engine.history_of(_root(world), 1)
     assert history.status == "succeeded"
     assert history.run_state == "finished"
     assert history.plan is not None
@@ -381,23 +945,63 @@ def test_history_of_reads_the_journal_without_executing_anything(world: ApiWorld
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == 3 * MIB
 
 
-def test_management_restore_needs_the_confirmation_and_takes_a_safety_backup(tmp_path: Path) -> None:
+def test_the_bell_is_a_counter_and_a_direct_link_to_the_cart(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    empty = browser.get("/ui/fragments/pending-changes").text
+    assert 'href="/ui/changes"' in empty and "notification-badge" not in empty
+    browser.stage_quota(2)
+    menu = browser.get("/ui/fragments/pending-changes").text
+    assert 'href="/ui/changes"' in menu
+    assert 'aria-label="Pending changes: 1"' in menu
+    assert '<span class="notification-badge" aria-hidden="true">1</span>' in menu
+    for gone in ("<details", "Staged · not applied yet", "pending-popover", "hx-post", "<button"):
+        assert gone not in menu
+
+
+def test_the_navigation_has_one_entry_for_changes(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/dashboard").text
+    assert re.findall(r'<a[^>]*href="/ui/changes"[^>]*>\s*<span class="material-icons"[^>]*>layers', page)
+    assert "Changes</p>" not in page
+    for gone in ("Configuration Review", "Apply Status", "Configuration Drift", 'href="/ui/apply-status"'):
+        assert gone not in page
+
+
+def test_the_abolished_review_drift_and_plan_routes_are_gone(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    for path in (
+        "/ui/changes/1",
+        "/ui/changes/1/diff",
+        "/ui/changes/1/apply",
+        "/ui/changes/1/progress",
+        "/ui/apply-status",
+        "/ui/apply",
+        "/ui/drift",
+    ):
+        assert browser.client.get(path, follow_redirects=False).status_code == HTTPStatus.NOT_FOUND, path
+    for path in ("/ui/changes/1/plan", "/ui/changes/1/discard-item", "/ui/drift/initialize", "/ui/drift/restore"):
+        assert browser.post(path).status_code in {HTTPStatus.NOT_FOUND, HTTPStatus.METHOD_NOT_ALLOWED}, path
+
+
+def _toast(response: Any) -> dict[str, str]:
+    return json.loads(response.headers["HX-Trigger"])["dms-toast"]
+
+
+def test_management_restore_needs_reauthentication_and_takes_a_safety_backup(tmp_path: Path) -> None:
     database, backup = _backup_stack(tmp_path)
     browser = Browser(build_world({ANNA: MIB}, parts=ServiceParts(backup=backup), database=database))
-    assert "created and verified" in browser.post("/ui/system/backup").text
+    assert "created and verified" in _toast(browser.post("/ui/system/backup"))["text"]
     file = next(path.name for path in (tmp_path / "backups").glob("*.dmsbak"))
-    refused = browser.post("/ui/system/backup/restore", file=file).text
-    assert "confirm" in refused.lower()
-    for negative in ("false", "0", "off"):
-        denied = browser.post("/ui/system/backup/restore", file=file, confirmed=negative, reauth_password=LOGIN).text
-        assert "confirm" in denied.lower()
-        assert "restored" not in denied
-    unproven = browser.post("/ui/system/backup/restore", file=file, confirmed="1").text
-    assert "Confirm this action with your current password." in unproven
-    padded = browser.post("/ui/system/backup/restore", file=file, confirmed="1", reauth_password=f" {LOGIN} ").text
-    assert "restored" not in padded
-    restored = browser.post("/ui/system/backup/restore", file=file, confirmed="1", reauth_password=LOGIN).text
-    assert "restored" in restored
+    page = browser.get("/ui/system").text
+    assert "I confirm that the current management data is replaced." not in page
+    unproven = _toast(browser.post("/ui/system/backup/restore", file=file))
+    assert "Confirm this action with your current password." in unproven["text"]
+    padded = _toast(browser.post("/ui/system/backup/restore", file=file, reauth_password=f" {LOGIN} "))
+    assert "restored" not in padded["text"]
+    restored = _toast(browser.post("/ui/system/backup/restore", file=file, reauth_password=LOGIN))
+    assert "restored" in restored["text"]
     assert len(list((tmp_path / "backups").glob("*.dmsbak"))) == SAFETY_PLUS_ORIGINAL
 
 
@@ -409,92 +1013,12 @@ def test_a_restore_with_a_failed_metric_part_is_shown_as_partial_not_as_restored
     artifact = next((tmp_path / "backups").glob("*.dmsbak"))
     sidecar = artifact.with_name(artifact.name + ".tsdb")
     sidecar.write_bytes(sidecar.read_bytes()[:-5] + b"xxxxx")
-    notice = browser.post("/ui/system/backup/restore", file=artifact.name, confirmed="1", reauth_password=LOGIN).text
-    assert "restored only in part" in notice
-    assert "metrics:" in notice
-    assert "(result partial" in notice
-    assert "restored (result restored" not in notice
-
-
-def _write_marker(directory: Path, state: str = "complete") -> None:
-    marker = {
-        "state": state, "hostname": "mail.mail-test.org", "domain": "mail-test.org", "tls_mode": "self-signed",
-        "address": "postmaster@mail-test.org", "accounts_sha256": "a", "cert_sha256": "b", "key_sha256": "c",
-        "provisioned_at": "2026-11-28T10:00:00+00:00", "version": 1,
-    }  # fmt: skip
-    (directory / ".dms-manager-provisioning.json").write_text(json.dumps(marker))
-
-
-def test_drift_page_shows_the_first_start_states(
-    world: ApiWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("DMS_MANAGER_DMS_CONFIG_DIR", str(tmp_path))
-    browser = Browser(world)
-    bare = browser.get("/ui/drift").text
-    assert "Initial adoption pending" in bare
-    assert "No provisioning marker" in bare
-    _write_marker(tmp_path)
-    prepared = browser.get("/ui/drift").text
-    assert "DMS prepared automatically" in prepared
-    assert 'datetime="2026-11-28T10:00:00Z"' in prepared
-    browser.take_over()
-    confirmed = browser.get("/ui/drift").text
-    assert "Initial adoption confirmed" in confirmed
-    assert "Initial adoption pending" not in confirmed
-    assert list(tmp_path.iterdir()) == [tmp_path / ".dms-manager-provisioning.json"]
-
-
-def test_pending_menu_is_status_and_navigation_only(world: ApiWorld) -> None:
-    browser = Browser(world)
-    browser.take_over()
-    empty = browser.get("/ui/fragments/pending-changes").text
-    assert "No staged changes." in empty
-    assert 'class="ui-button ' not in empty
-    browser.stage_quota(2)
-    menu = browser.get("/ui/fragments/pending-changes").text
-    assert f"Set quota of {ANNA} to 2 MiB" in menu
-    assert QUOTA_KEY not in menu
-    assert "Staged · not applied yet" in menu
-    assert menu.count('class="ui-button ') == 1
-    assert 'href="/ui/changes/1">Review changes</a>' in menu
-    assert 'href="/ui/changes">All changes</a>' in menu
-    for gone in ("Configuration diff", "Discard", ">Apply<", "hx-post"):
-        assert gone not in menu
-
-
-def test_pending_menu_caps_the_list_and_points_many_change_sets_to_the_overview(world: ApiWorld) -> None:
-    browser = Browser(world)
-    browser.take_over()
-    actor = world.services.auth.login("root", LOGIN).principal.actor
-    first = world.services.staging.create_change_set(actor).id
-    for index in range(7):
-        world.services.staging.stage_change(actor, first, f"domain.d{index}.example.exists", True)
-    assert "and 2 more" in browser.get("/ui/fragments/pending-changes").text
-    second = world.services.staging.create_change_set(actor).id
-    world.services.staging.stage_change(actor, second, "services.clamav.enabled", True)
-    menu = browser.get("/ui/fragments/pending-changes").text
-    assert 'href="/ui/changes">Review changes</a>' in menu
-    assert "Change set 1" in menu
-
-
-def test_diff_address_redirects_to_the_review(world: ApiWorld) -> None:
-    browser = Browser(world)
-    browser.take_over()
-    browser.stage_quota()
-    answer = browser.client.get("/ui/changes/1/diff", follow_redirects=False)
-    assert answer.status_code == HTTPStatus.SEE_OTHER
-    assert answer.headers["location"] == "/ui/changes/1#diff"
-
-
-def test_discard_lives_on_the_review_page_behind_a_confirmation(world: ApiWorld) -> None:
-    browser = Browser(world)
-    browser.take_over()
-    browser.stage_quota()
-    review = browser.get("/ui/changes/1").text
-    assert "Continue to apply" in review or 'hx-post="/ui/changes/1/prepare"' in review
-    assert 'data-dialog-open="discard-change-set-dialog"' in review
-    assert 'hx-post="/ui/changes/1/discard"' in review
-    answer = browser.post("/ui/changes/1/discard")
-    assert answer.status_code == HTTPStatus.OK
-    assert answer.headers["HX-Redirect"] == "/ui/changes"
-    assert "No staged changes." in browser.get("/ui/fragments/pending-changes").text
+    response = browser.post("/ui/system/backup/restore", file=artifact.name, reauth_password=LOGIN)
+    assert response.status_code == HTTPStatus.OK
+    toast = _toast(response)
+    assert toast["kind"] == "warning"
+    assert "ui-notification-warning" not in response.text
+    assert "restored only in part" in toast["text"]
+    assert "metrics:" in toast["text"]
+    assert "(result partial" in toast["text"]
+    assert "restored (result restored" not in toast["text"]

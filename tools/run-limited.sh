@@ -105,6 +105,8 @@ function validate_settings() {
             exit 125
         fi
     done
+    WAIT_SECONDS=$((10#$WAIT_SECONDS))
+    LOAD_WAIT_SECONDS=$((10#$LOAD_WAIT_SECONDS))
     if [[ "$CGROUP_MODE" != "auto" && "$CGROUP_MODE" != "off" ]]; then
         printf "Error: DMS_MANAGER_TEST_CGROUP must be 'auto' or 'off', got '%s'\n" "$CGROUP_MODE" >&2
         exit 125
@@ -348,7 +350,7 @@ function run_command() {
     if [[ -n "$WATCHDOG_PID" ]]; then
         kill "$WATCHDOG_PID" 2>/dev/null
     fi
-    if [[ -n "$RECEIVED_SIGNAL" && "$status" -ge 128 ]]; then
+    if [[ -n "$RECEIVED_SIGNAL" ]]; then
         status="$([[ "$RECEIVED_SIGNAL" == INT ]] && echo 130 || echo 143)"
     fi
     exit "$status"

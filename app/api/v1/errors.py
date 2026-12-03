@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.responses import Response
+from starlette.responses import RedirectResponse, Response
 
 from app.adapters.base import ExecutionNotPermittedError
 from app.adapters.contract import ParameterError
@@ -39,6 +39,7 @@ from app.services.ports import AuditWriteError, PermissionDeniedError
 from app.services.staging import StagingError
 
 SIMULATED_HEADER = "X-DMS-Simulated"
+BROWSER_HOME_URL = "/ui/dashboard"
 _VALIDATION_FIELDS = ("loc", "msg", "type")
 
 _CONFLICT_CODES = frozenset(
@@ -139,8 +140,22 @@ def _validation(request: Request, error: RequestValidationError) -> Response:
     )
 
 
+def _is_page_navigation(request: Request) -> bool:
+    """A browser opening an address; API clients, fragments and assets keep the JSON error."""
+    path = request.url.path
+    return (
+        request.method in ("GET", "HEAD")
+        and not path.startswith(("/api/", "/static/"))
+        and not request.headers.get("HX-Request")
+        and "text/html" in request.headers.get("accept", "")
+    )
+
+
 def _http(request: Request, error: StarletteHTTPException) -> Response:
     status = HTTPStatus(error.status_code)
+    # The dashboard sends a visitor without a valid session on to the login page.
+    if status == HTTPStatus.NOT_FOUND and _is_page_navigation(request):
+        return RedirectResponse(BROWSER_HOME_URL, status_code=HTTPStatus.SEE_OTHER)
     code = _REASON_BY_STATUS.get(status, status.name.lower())
     response = _respond(request, status, code, str(error.detail) or status.phrase)
     response.headers.update(error.headers or {})

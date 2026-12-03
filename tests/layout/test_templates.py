@@ -9,14 +9,12 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from types import SimpleNamespace
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from html_structure import template_environment
+from layout_css import TEMPLATES
 
 from app.services.staging import (
-    CHANGE_CHANGED,
-    CHANGE_CREATED,
-    CHANGE_REMOVED,
     STATUS_APPLYING,
     STATUS_AWAITING_EXTERNAL,
     STATUS_CONFLICTED,
@@ -27,12 +25,72 @@ from app.services.staging import (
     STATUS_PARTIAL,
     STATUS_STAGED,
     STATUS_SUCCEEDED,
-    DiffEntry,
 )
-from app.settings.registry import KEY_MAILBOX_CREDENTIAL
 
-ROOT = Path(__file__).resolve().parents[2]
-TEMPLATES = ROOT / "app" / "templates"
+
+def test_dashboard_heroes_keep_unknown_states_critical_counts_and_raw_numbers() -> None:
+    env = template_environment()
+    env.filters["local_time"] = str
+    view = env.get_template("web/dashboard_overview.html").module.view
+
+    def line(label: str, value: str | None, tone: str = "", href: str = "") -> SimpleNamespace:
+        return SimpleNamespace(
+            label=label,
+            value=value,
+            tone=tone,
+            link=SimpleNamespace(href=href) if href else None,
+        )
+
+    cards = [
+        ("system", [line("Service state", "Partially verified"), line("Core checks", None)], "/ui/system/services"),
+        ("mail-flow", [line("Queued", None), line("Deferred", None)], "/ui/queue"),
+        (
+            "open-issues",
+            [line("Pending changes", "0"), line("Failed checks", "2", "warning", "/ui/system/services")],
+            "/ui/changes",
+        ),
+        (
+            "mailboxes",
+            [line("Mailboxes", "1234"), line("Domains", "2"), line("Quota monitoring", "Unavailable")],
+            "/ui/mailboxes",
+        ),
+    ]
+    overview = SimpleNamespace(
+        state=SimpleNamespace(value="partially_verified"),
+        label="Partially verified",
+        summary="Current checks are incomplete.",
+        production="Not production ready.",
+        simulated=False,
+        action=None,
+        cards=[
+            SimpleNamespace(
+                id=id_,
+                title=f"{id_} <script>",
+                lines=lines,
+                quality=SimpleNamespace(value="unknown"),
+                link=SimpleNamespace(href=href),
+            )
+            for id_, lines, href in cards
+        ],
+    )
+    for reason in ("Unknown", "Unavailable", "Unreadable", "Not checked yet"):
+        overview.gaps = [
+            SimpleNamespace(
+                code="traffic",
+                text=f"Mail traffic: {reason}",
+                link=SimpleNamespace(href="/ui/system"),
+            )
+        ]
+        html = view(overview, "2026-12-02T18:00:00Z")
+        assert html.count("ui-card-hero overview-card") == len(cards)
+        assert f"Traffic: {reason}" in html
+        assert "Failed checks: 2" in html
+        assert "Core checks: Unknown" in html
+        assert 'data-number="1234"' in html
+        assert 'data-number="Partially verified"' not in html
+        assert "<script>" not in html and "&lt;script&gt;" in html
+        assert "<details" not in html and "<table" not in html
+        assert 'href="/ui/mailboxes#quota"' in html
 
 
 def test_status_badges_cover_staging_contract_states() -> None:
@@ -60,39 +118,17 @@ def test_status_badges_cover_staging_contract_states() -> None:
         STATUS_DISCARDED: "Discarded",
     }
 
-    environment = Environment(loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape(("html", "xml")))
-    template = environment.from_string('{% import "components/ui.html" as ui %}{{ ui.status_badge(status, label) }}')
+    template = template_environment().from_string(
+        '{% import "components/ui.html" as ui %}{{ ui.status_badge(status, label) }}'
+    )
     for status, label in STATUS_LABELS.items():
         rendered = template.render(status=status, label=label)
         assert f"ui-status-{expected_variants[status]}" in rendered
         assert expected_labels[status] in rendered
 
 
-def test_diff_macro_uses_staging_diff_entry_contract() -> None:
-    entries = [
-        DiffEntry(logical_key="mailbox.a.exists", change=CHANGE_CREATED, text="<new mailbox>"),
-        DiffEntry(logical_key="mailbox.a.name", change=CHANGE_CHANGED, text="changed mailbox"),
-        DiffEntry(logical_key="mailbox.b.exists", change=CHANGE_REMOVED, text="removed mailbox"),
-        DiffEntry(
-            logical_key=KEY_MAILBOX_CREDENTIAL.replace("<address>", "anna@example.org"),
-            change=CHANGE_CHANGED,
-            text="sensitive-credential-marker",
-        ),
-    ]
-    environment = Environment(loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape(("html", "xml")))
-    template = environment.from_string('{% import "components/ui.html" as ui %}{{ ui.diff(entries) }}')
-    rendered = template.render(entries=entries)
-
-    assert "<ins>&lt;new mailbox&gt;</ins>" in rendered
-    assert "<span>changed mailbox</span>" in rendered
-    assert "<del>removed mailbox</del>" in rendered
-    assert "Password change staged." in rendered
-    assert "sensitive-credential-marker" not in rendered
-
-
 def test_field_macro_allows_unique_ids_for_repeated_names() -> None:
-    environment = Environment(loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape(("html", "xml")))
-    template = environment.from_string(
+    template = template_environment().from_string(
         '{% import "components/ui.html" as ui %}'
         '{{ ui.field("Email", "email", hint="First help", error="First error", id_prefix="account") }}'
         '{{ ui.field("Email", "email", hint="Second help", error="Second error", id_prefix="forwarding") }}'
@@ -112,23 +148,38 @@ def test_field_macro_allows_unique_ids_for_repeated_names() -> None:
 def test_layout_templates_have_no_inline_script_or_style_and_load_local_tokens() -> None:
     templates = [
         TEMPLATES / "base.html",
-        *list((TEMPLATES / "layout").glob("*.html")),
-        *list((TEMPLATES / "components").glob("*.html")),
+        *(TEMPLATES / "layout").glob("*.html"),
+        *(TEMPLATES / "components").glob("*.html"),
     ]
     assert templates
     inline_script = re.compile(r"<script\b(?![^>]*\bsrc\s*=)[^>]*>", re.IGNORECASE)
     style_attribute = re.compile(r"\sstyle\s*=", re.IGNORECASE)
     style_block = re.compile(r"<style\b", re.IGNORECASE)
 
-    assert all(
-        not pattern.search(path.read_text(encoding="utf-8"))
+    offenders = [
+        f"{path.name}: {pattern.pattern}"
         for path in templates
-        for pattern in (
-            inline_script,
-            style_attribute,
-            style_block,
-        )
-    )
+        for pattern in (inline_script, style_attribute, style_block)
+        if pattern.search(path.read_text(encoding="utf-8"))
+    ]
+    assert not offenders, offenders
     shell = (TEMPLATES / "base.html").read_text(encoding="utf-8")
     assert "/static/css/tokens.css" in shell
     assert "/static/css/components.css" in shell
+
+
+def test_toast_region_offers_a_polite_and_an_assertive_live_region_from_page_load() -> None:
+    shell = (TEMPLATES / "base.html").read_text(encoding="utf-8")
+    region = re.search(r'<section class="ui-toast-region" aria-label="Notifications">', shell)
+    assert region is not None
+    assert region.start() < shell.index("{% block shell %}")
+    assert re.search(r'role="status" aria-live="polite" data-toast-status', shell)
+    # No role="alert": an empty alert element would be a second alert beside the login failure notice.
+    assert re.search(r'<div class="ui-toast-stack" aria-live="assertive" data-toast-alert>', shell)
+    assert shell.index("/static/js/toast.js") < shell.index("/static/js/ui.js")
+
+
+def test_footer_writes_the_build_hash_with_a_leading_hash_sign_on_one_line() -> None:
+    shell = (TEMPLATES / "base.html").read_text(encoding="utf-8")
+    assert '<span class="app-footer-build">#{{ build_hash }}</span>' in shell
+    assert re.search(r'<span class="app-footer-line">.*?class="app-footer-link"', shell, re.DOTALL)

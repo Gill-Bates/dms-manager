@@ -38,8 +38,22 @@ def test_every_setting_except_none_is_forbidden(tmp_path: Path, mode: str) -> No
     assert findings[0].startswith("playwright.config.mjs:")
 
 
+@pytest.mark.parametrize(
+    "config",
+    ["updateSnapshots: `all`,", 'updateSnapshots: process.env.CI ? "none" : "all",', "updateSnapshots: mode,"],
+)
+def test_a_backtick_or_computed_setting_is_not_proven_safe(tmp_path: Path, config: str) -> None:
+    assert len(gate.check(_tree(tmp_path, config=config))) == 1
+
+
+def test_a_backtick_none_is_safe(tmp_path: Path) -> None:
+    assert gate.check(_tree(tmp_path, config="updateSnapshots: `none`, // never write")) == []
+
+
 def test_a_setting_written_over_two_lines_is_found(tmp_path: Path) -> None:
-    assert gate.check(_tree(tmp_path, config='updateSnapshots:\n    "missing",'))
+    findings = gate.check(_tree(tmp_path, config='updateSnapshots:\n    "missing",'))
+    assert len(findings) == 1
+    assert findings[0].startswith("playwright.config.mjs:")
 
 
 @pytest.mark.parametrize(

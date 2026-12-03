@@ -32,10 +32,18 @@ from pathlib import Path
 from design_contract_css import NAMED_COLORS, Block, Decl, classes_of, compounds, parse_css, split_top
 from design_contract_extra import EXTRA_CHECKS
 from design_contract_rules import RULES
-from design_contract_status import StatusInputs, build_status, load_demonstrations, render_json, render_markdown
+from design_contract_status import (
+    StatusInputs,
+    build_status,
+    load_demonstrations,
+    open_records,
+    render_json,
+    render_markdown,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMONSTRATIONS = Path(__file__).with_name("design_contract_demonstrations.json")
+STYLELINT_CONFIG = "tools/stylelint.config.mjs"
 EXIT_FINDINGS = 1
 EXIT_NO_INPUT = 2
 MAX_ANNOTATIONS = 10
@@ -70,7 +78,7 @@ _KEYWORDS = frozenset({"inherit", "initial", "unset", "revert", "auto", "none", 
 _FONT_KEYWORDS = frozenset({"inherit", "initial", "unset"})
 _ALLOWED_SHADOW = re.compile(r"^var\(--shadow-(?:panel|overlay)\)$")
 _SHARED_CLASS = re.compile(
-    r"^(?:ui-[\w-]+|ju-tabs|nav-link|nav-pills|nav-item|panel|table-wrap|chart-panel|diff-panel|form-panel"
+    r"^(?:ui-[\w-]+|ju-tabs|nav-link|nav-pills|nav-item|panel|table-wrap|chart-panel|form-panel"
     r"|empty-state|key-value|page-heading|tile)$"
 )
 _TAB_CLASS = re.compile(r"^(?:ju-tabs|nav-link|nav-pills|nav-item)$")
@@ -226,6 +234,8 @@ class Project:
     defined: set[str]
     tokens: Sheet | None
     vendor_classes: frozenset[str] = frozenset()
+    css_texts: dict[str, str] = field(default_factory=dict)
+    stylelint_config: str | None = None
 
 
 def _safe_files(base: Path, pattern: str, root: Path) -> list[Path]:
@@ -260,9 +270,13 @@ def load_project(root: Path) -> tuple[Project | None, list[Finding]]:
     if not design_path.is_file():
         return None, [Finding("GATE-INPUT", "DESIGN.md", 1, "DESIGN.md is missing, so there is no contract to check")]
     sheets = []
+    css_texts: dict[str, str] = {}
+    if not (root / "app/templates/base.html").is_file():
+        problems.append(Finding("GATE-INPUT", "app/templates/base.html", 1, "required input is missing"))
     for path in _safe_files(css_root, "*.css", root):
+        css_texts[_rel(path, root)] = path.read_text(encoding="utf-8", errors="replace")
         try:
-            blocks = parse_css(path.read_text(encoding="utf-8", errors="replace"))
+            blocks = parse_css(css_texts[_rel(path, root)])
         except ValueError as error:
             problems.append(Finding("GATE-INPUT", _rel(path, root), 1, f"stylesheet cannot be parsed: {error}"))
             continue
@@ -289,17 +303,22 @@ def load_project(root: Path) -> tuple[Project | None, list[Finding]]:
         vendor_classes.update(re.findall(r"\.(ui-[a-z0-9-]+)", vendor_text))
     for text in texts["scripts"].values():
         defined.update(re.findall(r"setProperty\(\s*[\"'](--[\w-]+)", text))
+    if not texts["scripts"]:
+        problems.append(Finding("GATE-INPUT", "app/static/js", 1, "no script found, so its rules cannot run"))
     tokens = next((sheet for sheet in sheets if sheet.kind == "tokens"), None)
     design = Design(design_path.read_text(encoding="utf-8", errors="replace"))
     documented, patterns = design.documented_classes()
-    foreign = frozenset(
-        name for name in vendor_classes if name not in documented and not any(p.fullmatch(name) for p in patterns)
+    foreign = frozenset(name for name in vendor_classes if not _documented(name, documented, patterns))
+    config = root / STYLELINT_CONFIG
+    config_text = config.read_text(encoding="utf-8", errors="replace") if config.is_file() else None
+    project = Project(
+        root, design, sheets, texts["templates"], texts["scripts"], defined, tokens, foreign, css_texts, config_text
     )
-    return Project(root, design, sheets, texts["templates"], texts["scripts"], defined, tokens, foreign), problems
+    return project, problems
 
 
 def _excerpt(value: str) -> str:
-    cleaned = _CONTROL_CHARS.sub(" ", value)
+    cleaned = _clean(value)
     return cleaned if len(cleaned) <= MAX_EXCERPT else cleaned[:MAX_EXCERPT] + "..."
 
 
@@ -786,10 +805,16 @@ def check_responsive_and_motion(project: Project) -> list[Finding]:
                     found.append(
                         Finding("DMS-RESP-002", sheet.path, line, f"pixel breakpoint: {_excerpt(text)}, use rem")
                     )
-                guarded = guarded or "prefers-reduced-motion" in text
+            queries = [text for text, _ in block.context if "prefers-reduced-motion" in text]
+            opt_in = any("no-preference" in text for text in queries)
             for decl in block.decls:
-                moving = decl.name in {"transition", "animation"} and not re.match(
-                    r"^(?:none|0s?)\b", decl.value.strip()
+                # Only a rule that sets motion properties inside a reduce query counts as the guard.
+                motion_property = decl.name.startswith(("transition", "animation"))
+                guarded = guarded or (bool(queries) and not opt_in and motion_property)
+                moving = (
+                    decl.name in {"transition", "animation"}
+                    and not opt_in
+                    and not re.match(r"^(?:none|0s?)\b", decl.value.strip())
                 )
                 if moving and not animated:
                     animated, first = True, decl.line
@@ -993,7 +1018,10 @@ def print_rule_status(args: argparse.Namespace, findings: list[Finding], project
             demonstrations=demonstrations,
         )
     )
-    print(render_markdown(records) if args.rule_status == "markdown" else render_json(records, source="DESIGN.md"))
+    if args.rule_status == "markdown":
+        print(render_markdown(records, only_open=args.only_open))
+    else:
+        print(render_json(open_records(records) if args.only_open else records, source="DESIGN.md"))
     return 0
 
 
@@ -1007,6 +1035,11 @@ def main(argv: list[str] | None = None) -> int:
         const="json",
         choices=("json", "markdown"),
         help="print Specified/Implemented/Verified per rule ID as JSON or a Markdown table (exit 0)",
+    )
+    parser.add_argument(
+        "--only-open",
+        action="store_true",
+        help="with --rule-status, list only rules the gate does not show as verified",
     )
     parser.add_argument(
         "--demonstrations",

@@ -16,13 +16,12 @@ from fastapi.responses import HTMLResponse
 from app.container import APP_VERSION
 from app.services.dms_backup import coverage as backup_coverage
 from app.settings.registry import SERVICE_DEFINITIONS
-from app.web.forms import confirmation as confirmed_flag
-from app.web.support import Ctx, FormValues, attempt, first, fragment, page, raw_value, read_view
+from app.web.support import Ctx, FormValues, Notice, as_toast, attempt, first, fragment, page, raw_value, read_view
 
 router = APIRouter()
 BODY = "web/system_body.html"
 SERVICES_BODY = "web/services_body.html"
-RESOURCE_REASON = "Resource usage: no integration path has been verified"
+RESOURCE_REASON = "Resource usage is not supported by the current DMS Manager adapter."
 
 
 def _context(ctx: Ctx) -> dict[str, Any]:
@@ -69,7 +68,7 @@ def create_backup(ctx: Ctx) -> HTMLResponse:
         return f"Management backup {result.path.name} created and verified (SHA-256 {result.sha256[:12]}…)."
 
     notice = attempt(work, "Backup")
-    return fragment(ctx, BODY, notice, **_context(ctx))
+    return fragment(ctx, BODY, notice, toast=as_toast(notice), **_context(ctx))
 
 
 @router.post("/system/backup/restore")
@@ -77,21 +76,24 @@ def restore_backup(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Restores the named Management_Backup after the explicit confirmation; a safety backup is taken first."""
     file = first(values, "file")
     reauth_password = raw_value(values, "reauth_password") or None
+    partial_result: list[str] = []
 
     def work() -> str:
-        protocol = ctx.services.backup.restore(
-            ctx.principal, file, confirmed=confirmed_flag(values, "confirmed"), reauth_password=reauth_password
-        )
+        protocol = ctx.services.backup.restore(ctx.principal, file, confirmed=True, reauth_password=reauth_password)
         if protocol.result != "restored":
-            return (
+            message = (
                 f"Management backup {protocol.backup} restored only in part (result {protocol.result}, "
                 f"safety backup {protocol.safety_backup}): {'; '.join(protocol.notes)}. "
                 "All sessions ended, sign in again."
             )
+            partial_result.append(message)
+            return message
         return (
             f"Management backup {protocol.backup} restored "
             f"(result {protocol.result}, safety backup {protocol.safety_backup}); all sessions ended, sign in again."
         )
 
     notice = attempt(work, "Restore")
-    return fragment(ctx, BODY, notice, **_context(ctx))
+    if partial_result and notice.kind == "success":
+        notice = Notice("warning", "Restore incomplete", partial_result[0])
+    return fragment(ctx, BODY, notice, toast=as_toast(notice), **_context(ctx))

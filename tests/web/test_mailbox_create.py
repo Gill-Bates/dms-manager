@@ -8,13 +8,16 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from http import HTTPStatus
 
 import pytest
 
 from app.auth.roles import Role
+from app.services.mail_objects import InventoryUnavailableError
 from app.services.staging import StagingError
+from app.web.text import ERROR_TEXT
 from app.web.views import mailboxes
 from tests.api.support import ApiWorld, build_world
 from tests.web.test_views import CREDENTIAL, Browser
@@ -57,13 +60,21 @@ def test_submit_returns_to_the_list_and_submit_and_new_to_an_empty_form(world: A
     assert CREDENTIAL not in listed.text
 
 
-@pytest.mark.parametrize("fields", [{"local_part": "carl@example.org"}, {"domain": ""}, {"password": "short"}])
-def test_refused_input_stages_nothing(world: ApiWorld, fields: dict[str, str]) -> None:
+@pytest.mark.parametrize(
+    ("fields", "field"),
+    [
+        ({"local_part": "carl@example.org"}, "local_part"),
+        ({"domain": ""}, "domain"),
+        ({"password": "short"}, "password"),
+    ],
+)
+def test_refused_input_stages_nothing(world: ApiWorld, fields: dict[str, str], field: str) -> None:
     browser = Browser(world)
     before = _staged_items(world)
     answer = _create(browser, **fields)
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "ui-notification-error" in answer.text
+    assert f'data-field="{field}"' in answer.text
     assert _staged_items(world) == before
 
 
@@ -102,3 +113,21 @@ def test_a_failed_creation_leaves_the_change_set_as_it_was(
     answer = _create(browser, **fields)
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert _snapshot(world) == before
+
+
+def test_a_refused_creation_is_a_plain_language_toast_and_not_inline(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def inventory_down() -> object:
+        message = "list-mailboxes: failed"
+        raise InventoryUnavailableError(message)
+
+    monkeypatch.setattr(world.services.staging, "_inventory", inventory_down)
+    answer = _create(Browser(world))
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert answer.headers["X-UI-Fragment"] == "1"
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert ERROR_TEXT["inventory_unavailable"] in toast["text"]
+    assert "inventory_unavailable" not in toast["text"]
+    assert "ui-notification-error" not in answer.text
+    assert _staged_items(world) == []

@@ -12,11 +12,13 @@ import asyncio
 import json
 import threading
 from http import HTTPStatus
+from types import SimpleNamespace
 
 import pytest
 
 from app.api import events
 from app.api.events import EventBus, LiveEvent, StreamTiming, format_frame, stream_frames
+from app.auth.roles import Role
 from app.db.sqlite.repositories import UserRepository
 from tests.api.support import build_world
 
@@ -176,6 +178,207 @@ def test_service_changes_notify_browsers_including_api_writes_and_background_che
     finally:
         api.client.close()
         world.services.shutdown()
+
+
+def _audience(answers: list[bool]):
+    async def audience() -> bool:
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    return audience
+
+
+def test_activation_hints_require_their_own_audience_permission() -> None:
+    async def scenario(allowed: bool) -> list[str]:
+        bus = EventBus()
+        subscription = bus.subscribe()
+        assert subscription is not None
+        stream = stream_frames(
+            subscription,
+            _always_valid,
+            version=VERSION,
+            audiences={"onboarding.activation": _audience([allowed])},
+        )
+        await _next_frame(stream)
+        if allowed:
+            bus.publish(LiveEvent("onboarding.activation"))
+            frames = [await _next_frame(stream)]
+            await stream.aclose()
+            return frames
+        bus.publish(LiveEvent("onboarding.activation"))
+        bus.publish(LiveEvent("queue.changed"))
+        frames = []
+        while not frames or frames[-1] != format_frame("queue.changed", {}):
+            frames.append(await _next_frame(stream))
+        await stream.aclose()
+        return frames
+
+    assert asyncio.run(scenario(True)) == [format_frame("onboarding.activation", {})]
+    assert asyncio.run(scenario(False)) == [format_frame("queue.changed", {})]
+
+
+def test_the_endpoint_derives_the_activation_audience_from_the_session_actor() -> None:
+    world = build_world(users={"ops": Role.OPERATOR})
+    seen: list[str] = []
+
+    class Activation:
+        def may_follow(self, actor) -> bool:
+            seen.append(actor.name)
+            return actor.name == "root"
+
+    world.services.activation = Activation()
+    bus = world.app.state.event_bus
+
+    def request_of(api) -> SimpleNamespace:
+        cookies = {name: api.client.cookies[name] for name in api.client.cookies}
+        return SimpleNamespace(app=world.app, cookies=cookies, client=None)
+
+    async def received(api) -> str:
+        response = await events.events(request_of(api))
+        frames = response.body_iterator
+        try:
+            await _next_frame(frames)
+            bus.publish(LiveEvent("onboarding.activation"))
+            bus.publish(LiveEvent("queue.changed"))
+            return await _next_frame(frames)
+        finally:
+            await frames.aclose()
+
+    try:
+        assert asyncio.run(received(world.signed_in())) == format_frame("onboarding.activation", {})
+        assert asyncio.run(received(world.signed_in("ops"))) == format_frame("queue.changed", {})
+        assert seen == ["root", "ops"]
+        world.services.activation = None
+        assert asyncio.run(received(world.signed_in())) == format_frame("queue.changed", {})
+    finally:
+        world.services.shutdown()
+
+
+def test_log_and_activation_hints_use_independent_audience_checks() -> None:
+    async def scenario(logs: bool, activation: bool) -> list[str]:
+        bus = EventBus()
+        subscription = bus.subscribe()
+        assert subscription is not None
+        stream = stream_frames(
+            subscription,
+            _always_valid,
+            version=VERSION,
+            audiences={
+                "logs.changed": _audience([logs]),
+                "onboarding.activation": _audience([activation]),
+            },
+        )
+        await _next_frame(stream)
+        bus.publish(LiveEvent("logs.changed"))
+        bus.publish(LiveEvent("onboarding.activation"))
+        bus.publish(LiveEvent("queue.changed"))
+        frames = [await _next_frame(stream), await _next_frame(stream)]
+        await stream.aclose()
+        return frames
+
+    assert asyncio.run(scenario(True, False)) == [
+        format_frame("logs.changed", {}),
+        format_frame("queue.changed", {}),
+    ]
+    assert asyncio.run(scenario(False, True)) == [
+        format_frame("onboarding.activation", {}),
+        format_frame("queue.changed", {}),
+    ]
+
+
+def test_logs_hint_reaches_only_sessions_that_may_read_logs() -> None:
+    async def scenario(audience) -> list[str]:
+        bus = EventBus()
+        subscription = bus.subscribe()
+        assert subscription is not None
+        audiences = {} if audience is None else {"logs.changed": audience}
+        stream = stream_frames(subscription, _always_valid, version=VERSION, audiences=audiences)
+        await _next_frame(stream)
+        bus.publish(LiveEvent("logs.changed"))
+        bus.publish(LiveEvent("queue.changed"))
+        frames = [await _next_frame(stream)]
+        await stream.aclose()
+        return frames
+
+    allowed = asyncio.run(scenario(_audience([True])))
+    assert allowed[0] == format_frame("logs.changed", {})
+    for audience in (_audience([False]), None):
+        assert asyncio.run(scenario(audience))[0] == format_frame("queue.changed", {})
+
+
+def test_the_logs_audience_is_checked_again_with_the_session() -> None:
+    async def scenario() -> list[str]:
+        bus = EventBus()
+        subscription = bus.subscribe()
+        assert subscription is not None
+        stream = stream_frames(
+            subscription,
+            _always_valid,
+            version=VERSION,
+            timing=StreamTiming(recheck_seconds=0),
+            audiences={"logs.changed": _audience([True, False])},
+        )
+        await _next_frame(stream)
+        bus.publish(LiveEvent("logs.changed"))
+        bus.publish(LiveEvent("queue.changed"))
+        frames = [await _next_frame(stream)]
+        await stream.aclose()
+        return frames
+
+    # The recheck after the permission was lost withholds the hint; the unrestricted hint still arrives.
+    assert asyncio.run(scenario()) == [format_frame("queue.changed", {})]
+
+
+def test_a_failing_audience_check_withholds_the_logs_hint() -> None:
+    async def broken() -> bool:
+        message = "database unavailable"
+        raise RuntimeError(message)
+
+    async def scenario() -> str:
+        bus = EventBus()
+        subscription = bus.subscribe()
+        assert subscription is not None
+        stream = stream_frames(subscription, _always_valid, version=VERSION, audiences={"logs.changed": broken})
+        await _next_frame(stream)
+        bus.publish(LiveEvent("logs.changed"))
+        bus.publish(LiveEvent("queue.changed"))
+        frame = await _next_frame(stream)
+        await stream.aclose()
+        return frame
+
+    assert asyncio.run(scenario()) == format_frame("queue.changed", {})
+
+
+def test_a_new_log_line_announces_one_hint_without_content() -> None:
+    blob = "dGVzdAB0ZXN0AHRvcHNlY3JldA=="
+    world = build_world()
+    api = world.signed_in()
+
+    async def scenario() -> list[str]:
+        subscription = world.app.state.event_bus.subscribe()
+        assert subscription is not None
+        stop = asyncio.Event()
+        world.services.log_tail.observe()  # the baseline, so only the appended line counts
+        watch = asyncio.create_task(world.services.run_live_watch(stop))
+        try:
+            world.adapter.append_log("imap", f"2026-12-02T18:29:00.000000+00:00 host dovecot: AUTH PLAIN {blob}")
+            frames = []
+            while (item := await subscription.next(5)) is not None:
+                frames.append(format_frame(item.type, item.data))
+                if item.type == "logs.changed":
+                    break
+            return frames
+        finally:
+            stop.set()
+            await watch
+            subscription.close()
+
+    try:
+        frames = asyncio.run(scenario())
+    finally:
+        api.client.close()
+        world.services.shutdown()
+    assert format_frame("logs.changed", {}) in frames
+    assert blob not in "".join(frames)
 
 
 def test_idle_stream_sends_heartbeats() -> None:

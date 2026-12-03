@@ -18,7 +18,7 @@ from app.provisioning.inputs import check_dns_name
 from app.provisioning.service import MARKER_FILE, STATE_COMPLETE, Marker
 from app.provisioning.tls import CertificateError, generate_self_signed, validate_pair
 from app.schemas.domain import DomainName
-from app.services.provisioning_status import provisioning_status
+from app.services.provisioning_status import prepared_status
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -73,13 +73,10 @@ def test_the_name_check_and_the_domain_model_share_the_domain_rule(name: str, va
     assert (check_dns_name(name, "the mail hostname") is None) is valid
 
 
-def test_the_status_combines_marker_reachability_and_adoption(tmp_path: Path) -> None:
-    prepared, operational, adoption = provisioning_status(tmp_path, initialized=False, dms_reachable=True)
-    assert (prepared.status, operational.status, adoption.label) == ("unknown", "ready", "Initial adoption pending")
+def test_the_prepared_status_follows_the_marker(tmp_path: Path) -> None:
+    assert prepared_status(tmp_path).status == "unknown"
     marker = Marker(
         STATE_COMPLETE, HOST, DOMAIN, "self-signed", f"postmaster@{DOMAIN}", "a", "b", "c", "2026-01-01T00:00:00+00:00"
     )
     (tmp_path / MARKER_FILE).write_bytes(marker.to_bytes())
-    prepared, operational, adoption = provisioning_status(tmp_path, initialized=True, dms_reachable=False)
-    assert (prepared.status, operational.status, adoption.status) == ("ready", "unavailable", "ready")
-    assert adoption.label == "Initial adoption confirmed"
+    assert prepared_status(tmp_path).status == "ready"

@@ -121,17 +121,17 @@ Testregeln: Property-Tests nutzen Hypothesis mit mindestens 100 Beispielen. Alle
     - _Requirements: 48.1, 39.3, 10.7, 39.10_
 
 - [x] 4. Persistence_Layer mit SQLite (Gate-unabhängig)
-  - [x] 4.1 Verbindung und Migrationsrahmen implementieren
+  - [x] 4.1 Implement the connection and current schema initialization
     - `app/db/sqlite/connection.py` nach justUp!-Vorbild: WAL, `busy_timeout`, Foreign Keys, serialisierte Schreibzugriffe, Transaktion je zusammengehöriger Änderung
-    - `app/db/sqlite/migrations.py`: versionierte Migrationen; das gemeinsame SQLite-Online-Backup-Primitive für Vor-Migrations-Sicherungen hier bereitstellen und in Task 13 wiederverwenden; vor Migrationen erforderliche Verschlüsselung und Schlüsselverfügbarkeit prüfen, bei Fehlschlag Start ohne Migration abbrechen
+    - `app/db/sqlite/schema.py` initializes empty databases and rejects incompatible non-empty schemas without changes; no pre-1.0 upgrade mechanism.
     - _Requirements: 41.2, 41.3_
   - [x] 4.2 Kernschema und Repositories implementieren
     - Tabellen nach Design D.5 (`app_users`, `api_keys`, `sessions`, `settings_values`, `change_sets`, `change_items`, `desired_state_snapshots`, `config_snapshots`, `execution_journals`, `audit_log`, `login_attempts`, `dms_capabilities`, `dashboard_layouts`, `metric_samples`) und Repositories
     - Trigger, die UPDATE und DELETE auf `audit_log`, `execution_journals` und `desired_state_snapshots` abweisen; fortlaufende Revisionsnummer, Herkunft `bootstrap`/`apply`/`adopt`, Akteur und Ausgangsrevision; Change_Set-Verweis genau für Herkunft `apply` durch Constraints sichern
     - `metric_samples` nur mit Kennzahlname, Zeitstempel, Zählwerten, Lückenkennzeichnung und Quelle, ohne Adress- oder Inhaltsfelder
     - _Requirements: 41.1, 41.10, 41.13, 26.5, 43.12, 42.3, 42.4, 51.7_
-  - [x] 4.3 Unit-Tests für Migrationen und Append-only-Tabellen schreiben
-    - `tests/db/test_migrations.py`: Backup vor Migration, Abbruch mit Migrationsname, Trigger weisen UPDATE und DELETE ab, `metric_samples` enthält keine Adress- oder Inhaltsspalten
+  - [x] 4.3 Test schema initialization and append-only tables
+    - Schema tests cover initialization, refusal without changes and append-only triggers; metrics contain no address or message content.
     - _Requirements: 41.3, 41.10, 26.5, 51.7_
 
 - [x] 5. Config_Parser, Config_Printer und Config_Manager (Gate-unabhängig, gegen temporäre Verzeichnisse)
@@ -329,7 +329,7 @@ Testregeln: Property-Tests nutzen Hypothesis mit mindestens 100 Beispielen. Alle
     - Gemeinsame Jinja2-Makros für Tabelle, Formular, Modal, Statusbadge (einschließlich simuliert, nicht unterstützt, Unknown, Not_Observable, Konzeptvorschau), Diagramm und Diff; Autoescaping; keine Inline-Skripte, keine `style`-Attribute und keine `<style>`-Blöcke
     - _Requirements: 6.1, 6.2, 25.3, 25.4, 25.8, 31.1, 31.2, 31.3, 31.5, 31.6, 31.7, 31.8, 49.1, 49.6, 32.15, 50.14, 51.12_
   - [x] 15.2 Live-Updates implementieren
-    - SSE-Endpunkt nach justUp!-Vorbild (`app/api/events.py`) und gemeinsames Modul `app/static/js/live.js` für Fragmente und Diagramme: Polling-Fallback mit mindestens 5 Sekunden, Pause bei unsichtbarem Tab, Verbindungsstatus, Reconnect mit zunehmendem Abstand bis höchstens 60 Sekunden
+    - SSE-Endpunkt nach justUp!-Vorbild (`app/api/events.py`) und gemeinsames Modul `app/static/js/live.js` für Fragmente und Diagramme: ausschließlich SSE ohne automatisches Polling im Browser, Pause bei unsichtbarem Tab, sichtbarer Unterbrechungsstatus, Reconnect mit zunehmendem Abstand bis höchstens 60 Sekunden, genau eine Synchronisation nach dem Wiederaufbau
     - _Requirements: 22.3, 22.4, 22.5, 50.5_
   - [x] 15.3 Verwaltungsansichten implementieren
     - `app/web/views/`: Domains, Postfächer, Aliase, Antispam, Mail-Queue, Logs, System mit „System → Services“ als Konzeptvorschau, Administration; HTMX-Teilaktualisierungen über dieselben Service_Layer-Funktionen wie die API; Bedienelemente ohne Berechtigung ausgeblendet oder deaktiviert; vorgemerkte Änderungen gekennzeichnet und Pending-Changes-Hinweis aktualisiert
@@ -337,25 +337,26 @@ Testregeln: Property-Tests nutzen Hypothesis mit mindestens 100 Beispielen. Alle
     - _Requirements: 32.2, 32.3, 32.4, 32.5, 32.6, 32.7, 32.8, 32.9, 32.10, 32.11, 32.13, 33.2, 33.4, 33.10, 40.10, 40.12, 13.6, 17.8, 19.5, 20.4, 8.3_
   - [x] 15.4 Dashboard-Ansicht mit Kacheln, Diagrammen und Anordnung implementieren
     - `app/templates/components/tile.html` und `app/static/css/tiles.css`: Kacheln und Karten im Stalwart-inspirierten Stil mit Bootstrap Grid und Card, ausschließlich für Dashboard_Kacheln und Karten; Statusbadge je Kachelzustand und Simulationsmarkierung
-    - Kennzahl_Kacheln ohne Chart.js über `GET /ui/dashboard/tiles/{tile_id}` per HTMX (`every 15s` oder SSE); Pending Changes mit Hinweis „warten auf Prüfung und Apply“ und Link zu Configuration Review; Configuration Drift mit Link
+    - Kennzahl_Kacheln ohne Chart.js über `GET /ui/dashboard/tiles/{tile_id}` per HTMX, ausgelöst nur durch Server-Sent Events (`dms-dashboard-changed`, `dms-live-sync`), ohne Timer; Pending Changes mit Hinweis „warten auf Prüfung und Apply“ und Link zur Ansicht Changes; Configuration Drift mit Link zum Abschnitt Abweichungen der Ansicht Changes
     - `app/static/js/dashboard-charts.js`: Chart.js-Instanz einmalig aus `data-*`-Attributen, Canvas außerhalb jedes `hx-target`, Aktualisierung über die Zeitreihen-API mit `chart.update()`, Lücken als `null` mit `spanGaps: false`, Taktung über `live.js`
-    - `app/static/js/dashboard-layout.js`: GridStack optional; ohne GridStack voll bedienbares Standard_Layout; Speichern nach `change`, „Layout zurücksetzen“; zugängliches Formular „Dashboard anpassen“ mit Sichtbarkeit, Größe und „nach oben“ oder „nach unten“ je Kachel per Tastatur
+    - `app/static/js/dashboard-layout.js`: GridStack optional; ohne GridStack voll bedienbares Standard_Layout; Speichern nach `change`, „Layout zurücksetzen“; Größe und Position nur durch Ziehen und Größenändern im Bearbeitungsmodus; Dialog „Edit widgets“ nur mit „Add“/„Remove“ je Kachel (per Tastatur bedienbar) und „Close“, ohne Tastatursteuerung für Breite, Höhe oder Verschieben (bekannte, akzeptierte Abweichung von WCAG 2.2 SC 2.5.7 und SC 2.1.1, siehe Anforderung 50.10)
     - _Requirements: 6.4, 6.7, 6.8, 31.9, 32.1, 32.14, 50.1, 50.2, 50.3, 50.4, 50.5, 50.6, 50.7, 50.8, 50.10, 50.11, 50.12, 51.6, 51.8_
-  - [x] 15.5 Ansichten Configuration Review, Configuration Drift und Apply Status implementieren
-    - Review: alter und neuer Wert, Komponente, Änderungstyp, Apply_Klasse, Reload, Neustart oder Neuerstellung, Abhängigkeiten, Konflikte, Preflight-Ergebnis, Aufteilungsaktion bei gemischten Klassen, Hinweis zur globalen Lerndatenbank beim Aktivieren des Auto-Learning, Risikokennzeichnung ohne DMS_Backup
-    - Drift: Desired-Wert, Actual-Wert, Prüfzeitpunkt, Ursache, die drei Reconciliation-Optionen
-    - Apply Status: Validierung, Plan, Fortschritt, Dienste, Ergebnis je Operation, Teilfehler, Verifikation, Recovery-Hinweise, AwaitingExternalApply mit Exportverweis und Hinweis „noch nicht wirksam“; Bestätigung erst nach vollständig angezeigtem Plan
-    - _Requirements: 49.2, 49.3, 49.4, 49.5, 49.7, 49.8, 49.9, 32.12, 19.8, 46.9_
+  - [x] 15.5 Ansicht Changes implementieren
+    - Änderungsliste: eigene Operationen mit Titel, bisherigem und neuem Wert, Hinweisen, „Edit“, „Remove“, „Remove all“; fremde Change_Sets getrennt und ohne Bearbeitung; Ausgangszustand mit Vorschau, solange keiner gespeichert ist
+    - Prüfung: „Review and apply“ führt die Preflight_Validation aus; Plan mit Komponenten, Unterbrechung, Neuerstellung, Management_Backup, technischen Details, Aufteilung „Apply in two steps“ bei gemischten Klassen, Hinweis zur globalen Lerndatenbank beim Aktivieren des Auto-Learning, Risikokennzeichnung ohne DMS_Backup; Bestätigung erst nach vollständig angezeigtem Plan
+    - Ergebnisse: Fortschritt, Ergebnis je Änderung, Teilfehler, Verifikation, „Check again“, „Update to the latest state“, AwaitingExternalApply mit Export und Hinweis „noch nicht wirksam“, Historie
+    - Abweichungen: Desired-Wert, Actual-Wert, Prüfzeitpunkt, Ursache, Restore, Keep, Adopt
+    - _Requirements: 49.1, 49.2, 49.3, 49.4, 49.5, 49.7, 49.8, 49.9, 49.10, 49.11, 32.12, 32.13, 19.8, 46.9_
   - [x] 15.6 Demodaten und Startbefehle des Prototyps implementieren
     - `app/db/seed.py`: bei leerer Datenbank mindestens 3 Domains, 50 Postfächer und 20 Aliase sowie simulierte Zeitreihen der letzten 24 Stunden mit Quelle `simulated`; dokumentierter lokaler Startbefehl und `docker/docker-compose.prototype.yml` mit simuliertem Adapter; Sicherheitsmiddleware auch im Demobetrieb aktiv; Ablauf Vormerken, Review, Apply, Drift und Reconciliation navigierbar
     - _Requirements: 33.1, 33.7, 33.8, 33.9, 50.11_
   - [x] 15.7 Playwright-Browsertests schreiben
-    - `tests/layout/`: Gesamte Oberfläche gegen Stalwart-Designsystem und DMS-Aufgaben prüfen: Navigation, Tabellen, Formulare, Dialoge, Statusanzeigen und responsive Ansichten; Breiten 360–1920 px ohne horizontales Scrollen, Light- und Dark-Mode, Tastaturfokus, Pending-Changes-Hinweis, Ablauf Review, Drift und Apply Status, Simulationsbadges
-    - Dashboard: Standard_Layout ohne GridStack bedienbar, Kennzahl-Fragment-Update per HTMX, Diagramm-Update behält dasselbe Canvas-Element, Lücken als Unterbrechung, Tastatur-Alternative „Dashboard anpassen“, keine CSP-Verletzungen im Report-Only-Lauf mit Chart.js und GridStack
+    - `tests/layout/`: Gesamte Oberfläche gegen Stalwart-Designsystem und DMS-Aufgaben prüfen: Navigation, Tabellen, Formulare, Dialoge, Statusanzeigen und responsive Ansichten; Breiten 360–1920 px ohne horizontales Scrollen, Light- und Dark-Mode, Tastaturfokus, Pending-Changes-Hinweis, Ablauf in der Ansicht Changes (Vormerken, Prüfung, Apply, Ergebnisse, Abweichungen), Simulationsbadges
+    - Dashboard: Standard_Layout ohne GridStack bedienbar, Kennzahl-Fragment-Update per HTMX, Diagramm-Update behält dasselbe Canvas-Element, Lücken als Unterbrechung, Dialog „Edit widgets“ nur mit Add/Remove und Close (Add/Remove per Tastatur bedienbar), keine CSP-Verletzungen im Report-Only-Lauf mit Chart.js und GridStack
     - Ausführung über `tools/run-limited.sh`, Warten nur über `expect.poll` oder `waitForFunction` auf Zustandssignale
     - _Requirements: 31.4, 31.6, 31.7, 49.1, 49.6, 49.7, 33.4, 50.4, 50.6, 50.10, 50.11, 51.6, 25.8, 33.11_
   - [x] 15.8 Node-Tests für die Live-Update-Logik schreiben
-    - `tests/js/live.test.mjs` mit `node --test`: Backoff bis 60 Sekunden, Pause bei unsichtbarem Tab, Mindestintervall 5 Sekunden
+    - `tests/js/live.test.mjs` mit `node --test`: Backoff bis 60 Sekunden, Pause bei unsichtbarem Tab, genau eine Synchronisation nach dem Wiederaufbau, kein Timer und kein Polling-Intervall
     - _Requirements: 22.3, 22.4, 22.5, 50.5_
 
 - [x] 16. Container-Image, Compose_Stack und CI (Gate-unabhängig)
@@ -459,7 +460,7 @@ Testregeln: Property-Tests nutzen Hypothesis mit mindestens 100 Beispielen. Alle
   - [x] 25.1 Spec und Architektur ergänzen
     - Anforderung 52, Abschnitt „Automatisierte DMS-Erstbereitstellung“ im Design, Präzisierung von 4.4 und 41.14
     - _Requirements: 52.1, 52.4, 52.22, 3.5, 4.4, 41.14_
-  - [x] 25.2 Bootstrap-Befehl `app/provisioning` mit Eingabeprüfung, Zustandsautomat, Zertifikatserzeugung und Credential-Lebenszyklus
+  - [x] 25.2 Provisioning-Befehl `app/provisioning` mit Eingabeprüfung, Zustandsautomat, Zertifikatserzeugung und Credential-Lebenszyklus
     - _Requirements: 52.7 bis 52.20_
   - [x] 25.3 Compose-Integration (`docker/docker-compose.yml`, `docker/docker-compose-dev.yml`)
     - _Requirements: 52.2, 52.5, 52.6, 52.11, 52.21_
@@ -507,7 +508,7 @@ Die Matrix zeigt Planabdeckung. Die Zuordnung einzelner Kriterien steht an den T
 | 14.1–14.13 | Konfigurationsdateien mit Validierung und Wiederherstellung | 1.8, 5.1, 5.2, 5.3, 5.4, 8.2, 13.2 |
 | 15.1–15.5 | Zuordnung der API-Bereiche zu Backend-Schnittstellen | 12.1, 22.3, 24.1 |
 | 16.1–16.7 | Domainverwaltung und DNS-Diagnose | 7.2, 11.1, 11.2, 22.6 |
-| 17.1–17.8 | Postfachverwaltung und Quotas | 0.2, 1.4, 7.2, 7.4, 15.3, 19.1, 22.4 |
+| 17.1–17.8 | Postfachverwaltung und Quotas | 0.2, 1.4, 7.2, 7.4, 15.3, 19.1, 22.4; 17.8 offen: Löschen oder Erhalt der Maildaten ist nicht verifiziert |
 | 18.1–18.5 | Aliase und Weiterleitungen | 1.4, 7.2, 7.4 |
 | 19.1–19.10 | Antispam, Rspamd und Learning | 1.6, 3.2, 15.3, 15.5, 22.1, 24.3 |
 | 20.1–20.4 | Mail Queue | 15.3, 22.3 |
@@ -539,7 +540,7 @@ Die Matrix zeigt Planabdeckung. Die Zuordnung einzelner Kriterien steht an den T
 | 46.1–46.13 | Vollständiges Backup und Recovery | 13.1, 13.2, 15.5, 16.2, 21.1, 21.2, 24.2 |
 | 47.1–47.12 | Technischer Integrationsnachweis als Architektur-Gate | 0.3, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 6.2, 12.1, 18, 19.2, 22.1, 22.2, 22.3, 22.4 |
 | 48.1–48.14 | Contract-, State-, Apply- und Recovery-Tests | 3.6, 7.3, 7.5, 8.4, 8.6, 8.7, 9.2, 10.4, 13.2, 14.2, 14.4, 19.3, 20.2, 21.2, 24.1 |
-| 49.1–49.9 | GUI-Workflows für Staging, Drift und Apply | 15.1, 15.5, 15.7 |
+| 49.1–49.11 | GUI-Workflows für Staging, Drift und Apply | 15.1, 15.5, 15.7 |
 | 50.1–50.14 | Dashboard-Kacheln und Dashboard-Layout | 2.3, 6.2, 14.1, 14.2, 14.6, 15.1, 15.2, 15.4, 15.6, 15.7, 15.8, 19.2, 22.3 |
 | 51.1–51.12 | Zeitreihen für Dashboard-Diagramme | 1.6, 4.2, 4.3, 14.3, 14.4, 14.5, 14.6, 15.1, 15.4, 15.7, 22.1, 22.2 |
 | 52.1–52.25 | Automatisierte DMS-Erstbereitstellung | 25.1, 25.2, 25.3, 25.4, 25.5, 25.6, 25.7 |
@@ -568,24 +569,24 @@ Tasks 2.2 und 2.5 übernehmen die bereits in der Gate-Vorbereitung geprüften Wr
 ## Task 26: Langzeitmetriken im eingebetteten Metrikspeicher (Anforderungen 42, 51; ADR-003)
 
 - [x] 26.1 `TimeseriesService` liefert reale Zähler eines nicht simulierten Adapters (kein Simulationsabzeichen), je Metrik nur bei fehlender Quelle "nicht verfügbar" (`tests/services/test_timeseries_real.py`)
-- [x] 26.2 Inkrementeller, rotationssicherer `mail.log`-Reader mit Zustand in SQLite (Migration 6, `tests/adapters/test_v17_logcursor.py`); Best-Effort-Quelle, nicht erweitert
+- [x] 26.2 Incremental rotation-safe `mail.log` reader with SQLite state (`tests/adapters/test_v17_logcursor.py`); best-effort source.
 - [x] 26.3 Eingebetteter Metrikspeicher `app/metrics/tsdb.py`: feste Registry, Lücken, Rotation, Aggregation, Prune nur nach Aggregat, Snapshot, Wiederanlauf (`tests/metrics/`); Übernahme von `metric_samples` (51.7 unverändert: nur Namen, Zeitstempel, Zahlen, Lückenkennzeichen, Quelle)
-- [x] 26.4 Zeiträume 24h, 7d, 30d, 90d, 1y in `TimeseriesService` (höchstens 365 Punkte)
-- [ ] 26.5 Chart.js-Bereichsauswahl auf der Verkehrskachel mit Playwright-Spec (de-DE, en-US)
-- [ ] 26.6 TSDB-Snapshot in Management-Backup, Export/Import und Restore (`MetricStore.snapshot_to` liegt bereit)
+- [x] 26.4 `TimeseriesService` supports 24h, 7d, 30d, 90d and 1y, with up to 720 points.
+- [ ] 26.5 Chart range selection and de-DE/en-US browser specs are implemented; current browser acceptance evidence remains open.
+- [ ] 26.6 Encrypted metrics snapshot and restore are implemented and tested in management backup. Assess separate export/import independently.
 - [ ] 26.7 Dovecot OpenMetrics erst nach Nachweis im DMS-17-Integrationsgate
 
 ## Task 27: Zero-Config-Erststart und Onboarding (Anforderungen 3, 12, 27, 41, 42, 43, 45, 52; ADR-004)
-Quelle: `.agents/tasks/zero-config-first-start.md`; Entscheidung Variante B vom 2026-11-29 (`.agents/reports/zero-config-first-start-decision.md`); ADR `.agents/reference/adr-004-zero-config-first-start.md`. Der Entrypoint-Override entfällt. Die Häkchen geben den im Statusbericht `.agents/reports/zero-config-first-start-status.md` belegten Stand wieder; ein Häkchen belegt keinen Integrationslauf gegen das echte DMS.
+The current first-start contract is Requirement 52 and `AGENTS.md`. ADR-004 is historical and superseded; completed items do not establish a successful real-DMS first-start gate.
 - [x] 27.1 Phase A: Bestandsaufnahme, Abweichungsmatrix, Variantenvergleich, ADR-Entwurf und Freigabe-Gate (D1 bis D9)
   - _Requirements: 3.1, 3.5, 12.10, 12.11, 52.3_
 - [x] 27.2 Schlüsselerzeugung nur bei neuer Installation (`app/provisioning/keys.py`, `tests/provisioning/test_keys.py`)
   - _Requirements: 27.5, 52.26, 52.30_
-- [x] 27.3 Manager ohne DMS erreichbar: `dms-prepare`, Installationszustand, Profil `dms` (`tests/test_manager_without_dms.py`, `tests/deploy`)
+- [x] 27.3 The manager is reachable without DMS; `dms-prepare` requires no DMS inputs (`tests/test_manager_without_dms.py`, `tests/deploy`).
   - _Requirements: 52.2, 52.21, 52.31_
-- [x] 27.4 Bestandsmigration `tools/migrate-data.sh` mit Dry-Run (`tests/tools/test_migrate_data.py`); Lauf gegen echte Docker-Volumes offen
+- [x] 27.4 Superseded: pre-1.0 legacy volume migration is not supported.
   - _Requirements: 52.20, 52.31_
-- [x] 27.5 Startartefakt `dms.env` statt `dms-start.conf`: Adapter-Allowlist, sicheres Schreiben und Lesen, Aktivierungsbefehl, Compose ohne Entrypoint-Override (`tests/provisioning/test_start_artifact.py`, `tests/tools/test_activate_dms.py`)
+- [x] 27.5 The manager writes adapter-defined value files and Compose uses fixed `__FILE` pointers; no activation command or DMS entrypoint override.
   - _Requirements: 3.1, 3.5, 12.10, 12.11, 52.11, 52.28, 52.29_
 - [x] 27.6 Eine führende Konfigurationsverwaltung: Zustandsableitung (`app/services/config_lifecycle.py`)
   - _Requirements: 41.14, 42.17, 52.23_
@@ -597,11 +598,11 @@ Quelle: `.agents/tasks/zero-config-first-start.md`; Entscheidung Variante B vom 
   - _Requirements: 43.23, 45.11, 42.17_
 - [x] 27.10 Browser-Specs Chromium (`tests/layout/browser/onboarding.spec.mjs`)
   - _Requirements: 52.31_
-- [ ] 27.11 Browser-Specs Firefox und WebKit
+- [ ] 27.11 Firefox and WebKit browser specs exist; current successful CI evidence remains open.
 - [ ] 27.12 Echte `DeploymentProbe` (Container-Umgebung, Digest, SMTP, IMAP, TLS, Postmaster) und Verdrahtung; bis dahin bleibt die Produktionsverifikation „Unbekannt“
   - _Requirements: 43.23, 45.11_
-- [ ] 27.13 Additive Vertragserweiterung `export-deployment`/`read-deployment-state` (D7) und Capability-Matrix, erst wenn Code sie nutzt und ein echter Gate-Lauf Evidenz liefert
+- [ ] 27.13 Review deployment export and read-state contracts and the capability matrix against the current adapter and real gate evidence; the former ADR-004 `dms.env` extension is superseded.
   - _Requirements: 45.10_
-- [ ] 27.14 Integrationslauf `tools/integration-gate/first-start/run.sh` gegen DMS 17.0.0 (lokal, nicht in GitHub Actions), Migrationslauf mit echten Volumes, Restore nach Migration, vollständige Regression; Auflösung der Erststart-Blockade (`dms.env` auf frischer Installation, `managed/`-Besitzer) laut `.agents/OPEN_TASKS.md`
+- [ ] 27.14 Run the complete `tools/integration-gate/first-start/run.sh` against the pinned real DMS and record its result. Legacy volume migration is unsupported; preserve regular backup and restore checks.
   - _Requirements: 52.21, 52.24, 12.11_
 - [ ] 27.15 D9 vorbereiten, nichts veröffentlichen: Distribution des Manager-Images ohne `release_token` beim Betreiber (Lizenz, Verteilung, Geheimnisschutz prüfen)

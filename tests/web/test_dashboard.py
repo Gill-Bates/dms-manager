@@ -4,13 +4,14 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Dashboard view: tiles, fragments, chart markup and the arrangement form (Requirements 50.1 to 50.12, 51.6)."""
+"""Dashboard view: tiles, fragments, chart markup and the widget editor (Requirements 50.1 to 50.12, 51.6)."""
 
 from __future__ import annotations
 
 import dataclasses
 import re
 from http import HTTPStatus
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,10 +20,9 @@ from app.adapters.base import Availability
 from app.auth.roles import Role
 from app.db.sqlite.repositories import DriftRepository
 from app.schemas.capabilities import Capability
-from app.services.dashboard_layout import validate_layout
 from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
 from app.services.readiness import assess
-from app.services.tiles import LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS, TILES, TileKind
+from app.services.tiles import LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILES, Placement, TileKind
 from app.web import arrangement
 from app.web.support import MAX_FORM_FIELDS, TEMPLATES
 from tests.api.support import ORIGIN, ApiWorld, build_world
@@ -91,8 +91,9 @@ def test_metric_tiles_refresh_themselves_through_htmx(world: ApiWorld, tile_id: 
     html = Browser(world).get(f"/ui/dashboard/tiles/{tile_id}", **{"HX-Request": "true"}).text
     tag = _tag(html, f'id="tile-{tile_id}"')
     assert f'hx-get="/ui/dashboard/tiles/{tile_id}"' in tag
-    assert "every 15s" not in tag
-    assert "dms-dashboard-poll from:body" in tag
+    assert "every " not in tag
+    assert "dms-dashboard-poll" not in tag
+    assert "dms-dashboard-changed from:body" in tag
     assert "dms-live-sync from:body" in tag
     assert 'hx-swap="outerHTML"' in tag
     assert "tile-source" not in html
@@ -139,124 +140,41 @@ def test_pending_changes_tile_names_the_wait_and_links_the_review(world: ApiWorl
     assert 'href="/ui/changes"' in after
 
 
-def test_drift_tile_links_the_drift_view(world: ApiWorld) -> None:
+def test_differences_tile_links_the_changes_page(world: ApiWorld) -> None:
     answer = Browser(world).get("/ui/dashboard/tiles/drift").text
-    assert 'href="/ui/drift"' in answer
+    assert 'href="/ui/changes#changes-deviations"' in answer
     assert "Not checked yet" in answer
 
 
-def test_widget_editor_is_integrated_and_has_a_keyboard_alternative(world: ApiWorld) -> None:
+def test_widget_editor_is_integrated_and_offers_only_add_and_remove(world: ApiWorld) -> None:
     html = Browser(world).get("/ui/dashboard").text
     form = html[html.index('id="arrange-form"') :]
-    assert '<dialog class="ui-modal dashboard-widgets" id="dashboard-widgets"' in html
+    assert '<dialog class="ui-modal dashboard-widgets ui-modal-compact" id="dashboard-widgets"' in html
     assert "data-dashboard-pointer-hint hidden" in html
     assert 'id="visible-mailboxes"' not in form
     for tile_id in OPTIONAL_TILE_IDS:
         assert f'id="visible-{tile_id}"' in form
-        assert f'name="w_{tile_id}"' in form
-        assert f'name="h_{tile_id}"' in form
-        assert f'value="{tile_id}:up"' in form
-        assert f'value="{tile_id}:down"' in form
-    assert "Move up" in form
-    assert "Move down" in form
+    for removed in ("Layout controls", "data-arrange-width", "data-arrange-height", "data-arrange-move"):
+        assert removed not in form
     assert "Done" in html
     assert "Reset layout" in html
     assert f'data-layout-version="{LAYOUT_VERSION}"' in form
 
 
-def test_layout_form_saves_visibility_size_and_order_and_reset_restores_the_default(world: ApiWorld) -> None:
-    browser = Browser(world)
-    fields = {
-        "order": list(TILE_IDS),
-        "visible": ["spam-rate", "quota-usage"],
-        "w_spam-rate": "6",
-    }
-    saved = browser.post("/ui/dashboard/layout", action="save", move="spam-rate:down", **fields)
-    assert saved.status_code == HTTPStatus.OK
-    assert saved.headers["HX-Redirect"] == "/ui/dashboard"
-    html = browser.get("/ui/dashboard").text
-    tags = _slot_tags(html)
-    assert re.search(r"\shidden>$", tags["traffic-24h"])
-    assert not re.search(r"\shidden>$", tags["spam-rate"])
-    assert not re.search(r"\shidden>$", tags["quota-usage"])
-    assert re.search(r'<div class="col-12 col-lg-6 grid-stack-item" data-tile-slot="spam-rate"', html)
-    stored = world.services.layouts.load(1)
-    assert not stored.is_default
-    validate_layout(LAYOUT_VERSION, [vars(item) for item in stored.placements])
-    reset = browser.post("/ui/dashboard/layout", action="reset")
-    assert reset.headers["HX-Redirect"] == "/ui/dashboard"
-    assert world.services.layouts.load(1).is_default
-    assert _slots(browser.get("/ui/dashboard").text) == list(OPTIONAL_TILE_IDS)
-
-
-def test_layout_form_ignores_unknown_ids_and_out_of_range_sizes(world: ApiWorld) -> None:
-    browser = Browser(world)
-    answer = browser.post(
-        "/ui/dashboard/layout",
-        action="save",
-        order=["ghost", *TILE_IDS],
-        visible=list(OPTIONAL_TILE_IDS),
-        **{"w_spam-rate": "99", "h_spam-rate": "x"},
-    )
-    assert answer.headers["HX-Redirect"] == "/ui/dashboard"
-    html = browser.get("/ui/dashboard").text
-    assert _slots(html) == list(OPTIONAL_TILE_IDS)
-    assert re.search(r'class="col-12 col-lg-4 grid-stack-item" data-tile-slot="spam-rate"', html)
-
-
-def test_flow_wraps_at_twelve_columns_and_hidden_tiles_take_no_space() -> None:
-    entries = [
-        arrangement.Entry("a", 8, 2),
-        arrangement.Entry("b", 4, 1),
-        arrangement.Entry("c", 6, 1, hidden=True),
-        arrangement.Entry("d", 4, 1),
-    ]
-    placed = {item.id: (item.x, item.y) for item in arrangement.flow(entries)}
-    assert placed == {"a": (0, 0), "b": (8, 0), "c": (0, 2), "d": (0, 2)}
-
-
 def test_ordered_keeps_a_hidden_tile_before_the_tile_that_took_its_slot() -> None:
-    entries = arrangement.default_entries()
-    entries[1] = arrangement.Entry(entries[1].id, entries[1].w, entries[1].h, hidden=True)
-    again = arrangement.entries_of(arrangement.flow(entries))
-    assert [item.id for item in again] == [item.id for item in entries]
-
-
-def test_move_swaps_neighbours_and_stops_at_the_ends() -> None:
-    entries = arrangement.default_entries()
-    ids = [item.id for item in entries]
-    assert [item.id for item in arrangement.move(entries, ids[1], "up")][:2] == [ids[1], ids[0]]
-    assert arrangement.move(entries, ids[0], "up") == entries
-    assert arrangement.move(entries, ids[-1], "down") == entries
-    assert arrangement.move(entries, "ghost", "up") == entries
-
-
-@pytest.mark.parametrize("direction", ["", "sideways", "UP", "left"])
-def test_move_refuses_an_unknown_direction(direction: str) -> None:
-    entries = arrangement.default_entries()
-    with pytest.raises(ValueError, match="direction"):
-        arrangement.move(entries, entries[1].id, direction)
-
-
-def test_the_layout_form_answers_an_unknown_move_direction_with_a_notice_and_saves_nothing(world: ApiWorld) -> None:
-    browser = Browser(world)
-    answer = browser.post("/ui/dashboard/layout", action="save", move=f"{TILE_IDS[1]}:sideways", order=list(TILE_IDS))
-    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "unknown move direction" in answer.text
-    assert "HX-Redirect" not in answer.headers
+    placements = [
+        Placement("mailboxes", 0, 0, 4, 1),
+        Placement("drift", 0, 0, 4, 1, hidden=True),
+        Placement("queue", 4, 0, 4, 1),
+    ]
+    assert [item.id for item in arrangement.entries_of(placements)] == ["drift", "mailboxes", "queue"]
 
 
 def test_a_form_with_too_many_fields_is_refused_before_it_is_parsed_into_values(world: ApiWorld) -> None:
     browser = Browser(world)
     flood = {f"field{index}": "x" for index in range(MAX_FORM_FIELDS + 1)}
-    answer = browser.post("/ui/dashboard/layout", action="save", **flood)
+    answer = browser.post("/ui/mailboxes/create", **flood)
     assert answer.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
-
-
-def test_the_real_layout_form_stays_far_below_the_field_limit() -> None:
-    fields = {"action": "save", "order": list(TILE_IDS), "visible": list(TILE_IDS)}
-    fields |= {f"{prefix}_{tile}": "1" for tile in TILE_IDS for prefix in ("w", "h")}
-    assert sum(len(value) if isinstance(value, list) else 1 for value in fields.values()) * 5 < MAX_FORM_FIELDS
 
 
 def test_traffic_tile_has_an_accessible_range_selector_with_the_five_ranges(world: ApiWorld) -> None:
@@ -276,6 +194,28 @@ def test_traffic_tile_has_an_accessible_range_selector_with_the_five_ranges(worl
 def test_an_unknown_range_is_refused_by_the_timeseries_api(world: ApiWorld, range_: str) -> None:
     response = Browser(world).get(f"/api/v1/metrics/timeseries?metric=mail.inbound&range={range_}")
     assert response.status_code in {400, 422}
+
+
+def _service_entry(service: str, detail: str) -> dict[str, object]:
+    return {"service": service, "display": service, "condition": "unknown", "label": "Unknown", "detail": detail}
+
+
+def test_the_status_tile_tells_a_never_read_service_from_a_failed_check() -> None:
+    value = {
+        "overall": "partially_verified",
+        "readable": True,
+        "required": 3,
+        "confirmed": 0,
+        "services": [
+            _service_entry("smtp", "Not checked yet"),
+            _service_entry("submission", "The service check could not run"),
+        ],
+    }
+    tile = SimpleNamespace(id="dms-status", value=value)
+    html = TEMPLATES.env.get_template("components/tile.html").module.metric_value(tile)
+    items = dict(re.findall(r'data-service="(\w+)"[^>]*>([^<]+)</li>', html))
+    assert items["smtp"] == "smtp: Unknown (Not checked yet)"
+    assert items["submission"] == "submission: Unknown (The service check could not run)"
 
 
 def _queue_tile(world: ApiWorld) -> str:
@@ -340,18 +280,18 @@ GREEN_MARKERS = ("ui-status-success", "overview-state-healthy", "overview-tone-h
 
 
 def _overview_html(html: str) -> str:
-    start = html.index('<section class="overview-status')
+    start = html.index('<div id="dashboard-overview"')
     return html[start : html.index('<section class="row g-3 dashboard-grid"')]
 
 
-def test_default_dashboard_on_a_partial_state_is_verification_pending_with_one_action(world: ApiWorld) -> None:
+def test_default_dashboard_on_a_partial_state_is_partially_verified_with_one_action(world: ApiWorld) -> None:
     html = Browser(world).get("/ui/dashboard").text
     overview = _overview_html(html)
-    assert 'data-overview-state="verification_pending"' in overview
-    assert "Mail system status: <span data-overview-label>Verification pending</span>" in overview
-    assert "Page updated:" in overview
+    assert 'data-overview-state="partially_verified"' in overview
+    assert "<span data-overview-label>Partially verified</span>" in overview
+    assert "Core checks" in overview
+    assert "Verification pending" not in overview
     assert "Last check:" not in overview
-    assert overview.count("ui-button-primary") == 1
     assert 'href="/ui/system/services"' in overview
     assert "Available" not in html
     assert not any(marker in overview for marker in GREEN_MARKERS)
@@ -370,11 +310,12 @@ def test_default_dashboard_on_a_partial_state_is_verification_pending_with_one_a
 
 def test_default_dashboard_lists_data_gaps_with_links_to_the_fix(world: ApiWorld) -> None:
     html = Browser(world).get("/ui/dashboard").text
-    gaps = html[html.index("data-overview-gaps") : html.index('<section class="row g-3 dashboard-grid"')]
-    assert "Some data is not available yet" in gaps
-    assert re.findall(r'data-gap="([^"]+)"', gaps)
-    assert 'href="/ui/mailboxes#quota"' in gaps
-    assert len(re.findall(r'<a [^>]*href="/ui/', gaps)) == len(re.findall(r"data-gap=", gaps))
+    gaps = re.findall(r"<a [^>]*data-gap=\"[^\"]+\"[^>]*>.*?</a>", html, re.DOTALL)
+    assert gaps
+    assert "Some data is not available yet" not in html
+    assert all(re.search(r'href="/ui/[^"]+"', gap) for gap in gaps)
+    assert 'href="/ui/mailboxes#quota"' in html
+    assert not re.search(r"data-gap=[^>]*>[^<]*(could not be read|DMS 17)", html)
 
 
 def test_default_dashboard_hides_the_optional_tiles_in_the_first_view(world: ApiWorld) -> None:
@@ -394,20 +335,29 @@ def test_a_healthy_overview_is_the_only_green_state_and_asks_for_no_action() -> 
     html = macro(overview, CHECKED_AT)
     assert 'data-overview-state="healthy"' in html
     assert "<span data-overview-label>Healthy</span>" in html
-    assert "data-overview-no-action" in html
     assert "ui-button-primary" not in html
-    assert "data-overview-gaps" not in html
+    assert not re.search(r'data-gap="(traffic|spam|service)"', html)
     assert "Unknown" not in html
     assert "Available" not in html
     assert "<canvas" not in html
     assert "<table" not in html
+    assert "Core checks:" in html
+    assert "Show services" not in html
+    assert 'class="overview-details"' not in html
+    assert 'href="/ui/system/services"' in html
+    for card in overview.cards:
+        rendered = html[html.index(f'id="card-{card.id}"') :].split("</article>", 1)[0]
+        assert "ui-metric-value" in rendered
+    for detail in overview.cards[0].details:
+        assert detail not in html
 
 
 def test_no_readiness_banner_appears_on_the_dashboard_or_elsewhere(world: ApiWorld) -> None:
     browser = Browser(world)
     for path in ("/ui/dashboard", "/ui/mailboxes"):
-        assert "data-readiness" not in browser.get(path).text
-        assert "readiness-banner" not in browser.get(path).text
+        page = browser.get(path).text
+        assert "data-readiness" not in page
+        assert "readiness-banner" not in page
 
 
 def test_the_last_successful_check_is_the_latest_complete_drift_check_only(world: ApiWorld) -> None:

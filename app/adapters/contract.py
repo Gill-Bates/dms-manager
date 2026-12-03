@@ -46,7 +46,13 @@ SCHEMA_VERSION = 1
 MIN_DMS_VERSION = "17"
 OPERATION_EXPORT_DEPLOYMENT = "export-deployment"
 
-TECHNICAL_ERRORS = ("interface_unreachable", "timeout", "unexpected_response", "unsupported_operation")
+TECHNICAL_ERRORS = (
+    "interface_unreachable",
+    "timeout",
+    "unexpected_response",
+    "unsupported_operation",
+    "version_unconfirmed",
+)
 
 
 class Classification(StrEnum):
@@ -82,7 +88,7 @@ class ParameterError(ValueError):
 
 
 class UnknownOperationError(KeyError):
-    """The operation is not a Approved_Operation."""
+    """The operation is not an Approved_Operation."""
 
 
 class Params(BaseModel):
@@ -167,6 +173,12 @@ class ReadLogsParams(Params):
     max_lines: int = Field(default=200, ge=1, le=2000)
 
 
+class ReadLogTailParams(Params):
+    category: str = Field(pattern=r"^(smtp|imap|spam|security)$")
+    position: str | None = Field(default=None, pattern=r"^[A-Za-z0-9:._-]{1,200}$")
+    max_lines: int = Field(default=500, ge=1, le=500)
+
+
 class QueueEntriesParams(Params):
     entry_ids: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9]{1,32}$")]] = Field(
         min_length=1, max_length=500
@@ -195,9 +207,49 @@ class CapabilityState(BaseModel):
     state: str = Field(pattern=r"^(available|unavailable|unknown)$")
 
 
+class ServiceRole(StrEnum):
+    CORE = "core"
+    MONITORED = "monitored"
+    OTHER = "other"
+
+
+class ServiceObservation(StrEnum):
+    CHECKED = "checked"
+    UNAVAILABLE = "unavailable"
+    DISABLED = "disabled"
+    NOT_OBSERVABLE = "not_observable"
+
+
 class ServiceState(BaseModel):
     service: str
     state: str = Field(pattern=r"^(active|inactive|unknown)$")
+    role: ServiceRole = Field(
+        default=ServiceRole.OTHER,
+        description="core: required for the overall status; monitored: shown separately; other: informational",
+    )
+    observation: ServiceObservation | None = Field(
+        default=None,
+        description="checked: a check gave a reliable answer; unavailable: a check is intended but gave none; "
+        "disabled: the service profile disables it; not_observable: the adapter has no check for it",
+    )
+    checked_at: AwareDatetime | None = Field(default=None, description="When the check finished; None when never")
+    detail: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> ServiceState:
+        if self.observation is None:
+            self.observation = (
+                ServiceObservation.NOT_OBSERVABLE if self.state == "unknown" else ServiceObservation.CHECKED
+            )
+        checked = self.observation is ServiceObservation.CHECKED
+        if checked and self.state == "unknown":
+            message = "a checked service is active or inactive"
+            raise ValueError(message)
+        disabled_down = self.observation is ServiceObservation.DISABLED and self.state == "inactive"
+        if not checked and self.state != "unknown" and not disabled_down:
+            message = "an unchecked service is unknown"
+            raise ValueError(message)
+        return self
 
 
 class ChangeDetectionResult(BaseModel):
@@ -211,6 +263,20 @@ class SpamStatistics(BaseModel):
 
 class LogLines(BaseModel):
     lines: list[str]
+
+
+class LogSourceState(StrEnum):
+    READABLE = "readable"
+    MISSING = "missing"
+    UNREADABLE = "unreadable"
+
+
+class LogTail(BaseModel):
+    source: LogSourceState
+    lines: list[str] = Field(description="complete lines after the position, oldest first, unmasked")
+    position: str | None = Field(description="opaque; None while the source is not readable")
+    restarted: bool = Field(default=False, description="rotated or truncated since the position")
+    gap: bool = Field(default=False, description="lines between the position and now were skipped")
 
 
 class QuotaUsage(BaseModel):
@@ -374,7 +440,8 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
     ),
     _read(
         name="read-service-status",
-        semantics="Report the operational state of each managed service; an unobserved service is unknown.",
+        semantics="Report the operational state of each managed service; a service without a reliable check "
+        "is unknown and says why.",
         parameters=NoParams,
         result=list[ServiceState],
         capabilities=[Capability.SERVICE_STATUS],
@@ -436,6 +503,15 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         result=LogLines,
         capabilities=[Capability.LOG_ACCESS],
         timeout_seconds=30,
+        required_role=Role.OPERATOR,
+    ),
+    _read(
+        name="read-log-tail",
+        semantics="Read the log lines of one category appended since an earlier position, bounded.",
+        parameters=ReadLogTailParams,
+        result=LogTail,
+        capabilities=[Capability.LOG_ACCESS],
+        timeout_seconds=10,
         required_role=Role.OPERATOR,
     ),
     _read(
@@ -549,7 +625,7 @@ if len(_BY_NAME) != len(OPERATIONS):
 
 
 def operation(name: str) -> OperationDefinition:
-    """Return the contract of a Approved_Operation or raise UnknownOperationError."""
+    """Return the contract of an Approved_Operation or raise UnknownOperationError."""
     try:
         return _BY_NAME[name]
     except KeyError:

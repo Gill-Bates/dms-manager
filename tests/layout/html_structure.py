@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
 # Attributes whose value is a space separated list of ids of other elements.
@@ -21,8 +24,14 @@ ID_LIST_REFERENCES = (
     "aria-flowto",
     "aria-details",
 )
-# Attributes whose value is one id; "for" resolves against labelable controls only in the label check below.
+# Attributes whose value is one id of another element.
 ID_REFERENCES = ("for", "aria-activedescendant", "list")
+
+
+def template_environment() -> Environment:
+    """Jinja2 environment over the application templates with the application's HTML autoescaping."""
+    templates = Path(__file__).resolve().parents[2] / "app" / "templates"
+    return Environment(loader=FileSystemLoader(templates), autoescape=select_autoescape(("html", "xml")))
 
 
 @dataclass(eq=False)

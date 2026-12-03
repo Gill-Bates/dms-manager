@@ -299,9 +299,9 @@ class ManagedVolume:
         record = inplace.load_pending(self._root, name)
         if record is None:
             return False
-        found = self._read_bytes(name)
-        found_hash = _digest(found)
-        if found_hash == record.before and found_hash != record.after:
+        found_hash = _digest(self._read_bytes(name))
+        discarded = found_hash == record.before and found_hash != record.after
+        if discarded:
             outcome = "discarded (the file was never touched)"
         else:
             outcome = "already complete"
@@ -311,7 +311,7 @@ class ManagedVolume:
                 outcome = "completed (roll-forward from the pending record)"
             if self._journal is not None and record.change_set is not None:
                 self._journal.record_after(record.change_set, name, record.after)
-        self._ledger[name] = record.before if outcome.startswith("discarded") else record.after
+        self._ledger[name] = record.before if discarded else record.after
         inplace.remove_pending(self._root, name)
         log.warning("interrupted in-place write of %s %s; change set %s", name, outcome, record.change_set)
         return True

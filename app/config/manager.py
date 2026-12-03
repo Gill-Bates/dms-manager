@@ -41,7 +41,7 @@ from app.security.crypto import KeyRing, MissingKeyError, encrypt_blob
 SECRET_FILE_MODE = 0o600
 DEFAULT_FILE_MODE = 0o644
 _GROUP_OTHER_BITS = 0o077
-_SNAPSHOT_CONTEXT = b"config-snapshot:"
+SNAPSHOT_CONTEXT = b"config-snapshot:"
 
 ABSENT = "absent"
 REGULAR = "regular"
@@ -156,11 +156,10 @@ class ConfigManager:
             # Last check before the replace; it narrows the race window, it does not close it.
             self._ensure_unchanged(mutation, revision)
             temporary.replace(directory / mutation.file_name)
-        except BaseException as exc:
+        except BaseException:
             temporary.unlink(missing_ok=True)
-            if isinstance(exc, ConflictError):
-                # The file was not replaced; a snapshot of the unchanged state would mislead a rollback.
-                self._snapshots.delete(snapshot_id)
+            # The file was not replaced; a snapshot of the unchanged state would mislead a rollback.
+            self._snapshots.delete(snapshot_id)
             raise
         try:
             fsync_directory(directory)
@@ -191,13 +190,7 @@ class ConfigManager:
 
     def _snapshot(self, mutation: FileMutation, change_set_id: int, current: bytes) -> int:
         """Previous version into the database; secret content only encrypted, and without a key not at all."""
-        stored = current
-        if mutation.secret:
-            if self._keyring is None:
-                message = "secret content cannot be snapshotted without a key"
-                raise MissingKeyError(message)
-            context = _SNAPSHOT_CONTEXT + mutation.file_name.encode()
-            stored = encrypt_blob(self._keyring.active, current, context)
+        stored = seal_snapshot(self._keyring, mutation.file_name, current) if mutation.secret else current
         return self._snapshots.add(
             change_set_id,
             mutation.file_name,
@@ -243,6 +236,14 @@ def _difference(expected: FileRevision, actual: FileRevision) -> str:
     if (expected.device, expected.inode) != (actual.device, actual.inode):
         return "the file was replaced (different inode)"
     return "the content changed since the base revision"
+
+
+def seal_snapshot(keyring: KeyRing | None, file_name: str, content: bytes) -> bytes:
+    """Encrypt secret snapshot content; without a key it is refused, never stored in the clear."""
+    if keyring is None:
+        message = "secret content cannot be snapshotted without a key"
+        raise MissingKeyError(message)
+    return encrypt_blob(keyring.active, content, SNAPSHOT_CONTEXT + file_name.encode())
 
 
 def fsync_directory(directory: Path) -> None:

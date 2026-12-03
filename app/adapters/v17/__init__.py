@@ -7,7 +7,6 @@
 """Docker Mailserver 17 adapter and its version-specific implementation."""
 
 from app.adapters.v17.adapter import (
-    IMAP_PORT,
     IN_PLACE_FILES,
     LOG_COUNTERS,
     MANAGED_FILES,
@@ -16,11 +15,10 @@ from app.adapters.v17.adapter import (
     SHA512_CRYPT,
     SUPPORTED_VERSION,
     DmsAdapterV17,
-    TcpServiceProbe,
 )
+from app.adapters.v17.service_probe import MailServiceProbe, StartProfile
 
 __all__ = [
-    "IMAP_PORT",
     "IN_PLACE_FILES",
     "LOG_COUNTERS",
     "MANAGED_FILES",
@@ -29,5 +27,6 @@ __all__ = [
     "SHA512_CRYPT",
     "SUPPORTED_VERSION",
     "DmsAdapterV17",
-    "TcpServiceProbe",
+    "MailServiceProbe",
+    "StartProfile",
 ]

@@ -123,8 +123,8 @@ def test_a_key_the_job_may_not_read_but_the_manager_owns_gives_no_unusable_warni
     assert {p.name: p.read_bytes() for p in secrets_dir.iterdir()} == before
 
 
-@pytest.mark.parametrize("mode", [0o400, 0o440, 0o600, 0o644])
-def test_keys_with_the_modes_earlier_setups_wrote_stay_valid(secrets_dir: Path, mode: int) -> None:
+@pytest.mark.parametrize("mode", [0o400, 0o440, 0o600])
+def test_existing_keys_with_an_accepted_mode_stay_valid(secrets_dir: Path, mode: int) -> None:
     before = place_valid_keys(secrets_dir)
     for name in (SESSION_KEY_FILE, BACKUP_KEY_FILE):
         (secrets_dir / name).chmod(mode)
@@ -132,11 +132,41 @@ def test_keys_with_the_modes_earlier_setups_wrote_stay_valid(secrets_dir: Path, 
     assert {p.name: p.read_bytes() for p in secrets_dir.iterdir()} == before
 
 
-def test_a_key_as_the_earlier_provisioning_wrote_it_is_accepted(secrets_dir: Path) -> None:
-    # Earlier versions wrote token + newline, mode 0400, owner 10001:10001; the owner is the argument here.
+@pytest.mark.parametrize("name", [SESSION_KEY_FILE, BACKUP_KEY_FILE])
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o660, 0o666, 0o640 | stat.S_ISUID, 0o700, 0o500])
+def test_an_existing_key_with_an_unsafe_mode_is_refused_with_a_recovery_hint_and_left_alone(
+    secrets_dir: Path, name: str, mode: int
+) -> None:
     before = place_valid_keys(secrets_dir)
-    assert provision_keys(secrets_dir, fresh=False, uid=UID, gid=GID) == []
+    (secrets_dir / name).chmod(mode)
+    recorded = snapshot(secrets_dir)
+    with pytest.raises(KeysInvalidError, match=rf"{name}.*unsafe permissions.*chmod 0400 .*{name}.*rotate"):
+        generate(secrets_dir, fresh=True)
+    assert snapshot(secrets_dir) == recorded
     assert {p.name: p.read_bytes() for p in secrets_dir.iterdir()} == before
+
+
+def test_a_key_of_a_foreign_owner_is_refused_even_with_an_accepted_mode(
+    secrets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place_valid_keys(secrets_dir)
+    foreign = os.stat_result((stat.S_IFREG | 0o440, 1, 1, 1, UID + 1, GID, 1, 0, 0, 0))
+    monkeypatch.setattr(keys.os, "lstat", lambda _path: foreign)
+    with pytest.raises(KeysInvalidError, match=rf"unsafe permissions.*owner {UID + 1}"):
+        generate(secrets_dir, fresh=False)
+
+
+def test_a_group_readable_key_of_a_foreign_group_is_refused_and_left_alone(
+    secrets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place_valid_keys(secrets_dir)
+    recorded = snapshot(secrets_dir)
+    foreign_group = os.stat_result((stat.S_IFREG | 0o440, 1, 1, 1, UID, GID + 1, 1, 0, 0, 0))
+    monkeypatch.setattr(keys.os, "lstat", lambda _path: foreign_group)
+    with pytest.raises(KeysInvalidError, match=rf"unsafe permissions.*group {GID + 1}"):
+        generate(secrets_dir, fresh=False)
+    monkeypatch.undo()
+    assert snapshot(secrets_dir) == recorded
 
 
 def write_like_the_first_provisioning(path: Path, text: str) -> None:

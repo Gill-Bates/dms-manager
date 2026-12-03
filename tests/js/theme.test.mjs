@@ -23,6 +23,7 @@ function load({
 	const store = new Map(stored === null ? [] : [[KEY, stored]]);
 	const listeners = { click: [], DOMContentLoaded: [] };
 	const requests = [];
+	const themeEvents = [];
 	if (serverTheme !== null) {
 		attributes.set("data-theme", serverTheme);
 		attributes.set("data-theme-user", "true");
@@ -62,8 +63,15 @@ function load({
 		},
 		querySelectorAll: () => [button],
 		addEventListener: (type, handler) => listeners[type].push(handler),
+		dispatchEvent: (event) => themeEvents.push(event.detail),
 	};
 	const window = {
+		CustomEvent: class {
+			constructor(type, init) {
+				this.type = type;
+				this.detail = init.detail;
+			}
+		},
 		matchMedia: () => media,
 		localStorage: {
 			getItem(key) {
@@ -85,7 +93,7 @@ function load({
 		},
 	};
 	vm.runInContext(SOURCE, vm.createContext({ window, document }));
-	return { attributes, store, listeners, button, requests, icon, setOsDark };
+	return { attributes, store, listeners, button, requests, icon, setOsDark, themeEvents };
 }
 
 test("without a stored value the theme follows prefers-color-scheme", () => {
@@ -256,4 +264,11 @@ test("the toggle announces the current choice and the next one in every theme st
 		["dark", "Theme: Dark. Switch to System", "Theme: Dark", "dark_mode"],
 	]);
 	assert.equal(page.attributes.get("data-theme"), "system");
+});
+test("an operating-system switch in system mode announces the resolved theme for canvas consumers", () => {
+	const page = load({ prefersDark: false });
+	page.themeEvents.length = 0;
+	page.setOsDark(true);
+	assert.equal(page.attributes.get("data-theme"), "system");
+	assert.deepEqual(JSON.parse(JSON.stringify(page.themeEvents)), [{ choice: "system", resolved: "dark" }]);
 });

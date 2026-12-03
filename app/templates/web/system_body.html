@@ -15,7 +15,6 @@
   </section>
   <section class="panel" aria-labelledby="health-title">
     <h2 id="health-title">Service health</h2>
-    {{ ui.capability(services_status) }}
     {% if problem %}
       {{ ui.problem_panel("Service health", problem) }}
     {% else %}
@@ -38,7 +37,6 @@
       {% if access.settings %}
       <form hx-post="/ui/system/backup/restore" hx-target="#view-body" hx-swap="outerHTML" aria-label="Restore management backup">
         {{ ui.field("Backup file", "file", required=True, hint="File name in the backup directory. A safety backup of the current data is taken first.") }}
-        {{ ui.checkbox("I confirm that the current management data is replaced.", "confirmed") }}
         {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="restore", autocomplete="current-password") }}
         <div class="button-row">{{ ui.button("Restore management backup", kind="danger", type="submit") }}</div>
       </form>

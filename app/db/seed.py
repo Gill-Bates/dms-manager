@@ -58,7 +58,7 @@ _NAMES = (
     "willi",
     "xenia",
 )
-_ROLE_ALIASES = ("info", "kontakt", "support", "vertrieb", "buchhaltung", "presse", "jobs", "abuse")
+_ROLE_ALIASES = ("info", "contact", "support", "sales", "accounting", "press", "jobs", "abuse")
 HOURS = 24
 GAP_HOURS_BEFORE_END = 7
 GAP_FIRST_INTERVAL = 3

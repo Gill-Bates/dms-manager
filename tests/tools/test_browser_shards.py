@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -47,9 +48,7 @@ def test_all_shards_clean_pass(results: Path) -> None:
 
 
 def test_missing_shard_fails(results: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    for path in sorted((results / shard_name("webkit", 2, 2)).rglob("*"), reverse=True):
-        path.rmdir() if path.is_dir() else path.unlink()
-    (results / shard_name("webkit", 2, 2)).rmdir()
+    shutil.rmtree(results / shard_name("webkit", 2, 2))
     assert main([str(results), *ARGS]) == EXIT_INCOMPLETE
     assert "playwright-webkit-shard-2-of-2: result artifact is missing" in capsys.readouterr().err
 
@@ -77,6 +76,27 @@ def test_failed_flaky_or_empty_shard_fails(
     error = capsys.readouterr().err
     assert f"{shard_name('firefox', 2, 2)}: " in error
     assert message in error
+
+
+def _add_skipped_test(results: Path, browser: str, file: str) -> None:
+    path = _report_path(results, browser, 1)
+    report = json.loads(path.read_text(encoding="utf-8"))
+    skipped = {"file": file, "specs": [{"tests": [{"projectName": browser, "status": "skipped"}]}]}
+    report["suites"].append(skipped)
+    report["stats"]["skipped"] = 1
+    path.write_text(json.dumps(report), encoding="utf-8")
+
+
+def test_undeclared_skip_fails(results: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _add_skipped_test(results, "firefox", "shell-layout.spec.mjs")
+    assert main([str(results), *ARGS]) == EXIT_INCOMPLETE
+    assert "skipped tests outside the declared engine skips: shell-layout.spec.mjs" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("browser", ["firefox", "webkit"])
+def test_declared_engine_skip_passes(results: Path, browser: str) -> None:
+    _add_skipped_test(results, browser, "design-contract/layout-rules.spec.mjs")
+    assert main([str(results), *ARGS]) == 0
 
 
 def test_run_level_errors_fail(results: Path, capsys: pytest.CaptureFixture[str]) -> None:

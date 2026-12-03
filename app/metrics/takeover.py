@@ -17,17 +17,16 @@ import logging
 from datetime import UTC, datetime
 
 from app.db.sqlite.connection import Database
-from app.metrics.tsdb import SERIES_STEMS, TIER_RAW, InvalidPointError, MetricStore, Point
+from app.metrics.tsdb import IMPORTED_MARKER, SERIES_STEMS, TIER_RAW, InvalidPointError, MetricStore, Point, encode
 
 logger = logging.getLogger(__name__)
-MARKER = ".imported-metric-samples"
 EPOCH = datetime.fromtimestamp(0, UTC)
 FAR = datetime.max.replace(tzinfo=UTC)
 
 
 def takeover_state(store: MetricStore) -> dict[str, object] | None:
     """The recorded result of the last run (imported, skipped, complete), or None before the first run."""
-    marker = store.directory / MARKER
+    marker = store.directory / IMPORTED_MARKER
     try:
         state = json.loads(marker.read_text(encoding="utf-8"))
     except OSError, ValueError:
@@ -45,6 +44,7 @@ def import_metric_samples(database: Database, store: MetricStore) -> int:
         return 0
     present = {metric: {p.ts for p in store.query(metric, TIER_RAW, EPOCH, FAR)} for metric in SERIES_STEMS}
     copied = skipped = 0
+    batches: dict[str, list[Point]] = {}
     for row in database.query_all("SELECT * FROM metric_samples ORDER BY bucket_ts"):
         if row["metric"] not in SERIES_STEMS:
             continue
@@ -52,24 +52,25 @@ def import_metric_samples(database: Database, store: MetricStore) -> int:
             moment = datetime.fromisoformat(row["bucket_ts"]).astimezone(UTC)
             if moment in present[row["metric"]]:
                 continue
-            store.append_point(
-                row["metric"],
-                TIER_RAW,
-                Point(
-                    moment,
-                    None if row["gap"] else row["value"],
-                    row["source"],
-                    row["gap_reason"] if row["gap"] else None,
-                    row["raw_counter"],
-                ),
+            point = Point(
+                moment,
+                None if row["gap"] else row["value"],
+                row["source"],
+                row["gap_reason"] if row["gap"] else None,
+                row["raw_counter"],
             )
-            copied += 1
+            encode(point)
         except InvalidPointError, ValueError, TypeError:
             skipped += 1
+            continue
+        batches.setdefault(row["metric"], []).append(point)
+    for metric, points in batches.items():
+        store.append_points(metric, TIER_RAW, points)
+        copied += len(points)
     if skipped:
         logger.warning("metric takeover skipped %d malformed row(s); it stays incomplete and runs again", skipped)
     previous = int(state["imported"]) if state is not None and isinstance(state.get("imported"), int) else 0
-    marker = store.directory / MARKER
+    marker = store.directory / IMPORTED_MARKER
     marker.write_text(
         json.dumps(
             {

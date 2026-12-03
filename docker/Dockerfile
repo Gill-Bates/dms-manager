@@ -29,7 +29,11 @@ ENV PATH=/opt/venv/bin:$PATH \
     DMS_MANAGER_BACKUP_DIR=/var/backups/dms-manager \
     DMS_MANAGER_SECRETS_DIR=/srv/manager-secrets \
     DMS_MANAGER_DMS_MANAGED_DIR=/srv/dms-managed
-RUN groupadd --system --gid 10001 dmsmanager \
+# pip is removed: the runtime never installs packages, and pip vendors urllib3, msgpack and setuptools.
+RUN apt-get update && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip uninstall --yes --root-user-action=ignore pip \
+    && groupadd --system --gid 10001 dmsmanager \
     && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin dmsmanager \
     && install -d -o 10001 -g 10001 -m 0700 /var/lib/dms-manager /var/backups/dms-manager
 COPY --from=builder /opt/venv /opt/venv

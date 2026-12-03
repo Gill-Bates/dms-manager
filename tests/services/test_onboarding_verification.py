@@ -173,8 +173,10 @@ def test_the_digest_comparison_is_exact() -> None:
 
 def test_failed_details_name_the_check_without_secret_values() -> None:
     report = verify_deployment(expectation(), replace(healthy(), login_accepted=False), now=NOW)
-    text = " ".join(check.detail for check in report.checks)
-    assert "password" not in text.lower() or "accepted" in text.lower()
+    failed = next(check for check in report.checks if check.name is CheckName.AUTH_ACCEPTED)
+    assert failed.result is CheckResult.FAILED
+    assert failed.detail == "valid login was refused"
+    assert "password" not in " ".join(check.detail for check in report.checks).lower()
 
 
 @pytest.mark.parametrize(

@@ -28,6 +28,7 @@ from app.adapters.version_declaration import (
     ProbeReadings,
     VersionAttestation,
     declaration_from_environment,
+    declaration_lock,
 )
 
 SLOW_PROBE_LIMIT = 0.5
@@ -48,8 +49,18 @@ def test_the_declaration_comes_from_the_deployment_input_or_the_shipped_release(
     assert declaration_from_environment({VERSION_ENV: " 17.0.0 ", DIGEST_ENV: "SHA256:AB"}) == Declaration(
         "17.0.0", "sha256:ab"
     )
-    assert declaration_from_environment({VERSION_ENV: "17.0.0"}) == REVIEWED
     assert declaration_from_environment({}) == REVIEWED
+    assert declaration_from_environment({VERSION_ENV: " ", DIGEST_ENV: ""}) == REVIEWED
+
+
+@pytest.mark.parametrize(
+    "environ",
+    [{VERSION_ENV: "17.0.0"}, {VERSION_ENV: "18.0.0"}, {DIGEST_ENV: REVIEWED.image_digest}],
+)
+def test_a_partial_declaration_is_kept_and_locks_writing(environ: dict[str, str]) -> None:
+    declaration = declaration_from_environment(environ)
+    assert declaration != REVIEWED
+    assert declaration_lock(declaration, GOOD) is not None
 
 
 def test_a_reviewed_pair_with_matching_probes_confirms_the_declared_version() -> None:

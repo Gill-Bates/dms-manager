@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from http import HTTPStatus
 
@@ -99,7 +100,8 @@ def test_an_existing_installation_gets_no_wizard(state: str) -> None:
     assert 'name="hostname"' not in page.text
     refused = browser.post(f"{SETUP}/identity", **identity_fields())
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "not offered" in refused.text
+    assert "not offered" in json.loads(refused.headers["HX-Trigger"])["dms-toast"]["text"]
+    assert "not offered" not in refused.text
 
 
 def test_the_first_step_is_a_labelled_form_with_a_progress_list(world: ApiWorld) -> None:
@@ -191,7 +193,7 @@ def test_recovery_export_downloads_the_package_once_confirmed(world: ApiWorld) -
     browser = Browser(world)
     to_step(browser, "recovery")
     page = browser.get(SETUP).text
-    assert "Step 4 of 6" in page or "Step 5 of 6" in page
+    assert "Step 4 of 6" in page
     exported = browser.post(f"{SETUP}/recovery/export")
     assert exported.status_code == HTTPStatus.OK
     assert exported.headers["content-disposition"].startswith("attachment; filename=")
@@ -223,7 +225,6 @@ def test_the_summary_shows_overview_checks_warnings_effects_and_no_secrets(world
     assert "{SHA512-CRYPT}" not in page
     assert page.count("Set up and start the mail server") == 1
     assert "data-activate" in page
-    assert "Set up and start the mail server" in page
     for abolished in ("confirm_review", "reported_applied", "activate-dms", "on the host"):
         assert abolished not in page
 
@@ -255,7 +256,7 @@ def test_a_second_user_sees_the_active_session_and_needs_the_take_over_confirmat
 
 def test_a_role_without_the_rights_is_refused(world: ApiWorld) -> None:
     answer = Browser(world, "operator").get(SETUP)
-    assert "not authorized" in answer.text.lower() or "Not authorized" in answer.text
+    assert "not authorized" in answer.text.lower()
     assert 'name="hostname"' not in answer.text
 
 
@@ -300,6 +301,13 @@ def test_the_progress_rail_follows_the_server_step(world: ApiWorld) -> None:
     assert 'data-state="done"' in page
     assert page.count('aria-current="step"') == 1
     assert page.count('data-state="current"') == 1
+
+
+def test_the_setup_page_is_excluded_from_htmx_history(world: ApiWorld) -> None:
+    page = Browser(world).get(SETUP).text
+    body = re.search(r'<div\b[^>]*id="view-body"[^>]*>', page)
+    assert body is not None
+    assert 'hx-history="false"' in body.group()
     assert 'data-state="todo"' in page
 
 

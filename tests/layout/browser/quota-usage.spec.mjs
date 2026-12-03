@@ -51,7 +51,6 @@ async function readWidget(newContext, spec) {
 			unlimitedShare: await cell("erika@example.net", 2).innerText(),
 			unknownStatus: await cell("frank@example.org", 3).innerText(),
 			unknownShare: await cell("frank@example.org", 2).innerText(),
-			observed: await page.locator(`${TILE} time`).innerText(),
 			tooltip: await tooltipLine(page),
 			labels: await page.evaluate((selector) => window.Chart.getChart(document.querySelector(selector)).data.labels, CHART),
 			max: await page.evaluate((selector) => Math.max(...window.Chart.getChart(document.querySelector(selector)).data.datasets[0].data), CHART),
@@ -72,7 +71,6 @@ test("the widget shows locale-specific numbers in the table and the chart toolti
 	expect(english.tooltip).toContain("4.8");
 	expect(german.tooltip).not.toBe(english.tooltip);
 	expect(german.percent).not.toBe(english.percent);
-	expect(german.observed).not.toBe(english.observed);
 	for (const result of [german, english]) {
 		expect(result.percent).toMatch(/9\d/);
 		expect(result.unlimitedUsed).toMatch(/GiB|MiB/);
@@ -110,4 +108,29 @@ test("the chart is sorted descending and refreshes through chart.update() on the
 	expect(await canvas.evaluate((element, selector) => element === document.querySelector(selector), CHART)).toBe(true);
 	await expect(page.locator(`${TILE} [data-quota-data] table`)).toBeAttached();
 	await resetDashboardLayout(page);
+});
+
+test("quota monitoring is its own tab on the Mailboxes page and the Create mailbox button belongs to the Mailboxes tab", async ({ page }) => {
+	await page.goto("/ui/mailboxes");
+	const tabs = page.getByRole("tablist", { name: "Mailbox management" });
+	await expect(tabs.getByRole("tab")).toHaveText([/Mailboxes\s*$/, /Quota monitoring\s*$/]);
+	const create = page.getByRole("link", { name: "Create mailbox" });
+	await expect(create).toBeVisible();
+	await expect(page.locator("[data-quota-section]")).toBeHidden();
+	await tabs.getByRole("tab", { name: "Quota monitoring" }).click();
+	await expect(page).toHaveURL(/\/ui\/mailboxes#quota$/);
+	await expect(create).toBeHidden();
+	await expect(page.locator("[data-quota-section]")).toBeVisible();
+	await expect(page.getByRole("region", { name: "Quota usage per mailbox" }).getByRole("table", { name: "Quota usage per mailbox" })).toBeVisible();
+	await expect(page.locator("[data-quota-row]")).toHaveCount(6);
+	await tabs.getByRole("tab", { name: "Mailboxes" }).click();
+	await expect(create).toBeVisible();
+	await expect(page.locator("[data-quota-section]")).toBeHidden();
+});
+
+test("a deep link to #quota opens the Quota monitoring tab", async ({ page }) => {
+	await page.goto("/ui/mailboxes#quota");
+	await expect(page.getByRole("tab", { name: "Quota monitoring" })).toHaveAttribute("aria-selected", "true");
+	await expect(page.locator("[data-quota-section]")).toBeVisible();
+	await expect(page.getByRole("link", { name: "Create mailbox" })).toBeHidden();
 });

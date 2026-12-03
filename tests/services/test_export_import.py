@@ -4,10 +4,6 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-# Tests for the management configuration export and import
-# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
-#
-
 """Property 8 and the rules of export and import (Requirements 28.5, 28.6)."""
 
 from __future__ import annotations
@@ -15,6 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -30,6 +27,7 @@ from app.auth.roles import Role
 from app.auth.service import AuthError, AuthErrorCode, Principal
 from app.container import ServiceParts, Services, build_in_memory_services
 from app.schemas.domain import AliasKind
+from app.services.dms_views import DmsViewService, View
 from app.services.export_import import (
     AliasEntry,
     DmsObjects,
@@ -38,6 +36,8 @@ from app.services.export_import import (
     ManagementData,
     TransferError,
     alias_target_key,
+    domain_key,
+    mailbox_key,
 )
 from app.services.ports import Actor, PermissionDeniedError
 from tests.api.support import LOGIN, fast_options
@@ -273,6 +273,18 @@ def test_the_export_carries_no_password_and_keeps_the_two_parts_apart() -> None:
     assert "secret" not in both.model_dump_json()
 
 
+def test_stale_dms_data_is_neither_exported_nor_imported(monkeypatch: pytest.MonkeyPatch) -> None:
+    setup = build()
+    real = DmsViewService.domains
+    stale = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(DmsViewService, "domains", lambda self, actor: View(real(self, actor).status, [], stale))
+    with pytest.raises(TransferError) as exported:
+        setup.services.transfer.export_document(setup.actor)
+    with pytest.raises(TransferError) as imported:
+        setup.services.transfer.import_dms_objects(setup.actor, ExportDocument(dms_objects=DmsObjects()))
+    assert exported.value.code == imported.value.code == "dms_data_stale"
+
+
 def test_the_management_data_of_the_export_needs_the_settings_permission() -> None:
     setup = build([("clerk", Role.OPERATOR)])
 
@@ -293,19 +305,19 @@ def test_exports_and_imports_are_audited() -> None:
     assert "import.preview" in actions
 
 
-LESEZUGRIFF = Role.READ_ONLY
+READ_ONLY_ROLE = Role.READ_ONLY
 READ_AND_STAGE = ["config.stage", "config.view"]
 SESSION_MINUTES = 90
 
 
 def management(permissions: list[str] | None = None, minutes: int | None = None) -> ManagementData:
-    roles = {} if permissions is None else {LESEZUGRIFF.value: permissions}
+    roles = {} if permissions is None else {READ_ONLY_ROLE.value: permissions}
     return ManagementData(role_permissions=roles, session_lifetime_minutes=minutes)
 
 
 def test_roles_and_settings_take_the_regular_re_authentication_path() -> None:
     setup = build()
-    before = setup.services.auth.permissions_of(LESEZUGRIFF)
+    before = setup.services.auth.permissions_of(READ_ONLY_ROLE)
 
     with pytest.raises(AuthError) as missing:
         setup.services.transfer.import_management_data(setup.admin, management(READ_AND_STAGE, SESSION_MINUTES))
@@ -316,12 +328,12 @@ def test_roles_and_settings_take_the_regular_re_authentication_path() -> None:
 
     assert missing.value.code is AuthErrorCode.REAUTH_REQUIRED
     assert wrong.value.code is AuthErrorCode.REAUTH_FAILED
-    assert setup.services.auth.permissions_of(LESEZUGRIFF) == before
+    assert setup.services.auth.permissions_of(READ_ONLY_ROLE) == before
     result = setup.services.transfer.import_management_data(
         setup.admin, management(READ_AND_STAGE, SESSION_MINUTES), reauth_password=LOGIN
     )
     assert result.changed == ["role:read_only", "setting:session.lifetime_minutes"]
-    assert setup.services.auth.permissions_of(LESEZUGRIFF) == frozenset(READ_AND_STAGE)
+    assert setup.services.auth.permissions_of(READ_ONLY_ROLE) == frozenset(READ_AND_STAGE)
     assert rows(setup, CHANGE_SETS) == []
 
 
@@ -338,12 +350,12 @@ def test_importing_the_same_management_data_again_changes_nothing() -> None:
 def test_a_missing_permission_stops_the_management_import_without_any_change() -> None:
     setup = build([("clerk", Role.OPERATOR)])
     clerk = setup.services.auth.login("clerk", LOGIN).principal
-    before = setup.services.auth.permissions_of(LESEZUGRIFF)
+    before = setup.services.auth.permissions_of(READ_ONLY_ROLE)
 
     with pytest.raises(PermissionDeniedError):
         setup.services.transfer.import_management_data(clerk, management(READ_AND_STAGE, 60), reauth_password=LOGIN)
 
-    assert setup.services.auth.permissions_of(LESEZUGRIFF) == before
+    assert setup.services.auth.permissions_of(READ_ONLY_ROLE) == before
 
 
 @pytest.mark.parametrize(
@@ -357,17 +369,17 @@ def test_a_missing_permission_stops_the_management_import_without_any_change() -
 )
 def test_an_invalid_role_entry_is_refused_before_anything_is_applied(data: ManagementData) -> None:
     setup = build()
-    before = setup.services.auth.permissions_of(LESEZUGRIFF)
+    before = setup.services.auth.permissions_of(READ_ONLY_ROLE)
 
     with pytest.raises(TransferError):
         setup.services.transfer.import_management_data(setup.admin, data, reauth_password=LOGIN)
 
-    assert setup.services.auth.permissions_of(LESEZUGRIFF) == before
+    assert setup.services.auth.permissions_of(READ_ONLY_ROLE) == before
 
 
 def test_an_invalid_session_lifetime_leaves_a_valid_role_change_unapplied() -> None:
     setup = build()
-    before = setup.services.auth.permissions_of(LESEZUGRIFF)
+    before = setup.services.auth.permissions_of(READ_ONLY_ROLE)
 
     with pytest.raises(AuthError) as refused:
         setup.services.transfer.import_management_data(
@@ -375,13 +387,13 @@ def test_an_invalid_session_lifetime_leaves_a_valid_role_change_unapplied() -> N
         )
 
     assert refused.value.code is AuthErrorCode.INVALID_INPUT
-    assert setup.services.auth.permissions_of(LESEZUGRIFF) == before
+    assert setup.services.auth.permissions_of(READ_ONLY_ROLE) == before
     assert "role.set_permissions" not in [row["action"] for row in rows(setup, AUDIT)]
 
 
 def test_a_failing_audit_write_takes_back_every_management_change(monkeypatch: pytest.MonkeyPatch) -> None:
     setup = build()
-    before = setup.services.auth.permissions_of(LESEZUGRIFF)
+    before = setup.services.auth.permissions_of(READ_ONLY_ROLE)
     original = AuditLog.record
 
     def record(self: AuditLog, event: Any) -> Any:
@@ -396,7 +408,7 @@ def test_a_failing_audit_write_takes_back_every_management_change(monkeypatch: p
             setup.admin, management(READ_AND_STAGE, SESSION_MINUTES), reauth_password=LOGIN
         )
 
-    assert setup.services.auth.permissions_of(LESEZUGRIFF) == before
+    assert setup.services.auth.permissions_of(READ_ONLY_ROLE) == before
     assert rows(setup, "SELECT key FROM settings_values WHERE key = 'session.lifetime_minutes'") == []
     assert "role.set_permissions" not in [row["action"] for row in rows(setup, AUDIT)]
 
@@ -409,6 +421,17 @@ def build_with_lifecycle(first_object_in_change_set: bool) -> Setup:
     admin = services.auth.login("root", LOGIN, source_ip="10.0.0.1").principal
     services.drift.refresh_snapshot()
     return Setup(services, adapter, admin)
+
+
+def test_the_staged_logical_keys_keep_their_persisted_form() -> None:
+    regex = r"^help\..*@alpha\.example\.org$"
+    assert domain_key("alpha.example.org") == "domain.alpha.example.org.exists"
+    assert mailbox_key("anna@alpha.example.org", "exists") == "mailbox.anna@alpha.example.org.exists"
+    assert mailbox_key("anna@alpha.example.org", "quota") == "mailbox.anna@alpha.example.org.quota"
+    plain = AliasEntry(source="sales@alpha.example.org", kind=AliasKind.ADDRESS, targets=["anna@alpha.example.org"])
+    assert alias_target_key(plain) == "alias.sales@alpha.example.org.targets"
+    pattern = AliasEntry(source=regex, kind=AliasKind.REGEX, targets=["anna@alpha.example.org"])
+    assert alias_target_key(pattern) == f"regex-alias.{regex}.targets"
 
 
 @pytest.mark.parametrize("first_object", [True, False], ids=["first-object", "explicit-domain"])

@@ -282,7 +282,11 @@ def _read_bytes(path: Path) -> bytes | None:
         message = f"cannot read {path}: {error.strerror}"
         raise StartWriteError(message) from error
     with os.fdopen(descriptor, "rb") as stream:
-        return stream.read(_MAX_BYTES)
+        data = stream.read(_MAX_BYTES + 1)
+    if len(data) > _MAX_BYTES:
+        message = f"{path} is larger than {_MAX_BYTES} bytes; shrink or remove it, then retry"
+        raise StartWriteError(message)
+    return data
 
 
 def _read_text(path: Path) -> str:

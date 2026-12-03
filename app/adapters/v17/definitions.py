@@ -41,3 +41,7 @@ STARTING_PROPOSAL_ENV: dict[str, str] = {
     "RSPAMD_GREYLISTING": "0",
     "RSPAMD_LEARN": "0",
 }
+# Postfix SMTP and submission have no ENABLE switch; IMAP is required unless the start set disables it.
+CORE_SERVICES = ("smtp", "submission", "imap")
+MONITORED_SERVICES = ("rspamd",)
+SERVICE_NAMES = ("smtp", "submission", *SERVICE_ENV)

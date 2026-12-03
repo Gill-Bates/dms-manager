@@ -202,15 +202,17 @@ def test_a_mailbox_in_an_unmanaged_domain_needs_the_proven_domain_lifecycle() ->
     service, _adapter, change_set = staged_service([at("anna")])
     error = reject(service, change_set, "mailbox.carl@new-domain.net.exists", True)
     assert error.code == IssueCode.DOMAIN_NOT_MANAGED
-    proven = StagingOptions(lifecycle=DomainLifecycle(first_object_in_change_set=True))
-    service, _adapter, change_set = staged_service([at("anna")], lifecycle=proven.lifecycle)
-    service.stage_change(ADMIN, change_set.id, "mailbox.carl@new-domain.net.exists", True)
+    proven = DomainLifecycle(first_object_in_change_set=True)
+    service, _adapter, change_set = staged_service([at("anna")], lifecycle=proven)
+    staged = service.stage_change(ADMIN, change_set.id, "mailbox.carl@new-domain.net.exists", True)
+    assert staged.logical_key == "mailbox.carl@new-domain.net.exists"
 
 
 def test_a_standalone_empty_domain_is_accepted_as_a_manager_entity() -> None:
     service, _adapter, change_set = staged_service([at("anna")])
     service.stage_change(ADMIN, change_set.id, "domain.empty-domain.net.exists", True)
-    service.stage_change(ADMIN, change_set.id, "mailbox.carl@empty-domain.net.exists", True)
+    staged = service.stage_change(ADMIN, change_set.id, "mailbox.carl@empty-domain.net.exists", True)
+    assert staged.logical_key == "mailbox.carl@empty-domain.net.exists"
 
 
 @pytest.mark.parametrize("first_object", [True, False])
@@ -239,7 +241,8 @@ def test_a_domain_can_be_removed_once_the_same_change_set_removes_its_objects() 
     service, _adapter, change_set = staged_service([at("anna")])
     reject(service, change_set, f"domain.{DOMAIN}.exists", False)
     service.stage_change(ADMIN, change_set.id, f"mailbox.{at('anna')}.exists", False)
-    service.stage_change(ADMIN, change_set.id, f"domain.{DOMAIN}.exists", False)
+    removal = service.stage_change(ADMIN, change_set.id, f"domain.{DOMAIN}.exists", False)
+    assert removal.logical_key == f"domain.{DOMAIN}.exists"
 
 
 def test_a_quota_needs_an_existing_or_staged_mailbox() -> None:
@@ -368,7 +371,8 @@ def test_a_catch_all_that_forwards_to_an_address_that_falls_back_to_it_is_a_loop
 
 def test_a_catch_all_forwarding_to_an_existing_mailbox_is_no_loop() -> None:
     service, _adapter, change_set = staged_service([at("anna")])
-    service.stage_change(ADMIN, change_set.id, f"alias.@{DOMAIN}.targets", [at("anna")])
+    staged = service.stage_change(ADMIN, change_set.id, f"alias.@{DOMAIN}.targets", [at("anna")])
+    assert staged.logical_key == f"alias.@{DOMAIN}.targets"
 
 
 # Validator on its own, password policy, unavailable inventory
@@ -423,9 +427,10 @@ def test_the_password_policy_names_each_violation(password: str, fragment: str) 
     assert PasswordPolicy().problems(at("anna"), "A long enough passphrase 1") == []
 
 
-def test_alias_kinds_follow_the_source_notation() -> None:
+def test_alias_kinds_follow_the_source_notation_and_staging_them_leaves_the_dms_untouched() -> None:
+    assert alias_kind_of(f"@{DOMAIN}") is AliasKind.CATCH_ALL
+    assert alias_kind_of(at("info")) is AliasKind.ADDRESS
     service, adapter, change_set = staged_service([at("anna")])
     service.stage_change(ADMIN, change_set.id, f"alias.@{DOMAIN}.targets", [at("anna")])
     service.stage_change(ADMIN, change_set.id, f"alias.{at('info')}.targets", [at("anna")])
     assert adapter.state.aliases == {}
-    assert AliasKind.CATCH_ALL.value == "catch_all"

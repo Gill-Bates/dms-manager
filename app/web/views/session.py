@@ -29,7 +29,7 @@ from app.web.support import (
     Ctx,
     first,
     form_values,
-    pending_summary,
+    pending_count,
     raw_value,
     render,
 )
@@ -162,4 +162,4 @@ async def complete_required_password_change(request: Request, ctx: Ctx) -> Respo
 
 @router.get("/fragments/pending-changes")
 def pending_fragment(ctx: Ctx) -> HTMLResponse:
-    return render(ctx, "layout/pending.html", {"pending": pending_summary(ctx)})
+    return render(ctx, "layout/pending.html", {"pending_count": pending_count(ctx)})

@@ -233,7 +233,7 @@ def test_a_verified_external_application_completes_the_change_set_with_exactly_o
     assert values[CLAMAV] is True
 
 
-def test_a_reported_application_with_a_deviation_is_partial_or_failed_without_a_snapshot(
+def test_a_reported_application_with_a_deviation_is_partial_without_a_snapshot(
     exported: tuple[World, ApplyOutcome],
 ) -> None:
     world, outcome = exported

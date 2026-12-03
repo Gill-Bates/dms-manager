@@ -16,12 +16,12 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Collection
 
+from app.config.manager import seal_snapshot
 from app.config.volume import ABSENT_HASH
 from app.db.sqlite.repositories import ConfigSnapshotRepository
-from app.security.crypto import KeyRing, MissingKeyError, encrypt_blob
+from app.security.crypto import KeyRing
 
 AFTER_SUFFIX = "@after"
-SNAPSHOT_CONTEXT = b"config-snapshot:"
 
 
 class ConfigSnapshotJournal:
@@ -48,13 +48,8 @@ class ConfigSnapshotJournal:
 
     def record_before(self, change_set_id: int, name: str, content: bytes | None) -> None:
         plain = b"" if content is None else content
-        stored = plain
         secret = name in self._secret_files
-        if secret:
-            if self._keyring is None:
-                message = "secret content cannot be snapshotted without a key"
-                raise MissingKeyError(message)
-            stored = encrypt_blob(self._keyring.active, plain, SNAPSHOT_CONTEXT + name.encode())
+        stored = seal_snapshot(self._keyring, name, plain) if secret else plain
         self._snapshots.add(change_set_id, name, stored, hashlib.sha256(plain).hexdigest(), encrypted=secret)
 
     def record_after(self, change_set_id: int, name: str, digest: str) -> None:

@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+#
+# app/web/change_results.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""What an apply did, one result per business change, derived from the journal entries the engine already stores."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from app.apply.model import (
+    STEP_DONE,
+    STEP_FAILED,
+    STEP_NOT_RUN,
+    STEP_UNCONFIRMED,
+    STEP_VERIFIED,
+    ApplyHistory,
+    StepOutcome,
+)
+from app.services.staging import (
+    STATUS_APPLYING,
+    STATUS_AWAITING_EXTERNAL,
+    STATUS_CONFLICTED,
+    STATUS_DISCARDED,
+    STATUS_FAILED,
+    STATUS_PARTIAL,
+    STATUS_SUCCEEDED,
+    ChangeSetView,
+)
+from app.web.change_text import group_changes
+
+FINISHED_STATUSES = (STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED, STATUS_DISCARDED)
+ATTENTION_STATUSES = frozenset({STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED})
+# The newest finished change sets that are read at all; older ones are history the view never shows.
+FINISHED_WINDOW = 25
+HISTORY_LIMIT = 10
+ATTENTION_LIMIT = 3
+APPLIED_STEPS = frozenset({STEP_DONE, STEP_VERIFIED})
+RUNNING_STATES = {
+    "unknown": ("applying", "In progress"),
+    "partial": ("applying", "In progress"),
+    "not_observable": ("applying", "Applied, check pending"),
+    "not_run": ("pending", "Waiting"),
+}
+
+
+@dataclass(frozen=True)
+class OperationResult:
+    """The outcome of one business change; the label always names the outcome, so colour is never the only cue."""
+
+    title: str
+    status: str
+    label: str
+
+
+@dataclass(frozen=True)
+class SetResult:
+    """One change set in the results part: its journal-based outcome per change and the step counts."""
+
+    change_set: ChangeSetView
+    history: ApplyHistory
+    operations: tuple[OperationResult, ...]
+    steps_done: int
+    steps_total: int
+    all_verified: bool
+
+
+@dataclass(frozen=True)
+class HistoryRow:
+    """A finished change set in the compact history; it needs no journal read."""
+
+    change_set: ChangeSetView
+    titles: tuple[str, ...]
+
+
+def _settled_state(statuses: set[str]) -> tuple[str, str]:
+    if STEP_FAILED in statuses:
+        return "failed", "Failed"
+    if STEP_UNCONFIRMED in statuses:
+        return "unknown", "Started, result not confirmed"
+    if statuses == {STEP_VERIFIED}:
+        return "verified", "Applied and verified"
+    if statuses <= APPLIED_STEPS:
+        return "not_observable", "Applied, not verified"
+    if statuses == {STEP_NOT_RUN}:
+        return "not_run", "Not applied"
+    return "partial", "Partly applied"
+
+
+def _operation_state(steps: Sequence[StepOutcome], *, running: bool) -> tuple[str, str]:
+    """The outcome of the steps behind one change; while the apply runs, an open end reads as progress."""
+    if not steps:
+        return "unknown", "No step recorded"
+    state = _settled_state({step.status for step in steps})
+    return RUNNING_STATES.get(state[0], state) if running else state
+
+
+def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
+    """Map the journaled steps of the last run onto the business changes of the set."""
+    running = change_set.status == STATUS_APPLYING
+    # The preflight keeps container-recreate changes in a set of their own, so nothing in it is effective yet.
+    waiting = change_set.status == STATUS_AWAITING_EXTERNAL
+    steps = {step.index: step for step in history.steps}
+    plan_steps = history.plan.steps if history.plan is not None else []
+    operations = []
+    for operation in group_changes(change_set.items):
+        keys = {item.logical_key for item in operation.items}
+        touching = [steps[step.index] for step in plan_steps if keys & set(step.logical_keys) and step.index in steps]
+        status, label = ("pending", "Not effective yet") if waiting else _operation_state(touching, running=running)
+        operations.append(OperationResult(operation.title, status, label))
+    return SetResult(
+        change_set=change_set,
+        history=history,
+        operations=tuple(operations),
+        steps_done=sum(step.status in APPLIED_STEPS for step in history.steps),
+        steps_total=len(history.steps),
+        all_verified=bool(operations) and all(item.status == "verified" for item in operations),
+    )
+
+
+def shown_results(finished: Sequence[ChangeSetView]) -> list[ChangeSetView]:
+    """The finished sets that get a result panel, newest first.
+
+    That is every failed, partly applied or conflicted set until a later apply succeeded, and the newest apply
+    whatever its result, so the outcome of the last confirmation stays in view until the next one replaces it.
+    """
+    ranked = sorted((item for item in finished if item.status in {STATUS_SUCCEEDED, *ATTENTION_STATUSES}), key=_newest)
+    latest_success = max((item.id for item in ranked if item.status == STATUS_SUCCEEDED), default=0)
+    unresolved = [item for item in ranked if item.status in ATTENTION_STATUSES and item.id > latest_success]
+    chosen = {item.id: item for item in (*unresolved[:ATTENTION_LIMIT], *ranked[:1])}
+    return sorted(chosen.values(), key=_newest)
+
+
+def _newest(change_set: ChangeSetView) -> int:
+    return -change_set.id
+
+
+def compact_history(finished: Sequence[ChangeSetView], shown: Sequence[ChangeSetView]) -> list[HistoryRow]:
+    """The newest finished sets that are not shown above; a discarded cart that never ran is not a finished change."""
+    skip = {item.id for item in shown}
+    rows = [
+        HistoryRow(item, tuple(operation.title for operation in group_changes(item.items)))
+        for item in sorted(finished, key=_newest)
+        if item.id not in skip and (item.status != STATUS_DISCARDED or item.journal_id)
+    ]
+    return rows[:HISTORY_LIMIT]

@@ -16,17 +16,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .inputs import InputError, directories, managed_directory
-from .keys import KeysInvalidError, KeysMissingError, installation_is_new, provision_keys
+from .keys import KeysInvalidError, KeysMissingError, provision_keys
 from .master import (
     MASTER_USER,
     MASTERS_FILE,
+    MIN_PASSWORD_LENGTH,
     MasterMaterial,
     QuotaMasterError,
     prepare_secret_dir,
     provision_credential,
     store_secret,
 )
-from .prepare import link_managed_files, owned_directories, prepare, protect_quota_file, provision_rspamd_access
+from .prepare import link_managed_files, owned_directories, prepare, protect_quota_file
+from .rspamd import provision_rspamd
 from .service import ProvisioningError, StorageError, log
 from .state import detect_installation_state, is_first_install
 
@@ -37,7 +39,6 @@ EXIT_OK = 0
 EXIT_INPUT = 2
 EXIT_STATE = 3
 EXIT_STORAGE = 4
-MIN_MASTER_PASSWORD = 24
 QUOTA_FILE_OWNER = 0
 
 
@@ -87,12 +88,16 @@ def _prepare_manager_secrets(directory: Path) -> None:
         raise StorageError(message) from error
 
 
-def _keys(directory: Path, *, strict: bool = True) -> int:
+def _keys(directory: Path, *, fresh: bool | None = None, strict: bool = True) -> int:
     """Existing installations may bring their keys through the environment, so a missing key only warns.
 
-    An existing key file the manager cannot use always fails: it is never replaced and the manager would not start.
+    `fresh` is the first-install evidence taken before anything was written; without it, it is taken now with the
+    same definition as the quota master credential. An existing key file the manager cannot use always fails: it
+    is never replaced and the manager would not start.
     """
-    fresh = installation_is_new(owned_directories(os.environ))
+    if fresh is None:
+        config_dir = directories(os.environ)[0]
+        fresh = is_first_install(owned_directories(os.environ), directory, config_dir)
     try:
         provision_keys(directory, fresh=fresh)
     except KeysInvalidError:
@@ -115,7 +120,7 @@ def _prepare_manager() -> int:
     _prepare_manager_secrets(manager_secrets)
     # The credential comes first: a contradiction aborts before any other file is created.
     _quota_master_credential(manager_secrets, first_install=first_install)
-    _keys(manager_secrets, strict=False)
+    _keys(manager_secrets, fresh=first_install, strict=False)
     owned = owned_directories(os.environ)
     prepare(owned, protected=(config_dir, manager_secrets))
     managed = managed_directory(os.environ)
@@ -123,7 +128,7 @@ def _prepare_manager() -> int:
         protect_quota_file(managed, uid=QUOTA_FILE_OWNER)
     link_managed_files(config_dir)
     if managed in owned:
-        log.info("Rspamd controller access: %s", provision_rspamd_access(manager_secrets, managed, config_dir))
+        log.info("Rspamd controller access: %s", provision_rspamd(manager_secrets, managed, config_dir))
     return EXIT_OK
 
 
@@ -148,8 +153,8 @@ def _installation_state() -> int:
 
 def _quota_master() -> int:
     password = sys.stdin.readline().rstrip("\r\n")
-    if len(password) < MIN_MASTER_PASSWORD:
-        return _fail(EXIT_INPUT, f"the master password needs at least {MIN_MASTER_PASSWORD} characters")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return _fail(EXIT_INPUT, f"the master password needs at least {MIN_PASSWORD_LENGTH} characters")
     directory = directories(os.environ)[2]
     try:
         store_secret(directory, MasterMaterial(b"", MASTER_USER, password))

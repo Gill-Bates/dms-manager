@@ -15,6 +15,7 @@ import json
 import os
 import socket
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 MOUNT = Path(os.environ.get("DMS_MANAGER_SHOWQ_SOCKET", "/q/showq")).parent
@@ -30,7 +31,7 @@ def status_field(name: str) -> str:
     return ""
 
 
-def outcome(action) -> str:
+def outcome(action: Callable[[], object]) -> str:
     try:
         action()
     except OSError as error:

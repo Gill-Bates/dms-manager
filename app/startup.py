@@ -8,20 +8,17 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from pathlib import Path
-
-from .provisioning.legacy import detect_legacy_state
 
 SESSION_KEY_ENV = "DMS_MANAGER_SESSION_KEY"
 SESSION_KEY_FILE_ENV = "DMS_MANAGER_SESSION_KEY_FILE"
 SECRETS_DIR_ENV = "DMS_MANAGER_SECRETS_DIR"
 SESSION_KEY_NAME = "session-key"
-_LOG = logging.getLogger(__name__)
 MIN_SESSION_KEY_LENGTH = 32
 MIN_DISTINCT_KEY_CHARACTERS = 10
 _MAX_KEY_FILE_BYTES = 4096
+MAX_PORT = 65535
 
 
 class StartupError(RuntimeError):
@@ -90,7 +87,9 @@ def _read_secret_file(path: Path) -> str:
         raise StartupError.undecodable_key_file() from exc
 
 
-def warn_about_legacy_state(environ: Mapping[str, str]) -> None:
-    """Log each leftover of the former two-phase setup once at start; nothing is changed."""
-    for finding in detect_legacy_state(environ):
-        _LOG.warning("%s Affected file: %s. Recovery: %s", finding.cause, finding.path, finding.recovery)
+def parse_port(name: str, text: str) -> int:
+    """The TCP port in ``text`` (ASCII digits only); anything else is a StartupError naming ``name``."""
+    if text.isascii() and text.isdigit() and 1 <= int(text) <= MAX_PORT:
+        return int(text)
+    message = f"{name} must be a port number between 1 and {MAX_PORT}"
+    raise StartupError(message)

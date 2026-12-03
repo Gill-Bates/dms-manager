@@ -76,9 +76,11 @@ async def receive_report(request: Request) -> Response:
     content_type = request.headers.get("content-type", "").split(";")[0].strip().casefold()
     if content_type not in _ACCEPTED_TYPES:
         return Response(status_code=HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
-    body = await request.body()
-    if len(body) > MAX_REPORT_BYTES:
-        return Response(status_code=HTTPStatus.CONTENT_TOO_LARGE)
+    body = bytearray()
+    async for part in request.stream():
+        body += part
+        if len(body) > MAX_REPORT_BYTES:
+            return Response(status_code=HTTPStatus.CONTENT_TOO_LARGE)
     try:
         payload = json.loads(body)
     except ValueError:

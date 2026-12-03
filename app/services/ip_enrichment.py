@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+#
+# app/services/ip_enrichment.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""Local GeoIP lookup lifecycle for IP addresses displayed in the web interface."""
+
+from __future__ import annotations
+
+import ipaddress
+import threading
+from collections.abc import Iterable
+
+from gillbates_geoip import GeoIPConfig, GeoIPDatabases
+
+MAX_LOOKUP_IPS = 100
+MAX_IP_LITERAL_LENGTH = 64
+
+
+class IpEnrichment:
+    """Look up public addresses locally and refresh the databases in a background thread."""
+
+    def __init__(self) -> None:
+        self._databases = GeoIPDatabases(GeoIPConfig(user_agent="dms-manager"))
+        self._lock = threading.Lock()
+        self._idle = threading.Condition(self._lock)
+        self._in_flight = 0
+        self._updater = None
+        self._closed = False
+
+    def lookup_many(self, candidates: Iterable[str]) -> dict[str, dict[str, str | int | bool | None]]:
+        """Return country and ASN fields for at most 100 valid address literals."""
+        addresses: dict[str, tuple[str, bool]] = {}
+        for candidate in candidates:
+            if (
+                not isinstance(candidate, str)
+                or not candidate
+                or len(candidate) > MAX_IP_LITERAL_LENGTH
+                or "%" in candidate
+            ):
+                continue
+            try:
+                parsed = ipaddress.ip_address(candidate)
+            except ValueError:
+                continue
+            address = str(parsed)
+            addresses.setdefault(candidate, (address, parsed.is_global))
+            if len(addresses) == MAX_LOOKUP_IPS:
+                break
+
+        if not addresses:
+            return {}
+        with self._lock:
+            open_ = not self._closed
+            if open_:
+                self._in_flight += 1
+                if self._updater is None and any(is_global for _, is_global in addresses.values()):
+                    self._updater = self._databases.start_auto_update(initial_delay=0)
+        try:
+            return {
+                literal: {**self._databases.lookup(address), "global": True}
+                if is_global and open_
+                else {"city": None, "country": None, "asn": None, "provider": None, "global": is_global}
+                for literal, (address, is_global) in addresses.items()
+            }
+        finally:
+            if open_:
+                with self._lock:
+                    self._in_flight -= 1
+                    self._idle.notify_all()
+
+    def close(self) -> None:
+        """Refuse new lookups, wait for running ones, then stop the updater and close the databases."""
+        with self._lock:
+            self._closed = True
+            self._idle.wait_for(lambda: self._in_flight == 0)
+            updater, self._updater = self._updater, None
+        if updater is not None:
+            updater.stop()
+        self._databases.close()

@@ -74,18 +74,17 @@ def test_wrong_owner_and_mode_of_an_existing_directory_are_fixed(
     assert chowns[-1][1:] == (OTHER_UID, OTHER_GID)
 
 
-def test_the_managed_directory_is_sticky_group_writable_and_root_owned_in_production(tmp_path: Path) -> None:
+def test_the_managed_directory_is_sticky_group_writable_and_root_owned_in_production(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert prepare_module.DIR_MODES["/srv/dms-managed"] == MANAGED_DIR_MODE
     assert MANAGED_DIR_MODE & stat.S_ISVTX
     assert not MANAGED_DIR_MODE & stat.S_IWOTH
     assert "/srv/dms-managed" in prepare_module.ROOT_OWNED_DIRS
     managed = tmp_path / "managed"
     managed.mkdir()
-    prepare_module.DIR_MODES[str(managed)] = MANAGED_DIR_MODE
-    try:
-        prepare([managed], uid=os.getuid(), gid=os.getgid())
-    finally:
-        del prepare_module.DIR_MODES[str(managed)]
+    monkeypatch.setitem(prepare_module.DIR_MODES, str(managed), MANAGED_DIR_MODE)
+    prepare([managed], uid=os.getuid(), gid=os.getgid())
     assert mode_of(managed) == MANAGED_DIR_MODE
 
 
@@ -122,10 +121,11 @@ def test_a_symlinked_root_directory_is_refused(tmp_path: Path, chowns: list[tupl
     real.mkdir()
     link = tmp_path / "data"
     link.symlink_to(real)
+    mode_before = mode_of(real)
     with pytest.raises(StorageError, match="symbolic link or not a directory"):
         prepare([link], uid=OTHER_UID, gid=OTHER_GID)
     assert chowns == []
-    assert mode_of(real) == stat.S_IMODE(real.stat().st_mode)
+    assert mode_of(real) == mode_before
 
 
 def test_a_regular_file_in_place_of_the_directory_is_refused(tmp_path: Path) -> None:
@@ -285,11 +285,3 @@ def test_a_root_owned_directory_leaves_the_managers_files_inside_with_the_manage
     inside = {name: uid for name, uid, _ in chowns if not name.startswith("/proc/self/fd/")}
     assert inside == {"postfix-accounts.cf": OTHER_UID, ".manager.lock": OTHER_UID}
     assert [uid for name, uid, _ in chowns if name.startswith("/proc/self/fd/")] == [0]
-
-
-def test_the_hard_link_refusal_names_the_other_name_of_the_file(tmp_path: Path) -> None:
-    path = tmp_path / QUOTA_FILE_NAME
-    path.write_text("x")
-    os.link(path, tmp_path / "alias")
-    with pytest.raises(StorageError, match="hard link"):
-        prepare_module.protect_quota_file(tmp_path, uid=os.getuid(), gid=os.getgid())

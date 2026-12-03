@@ -22,9 +22,6 @@ from app.provisioning.service import STATE_COMPLETE, ProvisioningError, StorageE
 log = logging.getLogger(__name__)
 
 PREPARED = "DMS prepared automatically"
-OPERATIONAL = "DMS operational"
-ADOPTION_PENDING = "Initial adoption pending"
-ADOPTION_CONFIRMED = "Initial adoption confirmed"
 
 
 @dataclass(frozen=True)
@@ -35,14 +32,8 @@ class StatusItem:
     at: datetime | None = None
 
 
-def provisioning_status(
-    config_dir: Path, *, initialized: bool, dms_reachable: bool
-) -> tuple[StatusItem, StatusItem, StatusItem]:
-    """The prepared state, the operational state and the adoption state (pending or confirmed)."""
-    return (_prepared(config_dir), _operational(dms_reachable), _adoption(initialized))
-
-
-def _prepared(config_dir: Path) -> StatusItem:
+def prepared_status(config_dir: Path) -> StatusItem:
+    """Whether the automatic first start left its completed marker in the read-only config mount."""
     try:
         marker = read_marker(config_dir)
     except (ProvisioningError, StorageError) as error:
@@ -53,18 +44,6 @@ def _prepared(config_dir: Path) -> StatusItem:
     if marker.state != STATE_COMPLETE:
         return StatusItem(PREPARED, "pending", "The automatic preparation was interrupted; rerun the bootstrap.")
     return StatusItem(PREPARED, "ready", f"Prepared for {marker.address}.", _parse(marker.provisioned_at))
-
-
-def _operational(dms_reachable: bool) -> StatusItem:
-    if dms_reachable:
-        return StatusItem(OPERATIONAL, "ready", "DMS answered the last read of its actual state.")
-    return StatusItem(OPERATIONAL, "unavailable", "DMS could not be read completely; check the mail server container.")
-
-
-def _adoption(initialized: bool) -> StatusItem:
-    if initialized:
-        return StatusItem(ADOPTION_CONFIRMED, "ready", "A confirmed desired-state snapshot exists.")
-    return StatusItem(ADOPTION_PENDING, "pending", "Adoption records the observed state; it changes nothing in DMS.")
 
 
 def _parse(value: str) -> datetime | None:

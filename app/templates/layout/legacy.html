@@ -1,9 +1,0 @@
-{% autoescape true %}
-{% for item in legacy_findings|default([]) %}
-<div class="ui-notification" role="alert" data-legacy-state="{{ item.code|e }}">
-  <p><strong>Leftover from the former setup:</strong> {{ item.cause|e }}</p>
-  <p>Affected file: <code>{{ item.host_path|e }}</code> ({{ item.path|e }} in the manager container).</p>
-  <p>Recovery: {{ item.recovery|e }}</p>
-</div>
-{% endfor %}
-{% endautoescape %}

@@ -6,8 +6,8 @@ no variable to set and no confirmation to tick.
 
 ## Start the stack
 
-The image is built from source with the BuildKit secret `release_token` (see the [home page](index.md#quick-start)).
-Then start the stack from the `docker/` directory:
+Start the stack from the `docker/` directory. The Compose file uses the image `docker.cirrio.de/dms-manager:0.2.0`; to
+build it yourself, see [Build the image](#build-the-image).
 
 ```bash
 docker compose up -d
@@ -18,10 +18,15 @@ come with the released manager and are fixed in the Compose file; you never ente
 
 - `dms-prepare` is a one-shot job that runs on every `up`. It creates the manager directories, hands them to the
   manager user, links the managed files into the DMS config directory and, on a new installation only, generates the
-  session key and the backup key in `manager/secrets` (`session-key`, `backup-key`, mode `0400`) and the quota master
-  credential (see [Quota master account](#quota-master-account)). Existing keys and credentials are never overwritten
-  or replaced. If keys are missing on an existing installation, the job stops with a message instead of creating new
-  ones. The manager mounts `manager/secrets` read-only.
+  session key and the backup key in `manager/secrets` (`session-key`, `backup-key`, mode `0400`), the quota master
+  credential (see [Quota master account](#quota-master-account)) and the Rspamd controller credential (see
+  [Rspamd access](features/dashboard-metrics.md#rspamd-access)). Existing keys and credentials are never overwritten
+  or replaced. An existing key is accepted only with mode `0400`, `0600` or `0440` and the manager user as owner (root
+  for `0440` in the manager group). Any other mode, for example `0644`, stops the job with the path and the command
+  `chmod 0400 <file> && chown 10001:10001 <file>`; the job never changes the file itself. `chmod` does not undo an
+  exposure: if others could read the key, rotate it only with a recovery plan, because a rotated backup key cannot
+  decrypt older backups. If keys are missing on an existing installation, the job only logs a warning and creates no new ones;
+  the manager then refuses to start until you restore them. The manager mounts `manager/secrets` read-only.
 - The manager starts after it and is available on `http://127.0.0.1:8000/`.
 - The mail server container starts too, but it cannot run yet: the settings it reads do not exist until the wizard
   has written them.
@@ -35,6 +40,16 @@ come with the released manager and are fixed in the Compose file; you never ente
 !!! danger "Keep the keys"
     Export the recovery package in the wizard (below) or copy `manager/secrets/backup-key` to a place apart from the
     backups. A different key does not decrypt earlier backups. See [Backup & update](features/backup-restore.md).
+
+### Build the image
+
+The Dockerfile `docker/Dockerfile` needs the BuildKit secret `release_token`: an access token for the private Git
+libraries listed in `uv.lock`. Build from the repository root and tag the image with the name the Compose file uses:
+
+```bash
+RELEASE_TOKEN='<your-token>' docker build -f docker/Dockerfile --secret id=release_token,env=RELEASE_TOKEN \
+  -t docker.cirrio.de/dms-manager:0.2.0 .
+```
 
 ## Initial administrator
 
@@ -131,21 +146,7 @@ page cannot read the status, it says so instead of showing an endless spinner. T
     stack. Self-signed TLS is never production ready. Set DNS records (MX, SPF, DKIM, DMARC, reverse DNS)
     yourself. The Docker healthcheck only says that a process answers.
 
-Later changes to start parameters go through the normal Change_Set and apply path, not through the setup page.
-
-## Setups of the former two-step flow
-
-Earlier releases needed `tools/activate-dms.sh`, a `dms` Compose profile, a `dms-bootstrap` job and a generated
-`mailserver/managed/dms.env`. None of them exists any more, and nothing is converted. If the manager finds
-`mailserver/managed/dms.env` or `manager/secrets/.bootstrap-mailbox-credentials` at start, it logs a warning and shows
-the finding with its recovery step on the setup page. The step is:
-
-1. In the directory that holds `docker-compose.yml`: `docker compose --profile dms down`, using the old Compose file.
-2. Replace `docker-compose.yml` with the one of the current release.
-3. Remove the old file: `rm mailserver/managed/dms.env`, or the credentials file named in the finding.
-4. `docker compose up -d`, then finish the setup wizard.
-
-Existing mail data stays in `mailserver/mail` and is not touched. Remove no other file.
+Later changes are staged and applied on the Changes page, not through the setup page, see [Changes and drift](features/changes-and-drift.md).
 
 ## Directories and rights
 
@@ -159,7 +160,7 @@ excluded from Git.
 | `mailserver/mail`, `state`, `logs` | Mailboxes, state, logs |
 | `mailserver/managed` | Start value files, accounts and managed files, written by the manager and read-only for DMS |
 | `manager/data`, `manager/backups` | Manager database and backups |
-| `manager/secrets` | Session and backup key, quota master credential (`quota-master.json`) |
+| `manager/secrets` | Session and backup key, quota master credential (`quota-master.json`), Rspamd controller credential (`rspamd-controller-password`) |
 
 You create nothing by hand. `dms-prepare` creates the manager directories and hands them to uid/gid `10001`.
 `mailserver/certs` is owned by `10001:10001` with mode `0755` so that DMS, which reads it as root, can read it; the
@@ -240,11 +241,11 @@ A private CA needs no extra file: its chain is the `fullchain.pem` in `mailserve
 | Empty directories | The wizard is offered; the manager writes the first configuration. |
 | Configured installation | Nothing changes on `up` or a restart; the setup is not offered. |
 | DMS data without manager configuration | Treated as an existing installation: nothing is written and the setup is not offered. You bring your own TLS. |
-| Interrupted setup | The setup is offered again; the manager writes only files that do not exist yet and refuses to replace a different postmaster account or certificate, naming the file. |
+| Interrupted setup (`partial`) | The setup is offered again; the manager writes only files that do not exist yet and refuses to replace a different postmaster account or certificate, naming the file. |
 | Missing permissions on a directory | `dms-prepare` or the manager stops with a message that names the path and the user. |
 
-`docker compose run --rm dms-prepare python -m app.provisioning installation-state` prints `fresh`, `pending`,
-`complete` or `existing`.
+`docker compose run --rm dms-prepare python -m app.provisioning installation-state` prints `fresh`, `partial` or
+`existing` and writes nothing.
 
 ### Reset after a failed first start
 
@@ -256,30 +257,6 @@ sudo rm -rf docker/mailserver/config docker/mailserver/certs docker/mailserver/m
 ```
 
 Then run `docker compose up -d` and the wizard again. `mailserver/mail` and `mailserver/state` stay untouched.
-
-## Migrate existing data
-
-Earlier layouts kept the data in Docker named volumes (`dms-manager_manager-data`, `manager-backups`,
-`manager-secrets`, `dms-data`, `dms-state`, `dms-logs`, `dms-config`, `dms-tls`) or in `docker/.data/`. The current
-layout uses the bind mounts above. There is no migration tool; the repository contains no tested procedure for it
-either. Copy by hand, and keep the source until you verified the result.
-
-1. Stop the stack: `docker compose down`. Do not use `-v`.
-2. Make a backup of every source volume or directory.
-3. Copy each source with its owners, modes and links into its target, for example
-   `docker run --rm -v dms-manager_dms-data:/from:ro -v "$PWD/mailserver/mail":/to alpine cp -a /from/. /to/`.
-   Targets: `manager-data` to `manager/data`, `manager-backups` to `manager/backups`, `manager-secrets` to
-   `manager/secrets`, `dms-data` to `mailserver/mail`, `dms-state` to `mailserver/state`, `dms-logs` to
-   `mailserver/logs`, `dms-config` to `mailserver/config`, `dms-tls` to `mailserver/certs`. From `docker/.data/`
-   copy the same subdirectories.
-4. Compare source and target before the first start (`diff -rq`).
-
-An empty bind directory is no substitute for a volume: a new manager directory with no keys looks like a new
-installation only if all directories are empty. If some data exist but a key is missing, the manager stops and names
-the file instead of creating a new key, and a new key would not open the old backups. Keep the keys and mailboxes
-together. Existing environment keys (`DMS_MANAGER_SESSION_KEY`, `DMS_MANAGER_BACKUP_KEY`) still work and win over the
-files in `manager/secrets`. An existing installation gets no setup page. This procedure has not been run against real
-volumes.
 
 ## Optional security hardening
 

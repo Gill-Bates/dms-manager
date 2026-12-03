@@ -13,6 +13,7 @@ it carry the simulation mark. A real adapter is built only from the environment 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -40,8 +41,8 @@ from app.auth.bootstrap import CREDENTIAL_FILE
 from app.auth.roles import Role as AuthRole
 from app.auth.service import AuthOptions, AuthService
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import migrate
 from app.db.sqlite.repositories import CapabilityRepository, ConfigSnapshotRepository
+from app.db.sqlite.schema import initialize_schema
 from app.metrics.takeover import import_metric_samples
 from app.metrics.tsdb import MetricStore
 from app.provisioning.state import config_state
@@ -59,16 +60,23 @@ from app.services.deployment_probe import SMTP_PORT, ProbeEndpoints, SocketDeplo
 from app.services.diagnostics import DiagnosticsDependencies, DiagnosticsService
 from app.services.dms_views import DmsViewService
 from app.services.dns_resolver import DnspythonResolver
-from app.services.drift import DriftDependencies, DriftOptions, DriftService
+from app.services.drift import DriftDependencies, DriftError, DriftOptions, DriftService
 from app.services.export_import import ExportImportService, TransferDependencies
+from app.services.live_watch import run_live_watch
+from app.services.log_tail import LOG_TAIL_SECONDS, LogTailService
 from app.services.mail_objects import DomainLifecycle
 from app.services.metrics_sampler import CounterSource, MetricsSampler, SamplerOptions, available_capabilities
 from app.services.notifications import ChangeNotifications
 from app.services.onboarding import OnboardingOptions, OnboardingService
-from app.services.onboarding_activation import ActivationOptions, ActivationService
+from app.services.onboarding_activation import (
+    ACTIVATION_EVENT,
+    ACTIVATION_MONITOR_SECONDS,
+    ActivationOptions,
+    ActivationService,
+)
 from app.services.onboarding_verification import CheckName
 from app.services.pending_passwords import PendingPasswords
-from app.services.ports import Actor
+from app.services.ports import Actor, PermissionDeniedError
 from app.services.quota_usage import QuotaUsageSource
 from app.services.setting_status import SettingStatus, setting_statuses
 from app.services.staging import StagingDependencies, StagingOptions, StagingService
@@ -76,7 +84,7 @@ from app.services.theme_preference import ThemePreferenceService
 from app.services.timeseries import TimeseriesService
 from app.services.tls_probe import SocketTlsProbe
 from app.settings.registry import default_registry
-from app.startup import SECRETS_DIR_ENV, StartupError
+from app.startup import SECRETS_DIR_ENV, StartupError, parse_port
 
 logger = logging.getLogger(__name__)
 DATABASE_ENV = "DMS_MANAGER_DATABASE"
@@ -85,7 +93,6 @@ BACKUP_DIR_ENV = "DMS_MANAGER_BACKUP_DIR"
 SMTP_PORT_ENV = "DMS_MANAGER_SMTP_PORT"
 APP_VERSION = __version__
 DEFAULT_BACKUP_DIR = "backups"
-MAX_PORT = 65535
 
 
 @dataclass(frozen=True)
@@ -126,10 +133,13 @@ class Services:
     backup: BackupActions
     notifications: ChangeNotifications
     snapshot: ActualSnapshotStore
+    log_tail: LogTailService
     bootstrap_password_file: Path | None = None
     quota_usage: QuotaUsageSource | None = None
     onboarding: OnboardingService | None = None
     activation: ActivationService | None = None
+    dkim_managed_dir: Path | None = None
+    dkim_config_dir: Path | None = None
 
     metric_store: MetricStore | None = None
 
@@ -168,6 +178,28 @@ class Services:
         except Exception:
             logger.exception("the first capability detection failed")
 
+    async def run_live_watch(self, stop: asyncio.Event) -> None:
+        """Observe queue and services once for all browsers and announce changes over the event stream."""
+        emit = self.notifications.emit
+        await asyncio.gather(
+            run_live_watch(self.views.observe_live, emit, stop),
+            run_live_watch(self.log_tail.observe, emit, stop, interval=LOG_TAIL_SECONDS),
+        )
+
+    async def run_activation_monitor(self, stop: asyncio.Event) -> None:
+        """Continue an authorized activation and announce each visible progress change."""
+        activation = self.activation
+        if activation is None:
+            return
+        while not stop.is_set():
+            try:
+                if await asyncio.to_thread(activation.advance):
+                    self.notifications.emit(ACTIVATION_EVENT)
+            except Exception:
+                logger.exception("activation monitor tick failed")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), ACTIVATION_MONITOR_SECONDS)
+
     async def run_drift(self, stop: asyncio.Event) -> None:
         """The drift check at start, on its interval and after a detected restart or version change."""
         await self.drift.run(stop, lambda: self.detector.poll() is not None)
@@ -205,16 +237,6 @@ def _proven_capabilities(adapter: DmsAdapter) -> frozenset[Capability]:
     return frozenset()
 
 
-class _NoBackupNeeded:
-    """A database that is created now has nothing to back up before its first migration."""
-
-    def check_ready(self) -> None:
-        return None
-
-    def create_pre_migration_backup(self, database: Database, *, schema_version: int) -> Path:
-        raise NotImplementedError
-
-
 @dataclass(frozen=True)
 class ServiceParts:
     """Parts a caller may replace; everything left out takes the default (simulated adapter, shipped matrix)."""
@@ -233,7 +255,8 @@ def build_services(
     *,
     bootstrap_password_file: Path | None = None,
 ) -> Services:
-    """Wire the services on a migrated database; the default adapter is the simulated one."""
+    """Wire services on the current schema; the default adapter is the simulated one."""
+    initialize_schema(database)
     parts = parts or ServiceParts()
     options = options or ServiceOptions()
     backup = parts.backup
@@ -330,14 +353,14 @@ def build_services(
         backup=BackupActions(backup, auth, audit_log),
         notifications=notifications,
         snapshot=snapshot,
+        log_tail=LogTailService(dms, views, options.clock),
         bootstrap_password_file=bootstrap_password_file,
     )
 
 
 def build_in_memory_services(parts: ServiceParts | None = None, options: ServiceOptions | None = None) -> Services:
-    """A migrated in-memory database and the simulated adapter: tests, the OpenAPI export and demos."""
+    """A current-schema in-memory database and the simulated adapter: tests, the OpenAPI export and demos."""
     database = Database(":memory:")
-    migrate(database, _NoBackupNeeded())
     return build_services(database, parts, options)
 
 
@@ -353,11 +376,11 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
     except (MissingKeyError, KeyFormatError) as error:
         raise StartupError(str(error)) from error
     database = Database(path)
+    initialize_schema(database)
     backup = BackupService(
         database,
         BackupConfig(Path(environ.get(BACKUP_DIR_ENV, DEFAULT_BACKUP_DIR)), keyring, APP_VERSION),
     )
-    migrate(database, backup)
     real_adapter = build_real_adapter(environ, ConfigSnapshotRepository(database), keyring)
     productive = real_adapter is not None and not isinstance(real_adapter, IncompatibleDmsAdapter)
     login_config = imap_login_config(environ) if productive else None
@@ -376,6 +399,9 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         services.use_metric_store(metric_store)
         backup.attach_metrics(metric_store)
     config_dir = environ.get(CONFIG_DIR_ENV, "").strip()
+    dkim_root = environ.get(MANAGED_DIR_ENV, "").strip()
+    services.dkim_managed_dir = Path(dkim_root) if dkim_root else None
+    services.dkim_config_dir = Path(config_dir) if config_dir else None
     if config_dir:
         # Without a readable config root the wizard is not offered (fail closed).
         services.onboarding = OnboardingService(
@@ -399,11 +425,19 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
                     tls_dir=_optional_path(environ, TLS_DIR_ENV),
                     manager_secrets_dir=_optional_path(environ, SECRETS_DIR_ENV),
                     config_dir=Path(config_dir),
+                    on_verified=lambda actor, address, recorder: create_starting_point(
+                        services.drift, actor, address, recorder
+                    ),
                 ),
             )
     quota_config = config_from_environment(environ)
     if productive and quota_config is not None:
-        services.quota_usage = ImapQuotaUsageReader(quota_config, mailbox_lister(real_adapter), background=True)
+        services.quota_usage = ImapQuotaUsageReader(
+            quota_config,
+            mailbox_lister(real_adapter),
+            background=True,
+            changed=lambda: services.notifications.emit("dashboard.changed"),
+        )
         services.dashboard.use_quota_usage(services.quota_usage)
     return services
 
@@ -430,14 +464,7 @@ def _smtp_port(environ: Mapping[str, str]) -> int:
     text = environ.get(SMTP_PORT_ENV, "").strip()
     if not text:
         return SMTP_PORT
-    try:
-        port = int(text)
-    except ValueError:
-        port = 0
-    if not 1 <= port <= MAX_PORT:
-        message = f"{SMTP_PORT_ENV} must be a port number between 1 and {MAX_PORT}"
-        raise StartupError(message)
-    return port
+    return parse_port(SMTP_PORT_ENV, text)
 
 
 def check_database_setting(environ: Mapping[str, str]) -> None:
@@ -445,6 +472,17 @@ def check_database_setting(environ: Mapping[str, str]) -> None:
     if DATABASE_ENV in environ and not environ[DATABASE_ENV].strip():
         message = f"{DATABASE_ENV} is set but empty: name the database file or remove the variable"
         raise StartupError(message)
+
+
+def create_starting_point(drift: DriftService, actor: Actor, address: str, recorder: str | None = None) -> str | None:
+    """The refusal code of the starting point after a verified setup, None when it exists."""
+    try:
+        drift.initialize_after_onboarding(actor, {address}, recorder=recorder)
+    except DriftError as error:
+        return error.code
+    except PermissionDeniedError:
+        return "permission_denied"
+    return None
 
 
 def _optional_path(environ: Mapping[str, str], name: str) -> Path | None:

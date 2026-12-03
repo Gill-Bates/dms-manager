@@ -80,6 +80,14 @@ class SettingValue(CanonicalModelBase):
         return self
 
 
+def known_setting(key: str, value: SettingScalar) -> SettingValue:
+    return SettingValue(key=key, state=ObservationState.KNOWN, value=value)
+
+
+def unknown_setting(key: str) -> SettingValue:
+    return SettingValue(key=key, state=ObservationState.UNKNOWN)
+
+
 class Domain(CanonicalModelBase):
     """A mail domain; it exists through its mailboxes and aliases."""
 

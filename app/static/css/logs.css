@@ -1,0 +1,239 @@
+/* Logs page: compact event rows and the live bar; state is told by words and shapes, never by colour alone. */
+.log-card {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.log-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3);
+}
+
+.log-toolbar .ui-field {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+.log-toolbar .ui-field:first-of-type {
+  flex: 3 1 16rem;
+}
+
+.log-toolbar .button-row {
+  margin: 0;
+}
+
+.log-live {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: var(--z-raised);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  border-block-end: 1px solid var(--color-divider);
+  background: var(--color-surface);
+}
+
+/* Wider, .page-content scrolls with block padding; without the offset rows show above the stuck bar. */
+@media screen and (width > 48rem) {
+  .log-live {
+    inset-block-start: calc(-1 * var(--space-6));
+  }
+}
+
+/* The shell owns scrolling at 48rem and narrower, so the bar sticks below the sticky topbar; the fallback is the shell's own reserve. */
+@media screen and (width <= 48rem) {
+  .log-live {
+    inset-block-start: var(--topbar-clearance, calc(var(--topbar-height) * 2.25));
+  }
+}
+
+/* The topbar is static in a short viewport and scrolls away. */
+@media screen and (width <= 48rem) and (height <= 30rem) {
+  .log-live {
+    inset-block-start: 0;
+  }
+}
+
+/* logs.js marks the bar unpinned when the pinned topbar plus the bar would cover too much of the viewport. */
+.log-live[data-pinned="false"] {
+  position: static;
+}
+
+.log-live-note {
+  margin: var(--space-2) 0;
+}
+
+.log-live-icon {
+  margin-inline-end: var(--space-2);
+}
+
+.log-live-icon::before {
+  content: "…" / "";
+}
+
+.log-live-toggle[data-live-state="live"] .log-live-icon::before {
+  content: "●" / "";
+}
+
+.log-live-toggle[data-live-state="paused"] .log-live-icon::before {
+  content: "❚❚" / "";
+}
+
+.log-live-toggle[data-live-state="reconnecting"] .log-live-icon::before {
+  content: "↻" / "";
+}
+
+.log-live-toggle[data-live-state="disconnected"] .log-live-icon::before {
+  content: "✕" / "";
+}
+
+.log-live-toggle[data-live-state="update failed"] .log-live-icon::before {
+  content: "!" / "";
+}
+
+.log-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--color-divider);
+}
+
+.log-row {
+  border-block-end: 1px solid var(--color-divider);
+  scroll-margin-block-start: calc(var(--control-height) + var(--space-3));
+}
+
+.log-summary {
+  display: grid;
+  grid-template-columns: 6.75rem 5.5rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--target-min);
+  padding-block: var(--space-1);
+  font-weight: var(--font-weight-regular);
+  list-style: none;
+}
+
+@media (hover: hover) {
+  /* Outranks the generic .ui-disclosure summary:hover underline: a log row signals hover by its surface. */
+  .log-entry > .log-summary:hover {
+    background: var(--color-surface-muted);
+    text-decoration: none;
+  }
+}
+
+.log-summary::-webkit-details-marker {
+  display: none;
+}
+
+.log-summary::after {
+  content: "›" / "";
+  color: var(--color-text-muted);
+  font-size: var(--font-size-section-title);
+  line-height: var(--line-height-display);
+}
+
+.log-entry[open] > .log-summary::after {
+  transform: rotate(90deg);
+}
+
+.log-time {
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.log-badge {
+  justify-self: start;
+}
+
+.log-badge .ui-status::before {
+  content: "●" / "";
+}
+
+.log-row-success .log-badge .ui-status::before {
+  content: "✓" / "";
+}
+
+.log-row-warning .log-badge .ui-status::before {
+  content: "▲" / "";
+}
+
+.log-row-error .log-badge .ui-status::before {
+  content: "■" / "";
+}
+
+.log-text {
+  display: grid;
+  min-width: 0;
+}
+
+.log-title {
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.log-detail {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-meta);
+  overflow-wrap: anywhere;
+}
+
+.log-facts {
+  padding: var(--space-3);
+}
+
+.log-entry > .log-lines {
+  margin-block-end: var(--space-3);
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-sm);
+}
+
+@media (width <= 48rem) {
+  .log-summary {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "time badge chevron"
+      "text text text";
+    row-gap: var(--space-1);
+  }
+
+  .log-summary > .log-time {
+    grid-area: time;
+  }
+
+  .log-summary > .log-badge {
+    grid-area: badge;
+  }
+
+  .log-summary > .log-text {
+    grid-area: text;
+  }
+
+  .log-summary::after {
+    grid-area: chevron;
+  }
+}
+
+@media (forced-colors: active) {
+  .log-live,
+  .log-list,
+  .log-row {
+    border-color: CanvasText;
+  }
+
+  .log-entry > .log-lines {
+    border: 1px solid CanvasText;
+  }
+
+  .log-detail,
+  .log-time,
+  .log-summary::after {
+    color: CanvasText;
+  }
+}

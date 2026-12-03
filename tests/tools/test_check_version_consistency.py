@@ -21,7 +21,7 @@ def _project(root: Path, *, lock: str, tag: str) -> None:
         encoding="utf-8",
     )
     (root / "docker" / "docker-compose.yml").write_text(
-        f"services:\n  a:\n    image: dms-manager:{tag}\n", encoding="utf-8"
+        f"x-m: &m dms-manager:{tag}\nservices:\n  a:\n    image: *m\n  b:\n    image: *m\n", encoding="utf-8"
     )
 
 
@@ -67,5 +67,15 @@ def test_an_anchored_registry_image_is_compared_and_both_services_must_use_it(tm
     assert gate.problems(tmp_path) == ["docker/docker-compose.yml uses image tag 0.1.0, pyproject.toml declares 0.2.0"]
     compose.write_text(
         anchor.format(tag="0.2.0") + "services:\n  a:\n    image: *manager-image\n  b:\n    image: other:1\n"
+    )
+    assert "both manager services" in gate.problems(tmp_path)[0]
+
+
+def test_an_unused_anchor_does_not_prove_the_manager_services(tmp_path: Path) -> None:
+    _project(tmp_path, lock="0.2.0", tag="0.2.0")
+    compose = tmp_path / "docker" / "docker-compose.yml"
+    compose.write_text(
+        "x-manager-image: &manager-image dms-manager:0.2.0\n"
+        "services:\n  a:\n    image: other:1\n  b:\n    image: other:2\n"
     )
     assert "both manager services" in gate.problems(tmp_path)[0]

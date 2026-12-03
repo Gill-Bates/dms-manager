@@ -12,7 +12,7 @@ import vm from "node:vm";
 const SOURCE = readFileSync(new URL("../../app/static/js/dashboard-layout.js", import.meta.url), "utf8");
 const context = vm.createContext({});
 vm.runInContext(SOURCE, context);
-const { flow, move, GRID_COLUMNS } = context.DmsDashboardLayout;
+const { flow, GRID_COLUMNS } = context.DmsDashboardLayout;
 
 test("the flow wraps at 12 columns and hidden tiles take no space", () => {
 	const placed = flow([
@@ -30,21 +30,6 @@ test("no placement leaves the grid", () => {
 	for (const item of placed) {
 		assert.ok(item.x + item.w <= GRID_COLUMNS);
 	}
-});
-
-test("move swaps a tile with its neighbour and stops at both ends", () => {
-	const entries = [{ id: "a" }, { id: "b" }, { id: "c" }];
-	assert.deepEqual(move(entries, "b", "up").map((item) => item.id), ["b", "a", "c"]);
-	assert.deepEqual(move(entries, "b", "down").map((item) => item.id), ["a", "c", "b"]);
-	assert.deepEqual(move(entries, "a", "up").map((item) => item.id), ["a", "b", "c"]);
-	assert.deepEqual(move(entries, "c", "down").map((item) => item.id), ["a", "b", "c"]);
-	assert.deepEqual(move(entries, "x", "up").map((item) => item.id), ["a", "b", "c"]);
-});
-
-test("move does not change its input", () => {
-	const entries = [{ id: "a" }, { id: "b" }];
-	move(entries, "a", "down");
-	assert.deepEqual(entries.map((item) => item.id), ["a", "b"]);
 });
 
 test("an empty entry list gives an empty placement", () => {
@@ -104,6 +89,7 @@ function arrange(saved) {
 			dataset: { maxTileRows: String(MAX_TILE_ROWS) },
 			classList: { add: noop, remove: noop, toggle: noop },
 			clientWidth: 1200,
+			append: noop,
 			querySelectorAll: (selector) => (selector.startsWith(":scope") ? slots : []),
 		},
 		"arrange-form": { dataset: {}, firstElementChild: null, querySelectorAll: () => [], addEventListener: noop },
@@ -129,6 +115,8 @@ function arrange(saved) {
 			getElementById: (id) => elements[id] ?? control(),
 			querySelector: control,
 			addEventListener: noop,
+			// A zero width stands for unresolved custom properties, so the module uses its fallback geometry.
+			createElement: () => ({ style: { setProperty: noop }, getBoundingClientRect: () => ({ width: 0 }), remove: noop }),
 		},
 		GridStack: { init: () => grid },
 		requestAnimationFrame: () => 1,

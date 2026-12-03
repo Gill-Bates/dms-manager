@@ -120,8 +120,18 @@
   {% call ui.tab_panel("admin-activity") %}
   <section class="panel" aria-labelledby="audit-title">
     <h2 id="audit-title">Recent audit events</h2>
-    {% call ui.grid(["Time", "Actor", "Action", "Target", "Result"], "Audit log", empty=(not audit), empty_message="No entries.") %}
-      {% for entry in audit %}<tr><td>{{ entry["ts_utc"]|e }}</td><td>{{ entry["actor"]|e }}</td><td>{{ entry["action"]|e }}</td><td>{{ (entry["target"] or "–")|e }}</td><td>{{ entry["result"]|ui_text|e }}</td></tr>{% endfor %}
+    {% call ui.grid(["Time", "Actor", "Source IP", "Action", "Target", "Result"], "Audit log", empty=(not audit), empty_message="No entries.") %}
+      {% for entry in audit %}
+      {% set action_text = audit_action(entry["action"]) %}{% set outcome = audit_result(entry["result"]) %}
+      <tr class="audit-row">
+        <td class="audit-time">{{ entry["ts_utc"]|local_time(precise=True) }}<span class="u-visually-hidden"> (recorded {{ entry["ts_utc"]|e }})</span></td>
+        <td class="audit-actor">{{ entry["actor"]|e }}</td>
+        <td class="audit-source u-mono">{% if entry["source_ip"] %}<span data-ip-enrichment="metadata">{{ entry["source_ip"]|e }}</span>{% else %}–{% endif %}</td>
+        <td class="audit-action">{% if action_text %}{{ action_text|e }} <code class="audit-code">{{ entry["action"]|e }}</code>{% else %}<code class="audit-code">{{ entry["action"]|e }}</code>{% endif %}</td>
+        <td class="audit-target">{{ (entry["target"] or "–")|e }}</td>
+        <td class="audit-result">{{ ui.status_badge(outcome.status, outcome.label) }}{% if outcome.explanation %} <span class="audit-reason">{{ outcome.explanation|e }}</span>{% endif %}{% if outcome.reason %} <code class="audit-code">{{ outcome.reason|e }}</code>{% endif %}</td>
+      </tr>
+      {% endfor %}
     {% endcall %}
   </section>
   {% endcall %}

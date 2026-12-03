@@ -1,11 +1,11 @@
 {% import "components/ui.html" as ui %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
-  {{ ui.page_heading("Aliases", "Forwarding, catch-all and regular-expression aliases with their recipients.") }}
-  {% if access.stage %}<div class="button-row">{{ ui.dialog_open("alias-set-dialog", "Create alias", kind="primary", icon="add", id="alias-set-open") }}</div>{% endif %}
+  {% call ui.page_heading("Aliases", "Forwarding, catch-all and regular-expression aliases with their recipients.") %}
+    {% if access.stage %}{{ ui.dialog_open("alias-set-dialog", "Create alias", kind="primary", id="alias-set-open") }}{% endif %}
+  {% endcall %}
   <div class="tab-content ui-tab-content">
   {% call ui.tab_panel("alias-list", active=True, standalone=True) %}
-  {{ ui.capability(status) }}
   {{ ui.actual_as_of(actual_as_of) }}
   {% set kind_names = {"address": "Address", "catch_all": "Catch-all", "regex": "Regex"} %}
   {% if problem %}

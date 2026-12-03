@@ -40,7 +40,7 @@ test("wrong password and filled honeypot show the same error and keep the user n
 	allow.status(401, "/ui/login");
 	await page.goto("/ui/login");
 	await submit(page, "not-the-password");
-	const alert = page.getByRole("alert");
+	const alert = page.locator("[role=alert]:not([data-toast-alert])");
 	await expect(alert).toContainText("name or password is wrong");
 	await expect(page.locator("#password")).toBeFocused();
 	await expect(page.locator("#password")).toHaveValue("");
@@ -67,7 +67,7 @@ test("a rate limited login counts down and blocks the button", async ({ page, al
 		: route.continue()));
 	await page.goto("/ui/login");
 	await submit(page, "anything");
-	await expect(page.getByRole("alert")).toContainText("Too many attempts");
+	await expect(page.locator("[role=alert]:not([data-toast-alert])")).toContainText("Too many attempts");
 	const button = page.locator("form button[type='submit']");
 	await expect(button).toBeDisabled();
 	await expect(button).toContainText("Retry in");

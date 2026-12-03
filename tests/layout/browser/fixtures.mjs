@@ -21,6 +21,10 @@ const RESOURCE_LOG = /^(Failed to load resource:|Response Status Error Code \d{3
 // The live-update stream stays open for the page's life and the favicon loads in the background;
 // leaving the page aborts both by design.
 const ABORTABLE_PATHS = new Set(["/ui/events", "/static/img/favicon.svg"]);
+// DMS-EX-003: a live-tail fetch that is still in flight when the page navigates is aborted by the browser.
+const NAVIGATION_ABORTABLE_PATHS = new Set(["/ui/logs/tail"]);
+// DMS-EX-004: Firefox's own console error for a refused EventSource connection to the live stream.
+export const REFUSED_STREAM_CONSOLE = /^\[JavaScript Error: "Firefox can[’']t establish a connection to the server at https?:\/\/[^\s/"]+\/ui\/events\." \{file: "https?:\/\/[^\s/"]+\/static\/js\/live\.js" line: \d+\}\]$/;
 const ABORT_TEXTS = new Set(["net::ERR_ABORTED", "NS_BINDING_ABORTED", "Load request cancelled"]);
 
 function requireUrlPart(urlPart) {
@@ -37,10 +41,27 @@ function attachPage(page, state, scope) {
 			state.problems.push(`diagnostics: handler failed: ${error?.message ?? error}`);
 		}
 	};
+	const navigation = { count: 0 };
+	const startedAt = new WeakMap();
+	// Engines differ in whether the abort or the navigation request is reported first, so an abort waits for a navigation that began after its request.
+	const navigated = () => {
+		navigation.count += 1;
+		state.pending = state.pending.filter((entry) => !(entry.navigation === navigation && navigation.count > entry.startedAt));
+	};
+	page.on("request", guard((request) => {
+		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigated();
+		else if (request.method() === "GET" && NAVIGATION_ABORTABLE_PATHS.has(new URL(request.url()).pathname)) startedAt.set(request, navigation.count);
+	}));
+	page.on("framenavigated", guard((frame) => {
+		if (frame === page.mainFrame()) navigated();
+	}));
 	page.on("pageerror", guard((error) => state.problems.push(`pageerror: ${error.message}`)));
 	page.on("crash", guard(() => state.problems.push(`crash: ${page.url()}`)));
 	page.on("console", guard((message) => {
-		if (message.type() === "error" && !RESOURCE_LOG.test(message.text())) state.problems.push(`console: ${message.text()}`);
+		const text = message.text();
+		if (message.type() !== "error" || RESOURCE_LOG.test(text)) return;
+		if (state.consoles.some((rule) => rule.active && rule.pattern.test(text) && text.includes(rule.urlPart))) return;
+		state.problems.push(`console: ${text}`);
 	}));
 	page.on("response", guard((response) => {
 		const status = response.status();
@@ -51,7 +72,16 @@ function attachPage(page, state, scope) {
 	page.on("requestfailed", guard((request) => {
 		const url = request.url();
 		const errorText = request.failure()?.errorText ?? "unknown";
+		// Firefox reports closing the live stream as NS_ERROR_ABORT (DMS-EX-002).
+		if (errorText === "NS_ERROR_ABORT" && new URL(url).pathname === "/ui/events") return;
 		if (ABORT_TEXTS.has(errorText) && ABORTABLE_PATHS.has(new URL(url).pathname)) return;
+		// Only an abort caused by a main-frame navigation is tolerated (DMS-EX-003); every other failure at this path is reported.
+		if (ABORT_TEXTS.has(errorText) && startedAt.has(request)) {
+			if (navigation.count <= startedAt.get(request)) {
+				state.pending.push({ navigation, startedAt: startedAt.get(request), problem: `request failed: ${request.method()} ${url} (${errorText})` });
+			}
+			return;
+		}
 		if (state.failures.some((urlPart) => url.includes(urlPart))) return;
 		state.problems.push(`request failed: ${request.method()} ${url} (${errorText})`);
 	}));
@@ -94,19 +124,29 @@ export const test = base.extend({
 	diagnostics: async ({ browserName }, use) => {
 		const state = {
 			problems: [],
+			pending: [],
 			statuses: [],
 			failures: [],
+			consoles: [],
 			drain() {
 				return this.problems.splice(0);
 			},
 		};
 		await use(state);
+		state.problems.push(...state.pending.splice(0).map((entry) => entry.problem));
 		if (state.problems.length) throw new Error(`Unexpected browser diagnostics (${browserName}):\n${state.problems.join("\n")}`);
 	},
 	allow: async ({ diagnostics }, use) => {
 		await use({
 			status: (status, urlPart) => diagnostics.statuses.push({ status, urlPart: requireUrlPart(urlPart) }),
 			requestFailure: (urlPart) => diagnostics.failures.push(requireUrlPart(urlPart)),
+			// DMS-EX-004: one exact console error that names `urlPart`, tolerated only until the returned window is ended.
+			console: (pattern, urlPart) => {
+				if (!(pattern instanceof RegExp)) throw new Error("allow: a console pattern must be a RegExp");
+				const rule = { pattern, urlPart: requireUrlPart(urlPart), active: true };
+				diagnostics.consoles.push(rule);
+				return { end: () => { rule.active = false; } };
+			},
 		});
 	},
 	context: async ({ context, diagnostics }, use) => {

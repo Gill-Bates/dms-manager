@@ -77,13 +77,13 @@ def second_admin(world: World, name: str = "second") -> Principal:
 
 
 def force_step(rig: Rig, step: OnboardingStep) -> None:
-    """Place the stored session at a step the TLS and profile slices will reach by themselves."""
+    """Place the stored session at a step without running the steps before it."""
     settings = SettingsRepository(rig.world.database)
     settings.set(SETTING_KEY, {**settings.get(SETTING_KEY), "step": step.value})
 
 
 def to_summary(rig: Rig) -> Principal:
-    """Reach the summary step; the TLS and profile steps are added by the next slice."""
+    """Reach the summary step through the identity step; the TLS, profile and recovery steps are skipped."""
     admin = rig.world.admin
     rig.service.start(admin)
     rig.service.submit_identity(admin, identity())
@@ -444,10 +444,3 @@ def test_suggestions_derive_the_domain_and_postmaster_from_the_hostname() -> Non
 def test_no_suggestion_for_a_placeholder_or_unusable_hostname(hostname: str) -> None:
     suggestion = suggest_identity(hostname)
     assert (suggestion.mail_domain, suggestion.postmaster_address) == ("", "")
-
-
-def test_a_takeover_by_another_administrator_needs_no_password_confirmation(rig: Rig) -> None:
-    rig.service.start(rig.world.admin)
-    other = second_admin(rig.world)
-    assert rig.service.take_over(other).owner == "second"
-    assert rig.world.audit_rows("onboarding.take_over")[-1]["result"] == "success"

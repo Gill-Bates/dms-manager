@@ -6,7 +6,8 @@
 
 """Prove that every required Playwright shard delivered a clean result before the browser gate may pass.
 A missing shard directory, a missing, duplicate or unreadable JSON report, run-level errors, no executed
-tests, and failed or flaky tests all fail. Exit 1 lists every problem found.
+tests, and failed or flaky tests all fail, as does any skipped test except the engine skips declared in
+tools/browser_matrix.py. Exit 1 lists every problem found.
 
 A layer (a directory of specs below the test root, for example visual/) additionally needs an executed test
 for each engine it is required on, summed over all shards. A skipped test of a layer, or a layer test on an
@@ -59,20 +60,25 @@ def _count(stats: dict[str, Any], key: str) -> int:
     return value if type(value) is int else -1
 
 
-def _project_names(suites: Any) -> set[str]:
-    """Names of the projects whose tests ran, collected from the nested suites of a JSON report."""
-    names: set[str] = set()
+def walk_tests(suites: Any, inherited: str = "") -> Iterator[tuple[str, dict[str, Any], dict[str, Any]]]:
+    """Yield (spec file below the test root, spec, test) of every test in a JSON report."""
     for suite in suites if isinstance(suites, list) else []:
         if not isinstance(suite, dict):
             continue
+        file = suite["file"] if isinstance(suite.get("file"), str) else inherited
         for spec in suite.get("specs") or []:
-            names.update(
-                test["projectName"]
-                for test in spec.get("tests") or []
-                if isinstance(test, dict) and isinstance(test.get("projectName"), str)
-            )
-        names |= _project_names(suite.get("suites"))
-    return names
+            if not isinstance(spec, dict):
+                continue
+            spec_file = spec["file"] if isinstance(spec.get("file"), str) else file
+            for test in spec.get("tests") or []:
+                if isinstance(test, dict):
+                    yield spec_file, spec, test
+        yield from walk_tests(suite.get("suites"), file)
+
+
+def _project_names(suites: Any) -> set[str]:
+    """Names of the projects whose tests ran, collected from the nested suites of a JSON report."""
+    return {test["projectName"] for _, _, test in walk_tests(suites) if isinstance(test.get("projectName"), str)}
 
 
 def _identity_problems(report: dict[str, Any], browser: str, index: int, total: int) -> list[str]:
@@ -107,7 +113,7 @@ def check_shard(directory: Path, browser: str, index: int, total: int, suite: st
         return [f"expected exactly one {RESULT_GLOB} report, found {len(reports)}"]
     try:
         report = json.loads(reports[0].read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+    except UNREADABLE_REPORT as error:
         return [f"report {reports[0].name} is unreadable: {error.__class__.__name__}"]
     stats = report.get("stats") if isinstance(report, dict) else None
     if not isinstance(stats, dict):
@@ -120,6 +126,15 @@ def check_shard(directory: Path, browser: str, index: int, total: int, suite: st
     if _count(stats, "expected") < 1:
         problems.append("no test passed or the pass count is invalid")
     problems.extend(f"{key} tests: {stats.get(key)!r}" for key in ("unexpected", "flaky") if _count(stats, key) != 0)
+    undeclared = sorted(
+        {
+            file
+            for file, project, status in _tests(report.get("suites"))
+            if status == "skipped" and not matrix.is_declared_skip(file, project)
+        }
+    )
+    if undeclared:
+        problems.append(f"skipped tests outside the declared engine skips: {', '.join(undeclared)}")
     return problems
 
 
@@ -134,22 +149,11 @@ def check_shards(results: Path, browsers: list[str], total: int, suites: list[st
     return problems
 
 
-def _tests(suites: Any, inherited: str = "") -> Iterator[tuple[str, str, str]]:
+def _tests(suites: Any) -> Iterator[tuple[str, str, str]]:
     """Yield (spec file below the test root, project name, status) of every test in a JSON report."""
-    for suite in suites if isinstance(suites, list) else []:
-        if not isinstance(suite, dict):
-            continue
-        file = suite["file"] if isinstance(suite.get("file"), str) else inherited
-        for spec in suite.get("specs") or []:
-            spec_file = spec["file"] if isinstance(spec.get("file"), str) else file
-            for test in spec.get("tests") or []:
-                if isinstance(test, dict) and isinstance(test.get("projectName"), str):
-                    yield spec_file, test["projectName"], str(test.get("status"))
-        yield from _tests(suite.get("suites"), file)
-
-
-def _in_layer(file: str, layer: str) -> bool:
-    return file.replace("\\", "/").removeprefix("./").startswith(f"{layer}/")
+    for file, _, test in walk_tests(suites):
+        if isinstance(test.get("projectName"), str):
+            yield file, test["projectName"], str(test.get("status"))
 
 
 def check_layers(
@@ -166,7 +170,9 @@ def check_layers(
                 continue
             for file, project, status in _tests(report.get("suites") if isinstance(report, dict) else None):
                 for layer in layers:
-                    if project in browsers and _in_layer(file, layer):
+                    if status == "skipped" and matrix.is_declared_skip(file, project):
+                        continue
+                    if project in browsers and matrix.in_dir(file, layer):
                         (skipped if status == "skipped" else executed)[(layer, project)] += 1
     problems: list[str] = []
     for layer, required in layers.items():
@@ -292,16 +298,10 @@ def _listed(path: Path, browser: str) -> list[tuple[str, str]]:
     return sorted((file, title) for file, project, title in _titled(report.get("suites")) if project == browser)
 
 
-def _titled(suites: Any, inherited: str = "") -> Iterator[tuple[str, str, str]]:
-    for suite in suites if isinstance(suites, list) else []:
-        if not isinstance(suite, dict):
-            continue
-        file = suite["file"] if isinstance(suite.get("file"), str) else inherited
-        for spec in suite.get("specs") or []:
-            for test in spec.get("tests") or []:
-                if isinstance(test, dict) and isinstance(test.get("projectName"), str):
-                    yield spec.get("file") or file, test["projectName"], str(spec.get("title"))
-        yield from _titled(suite.get("suites"), file)
+def _titled(suites: Any) -> Iterator[tuple[str, str, str]]:
+    for file, spec, test in walk_tests(suites):
+        if isinstance(test.get("projectName"), str):
+            yield file, test["projectName"], str(spec.get("title"))
 
 
 def _plan_one(lists: Path, spec_root: Path, browser: str, suite: str, total: int) -> list[str]:
@@ -312,7 +312,7 @@ def _plan_one(lists: Path, spec_root: Path, browser: str, suite: str, total: int
     try:
         whole = _listed(lists / f"{browser}-{suite}-all.json", browser)
         parts = [_listed(lists / f"{browser}-{suite}-{index}.json", browser) for index in range(1, total + 1)]
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+    except UNREADABLE_REPORT as error:
         return [f"{where}: list report is unreadable: {error.__class__.__name__}"]
     problems = []
     if sorted({file for file, _ in whole}) != expected:

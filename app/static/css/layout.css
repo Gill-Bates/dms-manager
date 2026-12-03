@@ -1,4 +1,4 @@
-/* Layout: app shell, sidebar, topbar, footer, page frame, auth layout and the pending-changes popover. */
+/* Layout: app shell, sidebar, topbar, footer, page frame, auth layout and the pending-changes link. */
 
 .app-shell {
   display: grid;
@@ -63,6 +63,7 @@
 
 .app-footer {
   display: flex;
+  container: app-footer / inline-size;
   flex: 0 0 auto;
   min-height: var(--app-footer-height);
   align-items: center;
@@ -77,8 +78,31 @@
 .app-footer > span {
   min-width: 0;
   max-width: 100%;
-  overflow-wrap: anywhere;
-  text-align: center;
+}
+
+/* One line at every width, never wrapped or clipped. */
+.app-footer-line {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+
+.app-footer-product,
+.app-footer-meta,
+.app-footer-extra {
+  flex: 0 0 auto;
+}
+
+/* Parts drop out by priority (copyright, product name, build) once the line no longer fits; the units follow the text size. */
+@container app-footer (width < 19em) {
+  .app-footer-product { display: none; }
+}
+
+@container app-footer (width < 14em) {
+  .app-footer-meta { display: none; }
 }
 
 .app-footer-build {
@@ -221,9 +245,21 @@
 
 .app-nav a[aria-current="page"],
 .app-nav a[aria-current="page"]:hover {
+  position: relative;
   background: var(--color-sidebar-active);
   color: var(--color-sidebar-active-text);
   font-weight: var(--font-weight-semibold);
+}
+
+.app-nav a[aria-current="page"]::before {
+  position: absolute;
+  inset-block: var(--space-2);
+  inset-inline-start: 0;
+  width: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--color-sidebar-accent);
+  content: "";
+  pointer-events: none;
 }
 
 .app-nav a[aria-current="page"] .material-icons {
@@ -243,6 +279,8 @@
 
 .app-main {
   min-width: 0;
+  background-color: var(--color-canvas);
+  background-image: radial-gradient(ellipse 72% 45% at 82% 0%, var(--color-shell-ambient), transparent 100%);
 }
 
 .app-topbar {
@@ -318,12 +356,24 @@
   display: none;
 }
 
+/* Title left, primary actions at the right end of the same row (DMS-BTN-005); tabs take their own row; at 48rem and narrower the actions follow the tabs, still right-aligned. */
 .page-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "title actions" "tabs tabs";
+  align-items: start;
   gap: var(--space-4);
+}
+.page-heading-title { grid-area: title; min-width: 0; }
+.page-heading-tabs { grid-area: tabs; min-width: 0; }
+.page-heading > .page-actions { grid-area: actions; justify-content: flex-end; }
+.page-heading > .page-actions:not(:has(*)) { display: none; }
+
+@media screen and (width <= 48rem) {
+  .page-heading {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "title" "tabs" "actions";
+  }
 }
 
 .page-heading h1,
@@ -336,7 +386,6 @@
 }
 
 .page-heading p {
-  max-inline-size: 65ch;
   margin: var(--space-2) 0 0;
   color: var(--color-text-muted);
   font-size: var(--font-size-meta);
@@ -345,15 +394,6 @@
 
 .topbar-pending {
   position: relative;
-}
-
-.topbar-pending summary {
-  position: relative;
-  list-style: none;
-}
-
-.topbar-pending summary::-webkit-details-marker {
-  display: none;
 }
 
 .notification-badge {
@@ -372,84 +412,6 @@
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-bold);
   line-height: var(--line-height-tight);
-}
-
-.pending-popover {
-  position: absolute;
-  z-index: var(--z-dropdown);
-  inset-block-start: calc(100% + var(--space-2));
-  inset-inline-start: 0;
-  display: grid;
-  width: min(24rem, calc(100vw - 2rem));
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--color-divider);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-overlay);
-  color: var(--color-text);
-  overscroll-behavior: contain;
-}
-
-.pending-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.pending-title {
-  margin: 0;
-  font-size: var(--font-size-body);
-  font-weight: var(--font-weight-semibold);
-}
-
-
-.pending-group {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.pending-group-title {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-semibold);
-}
-
-.pending-change-list {
-  display: grid;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.pending-change {
-  display: grid;
-  gap: var(--space-1);
-  padding-block: var(--space-2);
-  border-block-start: 1px solid var(--color-divider);
-  overflow-wrap: anywhere;
-}
-
-.pending-change:first-child {
-  border-block-start: 0;
-}
-
-.pending-change-state,
-.pending-more,
-.pending-empty {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-}
-
-.pending-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding-block-start: var(--space-3);
-  border-block-start: 1px solid var(--color-divider);
 }
 
 @media (width <= 48rem) {
@@ -488,12 +450,226 @@
   body:has(> .app-footer) .app-topbar { position: static; }
 }
 
+/* An in-flow toast region takes up to 40dvh, so a sticky wrapped topbar (200 % text) and its scroll padding would leave focused controls unreachable. */
+@media screen and (width <= 48rem) {
+  body:has(> .app-footer):has(.ui-toast) .app-topbar { position: static; }
+  body:has(> .app-footer):has(.ui-toast) .app-shell { scroll-padding-top: 0; }
+}
+
+@media screen and (width <= 48rem) {
+  .app-sidebar {
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2);
+  }
+
+  .app-sidebar .app-nav { flex: 1 0 100%; }
+  .app-brand { padding-inline: 0; gap: var(--space-2); font-size: var(--font-size-card-title); }
+  .app-nav-toggle { display: inline-flex; align-items: center; justify-content: center; padding-inline: var(--space-3); }
+
+  .app-topbar { min-height: 0; padding: var(--space-1) var(--space-4); gap: var(--space-2); }
+  .app-topbar-meta { flex: 1 1 auto; justify-content: flex-end; gap: var(--space-1); }
+
+  /* The visible words give way to icons; the elements stay in the accessibility tree. */
+  .app-logout-label,
+  .app-nav-toggle-label,
+  .app-user {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+
+  .app-user { padding: 0; border: 0; }
+  .app-footer-extra { display: none; }
+}
+
+@media screen and (width <= 48rem) and (hover: hover) {
+  .app-header-actions :is(.ui-button, .ui-icon-button):hover:not(:disabled) {
+    background: color-mix(in srgb, var(--color-action-primary-fg) 8%, var(--color-action-primary-bg));
+  }
+}
+
+@media screen and (width <= 48rem) {
+  .app-header-actions :is(.ui-button, .ui-icon-button):active:not(:disabled) {
+    background: color-mix(in srgb, var(--color-action-primary-fg) 14%, var(--color-action-primary-bg));
+  }
+}
+
+@media screen and (width <= 48rem) {
+  .app-header-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    margin-inline-start: auto;
+  }
+
+  .app-sidebar {
+    background: var(--color-action-primary-bg);
+    color: var(--color-action-primary-fg);
+    border-block-end: 0;
+  }
+
+  .app-sidebar .app-brand-mark {
+    background: color-mix(in srgb, currentcolor 18%, transparent);
+    color: inherit;
+  }
+
+  .app-sidebar .ui-icon-button,
+  .app-sidebar .ui-button-ghost,
+  .app-nav-toggle {
+    min-inline-size: var(--control-height);
+    min-block-size: var(--control-height);
+    border: 1px solid color-mix(in srgb, currentcolor 60%, transparent);
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: inherit;
+  }
+
+  .app-nav-toggle { padding: 0; }
+  .app-sidebar .ui-icon-button:not(.ui-button-ghost) { border-color: transparent; }
+  .app-sidebar .ui-button-ghost { display: inline-flex; align-items: center; justify-content: center; }
+
+  .app-sidebar :focus-visible { outline-color: currentcolor; }
+
+  .app-sidebar .app-nav {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(10rem, calc((100% - var(--space-2)) / 2))), 1fr));
+    gap: var(--space-1) var(--space-2);
+    padding-block: var(--space-2);
+    animation: app-nav-open 0.18s ease-out;
+  }
+
+  .app-sidebar .app-nav a {
+    min-inline-size: 0;
+    gap: var(--space-1);
+    padding-inline: 0;
+    border-radius: var(--radius-md);
+    color: inherit;
+    font-size: var(--font-size-label);
+    white-space: nowrap;
+  }
+
+  .app-sidebar .app-nav a.app-nav-sub { padding-inline-start: 0; }
+  .app-sidebar .app-nav a .material-icons { font-size: var(--font-size-section-title); }
+
+  .app-sidebar .app-nav-heading { color: inherit; opacity: 0.8; }
+
+  @media (hover: hover) {
+    .app-sidebar .app-nav a:hover { background: color-mix(in srgb, currentcolor 8%, transparent); color: inherit; }
+  }
+
+  .app-sidebar .app-nav a[aria-current="page"],
+  .app-sidebar .app-nav a[aria-current="page"]:hover {
+    background: color-mix(in srgb, currentcolor 14%, transparent);
+    color: inherit;
+  }
+
+  .app-sidebar .app-nav a[aria-current="page"]::before { display: none; }
+  .app-sidebar .app-nav a[aria-current="page"] .material-icons { color: inherit; }
+
+  body[data-header-actions-moved] .app-topbar:not(:has(.app-topbar-meta > :not([hidden], .app-user, #pending-changes), #pending-changes > *)) { display: none; }
+}
+
+@keyframes app-nav-open {
+  from { opacity: 0; transform: translateY(-0.25rem); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-sidebar .app-nav { animation: none; }
+}
+
 @media (forced-colors: active) {
   .app-nav a[aria-current="page"] {
     outline: 2px solid Highlight;
   }
+}
 
-  .pending-popover {
-    border: 1px solid CanvasText;
+@media (pointer: coarse) {
+  .app-brand,
+  .app-footer-link {
+    min-block-size: var(--target-min);
+  }
+}
+
+/* Toasts stay above desktop content and join the mobile flow so the topbar remains reachable. */
+.ui-toast-region {
+  position: fixed;
+  inset-block-start: max(var(--space-4), env(safe-area-inset-top));
+  inset-inline-end: max(var(--space-4), env(safe-area-inset-right));
+  z-index: var(--z-toast);
+  display: grid;
+  gap: var(--space-2);
+  inline-size: min(24rem, calc(100vw - 2 * var(--space-4)));
+  max-block-size: min(80dvh, 40rem);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  pointer-events: none;
+}
+
+.ui-toast-region:not(:has(.ui-toast)) {
+  position: absolute;
+  inset: auto;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (width <= 48rem) {
+  .ui-toast-region {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    inline-size: auto;
+    max-block-size: min(40dvh, 24rem);
+    margin: var(--space-2) var(--space-4);
+    pointer-events: auto;
+  }
+
+  .ui-toast-region:not(:has(.ui-toast)) {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+  }
+}
+
+.ui-toast-stack {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ui-toast {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  box-shadow: var(--shadow-overlay);
+  pointer-events: auto;
+}
+
+.ui-toast-body {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.ui-toast-close {
+  color: inherit;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ui-toast {
+    animation: ui-toast-in 120ms ease-out;
+  }
+}
+
+@keyframes ui-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-1 * var(--space-2)));
   }
 }

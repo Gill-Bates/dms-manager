@@ -16,7 +16,15 @@ from pathlib import Path
 import pytest
 
 from app.adapters.base import TechnicalError
-from app.adapters.v17.sources import MailLogs, RspamdController, junk_count
+from app.adapters.v17.sources import (
+    PASSWORD_FILE_ENV,
+    RSPAMD_PORT_ENV,
+    MailLogs,
+    RspamdController,
+    junk_count,
+    rspamd_from_environment,
+)
+from app.startup import StartupError
 
 STATS = {"scanned": 17, "actions": {"reject": 2, "add header": 1, "rewrite subject": 0, "no action": 14, "greylist": 0}}
 SMTP_LINES = 2
@@ -91,3 +99,38 @@ def test_logs_are_split_by_category_and_counted(tmp_path: Path) -> None:
 def test_an_unreadable_log_is_unreachable_not_empty(tmp_path: Path) -> None:
     with pytest.raises(TechnicalError):
         MailLogs(tmp_path).read("smtp", 10)
+
+
+def test_the_log_tail_follows_only_the_category_and_reports_a_missing_file(tmp_path: Path) -> None:
+    log = tmp_path / "mail.log"
+    log.write_text("x dovecot: imap-login: old\n")
+    logs = MailLogs(tmp_path)
+    baseline = logs.tail("imap", None, 10)
+    assert baseline.lines == [] and baseline.position is not None
+    with log.open("a") as handle:
+        handle.write("x postfix/smtpd[1]: connect\nx dovecot: imap-login: new\n")
+    assert logs.tail("imap", baseline.position, 10).lines == ["x dovecot: imap-login: new"]
+    log.unlink()
+    assert logs.tail("imap", baseline.position, 10).source.value == "missing"
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, 11334), ("", 11334), ("  ", 11334), ("1", 1), ("65535", 65535)])
+def test_the_rspamd_port_defaults_when_unset_and_accepts_the_range(
+    tmp_path: Path, value: str | None, expected: int
+) -> None:
+    environ = {PASSWORD_FILE_ENV: str(tmp_path / "password")}
+    if value is not None:
+        environ[RSPAMD_PORT_ENV] = value
+
+    client = rspamd_from_environment(environ, "rspamd.test")
+
+    assert client is not None
+    assert client.port == expected
+
+
+@pytest.mark.parametrize("value", ["0", "65536", "abc", "-1", "11334x"])
+def test_an_invalid_rspamd_port_stops_the_start(tmp_path: Path, value: str) -> None:
+    environ = {PASSWORD_FILE_ENV: str(tmp_path / "password"), RSPAMD_PORT_ENV: value}
+
+    with pytest.raises(StartupError, match=RSPAMD_PORT_ENV):
+        rspamd_from_environment(environ, "rspamd.test")

@@ -30,6 +30,7 @@ test("a stamp without offset is read as UTC", () => {
 	assert.equal(parseUtc("2026-01-02 03:04:05").toISOString(), "2026-01-02T03:04:05.000Z");
 	assert.equal(parseUtc("2026-01-02T03:04:05+02:00").toISOString(), "2026-01-02T01:04:05.000Z");
 	assert.equal(parseUtc("2026-01-02T03:04:05.250Z").toISOString(), "2026-01-02T03:04:05.250Z");
+	assert.equal(parseUtc("2026-01-02T03:04:05.639072Z").toISOString(), "2026-01-02T03:04:05.639Z");
 });
 
 test("invalid values give null so the fallback text stays", () => {
@@ -120,4 +121,10 @@ test("UTC input is converted to the time zone in effect, across a day and year b
 	assert.equal(tokyo.formatDay("2025-12-31T22:30:00Z"), "1 Jan");
 	assert.equal(load("en-GB").formatDay("2025-12-31T22:30:00Z"), "31 Dec");
 	assert.equal(load("en-GB").formatHour("2026-01-02T17:04:05+02:00"), "15:04");
+});
+test("the clock style shows seconds in the browser time zone and keeps the fallback for an invalid stamp", () => {
+	const tokyo = load("en-GB", "Asia/Tokyo");
+	assert.equal(tokyo.formatClock("2026-12-02T18:24:04.406Z"), "03:24:04");
+	assert.equal(load("de-DE").formatClock("2026-12-02T18:24:04.406Z"), "18:24:04");
+	assert.equal(load("en-GB").formatClock("not a date"), null);
 });

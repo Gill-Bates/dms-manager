@@ -28,13 +28,14 @@ The page never shows a made-up value. Each reading is one of four states:
 
 | State | What you see | Meaning |
 | --- | --- | --- |
-| `0` | *Queue empty*, all figures `0` | The queue was read completely and holds no messages. |
-| *Unknown* | *Unknown* instead of numbers, with a reason | The queue could not be read, for example because the socket is missing, refused access, timed out or answered incompletely. This is never shown as `0`. |
+| `0` | *Queue empty* badge, all figures `0` | The queue was read completely and holds no messages. |
+| *Unknown* | *Unknown* instead of numbers | The queue could not be read. This is never shown as `0`. |
 | *Unsupported* | *Unsupported* instead of numbers | This installation has no way to read the queue. |
 | Outdated | Numbers with an *Outdated* badge | The last successful reading is older than 90 seconds, so the numbers may no longer be correct. |
 
-Below the figures the page shows the time of the last successful measurement. The page refreshes itself every 30
-seconds.
+The page updates itself when the live update stream reports a
+change. If the stream is interrupted, the page shows that live updates are interrupted, reconnects, and reloads once
+after the connection is back; it does not poll in the meantime.
 
 ## Messages and personal data
 
@@ -48,9 +49,9 @@ is a separate capability from changing it, and the manager has no proven safe wa
 
 ## Availability
 
-On a real DMS the manager reads the queue through the Postfix `showq` socket. The shipped Compose files give the manager
-the group `postdrop` and a read-only mount of the Postfix `public` directory, and set
-`DMS_MANAGER_SHOWQ_SOCKET`. The page shows *Unknown* while the socket is missing, access is denied or the answer is
-invalid, never a zero. Without the variable the page shows
+On a real DMS the manager reads the queue through the Postfix `showq` socket. The shipped Compose file gives the manager
+the group `postdrop` and a read-only mount of the Postfix `public` directory. With the managed directory set, the socket
+path `DMS_MANAGER_SHOWQ_SOCKET` defaults to `/srv/dms-postfix-public/showq`. The page shows *Unknown* while the socket
+is missing, access is denied or the answer is invalid, never a zero. Without that variable the page shows
 *Unsupported*. With the simulated adapter, which runs when no managed directory is configured, the page shows demo
 data.

@@ -165,14 +165,14 @@ def dns_check(body: DnsCheckBody, services: ServicesDep, actor: ActorDep) -> Dns
         dkim_record=body.dkim_record,
         dmarc=body.dmarc,
     )
-    return services.diagnostics.check_dns(actor, body.domain, expectations, confirmed=body.confirmed)
+    return services.diagnostics.check_dns(actor, body.domain, expectations)
 
 
 @router.post("/diagnostics/tls", tags=["dns-diagnostics"], summary="Check the TLS certificates of a domain")
 def tls_check(body: TlsCheckBody, services: ServicesDep, actor: ActorDep) -> TlsReport:
     """Validity, expiry and host name match of the certificates at the named endpoints."""
     endpoints = [TlsEndpoint(item.service, item.host, item.port, item.mode) for item in body.endpoints]
-    return services.diagnostics.check_tls(actor, body.domain, endpoints, confirmed=body.confirmed)
+    return services.diagnostics.check_tls(actor, body.domain, endpoints)
 
 
 @router.get("/backups/coverage", tags=["backup"], summary="What the backups contain and what stays with the operator")

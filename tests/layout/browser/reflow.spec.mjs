@@ -16,8 +16,17 @@ async function auditViews(page, label, prepare = async () => {}) {
 	const findings = [];
 	for (const [title, href] of VIEWS) {
 		await test.step(title, async () => {
+			const tailResponse = href === "/ui/logs"
+				? page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/logs/tail")
+				: null;
 			await page.goto(href);
 			await expect(page.locator("main#main-content")).toBeVisible();
+			if (tailResponse) {
+				// The initial live-tail fetch is part of the Logs view settling before the audit navigates away.
+				const response = await tailResponse;
+				expect(response.ok(), "initial log tail response").toBe(true);
+				expect(await response.finished(), "initial log tail response finished").toBeNull();
+			}
 			await prepare(title);
 			findings.push(...(await layoutIssues(page, { label: `${title} (${label})` })).lines);
 		});
@@ -89,13 +98,4 @@ test.describe("landscape on a short viewport: 640x360 CSS px", () => {
 		const { lines } = await layoutIssues(page, { root: "#domain-add-dialog", label: "domain dialog (landscape 640x360)" });
 		expect(lines, lines.join("\n")).toEqual([]);
 	});
-});
-test("the open pending-changes menu stays inside a 320 px viewport", async ({ page }) => {
-	await page.setViewportSize({ width: 320, height: 640 });
-	await page.goto("/ui/dashboard");
-	const menu = page.locator("[data-pending-menu]");
-	await menu.locator("summary").click();
-	await expect(menu).toHaveAttribute("open", "");
-	const { lines } = await layoutIssues(page, { root: "[data-pending-menu]", label: "pending-changes menu (320 px)" });
-	expect(lines, lines.join("\n")).toEqual([]);
 });

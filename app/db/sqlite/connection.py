@@ -130,7 +130,6 @@ class Database:
         # SQLite answers with the mode it kept, e.g. "delete" on a filesystem without shared memory.
         mode = self._conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
         if str(mode).lower() != "wal":
-            self._conn.close()
             message = f"{self.path} cannot use the WAL journal mode (SQLite kept {mode!r})"
             raise sqlite3.OperationalError(message)
 
@@ -245,7 +244,7 @@ class Database:
             if self._depth:
                 message = "the contents cannot be replaced inside a transaction"
                 raise RuntimeError(message)
-            origin = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+            origin = sqlite3.connect(f"{source.absolute().as_uri()}?mode=ro", uri=True)
             try:
                 origin.backup(self._conn)
             finally:

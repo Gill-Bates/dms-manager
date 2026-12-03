@@ -1,7 +1,7 @@
 # Troubleshooting
 
-Find the symptom, then follow the link or the fix. Problems of the one-shot `dms-prepare` job, such as exit code 4, and leftovers of the former
-two-step setup are described in [First start](first-start.md#directories-and-rights).
+Find the symptom, then follow the link or the fix. Problems of the one-shot `dms-prepare` job, such as exit code 4, are described in
+[First start](first-start.md#directories-and-rights).
 
 ## The manager does not start
 
@@ -34,7 +34,7 @@ The manager logs one line that names the cause and exits.
 ## Changes to DMS are locked
 
 The version of DMS is not confirmed. The field `reason` in `GET /api/v1/system/status` and in the GUI names the cause.
-See [DMS version declaration](configuration/dms-version.md#without-a-usable-declaration).
+See [DMS version](configuration/dms-version.md#without-a-confirmed-version).
 
 ## Dashboard shows gaps or no data
 

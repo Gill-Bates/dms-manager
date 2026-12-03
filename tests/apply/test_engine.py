@@ -36,8 +36,8 @@ from app.apply.model import (
 )
 from app.auth.roles import Role
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import migrate
 from app.db.sqlite.repositories import ExecutionJournalRepository, SettingsRepository
+from app.db.sqlite.schema import initialize_schema
 from app.schemas.capabilities import Capability
 from app.schemas.domain import AliasKind, ObservationState, SettingValue
 from app.services.ports import Actor, PermissionChecker, PermissionDeniedError
@@ -52,7 +52,7 @@ from tests.apply.support import (
     WorldOptions,
     build_world,
 )
-from tests.services.doubles import ADMIN, NoBackup, seed_alias
+from tests.services.doubles import ADMIN, seed_alias
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 QUOTA_ANNA = "mailbox.anna@example.org.quota"
@@ -85,6 +85,41 @@ def world() -> World:
 def written(adapter: Any) -> list[str]:
     """The configuration operations the adapter executed."""
     return [name for name in adapter.executed if name in CONFIGURATION_OPERATIONS]
+
+
+def test_empty_review_never_probes_dms_and_can_be_retried_after_staging(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change_set = world.stage({})
+    with monkeypatch.context() as patch:
+
+        def unavailable() -> None:
+            pytest.fail("An empty draft must not probe DMS")
+
+        patch.setattr(world.detector, "detect", unavailable)
+        for _ in range(2):
+            package = world.engine.prepare(ADMIN, change_set)
+            assert not package.ready
+            assert package.plan is None
+            assert package.preflight is not None
+            assert package.preflight.codes() == {"empty_change_set"}
+            assert package.change_set.status == "staged"
+            assert not written(world.adapter)
+    world.staging.stage_change(ADMIN, change_set, QUOTA_ANNA, NEW_QUOTA)
+    assert world.engine.prepare(ADMIN, change_set).ready
+
+
+def test_prepare_announces_only_a_status_transition() -> None:
+    prepared = build_world()
+    prepared.initialize()
+    announced: list[int] = []
+    engine = ApplyEngine(prepared.dependencies, replace(prepared.options, progress=lambda: announced.append(1)))
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+    assert engine.prepare(ADMIN, change_set).ready
+    assert prepared.status(change_set) == "in_review"
+    assert announced == [1]
+    assert engine.prepare(ADMIN, change_set).ready
+    assert announced == [1]
 
 
 def confirmation_for(engine: ApplyEngine, change_set: int) -> ApplyConfirmation:
@@ -504,7 +539,7 @@ def test_a_second_apply_against_the_same_instance_is_rejected_while_one_runs() -
     assert prepared.status(second) == "in_review"  # untouched, not lost
     assert adapter.state.mailboxes["bob@example.org"]["quota_bytes"] is None
     refused = prepared.database.query_all("SELECT result FROM audit_log WHERE action = 'apply.lock'")
-    assert "abgewiesen: apply_busy" in [row["result"] for row in refused]
+    assert "rejected: apply_busy" in [row["result"] for row in refused]
 
 
 class _BlockingQuotaAdapter(SimulatedDmsAdapter):
@@ -696,12 +731,7 @@ def test_an_apply_whose_first_step_fails_is_failed_not_partial() -> None:
 
 def test_a_step_that_applied_but_does_not_verify_counts_as_partial() -> None:
     prepared, adapter = faulty_world()
-
-    def revert(operation: str) -> None:
-        if operation == "set-alias":
-            adapter.state.aliases[(AliasKind.ADDRESS.value, "sales@example.org")] = ["bob@example.org"]
-
-    adapter.after_run = revert
+    revert_alias_after_apply(adapter)
     outcome = prepared.apply({ALIAS_SALES: ["anna@example.org"]})
 
     assert outcome.status == "partial"
@@ -883,7 +913,6 @@ def test_a_crash_before_any_operation_ran_marks_the_apply_failed() -> None:
 
 def test_an_unexpected_exception_mid_apply_is_reconciled_instead_of_leaving_the_set_in_application() -> None:
     prepared, adapter = faulty_world()
-    adapter.crash_after.clear()
     change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
     _, confirmation = prepared.review(change_set)
 
@@ -897,7 +926,7 @@ def test_an_unexpected_exception_mid_apply_is_reconciled_instead_of_leaving_the_
     with pytest.raises(RuntimeError):
         prepared.engine.apply(ADMIN, change_set, confirmation)
 
-    assert prepared.status(change_set) in {"partial", "failed"}
+    assert prepared.status(change_set) == "failed"
     assert prepared.database.query_one("SELECT state FROM apply_runs")["state"] == "interrupted"
     assert len(prepared.snapshots()) == 1  # only the pre-apply configuration snapshot
     assert [op for op in adapter.executed if op in CONFIGURATION_OPERATIONS] == [
@@ -907,7 +936,7 @@ def test_an_unexpected_exception_mid_apply_is_reconciled_instead_of_leaving_the_
 
 def test_sigterm_stops_a_running_apply_after_the_current_operation_and_closes_sqlite(tmp_path: Path) -> None:
     database = Database(tmp_path / "state.db")
-    migrate(database, NoBackup())
+    initialize_schema(database)
     adapter = FaultyAdapter(SimulatedDmsAdapter())
     prepared = build_world(adapter, WorldOptions(database=database))
     prepared.initialize()
@@ -987,7 +1016,7 @@ def test_a_journal_failure_after_the_side_effect_treats_the_apply_as_interrupted
     outcome = world.engine.apply(ADMIN, change_set, confirmation)
 
     assert outcome.status == "partial"
-    assert "unterbrochen" in outcome.message
+    assert "interrupted" in outcome.message
     assert world.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == NEW_QUOTA  # the effect happened
     assert written(world.adapter) == ["set-quota-target"]  # and nothing ran after the failed protocol write
     assert len(world.snapshots()) == 1
@@ -1019,7 +1048,7 @@ def test_a_journal_failure_after_a_failed_operation_with_an_effect_re_reads_the_
     outcome = prepared.engine.apply(ADMIN, change_set, confirmation)
 
     assert outcome.status == "partial"  # the adapter said failed, the re-read shows the effect
-    assert "unterbrochen" in outcome.message
+    assert "interrupted" in outcome.message
     assert len(prepared.snapshots()) == 1
 
 

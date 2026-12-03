@@ -10,6 +10,7 @@ import hashlib
 import secrets
 import threading
 import time
+from collections.abc import Callable
 
 from runner.cases.provisioning import APPLY_BEHAVIOR, BOUNDARIES, PERMISSIONS, new_address, ready_mailbox, require
 from runner.core import Case, CaseFailedError, CaseUnsupportedError, Context, Outcome
@@ -33,7 +34,7 @@ from runner.mail_probe import (
     wait_for,
     write_lines,
 )
-from runner.manager_write import ExternalChangeError, Ledger, run_independent_writers
+from runner.manager_write import LOCK_NAME, ExternalChangeError, Ledger, run_independent_writers
 
 _SEPARATORS = {ACCOUNTS: "|", VIRTUAL: " ", QUOTAS: ":"}
 
@@ -140,7 +141,7 @@ def domain_without_entries(ctx: Context) -> Outcome:
     raise EmptyDomainUnsupportedError(reply)
 
 
-def _appears(ctx: Context, probe, seconds: float) -> bool:
+def _appears(ctx: Context, probe: Callable[[], bool], seconds: float) -> bool:
     """Whether ``probe`` turns true within ``seconds``, keeping the rest of the case's time."""
     deadline = ctx.deadline
     ctx.deadline = min(deadline, time.monotonic() + seconds + REPORT_MARGIN)
@@ -438,52 +439,55 @@ def concurrent_write(ctx: Context) -> Outcome:
         except (ExternalChangeError, OSError) as error:
             errors.append(error)
 
-    torn_reads: list[bool] = []
-    sampler = threading.Thread(target=lambda: torn_reads.append(not external_action(ctx, "read-sample")))
-    sampler.start()
-    threads = [threading.Thread(target=work, args=(i,)) for i in range(workers)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    sampler.join()
-    torn = any(torn_reads)
-    written = {key for key in parse(ctx, ACCOUNTS) if key.startswith(f"w{tag}-")}
-    lost = workers * per_worker - len(written)
-    process_tag = secrets.token_hex(3)
-    accepted, refused = run_independent_writers(
-        ctx.managed_dir, ACCOUNTS, tag=process_tag, workers=workers, count=PROCESS_UPDATES
-    )
-    in_file = {line.partition("|")[0] for line in read_lines(ctx, ACCOUNTS) if line.startswith(f"{process_tag}-")}
-    process_lost = {line.partition("|")[0] for line in accepted} ^ in_file
-    # A foreign writer replaces the file without the lock after the hash compare, before the swap.
-    ledger.adopt(ACCOUNTS)
-    foreign_line = "foreign-writer@example.test|{SHA512-CRYPT}!"
-
-    def foreign_write() -> None:
-        write_lines(ctx, ACCOUNTS, [*read_lines(ctx, ACCOUNTS), foreign_line])
-
     try:
-        ledger.update(
-            ACCOUNTS,
-            lambda lines: [*lines, "mgr-late@example.test|{SHA512-CRYPT}!"],
-            before_commit=foreign_write,
+        torn_reads: list[bool] = []
+        sampler = threading.Thread(target=lambda: torn_reads.append(not external_action(ctx, "read-sample")))
+        sampler.start()
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        sampler.join()
+        torn = any(torn_reads)
+        written = {key for key in parse(ctx, ACCOUNTS) if key.startswith(f"w{tag}-")}
+        lost = workers * per_worker - len(written)
+        process_tag = secrets.token_hex(3)
+        accepted, refused = run_independent_writers(
+            ctx.managed_dir, ACCOUNTS, tag=process_tag, workers=workers, count=PROCESS_UPDATES
         )
-    except ExternalChangeError:
-        detected = True
-    else:
-        detected = False
-    parsed = parse(ctx, ACCOUNTS)
-    survived = "foreign-writer@example.test" in parsed and "mgr-late@example.test" not in parsed
-    write_lines(ctx, ACCOUNTS, original)
+        in_file = {line.partition("|")[0] for line in read_lines(ctx, ACCOUNTS) if line.startswith(f"{process_tag}-")}
+        process_lost = {line.partition("|")[0] for line in accepted} ^ in_file
+        # A foreign writer replaces the file without the lock after the hash compare, before the swap.
+        ledger.adopt(ACCOUNTS)
+        foreign_line = "foreign-writer@example.test|{SHA512-CRYPT}!"
+
+        def foreign_write() -> None:
+            write_lines(ctx, ACCOUNTS, [*read_lines(ctx, ACCOUNTS), foreign_line])
+
+        try:
+            ledger.update(
+                ACCOUNTS,
+                lambda lines: [*lines, "mgr-late@example.test|{SHA512-CRYPT}!"],
+                before_commit=foreign_write,
+            )
+        except ExternalChangeError:
+            detected = True
+        else:
+            detected = False
+        parsed = parse(ctx, ACCOUNTS)
+        survived = "foreign-writer@example.test" in parsed and "mgr-late@example.test" not in parsed
+    finally:
+        write_lines(ctx, ACCOUNTS, original)
     require(not errors, f"manager workers failed: {errors[:1]}")
+    require(torn_reads, "the DMS read sampler ended without a result")
     require(lost == 0, f"lost updates under the lock: {lost} of {workers * per_worker}")
     require(not process_lost, f"independent ledgers: accepted and stored lines differ: {sorted(process_lost)[:3]}")
     require(not torn, "DMS read a torn or empty account file while the manager was replacing it")
     require(detected and survived, f"foreign write in the compare-to-swap window: detected {detected}, kept {survived}")
     return Outcome(
         observations=(
-            f"{workers} manager instances x {per_worker} updates under flock on {'.manager.lock'}: {lost} lost",
+            f"{workers} manager instances x {per_worker} updates under flock on {LOCK_NAME}: {lost} lost",
             (
                 f"{workers} processes with independent ledgers x {PROCESS_UPDATES} updates: {len(accepted)} accepted "
                 f"and stored, {refused} refused as detected conflicts, no accepted update lost"
@@ -534,7 +538,7 @@ def external_replace(ctx: Context) -> Outcome:
 _ADMIN = "external administrator played by run.sh via docker exec; the runner has no socket"
 
 
-def _case(operation: str, run, variant: str, interface: str, *limits: str) -> Case:
+def _case(operation: str, run: Callable[[Context], Outcome], variant: str, interface: str, *limits: str) -> Case:
     return Case(
         operation=operation,
         run=run,

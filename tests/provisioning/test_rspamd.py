@@ -188,3 +188,13 @@ def test_a_credential_with_the_wrong_mode_is_refused(tree: Tree) -> None:
     (tree.secrets / CREDENTIAL_FILE).chmod(0o644)
     with pytest.raises(RspamdError, match="mode 0440"):
         provision_rspamd(tree.secrets, tree.managed, tree.config)
+
+
+def test_a_configuration_with_the_wrong_mode_is_refused_and_left_unchanged(tree: Tree) -> None:
+    provision_rspamd(tree.secrets, tree.managed, tree.config)
+    commands = tree.managed / COMMANDS_FILE
+    foreign_mode = 0o644
+    commands.chmod(foreign_mode)
+    with pytest.raises(RspamdError, match="mode 0644, expected 0600"):
+        provision_rspamd(tree.secrets, tree.managed, tree.config)
+    assert stat.S_IMODE(commands.stat().st_mode) == foreign_mode

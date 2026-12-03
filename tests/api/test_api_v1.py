@@ -30,7 +30,7 @@ from app.api.v1 import TAGS
 from app.auth.roles import Role
 from app.container import ServiceParts
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import migrate
+from app.db.sqlite.schema import initialize_schema
 from app.main import create_app
 from app.metrics.tsdb import MetricStore
 from app.schemas.capabilities import Capability
@@ -40,7 +40,6 @@ from app.services.dms_views import MAX_LOG_LINES, MAX_LOG_PAGE, mask_secrets
 from app.startup import StartupError
 from tests.api.support import API, KEY, LOGIN, ORIGIN, SIMULATED_HEADER, Api, ApiWorld, build_world
 from tests.conftest import KEY_TEXT
-from tests.services.doubles import NoBackup
 
 CORRELATION_HEADER = "x-correlation-id"
 MAILBOXES = 50
@@ -88,11 +87,6 @@ def world() -> ApiWorld:
         {ANNA: None, BOB: 1000},
         users={"clerk": Role.OPERATOR, "viewer": Role.READ_ONLY},
     )
-
-
-@pytest.fixture
-def admin(world: ApiWorld) -> Api:
-    return world.signed_in("root")
 
 
 def initialize(api: Api) -> None:
@@ -253,15 +247,19 @@ def test_a_deactivated_user_is_reactivated_only_with_the_re_authentication(admin
     assert right.status_code == HTTPStatus.NO_CONTENT
 
 
-def test_an_unknown_tls_mode_is_a_validation_error_and_the_known_modes_pass_validation(admin: Api) -> None:
-    def post(mode: str) -> Any:
-        endpoint = {"service": "smtp", "host": "mail.example.org", "port": 25, "mode": mode}
-        return admin.post("/diagnostics/tls", {"domain": "example.org", "endpoints": [endpoint]})
+def test_an_unknown_tls_mode_is_a_validation_error_and_the_known_modes_pass_validation(
+    world: ApiWorld, admin: Api
+) -> None:
+    viewer = world.signed_in("viewer")
 
-    assert_unified(post("invalid"), HTTPStatus.UNPROCESSABLE_CONTENT, "validation_error")
+    def post(api: Api, mode: str) -> Any:
+        endpoint = {"service": "smtp", "host": "mail.example.org", "port": 25, "mode": mode}
+        return api.post("/diagnostics/tls", {"domain": "example.org", "endpoints": [endpoint]})
+
+    assert_unified(post(admin, "invalid"), HTTPStatus.UNPROCESSABLE_CONTENT, "validation_error")
     for mode in ("implicit", "smtp-starttls", "imap-starttls"):
-        # Unconfirmed, so the request passes validation and stops before any network probe.
-        assert_unified(post(mode), HTTPStatus.UNPROCESSABLE_CONTENT, "confirmation_required")
+        # A read-only user passes validation and is refused before any network probe.
+        assert_unified(post(viewer, mode), HTTPStatus.FORBIDDEN, "forbidden")
 
 
 def test_login_sets_a_hardened_session_cookie_and_logout_ends_the_session(world: ApiWorld) -> None:
@@ -438,9 +436,7 @@ def test_the_lists_answer_completely_for_50_mailboxes_5_domains_and_200_aliases(
 
 def test_no_answer_contains_a_password_or_a_hash(admin: Api) -> None:
     change_set = admin.post("/change-sets").json()["id"]
-    staged = admin.post(
-        f"/change-sets/{change_set}/passwords", {"address": ANNA, "password": "A long enough passphrase 1"}
-    )
+    staged = admin.post(f"/change-sets/{change_set}/passwords", {"address": ANNA, "password": TEST_LOGIN_TEXT})
     assert staged.status_code == HTTPStatus.CREATED
 
     seen = [
@@ -696,7 +692,7 @@ def test_the_drift_decisions_need_a_confirmed_digest(world: ApiWorld, admin: Api
     baseline = admin.get("/drift/baseline").json()
     stale = admin.post("/drift/initialize", {"digest": "0" * 64})
 
-    assert stale.status_code in {HTTPStatus.CONFLICT, HTTPStatus.UNPROCESSABLE_CONTENT}
+    assert stale.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
     assert world.rows(SNAPSHOTS_SQL) == []
     assert admin.post("/drift/initialize", {"digest": baseline["digest"]}).status_code == HTTPStatus.OK
 
@@ -739,7 +735,7 @@ def test_a_backup_without_a_key_is_refused_with_503_and_audited(world: ApiWorld,
 
 def _keyed_backup(tmp_path: Path) -> tuple[Database, BackupService]:
     database = Database(tmp_path / "state.db")
-    migrate(database, NoBackup())
+    initialize_schema(database)
     return database, BackupService(
         database, BackupConfig(tmp_path / "backups", KeyRing(EncryptionKey.from_text(KEY_TEXT)), "0.1.0")
     )
@@ -852,12 +848,22 @@ def test_a_backup_needs_the_settings_permission(world: ApiWorld) -> None:
     assert_unified(world.signed_in("clerk").post("/backups"), HTTPStatus.FORBIDDEN, "forbidden")
 
 
-def test_the_diagnostics_are_operational_actions_that_need_the_confirmation(admin: Api) -> None:
-    refused = admin.post("/diagnostics/dns", {"domain": "example.org"})
-    invalid = admin.post("/diagnostics/dns", {"domain": "not a domain", "confirmed": True})
+def test_the_diagnostics_are_operational_actions_that_need_the_permission(world: ApiWorld, admin: Api) -> None:
+    refused = world.signed_in("viewer").post("/diagnostics/dns", {"domain": "example.org"})
+    invalid = admin.post("/diagnostics/dns", {"domain": "not a domain"})
 
-    assert_unified(refused, HTTPStatus.UNPROCESSABLE_CONTENT, "confirmation_required")
+    assert_unified(refused, HTTPStatus.FORBIDDEN, "forbidden")
     assert invalid.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+
+
+def test_the_diagnostics_reject_the_removed_confirmed_argument(admin: Api) -> None:
+    endpoint = {"service": "smtp", "host": "mail.example.org", "port": 25, "mode": "implicit"}
+    dns = admin.post("/diagnostics/dns", {"domain": "example.org", "confirmed": True})
+    tls = admin.post("/diagnostics/tls", {"domain": "example.org", "endpoints": [endpoint], "confirmed": True})
+
+    for answer in (dns, tls):
+        body = assert_unified(answer, HTTPStatus.UNPROCESSABLE_CONTENT, "validation_error")
+        assert ("body", "confirmed") in {tuple(item["loc"]) for item in body["details"]["errors"]}
 
 
 def test_the_export_keeps_dms_objects_apart_from_management_data_and_has_no_password(admin: Api) -> None:

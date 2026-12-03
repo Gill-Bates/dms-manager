@@ -53,6 +53,12 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
 _SECRET_PARAMETER_HINTS = ("hash", "password")
 _ROLE_RANK = {Role.READ_ONLY: 0, Role.OPERATOR: 1, Role.ADMINISTRATOR: 2}
 
+
+def role_permits(role: Role, required: Role) -> bool:
+    """Whether a role reaches an operation that needs ``required``."""
+    return _ROLE_RANK[role] >= _ROLE_RANK[required]
+
+
 TECHNICAL_UNSUPPORTED = "unsupported_operation"
 TECHNICAL_TIMEOUT = "timeout"
 TECHNICAL_UNEXPECTED = "unexpected_response"
@@ -140,6 +146,7 @@ class OperationResult(BaseModel):
     message: str = ""
     functional_error: str | None = None
     technical_error: str | None = None
+    technical_detail: str | None = None
     data: Any = None
     simulated: bool
 
@@ -149,6 +156,8 @@ class OperationResult(BaseModel):
             raise ValueError(_BOTH_CODES)
         if self.technical_error is not None and self.technical_error not in TECHNICAL_ERRORS:
             raise ValueError(_UNKNOWN_TECHNICAL)
+        if self.technical_detail is not None and self.technical_error is None:
+            raise ValueError(_DETAIL_WITHOUT_CODE)
         failed = self.status is not OperationStatus.SUCCEEDED
         if (self.functional_error or self.technical_error) and not failed:
             raise ValueError(_CODE_ON_SUCCESS)
@@ -160,6 +169,7 @@ class OperationResult(BaseModel):
 _BOTH_CODES = "a result carries a functional or a technical error code, not both"
 _UNKNOWN_TECHNICAL = "unknown technical error code"
 _CODE_ON_SUCCESS = "a successful result carries no error code"
+_DETAIL_WITHOUT_CODE = "a technical detail needs a technical error code"
 _FAILED_WITHOUT_CODE = "a failed result carries an error code"
 
 
@@ -173,12 +183,13 @@ class FunctionalError(Exception):
 
 
 class TechnicalError(Exception):
-    """A technical error, for example ``interface_unreachable``."""
+    """A technical error, for example ``interface_unreachable``; ``detail`` is a stable sub-state of the code."""
 
-    def __init__(self, code: str, message: str = "") -> None:
+    def __init__(self, code: str, message: str = "", detail: str | None = None) -> None:
         super().__init__(message or code)
         self.code = code
         self.message = message or code
+        self.detail = detail
 
 
 class ExecutionNotPermittedError(PermissionError):
@@ -256,6 +267,7 @@ class _Outcome:
     message: str = ""
     functional: str | None = None
     technical: str | None = None
+    detail: str | None = None
     data: Any = None
 
 
@@ -301,7 +313,7 @@ class OperationExecutor:
         return self._execute(definition, handler, params, call)
 
     def _check_permission(self, definition: OperationDefinition, call: OperationCall) -> None:
-        if _ROLE_RANK[call.role] < _ROLE_RANK[definition.required_role]:
+        if not role_permits(call.role, definition.required_role):
             raise ExecutionNotPermittedError(definition.name, f"role {definition.required_role.value} required")
         if definition.classification is Classification.CONFIGURATION and call.grant is None:
             raise ExecutionNotPermittedError(definition.name, "configuration operations run only inside an Apply")
@@ -381,8 +393,10 @@ class OperationExecutor:
             outcome = _Outcome(elapsed, sanitize_message(error.message, secrets), functional=error.code)
             return self._answer(definition.name, OperationStatus.FAILED, outcome)
         if isinstance(error, TechnicalError):
-            code = error.code if error.code in TECHNICAL_ERRORS else TECHNICAL_UNEXPECTED
-            outcome = _Outcome(elapsed, sanitize_message(error.message, secrets), technical=code)
+            known = error.code in TECHNICAL_ERRORS
+            code = error.code if known else TECHNICAL_UNEXPECTED
+            detail = error.detail if known else None
+            outcome = _Outcome(elapsed, sanitize_message(error.message, secrets), technical=code, detail=detail)
             return self._answer(definition.name, OperationStatus.FAILED, outcome)
         # Details of an implementation error stay out of the result.
         return self._unexpected(definition, elapsed, "unexpected error in the adapter implementation")
@@ -399,6 +413,7 @@ class OperationExecutor:
             message=outcome.message,
             functional_error=outcome.functional,
             technical_error=outcome.technical,
+            technical_detail=outcome.detail,
             data=outcome.data,
             simulated=self._simulated,
         )

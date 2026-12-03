@@ -1,0 +1,26 @@
+.ip-enrichment-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-inline-size: 100%;
+  gap: var(--space-1);
+  margin-inline-start: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-meta);
+  white-space: normal;
+}
+
+.ip-enrichment-flag {
+  width: 1.25rem;
+  height: 0.875rem;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+}
+
+/* After a metadata-only source the address is already shown, so the metadata forms its own line below it. */
+[data-ip-enrichment="metadata"] + .ip-enrichment-meta {
+  display: flex;
+  margin-block-start: var(--space-1);
+  margin-inline-start: 0;
+  font-family: var(--font-sans);
+}

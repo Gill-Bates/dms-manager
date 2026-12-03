@@ -1,0 +1,19 @@
+{% import "components/ui.html" as ui %}
+{#- The execution plan as a table; it is technical detail and sits behind a disclosure. -#}
+{% macro plan_table(plan) %}
+  {% call ui.grid(["#", "Operation", "Key", "Apply class", "DMS components", "Parameter", "Expected"], "Execution plan", empty=not plan.steps) %}
+    {% for step in plan.steps %}
+    <tr>
+      <th scope="row" class="u-nowrap">{{ step.index + 1 }}</th><td class="u-mono">{{ step.operation }}</td>
+      <td class="u-mono">{{ step.logical_keys|join(", ") }}</td><td>{{ step.apply_class }}</td>
+      <td>{{ step.components|join(", ") or "none" }}</td>
+      <td class="u-mono">{% for name, value in step.parameters|dictsort %}{% if name in step.secret_parameters %}{{ name }}=(secret) {% else %}{{ name }}={{ value|show }} {% endif %}{% endfor %}</td>
+      <td class="u-mono">{% for name, value in step.expected|dictsort %}{{ name }}={{ value|show }} {% endfor %}</td>
+    </tr>
+    {% endfor %}
+  {% endcall %}
+{% endmacro %}
+{#- The button that checks one change set; the plan and its single confirmation arrive in #changes-review. -#}
+{% macro review_button(change_set_id, label, kind, timeout_ms) %}
+  {{ ui.button(label, kind=kind, pending_label="Checking changes…", data_request_notice=True, hx_request='{"timeout": ' ~ timeout_ms ~ '}', hx_post="/ui/changes/" ~ change_set_id ~ "/prepare", hx_target="#changes-review", hx_swap="outerHTML show:top", hx_disabled_elt="this", hx_sync="this:drop") }}
+{% endmacro %}

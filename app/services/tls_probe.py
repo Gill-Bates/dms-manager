@@ -7,7 +7,8 @@
 """Certificate probe for SMTP and IMAP endpoints (Requirement 16.5, 16.6).
 
 The probe reads the presented certificate without trusting it: expiry and hostname are judged from its
-content, the chain is not validated. One deadline bounds connect, banner, STARTTLS and handshake together.
+content, the chain is not validated. One deadline bounds the address lookup, connect, banner, STARTTLS and
+handshake together; every resolved address gets an equal share of the time left.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ from enum import StrEnum
 from typing import Protocol
 
 from cryptography import x509
+
+from app.adapters import net_connect
 
 SMTP_READY = 220
 _SMTP_CODE_LENGTH = 3
@@ -101,16 +104,20 @@ def _resolve(host: str, port: int, deadline: float) -> set[str]:
         pool.shutdown(wait=False)
 
 
-def _public_address(host: str, port: int, deadline: float, *, private_allowed: bool) -> str:
-    """The one resolved address to connect to; any non-global address among the answers refuses the target."""
+def _target_addresses(host: str, port: int, deadline: float, *, public_only: bool, private_allowed: bool) -> list[str]:
+    """The resolved addresses to try; in public mode any non-global address among the answers refuses the target."""
     answers = _resolve(host, port, deadline)
     if not answers:
         message = "target does not resolve"
         raise TlsTargetNotAllowedError(message)
-    if not private_allowed and not all(ipaddress.ip_address(item.split("%")[0]).is_global for item in answers):
+    if (
+        public_only
+        and not private_allowed
+        and not all(ipaddress.ip_address(a.split("%")[0]).is_global for a in answers)
+    ):
         message = "target is not a public address"
         raise TlsTargetNotAllowedError(message)
-    return min(answers)
+    return sorted(answers)
 
 
 class SocketTlsProbe:
@@ -122,12 +129,21 @@ class SocketTlsProbe:
     def fetch(self, host: str, port: int, mode: TlsMode, timeout: float) -> CertificateInfo:
         deadline = time.monotonic() + timeout
         try:
-            address = (
-                _public_address(host, port, deadline, private_allowed=(host, port) in self._private_allowed)
-                if self._public_only
-                else host
+            addresses = _target_addresses(
+                host,
+                port,
+                deadline,
+                public_only=self._public_only,
+                private_allowed=(host, port) in self._private_allowed,
             )
-            return self._fetch(host, address, port, mode, deadline)
+            last: Exception = TlsProbeError("no address to try")
+            for index, address in enumerate(addresses):
+                attempt = time.monotonic() + _remaining(deadline) / (len(addresses) - index)
+                try:
+                    return self._fetch(host, address, port, mode, attempt)
+                except (OSError, ssl.SSLError, ValueError, TlsProbeError) as error:
+                    last = error
+            raise last
         except TimeoutError as error:
             raise TlsTimeoutError(host) from error
         except (OSError, ssl.SSLError, ValueError) as error:
@@ -139,7 +155,7 @@ class SocketTlsProbe:
         # Expired or mismatching certificates must still be readable to be reported.
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
-        with socket.create_connection((address, port), timeout=_remaining(deadline)) as raw:
+        with net_connect.create_connection((address, port), _remaining(deadline)) as raw:
             if mode is not TlsMode.IMPLICIT:
                 _start_tls(raw, mode, deadline)
             raw.settimeout(_remaining(deadline))

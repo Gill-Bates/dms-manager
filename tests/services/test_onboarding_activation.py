@@ -8,12 +8,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import gc
+import inspect
 import json
 import logging
+import threading
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -21,10 +26,15 @@ from passlib.hash import sha512_crypt
 
 from app.adapters.formats import ACCOUNTS_FORMAT
 from app.adapters.v17.start_set import v17_start_settings
+from app.api.events import EventBus, LiveEvent, StreamTiming, format_frame, stream_frames
 from app.auth.roles import Role
+from app.container import Services
 from app.db.sqlite.repositories import DesiredStateRepository, SettingsRepository
+from app.services.notifications import ChangeNotifications
 from app.services.onboarding import OnboardingOptions, OnboardingService
 from app.services.onboarding_activation import (
+    ACTIVATION_EVENT,
+    MONITOR_ACTOR,
     ActivationError,
     ActivationErrorCode,
     ActivationOptions,
@@ -41,13 +51,13 @@ from app.services.onboarding_verification import (
     ProbeError,
     ProbeTarget,
 )
-from app.services.ports import PermissionDeniedError
+from app.services.ports import Actor, PermissionDeniedError
 from app.services.staging import STATUS_STAGED
 from app.services.tls_probe import CertificateInfo
 from tests.auth.support import GOOD_LOGIN, World, build_world
 from tests.services.doubles import build_staging
 from tests.services.test_onboarding import DOMAIN, HOSTNAME, POSTMASTER_CREDENTIAL, identity
-from tests.services.test_onboarding_tls import existing, issue
+from tests.services.test_onboarding_tls import ca_file, existing, issue
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -75,6 +85,8 @@ class Rig:
     activation: ActivationService
     directory: Path
     facts: dict[str, RunningFacts | None]
+    starting_points: list[str] = field(default_factory=list)
+    refusal: list[str | None] = field(default_factory=lambda: [None])
 
     @property
     def admin(self) -> Principal:
@@ -89,6 +101,13 @@ def rig(tmp_path: Path) -> Rig:
     )
     facts: dict[str, RunningFacts | None] = {"now": None}
     CLOCK[0] = START
+    calls: list[str] = []
+    refusal: list[str | None] = [None]
+
+    def starting_point(_actor: object, address: str, _recorder: str | None = None) -> str | None:
+        calls.append(address)
+        return refusal[0]
+
     activation = ActivationService(
         world.database,
         world.auth,
@@ -101,9 +120,16 @@ def rig(tmp_path: Path) -> Rig:
             clock=world.clock,
             tls_dir=tmp_path / "tls",
             verification_time=lambda: CLOCK[0],
+            on_verified=starting_point,
         ),
     )
-    return Rig(world, onboarding, activation, tmp_path, facts)
+    return Rig(world, onboarding, activation, tmp_path, facts, calls, refusal)
+
+
+def observe(service: ActivationService, principal: Principal) -> ActivationProgress:
+    """One step of the activation monitor, then the read-only progress a browser would load."""
+    service.advance()
+    return service.progress(principal)
 
 
 def confirm(rig: Rig, tls: TlsInput | None = None) -> None:
@@ -111,9 +137,9 @@ def confirm(rig: Rig, tls: TlsInput | None = None) -> None:
     rig.onboarding.submit_identity(rig.admin, identity())
     rig.onboarding.submit_tls(rig.admin, tls or TlsInput(mode=TlsMode.SELF_SIGNED, acknowledge_untrusted=True))
     rig.onboarding.submit_profile(rig.admin)
-    force = rig.onboarding._load()  # noqa: SLF001 - the recovery step needs the key ring, which is not under test here
-    assert force is not None
-    rig.onboarding._store({**force, "step": "confirmed"})  # noqa: SLF001
+    record = rig.onboarding._load()  # noqa: SLF001 - the recovery step needs the key ring, which is not under test here
+    assert record is not None
+    rig.onboarding._store({**record, "step": "confirmed"})  # noqa: SLF001
 
 
 def expected_variables() -> dict[str, str]:
@@ -285,6 +311,72 @@ def test_only_the_observed_running_configuration_marks_the_activation_verified(r
     assert status.state is ActivationState.VERIFIED
     assert DesiredStateRepository(rig.world.database).latest() is None
     assert rig.activation.status(rig.admin).state is ActivationState.VERIFIED
+
+
+def test_a_verified_activation_creates_the_starting_point_without_another_wizard_request(rig: Rig) -> None:
+    calls = rig.starting_points
+    confirm(rig)
+    rig.activation.generate(rig.admin)
+    assert calls == []
+    rig.facts["now"] = matching_facts()
+    rig.activation.verify(rig.admin)
+    assert calls == [POSTMASTER]
+    observe(rig.activation, rig.admin)
+    observe(rig.activation, rig.admin)
+    assert calls == [POSTMASTER]  # the transition fires once; later reads create nothing
+    assert rig.activation.starting_point_refusal(rig.admin) is None
+
+
+def test_a_refused_starting_point_is_stored_audited_and_not_retried_by_polling(rig: Rig) -> None:
+    calls = rig.starting_points
+    rig.refusal[0] = "foreign_configuration"
+    confirm(rig)
+    rig.activation.generate(rig.admin)
+    rig.facts["now"] = matching_facts()
+    rig.activation.verify(rig.admin)
+    observe(rig.activation, rig.admin)
+    assert calls == [POSTMASTER]
+    assert rig.activation.starting_point_refusal(rig.admin) == "foreign_configuration"
+    assert "refused: foreign_configuration" in audit_results(rig, "onboarding.activation.starting_point")
+    rig.world.add_user("limited", Role.READ_ONLY.value)
+    with pytest.raises(PermissionDeniedError):
+        rig.activation.starting_point_refusal(rig.world.login("limited"))
+
+
+def test_concurrent_verify_and_login_checks_never_measure_at_the_same_time(rig: Rig) -> None:
+    confirm(rig)
+    entered = threading.Event()
+    release = threading.Event()
+    overlap = threading.Event()
+    lock = threading.Lock()
+    running = {"now": 0, "peak": 0}
+
+    def probe(_target: ProbeTarget) -> DeploymentObservation:
+        with lock:
+            running["now"] += 1
+            running["peak"] = max(running["peak"], running["now"])
+            if running["now"] > 1:
+                overlap.set()
+        entered.set()
+        release.wait(timeout=5)
+        with lock:
+            running["now"] -= 1
+        return deep_observation()
+
+    service = deep_service(rig, {"now": None}, deployment_probe=probe)
+    service.generate(rig.admin)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(service.verify, rig.admin)
+        assert entered.wait(timeout=5)
+        others = [
+            pool.submit(service.verify, rig.admin),
+            pool.submit(service.check_postmaster_login, rig.admin, POSTMASTER_CREDENTIAL),
+        ]
+        overlap.wait(timeout=0.5)  # deliberate window: gives a second probe the chance to overlap the first
+        release.set()
+        for future in [first, *others]:
+            future.result(timeout=10)
+    assert running["peak"] == 1
 
 
 def test_verification_needs_a_generated_artifact(rig: Rig) -> None:
@@ -525,8 +617,8 @@ def test_the_wizard_password_logs_in_to_the_written_postmaster_account(rig: Rig)
 # --- automatic activation and progress -----------------------------------------------------------------------------
 
 
-def at_summary(rig: Rig) -> None:
-    confirm(rig)
+def at_summary(rig: Rig, tls: TlsInput | None = None) -> None:
+    confirm(rig, tls)
     record = rig.onboarding._load()  # noqa: SLF001 - the recovery step needs the key ring, which is not under test here
     assert record is not None
     rig.onboarding._store({**record, "step": "summary"})  # noqa: SLF001
@@ -559,24 +651,31 @@ def test_activating_twice_does_not_rewrite_or_restart_the_window(rig: Rig) -> No
 
 
 def test_before_the_wizard_the_progress_says_nothing_is_configured(rig: Rig) -> None:
-    progress = rig.activation.progress(rig.admin)
+    progress = observe(rig.activation, rig.admin)
     assert progress.mail_server.value == "not_configured"
     assert set(stage_states(progress).values()) == {"pending"}
     assert progress.finished is False
     assert progress.production_ready is False
 
 
-def test_a_deployment_that_passes_every_measured_check_is_running_but_not_production_ready(rig: Rig) -> None:
-    at_summary(rig)
+def test_trusted_tls_does_not_make_unmeasured_deployment_production_ready(rig: Rig) -> None:
+    authority = issue("Test Root CA", ca=True, valid=(timedelta(days=-2), timedelta(days=3650)))
+    leaf = issue(HOSTNAME, authority, san=HOSTNAME, valid=(timedelta(days=-2), timedelta(days=90)))
+    rig.onboarding.with_options(
+        OnboardingOptions(tls_dir=rig.directory / "tls", tls_trust_cafile=ca_file(rig.directory, authority))
+    )
+    trusted_tls = existing(leaf, authority)
+    at_summary(rig, trusted_tls)
+    assert rig.onboarding.progress(rig.admin).tls.production_ready is True
     service = deep_service(
         rig, {"now": deep_observation()}, not_measured=frozenset({CheckName.VERSION, CheckName.IMAGE_DIGEST})
     )
     service.activate(rig.admin)
-    progress = service.progress(rig.admin)
+    progress = observe(service, rig.admin)
     assert progress.finished is True
     assert progress.mail_server_running is True
     assert progress.production_ready is False
-    assert any("not publicly trusted" in blocker for blocker in progress.production_blockers)
+    assert any("required deployment checks were not measured" in blocker for blocker in progress.production_blockers)
     assert set(progress.not_measured) == {"version", "image_digest"}
     assert "version" not in {check.name.value for check in progress.checks}
 
@@ -586,9 +685,9 @@ def test_a_hostname_mismatch_is_named_with_cause_value_and_correction_after_the_
     holder: dict[str, object] = {"now": deep_observation(variables={"OVERRIDE_HOSTNAME": "mail.other.de"})}
     service = deep_service(rig, holder, not_measured=frozenset({CheckName.VERSION, CheckName.IMAGE_DIGEST}))
     service.activate(rig.admin)
-    assert stage_states(service.progress(rig.admin))["services_checked"] == "running"
+    assert stage_states(observe(service, rig.admin))["services_checked"] == "running"
     late()
-    progress = service.progress(rig.admin)
+    progress = observe(service, rig.admin)
     assert progress.failed_stage is not None
     assert progress.failed_stage.value == "services_checked"
     problem = progress.stages[2].problems[0]
@@ -606,7 +705,7 @@ def test_a_server_that_never_answers_fails_the_starting_stage_with_the_endpoint(
     service = deep_service(rig, {"now": down}, endpoint="mailserver")
     service.activate(rig.admin)
     late()
-    progress = service.progress(rig.admin)
+    progress = observe(service, rig.admin)
     assert stage_states(progress) == {
         "configuration_written": "succeeded",
         "mail_server_starting": "failed",
@@ -623,9 +722,10 @@ def test_a_retry_after_a_failure_measures_again_with_a_fresh_window(rig: Rig) ->
     service = deep_service(rig, holder)
     service.activate(rig.admin)
     late()
-    assert service.progress(rig.admin).failed_stage is not None
+    assert observe(service, rig.admin).failed_stage is not None
     holder["now"] = deep_observation()
-    progress = service.retry(rig.admin)
+    service.retry(rig.admin)
+    progress = observe(service, rig.admin)
     assert progress.finished is True
 
 
@@ -638,7 +738,7 @@ def test_an_unwritable_target_fails_the_first_stage_and_a_retry_writes_after_the
     assert caught.value.code is ActivationErrorCode.ARTIFACT_UNWRITABLE
     assert caught.value.value == str(rig.directory)
     assert caught.value.correction
-    failed = rig.activation.progress(rig.admin)
+    failed = observe(rig.activation, rig.admin)
     assert failed.failed_stage is not None
     assert failed.failed_stage.value == "configuration_written"
     blocker.unlink()
@@ -662,6 +762,75 @@ def test_a_user_without_the_rights_cannot_poll_or_retry(rig: Rig) -> None:
         rig.activation.progress(viewer)
     with pytest.raises(PermissionDeniedError):
         rig.activation.retry(viewer)
+
+
+def test_only_setup_administrators_may_follow_activation_events(rig: Rig) -> None:
+    rig.world.add_user("operator", Role.OPERATOR.value)
+    rig.world.add_user("viewer", Role.READ_ONLY.value)
+
+    assert rig.activation.may_follow(rig.admin.actor)
+    assert not rig.activation.may_follow(rig.world.login("operator").actor)
+    assert not rig.activation.may_follow(rig.world.login("viewer").actor)
+
+
+@pytest.mark.parametrize("missing", ["settings.manage", "changeset.apply"])
+def test_following_activation_needs_both_permissions_and_not_the_baseline_permission(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    held: set[str] = set()
+
+    def require(actor: object, permission: str) -> None:
+        held.add(permission)
+        if permission == missing:
+            raise PermissionDeniedError(str(actor), permission)
+
+    monkeypatch.setattr(rig.activation, "_auth", SimpleNamespace(require=require))
+    assert not rig.activation.may_follow(rig.admin.actor)
+    assert "reconciliation.decide" not in held
+    monkeypatch.undo()
+    assert rig.activation.may_follow(rig.admin.actor)
+
+
+def test_a_role_change_during_an_open_stream_stops_the_activation_hint(rig: Rig) -> None:
+    user_id = rig.world.add_user("ops", Role.OPERATOR.value)
+    actor = rig.world.login("ops").actor
+    bus = EventBus()
+
+    async def session_valid() -> bool:
+        return True
+
+    async def may_follow() -> bool:
+        return rig.activation.may_follow(actor)
+
+    def set_role(role: Role) -> None:
+        rig.world.auth.set_user_role(rig.admin, user_id, role, reauth_password=GOOD_LOGIN)
+
+    async def scenario() -> tuple[list[str], list[str]]:
+        subscription = bus.subscribe()
+        assert subscription is not None
+        stream = stream_frames(
+            subscription,
+            session_valid,
+            version="test",
+            timing=StreamTiming(recheck_seconds=0),
+            audiences={"onboarding.activation": may_follow},
+        )
+        try:
+            await asyncio.wait_for(anext(stream), 2)
+            set_role(Role.ADMINISTRATOR)
+            bus.publish(LiveEvent("onboarding.activation"))
+            granted = [await asyncio.wait_for(anext(stream), 2)]
+            set_role(Role.READ_ONLY)
+            bus.publish(LiveEvent("onboarding.activation"))
+            bus.publish(LiveEvent("queue.changed"))
+            revoked = [await asyncio.wait_for(anext(stream), 2)]
+        finally:
+            await stream.aclose()
+        return granted, revoked
+
+    granted, revoked = asyncio.run(scenario())
+    assert granted == [format_frame("onboarding.activation", {})]
+    assert revoked == [format_frame("queue.changed", {})]
 
 
 # --- restart with the plaintext postmaster password lost ---------------------------------------------------------
@@ -729,11 +898,11 @@ def activated_then_restarted(rig: Rig, probe: LoginProbe | None = None) -> tuple
 
 def test_after_a_restart_the_lost_password_is_asked_for_and_nothing_counts_as_verified(rig: Rig) -> None:
     service, _ = activated_then_restarted(rig)
-    first = service.progress(rig.admin)
+    first = observe(service, rig.admin)
     assert first.login_needed
     assert not first.finished
     late()
-    after_window = service.progress(rig.admin)
+    after_window = observe(service, rig.admin)
     status = service.verify(rig.admin)
     assert after_window.login_needed
     assert not after_window.finished
@@ -747,7 +916,7 @@ def test_a_correct_password_verifies_once_and_is_not_asked_for_again(rig: Rig) -
     assert service.check_postmaster_login(rig.admin, POSTMASTER_CREDENTIAL) is LoginOutcome.VERIFIED
     assert service.status(rig.admin).state is ActivationState.VERIFIED
     late()
-    again = service.progress(rig.admin)
+    again = observe(service, rig.admin)
     assert not again.login_needed
     assert again.finished
     assert service.verify(rig.admin).state is ActivationState.VERIFIED
@@ -767,13 +936,13 @@ def test_a_refused_unreachable_or_failed_check_is_a_distinct_state_and_never_ver
 ) -> None:
     service, _ = activated_then_restarted(rig, LoginProbe(mode))
     if asked_again:
-        assert service.progress(rig.admin).login_needed
+        assert observe(service, rig.admin).login_needed
     assert service.check_postmaster_login(rig.admin, typed) is outcome
     late()
     assert service.status(rig.admin).state is not ActivationState.VERIFIED
     assert service.status(rig.admin).state is not ActivationState.FAILED
     assert service.login_needed(rig.admin) is asked_again
-    assert not service.progress(rig.admin).finished
+    assert not observe(service, rig.admin).finished
     assert audit_results(rig, "onboarding.activation.postmaster_login") == [outcome.value]
 
 
@@ -806,6 +975,7 @@ def test_the_typed_password_is_neither_kept_nor_written_anywhere(
     caplog.set_level(logging.DEBUG)
     service.check_postmaster_login(rig.admin, TYPED)
     gc.collect()
+    assert probe.targets
     assert all(reference() is None for reference in probe.targets)
     kept = repr(vars(service))
     stored = database_bytes(rig).decode(errors="replace")
@@ -816,7 +986,7 @@ def test_the_typed_password_is_neither_kept_nor_written_anywhere(
         caplog.text,
         written,
         repr(service.status(rig.admin)),
-        repr(service.progress(rig.admin)),
+        repr(observe(service, rig.admin)),
     ):
         assert TYPED not in place
         assert WRONG_TYPED not in place
@@ -872,7 +1042,7 @@ def test_a_delayed_start_stays_calm_in_order_and_ends_verified_automatically(rig
     service.activate(rig.admin)
     for second in (0, 6, 20, 60):
         at(second)
-        progress = service.progress(rig.admin)
+        progress = observe(service, rig.admin)
         assert item_states(progress) == {
             "configuration_written": "passed",
             "mail_server_reachable": "waiting",
@@ -884,7 +1054,7 @@ def test_a_delayed_start_stays_calm_in_order_and_ends_verified_automatically(rig
         assert not progress.login_needed
     probe.observation = deep_observation()
     at(120)
-    progress = service.progress(rig.admin)
+    progress = observe(service, rig.admin)
     assert progress.finished
     assert progress.phase.value == "succeeded"
     assert set(item_states(progress).values()) == {"passed"}
@@ -896,14 +1066,14 @@ def test_partly_reachable_services_keep_every_later_check_pending_without_a_mess
     probe = CountingProbe(deep_observation(imap=False, smtp=True, postmaster_exists=None, login_accepted=None))
     service = counting_service(rig, probe)
     service.activate(rig.admin)
-    progress = service.progress(rig.admin)
+    progress = observe(service, rig.admin)
     assert item_states(progress)["mail_server_reachable"] == "waiting"
     assert item_states(progress)["tls_configuration"] == "pending"
     assert item_states(progress)["postmaster_authentication"] == "pending"
     assert problem_free(progress)
     probe.observation = deep_observation()
     at(10)
-    assert service.progress(rig.admin).finished
+    assert observe(service, rig.admin).finished
 
 
 def test_measurements_follow_the_start_window_and_not_the_polling_rate(rig: Rig) -> None:
@@ -911,19 +1081,21 @@ def test_measurements_follow_the_start_window_and_not_the_polling_rate(rig: Rig)
     probe = CountingProbe(deep_observation(**DOWN))
     service = counting_service(rig, probe, grace_seconds=300.0)
     service.activate(rig.admin)
+    assert probe.calls == 0
+    service.advance()
     assert probe.calls == 1
     for second in (1, 2.5, 4):
         at(second)
-        service.progress(rig.admin)
+        observe(service, rig.admin)
     assert probe.calls == 1
     at(5)
-    service.progress(rig.admin)
+    observe(service, rig.admin)
     assert probe.calls == TWO_CALLS
     at(8)
-    service.progress(rig.admin)
+    observe(service, rig.admin)
     assert probe.calls == TWO_CALLS
     at(12.5)
-    service.progress(rig.admin)
+    observe(service, rig.admin)
     assert probe.calls == THREE_CALLS
 
 
@@ -933,9 +1105,9 @@ def test_a_server_that_never_answers_times_out_once_and_a_retry_proves_again_wit
     service = counting_service(rig, probe, grace_seconds=100.0, endpoint="mailserver")
     service.activate(rig.admin)
     at(99)
-    assert problem_free(service.progress(rig.admin))
+    assert problem_free(observe(service, rig.admin))
     at(101)
-    timed_out = service.progress(rig.admin)
+    timed_out = observe(service, rig.admin)
     assert timed_out.timed_out
     assert timed_out.phase.value == "action_required"
     assert timed_out.retryable
@@ -947,11 +1119,12 @@ def test_a_server_that_never_answers_times_out_once_and_a_retry_proves_again_wit
     assert "docker" not in problems[0].correction
     calls = probe.calls
     at(150)
-    assert service.progress(rig.admin).timed_out
+    assert observe(service, rig.admin).timed_out
     assert probe.calls == calls
     probe.observation = deep_observation()
     at(200)
-    again = service.retry(rig.admin)
+    service.retry(rig.admin)
+    again = observe(service, rig.admin)
     assert again.finished
     record = stored_record(rig)
     assert record["retries"] == 1
@@ -971,7 +1144,7 @@ def test_a_retry_inside_the_window_measures_again_without_a_new_window(rig: Rig)
     assert record["window_started_at"] == started
     assert record["retries"] == 0
     at(101)
-    assert service.progress(rig.admin).timed_out
+    assert observe(service, rig.admin).timed_out
 
 
 def test_a_retry_does_not_keep_an_earlier_login_proof(rig: Rig) -> None:
@@ -979,6 +1152,7 @@ def test_a_retry_does_not_keep_an_earlier_login_proof(rig: Rig) -> None:
     assert service.check_postmaster_login(rig.admin, POSTMASTER_CREDENTIAL) is LoginOutcome.VERIFIED
     probe.mode = "down"
     late()
+    service.verify(rig.admin)
     assert service.progress(rig.admin).phase.value == "action_required"
     service.retry(rig.admin)
     assert stored_record(rig)["login_proven"] is False
@@ -991,7 +1165,7 @@ def test_a_certificate_for_another_host_waits_in_the_window_and_then_names_one_p
     probe = CountingProbe(deep_observation(smtp_certificate=other, imap_certificate=other))
     service = counting_service(rig, probe, grace_seconds=100.0)
     service.activate(rig.admin)
-    inside = service.progress(rig.admin)
+    inside = observe(service, rig.admin)
     assert item_states(inside) == {
         "configuration_written": "passed",
         "mail_server_reachable": "passed",
@@ -1000,7 +1174,7 @@ def test_a_certificate_for_another_host_waits_in_the_window_and_then_names_one_p
     }
     assert problem_free(inside)
     at(101)
-    failed = service.progress(rig.admin)
+    failed = observe(service, rig.admin)
     assert item_states(failed)["tls_configuration"] == "failed"
     assert item_states(failed)["postmaster_authentication"] == "pending"
     problems = [item.problem for item in failed.items if item.problem]
@@ -1012,13 +1186,13 @@ def test_a_certificate_for_another_host_waits_in_the_window_and_then_names_one_p
 
 def test_the_password_prompt_appears_only_once_the_server_is_ready_and_then_with_the_exact_text(rig: Rig) -> None:
     service, probe = activated_then_restarted(rig, LoginProbe("down"))
-    waiting = service.progress(rig.admin)
+    waiting = observe(service, rig.admin)
     assert not waiting.login_needed
     assert not service.login_needed(rig.admin)
     assert waiting.message == ""
     probe.mode = "up"
     at(10)
-    ready = service.progress(rig.admin)
+    ready = observe(service, rig.admin)
     assert ready.login_needed
     assert item_states(ready)["postmaster_authentication"] == "action_required"
     assert ready.phase.value == "action_required"
@@ -1031,7 +1205,7 @@ def test_the_password_prompt_appears_only_once_the_server_is_ready_and_then_with
 def test_a_refused_typed_password_is_one_precise_message_and_the_prompt_stays(rig: Rig) -> None:
     service, _ = activated_then_restarted(rig)
     assert service.check_postmaster_login(rig.admin, WRONG_TYPED) is LoginOutcome.REFUSED
-    progress = service.progress(rig.admin)
+    progress = observe(service, rig.admin)
     assert progress.login_needed
     assert not progress.finished
     problems = [item.problem for item in progress.items if item.problem]
@@ -1042,13 +1216,13 @@ def test_a_refused_typed_password_is_one_precise_message_and_the_prompt_stays(ri
 def test_a_server_that_accepts_a_wrong_password_is_a_precise_failure_and_never_verified(rig: Rig) -> None:
     service, _ = activated_then_restarted(rig)
     at(10)
-    service.progress(rig.admin)
+    observe(service, rig.admin)
     probe = CountingProbe(deep_observation(wrong_login_rejected=False))
     service = deep_service(rig, {"now": None}, deployment_probe=probe)
     assert service.check_postmaster_login(rig.admin, POSTMASTER_CREDENTIAL) is LoginOutcome.REJECTION_FAILED
     assert service.status(rig.admin).state is not ActivationState.VERIFIED
-    assert not service.progress(rig.admin).finished
-    assert POSTMASTER_CREDENTIAL not in repr(service.progress(rig.admin))
+    assert not observe(service, rig.admin).finished
+    assert POSTMASTER_CREDENTIAL not in repr(observe(service, rig.admin))
 
 
 def test_the_wizard_password_in_memory_is_used_without_a_prompt_and_only_counts_with_proven_imaps(rig: Rig) -> None:
@@ -1061,7 +1235,7 @@ def test_the_wizard_password_in_memory_is_used_without_a_prompt_and_only_counts_
 
     service = deep_service(rig, {"now": None}, deployment_probe=probe, not_measured=NO_MEASURED)
     service.activate(rig.admin)
-    waiting = service.progress(rig.admin)
+    waiting = observe(service, rig.admin)
     assert seen == [True]
     assert not waiting.login_needed
     assert item_states(waiting)["mail_server_reachable"] == "waiting"
@@ -1076,13 +1250,13 @@ GRACE = 300
 def test_the_progress_marker_and_window_follow_server_state_across_a_restart(rig: Rig) -> None:
     at_summary(rig)
     probe = CountingProbe(deep_observation(**DOWN))
-    service = counting_service(rig, probe, grace_seconds=300.0)
+    service = counting_service(rig, probe, grace_seconds=float(GRACE))
     service.activate(rig.admin)
     at(20)
-    before = service.progress(rig.admin)
-    restarted = counting_service(rig, probe, grace_seconds=300.0)
+    before = observe(service, rig.admin)
+    reloaded = counting_service(rig, probe, grace_seconds=float(GRACE))
     at(25)
-    after = restarted.progress(rig.admin)
+    after = observe(reloaded, rig.admin)
     assert after.version == before.version
     assert before.window_remaining_seconds == GRACE - 20
     assert after.window_remaining_seconds == GRACE - 25
@@ -1090,13 +1264,13 @@ def test_the_progress_marker_and_window_follow_server_state_across_a_restart(rig
     assert after.error is None
     probe.observation = deep_observation()
     at(40)
-    assert restarted.progress(rig.admin).version != before.version
+    assert observe(reloaded, rig.admin).version != before.version
 
 
 def test_the_main_error_is_one_item_and_a_refused_typed_password_is_not_a_retry(rig: Rig) -> None:
     service, _ = activated_then_restarted(rig)
     assert service.check_postmaster_login(rig.admin, WRONG_TYPED) is LoginOutcome.REFUSED
-    refused = service.progress(rig.admin)
+    refused = observe(service, rig.admin)
     assert refused.error is not None
     assert refused.error.name.value == "postmaster_authentication"
     assert not refused.retryable
@@ -1104,3 +1278,375 @@ def test_the_main_error_is_one_item_and_a_refused_typed_password_is_not_a_retry(
     problem = refused.error.problem
     assert problem is not None
     assert "docker" not in " ".join((problem.cause, problem.correction))
+
+
+class GatedProbe(CountingProbe):
+    """A measurement that holds until the test releases it, so a second caller meets it in flight."""
+
+    def __init__(self, observation: DeploymentObservation) -> None:
+        super().__init__(observation)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, target: ProbeTarget) -> DeploymentObservation:
+        self.entered.set()
+        assert self.release.wait(5)
+        return super().__call__(target)
+
+
+def monitored_service(rig: Rig, probe: CountingProbe) -> ActivationService:
+    def starting_point(_actor: object, address: str, _recorder: str | None = None) -> str | None:
+        rig.starting_points.append(address)
+        return None
+
+    return counting_service(rig, probe, on_verified=starting_point)
+
+
+def test_a_progress_read_with_a_due_measurement_probes_nothing_and_writes_nothing(rig: Rig) -> None:
+    at_summary(rig)
+    probe = CountingProbe(deep_observation(**DOWN))
+    service = monitored_service(rig, probe)
+    service.activate(rig.admin)
+    service.advance()
+    probe.observation = deep_observation()
+    at(60)
+    record, audit = stored_record(rig), rig.world.audit_rows()
+    for _ in range(3):
+        progress = service.progress(rig.admin)
+    assert not progress.finished
+    assert probe.calls == 1
+    assert stored_record(rig) == record
+    assert rig.world.audit_rows() == audit
+    assert rig.starting_points == []
+    assert DesiredStateRepository(rig.world.database, rig.world.clock).latest() is None
+
+
+def test_the_monitor_finishes_the_authorized_activation_once_and_audits_itself_apart(rig: Rig) -> None:
+    at_summary(rig)
+    probe = CountingProbe(deep_observation())
+    service = monitored_service(rig, probe)
+    service.activate(rig.admin)
+    assert service.advance() is True
+    at(60)
+    assert service.advance() is False
+    assert service.progress(rig.admin).finished
+    assert rig.starting_points == [POSTMASTER]
+    started = rig.world.audit_rows("onboarding.activation.generate")
+    assert {row["actor"] for row in started} == {rig.admin.name}
+    measured = rig.world.audit_rows("onboarding.activation.measure")
+    assert [(row["actor"], row["source_ip"]) for row in measured] == [(MONITOR_ACTOR, None)]
+    assert measured[0]["result"] == f"verified; authorized by {rig.admin.name}"
+    assert stored_record(rig)["authorized_by"]["name"] == rig.admin.name
+
+
+def test_the_monitor_passes_its_recorder_and_a_refused_baseline_is_a_visible_blocker(
+    rig: Rig,
+) -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    def starting_point(actor: Actor, _address: str, recorder: str | None = None) -> str | None:
+        seen.append((actor.name, recorder))
+        return "permission_denied"
+
+    at_summary(rig)
+    service = counting_service(rig, CountingProbe(deep_observation()), on_verified=starting_point)
+    service.activate(rig.admin)
+    before = service.progress(rig.admin)
+    assert service.advance() is True
+    assert seen == [(rig.admin.name, MONITOR_ACTOR)]
+    after = service.progress(rig.admin)
+    assert after.version != before.version
+    assert not after.production_ready
+    assert any("No starting point was saved" in blocker for blocker in after.production_blockers)
+    (row,) = rig.world.audit_rows("onboarding.activation.starting_point")
+    assert (row["actor"], row["result"]) == (
+        MONITOR_ACTOR,
+        f"refused: permission_denied; authorized by {rig.admin.name}",
+    )
+
+
+def test_activation_stream_hints_never_include_probe_or_stored_data(rig: Rig) -> None:
+    at_summary(rig)
+    hash_marker = "stored-hash-sentinel"
+    check_detail = "probe-check-detail-sentinel"
+    observation = deep_observation(variables={**expected_variables(), "OVERRIDE_HOSTNAME": check_detail})
+    service = counting_service(rig, CountingProbe(observation))
+    service.activate(rig.admin)
+    record = stored_record(rig)
+    record["hash_sentinel"] = hash_marker
+    SettingsRepository(rig.world.database, rig.world.clock).set("onboarding.activation", record)
+
+    bus = EventBus()
+    notifications = ChangeNotifications()
+    notifications.bind(lambda name: bus.publish(LiveEvent(name)))
+    services = SimpleNamespace(activation=service, notifications=notifications)
+
+    async def session_valid() -> bool:
+        return True
+
+    async def may_follow() -> bool:
+        return True
+
+    async def scenario() -> str:
+        subscription = bus.subscribe()
+        assert subscription is not None
+        stream = stream_frames(
+            subscription,
+            session_valid,
+            version="test",
+            audiences={"onboarding.activation": may_follow},
+        )
+        await anext(stream)
+        stop = asyncio.Event()
+        monitor = asyncio.create_task(Services.run_activation_monitor(services, stop))
+        try:
+            return await asyncio.wait_for(anext(stream), 2)
+        finally:
+            stop.set()
+            await monitor
+            await stream.aclose()
+
+    frame = asyncio.run(scenario())
+    assert frame == format_frame("onboarding.activation", {})
+    assert all(value not in frame for value in (POSTMASTER_CREDENTIAL, hash_marker, check_detail))
+    parameters = inspect.signature(ChangeNotifications.emit).parameters
+    assert tuple(parameters) == ("self", "names")
+    assert parameters["names"].kind is inspect.Parameter.VAR_POSITIONAL
+
+
+def test_after_a_restart_the_monitor_resumes_but_waits_for_the_missing_postmaster_password(rig: Rig) -> None:
+    at_summary(rig)
+    probe = CountingProbe(deep_observation(**DOWN))
+    monitored_service(rig, probe).activate(rig.admin)
+    restarted = monitored_service(rig, probe)
+    probe.observation = deep_observation(login_accepted=None, wrong_login_rejected=None)
+    restarted.advance()
+    assert probe.calls == 1
+    progress = restarted.progress(rig.admin)
+    assert progress.login_needed
+    assert not progress.finished
+    assert rig.starting_points == []
+
+
+def test_an_activation_without_a_recorded_authorization_is_not_continued(rig: Rig) -> None:
+    at_summary(rig)
+    probe = CountingProbe(deep_observation())
+    service = monitored_service(rig, probe)
+    service.activate(rig.admin)
+    unauthorized = {key: value for key, value in stored_record(rig).items() if key != "authorized_by"}
+    SettingsRepository(rig.world.database, rig.world.clock).set("onboarding.activation", unauthorized)
+    assert service.advance() is False
+    assert probe.calls == 0
+    assert rig.world.audit_rows("onboarding.activation.measure") == []
+
+
+def test_the_monitor_fails_an_expired_window_once_and_then_measures_no_more(rig: Rig) -> None:
+    at_summary(rig)
+    probe = CountingProbe(deep_observation(**DOWN))
+    service = counting_service(rig, probe, grace_seconds=100.0)
+    service.activate(rig.admin)
+    at(101)
+    assert service.advance() is True
+    assert service.progress(rig.admin).timed_out
+    at(500)
+    assert service.advance() is False
+    assert probe.calls == 1
+    assert [row["result"] for row in rig.world.audit_rows("onboarding.activation.measure")] == [
+        f"failed; authorized by {rig.admin.name}"
+    ]
+
+
+def test_a_monitor_announcement_tracks_visible_checks_before_the_activation_state_changes(rig: Rig) -> None:
+    at_summary(rig)
+    observation = deep_observation(login_accepted=None, wrong_login_rejected=None)
+    probe = CountingProbe(observation)
+    service = counting_service(rig, probe)
+    service.activate(rig.admin)
+
+    assert service.advance() is True
+    assert service.status(rig.admin).state is ActivationState.AWAITING_EXTERNAL_APPLY
+    assert not service.progress(rig.admin).finished
+    assert rig.world.audit_rows("onboarding.activation.measure") == []
+
+
+def test_every_single_visible_progress_change_is_announced_and_an_unchanged_measurement_is_not(rig: Rig) -> None:
+    at_summary(rig)
+    probe = CountingProbe(deep_observation(**DOWN))
+    service = counting_service(rig, probe)
+    service.activate(rig.admin)
+    no_login = {"postmaster_exists": None, "login_accepted": None, "wrong_login_rejected": None}
+    steps = [
+        (DOWN, True),
+        (DOWN, False),
+        ({"running": True, "smtp": True, "imap": False, **no_login}, False),
+        ({**no_login}, True),
+        ({**no_login}, False),
+        ({}, True),
+    ]
+    for index, (changes, announced) in enumerate(steps):
+        probe.observation = deep_observation(**changes)
+        at(index * 40)
+        seen = service.progress(rig.admin).version
+        assert service.advance() is announced
+        assert (service.progress(rig.admin).version != seen) is announced
+    assert service.status(rig.admin).state is ActivationState.VERIFIED
+
+
+def test_monitoring_stops_after_the_final_waiting_measurement(rig: Rig) -> None:
+    service, probe = activated_then_restarted(rig)
+    service.advance()
+    assert len(probe.targets) == 1
+    at(GRACE)
+
+    service.advance()
+    assert len(probe.targets) == TWO_CALLS
+    assert stored_record(rig)["probe"]["final"] is True
+    assert service.progress(rig.admin).login_needed
+
+    at(GRACE + 600)
+    service.retry(rig.admin)
+    service.advance()
+    assert len(probe.targets) == THREE_CALLS
+    assert stored_record(rig)["probe"]["final"] is True
+    at(GRACE + 1200)
+    assert service.advance() is False
+    assert len(probe.targets) == THREE_CALLS
+
+
+def test_the_monitor_paces_probes_inside_the_window_runs_one_final_one_and_then_stops(rig: Rig) -> None:
+    at_summary(rig)
+    window = 100
+    measured_at: list[int] = []
+    probe = CountingProbe(deep_observation(**DOWN))
+    service = counting_service(rig, probe, grace_seconds=float(window))
+    service.activate(rig.admin)
+    ticks = window * TWO_CALLS
+    for second in range(ticks):
+        at(second)
+        before = probe.calls
+        service.advance()
+        if probe.calls != before:
+            measured_at.append(second)
+    assert 1 < len(measured_at) < window // TWO_CALLS
+    assert measured_at[-1] >= window > measured_at[-2]
+    assert stored_record(rig)["probe"]["final"] is True
+    assert service.status(rig.admin).state is ActivationState.FAILED
+
+
+def test_a_restart_inside_the_window_keeps_the_pacing_and_still_ends_with_one_final_measurement(rig: Rig) -> None:
+    at_summary(rig)
+    window = 100
+    probe = CountingProbe(deep_observation(**DOWN))
+    counting_service(rig, probe, grace_seconds=float(window)).activate(rig.admin)
+    restarted_service = counting_service(rig, probe, grace_seconds=float(window))
+    assert restarted_service.advance() is True
+    assert probe.calls == 1
+    at(1)
+    assert counting_service(rig, probe, grace_seconds=float(window)).advance() is False
+    assert probe.calls == 1
+    at(window)
+    resumed = counting_service(rig, probe, grace_seconds=float(window))
+    assert resumed.advance() is True
+    assert probe.calls == TWO_CALLS
+    assert stored_record(rig)["probe"]["final"] is True
+    at(window * TWO_CALLS)
+    assert resumed.advance() is False
+    assert probe.calls == TWO_CALLS
+
+
+def test_a_verified_activation_is_not_measured_again_by_the_monitor(rig: Rig) -> None:
+    at_summary(rig)
+    probe = CountingProbe(deep_observation())
+    service = counting_service(rig, probe)
+    service.activate(rig.admin)
+
+    assert service.advance() is True
+    assert service.status(rig.admin).state is ActivationState.VERIFIED
+    at(GRACE + 600)
+    assert service.advance() is False
+    assert probe.calls == 1
+
+
+@pytest.mark.parametrize("action", ["verify", "login"])
+def test_each_verification_path_settles_the_starting_point_once_when_waiting_on_the_lock(
+    rig: Rig, action: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at_summary(rig)
+    probe = GatedProbe(deep_observation())
+    service = monitored_service(rig, probe)
+    service.activate(rig.admin)
+    waiter_loaded = threading.Event()
+    release_waiter = threading.Event()
+    original_get = SettingsRepository.get
+    first_waiter_read = True
+
+    def gated_get(repository: SettingsRepository, key: str) -> Any:
+        nonlocal first_waiter_read
+        value = original_get(repository, key)
+        if (
+            key == "onboarding.activation"
+            and threading.current_thread().name.startswith("stale-verifier")
+            and first_waiter_read
+        ):
+            first_waiter_read = False
+            waiter_loaded.set()
+            assert release_waiter.wait(timeout=5)
+        return value
+
+    monkeypatch.setattr(SettingsRepository, "get", gated_get)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="activation-monitor") as monitor_pool:
+        monitor = monitor_pool.submit(service.advance)
+        assert probe.entered.wait(timeout=5)
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="stale-verifier") as waiter_pool:
+            if action == "verify":
+                waiter = waiter_pool.submit(service.verify, rig.admin)
+            else:
+                waiter = waiter_pool.submit(service.check_postmaster_login, rig.admin, POSTMASTER_CREDENTIAL)
+            assert waiter_loaded.wait(timeout=5)
+            probe.release.set()
+            assert monitor.result(timeout=5) is True
+            release_waiter.set()
+            waiter.result(timeout=5)
+
+    assert rig.starting_points == [POSTMASTER]
+
+
+@pytest.mark.parametrize("second_worker", [False, True], ids=["parallel-tabs", "two-server-workers"])
+def test_one_measurement_runs_while_tabs_read_and_another_worker_tries(rig: Rig, second_worker: bool) -> None:
+    at_summary(rig)
+    probe = GatedProbe(deep_observation(**DOWN))
+    service = counting_service(rig, probe)
+    service.activate(rig.admin)
+    other = counting_service(rig, probe) if second_worker else service
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        running = pool.submit(service.advance)
+        assert probe.entered.wait(5)
+        assert other.advance() is False
+        reads = [service.progress(rig.admin) for _ in range(3)]
+        probe.release.set()
+        running.result(timeout=5)
+    assert probe.calls == 1
+    assert all(not read.finished for read in reads)
+
+
+def test_the_monitor_loop_recovers_from_a_tick_error_and_announces_changed_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers: list[bool | Exception] = [RuntimeError("temporary database error"), True, False]
+    emitted: list[str] = []
+    stop = asyncio.Event()
+
+    def advance() -> bool:
+        if len(answers) == 1:
+            stop.set()
+        result = answers.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    services = SimpleNamespace(
+        activation=SimpleNamespace(advance=advance), notifications=SimpleNamespace(emit=emitted.append)
+    )
+    monkeypatch.setattr("app.container.ACTIVATION_MONITOR_SECONDS", 0.0)
+    asyncio.run(Services.run_activation_monitor(services, stop))  # type: ignore[arg-type]
+    assert emitted == [ACTIVATION_EVENT]

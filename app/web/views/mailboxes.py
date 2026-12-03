@@ -27,7 +27,9 @@ from app.settings.registry import (
 )
 from app.web.support import (
     Ctx,
+    FieldError,
     FormValues,
+    as_toast,
     attempt,
     first,
     fragment,
@@ -78,23 +80,27 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         and address not in known
     )
     tiles, _ = read_view(lambda: ctx.services.dashboard.tiles(ctx.actor))
-    quota = next((tile for tile in tiles or () if tile.id == QUOTA_TILE_ID), None)
+    quota_tile = next((tile for tile in tiles or () if tile.id == QUOTA_TILE_ID), None)
     return {
         "rows": rows,
         "created": created,
         "problem": problem,
         "status": None if view is None else view.status,
-        "quota_tile": quota,
+        "quota_tile": quota_tile,
     }
 
 
 def _quota_bytes(text: str) -> int | None:
     if not text:
         return None
-    mebibytes = int(text)
+    try:
+        mebibytes = int(text)
+    except ValueError:
+        message = "Enter the quota as a whole number of MiB."
+        raise FieldError(message, "quota_mib") from None
     if mebibytes < 0:
         message = "The quota cannot be negative."
-        raise ValueError(message)
+        raise FieldError(message, "quota_mib")
     return mebibytes * MIB
 
 
@@ -103,9 +109,9 @@ def show(ctx: Ctx) -> HTMLResponse:
     return page(ctx, BODY, title="Mailboxes", active="mailboxes", **_context(ctx))
 
 
-def _answer(ctx: Ctx, work: Callable[[], str], title: str) -> HTMLResponse:
-    notice = attempt(work, title)
-    return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", **_context(ctx))
+def _answer(ctx: Ctx, work: Callable[[], str], title: str, field: str = "") -> HTMLResponse:
+    notice = attempt(work, title, field)
+    return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=as_toast(notice), **_context(ctx))
 
 
 def _domain_options(ctx: Ctx) -> tuple[list[str], str | None]:
@@ -142,10 +148,10 @@ def _submitted_address(values: dict[str, list[str]]) -> str:
     local, domain = first(values, "local_part"), first(values, "domain")
     if not local or "@" in local:
         message = "Enter only the part of the address before the @."
-        raise ValueError(message)
+        raise FieldError(message, "local_part")
     if not domain:
         message = "Select a domain."
-        raise ValueError(message)
+        raise FieldError(message, "domain")
     return f"{local}@{domain}".lower()
 
 
@@ -166,11 +172,11 @@ def create(ctx: Ctx, values: FormValues) -> HTMLResponse:
         stage_creation(ctx, address, raw_value(values, "password"), quota)
         return f"Creation of mailbox {address} is staged; DMS remains unchanged until apply."
 
-    notice = attempt(work, "Staged")
+    notice = attempt(work, "Staged", "local_part")
     staged = notice.kind == "success"
     if not staged or first(values, "after") == "new":
-        return fragment(ctx, NEW_BODY, notice, stage_changed=staged, **_new_context(ctx))
-    response = fragment(ctx, BODY, notice, stage_changed=True, **_context(ctx))
+        return fragment(ctx, NEW_BODY, notice, stage_changed=staged, toast=as_toast(notice), **_new_context(ctx))
+    response = fragment(ctx, BODY, notice, stage_changed=True, toast=True, **_context(ctx))
     response.headers["HX-Push-Url"] = LIST_URL
     return response
 
@@ -184,7 +190,7 @@ def quota(ctx: Ctx, values: FormValues) -> HTMLResponse:
         stage_value(ctx, logical_key(KEY_MAILBOX_QUOTA, address), 0 if limit is None else limit)
         return f"The quota for {address} is staged."
 
-    return _answer(ctx, work, "Staged")
+    return _answer(ctx, work, "Staged", "quota_mib")
 
 
 @router.post("/mailboxes/password")
@@ -195,7 +201,7 @@ def password(ctx: Ctx, values: FormValues) -> HTMLResponse:
         stage_secret(ctx, address, raw_value(values, "password"))
         return f"The password change for {address} is staged; the password is never displayed."
 
-    return _answer(ctx, work, "Staged")
+    return _answer(ctx, work, "Staged", "password")
 
 
 @router.post("/mailboxes/remove")
@@ -210,4 +216,4 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
         stage_value(ctx, logical_key(KEY_MAILBOX_EXISTS, address), False)
         return f"Removal of mailbox {address} is staged; review and apply determine what happens to its mail data."
 
-    return _answer(ctx, work, "Staged")
+    return _answer(ctx, work, "Staged", "confirm_address")

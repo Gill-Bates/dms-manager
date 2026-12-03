@@ -13,20 +13,12 @@ from typing import Any
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
-from app.schemas.capabilities import Capability
+from app.web.setting_labels import ANTISPAM_SETTINGS
 from app.web.support import Ctx, FormValues, attempt, first, fragment, open_items, page, read_view, stage_value
 
 router = APIRouter()
 BODY = "web/antispam_body.html"
 RSPAMD = "rspamd"
-SETTINGS = (
-    ("spam.greylisting.enabled", "Greylisting", "Rspamd temporarily defers unknown senders."),
-    (
-        "spam.learning.auto.enabled",
-        "Automatic learning",
-        "Training any mailbox affects the shared learning database. Enable this only after testing.",
-    ),
-)
 
 
 def _rspamd_state(ctx: Ctx) -> str:
@@ -41,7 +33,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     staged = open_items(ctx)
     availability = {s.key: s for s in ctx.services.setting_statuses(ctx.actor)} if ctx.access.view else {}
     settings = []
-    for key, label, hint in SETTINGS:
+    for key, label, hint in ANTISPAM_SETTINGS:
         states = ctx.services.staging.setting_states(ctx.actor, key) if ctx.access.view else []
         item = staged.get(key)
         settings.append(
@@ -61,7 +53,6 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     context["statistics"] = stats
     context["stats_problem"] = problem
     context["filter_problem"] = read_view(lambda: ctx.services.views.filter_rules(ctx.actor))[1]
-    context["training"] = ctx.services.views.capability_status(Capability.SPAM_TRAINING) if ctx.access.view else None
     return context
 
 
@@ -73,7 +64,7 @@ def show(ctx: Ctx) -> HTMLResponse:
 @router.post("/antispam/settings")
 def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
     key = first(values, "key")
-    allowed = {item[0] for item in SETTINGS}
+    allowed = {item[0] for item in ANTISPAM_SETTINGS}
 
     def work() -> str:
         if key not in allowed:
@@ -83,4 +74,4 @@ def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
         return f"Setting {key} is staged; DMS remains unchanged until apply."
 
     notice = attempt(work, "Staged")
-    return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", **_context(ctx))
+    return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=True, **_context(ctx))

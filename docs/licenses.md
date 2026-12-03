@@ -15,20 +15,25 @@ These are the licenses of the Python packages in the runtime image, taken from t
 
 | Package | Version | License | Purpose |
 | --- | --- | --- | --- |
-| FastAPI | 0.165.0 | MIT | HTTP routing, validation, OpenAPI |
+| FastAPI | 0.165.1 | MIT | HTTP routing, validation, OpenAPI |
 | Starlette | 1.10.0 | BSD-3-Clause | ASGI toolkit used by FastAPI |
 | Uvicorn | 0.55.0 | BSD-3-Clause | ASGI server |
 | Pydantic, pydantic-core | 2.14.4, 2.50.5 | MIT | Data validation and schemas |
 | Jinja2, MarkupSafe | 3.1.6, 3.0.4 | BSD-3-Clause | Templates with autoescaping |
-| cryptography | 50.0.2 | Apache-2.0 or BSD-3-Clause | AES-256-GCM for backups, TLS certificates |
-| passlib | 1.9.5 | BSD-3-Clause | SHA512-CRYPT password hashes |
+| cryptography | 51.0.0 | Apache-2.0 or BSD-3-Clause | AES-256-GCM for backups, TLS certificates |
+| passlib | 1.9.6 | BSD-3-Clause | SHA512-CRYPT password hashes |
 | dnspython | 2.9.2 | ISC | MX and TXT lookups of the DNS diagnostics |
 | gillbates-logging | 0.10.0 | MIT | Single-line, sanitized log output |
 | gillbates-shutdown-handler | 0.10.0 | MIT | Clean shutdown on `SIGINT` and `SIGTERM` |
+| gillbates-geoip | 0.10.0 | MIT | Local GeoLite2 country and ASN lookups and database updates |
+| gillbates-country-flags | 0.1.0 | MIT | Bundled country flag SVGs |
+| geoip2 | 5.4.0 | Apache-2.0 | GeoLite2 database lookup API |
+| maxminddb | 3.3.0 | Apache-2.0 | Local MaxMind database reader |
 
-Transitive dependencies are `annotated-doc`, `annotated-types`, `anyio`, `cffi`, `click`, `h11`, `idna`,
-`opentelemetry-api`, `pycparser`, `typing_extensions` and `typing-inspection`. Run `uv run --no-sync python
-tools/list_licenses.py` for their licenses.
+Other transitive dependencies are `aiohappyeyeballs`, `aiohttp`, `aiosignal`, `annotated-doc`, `annotated-types`,
+`anyio`, `attrs`, `certifi`, `cffi`, `charset-normalizer`, `click`, `frozenlist`, `h11`, `idna`, `multidict`,
+`opentelemetry-api`, `propcache`, `pycparser`, `requests`, `typing_extensions`, `typing-inspection`, `urllib3` and
+`yarl`. Run `uv run --no-sync python tools/list_licenses.py` for their licenses.
 
 ## Frontend libraries and fonts
 
@@ -43,7 +48,12 @@ The web interface serves these files from `app/static/vendor/`; nothing loads fr
 | GridStack | 14.0.0 | MIT |
 | Swagger UI | 5.36.0 | Apache-2.0 |
 | Material Icons | 1.13.14 | Apache-2.0 |
-| IBM Plex Sans, Inter, Plus Jakarta Sans, JetBrains Mono (Latin subsets, `@fontsource`) | 5.3.0 | OFL-1.1 |
+| IBM Plex Sans, JetBrains Mono (Latin subsets, `@fontsource`) | 5.3.0 | OFL-1.1 |
+
+Country flags come from flag-icons 7.3.2 (MIT), bundled by `gillbates-country-flags`. Its installed package includes
+the upstream license notice. The GeoLite2 databases contain GeoLite2 data created by MaxMind, available from
+[MaxMind](https://www.maxmind.com/); the manager downloads them through the P3TERX mirror. See
+[IP geolocation](features/ip-geolocation.md) for lookup and download behavior.
 
 ## Documentation site
 

@@ -16,6 +16,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+from app.api.csp_report import MAX_REPORT_BYTES
 from app.auth.cookies import SESSION_COOKIE
 from app.main import ALLOWED_ORIGINS_ENV, MAX_BODY_ENV, TRUSTED_PROXIES_ENV, create_app
 from app.middleware import rate_limit
@@ -539,6 +540,10 @@ def test_the_report_endpoint_refuses_other_content_and_large_bodies(client: Test
     assert client.post("/csp-report", content=b"not json", headers=as_json).status_code == HTTPStatus.BAD_REQUEST
     big = b"[" + b"0," * 20000 + b"0]"
     assert client.post("/csp-report", content=big, headers=as_json).status_code == HTTPStatus.CONTENT_TOO_LARGE
+    at_limit = b"[" + b" " * (MAX_REPORT_BYTES - 2) + b"]"
+    assert client.post("/csp-report", content=at_limit, headers=as_json).status_code == HTTPStatus.NO_CONTENT
+    over = at_limit + b" "
+    assert client.post("/csp-report", content=over, headers=as_json).status_code == HTTPStatus.CONTENT_TOO_LARGE
 
 
 @pytest.mark.parametrize(

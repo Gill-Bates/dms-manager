@@ -21,6 +21,9 @@ const FIGURES = { total: "12", deferred: "7", active: "3", hold: "2" };
 const NAMES = { total: "Waiting messages", deferred: "Deferred", active: "Active", hold: "Hold" };
 const STALE_AGE = 300;
 
+// The server observes DMS every 10 seconds and pushes a change over the event stream.
+const PUSH_TIMEOUT = 25_000;
+
 async function setQueue(request, query) {
 	const answer = await request.post(`${CONTROL_URL}/external/queue?${query}`);
 	expect(answer.ok()).toBe(true);
@@ -43,43 +46,41 @@ test("a known queue shows every figure with its description and the time of the 
 		await expect(figure(page, name).locator("[data-queue-value]")).toHaveText(value);
 		await expect(figure(page, name).locator(".queue-figure-note")).not.toBeEmpty();
 	}
-	await expect(page.locator(`${PAGE} [data-queue-measured]`)).toContainText(/Last successful measurement: \S+/);
-	await expect(page.locator(`${PAGE} [data-queue-summary]`)).toContainText("Messages are waiting for delivery");
+	await expect(page.locator(`${PAGE} [data-queue-badge]`)).toHaveText("Messages waiting");
+	await expect(page.locator(`${PAGE} [data-queue-summary], ${PAGE} [data-queue-measured]`)).toHaveCount(0);
 });
 
 test("0, Unknown, Unsupported and an outdated reading are four different presentations", async ({ page, request }) => {
-	const summary = page.locator(`${PAGE} [data-queue-summary]`);
+	const badge = page.locator(`${PAGE} [data-queue-badge]`);
 	const total = figure(page, "total").locator("[data-queue-value]");
 	await setQueue(request, "counts=0,0,0,0");
 	await page.goto("/ui/queue");
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "zero");
 	await expect(total).toHaveText("0");
-	await expect(summary).toContainText("Queue empty");
-	await expect(page.locator(`${PAGE} [data-queue-measured]`)).toContainText("Last successful measurement:");
+	await expect(badge).toHaveCount(0);
 
 	await setQueue(request, "mode=unreadable");
 	await page.reload();
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "unknown");
 	await expect(total).toHaveText("Unknown");
 	await expect(total).not.toHaveText("0");
-	await expect(summary).toContainText("could not be read");
-	await expect(page.locator(`${PAGE} [data-queue-measured]`)).toContainText("Last successful measurement:");
+	await expect(badge).toHaveText("Unknown");
 
 	await setQueue(request, "mode=unsupported");
 	await page.reload();
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "unsupported");
 	await expect(total).toHaveText("Unsupported");
-	await expect(summary).toContainText("not supported");
+	await expect(badge).toHaveText("Not supported");
 
 	await setQueue(request, `counts=${COUNTS}&age=${STALE_AGE}`);
 	await page.reload();
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "stale");
 	await expect(pageState(page)).toHaveAttribute("data-queue-stale", "true");
 	await expect(total).toHaveText(FIGURES.total);
-	await expect(summary).toContainText("Outdated");
+	await expect(badge).toHaveText("Outdated");
 });
 
-test("an unreadable queue after a good reading keeps the last measurement time and shows no count", async ({ page, request }) => {
+test("an unreadable queue after a good reading shows no count", async ({ page, request }) => {
 	await setQueue(request, `counts=${COUNTS}`);
 	await page.goto("/ui/queue");
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "known");
@@ -87,7 +88,7 @@ test("an unreadable queue after a good reading keeps the last measurement time a
 	await page.reload();
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "unknown");
 	await expect(figure(page, "deferred").locator("[data-queue-value]")).toHaveText("Unknown");
-	await expect(page.locator(`${PAGE} [data-queue-measured]`)).toContainText(/Last successful measurement: \S+/);
+	await expect(page.locator(`${PAGE} [data-queue-badge]`)).toHaveText("Unknown");
 });
 
 test("the page offers no way to change the queue", async ({ page, request }) => {
@@ -102,29 +103,39 @@ test("the page offers no way to change the queue", async ({ page, request }) => 
 	expect([403, 404, 405]).toContain(response.status());
 });
 
-test("the figures refresh every 30 seconds without a reload", async ({ page, request }) => {
+test("the figures follow a queue change pushed by the server without a reload", async ({ page, request }) => {
 	await setQueue(request, "counts=0,0,0,0");
-	await page.clock.install();
 	await page.goto("/ui/queue");
-	await expect(page.locator(LIVE)).toHaveAttribute("data-queue-refresh-seconds", "30");
+	await expect(page.locator(LIVE)).not.toHaveAttribute("hx-trigger", /every/);
 	await expect(figure(page, "total").locator("[data-queue-value]")).toHaveText("0");
 	await setQueue(request, `counts=${COUNTS}`);
-	const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/queue" && response.request().method() === "GET");
-	await page.clock.fastForward(31_000);
-	await refreshed;
-	await expect(figure(page, "total").locator("[data-queue-value]")).toHaveText(FIGURES.total);
+	await expect(figure(page, "total").locator("[data-queue-value]")).toHaveText(FIGURES.total, { timeout: PUSH_TIMEOUT });
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "known");
+});
+
+test("only queue state changes are announced, not every refreshed count", async ({ page, request }) => {
+	await setQueue(request, "counts=0,0,0,0");
+	await page.goto("/ui/queue");
+	const announcement = page.locator(`${PAGE} [data-queue-announcement]`);
+	await expect(announcement).toContainText("Queue empty");
+
+	await setQueue(request, `counts=${COUNTS}`);
+	await expect(announcement).toContainText("Messages waiting", { timeout: PUSH_TIMEOUT });
+
+	await setQueue(request, "counts=8,4,3,1");
+	await expect(figure(page, "total").locator("[data-queue-value]")).toHaveText("8", { timeout: PUSH_TIMEOUT });
+	await expect(announcement).toContainText("Messages waiting");
 });
 
 test.describe("dashboard mail-flow card", () => {
 	const card = (page) => page.locator(CARD);
 	const queued = (page) => overviewValue(page, "mail-flow", "Queued");
-	const deferred = (page) => overviewValue(page, "mail-flow", "Deferred");
+	const deferred = (page) => card(page).locator(".ui-metric-note").filter({ hasText: /^Deferred:/ });
 	test("shows the total and the deferred count with the quality of the reading", async ({ page, request }) => {
 		await setQueue(request, `counts=${COUNTS}`);
 		await page.goto("/ui/dashboard");
 		await expect(queued(page)).toHaveText(FIGURES.total);
-		await expect(deferred(page)).toHaveText(FIGURES.deferred);
+		await expect(deferred(page)).toHaveText(`Deferred: ${FIGURES.deferred}`);
 		await expect(card(page)).not.toHaveAttribute("data-quality", /^(stale|unknown)$/);
 		await expect(page.locator(`${CARD} a[href="/ui/queue"]`)).toBeVisible();
 	});
@@ -132,21 +143,28 @@ test.describe("dashboard mail-flow card", () => {
 		await setQueue(request, "counts=0,0,0,0");
 		await page.goto("/ui/dashboard");
 		await expect(queued(page)).toHaveText("0");
-		await expect(deferred(page)).toHaveText("0");
+		await expect(deferred(page)).toHaveCount(0);
 		await setQueue(request, "mode=unreadable");
 		await page.reload();
 		await expect(card(page)).toHaveAttribute("data-quality", "unknown");
 		await expect(queued(page)).toHaveText("Unknown");
-		await expect(page.locator('[data-gap="queue"]')).toBeVisible();
+		await expect(deferred(page)).toHaveCount(0);
+		await card(page).getByRole("link", { name: /Mail flow/ }).click();
+		await expect(pageState(page)).toHaveAttribute("data-queue-state", "unknown");
+		await expect(figure(page, "deferred").locator("[data-queue-value]")).toHaveText("Unknown");
 		await setQueue(request, "mode=unsupported");
-		await page.reload();
+		await page.goto("/ui/dashboard");
 		await expect(card(page)).toHaveAttribute("data-quality", "unknown");
 		await expect(queued(page)).toHaveText("Unknown");
 		await setQueue(request, `counts=${COUNTS}&age=${STALE_AGE}`);
 		await page.reload();
 		await expect(card(page)).toHaveAttribute("data-quality", "stale");
 		await expect(queued(page)).toHaveText(FIGURES.total);
-		await expect(card(page).locator("[data-quality-label]")).not.toBeEmpty();
+		await expect(deferred(page)).toHaveText(`Deferred: ${FIGURES.deferred}`);
+		await card(page).getByRole("link", { name: /Mail flow/ }).click();
+		await expect(pageState(page)).toHaveAttribute("data-queue-state", "stale");
+		await expect(page.locator(`${PAGE} [data-queue-badge]`)).toHaveText("Outdated");
+		await expect(figure(page, "total").locator("[data-queue-value]")).toHaveText(FIGURES.total);
 	});
 });
 test("the page is readable in the light and the dark theme", async ({ page, request }) => {

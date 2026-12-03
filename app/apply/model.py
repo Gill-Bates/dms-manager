@@ -246,7 +246,7 @@ class AwaitingView(ModelBase):
 
 
 class RestoreResult(ModelBase):
-    """The Change_Set staged from a Konfigurations_Snapshot and what could not be staged (Requirement 14.8)."""
+    """The Change_Set staged from a Configuration_Snapshot and what could not be staged (Requirement 14.8)."""
 
     change_set: ChangeSetView
     not_restorable: list[str]

@@ -69,7 +69,7 @@ def setting_status(definition: SettingDefinition, detection: DetectionResult, *,
     for capability in needed:
         outcome = detection.capabilities.get(capability)
         if outcome is None or outcome.state is Availability.UNKNOWN:
-            candidate = (SettingAvailability.UNKNOWN, f"Capability {capability.value} is unknown")
+            candidate = (SettingAvailability.UNKNOWN, f"capability {capability.value} is unknown")
         elif outcome.state is Availability.UNAVAILABLE:
             candidate = (SettingAvailability.UNSUPPORTED, f"capability {capability.value} is not available")
         elif simulated:

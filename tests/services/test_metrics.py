@@ -215,9 +215,9 @@ def test_timeseries_json_carries_timestamps_values_gap_flags_and_the_simulation_
     assert json.loads(json.dumps(payload)) == payload
     assert payload["simulated"] is True
     assert payload["sources"] == ["simulated"]
-    point = next(point for point in payload["points"] if point["ts"] == START.isoformat())
+    point = next(point for point in payload["points"] if point["ts"] == "2026-11-26T10:00:00Z")
     assert point == {
-        "ts": START.isoformat(),
+        "ts": "2026-11-26T10:00:00Z",
         "value": 12,
         "gap": False,
         "partial": None,

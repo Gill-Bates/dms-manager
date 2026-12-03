@@ -9,9 +9,12 @@
 from __future__ import annotations
 
 import socket
+import ssl
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,9 +29,10 @@ from app.adapters.base import (
     OperationExecutor,
     TechnicalError,
 )
-from app.adapters.contract import OperationStatus, Role, VersionResult
+from app.adapters.contract import OperationStatus, Role, ServiceObservation, ServiceRole, VersionResult
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
-from app.adapters.v17 import MANAGED_FILES, SECRET_FILES, DmsAdapterV17, TcpServiceProbe
+from app.adapters.v17 import MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile, service_probe
+from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources
 from app.adapters.version_declaration import (
     PENDING_REASON,
@@ -41,6 +45,7 @@ from app.config.volume import ManagedVolume
 from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, ConfigSnapshotRepository
+from app.provisioning.tls import generate_self_signed
 from app.schemas.capabilities import Capability
 from app.schemas.domain import ObservationState
 from app.security.crypto import KeyRing
@@ -276,6 +281,9 @@ def test_without_a_confirmed_supported_version_writing_is_locked_and_the_file_pa
     blocked = _call(adapter, "list-mailboxes")
     assert blocked.status is OperationStatus.FAILED
     assert blocked.data is None
+    assert blocked.message == adapter.version_lock_reason()
+    assert blocked.technical_error == "version_unconfirmed"
+    assert blocked.technical_detail == adapter.version_lock_state()
     states = {o.capability: o.state for o in adapter.detect_capabilities()}
     assert states[Capability.MAILBOX_MANAGEMENT] is Availability.UNKNOWN
 
@@ -324,20 +332,292 @@ def test_a_broken_file_is_reported_not_rewritten(root: Path) -> None:
     assert (root / "postfix-accounts.cf").read_text() == "not an account line\n"
 
 
-def test_service_status_is_unknown_without_a_probe_and_only_active_where_the_port_answers(root: Path) -> None:
-    states = {s.service: s.state for s in _ok(_adapter(root), "read-service-status")}
-    assert set(states.values()) == {"unknown"}
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    listener.listen()
+SHORT = 0.4
+CHECKED_AT = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+
+
+@contextmanager
+def _listener(serve: Callable[[socket.socket], None], tls: ssl.SSLContext | None = None) -> Iterator[int]:
+    """A one-connection TCP server on a free local port; ``serve`` talks to the accepted (optionally TLS) socket."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    server.settimeout(5)
+
+    def run() -> None:
+        try:
+            connection, _ = server.accept()
+            with connection:
+                connection.settimeout(5)
+                serve(tls.wrap_socket(connection, server_side=True) if tls else connection)
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
     try:
-        probe = TcpServiceProbe("127.0.0.1")
-        assert probe() == {} or probe() == {"imap": "active"}
+        yield server.getsockname()[1]
     finally:
-        listener.close()
-    active = _ok(_adapter(root, probe=lambda: {"imap": "active"}), "read-service-status")
-    assert {s.service: s.state for s in active}["imap"] == "active"
-    assert {s.service: s.state for s in active}["rspamd"] == "unknown"
+        server.close()
+        thread.join(5)
+
+
+def _smtp_server(greeting: bytes, ehlo: bytes = b"250-mail\r\n250 STARTTLS\r\n") -> Callable[[socket.socket], None]:
+    def serve(connection: socket.socket) -> None:
+        connection.sendall(greeting)
+        buffer = b""
+        while b"\r\n" not in buffer:
+            chunk = connection.recv(256)
+            if not chunk:
+                return
+            buffer += chunk
+        connection.sendall(ehlo)
+        connection.recv(256)
+
+    return serve
+
+
+def _closed_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_smtp_is_active_only_after_the_greeting_and_ehlo() -> None:
+    with _listener(_smtp_server(b"220 mail ESMTP\r\n")) as port:
+        assert service_probe.check_smtp("127.0.0.1", port=port, timeout=2) == ("active", "220 greeting and EHLO 250")
+
+
+def test_a_refused_connection_is_proof_of_an_outage_and_an_unanswered_one_is_not() -> None:
+    assert service_probe.check_submission("127.0.0.1", port=_closed_port(), timeout=1) == (
+        "inactive",
+        "Connection refused",
+    )
+    with _listener(lambda _connection: time.sleep(SHORT * 3)) as port:
+        state, detail = service_probe.check_smtp("127.0.0.1", port=port, timeout=SHORT)
+    assert state == "unknown"
+    assert detail.startswith("No answer within")
+
+
+def test_a_refusing_greeting_is_unknown_not_inactive() -> None:
+    with _listener(_smtp_server(b"554 go away\r\n")) as port:
+        assert service_probe.check_smtp("127.0.0.1", port=port, timeout=2) == ("unknown", "Greeting 554")
+
+
+def _submission_server(context: ssl.SSLContext, *, advertise: bool) -> Callable[[socket.socket], None]:
+    def serve(connection: socket.socket) -> None:
+        connection.sendall(b"220 mail\r\n")
+        connection.recv(256)
+        connection.sendall(b"250-mail\r\n250 STARTTLS\r\n" if advertise else b"250 mail\r\n")
+        if not advertise or connection.recv(256) == b"":
+            return
+        connection.sendall(b"220 go ahead\r\n")
+        with context.wrap_socket(connection, server_side=True) as secured:
+            secured.recv(256)
+            secured.sendall(b"250 mail\r\n")
+            secured.recv(256)
+
+    return serve
+
+
+def test_submission_needs_a_starttls_handshake(tmp_path: Path) -> None:
+    context = _tls_context(tmp_path)
+    with _listener(_submission_server(context, advertise=True)) as port:
+        state, detail = service_probe.check_submission("127.0.0.1", port=port, timeout=3)
+    assert (state, detail) == ("active", "220 greeting, EHLO 250 and STARTTLS handshake")
+    with _listener(_submission_server(context, advertise=False)) as port:
+        assert service_probe.check_submission("127.0.0.1", port=port, timeout=2) == (
+            "unknown",
+            "STARTTLS not advertised",
+        )
+
+
+def test_a_failing_ehlo_is_unknown() -> None:
+    with _listener(_smtp_server(b"220 mail\r\n", b"502 no\r\n")) as port:
+        assert service_probe.check_smtp("127.0.0.1", port=port, timeout=2) == ("unknown", "EHLO answered 502")
+
+
+def _tls_context(tmp_path: Path) -> ssl.SSLContext:
+    certificate, key = generate_self_signed("mail.example.test")
+    (tmp_path / "cert.pem").write_bytes(certificate)
+    (tmp_path / "key.pem").write_bytes(key)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tmp_path / "cert.pem", tmp_path / "key.pem")
+    return context
+
+
+def _imap_server(welcome: bytes) -> Callable[[socket.socket], None]:
+    def serve(connection: socket.socket) -> None:
+        connection.sendall(welcome)
+        for answer in (b"* CAPABILITY IMAP4rev1\r\n", b"* BYE\r\n"):
+            command = connection.recv(256)
+            if not command:
+                return
+            connection.sendall(answer + command.split()[0] + b" OK done\r\n")
+
+    return serve
+
+
+def test_imaps_is_active_after_a_tls_session_and_an_ok_welcome(tmp_path: Path) -> None:
+    with _listener(_imap_server(b"* OK [CAPABILITY IMAP4rev1] Dovecot ready.\r\n"), _tls_context(tmp_path)) as port:
+        assert service_probe.check_imaps("127.0.0.1", port=port, timeout=2) == (
+            "active",
+            "TLS session and IMAP welcome",
+        )
+
+
+def test_imaps_without_a_usable_welcome_or_tls_is_unknown_and_a_closed_port_is_inactive(tmp_path: Path) -> None:
+    with _listener(_imap_server(b"* NO later\r\n"), _tls_context(tmp_path)) as port:
+        assert service_probe.check_imaps("127.0.0.1", port=port, timeout=2)[0] == "unknown"
+    with _listener(lambda connection: connection.sendall(b"* OK plain\r\n")) as port:
+        assert service_probe.check_imaps("127.0.0.1", port=port, timeout=2)[0] == "unknown"
+    assert service_probe.check_imaps("127.0.0.1", port=_closed_port(), timeout=1)[0] == "inactive"
+
+
+def _http_answer(status: bytes, body: bytes) -> Callable[[socket.socket], None]:
+    def serve(connection: socket.socket) -> None:
+        connection.recv(1024)
+        head = b"HTTP/1.1 " + status + b"\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n"
+        connection.sendall(head + body)
+
+    return serve
+
+
+def test_rspamd_is_active_on_a_pong_and_unknown_on_any_other_answer() -> None:
+    with _listener(_http_answer(b"200 OK", b"pong\r\n")) as port:
+        assert service_probe.check_rspamd_ping("127.0.0.1", port, timeout=2)[0] == "active"
+    with _listener(_http_answer(b"200 OK", b"<html>")) as port:
+        assert service_probe.check_rspamd_ping("127.0.0.1", port, timeout=2)[0] == "unknown"
+    with _listener(_http_answer(b"503 Unavailable", b"")) as port:
+        assert service_probe.check_rspamd_ping("127.0.0.1", port, timeout=2)[0] == "unknown"
+    assert service_probe.check_rspamd_ping("127.0.0.1", _closed_port(), timeout=1)[0] == "inactive"
+
+
+def _profile(root: Path, **values: str) -> StartProfile:
+    (root / "start").mkdir(exist_ok=True)
+    for name, value in values.items():
+        (root / "start" / name).write_text(value)
+    return StartProfile(root)
+
+
+def test_the_start_profile_reads_switches_and_rejects_unsafe_files(root: Path) -> None:
+    profile = _profile(root, ENABLE_RSPAMD="1", ENABLE_CLAMAV="0", ENABLE_AMAVIS="maybe", ENABLE_POP3="1" * 64)
+    (root / "outside").write_text("1")
+    (root / "start" / "ENABLE_FETCHMAIL").symlink_to(root / "outside")
+    (root / "start" / "ENABLE_GETMAIL").mkdir()
+    assert profile.enabled("ENABLE_RSPAMD") is True
+    assert profile.enabled("ENABLE_CLAMAV") is False
+    for variable in ("ENABLE_AMAVIS", "ENABLE_POP3", "ENABLE_FETCHMAIL", "ENABLE_GETMAIL", "ENABLE_MISSING"):
+        assert profile.enabled(variable) is None
+
+
+def test_the_mail_probe_checks_the_core_services_and_rspamd_only_when_the_profile_enables_it(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called: list[str] = []
+
+    def fake(name: str) -> Callable[..., tuple[str, str]]:
+        def check(*_args: Any, **_kwargs: Any) -> tuple[str, str]:
+            called.append(name)
+            return "active", name
+
+        return check
+
+    for name, function in {
+        "smtp": "check_smtp",
+        "submission": "check_submission",
+        "imap": "check_imaps",
+        "rspamd": "check_rspamd_ping",
+    }.items():
+        monkeypatch.setattr(service_probe, function, fake(name))
+    probe = MailServiceProbe("h", _profile(root), rspamd=("h", 1), clock=lambda: CHECKED_AT)
+    assert set(probe()) == {"smtp", "submission", "imap"}
+    assert probe()["smtp"] == ServiceCheck("active", CHECKED_AT, "smtp")
+    enabled = MailServiceProbe("h", _profile(root, ENABLE_RSPAMD="1"), rspamd=("h", 1))
+    assert set(enabled()) == {"smtp", "submission", "imap", "rspamd"}
+    switched_off = MailServiceProbe("h", _profile(root, ENABLE_RSPAMD="0", ENABLE_IMAP="0"), rspamd=("h", 1))
+    assert set(switched_off()) == {"smtp", "submission"}
+
+
+def _states(adapter: DmsAdapterV17) -> dict[str, Any]:
+    return {s.service: s for s in _ok(adapter, "read-service-status")}
+
+
+def _profiled(root: Path, probe: Any = None, **values: str) -> DmsAdapterV17:
+    return _adapter(root, probe=probe, sources=V17Sources(profile=_profile(root, **values)))
+
+
+def test_service_status_without_a_probe_is_not_observable_and_never_active(root: Path) -> None:
+    states = _states(_adapter(root))
+    assert list(states)[:3] == ["smtp", "submission", "rspamd"]
+    assert {s.state for s in states.values()} == {"unknown"}
+    assert {s.observation for s in states.values()} == {ServiceObservation.NOT_OBSERVABLE}
+    assert states["smtp"].role is ServiceRole.CORE
+    assert states["rspamd"].role is ServiceRole.MONITORED
+    assert states["opendkim"].role is ServiceRole.OTHER
+
+
+def test_service_status_reports_checked_disabled_and_not_observable_services_apart(root: Path) -> None:
+    checks = {
+        "smtp": ServiceCheck("active", CHECKED_AT, "220 greeting and EHLO 250"),
+        "submission": ServiceCheck("inactive", CHECKED_AT, "Connection refused"),
+        "imap": ServiceCheck("unknown", CHECKED_AT, "No answer within 5 s"),
+        "rspamd": ServiceCheck("active", CHECKED_AT, "Ping answered"),
+    }
+    states = _states(_profiled(root, lambda: checks, ENABLE_RSPAMD="1", ENABLE_CLAMAV="0"))
+    assert (states["smtp"].state, states["smtp"].observation) == ("active", ServiceObservation.CHECKED)
+    assert states["smtp"].checked_at == CHECKED_AT
+    assert (states["submission"].state, states["submission"].observation) == ("inactive", ServiceObservation.CHECKED)
+    assert (states["imap"].state, states["imap"].observation) == ("unknown", ServiceObservation.UNAVAILABLE)
+    assert states["rspamd"].state == "active"
+    assert states["clamav"].observation is ServiceObservation.DISABLED
+    assert states["opendkim"].observation is ServiceObservation.NOT_OBSERVABLE
+    assert states["opendkim"].state == "unknown"
+
+
+def test_a_service_before_its_first_check_is_unavailable_and_says_so(root: Path) -> None:
+    states = _states(_profiled(root, CachedServiceProbe(dict), ENABLE_RSPAMD="1"))
+    assert states["smtp"].observation is ServiceObservation.UNAVAILABLE
+    assert states["smtp"].detail == "Not checked yet"
+    assert states["smtp"].checked_at is None
+    assert states["opendkim"].observation is ServiceObservation.NOT_OBSERVABLE
+
+
+def test_a_failing_probe_after_a_success_is_unavailable_not_the_older_active(root: Path) -> None:
+    outcomes: list[Any] = [{"smtp": ServiceCheck("active", CHECKED_AT, "ok")}, OSError("probe broke")]
+
+    def load() -> Any:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    probe = CachedServiceProbe(load, ttl=3600)
+    adapter = _profiled(root, probe)
+    probe.refresh()
+    assert _states(adapter)["smtp"].state == "active"
+    with pytest.raises(OSError, match="probe broke"):
+        probe.refresh()
+    failed = _states(adapter)["smtp"]
+    assert (failed.state, failed.observation) == ("unknown", ServiceObservation.UNAVAILABLE)
+    assert failed.detail == "The service check could not run"
+
+
+def test_rspamd_without_a_readable_profile_is_unavailable_and_not_probed(root: Path) -> None:
+    checks = {"rspamd": ServiceCheck("active", CHECKED_AT, "Ping answered")}
+    states = _states(_adapter(root, probe=lambda: checks))
+    assert states["rspamd"].state == "unknown"
+    assert states["rspamd"].observation is ServiceObservation.UNAVAILABLE
+    assert states["rspamd"].detail == "The service profile could not be read"
+
+
+def test_only_unimplemented_capabilities_are_unsupported_whatever_the_sources_are(root: Path) -> None:
+    expected = {Capability.QUOTA_USAGE, Capability.SPAM_TRAINING, Capability.MAIL_QUEUE_WRITE, Capability.RSPAMD}
+    assert _adapter(root).unsupported_capabilities() == expected
+    wired = _adapter(root, sources=V17Sources(rspamd=object(), logs=object(), queue=object()))  # type: ignore[arg-type]
+    assert wired.unsupported_capabilities() == expected
+    assert Capability.SPAM_STATISTICS not in expected
+    assert Capability.LOG_ACCESS not in expected
 
 
 def test_a_granted_write_snapshots_the_previous_content_under_the_change_set_of_its_grant(
@@ -476,7 +756,6 @@ def test_writing_stays_locked_until_the_background_version_check_confirmed_the_d
 
 
 def test_page_reads_trigger_no_network_probe_until_a_fresh_check_is_asked_for(tmp_path: Path) -> None:
-
     counts = {"version": 0, "service": 0, "rspamd": 0}
 
     def version_probe() -> ProbeReadings:

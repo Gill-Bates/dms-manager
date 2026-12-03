@@ -222,7 +222,7 @@ class CompatibilityService:
         elif status is CompatibilityStatus.VERSION_UNKNOWN:
             reasons.append("target version missing")
         if evidence is not Evidence.PROVEN:
-            reasons.append(f"Nachweis: {evidence.value}")
+            reasons.append(f"evidence: {evidence.value}")
         reasons += restrictions
         reasons += [f"not verified: {part}" for part in unverified_parts]
         return reasons

@@ -15,9 +15,11 @@ from __future__ import annotations
 import re
 import secrets
 import socket
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from app.adapters import net_connect
 from app.adapters.imap_login import ImapLoginConfig, ImapLoginVerifier
 from app.provisioning.tls import CERT_FILE
 from app.services.onboarding_verification import DeploymentObservation, ProbeTarget
@@ -62,6 +64,24 @@ def _running(smtp: bool | None, imap: bool | None) -> bool | None:
     return False if smtp is False and imap is False else None
 
 
+def _read_greeting(raw: socket.socket, timeout: float) -> bytes:
+    """Read until the final (non-"220-") line, EOF, the size limit or the total deadline; TCP may fragment."""
+    deadline = time.monotonic() + timeout
+    data = b""
+    while len(data) < _GREETING_LIMIT:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        raw.settimeout(remaining)
+        chunk = raw.recv(_GREETING_LIMIT - len(data))
+        if not chunk:
+            break
+        data += chunk
+        if any(not line.startswith(b"220-") for line in data.split(b"\n")[:-1]):
+            break
+    return data
+
+
 class SocketDeploymentProbe:
     def __init__(
         self,
@@ -100,18 +120,22 @@ class SocketDeploymentProbe:
         """
         try:
             address = (self._endpoints.host, self._endpoints.smtp_port)
-            with socket.create_connection(address, self._endpoints.timeout) as raw:
-                raw.settimeout(self._endpoints.timeout)
-                line = raw.recv(_GREETING_LIMIT).decode("ascii", "replace").strip()
+            with net_connect.create_connection(address, self._endpoints.timeout) as raw:
+                data = _read_greeting(raw, self._endpoints.timeout)
         except TimeoutError:
             return None, None
         except OSError:
             return None, False
-        first = line.splitlines()[0] if line else ""
-        final = _FINAL_GREETING.match(first)
-        if final:
-            return final.group(1).lower(), True
-        return (None, True) if first.startswith("220-") else (None, False)
+        lines = data.decode("ascii", "replace").splitlines(keepends=True)
+        # A line without its terminator is cut off by EOF or the size limit and proves nothing.
+        lines = [line.strip() for line in lines if line.endswith("\n")]
+        if not lines:
+            return None, None
+        final = next((line for line in lines if not line.startswith("220-")), None)
+        if final is None:
+            return None, True
+        match = _FINAL_GREETING.match(final)
+        return (match.group(1).lower(), True) if match else (None, False)
 
     def _certificate(self, port: int, mode: TlsMode, timeout: float) -> tuple[CertificateInfo | None, bool | None]:
         try:

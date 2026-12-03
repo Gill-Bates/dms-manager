@@ -1,6 +1,20 @@
 {% import "components/ui.html" as ui %}
-<div id="view-body" class="view-body onboarding-page">
+<div id="view-body" class="view-body onboarding-page" hx-history="false">
   {{ ui.page_heading("Setup", "Guided first configuration of the mail server. Answer the steps below; the mail server starts when you confirm the summary.") }}
   <noscript><p class="ui-status ui-status-danger">The setup assistant needs JavaScript.</p></noscript>
   {% include "web/onboarding_step.html" %}
+  {% set open_reasons = production_reasons(readiness) %}
+  {% if readiness is not none %}
+  <section class="ui-card ui-card-compact" id="readiness" aria-labelledby="readiness-heading" data-production-readiness>
+    <h3 class="ui-card-title" id="readiness-heading">Production readiness: {% if open_reasons %}{{ open_reasons|length }} open{% else %}no open items{% endif %}</h3>
+    {% if open_reasons %}
+    <ul class="wizard-warning-list" data-readiness-open>
+      {% for reason in open_reasons %}
+      <li data-readiness-code="{{ reason.code }}"><strong>{{ reason.label }}</strong> ({{ "not verified" if reason.status == "unknown" else "failed" }}): {{ reason.text }} {{ reason.next_step }}</li>
+      {% endfor %}
+    </ul>
+    <p class="text-muted">Setup checks and production readiness are separate: passed setup checks do not prove these items.</p>
+    {% endif %}
+  </section>
+  {% endif %}
 </div>

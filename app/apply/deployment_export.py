@@ -35,7 +35,7 @@ from app.settings.registry import (
 DEFAULT_COMPOSE_SERVICE = "mailserver"
 SOURCE_STAGED = "staged_in_change_set"
 SOURCE_DESIRED = "last_approved"
-SOURCE_PROFILE_DEFAULT = "profil_vorgabe"
+SOURCE_PROFILE_DEFAULT = "profile_default"
 SERVICE_PREFIX = "services."
 ENV_TARGET = "env"
 

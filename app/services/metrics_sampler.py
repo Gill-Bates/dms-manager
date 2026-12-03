@@ -6,9 +6,9 @@
 
 """Background sampler for the dashboard time series (design C.12, Requirements 51.1, 51.2, 51.7).
 
-A metric is sampled only while one of its capabilities is proven. In this stage the only source is the
-simulated counter set, so every row carries the source ``simulated``; nothing else is ever written. The
-sampler stores integer counters and timestamps only: no address, subject or content reaches this module.
+A metric is sampled only while one of its capabilities is proven. Rows come from the simulated counter set
+(source ``simulated``) or from real counters a ``SamplerOptions.live`` reader reports with their own source.
+The sampler stores integer counters and timestamps only: no address, subject or content reaches this module.
 """
 
 from __future__ import annotations
@@ -49,6 +49,12 @@ class SamplerOptions:
     purge_every: timedelta = timedelta(hours=1)
     changed: Callable[[], None] = lambda: None
     live: Callable[[], Mapping[str, tuple[str, int | None]]] | None = None
+
+    def __post_init__(self) -> None:
+        # Buckets are whole seconds; a shorter interval would make the bucket step zero.
+        if self.interval < timedelta(seconds=1):
+            message = "the sampling interval must be at least one second"
+            raise ValueError(message)
 
 
 def available_capabilities(observations: Iterable[CapabilityObservation]) -> frozenset[Capability]:
@@ -131,7 +137,8 @@ class MetricsSampler:
         probes = []
         if self._store is None:
             last = self._samples.latest_in(metric, bucket - self._options.retention, bucket - _MICROSECOND)
-            if last is not None:
+            # Counters of different sources are never offset against each other: a changed source is a new base.
+            if last is not None and last["source"] == source:
                 probes.append(Probe(datetime.fromisoformat(last["bucket_ts"]), last["raw_counter"]))
         else:
             earlier = self._store.latest(metric, TIER_RAW, bucket, bucket - self._options.retention)

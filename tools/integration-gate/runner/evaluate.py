@@ -131,7 +131,7 @@ def _finding(key: tuple[str, str | None], results: Sequence[dict]) -> dict | Non
     return {
         "operation": key[0],
         "variant": key[1],
-        "status": result.get("status", "fehlt"),
+        "status": result.get("status", "missing"),
         "evidence": result.get("evidence", Evidence.UNVERIFIED),
         "cause": result.get("cause") or "no proof in the report",
     }

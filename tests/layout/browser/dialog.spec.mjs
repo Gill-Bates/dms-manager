@@ -74,14 +74,15 @@ test("a successful create closes the dialog and updates the pending changes", as
 	await dialog(page).getByRole("button", { name: "Generate" }).click();
 	await dialog(page).locator('button[type="submit"]').click();
 	await expect(dialog(page)).toBeHidden();
-	await expect(page.locator("main .ui-notification-success")).toContainText("postmaster@dialog.example.net");
-	await expect(page.locator("#pending-changes [data-pending-count]")).toHaveAttribute("data-pending-count", "3");
+	await expect(page.locator("[data-toast-status] .ui-notification-success")).toContainText("postmaster@dialog.example.net");
+	await expect(page.locator("main .ui-notification-success")).toHaveCount(0);
+	await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
 	await expect(opener(page)).toBeFocused();
-	await page.goto("/ui/changes");
-	await page.getByRole("link", { name: /^Review change set \d+$/ }).click();
-	await page.getByRole("button", { name: "Discard change set" }).click();
-	await page.locator("#discard-change-set-dialog").getByRole("button", { name: "Discard change set" }).click();
-	await expect(page.locator("#pending-changes [data-pending-count]")).toHaveCount(0);
+	await page.locator("#pending-changes a").click();
+	await expect(page).toHaveURL(/\/ui\/changes$/);
+	await page.locator('[data-dialog-open^="discard-change-set-"]').click();
+	await page.locator('dialog[id^="discard-change-set-"]').getByRole("button", { name: "Remove all" }).click();
+	await expect(page.locator("#pending-changes .notification-badge")).toHaveCount(0);
 });
 test("a confirmation password does not survive closing and reopening the same dialog for the same user", async ({ page }) => {
 	await page.goto("/ui/administration");

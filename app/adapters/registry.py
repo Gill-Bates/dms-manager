@@ -22,9 +22,15 @@ from app.adapters.base import DmsAdapter
 from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
-from app.adapters.v17 import IN_PLACE_FILES, MANAGED_FILES, SECRET_FILES, DmsAdapterV17, TcpServiceProbe
+from app.adapters.v17 import IN_PLACE_FILES, MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile
 from app.adapters.v17.queue import queue_from_environment
-from app.adapters.v17.sources import RspamdController, V17Sources, logs_from_environment, rspamd_from_environment
+from app.adapters.v17.sources import (
+    RspamdController,
+    V17Sources,
+    logs_from_environment,
+    rspamd_endpoint,
+    rspamd_from_environment,
+)
 from app.adapters.v17.start_set import v17_start_settings
 from app.adapters.version_declaration import (
     HOST_ENV,
@@ -102,13 +108,13 @@ def build_real_adapter(
     if not root:
         return None
     declaration = declaration_from_environment(environ)
-    host = environ.get(HOST_ENV, "").strip()
-    attestation = VersionAttestation(declaration, NetworkBehaviourProbe(host) if host else None, background=True)
     spec = real_adapter_spec(declaration.version)
     if spec is None:
         reason = _no_adapter_reason(declaration.version)
         log.warning("no DMS adapter selected: %s", reason)
         return IncompatibleDmsAdapter(reason)
+    host = environ.get(HOST_ENV, "").strip()
+    attestation = VersionAttestation(declaration, NetworkBehaviourProbe(host) if host else None, background=True)
     journal = ConfigSnapshotJournal(snapshots, secret_files=spec.secret_files, keyring=keyring)
     volume = ManagedVolume(Path(root), spec.managed_files, journal=journal, in_place=protected_files(environ, spec))
     problem = volume.layout_problem()
@@ -116,14 +122,17 @@ def build_real_adapter(
         log.error("%s; quota writes are refused: run the dms-prepare job", problem)
     else:
         volume.recover_in_place()
+    profile = StartProfile(Path(root))
+    probe = MailServiceProbe(host, profile, rspamd=rspamd_endpoint(environ, host)) if host else None
     return spec.create(
         volume,
         attestation,
-        CachedServiceProbe(TcpServiceProbe(host)) if host else None,
+        CachedServiceProbe(probe) if probe else None,
         sources=V17Sources(
             _cached(rspamd_from_environment(environ, host or "mailserver")),
             logs_from_environment(environ),
             queue_from_environment(environ),
+            profile,
         ),
     )
 

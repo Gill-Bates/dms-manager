@@ -4,10 +4,11 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""The first-start dialog and the Setup entry replace the readiness banner; the state labels in the pending menu."""
+"""The first-start dialog and the Setup entry replace the readiness banner."""
 
 from __future__ import annotations
 
+import re
 from http import HTTPStatus
 from pathlib import Path
 
@@ -15,15 +16,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.auth.roles import Role
-from app.provisioning.legacy import LEGACY_START_FILE, LegacyFinding
 from app.services.dms_views import DmsUnavailableError
-from app.services.staging import STATUS_AWAITING_EXTERNAL
 from app.web import readiness as web_readiness
-from app.web import support
-from app.web.support import pending_state
 from tests.api.support import ORIGIN, ApiWorld, build_world
 from tests.web.test_onboarding import attach
-from tests.web.test_views import CREDENTIAL, Browser
+from tests.web.test_views import Browser
 
 PAGE = "/ui/domains"
 PROMPT = 'id="setup-prompt"'
@@ -40,7 +37,7 @@ def nav_of(page: str) -> str:
     return page[page.index('<nav class="app-nav"') : page.index("</nav>")]
 
 
-@pytest.mark.parametrize("path", [PAGE, "/ui/drift", "/ui/dashboard"])
+@pytest.mark.parametrize("path", [PAGE, "/ui/changes", "/ui/dashboard"])
 def test_a_fresh_installation_asks_for_the_setup_on_every_page_without_a_banner(world: ApiWorld, path: str) -> None:
     attach(world, "fresh")
     page = Browser(world).get(path).text
@@ -51,7 +48,7 @@ def test_a_fresh_installation_asks_for_the_setup_on_every_page_without_a_banner(
     assert ">No</button>" in page
     assert "ask me again</button>" in page
     assert 'href="/ui/setup" data-setup-prompt-yes' in page
-    assert "/static/js/setup-prompt.js" in page
+    assert re.search(r'setup-prompt\.js" data-session="[0-9a-f]{16}"', page)
     assert SETUP_ENTRY in nav_of(page)
     assert not [marker for marker in NO_BANNER if marker in page]
 
@@ -90,39 +87,17 @@ def test_the_failure_card_of_the_dashboard_links_to_the_setup_while_it_is_offere
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def down(_actor: object) -> list[object]:
-        raise DmsUnavailableError("dms_down", "DMS version not confirmed; the configuration is not read")
+        raise DmsUnavailableError(
+            "version_unconfirmed", "DMS version not confirmed; the configuration is not read", "unconfirmed"
+        )
 
     monkeypatch.setattr(world.services.dashboard, "tiles", down)
     attach(world, "fresh")
     card = Browser(world).get("/ui/dashboard").text
-    assert "DMS version not confirmed" in card
+    assert "the mail server version is not confirmed" in card
     assert ">Open setup</a>" in card
     attach(world, "existing")
     assert ">Open setup</a>" not in Browser(world).get("/ui/dashboard").text
-
-
-def test_a_leftover_of_the_former_setup_still_names_its_recovery_step(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    finding = LegacyFinding("legacy_dms_env", "/m/dms.env", "/host/dms.env", "an old file", "delete the old file")
-    monkeypatch.setattr(support, "detect_legacy_state", lambda _environment: (finding,))
-    page = Browser(world).get(PAGE).text
-    assert 'data-legacy-state="legacy_dms_env"' in page
-    assert "delete the old file" in page
-
-
-def test_the_legacy_warning_follows_the_environment_the_app_was_created_with(
-    world: ApiWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    managed = tmp_path / "managed"
-    managed.mkdir()
-    (managed / LEGACY_START_FILE).write_text("old")
-    monkeypatch.delenv("DMS_MANAGER_DMS_MANAGED_DIR", raising=False)
-    assert 'data-legacy-state="dms.env"' not in Browser(world).get(PAGE).text
-    world.app.state.environ = {"DMS_MANAGER_DMS_MANAGED_DIR": str(managed)}
-    page = Browser(world).get(PAGE).text
-    assert 'data-legacy-state="dms.env"' in page
-    assert str(managed) in page
 
 
 def test_the_readiness_facts_read_the_environment_the_app_was_created_with(
@@ -130,7 +105,6 @@ def test_the_readiness_facts_read_the_environment_the_app_was_created_with(
 ) -> None:
     environment = {"DMS_MANAGER_DMS_CONFIG_DIR": "/created-with"}
     seen: list[object] = []
-    monkeypatch.setattr(web_readiness, "detect_legacy_state", lambda given: seen.append(given) or ())
     monkeypatch.setattr(web_readiness, "directories", lambda given: seen.append(given) or (Path("/nowhere"),) * 3)
     world.app.state.environ = environment
     Browser(world).get("/ui/dashboard")
@@ -148,16 +122,3 @@ def test_an_htmx_fragment_without_the_shell_carries_no_dialog(world: ApiWorld) -
 def test_the_login_page_has_no_dialog(world: ApiWorld) -> None:
     attach(world, "fresh")
     assert PROMPT not in TestClient(world.app, base_url=ORIGIN).get("/ui/login").text
-
-
-def test_the_pending_menu_names_the_staged_state(world: ApiWorld) -> None:
-    browser = Browser(world)
-    assert browser.post("/ui/domains/add", domain="new.example", password=CREDENTIAL).status_code == HTTPStatus.OK
-    menu = browser.get("/ui/fragments/pending-changes").text
-    assert 'data-config-state="staged"' in menu
-    assert "Staged · not applied yet" in menu
-
-
-def test_the_pending_menu_names_stored_in_deployment_for_an_awaiting_change_set() -> None:
-    state = pending_state(STATUS_AWAITING_EXTERNAL)
-    assert state == ("stored_in_deployment", "Stored in deployment")

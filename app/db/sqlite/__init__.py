@@ -4,4 +4,4 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""SQLite Persistence_Layer: connection, migrations, schema and repositories."""
+"""SQLite persistence: connection, the current schema, and repositories."""

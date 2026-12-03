@@ -14,6 +14,7 @@ from http import HTTPStatus
 
 import pytest
 
+from app.adapters import imap_quota
 from app.auth.roles import Role
 from app.services.dashboard_layout import complete_stored_layout, validate_layout
 from app.services.quota_tile import quota_tile
@@ -133,7 +134,7 @@ def test_numbers_and_time_are_raw_values_for_the_browser_to_format(world: ApiWor
     html = _tile(world, FakeSource(_snapshot(*MIXED)))
     assert f'<span data-bytes="{GIB * 97 // 100}">' in html
     assert re.search(r'<span class="local-number" data-number="0\.97"[^>]*data-number-style="percent"', html)
-    assert 'datetime="2026-01-02T13:04:05Z"' in html
+    assert "<time" not in html
     assert not re.search(r"\d,\d{3}|\d\.\d{3}\b", re.sub(r'="[^"]*"', "", html))
 
 
@@ -148,11 +149,31 @@ def test_unavailable_snapshot_shows_the_reason_and_no_chart(world: ApiWorld) -> 
 def test_unreadable_source_and_missing_source_are_unavailable(world: ApiWorld) -> None:
     broken = _tile(world, FakeSource(RuntimeError("boom")))
     assert _state(broken) == "unavailable"
-    assert "Quota data could not be read" in broken
+    assert "Unreadable: quota data could not be read" in broken
     assert "boom" not in broken
     missing = _tile(world, None)
     assert _state(missing) == "unavailable"
-    assert "The quota source is not connected" in missing
+    assert "Unavailable: quota access is not configured" in missing
+
+
+def _kind(html: str) -> str:
+    return re.search(r'data-tile-reason-kind="([^"]+)"', html).group(1)
+
+
+def test_missing_source_and_loading_snapshot_are_unavailable_never_unreadable(world: ApiWorld) -> None:
+    for source in (None, FakeSource(_snapshot(available=False, reason=imap_quota.REASON_LOADING))):
+        html = _tile(world, source)
+        assert _kind(html) == "unavailable"
+        assert ">Unavailable</p>" in html
+        assert "Unreadable" not in html
+        assert "could not be read" not in html
+
+
+def test_a_failed_login_is_unreadable_with_its_reason_as_detail(world: ApiWorld) -> None:
+    html = _tile(world, FakeSource(_snapshot(available=False, reason="IMAP master login failed")))
+    assert _kind(html) == "unreadable"
+    assert ">Unreadable</p>" in html
+    assert "IMAP master login failed" in html
 
 
 def test_empty_snapshot_is_a_neutral_empty_state(world: ApiWorld) -> None:
@@ -206,10 +227,17 @@ def _mailboxes(world: ApiWorld, source: FakeSource | None) -> str:
     return Browser(world).get("/ui/mailboxes").text
 
 
-def test_the_mailboxes_page_holds_the_quota_table_under_the_quota_anchor(world: ApiWorld) -> None:
+def test_the_mailboxes_page_holds_the_quota_table_in_its_own_tab_under_the_quota_anchor(world: ApiWorld) -> None:
     html = _mailboxes(world, FakeSource(_snapshot(*MIXED)))
     section = html[html.index('id="quota"') :]
     assert "data-quota-section" in html
+    assert 'id="mailbox-list-tab"' in html
+    assert 'id="quota-tab"' in html
+    assert 'aria-labelledby="quota-tab"' in html
+    assert html.index('id="quota-pane"') < html.index('id="quota"')
+    assert html.index('id="mailbox-list-pane"') < html.index('id="quota-pane"')
+    assert 'href="/ui/mailboxes/new"' in html
+    assert 'data-ui-tab-owner="mailbox-list-tab"' in html
     assert _rows(section)[0] == "over@example.org"
     assert len(_rows(section)) == len(MIXED)
     assert "<canvas" not in section

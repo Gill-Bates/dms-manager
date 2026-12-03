@@ -24,11 +24,11 @@ from pathlib import Path
 from typing import Any
 
 STATIC_LEVELS = frozenset({"A", "P"})
-LAYERS = {"A": "static gate", "P": "static gate (partial)", "B": "browser layer", "M": "manual acceptance"}
+LAYERS = {"A": "static gate", "P": "static gate (partial)", "B": "tests outside the gate", "M": "manual acceptance"}
 NOT_DECIDED = "not decided by the gate"
 NOT_YET = "not yet verified"
 TEST_SUFFIXES = (".py", ".mjs")
-COPIED = ("DESIGN.md", "app/static/css", "app/static/js", "app/templates")
+COPIED = ("DESIGN.md", "app/static/css", "app/static/js", "app/templates", "tools/stylelint.config.mjs")
 _RULE_REFERENCE = re.compile(r"DMS-([A-Z0-9]+-\d{3})")
 _NOTE_REFERENCE = re.compile(r"(?:reported (?:as|through)|applied by)\s+DMS-([A-Z0-9]+-\d{3})")
 
@@ -36,12 +36,15 @@ _NOTE_REFERENCE = re.compile(r"(?:reported (?:as|through)|applied by)\s+DMS-([A-
 @dataclass(frozen=True)
 class Demonstration:
     """One deliberate violation applied to a temporary copy: text appended to a file, a file created,
-    or two names swapped (`mode` append, create, swap; for swap `append` holds "first|second")."""
+    two names swapped, or one text replaced (`mode` append, create, swap, replace; for swap and replace
+    `append` holds "first|second"). `reports` names the gate rule that must report it when the rule
+    is reported through another one."""
 
     rule: str
     file: str
     append: str
     mode: str = "append"
+    reports: str = ""
 
 
 def load_demonstrations(path: Path) -> tuple[dict[str, Demonstration], str | None]:
@@ -52,7 +55,11 @@ def load_demonstrations(path: Path) -> tuple[dict[str, Demonstration], str | Non
         data = json.loads(path.read_text(encoding="utf-8"))
         found = {
             key.removeprefix("DMS-"): Demonstration(
-                key.removeprefix("DMS-"), item["file"], item["append"], item.get("mode", "append")
+                key.removeprefix("DMS-"),
+                item["file"],
+                item["append"],
+                item.get("mode", "append"),
+                item.get("reports", "").removeprefix("DMS-"),
             )
             for key, item in data.items()
         }
@@ -79,8 +86,33 @@ def cited_by_tests(root: Path, rule_ids: list[str]) -> dict[str, list[str]]:
     return cited
 
 
+def apply_demonstration(copy: Path, demo: Demonstration) -> str | None:
+    """Apply the violation to the tree at ``copy``; the problem text, or None when it was applied."""
+    if demo.mode not in {"append", "create", "swap", "replace"}:
+        return f"demonstration mode {demo.mode!r} of {demo.file} is unknown"
+    target = (copy / demo.file).resolve()
+    if copy.resolve() not in target.parents or (demo.mode != "create" and not target.is_file()):
+        return f"demonstration file {demo.file} is not part of the copied tree"
+    if demo.mode == "create":
+        target.write_text(demo.append + "\n", encoding="utf-8")
+    elif demo.mode in {"swap", "replace"}:
+        first, second = demo.append.split("|", 1)
+        text = target.read_text(encoding="utf-8")
+        if first not in text:
+            return f"demonstration text of {demo.file} is not found"
+        if demo.mode == "replace":
+            target.write_text(text.replace(first, second), encoding="utf-8")
+        else:
+            target.write_text(text.replace(first, "\0").replace(second, first).replace("\0", second), encoding="utf-8")
+    else:
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write("\n" + demo.append + "\n")
+    return None
+
+
 def _demonstrate(root: Path, demo: Demonstration, run: Callable[[Path], list[Any]]) -> tuple[bool, str]:
     """Apply one violation to a temporary copy outside the repository and run the gate on it."""
+    counted = f"DMS-{demo.reports or demo.rule}"
     with tempfile.TemporaryDirectory(prefix="dcg-demo-") as scratch:
         copy = Path(scratch)
         for name in COPIED:
@@ -88,28 +120,17 @@ def _demonstrate(root: Path, demo: Demonstration, run: Callable[[Path], list[Any
             if source.is_dir():
                 shutil.copytree(source, copy / name, symlinks=False)
             elif source.is_file():
+                (copy / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, copy / name)
         for vendor in (root / "app/static/vendor").rglob("*.css"):
             target = copy / vendor.relative_to(root)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(vendor, target)
-        target = (copy / demo.file).resolve()
-        if copy.resolve() not in target.parents or demo.mode not in {"append", "create", "swap"}:
-            return False, f"demonstration file {demo.file} is not part of the copied tree"
-        if demo.mode != "create" and not target.is_file():
-            return False, f"demonstration file {demo.file} is not part of the copied tree"
         # The copy lacks tests/ and tools/, so its own baseline (not the repository's) is the reference.
-        before = sum(1 for f in run(copy) if f.rule == f"DMS-{demo.rule}")
-        if demo.mode == "create":
-            target.write_text(demo.append + "\n", encoding="utf-8")
-        elif demo.mode == "swap":
-            first, second = demo.append.split("|", 1)
-            text = target.read_text(encoding="utf-8")
-            target.write_text(text.replace(first, "\0").replace(second, first).replace("\0", second), encoding="utf-8")
-        else:
-            with target.open("a", encoding="utf-8") as handle:
-                handle.write("\n" + demo.append + "\n")
-        after = sum(1 for f in run(copy) if f.rule == f"DMS-{demo.rule}")
+        before = sum(1 for f in run(copy) if f.rule == counted)
+        if problem := apply_demonstration(copy, demo):
+            return False, problem
+        after = sum(1 for f in run(copy) if f.rule == counted)
     if after > before:
         return True, f"gate failed on a deliberate violation in {demo.file}"
     return False, f"gate stayed silent on the deliberate violation in {demo.file}"
@@ -128,13 +149,19 @@ def _implemented(
         via = [other for other in _NOTE_REFERENCE.findall(note) if other in emitted]
         if via:
             return "gate", f"reported as DMS-{via[0]}"
-    if rule in cited:
-        return "test", ", ".join(cited[rule])
+    # A bare ID mention in a test file is no proof for a manual rule.
     if level == "M":
         return "manual", "human acceptance"
+    if rule in cited:
+        return "test", ", ".join(cited[rule])
     if level == "N":
         return "not applicable", "not a testable requirement"
     return "unknown", "no gate rule and no test or spec naming this ID was found"
+
+
+def _may_report(reports: str, rule: str, note: str, emitted: set[str]) -> bool:
+    """A demonstration may count another gate rule only when the classification note names it."""
+    return reports in emitted and (reports == rule or reports in _RULE_REFERENCE.findall(note))
 
 
 @dataclass(frozen=True)
@@ -164,6 +191,8 @@ def build_status(inputs: StatusInputs) -> list[dict[str, Any]]:
             demo = demonstrations.get(rule)
             if demo is None:
                 verified, reason = NOT_YET, "no demonstration of a deliberate violation recorded"
+            elif demo.reports and not _may_report(demo.reports, rule, note, emitted):
+                verified, reason = "unknown", f"DMS-{demo.reports} is not a rule this one is reported through"
             elif not clean:
                 verified, reason = NOT_YET, f"gate reports {len(findings)} finding(s) on the checked tree"
             else:
@@ -191,8 +220,44 @@ def build_status(inputs: StatusInputs) -> list[dict[str, Any]]:
     return records
 
 
-def render_markdown(records: list[dict[str, Any]]) -> str:
+SETTLED = frozenset({"verified", "not applicable", NOT_DECIDED})
+
+
+def open_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rules nobody has settled yet: unknown and not yet verified. Rules owned by another layer are not open."""
+    return [item for item in records if item["verified"] not in SETTLED]
+
+
+def _summary(records: list[dict[str, Any]], pending: int) -> str:
+    elsewhere = [item for item in records if item["verified"] == NOT_DECIDED]
+    layers = ", ".join(
+        f"{sum(1 for item in elsewhere if item['layer'] == layer)} {layer}"
+        for layer in sorted({i["layer"] for i in elsewhere})
+    )
+    verified = sum(1 for item in records if item["verified"] == "verified")
+    other = len(records) - pending - len(elsewhere) - verified
+    return (
+        f"{pending} of {len(records)} rules are open (unknown or not yet verified). "
+        f"{len(elsewhere)} rules are decided by another layer ({layers}); "
+        f"{verified} are verified; {other} are not applicable."
+    )
+
+
+def render_markdown(records: list[dict[str, Any]], *, only_open: bool = False) -> str:
     """Markdown table; unknown and not-yet-verified states are spelled out, never marked as passing."""
+    if only_open:
+        pending = open_records(records)
+        lines = [
+            _summary(records, len(pending)),
+            "",
+            "| Rule | Layer | Implemented | Verified | Reason |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        lines += [
+            f"| {item['rule']} | {item['layer']} | {item['implemented']} | {item['verified']} | {item['reason']} |"
+            for item in pending
+        ]
+        return "\n".join(lines)
     lines = [
         "| Rule | Specified | Layer | Implemented | Verified |",
         "| --- | --- | --- | --- | --- |",

@@ -1,0 +1,114 @@
+{% import "components/ui.html" as ui %}
+{% import "web/changes_macros.html" as cart %}
+{#- What is running, what waits for the external apply, what needs an answer, and the recent history. Every status is a word, never only a colour. -#}
+{% set titles = {
+  "applying": "Applying changes",
+  "succeeded": "Changes applied",
+  "partial": "Changes partly applied",
+  "failed": "Changes not applied",
+  "conflicted": "Changes not applied",
+  "awaiting_external_apply": "Saved, not effective yet"
+} %}
+<div id="changes-results" class="view-body" hx-get="/ui/changes/results" hx-trigger="dms-apply-progress from:body, dms-changes-pending from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
+  {% if results %}
+  {% for entry in results.entries %}
+  {% set run = entry.run %}
+  {% set change_set = run.change_set %}
+  {% set status = change_set.status %}
+  <section class="panel" aria-labelledby="result-{{ change_set.id }}-title" id="changes-result-{{ change_set.id }}">
+    <h2 id="result-{{ change_set.id }}-title">{{ titles.get(status, "Changes") }} {{ ui.status_badge(status, change_set.status_label) }}</h2>
+    <p class="text-muted">Staged by {{ change_set.creator }}, last update {{ change_set.updated_at|local_time }}.</p>
+
+    {% if status == "applying" %}
+    <p role="status">{{ run.steps_done }} of {{ run.steps_total }} steps are done. This view updates as the steps finish.</p>
+    {% elif status == "succeeded" %}
+    <p>{% if run.all_verified %}Every change was applied and checked against the mail server.{% else %}The changes were applied. A change marked as not verified cannot be read back from the mail server.{% endif %}</p>
+    {% elif status == "partial" %}
+    <p>Some changes reached the mail server and others did not. The apply stopped and is not repeated automatically. Nothing was undone automatically either.</p>
+    {% elif status == "failed" %}
+    <p>None of the changes could be confirmed on the mail server. The apply is not repeated automatically.</p>
+    {% elif status == "conflicted" %}
+    <p>The saved configuration changed after these changes were reviewed, so DMS Manager did not confirm them.</p>
+    {% elif status == "awaiting_external_apply" %}
+    <div class="ui-notification ui-notification-warning" role="status">
+      <strong class="ui-notification-title">Not effective yet</strong>
+      <span class="ui-notification-text">These changes are saved and exported, but the mail server still runs with the old settings. The DMS container has to be recreated outside DMS Manager, which cannot do that for you. The checking below only confirms the result; it never applies anything.</span>
+    </div>
+    {% endif %}
+
+    {% call ui.grid(["Change", "Result"], "Result of the changes by " ~ change_set.creator ~ " (" ~ change_set.id ~ ")", empty=not run.operations, empty_message="No changes are recorded for this run.") %}
+      {% for operation in run.operations %}
+      <tr><th scope="row">{{ operation.title }}</th><td>{{ ui.status_badge(operation.status, operation.label) }}</td></tr>
+      {% endfor %}
+    {% endcall %}
+
+    {% if status in ["partial", "failed"] %}
+    <div class="ui-notification ui-notification-info" role="status">
+      <strong class="ui-notification-title">What to do next</strong>
+      <span class="ui-notification-text">Compare the mail server with these changes again, review the <a href="#changes-deviations">differences</a> between the saved configuration and the mail server, and stage the changes that were not applied once more in the matching area. Checking again only reads; it executes nothing.</span>
+    </div>
+    {% if entry.can_check %}
+    <div class="button-row">{{ ui.button("Check again", pending_label="Checking…", hx_post="/ui/changes/" ~ change_set.id ~ "/reverify", hx_target="#view-body", hx_swap="outerHTML", hx_disabled_elt="this") }}</div>
+    {% endif %}
+    {% elif status == "conflicted" %}
+    <div class="ui-notification ui-notification-info" role="status">
+      <strong class="ui-notification-title">What to do next</strong>
+      <span class="ui-notification-text">Update the changes to the latest saved configuration, then review and apply them again.</span>
+    </div>
+    {% if entry.can_update %}
+    <div class="button-row">{{ ui.button("Update to the latest state", kind="primary", hx_post="/ui/changes/" ~ change_set.id ~ "/rebase", hx_target="#view-body", hx_swap="outerHTML") }}</div>
+    {% endif %}
+    {% endif %}
+
+    {% if status == "awaiting_external_apply" and access.apply %}
+    <h3>Apply the export</h3>
+    {% if entry.export %}
+    {% set export = entry.export %}
+    <p>Reference <span class="u-mono">{{ export.reference }}</span>, Compose service <span class="u-mono">{{ export.compose_service }}</span>. Apply the export outside DMS Manager and recreate the container with it.</p>
+    <ol>{% for line in export.instructions %}<li>{{ line }}</li>{% endfor %}</ol>
+    {% call ui.grid(["Variable", "Value", "Source"], "Export variables", empty=not export.variables) %}
+      {% for variable in export.variables %}<tr><th scope="row" class="u-mono">{{ variable.name }}</th><td class="u-mono">{{ variable.value }}</td><td>{{ variable.source }}</td></tr>{% endfor %}
+    {% endcall %}
+    <details class="ui-disclosure"><summary>Environment file</summary><pre class="log-lines">{{ export.env_text }}</pre></details>
+    <details class="ui-disclosure"><summary>Compose override</summary><pre class="log-lines">{{ export.compose_text }}</pre></details>
+    {% elif entry.export_problem %}
+    <p>The export for these changes cannot be shown. Review the changes again or ask an administrator.</p>
+    {% endif %}
+    {% call ui.hx_form("/ui/changes/" ~ change_set.id ~ "/verify-external", "Check the running configuration", "verify-external-" ~ change_set.id) %}
+      <p>After the container was recreated with the export, compare the running configuration with it. A match makes the changes effective. Without the confirmation below, a mismatch keeps the changes waiting.</p>
+      {{ ui.checkbox("I have applied the export.", "reported_applied", id_prefix="verify-" ~ change_set.id) }}
+      <div class="button-row">{{ ui.button("Check running configuration", kind="primary", type="submit") }}</div>
+    {% endcall %}
+    {% endif %}
+
+    {% if run.history.journal_id or change_set.result %}
+    <details class="ui-disclosure">
+      <summary>Technical details</summary>
+      <dl class="key-value">
+        <dt>Journal</dt><dd class="u-mono">{{ run.history.journal_id or "not created yet" }}</dd>
+        <dt>Run</dt><dd>{{ run.history.run_state or "No run" }}{% if run.history.started_at %}, started {{ run.history.started_at|local_time }}{% endif %}{% if run.history.finished_at %}, finished {{ run.history.finished_at|local_time }}{% endif %}</dd>
+        {% if change_set.result %}<dt>Result</dt><dd>{{ change_set.result|ui_text }}</dd>{% endif %}
+      </dl>
+      {% if run.history.plan %}{{ cart.plan_table(run.history.plan) }}{% endif %}
+    </details>
+    {% endif %}
+  </section>
+  {% endfor %}
+
+  {% if results.history %}
+  <section class="panel" aria-labelledby="changes-history-title" id="changes-history">
+    <h2 id="changes-history-title">Recent changes</h2>
+    {% call ui.grid(["Finished", "Staged by", "Changes", "Result"], "Finished changes, newest first") %}
+      {% for row in results.history %}
+      <tr>
+        <td>{{ row.change_set.updated_at|local_time }}</td>
+        <td>{{ row.change_set.creator }}</td>
+        <td><details class="ui-disclosure"><summary>{{ row.titles|length }} change{{ "" if row.titles|length == 1 else "s" }}</summary><ul class="list-unstyled">{% for title in row.titles %}<li>{{ title }}</li>{% endfor %}</ul></details></td>
+        <td>{{ ui.status_badge(row.change_set.status, row.change_set.status_label) }}</td>
+      </tr>
+      {% endfor %}
+    {% endcall %}
+  </section>
+  {% endif %}
+  {% endif %}
+</div>

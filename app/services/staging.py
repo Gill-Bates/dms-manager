@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -268,6 +269,7 @@ class StagingService:
         self._hasher = dependencies.hasher
         self._changed = options.changed
         self._remember_password = options.remember_password
+        self._deferred = threading.local()
         self._policy = options.policy
         self._lifecycle = options.lifecycle
         self._validator = MailObjectValidator(
@@ -292,19 +294,41 @@ class StagingService:
 
     @contextmanager
     def atomic_changes(self) -> Iterator[None]:
-        """Group staging actions while retaining the audit entry for a refused action."""
+        """Group staging actions while retaining the audit entry for a refused action.
+
+        Notifications and in-memory password copies wait for the commit of the outermost group and are
+        dropped when it fails.
+        """
+        outermost = getattr(self._deferred, "effects", None) is None
+        if outermost:
+            self._deferred.effects = []
         failure = None
-        with self._db.transaction():
-            try:
-                with self._db.transaction():
-                    yield
-            except (PermissionDeniedError, StagingError) as error:
-                refusal = getattr(error, "staging_refusal", None)
-                if refusal is not None:
-                    self._audit_refusal(*refusal)
-                failure = error
+        try:
+            with self._db.transaction():
+                try:
+                    with self._db.transaction():
+                        yield
+                except (PermissionDeniedError, StagingError) as error:
+                    refusal = getattr(error, "staging_refusal", None)
+                    if refusal is not None:
+                        self._audit_refusal(*refusal)
+                    failure = error
+        finally:
+            effects = self._deferred.effects
+            if outermost:
+                self._deferred.effects = None
         if failure is not None:
             raise failure
+        if outermost:
+            for effect in effects:
+                effect()
+
+    def _after_commit(self, effect: Callable[[], None]) -> None:
+        effects = getattr(self._deferred, "effects", None)
+        if effects is None:
+            effect()
+        else:
+            effects.append(effect)
 
     def stage_change(self, actor: Actor, change_set_id: int, key: str, value: object) -> ChangeItemView:
         """Stage one change of a Logical_Key (Requirement 42.1, 42.5, 39.13)."""
@@ -353,9 +377,9 @@ class StagingService:
 
         remembered: list[tuple[str, str, str]] = []
         view = self._act(actor, _Action("changeset.stage_password", PERMISSION_STAGE, change_set_id, key), work)
-        # Remembered only after the audit entry and the commit, so a rollback leaves no plaintext behind.
+        # Remembered only after the commit, so a rollback leaves no plaintext behind.
         if self._remember_password is not None:
-            self._remember_password(*remembered[-1])
+            self._after_commit(lambda: self._remember_password(*remembered[-1]))
         return view
 
     def stage_operation(self, actor: Actor, change_set_id: int, operation_name: str) -> None:
@@ -482,13 +506,16 @@ class StagingService:
         self._permissions.require(actor, PERMISSION_VIEW)
         return self._view(change_set_id)
 
-    def list_change_sets(self, actor: Actor, statuses: Iterable[str] | None = None) -> list[ChangeSetView]:
+    def list_change_sets(
+        self, actor: Actor, statuses: Iterable[str] | None = None, *, newest: int | None = None
+    ) -> list[ChangeSetView]:
+        """The change sets in creation order; ``newest`` keeps only the last ones so a long history stays cheap."""
         self._permissions.require(actor, PERMISSION_VIEW)
         wanted = None if statuses is None else set(statuses)
+        records = [record for record in self._change_sets.list_all() if wanted is None or record["status"] in wanted]
         return [
             self._view_of(record)
-            for record in self._change_sets.list_all()
-            if wanted is None or record["status"] in wanted
+            for record in (records if newest is None else records[max(len(records) - newest, 0) :])
         ]
 
     def diff(self, actor: Actor, change_set_id: int) -> list[DiffEntry]:
@@ -501,9 +528,10 @@ class StagingService:
         """Dependencies of the staged settings on other settings, evaluated on the Candidate_State."""
         self._permissions.require(actor, PERMISSION_VIEW)
         self._load(change_set_id)
-        effective = self._effective_values(self._items(change_set_id))
+        items = self._items(change_set_id)
+        effective = self._effective_values(items)
         views = []
-        for item in self._items(change_set_id):
+        for item in items:
             definition, _ = self._registry.lookup(item["logical_key"])
             for dependency in definition.dependencies:
                 if effective.get(dependency.when.key) != dependency.when.equals:
@@ -581,7 +609,7 @@ class StagingService:
             self._audit_refusal(actor, action, result)
             error.staging_refusal = (actor, action, result)
             raise
-        self._changed()
+        self._after_commit(self._changed)
         return outcome
 
     def _audit_refusal(self, actor: Actor, action: _Action, result: str) -> None:

@@ -27,7 +27,7 @@ from app.auth.service import SETTING_SESSION_MINUTES, AuthService, Principal
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import AuditEvent, SettingsRepository
 from app.schemas.domain import Address, AliasKind, DomainName, check_alias_source
-from app.services.dms_views import DmsViewService
+from app.services.dms_views import DmsViewService, View
 from app.services.ports import Actor, AuditSink, PermissionChecker
 from app.services.staging import PERMISSION_STAGE, PERMISSION_VIEW, StagingError, StagingService
 from app.settings.registry import (
@@ -36,6 +36,7 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
+    logical_key,
 )
 
 FORMAT_NAME = "dms-manager-export"
@@ -173,18 +174,18 @@ class TransferDependencies:
 
 
 def domain_key(domain: str) -> str:
-    return KEY_DOMAIN_EXISTS.replace("<domain>", domain)
+    return logical_key(KEY_DOMAIN_EXISTS, domain)
 
 
 def mailbox_key(address: str, attribute: str) -> str:
     template = KEY_MAILBOX_EXISTS if attribute == "exists" else KEY_MAILBOX_QUOTA
-    return template.replace("<address>", address)
+    return logical_key(template, address)
 
 
 def alias_target_key(alias: AliasEntry) -> str:
     if alias.kind is AliasKind.REGEX:
-        return KEY_REGEX_ALIAS_TARGETS.replace("<pattern>", alias.source)
-    return KEY_ALIAS_TARGETS.replace("<alias>", alias.source)
+        return logical_key(KEY_REGEX_ALIAS_TARGETS, alias.source)
+    return logical_key(KEY_ALIAS_TARGETS, alias.source)
 
 
 def _implied_domains(mailboxes: Iterable[MailboxEntry], aliases: Iterable[AliasEntry]) -> set[str]:
@@ -216,19 +217,27 @@ class ExportImportService:
         """DMS objects read from DMS; the management data only on request and with its own permission."""
         self._permissions.require(actor, PERMISSION_VIEW)
         objects = DmsObjects(
-            domains=[domain.name for domain in self._views.domains(actor).data],
+            domains=[domain.name for domain in self._current(self._views.domains(actor))],
             mailboxes=[
                 MailboxEntry(address=box.address, quota_bytes=box.quota.limit_bytes or None)
-                for box in self._views.mailboxes(actor).data
+                for box in self._current(self._views.mailboxes(actor))
             ],
             aliases=[
                 AliasEntry(source=alias.source, kind=alias.kind, targets=list(alias.targets))
-                for alias in self._views.aliases(actor).data
+                for alias in self._current(self._views.aliases(actor))
             ],
         )
         management = self._management(actor) if include_management else None
         self._record(actor, ACTION_EXPORT, "management" if include_management else "dms")
         return ExportDocument(dms_objects=objects.normalized(), management_data=management).normalized()
+
+    @staticmethod
+    def _current(view: View) -> Any:
+        """The data of a view that is read now; old data served after a failed read is never exported or diffed."""
+        if view.stale_since is not None:
+            message = f"DMS could not be read; the data shown is from {view.stale_since.isoformat()}"
+            raise TransferError("dms_data_stale", message)
+        return view.data
 
     def _management(self, actor: Actor) -> ManagementData:
         self._permissions.require(actor, PERMISSION_SETTINGS)
@@ -278,9 +287,11 @@ class ExportImportService:
     def _read_existing(self, actor: Actor) -> _Existing:
         """What DMS holds now, read again for every import."""
         return _Existing(
-            mailboxes={box.address: box.quota.limit_bytes or 0 for box in self._views.mailboxes(actor).data},
-            aliases={(alias.kind, alias.source): list(alias.targets) for alias in self._views.aliases(actor).data},
-            domains={domain.name for domain in self._views.domains(actor).data},
+            mailboxes={box.address: box.quota.limit_bytes or 0 for box in self._current(self._views.mailboxes(actor))},
+            aliases={
+                (alias.kind, alias.source): list(alias.targets) for alias in self._current(self._views.aliases(actor))
+            },
+            domains={domain.name for domain in self._current(self._views.domains(actor))},
         )
 
     def _units(self, objects: DmsObjects, existing: _Existing) -> tuple[list[_Unit], list[OpenPrerequisite]]:

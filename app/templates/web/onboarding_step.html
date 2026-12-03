@@ -19,7 +19,6 @@
     <header class="wizard-card-header">
       <h2 id="wizard-heading" tabindex="-1" data-wizard-focus>Setup is not available</h2>
     </header>
-    {{ ui.notice(notice) }}
       {% if reason == "busy" %}
     <p>A setup session of another administrator is already in progress. It expires after 30 minutes without activity.</p>
     {% elif reason == "forbidden" %}
@@ -54,7 +53,6 @@
   </nav>
   <div class="wizard-main">
   <p class="wizard-status"><span class="ui-status ui-status-warning">Not production ready</span> The mail server is not set up yet and receives no mail.</p>
-  {{ ui.notice(notice) }}
   {% if view == "identity" %}
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
     {{ card_header("Mail server identity") }}

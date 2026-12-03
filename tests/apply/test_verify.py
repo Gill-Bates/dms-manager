@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app.apply.model import PlanStep
@@ -49,7 +51,6 @@ def _step() -> PlanStep:
     [(True, "verified"), (False, "mismatch"), (None, "not_observable")],
 )
 def test_a_staged_password_is_verified_by_the_login_answer(answer: bool | None, verdict: str) -> None:
-
     pending = PendingPasswords()
     pending.remember("a@example.test", "HASH", "pw")
     seen: list[tuple[str, str]] = []
@@ -61,7 +62,6 @@ def test_a_staged_password_is_verified_by_the_login_answer(answer: bool | None, 
 
 
 def test_a_password_staged_for_another_hash_is_never_used_for_the_login() -> None:
-
     pending = PendingPasswords()
     pending.remember("a@example.test", "OLD", "old-pw")
     login = LoginVerification(pending.password_for, lambda _a, _p: True, pending.forget)
@@ -70,9 +70,17 @@ def test_a_password_staged_for_another_hash_is_never_used_for_the_login() -> Non
 
 
 def test_a_pending_password_expires() -> None:
-
     now = [0.0]
     pending = PendingPasswords(ttl_seconds=10, clock=lambda: now[0])
     pending.remember("a@example.test", "H", "pw")
     now[0] = 11.0
     assert pending.password_for("a@example.test", "H") is None
+
+
+def test_an_unread_pending_password_is_removed_without_any_access() -> None:
+    pending = PendingPasswords(ttl_seconds=0.05)
+    pending.remember("a@example.test", "H", "pw")
+    deadline = time.monotonic() + 5
+    while "entries=0" not in repr(pending) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert repr(pending) == "PendingPasswords(entries=0)"

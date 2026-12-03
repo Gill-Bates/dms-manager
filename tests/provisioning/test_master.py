@@ -64,3 +64,8 @@ def test_quota_master_command_refuses_a_short_password(dirs: dict[str, Path], mo
     monkeypatch.setattr("sys.stdin", io.StringIO("short\n"))
     assert main(["quota-master", "--password-stdin"]) == EXIT_INPUT
     assert not (dirs["manager-secrets"] / CREDENTIAL_FILE).exists()
+
+
+def test_the_generated_password_never_appears_in_the_material_repr() -> None:
+    material = master.build_master()
+    assert material.password not in repr(material)

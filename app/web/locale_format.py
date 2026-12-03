@@ -36,8 +36,11 @@ def _utc(value: object) -> datetime | None:
     return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
 
 
-def local_time(value: object) -> Html | str:
-    """A `<time>` whose text is the UTC ISO fallback; locale-format.js replaces it with the browser's format."""
+def local_time(value: object, *, precise: bool = False) -> Html | str:
+    """A `<time>` whose text is the UTC ISO fallback; locale-format.js replaces it with the browser's format.
+
+    With `precise`, `datetime` keeps the recorded sub-second digits instead of rounding down to seconds.
+    """
     if value is None or value == "":
         return EMPTY
     if isinstance(value, date) and not isinstance(value, datetime):
@@ -45,7 +48,7 @@ def local_time(value: object) -> Html | str:
     moment = _utc(value)
     if moment is None:
         return str(value)
-    stamp = moment.isoformat(timespec="seconds").replace("+00:00", "Z")
+    stamp = moment.isoformat(timespec="auto" if precise else "seconds").replace("+00:00", "Z")
     text = f"{stamp[:10]} {stamp[11:19]} UTC"
     return Html(f'<time class="local-time" datetime="{stamp}" data-ts>{text}</time>')
 

@@ -23,9 +23,22 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from app.adapters.base import Availability, DmsAdapter, OperationCall
+from app.adapters.base import (
+    Availability,
+    DmsAdapter,
+    ExecutionNotPermittedError,
+    OperationCall,
+    role_permits,
+)
 from app.adapters.capability_matrix import CapabilityMatrix, Evidence
-from app.adapters.contract import OperationStatus, QueueReading, QueueReadingState, QueueUnknownReason, Role
+from app.adapters.contract import (
+    OperationStatus,
+    QueueReading,
+    QueueReadingState,
+    QueueUnknownReason,
+    Role,
+    operation,
+)
 from app.auth.roles import PERMISSION_OPERATIONAL_ACTION
 from app.schemas.capabilities import Capability
 from app.services.ports import Actor, PermissionChecker
@@ -73,18 +86,20 @@ class NotSupportedError(Exception):
 
 
 class DmsUnavailableError(Exception):
-    """The adapter failed technically or in time; ``code`` is the contract's error code."""
+    """The adapter failed technically or in time; ``code`` is the contract's error code, ``detail`` its sub-state."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, detail: str | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.detail = detail
 
 
 @dataclass(frozen=True)
 class View:
     status: CapabilityStatus
     data: Any
+    stale_since: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -138,12 +153,26 @@ def _queue_reading(state: QueueReadingState, reason: QueueUnknownReason | None =
 
 
 def _queue_counts_consistent(reading: QueueReading) -> bool:
-    """A counted reading needs a time and a total; a zero reading only zeros; anything else carries no counts."""
+    """A counted reading needs a time and every mandatory count; a zero reading only zeros; others no counts."""
     if reading.state is QueueReadingState.ZERO:
-        return reading.measured_at is not None and (reading.total, reading.deferred, reading.active) == (0, 0, 0)
+        return (
+            reading.measured_at is not None
+            and (reading.total, reading.deferred, reading.active) == (0, 0, 0)
+            and reading.hold in (0, None)
+        )
     if reading.state is QueueReadingState.KNOWN:
-        return reading.measured_at is not None and reading.total is not None and reading.total > 0
+        return (
+            reading.measured_at is not None
+            and reading.total is not None
+            and reading.total > 0
+            and reading.deferred is not None
+            and reading.active is not None
+        )
     return reading.total is None
+
+
+def _queue_fingerprint(status: QueueStatus) -> tuple[Any, ...]:
+    return (status.state, status.reason, status.stale, status.total, status.deferred, status.active, status.hold)
 
 
 class DmsViewService:
@@ -167,6 +196,8 @@ class DmsViewService:
         self._queue_read_at: datetime | None = None
         self._queue_reading: QueueReading | None = None
         self._queue_last_good: datetime | None = None
+        self._queue_seen: tuple[Any, ...] | None = None
+        self._services_seen: tuple[tuple[str, ...], ...] | bool | None = False
 
     @property
     def simulated(self) -> bool:
@@ -221,11 +252,15 @@ class DmsViewService:
                 self._queue_read_at is not None and (now - self._queue_read_at).total_seconds() < _QUEUE_CACHE_SECONDS
             )
             if not fresh or self._queue_reading is None:
-                self._queue_reading = self._read_queue(actor)
+                self._queue_reading = self._read_queue(self._adapter_role(actor))
                 self._queue_read_at = now
                 measured = self._queue_reading.measured_at
                 if measured is not None:
                     self._queue_last_good = measured
+                # The watcher compares against what requests served, so a change back to an older value counts.
+                self._queue_seen = _queue_fingerprint(
+                    self._queue_status(self._queue_reading, self._queue_last_good, now)
+                )
             reading, last_good = self._queue_reading, self._queue_last_good
         return self._queue_status(reading, last_good, now)
 
@@ -234,9 +269,47 @@ class DmsViewService:
         with self._queue_lock:
             self._queue_read_at = None
 
-    def _read_queue(self, actor: Actor) -> QueueReading:
+    def observe_live(self) -> tuple[str, ...]:
+        """Read the live sources (queue, services) and name the events for what differs from the last call.
+
+        The first call only takes the baseline. It refreshes the cached queue reading, so the request path
+        reuses it instead of asking DMS again.
+        """
+        now = self._clock()
+        with self._queue_lock:
+            previous_queue = self._queue_seen
+            self._queue_reading = self._read_queue(Role.READ_ONLY)
+            self._queue_read_at = now
+            if self._queue_reading.measured_at is not None:
+                self._queue_last_good = self._queue_reading.measured_at
+            queue = _queue_fingerprint(self._queue_status(self._queue_reading, self._queue_last_good, now))
+            self._queue_seen = queue
+        services = self._service_fingerprint()
+        previous_services, self._services_seen = self._services_seen, services
+        names: list[str] = []
+        if previous_queue is not None and previous_queue != queue:
+            names.append("queue.changed")
+        if names or (previous_services is not False and previous_services != services):
+            names.append("dashboard.changed")
+        return tuple(names)
+
+    def _service_fingerprint(self) -> tuple[tuple[str, ...], ...] | None:
         try:
-            view = self._read(actor, "list-queue", Capability.MAIL_QUEUE_READ)
+            view = self._run_read(Role.READ_ONLY, "read-service-status", Capability.SERVICE_STATUS)
+        except NotSupportedError, DmsUnavailableError:
+            return None
+        if not isinstance(view.data, list):
+            return None
+        # checked_at is left out on purpose: a newer check time alone is no change.
+        return tuple(
+            sorted(
+                (item.service, item.state, item.role, str(item.observation), item.detail or "") for item in view.data
+            )
+        )
+
+    def _read_queue(self, role: Role) -> QueueReading:
+        try:
+            view = self._run_read(role, "list-queue", Capability.MAIL_QUEUE_READ)
         except NotSupportedError:
             return _queue_reading(QueueReadingState.UNSUPPORTED)
         except DmsUnavailableError as error:
@@ -284,20 +357,30 @@ class DmsViewService:
         self, actor: Actor, category: str, *, page: int = 1, page_size: int = 100, contains: str | None = None
     ) -> LogPage:
         """Masked, filtered and paged log lines of one category; at most 500 lines per page (Requirement 21.3)."""
-        if category not in LOG_CATEGORIES:
-            message = f"unknown log category: {category}"
-            raise ValueError(message)
         if page < 1 or not 1 <= page_size <= MAX_LOG_PAGE:
             message = f"page must be at least 1 and page_size between 1 and {MAX_LOG_PAGE}"
             raise ValueError(message)
-        view = self._read(actor, "read-logs", Capability.LOG_ACCESS, {"category": category, "max_lines": MAX_LOG_LINES})
-        truncated = len(view.data.lines) >= MAX_LOG_LINES
-        lines = [mask_secrets(line) for line in view.data.lines]
+        lines, truncated = self.log_lines(actor, category)
         if contains:
             needle = contains.casefold()
             lines = [line for line in lines if needle in line.casefold()]
         start = (page - 1) * page_size
         return LogPage(category, page, page_size, len(lines), lines[start : start + page_size], truncated)
+
+    def log_lines(self, actor: Actor, category: str) -> tuple[list[str], bool]:
+        """All readable masked lines of one category, oldest first, and whether older lines were not loaded."""
+        if category not in LOG_CATEGORIES:
+            message = f"unknown log category: {category}"
+            raise ValueError(message)
+        view = self._read(actor, "read-logs", Capability.LOG_ACCESS, {"category": category, "max_lines": MAX_LOG_LINES})
+        return [mask_secrets(line) for line in view.data.lines], len(view.data.lines) >= MAX_LOG_LINES
+
+    def require_log_reader(self, actor: Actor) -> None:
+        """The permission of the static Logs page: the view permission and the adapter role of ``read-logs``."""
+        self._permissions.require(actor, PERMISSION_VIEW)
+        needed = operation("read-logs").required_role
+        if not role_permits(self._adapter_role(actor), needed):
+            raise ExecutionNotPermittedError("read-logs", f"role {needed.value} required")
 
     def logs_status(self, actor: Actor) -> CapabilityStatus:
         self._permissions.require(actor, PERMISSION_VIEW)
@@ -313,18 +396,27 @@ class DmsViewService:
             raise NotSupportedError(status, result.message or _REASON_NO_PATH)
         if result.status is OperationStatus.SUCCEEDED:
             return View(status, result.data)
-        raise DmsUnavailableError(result.technical_error or "unexpected_response", result.message)
+        raise DmsUnavailableError(
+            result.technical_error or "unexpected_response", result.message, result.technical_detail
+        )
 
     def _read(self, actor: Actor, name: str, capability: Capability, parameters: dict[str, Any] | None = None) -> View:
         self._permissions.require(actor, PERMISSION_VIEW)
-        result = self._adapter.run_operation(
-            OperationCall(operation=name, parameters=parameters or {}, role=self._adapter_role(actor))
-        )
+        return self._run_read(self._adapter_role(actor), name, capability, parameters)
+
+    def _run_read(
+        self, role: Role, name: str, capability: Capability, parameters: dict[str, Any] | None = None
+    ) -> View:
+        call = OperationCall(operation=name, parameters=parameters or {}, role=role)
+        result = self._adapter.run_operation(call)
         status = self.capability_status(capability)
         if result.status is OperationStatus.UNSUPPORTED:
             raise NotSupportedError(status, result.message or _REASON_NO_PATH)
         if result.status is not OperationStatus.SUCCEEDED:
             raise DmsUnavailableError(
-                result.technical_error or result.functional_error or "unexpected_response", result.message
+                result.technical_error or result.functional_error or "unexpected_response",
+                result.message,
+                result.technical_detail,
             )
-        return View(status, result.data)
+        probe = getattr(self._adapter, "stale_since", None)
+        return View(status, result.data, None if probe is None else probe(call))

@@ -153,7 +153,6 @@ def test_manager_artifacts_below_managed_keep_the_config_root_fresh(layout: dict
     [
         pytest.param(lambda c: (c / "user-patches.sh").write_text("#!/bin/bash\n"), id="operator-file"),
         pytest.param(lambda c: (c / "dovecot.cf").write_text(""), id="dms-config"),
-        pytest.param(lambda c: (c / "dms.env").write_text("X=1\n"), id="legacy-start-file"),
         pytest.param(lambda c: (c / "managed" / "stray.txt").write_text("x"), id="unknown-file-below-managed"),
         pytest.param(lambda c: (c / "managed" / "start").symlink_to("/etc"), id="start-is-a-link"),
         pytest.param(lambda c: (c / "managed").rmdir() or (c / "managed").symlink_to("/etc"), id="managed-is-a-link"),
@@ -203,12 +202,6 @@ def test_an_unreadable_config_root_or_marker_is_never_fresh(layout: dict[str, Pa
         assert config_state(layout["config"]) == "existing"
     finally:
         layout["config"].chmod(0o700)
-
-
-def test_the_legacy_start_file_is_still_detected_next_to_the_prepare_links(layout: dict[str, Path]) -> None:
-    prepare_module.link_managed_files(layout["config"])
-    (layout["config"] / "dms.env").write_text("X=1\n")
-    assert config_state(layout["config"]) == "existing"
 
 
 def _marker(state: str) -> str:
@@ -302,6 +295,17 @@ def test_prepare_fails_for_an_existing_key_the_manager_cannot_use_and_leaves_it_
 def test_prepare_never_creates_keys_for_an_existing_installation(cli: dict[str, Path]) -> None:
     (cli["data"] / "manager.sqlite").write_text("")
     assert main(["prepare"]) == EXIT_OK
+    assert not (cli["secrets"] / SESSION_KEY_FILE).exists()
+    assert not (cli["secrets"] / BACKUP_KEY_FILE).exists()
+
+
+@pytest.mark.parametrize(("command", "code"), [("prepare", EXIT_OK), ("keys", EXIT_STATE)])
+def test_existing_dms_config_with_empty_manager_directories_gets_no_new_key(
+    cli: dict[str, Path], command: str, code: int
+) -> None:
+    (cli["config"] / "postfix-accounts.cf").write_text("")
+    argv = ["keys", "--directory", str(cli["secrets"])] if command == "keys" else [command]
+    assert main(argv) == code
     assert not (cli["secrets"] / SESSION_KEY_FILE).exists()
     assert not (cli["secrets"] / BACKUP_KEY_FILE).exists()
 

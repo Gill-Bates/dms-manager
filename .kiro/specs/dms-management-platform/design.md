@@ -71,7 +71,7 @@ Zentrale Erkenntnis aus der DMS-Dokumentation: DMS ist dateibasiert (Slogan „K
 | Rspamd-Controller-HTTP-API | Port 11334 im Container-Netz; Passwort nötig | **plausibel/unverifiziert** | Erreichbar nur im internen Netz; Auth über gesetztes Controller-Passwort. Nicht zentral (Anforderung 47.5); blockiert Gate nicht. Erreichbarkeit + Auth im Gate zeigen. |
 | Logzugriff | DMS dokumentiert Docker-Logs als Diagnoseweg; Dateien unter `/var/log/mail` im Container | **plausibel/unverifiziert** | Ohne Socket nur über geteiltes Log-Volume (falls mountbar) erreichbar. Nicht zentral; betroffene Kategorien ggf. als Einschränkung (Anforderung 21.6). |
 | Versions-/Dienst-/Env-Beobachtung | Version aus Image-Tag/Config-Volume-Markern; Dienst-Ist nur über Verhalten/Port | **plausibel/unverifiziert** | Reiner Konfigurationswert gilt als `Unknown`, bis Verhalten den Zustand bestätigt (Anforderung 13.9, 40.11). Start-Env nur aus Startkonfiguration, nicht aus interaktiven Sessions (Anforderung 45.6). |
-| Container_Recreate | Neuerstellung des DMS_Container | **nicht realisierbar** ohne Socket/Deployment-Mechanismus | Default-Weg: validierter **Deployment_Export** (Compose/Env), vom Betreiber angewendet (Anforderung 45.9; Erstexport `dms.env` siehe ADR-004). Status `AwaitingExternalApply`. |
+| Container_Recreate | Neuerstellung des DMS_Container | **nicht realisierbar** ohne Socket/Deployment-Mechanismus | The normal deployment export is applied externally (Requirement 45.9), with status `AwaitingExternalApply`; first-start values use Requirement 52. |
 
 ### A.3 Folgen eines kompromittierten Management_Container (Anforderung 12.8)
 
@@ -84,7 +84,7 @@ Zentrale Erkenntnis aus der DMS-Dokumentation: DMS ist dateibasiert (Slogan „K
 
 ### A.4 Gate-Prototyp (Anforderung 47.1/47.2/47.9)
 
-> **Entscheidung ADR-001 (Projektverantwortlicher, 2026-11-28, Gate-Paket M2b):** Gate-Modell ist M2b: `managed/` per Host-Mount `nosymfollow`, DMS lesend (Config-Wurzel und `managed/`), Manager einziger Schreiber mit Sperrdatei, Ledger-Hash und Compare-and-swap; Version per Betreiberdeklaration plus Verhaltensproben; Adressgrenze gegen Substring-Kollisionen im Manager. Umsetzung: `tools/integration-gate/`.
+> **Entscheidung ADR-001 (Projektverantwortlicher, 2026-11-28, Gate-Paket M2b):** Gate-Modell ist M2b: `managed/` per Host-Mount `nosymfollow`, DMS lesend (Config-Wurzel und `managed/`), Manager einziger Schreiber mit Sperrdatei, Ledger-Hash und Compare-and-swap; Version per Betreiberdeklaration plus Verhaltensproben; Adressgrenze gegen Substring-Kollisionen im Manager. Umsetzung: `tools/integration-gate/`. Überholt (Stand AGENTS.md, Anforderung 52): `docker/docker-compose.yml` setzt `nosymfollow` nicht und kann es nicht setzen; es ist optionale Härtung, das Restrisiko ist dokumentiert (`docs/security/overview.md`).
 
 Der Integrations-Prototyp ist eine eigenständige, reproduzierbar startbare Testanwendung (`tools/integration-gate/`) gegen das offizielle, unveränderte Image. Aufbau: Docker-Compose mit DMS_Container und einem minimalen Python-Runner im Management_Container. Vor dem ersten Lauf werden Test-Wrapper und gepinnte Runner-Abhängigkeiten bereitgestellt; die vollständige Produktbasis ist keine Voraussetzung.
 
@@ -173,7 +173,7 @@ app/
   settings/       # Settings_Registry + Settings_Schema-Export
   adapters/       # dms_adapter: base, v<ver>, simulated; Capability_Detector
   config/         # Config_Manager: generisches Datei-I/O und Snapshots
-  db/sqlite/      # Persistence_Layer (connection, migrations, schema, repos)
+  db/sqlite/      # Persistence_Layer (connection, schema, repos)
   auth/           # Auth_Module (Sessions, API-Keys, RBAC, Re-Auth)
   audit/          # Audit_Log (append-only)
   middleware/     # csrf, security_headers, body_limit, rate_limit (justUp!-Vorbild)
@@ -314,7 +314,7 @@ Die gesamte Oberfläche verwendet die Stalwart Web UI als visuelle und UX-Refere
 | Sidebar, Topbar, Navigation, Seitenlayout und mobile Navigation | Visuelle Orientierung an Stalwart; DMS-gerechte Informationsarchitektur und gemeinsame Jinja2-Komponenten |
 | Farben, Typografie, Abstände, Light-/Dark-Mode | Stalwart Web UI; gemeinsame Tokens unter `static/css/tokens.css`, persistierte Theme-Auswahl |
 | Tabellen, Formulare, Dialoge, Karten und Statusanzeigen | Stalwart Web UI; Jinja2-Komponenten mit Bootstrap 5 und eigenem CSS |
-| Pending Changes, Configuration Diff, Review, Apply Status, Drift und Reconciliation | DMS-Manager-Workflows aus Anforderungen 42–44/49, in dasselbe Designsystem integriert |
+| Ansicht Changes: Änderungsliste, Configuration Diff, Prüfung und Apply, Ergebnisse, Abweichungen und Reconciliation | DMS-Manager-Workflows aus Anforderungen 42–44/49, in dasselbe Designsystem integriert |
 | Diagramme | Chart.js mit Designsystem-Tokens für Farben, Schriften, Beschriftungen und Tooltips |
 | Anordnung des Dashboards | Optional GridStack.js, zugängliches Standard_Layout ohne GridStack |
 | Kontrast, Tastatur, Fokus und Breakpoints | Anforderungen 31.4–31.7; Prüfung für alle Ansichten in Light-/Dark-Mode |
@@ -332,16 +332,16 @@ Jede Dashboard_Kachel ist eine Jinja2-Komponente (`templates/components/tile.htm
 | `spam-rate` | Spamquote | Kennzahl | Zeitreihe Spam/gesamt der letzten 24 h (C.12) | HTMX-Fragment | ja; Op. 7 bzw. Logzugriff (51.8) |
 | `dms-status` | DMS Status | Kennzahl | Operational_State je Dienst, Gesamtzustand Healthy/degraded/Unknown | HTMX-Fragment | ja (Op. 2); ohne Nachweis Unknown |
 | `traffic-24h` | Mailverkehr – letzte 24 Stunden | Diagramm | Zeitreihe ein-/ausgehend (C.12) | JSON + `chart.update()` | ja; Op. 7 bzw. Logzugriff (51.8) |
-| `pending-changes` | Pending Changes | Kennzahl | Anzahl vorgemerkter Änderungen; Text „warten auf Prüfung und Apply“; Link Configuration Review | HTMX-Fragment | nein |
-| `drift` | Configuration Drift | Kennzahl | letztes Abgleich-Ergebnis (keine/erkannt); Link Configuration Drift | HTMX-Fragment | Abgleich ja, Anzeige nein |
+| `pending-changes` | Pending Changes | Kennzahl | Anzahl vorgemerkter Änderungen; Text „warten auf Prüfung und Apply“; Link Ansicht Changes | HTMX-Fragment | nein |
+| `drift` | Configuration Drift | Kennzahl | letztes Abgleich-Ergebnis (keine/erkannt); Link Abschnitt Abweichungen der Ansicht Changes | HTMX-Fragment | Abgleich ja, Anzeige nein |
 
-**Kennzahl_Kacheln (50.2/50.3):** Endpunkt `GET /ui/dashboard/tiles/{tile_id}` liefert nur das Kachel-Fragment; ausgelöst per `hx-trigger="every 15s"` bzw. `sse:tile-{tile_id}` über die bestehende SSE-Quelle. Pausieren bei unsichtbarem Tab und Reconnect-Backoff bis 60 s liegen zentral in einem externen Modul (`static/js/live.js`) für Fragmente und Diagramme gemeinsam (22.3–22.5, 50.5); Intervall nie unter 5 s.
+**Kennzahl_Kacheln (50.2/50.3):** Endpunkt `GET /ui/dashboard/tiles/{tile_id}` liefert nur das Kachel-Fragment; ausgelöst nur durch die Server-Sent-Events `dms-dashboard-changed` und `dms-live-sync` über die bestehende SSE-Quelle, ohne Timer. Pausieren bei unsichtbarem Tab und Reconnect-Backoff bis 60 s liegen zentral in einem externen Modul (`static/js/live.js`) für Fragmente und Diagramme gemeinsam (22.3–22.5, 50.5); kein automatisches Polling im Browser, bei Unterbrechung sichtbarer Verbindungsstatus und genau eine Synchronisation nach dem Wiederaufbau.
 
 **Diagramm_Kacheln (50.4):** Das Canvas wird einmal serverseitig gerendert und nie per HTMX ersetzt (`hx-preserve` bzw. außerhalb jedes `hx-target`). Ein externes Modul `static/js/dashboard-charts.js` erzeugt die Chart.js-Instanz einmalig aus `data-*`-Attributen (Endpunkt-URL, Kachel-ID), lädt `GET /api/v1/metrics/timeseries?metric=…&range=24h` (C.12), setzt `chart.data` neu und ruft `chart.update()` auf. Lücken werden als `null` übergeben (`spanGaps: false`), nie als 0 (51.6). Keine Inline-Skripte, keine Inline-Styles (C.7).
 
 **Zustände je Kachel (50.11/50.12, 49.6):** „verfügbar“, „nicht verfügbar“ (Text + Badge mit Begründung, kein Wert), „simuliert“ (Simulationsmarkierung im Prototyp und bei simuliertem Adapter), „Unknown“. Die Entscheidung trifft der Service_Layer anhand des Nachweisstatus der Capability, nicht die Vorlage; ohne nachgewiesene Backend_Schnittstelle liefert er keinen Wert aus.
 
-**Anordnung (50.6–50.10):** Ohne GridStack.js ist das Standard_Layout das statische Bootstrap-Raster. Mit GridStack initialisiert `static/js/dashboard-layout.js` das Raster aus dem aufgelösten Dashboard_Layout (C.11), speichert nach `change` per `PUT /api/v1/me/dashboard-layout` und bietet „Layout zurücksetzen“. Zugängliche Alternative: ein Formular „Dashboard anpassen“ (Jinja2-Modal, ohne GridStack nutzbar) mit Sichtbarkeits-Checkbox, Größenauswahl und Schaltflächen „nach oben/unten“ je Kachel; voll tastaturbedienbar mit sichtbarem Fokus (31.6/31.7). Alle Dateien liefert die Management_App selbst aus (50.13).
+**Anordnung (50.6–50.10):** Ohne GridStack.js ist das Standard_Layout das statische Bootstrap-Raster. Mit GridStack initialisiert `static/js/dashboard-layout.js` das Raster aus dem aufgelösten Dashboard_Layout (C.11), speichert nach `change` per `PUT /api/v1/me/dashboard-layout` und bietet „Layout zurücksetzen“. Größe und Position ändern sich ausschließlich durch Ziehen und Größenändern im Bearbeitungsmodus (GridStack). Der Dialog „Edit widgets“ (Jinja2-Modal) enthält nur „Add“/„Remove“ je Kachel und „Close“; er bietet keine Bedienelemente für Breite, Höhe oder Verschieben und kein Formular-Fallback (`POST /ui/dashboard/layout` entfällt). Add/Remove ist per Tastatur bedienbar mit sichtbarem Fokus (31.6/31.7). Bekannte, vom Auftraggeber am 2026-12-03 bewusst akzeptierte Abweichung: Diese Funktion erfüllt WCAG 2.2 SC 2.5.7 „Dragging Movements“ (AA) nicht und, für Größenänderung und Verschieben, SC 2.1.1 „Keyboard“ (A) nicht; es wird keine vollständige WCAG-Konformität für sie behauptet. Alle Dateien liefert die Management_App selbst aus (50.13).
 
 ### C.11 Dashboard_Layout-Persistenz (Anforderung 50.7–50.9, 41.13, 42.12)
 
@@ -399,7 +399,7 @@ CREATE TABLE metric_samples (
 - **Management_Application_State (A, SQLite, führend):** App_Benutzer, Rollen, Sessions, API-Key-Hashes, Präferenzen, Audit_Log, Change_Sets, Apply-Jobs, Execution_Journals, Konfigurations_Snapshots, bekannte DMS-Versionen/Capabilities, Abgleich-Ergebnisse, Desired_State_Snapshots (41.1), Dashboard_Layouts und Zeitreihen (41.13). Zeitreihen sind reine Beobachtungsdaten: Sie fließen weder in Desired_State noch in Actual_State, Drift-Erkennung oder Apply ein (41.13).
 - **DMS_Configuration_State (B, native DMS-Mechanismen):** Env/Deployment, dokumentierte Config-Dateien, Volumes, CLI/Schnittstellen (41.4). Der DMS_Container ist ohne Zugriff auf die SQLite-DB voll betriebsfähig (41.5).
 
-SQLite im WAL-Modus mit `busy_timeout`, Schreibserialisierung, versionierten Migrationen, Backup vor ausstehender Migration (41.2/41.3; justUp! `connection.py`, `migrations.py`).
+SQLite uses WAL, `busy_timeout` and serialized writes. Before 1.0 an empty database is initialized from the current schema; a non-empty incompatible schema is refused unchanged. Management backup and restore remain separate requirements (41.2/41.3, 46).
 
 ### D.2 Zustandsmodell (Anforderung 41.7–41.12, 45)
 
@@ -583,7 +583,7 @@ Nicht ermittelbare Version → „DMS-Version unbekannt“, Schreiboperationen d
 
 ### E.6 Start-Verweigerung
 
-Die Management_App verweigert den Start, wenn kein Session-Signaturschlüssel gesetzt ist (27.5), und bricht bei fehlgeschlagener Schema-Migration mit Benennung der Migration ab, nachdem zuvor ein Management_Backup erstellt wurde (41.3).
+The application refuses startup when the session signing key is unavailable (27.5) or the existing database schema is incompatible (41.3), without modifying the database.
 
 ---
 
@@ -638,7 +638,7 @@ Der Gate-Prototyp prüft zuerst die Machbarkeit gegen das offizielle Image. Erst
 
 ### T.6 Browser (Anforderung 35.1)
 
-Playwright-Tests ausgewählter Ansichten und Breakpoints (360–1920 px), Light/Dark-Mode, Tastaturfokus, Pending-Changes-Indikator, Review-/Drift-/Apply-Status-Workflow. Dashboard: Standard_Layout ohne GridStack bedienbar (50.6); Kennzahl-Fragment-Update per HTMX; Diagramm-Update behält dasselbe Canvas-Element (Element-Identität vor/nach Update, 50.4); Lücken als Unterbrechung, nicht als Nullwert (51.6); Tastatur-Alternative „Dashboard anpassen“ (50.10); keine CSP-Verletzungen im Report-Only-Lauf mit Chart.js und GridStack (25.8); Simulationsmarkierung im Prototyp (50.11). Lokal über `tools/run-limited.sh` ausgeführt (Zielrepo erhält eine aus `/opt/justup/AGENTS.md` angepasste `AGENTS.md`, Anforderung 35.8).
+Playwright-Tests ausgewählter Ansichten und Breakpoints (360–1920 px), Light/Dark-Mode, Tastaturfokus, Pending-Changes-Zähler, durchgehender Ablauf der Ansicht Changes (Vormerken, Prüfen, einmal Bestätigen, Ergebnis, Abweichungen) auch bei Verbindungsverlust des Live-Kanals und in mehreren Tabs. Dashboard: Standard_Layout ohne GridStack bedienbar (50.6); Kennzahl-Fragment-Update per HTMX; Diagramm-Update behält dasselbe Canvas-Element (Element-Identität vor/nach Update, 50.4); Lücken als Unterbrechung, nicht als Nullwert (51.6); Tastatur-Alternative „Dashboard anpassen“ (50.10); keine CSP-Verletzungen im Report-Only-Lauf mit Chart.js und GridStack (25.8); Simulationsmarkierung im Prototyp (50.11). Lokal über `tools/run-limited.sh` ausgeführt (Zielrepo erhält eine aus `/opt/justup/AGENTS.md` angepasste `AGENTS.md`, Anforderung 35.8).
 
 ### T.7 CI-Strategie (Anforderung 35, 10, 34, 46)
 
@@ -693,61 +693,10 @@ Reale DMS-Operationen (Domains, Postfächer, Aliase, Quotas, DKIM, Dienste/Funkt
 
 ---
 
-## Automatisierte DMS-Erstbereitstellung (Anforderung 52)
+## Automated DMS first start (Requirement 52)
 
-**Entscheidung ADR-002 (Auftrag des Projektverantwortlichen, 2026-11-28):** Ein einmaliger Compose-Job `dms-bootstrap` provisioniert einen leeren DMS vor dessen erstem Start. Das reguläre Mount- und Rechtemodell des Management_Container bleibt unverändert.
+The current first-start contract is [AGENTS.md](../../../AGENTS.md) and Requirement 52. ADR-004 is historical and its generated `dms.env`, bootstrap job and host activation command are superseded.
 
-| Aspekt | Festlegung |
-|---|---|
-| Abgrenzung | Provisioning = native Erstkonfiguration vor dem DMS-Start (`python -m app.provisioning provision`). Management = Staging, Apply, Drift ab der bestätigten Initialübernahme (Anforderung 41.14). Beide teilen nur das Dateiformat-Modul `app/adapters/formats` und den Hasher `app/security/dms_password_hash.py`. |
-| Verantwortung | Zertifikat und Schlüssel: Job (`self-signed`), Betreiber (`existing`, `external`). Postmaster und Initialpostfach: Job, einmalig. Credential: Geheimnisvolume `dms-bootstrap-secrets` (`0600`), nur im Job eingebunden. Marker `.dms-manager-provisioning.json`: Konfigurationsvolume, ohne Geheimnisse. |
-| Begründung nach 4.4 | Der DMS erzeugt Zertifikat und Konten für `SSL_TYPE=manual` nicht selbst. Ein Zusatzprozess im DMS_Container scheidet nach 3.5 aus; ein Schreibrecht des Management_Container scheidet nach 12 und 41.14 aus. Ein einmaliger Job mit demselben lokal gebauten Image fügt keine Laufzeitkomponente hinzu. |
-| Sicherheitsgrenzen | `network_mode: none`, keine Ports, kein Socket, `cap_drop: ALL` mit der einzigen Ausnahme `cap_add: [CHOWN]`, `no-new-privileges`, `read_only`, `pids_limit`, sechs Volumes (die drei Bootstrap-Volumes plus `manager-data`, `manager-backups`, `dms-managed`, nur deren Wurzelverzeichnisse). `root` nur wegen der Besitzer frischer Volumes und Bind-Verzeichnisse. |
-| Volumes | `dms-config` (Job schreibt, DMS schreibt, Manager liest), `dms-tls` (Job schreibt, DMS liest, nie im Manager; Mountpfad `/tmp/dms/custom-certs`, weil der DMS bei `SSL_TYPE=manual` nach `/etc/dms/tls` kopiert), `dms-bootstrap-secrets` (nur Job). |
-| Manager-Verzeichnisse (Anforderung 52.26) | `prepare` (vor `provision`) legt `DMS_MANAGER_OWNED_DIRS` an, übergibt sie an uid/gid `10001` und setzt den Modus (`0700`; `0750` für `dms-managed`). Es öffnet das Verzeichnis mit `O_PATH|O_NOFOLLOW` und ändert Besitzer und Modus über `/proc/self/fd`, weil `root` mit nur `CAP_CHOWN` kein Verzeichnis betreten darf, das bereits dem Manager gehört; ein bereits korrektes Verzeichnis wird deshalb weder geöffnet noch gelesen. Falsch besessene reguläre Dateien direkt darin werden mit `fchownat(AT_SYMLINK_NOFOLLOW)` übernommen; Symlinks, Unterverzeichnisse, mehrfach verlinkte Dateien und Daten in `dms-config`, `dms-tls`, `dms-bootstrap-secrets` bleiben unberührt. Verworfene Alternative: `gosu` oder ein Entrypoint im Manager erforderte `CAP_SETUID`, `CAP_SETGID` und `CAP_CHOWN` in einem dauerhaft laufenden, netzwerkexponierten Dienst (Verstoß gegen 34.6). Der Manager prüft beim Start die Schreibrechte und endet bei Fehlen mit einer Logzeile (Pfad, uid, Hinweis `dms-bootstrap`). |
-| Startreihenfolge | `dms-bootstrap` (completed successfully) → `mailserver` (healthy) → `manager`; der Manager hängt zusätzlich mit `required: false` am Job. Der Job hat kein Profil und läuft bei jedem `up`; er ist idempotent. Fehlschlag: Exit-Code ungleich 0, kein DMS-Start, keine Neustartschleife. **Abgelöst durch ADR-004 D3** (Ablauf siehe Abschnitt „Erststart Variante B“ unten); vorheriger Wortlaut bleibt zur Nachvollziehbarkeit stehen. |
+`docker compose up -d` starts `dms-prepare`, `manager` and `mailserver`. The one-shot job prepares directories, keys and managed links without DMS inputs. The wizard collects hostname, mail domain, postmaster and TLS settings. The manager uses the versioned adapter and `app/services/dms_start_writer.py` to write validated non-secret values atomically, one bare value per file. Fixed Compose `__FILE` pointers expose these values to DMS on restart. The manager writes the postmaster password hash, self-signed certificate and quota master account; credentials remain in separate secret files. The manager mounts the DMS configuration root read-only and no Docker socket or DMS entrypoint override is used.
 
-### Erststart Variante B: Manager zuerst (ADR-004)
-**Entscheidung ADR-004 (Projektverantwortlicher, 2026-11-29):** Variante B ist freigegeben, Variante A (Minimal-DMS mit Setup-Identität) entfällt. Der Entrypoint-Override und `dms-start.conf` entfallen; D2 gilt in abgewandelter Form (Manager erzeugt `dms.env` selbst, der Anwender kopiert nichts); D3 mit einem angezeigten Aktivierungsbefehl.
-
-| Aspekt | Festlegung |
-|---|---|
-| Startreihenfolge | `dms-prepare` (kein Profil, einmalig: Verzeichnisse, Besitzer, Schlüssel; keine DMS-Eingaben) → `manager`. Nach dem Wizard: `tools/activate-dms.sh` → `dms-bootstrap` (Profil `dms`) → `mailserver` (Profil `dms`, `env_file` `./mailserver/managed/dms.env`, Pflichtdatei). Der Manager hängt nicht am DMS. Ersetzt 52.2/52.21 (Wortlaut). |
-| Startparameter | Quelle der Wahrheit bleibt SQLite (vorgemerkte Erstkonfiguration, später Snapshots) plus versionierter Adapter. `dms.env` ist ein vom Manager erzeugtes Datenartefakt (Allowlist, atomar, kein Symlink, 0644 ohne Geheimnisse). Compose liest es als `env_file` auf dem Host; im DMS_Container läuft kein Skript. Der Unterschied zwischen Datenparsing und Skriptausführung ist per Test belegt (`bash source` führt `$(touch …)` aus, der Parser lehnt denselben Inhalt ab). |
-| Aktivierung | Wizard → Bestätigung mit erneuter Authentifizierung → `dms.env` erzeugen (vorheriger Stand gesichert, `awaiting_external_apply`, Operation `container_recreate`) → Operator führt `tools/activate-dms.sh` aus (prüft Artefakt vor dem Start) → Verifikation gegen den laufenden DMS (zwölf Prüfungen: Version, Digest, SMTP, IMAP, Postmaster, Login positiv und negativ, TLS-Gültigkeit und Hostname, Startparameter, Zielzustand). Erfolg erst bei vollständig beobachteter Übereinstimmung; unbeobachtbare Werte sind „Unbekannt“. Die Erzeugung der Datei ist kein Apply. |
-| Konfigurationsverwaltung | SQLite: Change_Sets, Snapshots, Audit. Adapter: einzige Übersetzung logischer Einstellungen in DMS-Variablen. DMS-native Konfiguration: Actual_State. Compose: Infrastruktur. Wizard und GUI: Bedienweg. `app/services/config_lifecycle.py` leitet die sieben Zustände (vorgemerkt, freigegeben, im Deployment gespeichert, Neustart erforderlich, im Container wirksam, durch Verifikation bestätigt, abweichend oder unbekannt) aus Fakten der Eigentümer ab und besitzt keine Einstellung. |
-| Schlüssel | `dms-prepare` erzeugt Session- und Backup-Schlüssel nur bei nachweislich neuer Installation (`app/provisioning/keys.py`); Rückfall des Managers über `DMS_MANAGER_SECRETS_DIR`; Umgebungsschlüssel von Bestandsinstallationen gewinnen. Der Wizard verlangt den bestätigten Export des Recovery-Pakets. |
-| Wizard | Schritte Identität, TLS, Profil, Recovery, Zusammenfassung, Bestätigung (`app/services/onboarding*.py`, `app/web/views/onboarding.py`); eine aktive Sitzung mit Lease; Angebot nur bei nachweislich leerer oder ausstehender Installation und ohne Snapshot. Kein Snapshot, kein Change_Set, kein Apply durch den Wizard (D6). |
-| Sicherheitsmodell | M2b, `nosymfollow`, `ro`-Mounts, `cap_drop: ALL`, kein Docker-Socket und der unveränderte Entrypoint des offiziellen Images bleiben. Restrisiko: Ein kompromittierter Manager kann `dms.env` auf Allowlist-Werte ändern; der Aktivierungsbefehl prüft vor dem Start. Der Befund einer schreibbar eingebundenen Config-Wurzel im lokalen Dev-Stack ist offen (siehe ADR-004). |
-| Contracts | Additive Erweiterung von `export-deployment` und `read-deployment-state` um `dms.env` (D7) ist freigegeben, aber im Vertrag noch nicht umgesetzt; Wizard- und Aktivierungsrouten sind keine Public-API-Pfade. Historische Gate-Ergebnisse bleiben unverändert; der neue Nachweis liegt im First-Start-Gate und ist noch nicht gegen das echte DMS ausgeführt. |
-
-### Zustandsautomat
-
-```
-Marker lesen
- ├─ complete  → Prüfung lesend (Zertifikat, Warnung bei Abweichungen) → Exit 0, keine Änderung
- ├─ pending   → Credential vorhanden? → Zieldateien gegen Digest prüfen (alle, bevor etwas bewegt wird) → installieren → complete
- ├─ beschädigt → Exit 3, keine Änderung
- └─ kein Marker
-     ├─ Konfigurationsvolume nicht leer → „bestehende Installation“, Exit 0, keine Änderung
-     ├─ self-signed und TLS-Volume nicht leer → Exit 3, keine Änderung
-     └─ frisch → Staging → validieren → Credential speichern → Marker pending → installieren → prüfen → Marker complete → Staging löschen
-```
-
-Schreibreihenfolge der Installation: Schlüssel, Zertifikat, `postfix-accounts.cf`, zuletzt der Marker `complete`. Jede Datei entsteht atomar (temporäre Datei im Staging, `fsync`, `rename`).
-
-### Verhältnis zu Gate und Zustandsmodell
-
-Das Provisioning ändert weder das Gate-Ergebnis (`.agents/reports/gate-result-17.0.0.md`) noch die Capability-Matrix. Es nutzt keinen Adapter und schreibt keinen Desired_State_Snapshot. Der Manager ermittelt den Actual_State aus dem laufenden DMS; der Administrator bestätigt die Initialübernahme; der Snapshot mit Herkunft `bootstrap` entsteht erst danach (Anforderung 41.14). Die GUI-Zustände (Anforderung 52.23) ergeben sich aus Marker, DMS-Gesundheit und Snapshot.
-
-### TLS
-
-| Modus | Zweck | Vertrauen |
-|---|---|---|
-| `self-signed` | lokaler Erststart, Tests | nicht öffentlich vertrauenswürdig, nicht produktionsfertig; Zertifikat trägt „NOT publicly trusted“ |
-| `existing` | Betreiber legt `fullchain.pem` und `privkey.pem` in `dms-tls` | so vertrauenswürdig wie die Kette; wird geprüft, nie überschrieben |
-| `external` | `DMS_SSL_TYPE=letsencrypt` oder eigene Verwaltung | extern; Voraussetzungen (DNS, Port 80/DNS-01-Zugang, Zertifikatsverzeichnis des DMS) trägt der Betreiber |
-
-### Tests
-
-`tests/provisioning/` (Unit, temporäre Verzeichnisse), `tests/deploy/test_compose_policy.py` (Reihenfolge, Mounts, Rechte), `tools/provisioning-integration/run.sh` (offizielles DMS-Image, IMAP- und SMTP-AUTH). Eine Ausführung des Jobs aus dem gebauten Management-Image benötigt den Release-Token des Image-Builds (Task 16).
+An unconfigured DMS may restart while the manager remains reachable. Generated configuration is not proof of readiness: verification must report unavailable checks as unknown, and production readiness requires the full applicable evidence and trusted TLS. Existing unknown data and valid key material are not overwritten. The full real-DMS first-start gate remains open until its complete run is recorded; unit tests and the narrower integration gate do not establish it.

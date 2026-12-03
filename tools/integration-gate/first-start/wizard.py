@@ -5,6 +5,7 @@
 #
 
 """Drives the setup wizard of a fresh manager over HTTP, the way the browser does, and waits for the measured result.
+
 Runs inside the manager image on the compose network, standard library only. One result per line:
 ``<id>\t<pass|fail|info>\t<detail>``. Passwords come from the environment and are never printed.
 """
@@ -12,6 +13,7 @@ Runs inside the manager image on the compose network, standard library only. One
 import http.client
 import json
 import os
+import re
 import sys
 import time
 import urllib.parse
@@ -26,6 +28,9 @@ CSRF_COOKIE = "dms_csrf"
 HTTP_OK = 200
 HTTP_REFUSED = 400
 MAX_REDIRECTS = 5
+HTTP_SEE_OTHER = 303
+HTTP_TEMPORARY_REDIRECT = 307
+HTTP_PERMANENT_REDIRECT = 308
 REDIRECTS = frozenset({301, 302, 303, 307, 308})
 Result = tuple[str, str, str]
 
@@ -51,6 +56,21 @@ class Browser:
             else:
                 self.cookies[name] = value
 
+    def _follow(
+        self, method: str, body: str | None, path: str, status: int, location: str
+    ) -> tuple[str, str | None, str]:
+        """The next request like a browser sends it; a redirect to another origin is refused, never rewritten."""
+        target = urllib.parse.urlsplit(urllib.parse.urljoin(f"http://{self.host}{path}", location))
+        if target.netloc != self.host:
+            message = f"redirect from {path} leaves the manager origin: {location}"
+            raise WizardError(message)
+        next_path = urllib.parse.urlunsplit(("", "", target.path or "/", target.query, ""))
+        if status in {HTTP_TEMPORARY_REDIRECT, HTTP_PERMANENT_REDIRECT}:
+            return method, body, next_path
+        if status == HTTP_SEE_OTHER or method == "POST":
+            return "GET", None, next_path
+        return method, body, next_path
+
     def call(self, method: str, path: str, fields: dict[str, str] | None = None) -> tuple[int, str]:
         body = None if fields is None else urllib.parse.urlencode(fields)
         for _ in range(MAX_REDIRECTS):
@@ -72,7 +92,7 @@ class Browser:
                 connection.close()
             if response.status not in REDIRECTS or not location:
                 return response.status, text
-            method, body, path = "GET", None, urllib.parse.urlsplit(location).path or "/"
+            method, body, path = self._follow(method, body, path, response.status, location)
         message = f"too many redirects at {path}"
         raise WizardError(message)
 
@@ -147,9 +167,40 @@ def _activate_and_wait(browser: Browser, timeout: float) -> dict:
     return progress
 
 
+CORE_CHECKS_DEADLINE = 120.0
+CORE_CHECKS_FULL = "3 of 3 confirmed"
+_CORE_CHECKS = re.compile(r"Core checks:\s*([^<·]*?)\s*(?:·|<)")
+_STATE = re.compile(r'data-overview-state="([a-z_]+)"')
+
+
+def parse_core_checks(html: str) -> tuple[str | None, str | None]:
+    """The core check value and the operating state of a dashboard overview fragment; None when a part is missing."""
+    checks, state = _CORE_CHECKS.search(html), _STATE.search(html)
+    return (checks.group(1) if checks else None, state.group(1) if state else None)
+
+
+def _wait_for_core_checks(browser: Browser, deadline: float) -> tuple[str | None, str | None]:
+    """Polls the dashboard until every core check is confirmed or the deadline passes; returns the last reading."""
+    while True:
+        reading = parse_core_checks(browser.step("dashboard-overview", "GET", "/ui/dashboard/overview"))
+        if reading[0] == CORE_CHECKS_FULL or time.monotonic() >= deadline:
+            return reading
+        time.sleep(POLL_SECONDS)
+
+
+def core_check_results(value: str | None, state: str | None) -> Iterator[Result]:
+    """Running dashboard health after the activation: the core protocol checks, never the onboarding result."""
+    yield (
+        "wizard-dashboard-core-checks",
+        "pass" if value == CORE_CHECKS_FULL else "fail",
+        f"Core checks: {value or 'missing'}",
+    )
+    yield "wizard-dashboard-state", "info", state or "missing"
+
+
 def report_results(progress: dict) -> Iterator[Result]:
-    items = {item["name"]: item for item in progress["items"]}
-    for name, item in items.items():
+    for item in progress["items"]:
+        name = item["name"]
         # Only a passed item is a pass; waiting, checking, pending and action_required are not.
         yield (
             f"wizard-item-{name}",
@@ -185,11 +236,12 @@ def main() -> int:
             _env("WIZARD_PASSWORD"),
         )
         progress = _activate_and_wait(browser, timeout)
+        core_checks, state = _wait_for_core_checks(browser, time.monotonic() + CORE_CHECKS_DEADLINE)
     except (WizardError, OSError, KeyError, ValueError) as error:
         print(f"wizard-driver\tfail\t{type(error).__name__}: {error}", flush=True)
         return 1
     failed = False
-    for check_id, status, detail in report_results(progress):
+    for check_id, status, detail in (*report_results(progress), *core_check_results(core_checks, state)):
         failed = failed or status == "fail"
         print(f"{check_id}\t{status}\t{detail}", flush=True)
     return 1 if failed else 0

@@ -12,7 +12,7 @@ import vm from "node:vm";
 const SOURCE = readFileSync(new URL("../../app/static/js/dashboard-charts.js", import.meta.url), "utf8");
 const context = vm.createContext({});
 vm.runInContext(SOURCE, context);
-const { chartModel, summarize, readConfig, REFRESH_MS } = context.DmsDashboardCharts;
+const { chartModel, summarize, readConfig, seriesCue } = context.DmsDashboardCharts;
 
 // Values built inside the vm context have another Array prototype; compare plain copies.
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -66,10 +66,9 @@ test("the summary uses the singular for one and the plural for zero and several 
 	assert.equal(noGaps, "1 data point over the last 24 hours, 0 gaps (breaks in the line).");
 	assert.equal(summarize(chartModel([{ points: [] }])), "No data for the last 24 hours.");
 });
-test("configuration comes from data attributes and the refresh is at least live.js's minimum", () => {
+test("configuration comes from data attributes", () => {
 	const container = { dataset: { chartUrl: "/api/v1/metrics/timeseries", chartMetrics: "a, b", chartLabels: "A,B" } };
 	assert.deepEqual(plain(readConfig(container)), { url: "/api/v1/metrics/timeseries", metrics: ["a", "b"], labels: ["A", "B"] });
-	assert.ok(REFRESH_MS >= 5000);
 });
 
 test("the summary names the selected range and the incomplete points, and a range is validated", () => {
@@ -91,4 +90,12 @@ test("mixed-source points are counted and named in the summary", () => {
 	const two = chartModel([{ state: "available", points: [point("2026-01-01T00:00:00Z", 5), mixed, { ...mixed, ts: "2026-01-01T02:00:00Z" }] }]);
 	assert.equal(two.mixed, 2);
 	assert.match(summarize(two, "7d"), /2 points combine several sources and are not shown as a value\./);
+});
+
+test("DMS-CHART-004: every series of the traffic chart has its own line pattern and marker shape", () => {
+	const config = readConfig({ dataset: { chartUrl: "/x", chartMetrics: "mail.inbound,mail.outbound", chartLabels: "Inbound,Outbound" } });
+	const cues = config.metrics.map((_, index) => JSON.stringify(plain(seriesCue(index))));
+	assert.equal(cues.length, 2);
+	assert.equal(new Set(cues).size, cues.length);
+	assert.equal(new Set(config.metrics.map((_, index) => seriesCue(index).pointStyle)).size, 2);
 });

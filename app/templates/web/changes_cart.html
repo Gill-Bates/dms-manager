@@ -1,0 +1,87 @@
+{% import "components/ui.html" as ui %}
+{% import "web/changes_macros.html" as cart %}
+<div id="changes-cart" class="view-body" hx-get="/ui/changes/cart" hx-trigger="dms-changes-pending from:body, dms-drift-changed from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
+  {% if starting_point %}
+  <section class="panel" aria-labelledby="starting-point-title" id="changes-starting-point">
+    <h2 id="starting-point-title">Changes can be staged, but not applied yet</h2>
+    <p>{{ starting_point.reason }}</p>
+    <p>Before the first change can be applied, DMS Manager has to save the mail server's current settings as a starting point. Saving it does not change the mail server.</p>
+    {% if starting_point.preview %}
+    <p>{{ starting_point.preview.count|local_number }} setting(s) were read{% if starting_point.preview.unknown %}; {{ starting_point.preview.unknown|local_number }} could not be read and stay unknown. Unknown values are never treated as verified.{% else %}.{% endif %}</p>
+    <details class="ui-disclosure">
+      <summary>Settings that would be saved</summary>
+      {% call ui.grid(["Setting", "Current value"], "Settings read from the mail server", empty=not starting_point.preview.settings, empty_message="No settings could be read.") %}
+        {% for title, value in starting_point.preview.settings %}<tr><th scope="row">{{ title }}</th><td>{{ value }}</td></tr>{% endfor %}
+      {% endcall %}
+    </details>
+    {% endif %}
+    {% if starting_point.problem %}
+    {{ ui.notice({"kind": "warning", "title": "Not ready to save", "text": starting_point.problem}) }}
+    {% endif %}
+    {% if starting_point.can_save %}
+    {% call ui.hx_form("/ui/changes/starting-point", "Save the starting point", "starting-point") %}
+      <input type="hidden" name="digest" value="{{ starting_point.preview.digest }}">
+      <div class="button-row">{{ ui.button("Use the current mail server state as the starting point", kind="primary", type="submit") }}</div>
+    {% endcall %}
+    {% elif not access.decide %}
+    <p>An administrator who may decide reconciliation has to confirm the starting point.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% for block in blocks %}
+  {% set change_set = block.change_set %}
+  <section class="panel" aria-labelledby="changes-set-{{ change_set.id }}-title" id="changes-set-{{ change_set.id }}">
+    <h2 id="changes-set-{{ change_set.id }}-title">{% if not block.own %}Staged by {{ change_set.creator }}{% elif block.steps > 1 %}Step {{ block.step }} of {{ block.steps }}{% else %}Your changes{% endif %} {{ ui.status_badge(change_set.status, change_set.status_label) }}</h2>
+    {% if not block.own %}
+    <p class="text-muted">These changes belong to another administrator. They are reviewed and applied separately and never mixed with yours.</p>
+    {% elif block.steps > 1 %}
+    <p class="text-muted">These changes are applied in separate steps, one after the other, each with its own confirmation. Apply step 1 first.</p>
+    {% endif %}
+    {% set caption = "Staged changes" ~ (", step " ~ block.step if block.own and block.steps > 1 else (" by " ~ change_set.creator if not block.own else "")) %}
+    {% call ui.grid(["Change", "Before", "After", "Action"], caption, empty=not block.rows, empty_message="This change set has no changes.") %}
+      {% for row in block.rows %}
+      {% set operation = row.operation %}
+      <tr>
+        <th scope="row">{{ operation.title }}
+          {% if operation.detail %}<p class="text-muted">{{ operation.detail }}</p>{% endif %}
+          {% if operation.technical_key %}<details><summary>Technical details</summary><code>{{ operation.technical_key }}</code></details>{% endif %}
+          {% for hint in row.hints %}<p class="text-muted">{{ ui.status_badge(hint.status, hint.label) }} {{ hint.text }}</p>{% endfor %}
+        </th>
+        <td><ul class="list-unstyled">{% for line in operation.lines %}<li>{% if operation.lines|length > 1 %}<span class="text-muted">{{ line.label }}:</span> {% endif %}{{ line.before }}</li>{% endfor %}</ul></td>
+        <td><ul class="list-unstyled">{% for line in operation.lines %}<li>{% if operation.lines|length > 1 %}<span class="text-muted">{{ line.label }}:</span> {% endif %}{{ line.after }}</li>{% endfor %}</ul></td>
+        <td>{% if block.can_edit %}<div class="button-row">
+          {% if row.edit_url %}{{ ui.link_button("Edit", row.edit_url, size="compact", aria_label="Edit: " ~ operation.title) }}{% endif %}
+          {{ ui.button("Remove", size="compact", aria_label="Remove: " ~ operation.title, hx_post="/ui/changes/" ~ change_set.id ~ "/discard-items", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"operation": operation.token}|tojson|forceescape) }}
+        </div>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    {% endcall %}
+    {% if block.conflicts %}
+    {{ ui.notice({"kind": "warning", "title": "Out of date", "text": block.conflicts|join(" ")}) }}
+    {% endif %}
+    <div class="button-row">
+      {% if block.can_review %}
+      {{ cart.review_button(change_set.id, "Review and apply", "primary" if block.own and block.step == 1 else "default", prepare_timeout_ms) }}
+      {% endif %}
+      {% if block.can_edit and block.stale %}{{ ui.button("Update to the latest state", hx_post="/ui/changes/" ~ change_set.id ~ "/rebase", hx_target="#view-body", hx_swap="outerHTML") }}{% endif %}
+      {% if block.can_edit %}{{ ui.dialog_open("discard-change-set-" ~ change_set.id ~ "-dialog", "Remove all", kind="danger") }}{% endif %}
+    </div>
+    {% if not block.can_review %}<p class="text-muted">An administrator reviews and applies staged changes.</p>{% endif %}
+    {% if block.can_edit %}
+    {% call ui.dialog("discard-change-set-" ~ change_set.id ~ "-dialog", "Remove all changes", intent="critical", size="compact") %}
+      <form hx-post="/ui/changes/{{ change_set.id }}/discard" hx-target="#view-body" hx-swap="outerHTML">
+        <div class="ui-modal-body"><p>Remove all {{ block.rows|length }} staged change(s)? This cannot be undone. DMS remains unchanged.</p></div>
+        <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Remove all", kind="danger", type="submit") }}</footer>
+      </form>
+    {% endcall %}
+    {% endif %}
+  </section>
+  {% else %}
+  {% if not starting_point %}
+  <section class="panel" aria-labelledby="changes-empty-title">
+    <h2 id="changes-empty-title">Nothing staged</h2>
+    <p>Changes you stage in <a href="/ui/domains">Domains</a>, <a href="/ui/mailboxes">Mailboxes</a>, <a href="/ui/aliases">Aliases</a> or <a href="/ui/antispam">Antispam</a> collect here. Nothing reaches the mail server before you review and apply it.</p>
+  </section>
+  {% endif %}
+  {% endfor %}
+</div>

@@ -35,8 +35,12 @@ RESULT_STARTED = "started"
 
 
 class RestoreGuard(PermissionChecker, Protocol):
-    def reauthenticate(self, principal: Principal, password: str | None, *, action: str, target: str | None) -> None:
-        """Confirm with the acting user's password; refuses (and audits) otherwise."""
+    def reauthenticate(self, principal: Principal, password: str | None, *, action: str, target: str | None) -> str:
+        """Confirm with the acting user's password; refuses (and audits) otherwise. Returns the proof."""
+        ...
+
+    def confirm_reauth(self, principal: Principal, proof: str, *, action: str, target: str | None) -> None:
+        """Refuse (and audit) when the proof is stale: password changed, account disabled or session ended."""
         ...
 
 
@@ -52,13 +56,14 @@ class BackupActions:
         return self._backup is not None
 
     def create(self, actor: Actor) -> BackupResult:
-        """A verified, encrypted Management_Backup; every attempt is audited."""
+        """A verified, encrypted Management_Backup; every attempt of an authorized user is audited."""
         self._permissions.require(actor, PERMISSION_SETTINGS)
         if self._backup is None:
             self._record(actor, RESULT_FAILED)
             message = "No backup key is configured; without a key there is no backup."
             raise BackupError(CODE_UNAVAILABLE, message)
         if not self._maintenance.acquire(blocking=False):
+            self._record(actor, RESULT_FAILED)
             raise BackupError(CODE_MAINTENANCE, "A restore or backup is running; try again later.")
         try:
             try:
@@ -85,14 +90,21 @@ class BackupActions:
             raise BackupError(CODE_UNAVAILABLE, "No backup key is configured.")
         if not confirmed:
             raise BackupError("confirmation_required", "The restore must be confirmed.")
-        self._permissions.reauthenticate(principal, reauth_password, action=ACTION_RESTORE, target=file)
+        proof = self._permissions.reauthenticate(principal, reauth_password, action=ACTION_RESTORE, target=file)
         if not self._maintenance.acquire(blocking=False):
+            self._record(actor, RESULT_FAILED, file, ACTION_RESTORE)
             raise BackupError(CODE_MAINTENANCE, "A backup or restore is already running.")
         try:
-            # Fail closed: when the start cannot be audited, nothing is replaced.
-            self._record(actor, RESULT_STARTED, file, ACTION_RESTORE)
+            self._permissions.confirm_reauth(principal, proof, action=ACTION_RESTORE, target=file)
+
+            def gate() -> None:
+                # Runs under the lock held through the swap, so no credential change can land after it.
+                self._permissions.confirm_reauth(principal, proof, action=ACTION_RESTORE, target=file)
+                # Fail closed: when the start cannot be audited, nothing is replaced.
+                self._record(actor, RESULT_STARTED, file, ACTION_RESTORE)
+
             try:
-                protocol = self._backup.restore_management_backup(self._backup.artifact(file))
+                protocol = self._backup.restore_management_backup(self._backup.artifact(file), gate=gate)
             except BackupError:
                 self._record(actor, RESULT_FAILED, file, ACTION_RESTORE)
                 raise

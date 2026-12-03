@@ -158,7 +158,8 @@ def check_cases() -> list[tuple[str, bool, str]]:
         control == {"state": "ok", "total": 0, "deferred": 0, "active": 0, "hold": 0},
     )
 
-    record("source has no send or write path", not source_violations(), ", ".join(source_violations()))
+    violations = source_violations()
+    record("source has no send or write path", not violations, ", ".join(violations))
     record(
         "QueueCounts is counts only", set(QueueCounts.__dataclass_fields__) == {"total", "deferred", "active", "hold"}
     )

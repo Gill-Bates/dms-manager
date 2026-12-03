@@ -53,7 +53,6 @@ RUNTIME_DEFINITIONS = [
 RECREATE_DEFINITIONS = [
     d for d in REGISTRY.definitions if d.apply_class is ApplyClass.CONTAINER_RECREATE and d.key != "dkim.signing.engine"
 ]
-STAGE_ONLY = frozenset({"config.stage"})
 
 
 def item(key: str, value: object) -> dict[str, Any]:

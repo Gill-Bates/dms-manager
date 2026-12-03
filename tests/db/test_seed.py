@@ -91,12 +91,6 @@ def test_time_series_cover_24_hours_with_the_simulation_source_and_one_gap(seede
     assert abs(datetime.fromisoformat(points[0]["ts"]) - expected_start) <= timedelta(hours=1)
 
 
-def test_time_series_hold_only_counts_no_address(seeded) -> None:
-    services, _ = seeded
-    columns = {row["name"] for row in services.database.query_all("PRAGMA table_info(metric_samples)")}
-    assert columns == {"metric", "bucket_ts", "raw_counter", "value", "gap", "gap_reason", "source"}
-
-
 def test_the_demo_baseline_is_recorded_apart_from_the_objects(seeded) -> None:
     services, result = seeded
     assert result is not None

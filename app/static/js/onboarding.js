@@ -136,8 +136,8 @@
 		showAnswer(await response.text());
 	});
 
-	const POLL_MS = 2500;
-	const POLL_TIMEOUT_MS = 10_000;
+	const REQUEST_TIMEOUT_MS = 10_000;
+	const ACTIVATION_EVENT = "onboarding.activation";
 	// The server contract names six item states; the page shows five (a waiting check is a running check).
 	const ITEM_STATES = {
 		pending: { label: "Pending", icon: "radio_button_unchecked" },
@@ -149,10 +149,9 @@
 	};
 	const PHASE_TEXT = {
 		checking: ["Checks in progress...", "Setting up your mail server. Checks run automatically."],
-		succeeded: ["The mail server is set up", "All checks passed."],
+		succeeded: ["The mail server is set up", "Setup checks passed."],
 		action_required: ["Action required", "The setup needs your attention."],
 	};
-	let pollTimer = null;
 
 	function setText(root, selector, text) {
 		const node = root.querySelector(selector);
@@ -211,12 +210,12 @@
 		}));
 	}
 
-	// Screen readers hear one sentence per real change of the server's state marker, never the poll itself.
+	// Screen readers hear one sentence per real change of the server's state marker, never an unchanged reload.
 	function announce(panel, progress) {
 		const passed = progress.items.filter((item) => item.state === "passed").length;
 		let text;
 		if (progress.phase === "succeeded") {
-			text = "Setup complete. All checks passed.";
+			text = "Setup complete. Setup checks passed.";
 		} else if (progress.login_needed) {
 			text = progress.message;
 		} else if (progress.phase === "action_required") {
@@ -230,39 +229,48 @@
 		}
 	}
 
-	function setConnection(panel, text) {
+	function setConnection(panel, text, reloadable = false) {
 		const box = panel.querySelector("[data-activation-connection]");
 		box.hidden = text === null;
+		const reload = box.querySelector("[data-activation-reload]");
+		if (reload) {
+			reload.hidden = !reloadable;
+		}
 		if (text !== null) {
 			setText(box, "[data-connection-text]", text);
 		}
 		panel.querySelector("[data-activation-spinner]").hidden = text !== null || panel.dataset.phase !== "checking";
 	}
 
-	// The login prompt is server-rendered (htmx form); reload the step once per state marker when the page and the contract disagree.
+	// A usable step answer is a 200 whose markup carries the wizard root; anything else must never replace the page.
+	async function fetchStep() {
+		const response = await fetch("/ui/setup/step", { credentials: "same-origin", headers: { "HX-Request": "true" } });
+		if (!response.ok) {
+			return null;
+		}
+		const html = await response.text();
+		const parsed = new DOMParser().parseFromString(html, "text/html");
+		return parsed.querySelector(WIZARD) === null ? null : { html, parsed };
+	}
+	// The login prompt is server-rendered (htmx form); reload the step when the page and the contract disagree.
+	// Nothing is remembered before the answer matched, so every reload retries until the page agrees with the server.
 	async function syncPrompt(panel, progress) {
 		const shown = panel.querySelector("[data-login-prompt]") !== null;
-		if (progress.login_needed === shown || panel.dataset.promptSyncedFor === progress.version) {
+		if (progress.login_needed === shown) {
 			return false;
 		}
-		panel.dataset.promptSyncedFor = progress.version;
 		try {
-			const step = await fetch("/ui/setup/step", { credentials: "same-origin", headers: { "HX-Request": "true" } });
-			if (step.ok) {
-				const html = await step.text();
-				const next = new DOMParser().parseFromString(html, "text/html").querySelector("[data-login-prompt]") !== null;
-				if (next === progress.login_needed) {
-					showAnswer(html);
-					return true;
-				}
+			const step = await fetchStep();
+			if (step && (step.parsed.querySelector("[data-login-prompt]") !== null) === progress.login_needed) {
+				showAnswer(step.html);
+				return true;
 			}
 		} catch {
-			// The next poll tries again; the version guard above only stops a loop on a stable disagreement.
-			delete panel.dataset.promptSyncedFor;
+			// Reported below like any other failed sync.
 		}
+		setConnection(panel, "The page could not be matched with the manager's current state. The page keeps trying.");
 		return false;
 	}
-
 	function render(panel, progress) {
 		panel.dataset.phase = progress.phase;
 		const [title, summary] = PHASE_TEXT[progress.phase] ?? PHASE_TEXT.checking;
@@ -279,7 +287,7 @@
 		announce(panel, progress);
 	}
 
-	// Only a changed state marker re-renders; an unchanged poll leaves the DOM, the focus and the live region alone.
+	// Only a changed state marker re-renders; an unchanged reload leaves the DOM, the focus and the live region alone.
 	async function apply(panel, progress) {
 		setConnection(panel, null);
 		if (panel.dataset.version !== progress.version) {
@@ -287,16 +295,12 @@
 			render(panel, progress);
 		}
 		panel.querySelector("[data-activation-spinner]").hidden = progress.phase !== "checking";
-		if (await syncPrompt(panel, progress)) {
-			return true;
-		}
-		// A failed activation is final until its retry; only a pending password prompt keeps the page polling.
-		return progress.phase === "succeeded" || (progress.phase === "action_required" && !progress.login_needed);
+		await syncPrompt(panel, progress);
 	}
 
-	async function pollOnce(panel) {
+	async function loadProgress(panel) {
 		const controller = new AbortController();
-		const timer = window.setTimeout(() => controller.abort(), POLL_TIMEOUT_MS);
+		const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 		try {
 			const response = await fetch("/ui/setup/activation/progress", {
 				credentials: "same-origin",
@@ -306,40 +310,78 @@
 			const body = await response.json();
 			if (!response.ok || !Array.isArray(body.items)) {
 				const reason = body?.error?.cause ?? "The manager refused the status request.";
-				setConnection(panel, `${reason} The last known state stays on screen and the page keeps trying.`);
-				return false;
+				setConnection(panel, `${reason} The last known state stays on screen. Reload the status, or wait for the manager to report a change.`, true);
+				return;
 			}
-			return await apply(panel, body);
+			await apply(panel, body);
 		} catch {
-			setConnection(panel, "The manager did not answer. The last known state stays on screen and the page keeps trying.");
-			return false;
+			setConnection(panel, "The manager did not answer. The last known state stays on screen. Reload the status, or wait for the manager to report a change.", true);
 		} finally {
 			window.clearTimeout(timer);
 		}
 	}
-	function schedule(panel) {
-		window.clearTimeout(pollTimer);
-		pollTimer = window.setTimeout(async () => {
-			if (!doc.contains(panel)) {
-				return;
-			}
-			if (!(await pollOnce(panel))) {
-				schedule(panel);
-			}
-		}, POLL_MS);
-	}
-	async function follow(panel) {
-		panel.dataset.polling = "true";
-		if (!(await pollOnce(panel))) {
-			schedule(panel);
+
+	// One reload at a time; hints that arrive meanwhile collapse into one follow-up reload.
+	const reloads = new WeakMap();
+	async function refresh(panel) {
+		const entry = reloads.get(panel) ?? { running: false, again: false };
+		reloads.set(panel, entry);
+		if (entry.running) {
+			entry.again = true;
+			return;
 		}
+		entry.running = true;
+		try {
+			do {
+				entry.again = false;
+				await loadProgress(panel);
+			} while (entry.again && doc.contains(panel));
+		} finally {
+			entry.running = false;
+		}
+	}
+
+	// The server measures and sends a hint on every state change; a reconnect resync covers hints missed meanwhile.
+	function follow(panel) {
+		if (panel.dataset.following !== "true") {
+			panel.dataset.following = "true";
+			const client = window.DmsLive?.client;
+			if (client) {
+				const reload = () => {
+					if (doc.contains(panel)) {
+						refresh(panel);
+					} else {
+						unsubscribe();
+					}
+				};
+				const unsubscribe = client.subscribe([ACTIVATION_EVENT], reload, { resync: reload });
+				// A first connection runs no resync, so a hint sent between the initial load and the open would be lost.
+				if (client.state() === "connecting") {
+					const stop = client.onState((state) => {
+						if (state === "connected") {
+							stop();
+							reload();
+						}
+					});
+				}
+			}
+		}
+		return refresh(panel);
 	}
 	function mount(root) {
 		const panel = root?.querySelector("[data-activation-panel][data-activation-started]");
-		if (panel && panel.dataset.polling !== "true") {
+		if (panel && panel.dataset.following !== "true") {
 			follow(panel);
 		}
 	}
+	// A failed load is never retried on a timer; the administrator asks for exactly one reload.
+	doc.addEventListener("click", (event) => {
+		const button = event.target.closest?.("[data-activation-reload]");
+		const panel = button?.closest("[data-activation-panel]");
+		if (panel) {
+			refresh(panel);
+		}
+	});
 	function showProblem(root, problem) {
 		const box = root.querySelector("[data-activate-error]");
 		if (!box) {
@@ -373,8 +415,16 @@
 				return;
 			}
 			await response.json();
-			const step = await fetch("/ui/setup/step", { credentials: "same-origin", headers: { "HX-Request": "true" } });
-			showAnswer(await step.text());
+			const step = await fetchStep();
+			if (!step) {
+				showProblem(wizard(), {
+					cause: "The setup started, but the manager's answer could not be shown.",
+					value: "/ui/setup/step",
+					correction: "Reload the page to see the progress of the setup.",
+				});
+				return;
+			}
+			showAnswer(step.html);
 		} catch {
 			showProblem(wizard(), {
 				cause: "The manager did not answer.",

@@ -47,8 +47,8 @@ curl -X POST -H "Authorization: Bearer <api-key>" -H "Content-Type: application/
 
 1. The file must be in the backup directory. Paths and hidden files are rejected with `backup_not_found`.
 2. Without `confirmed: true` the API answers `confirmation_required`.
-3. Before replacing anything, the manager checks checksum, compatibility (the backup's schema version and migration
-   checksums must match the application's schema; before 1.0 only backups of the current baseline are accepted), key and database integrity. A failed check leaves the running data unchanged.
+3. Before replacing anything, the manager checks checksum, compatibility (the backup's schema version and schema
+   fingerprint must exactly match the running application's schema), key and database integrity. A failed check leaves the running data unchanged.
 4. It then writes a safety backup of the current data (`safety_backup` in the response) and replaces the content.
 5. Audit log entries made after the backup was taken are kept, as are the current passwords, roles and active state of
    users and API keys. All sessions end, so everyone signs in again.
@@ -60,8 +60,9 @@ curl -X POST -H "Authorization: Bearer <api-key>" -H "Content-Type: application/
 
 1. Create a backup and store the key and the file outside the host.
 2. Deploy the new image and restart the application.
-3. Before a schema migration the start creates a `pre-migration` backup. If that fails, no migration runs and the
-   application does not start.
+3. DMS Manager initializes a new database directly from its current schema and does not upgrade older databases.
+   A restore rejects a backup whose schema does not exactly match the running application before replacing the
+   live database.
 4. `GET /api/v1/compatibility/check?target_version=<version>` checks a target DMS version. A version that is not in the
    capability matrix is not supported.
 

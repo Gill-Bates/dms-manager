@@ -30,12 +30,13 @@ Both report only that the manager runs. Use `GET /api/v1/system/status` for the 
 | Account | `/auth/login`, `/auth/logout`, `/me` | Sign-in, the signed-in account, dashboard layout and theme. |
 | Mail objects | `/domains`, `/mailboxes`, `/aliases`, `/quotas`, `/dkim/{domain}` | Read access to domains, mailboxes, aliases, target quotas and DKIM state. |
 | Change sets | `/change-sets`, `/change-sets/{id}/diff` | Stage, review, rebase and apply changes. |
-| Drift | `/drift/state`, `/drift/check` | Detect drift and decide how to reconcile it. |
+| Settings | `/settings/status`, `/settings/{key}/states` | Availability and states of the managed settings. |
+| Drift | `/drift/state`, `/drift/check`, `/drift/keep`, `/drift/restore` | Detect drift and decide how to reconcile it. |
 | DMS | `/services`, `/capabilities`, `/rspamd/statistics`, `/logs/{category}` | Service states, capabilities, spam statistics and log lines. |
 | Monitoring | `/dashboard/tiles`, `/metrics/timeseries` | Dashboard tiles and time series. |
 | System | `/system/status`, `/compatibility` | State of the manager and DMS, DMS version and capabilities. |
 | Diagnostics | `/diagnostics/dns`, `/diagnostics/tls` | DNS and TLS checks for a domain. |
-| Backup and transfer | `/backups`, `/backups/restore`, `/export`, `/import/management-data` | Encrypted backups, export and import. |
+| Backup and transfer | `/backups`, `/backups/restore`, `/export`, `/import/management-data`, `/import/dms-objects` | Encrypted backups, export, and the import of management data and a preview of DMS objects. |
 | Administration | `/users`, `/roles`, `/api-keys`, `/audit` | Users, roles, API keys and the audit log. |
 
 All example paths are relative to `/api/v1`. Backup behavior is described in [Backup & update](../features/backup-restore.md).
@@ -71,4 +72,4 @@ Every error answers with this JSON body and the same value in the response heade
 
 While the manager runs without a real DMS adapter, answers of the areas that read DMS carry the response header
 `X-DMS-Simulated: true`. The Compose stack runs the real adapter only when the declared DMS version is accepted, see
-[DMS version declaration](../configuration/dms-version.md).
+[DMS version](../configuration/dms-version.md).

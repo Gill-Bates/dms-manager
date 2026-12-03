@@ -14,6 +14,7 @@ import re
 import socket
 import ssl
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -327,14 +328,44 @@ def test_a_credential_that_vanishes_replaces_the_cached_snapshot_in_the_backgrou
     reader.read()
     deadline = datetime.now(UTC) + timedelta(seconds=5)
     while not reader.read().available and datetime.now(UTC) < deadline:
-        pass
+        time.sleep(0.005)
     assert reader.read().available
     master_file.unlink()
     clock[0] = START + timedelta(seconds=61)
     while reader.read().available and datetime.now(UTC) < deadline:
-        pass
+        time.sleep(0.005)
     assert reader.read().reason == imap_quota.REASON_NOT_PROVISIONED
     assert not reader.read().available
+
+
+def test_a_finished_background_read_announces_a_changed_view_once_and_never_a_bare_timestamp(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    master_file = write_credential(tmp_path / "s", pki[0])
+    clock = [START]
+    announced: list[int] = []
+    config = ImapQuotaConfig(master_file, "127.0.0.1", server.port, HOSTNAME, timeout=3, tls_dir=master_file.parent)
+    reader = ImapQuotaUsageReader(
+        config, lambda: list(server.quotas), lambda: clock[0], background=True, changed=lambda: announced.append(1)
+    )
+    assert reader.read().reason == imap_quota.REASON_LOADING
+    deadline = datetime.now(UTC) + timedelta(seconds=5)
+    while not announced and datetime.now(UTC) < deadline:
+        time.sleep(0.005)
+    assert announced == [1]
+    assert reader.read().available
+    clock[0] = START + timedelta(seconds=61)
+    while reader.read().observed_at != clock[0] and datetime.now(UTC) < deadline:
+        time.sleep(0.005)
+    assert reader.read().observed_at == clock[0]
+    assert announced == [1]
+    master_file.unlink()
+    clock[0] = START + timedelta(seconds=122)
+    while len(announced) < TWO and datetime.now(UTC) < deadline:
+        reader.read()
+        time.sleep(0.005)
+    assert announced == [1, 1]
 
 
 @pytest.mark.parametrize(
@@ -453,7 +484,7 @@ def test_a_background_read_answers_loading_at_once_and_collects_off_the_caller_t
     release.set()
     deadline = datetime.now(UTC) + timedelta(seconds=2)
     while not reader.read().available and datetime.now(UTC) < deadline:
-        pass
+        time.sleep(0.005)
     assert reader.read().available
     assert len(listed) == 1
     assert listed[0] is not threading.current_thread()

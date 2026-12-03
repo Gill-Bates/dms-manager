@@ -96,6 +96,13 @@ def test_health_answers_without_authentication_and_without_details() -> None:
     assert KEY not in response.text
 
 
+def test_country_flags_are_served_from_the_bundled_package() -> None:
+    response = TestClient(create_app({SESSION_KEY_ENV: KEY})).get("/static/country-flags/us.svg")
+    assert response.status_code == HTTPStatus.OK
+    assert response.headers["content-type"].startswith("image/svg+xml")
+    assert "<svg" in response.text
+
+
 class LifecycleFailureError(Exception):
     pass
 
@@ -213,7 +220,8 @@ def test_vendored_libraries_carry_version_license_and_intact_files() -> None:
         "chartjs",
         "gridstack",
         "material-icons",
-        "inter",
+        "ibm-plex-sans",
+        "jetbrains-mono",
     }
     for lib in libraries:
         directory = VENDOR_DIR / lib["directory"]
@@ -231,6 +239,9 @@ def test_vendored_assets_are_served_locally() -> None:
     assert client.get("/static/vendor/htmx/htmx.min.js").status_code == HTTPStatus.OK
     assert client.get("/static/vendor/gridstack/gridstack-all.js").status_code == HTTPStatus.OK
     assert client.get("/static/vendor/gridstack/gridstack.min.css").status_code == HTTPStatus.OK
+    flag = client.get("/static/country-flags/us.svg")
+    assert flag.status_code == HTTPStatus.OK
+    assert flag.headers["content-type"].startswith("image/svg+xml")
 
 
 @pytest.mark.parametrize("weak", ["k" * 40, "ab" * 20, "012345678" * 5])

@@ -8,9 +8,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime, timedelta, timezone
 from http import HTTPStatus
+from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
@@ -24,7 +26,10 @@ from app.auth.cookies import SESSION_COOKIE
 from app.auth.roles import Role
 from app.auth.service import LOCKOUT_THRESHOLD
 from app.db.sqlite.repositories import AuditEvent
+from app.middleware.csrf import CSRF_HEADER
 from app.schemas.capabilities import Capability
+from app.services.dms_views import DmsUnavailableError
+from app.services.ip_enrichment import MAX_LOOKUP_IPS, IpEnrichment
 from app.services.mail_objects import PasswordPolicy
 from app.services.theme_preference import ThemeChoice
 from app.web.locale_format import local_number, local_time
@@ -58,6 +63,25 @@ def world() -> ApiWorld:
     )
 
 
+PAGE_ACCEPT = {"Accept": "text/html,application/xhtml+xml"}
+EXPECTED_ENRICHED_ADDRESSES = 3
+GOOGLE_ASN = 15169
+
+
+def test_an_unknown_address_in_the_browser_leads_to_the_dashboard_or_the_login(world: ApiWorld) -> None:
+    anonymous = TestClient(world.app, base_url=ORIGIN)
+    unknown = anonymous.get("/ui/no-such-page", headers=PAGE_ACCEPT, follow_redirects=False)
+    assert (unknown.status_code, unknown.headers["location"]) == (HTTPStatus.SEE_OTHER, "/ui/dashboard")
+    assert anonymous.get("/ui/no-such-page", headers=PAGE_ACCEPT).url.path == "/ui/login"
+    signed_in = Browser(world)
+    assert signed_in.client.get("/ui/no-such-page", headers=PAGE_ACCEPT).url.path == "/ui/dashboard"
+    # API clients and htmx fragments keep the machine-readable error.
+    assert signed_in.client.get("/api/v1/no-such-route", headers=PAGE_ACCEPT).status_code == HTTPStatus.NOT_FOUND
+    fragment = signed_in.client.get("/ui/no-such-page", headers={**PAGE_ACCEPT, "HX-Request": "true"})
+    assert fragment.status_code == HTTPStatus.NOT_FOUND
+    assert signed_in.client.get("/ui/no-such-page").status_code == HTTPStatus.NOT_FOUND
+
+
 def test_pages_need_a_session(world: ApiWorld) -> None:
     client = TestClient(world.app, base_url=ORIGIN)
     root = client.get("/", follow_redirects=False)
@@ -71,7 +95,68 @@ def test_pages_need_a_session(world: ApiWorld) -> None:
     action = client.post(
         "/ui/domains/add", content="domain=x.org", headers={"HX-Request": "true", "content-type": FORM}
     )
-    assert action.headers.get("HX-Redirect") == "/ui/login" or action.status_code in {401, 403}
+    assert action.headers.get("HX-Redirect") == "/ui/login"
+
+
+def test_ip_enrichment_is_authenticated_bounded_to_literal_ips_and_keeps_ipv6_keys(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_calls: list[str] = []
+    updater_starts: list[object] = []
+
+    class Updater:
+        def stop(self) -> None:
+            pass
+
+    class Databases:
+        def __init__(self, _config: object) -> None:
+            self.calls = database_calls
+
+        def lookup(self, ip: str) -> dict[str, str | int | None]:
+            self.calls.append(ip)
+            return {"city": None, "country": "US" if ":" not in ip else None, "asn": GOOGLE_ASN, "provider": "Google"}
+
+        def start_auto_update(self, **kwargs: object) -> Updater:
+            updater_starts.append(kwargs)
+            return Updater()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("app.services.ip_enrichment.GeoIPDatabases", Databases)
+    enrichment = IpEnrichment()
+    world.app.state.ip_enrichment = enrichment
+    anonymous = TestClient(world.app, base_url=ORIGIN)
+    denied = anonymous.post("/ui/ip-enrichment", json={"ips": ["8.8.8.8"]}, follow_redirects=False)
+    assert denied.status_code == HTTPStatus.SEE_OTHER
+    assert denied.headers["location"] == "/ui/login"
+
+    browser = Browser(world)
+    answer = browser.client.post(
+        "/ui/ip-enrichment",
+        json={"ips": ["8.8.8.8", "8.8.8.8", "8.8.8.8:53", "localhost", "10.0.0.1", "2001:4860:4860:0:0:0:0:8888"]},
+        headers={"Origin": ORIGIN, CSRF_HEADER: browser.client.cookies.get("dms_csrf", "")},
+    )
+    assert answer.status_code == HTTPStatus.OK
+    assert database_calls == ["8.8.8.8", "2001:4860:4860::8888"]
+    data = answer.json()["data"]
+    assert data["8.8.8.8"] == {"city": None, "country": "US", "asn": GOOGLE_ASN, "provider": "Google", "global": True}
+    assert data["10.0.0.1"]["global"] is False
+    assert data["2001:4860:4860:0:0:0:0:8888"]["asn"] == GOOGLE_ASN
+    assert "localhost" not in data and "8.8.8.8:53" not in data
+    assert len(data) == EXPECTED_ENRICHED_ADDRESSES
+    enrichment.close()
+    closed = enrichment.lookup_many(["8.8.4.4"])
+    assert len(updater_starts) == 1, "a closed enrichment must not start a new updater"
+    assert "8.8.4.4" not in database_calls, "a closed enrichment must not touch the closed database"
+    assert closed["8.8.4.4"] == {"city": None, "country": None, "asn": None, "provider": None, "global": True}
+
+
+def test_the_browser_batches_ip_lookups_within_the_server_limit() -> None:
+    source = (Path(__file__).parents[2] / "app/static/js/ip-enrichment.js").read_text(encoding="utf-8")
+    match = re.search(r"const LOOKUP_LIMIT = (\d+);", source)
+    assert match is not None
+    assert int(match.group(1)) <= MAX_LOOKUP_IPS, "addresses beyond the server limit are dropped unanswered"
 
 
 def test_login_refuses_wrong_credentials(world: ApiWorld) -> None:
@@ -85,22 +170,58 @@ def test_login_refuses_wrong_credentials(world: ApiWorld) -> None:
     assert "Sign-in failed" in answer.text
 
 
-def test_legacy_audit_results_render_in_english_without_changing_stored_rows(world: ApiWorld) -> None:
-    legacy_results = ("gesperrt", "abgewiesen: reauth_required", "erfolgreich", "verweigert", "gestartet")
-    for result in legacy_results:
-        AuditLog(world.services.database).record(AuditEvent("legacy", "login", result))
+def test_audit_results_render_as_display_text_without_changing_stored_rows(world: ApiWorld) -> None:
+    events = (
+        AuditEvent("audit", "login", "locked", source_ip="192.0.2.10"),
+        AuditEvent("audit", "login", "rejected: domain_has_dependents", target="example.test"),
+        AuditEvent("audit", "theme.preference.update", "success", source_ip="2001:db8::7"),
+        AuditEvent("audit", "changeset.stage", "denied", target="<b>setting.key</b>"),
+        AuditEvent("audit", "custom.thing", "rejected: unknown_reason_code"),
+        AuditEvent("audit", "login", "started"),
+        AuditEvent("audit", "login", "mystery<i>"),
+    )
+    for event in events:
+        AuditLog(world.services.database).record(event)
+    stamps = [row["ts_utc"] for row in world.rows("SELECT ts_utc FROM audit_log WHERE actor = 'audit' ORDER BY id")]
 
     answer = Browser(world).get("/ui/administration")
 
     assert answer.status_code == HTTPStatus.OK
-    assert "Locked" in answer.text
-    assert "Rejected: reauth_required" in answer.text
-    assert "Success" in answer.text
-    assert "Denied" in answer.text
-    assert "Started" in answer.text
-    assert "gestartet" not in answer.text
-    stored = [row["result"] for row in world.rows("SELECT result FROM audit_log WHERE actor = 'legacy' ORDER BY id")]
-    assert stored == list(legacy_results)
+    text = answer.text[answer.text.index('id="audit-title"') :]
+    for label in ("Sign in", "Theme preference updated", "Stage change"):
+        assert label in text
+    assert '<code class="audit-code">custom.thing</code>' in text
+    assert '<span class="ui-status ui-status-danger">\n    <span>Locked</span>' in text
+    assert '<span class="ui-status ui-status-warning">\n    <span>Rejected</span>' in text
+    assert '<span class="ui-status ui-status-success">\n    <span>Success</span>' in text
+    assert '<span class="ui-status ui-status-danger">\n    <span>Denied</span>' in text
+    assert '<span class="ui-status ui-status-warning">\n    <span>Started</span>' in text
+    assert '<span class="ui-status ui-status-neutral">\n    <span>mystery&lt;i&gt;</span>' in text
+    assert text.count("ui-status-success") == text.count("<span>Success</span>")
+    assert "Remove the domain&#39;s mailboxes and aliases first." in text
+    assert '<code class="audit-code">domain_has_dependents</code>' in text
+    assert '<code class="audit-code">unknown_reason_code</code>' in text
+    assert "&lt;b&gt;setting.key&lt;/b&gt;" in text
+    assert "<b>setting.key</b>" not in text
+    assert text.count("192.0.2.10") == 1
+    assert '<span data-ip-enrichment="metadata">192.0.2.10</span>' in text
+    assert text.count("2001:db8::7") == 1
+    for stamp in stamps:
+        moment = datetime.fromisoformat(stamp).astimezone(UTC)
+        assert f'datetime="{moment.isoformat().replace("+00:00", "Z")}"' in text
+        assert f"(recorded {stamp})" in text
+    stored = world.rows("SELECT action, result, target, source_ip FROM audit_log WHERE actor = 'audit' ORDER BY id")
+    assert [(row["action"], row["result"], row["target"], row["source_ip"]) for row in stored] == [
+        (e.action, e.result, e.target, e.source_ip) for e in events
+    ]
+
+
+def test_local_time_keeps_recorded_sub_seconds_only_when_precise() -> None:
+    stamp = "2026-12-03T16:28:48.639072+00:00"
+
+    assert 'datetime="2026-12-03T16:28:48.639072Z"' in str(local_time(stamp, precise=True))
+    assert 'datetime="2026-12-03T16:28:48Z"' in str(local_time(stamp))
+    assert ">2026-12-03 16:28:48 UTC</time>" in str(local_time(stamp, precise=True))
 
 
 @pytest.mark.parametrize("path", PAGES)
@@ -109,7 +230,8 @@ def test_every_view_renders_with_navigation_and_one_offline_indicator(world: Api
     assert answer.status_code == HTTPStatus.OK
     assert 'aria-current="page"' in answer.text
     assert answer.text.count("DMS offline") == 1
-    assert f"DMS Manager v{__version__} (" in answer.text
+    assert f"DMS Manager v{__version__}</span>" in answer.text
+    assert re.search(r'\(<span class="app-footer-build">#[^<]+</span>\)', answer.text)
     assert 'href="https://github.com/Gill-Bates/dms-manager"' in answer.text
     assert answer.text.index('class="app-topbar"') < answer.text.index("DMS offline") < answer.text.index("<main")
     assert "Simulated" not in answer.text
@@ -140,9 +262,11 @@ def test_domain_staging_marks_the_change_and_updates_the_pending_indicator(world
     answer = browser.post("/ui/domains/add", domain="new.example", password=CREDENTIAL)
     assert answer.status_code == HTTPStatus.OK
     assert ">Staged</span>" in answer.text
-    assert answer.headers["HX-Trigger"] == "pending-changed"
-    assert "Pending changes: 8" in browser.get("/ui/fragments/pending-changes").text
-    assert "Staged · not applied yet" in browser.get("/ui/domains").text
+    triggers = json.loads(answer.headers["HX-Trigger"])
+    assert triggers["pending-changed"] is True
+    assert triggers["dms-toast"]["kind"] == "success"
+    assert "Pending changes: 3" in browser.get("/ui/fragments/pending-changes").text
+    assert ">Staged</span>" in browser.get("/ui/domains").text
     assert world.adapter.state.mailboxes.keys() == {"anna@example.org", "bert@example.org"}
 
 
@@ -152,11 +276,11 @@ def test_domain_creation_stages_postmaster_once_and_rolls_back_on_a_weak_passwor
     assert weak.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "Pending changes: 0" in browser.get("/ui/fragments/pending-changes").text
     answer = browser.post("/ui/domains/add", domain="fresh.example.org", password=CREDENTIAL)
-    assert "mailbox postmaster@fresh.example.org" in answer.text
-    assert "Pending changes: 3" in browser.get("/ui/fragments/pending-changes").text
+    assert "mailbox postmaster@fresh.example.org" in json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"]
+    assert "Pending changes: 1" in browser.get("/ui/fragments/pending-changes").text
     again = browser.post("/ui/domains/add", domain="fresh.example.org", password=CREDENTIAL)
     assert again.status_code == HTTPStatus.OK
-    assert "Pending changes: 3" in browser.get("/ui/fragments/pending-changes").text
+    assert "Pending changes: 1" in browser.get("/ui/fragments/pending-changes").text
     staged = world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor)
     keys = {item.logical_key for change_set in staged for item in change_set.items}
     assert "mailbox.postmaster@fresh.example.org.exists" in keys
@@ -182,6 +306,7 @@ def test_staging_errors_are_shown_as_fragment_notice(world: ApiWorld) -> None:
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert answer.headers["X-UI-Fragment"] == "1"
     assert 'role="alert"' in answer.text
+    assert "HX-Trigger" not in answer.headers
 
 
 def test_mailbox_removal_needs_the_address_and_names_the_mail_data(world: ApiWorld) -> None:
@@ -216,18 +341,19 @@ def test_controls_without_permission_are_not_rendered_and_actions_are_refused(wo
     assert "remove-mailbox-dialog" not in page
     refused = viewer.post("/ui/mailboxes/create", address="x@example.org", password=CREDENTIAL)
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "Not authorized" in refused.text
+    assert json.loads(refused.headers["HX-Trigger"])["dms-toast"]["title"] == "Not authorized"
+    assert "Not authorized" not in refused.text
     assert "DNS check" not in viewer.get("/ui/domains").text
     assert "Create user" not in viewer.get("/ui/administration").text
 
 
-def test_aliases_are_staged_and_removed(world: ApiWorld) -> None:
+def test_aliases_are_staged_and_an_empty_target_list_is_refused(world: ApiWorld) -> None:
     browser = Browser(world)
     staged = browser.post(
         "/ui/aliases/set", source="info@example.org", kind="address", targets="anna@example.org, bert@example.org"
     )
     assert staged.status_code == HTTPStatus.OK
-    assert "staged" in staged.text
+    assert "staged" in json.loads(staged.headers["HX-Trigger"])["dms-toast"]["text"]
     refused = browser.post("/ui/aliases/set", source="x@example.org", kind="address", targets="  ")
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
@@ -244,7 +370,7 @@ def test_antispam_lists_unsupported_functions_with_reason(world: ApiWorld) -> No
     world.adapter.state.operational["rspamd"] = "active"
     page = Browser(world).get("/ui/antispam").text
     assert "Filter rules" in page
-    assert "not supported: no integration path has been verified" in page
+    assert "Not supported by the current DMS Manager adapter." in page
 
 
 def test_antispam_setting_is_staged_with_the_learning_warning(world: ApiWorld) -> None:
@@ -254,6 +380,10 @@ def test_antispam_setting_is_staged_with_the_learning_warning(world: ApiWorld) -
     answer = browser.post("/ui/antispam/settings", key="spam.greylisting.enabled", value="true")
     assert answer.status_code == HTTPStatus.OK
     assert "staged: Yes" in answer.text
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert toast["kind"] == "success"
+    assert "spam.greylisting.enabled is staged; DMS remains unchanged until apply" in toast["text"]
+    assert "remains unchanged until apply" not in answer.text
 
 
 def _queue_page(world: ApiWorld) -> str:
@@ -267,12 +397,13 @@ def _figures(html: str) -> dict[str, str]:
     return {name: value.strip() for name, value in found}
 
 
-def test_queue_page_shows_the_counts_with_descriptions_and_the_measurement_time(world: ApiWorld) -> None:
+def test_queue_page_shows_the_counts_with_descriptions(world: ApiWorld) -> None:
     world.adapter.state.queue = (7, 4, 2, 1)
     html = _queue_page(world)
     assert 'data-queue-state="known"' in html
     assert _figures(html) == {"total": "7", "deferred": "4", "active": "2", "hold": "1"}
-    assert re.search(r"Last successful measurement: <time", html)
+    assert "data-queue-summary" not in html
+    assert "data-queue-measured" not in html
     for text in ("Waiting messages", "Delivery failed for now", "Messages being delivered right now", "held back"):
         assert text in html
 
@@ -289,7 +420,8 @@ def test_queue_page_shows_an_unreadable_queue_as_unknown_never_zero(world: ApiWo
     html = _queue_page(world)
     assert 'data-queue-state="unknown"' in html
     assert set(_figures(html).values()) == {"Unknown"}
-    assert "No successful measurement yet." in html
+    assert "No successful measurement yet." not in html
+    assert "could not be read" not in html
 
 
 def test_queue_page_shows_unsupported_without_counts(world: ApiWorld) -> None:
@@ -299,9 +431,7 @@ def test_queue_page_shows_unsupported_without_counts(world: ApiWorld) -> None:
     assert set(_figures(html).values()) == {"Unsupported"}
 
 
-def test_queue_page_marks_old_counts_as_stale_and_keeps_the_time(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_queue_page_marks_old_counts_as_stale(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     old = datetime.now(UTC) - timedelta(minutes=10)
     reading = QueueReading(
         state=QueueReadingState.KNOWN, reason=None, measured_at=old, total=3, deferred=3, active=0, hold=0
@@ -312,14 +442,15 @@ def test_queue_page_marks_old_counts_as_stale_and_keeps_the_time(
     assert 'data-queue-stale="true"' in html
     assert _figures(html)["total"] == "3"
     assert "Outdated" in html
-    assert old.strftime("%Y-%m-%dT%H:%M") in html
+    assert old.strftime("%Y-%m-%dT%H:%M") not in html
 
 
 def test_queue_page_refreshes_politely_and_offers_no_write_action(world: ApiWorld) -> None:
     world.adapter.state.queue = (2, 2, 0, 0)
     browser = Browser(world)
     html = browser.get("/ui/queue").text
-    assert 'hx-trigger="every 30s' in html
+    assert 'hx-trigger="dms-queue-changed from:body, dms-live-sync from:body"' in html
+    assert "every " not in html[html.index('id="queue-live"') :].split(">", 1)[0]
     assert 'role="status" aria-live="polite"' in html
     queue_part = html[html.index("data-queue-page") :]
     assert "<form" not in queue_part.split("</main>")[0]
@@ -331,26 +462,25 @@ def test_queue_page_refreshes_politely_and_offers_no_write_action(world: ApiWorl
     )
 
 
-def test_logs_filter_and_fragment(world: ApiWorld) -> None:
-    world.adapter.state.logs["smtp"] = ["connect from a", "password=hunter2 login", "connect from b"]
+def test_queue_read_error_keeps_a_live_container_for_recovery(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     browser = Browser(world)
-    full = browser.get("/ui/logs?category=smtp&q=connect")
-    assert "connect from a" in full.text and "hunter2" not in full.text
-    fragment = browser.get("/ui/logs?category=smtp&q=connect", **{"HX-Request": "true", "HX-Target": "view-body"})
-    assert "<html" not in fragment.text and 'id="view-body"' in fragment.text
-    assert "login" not in fragment.text.split("Log lines")[1]
+    original = world.services.views.queue_status
+    reads = 0
 
+    def fail_once(actor):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise DmsUnavailableError("timeout", "The queue read timed out.")
+        return original(actor)
 
-def test_logs_page_beyond_the_last_page_redirects_to_the_last_page(world: ApiWorld) -> None:
-    world.adapter.state.logs["smtp"] = [f"connect from {number}" for number in range(150)]
-    browser = Browser(world)
-    beyond = browser.client.get("/ui/logs?category=smtp&q=connect&page=999", follow_redirects=False)
-    assert beyond.status_code == HTTPStatus.SEE_OTHER
-    assert beyond.headers["location"] == "/ui/logs?category=smtp&q=connect&page=2"
-    last = browser.get("/ui/logs?category=smtp&q=connect&page=2").text
-    assert "page 2 of 2" in last and '<th scope="row">101</th>' in last
-    empty = browser.client.get("/ui/logs?category=imap&page=5", follow_redirects=False)
-    assert empty.headers["location"] == "/ui/logs?category=imap&q=&page=1"
+    monkeypatch.setattr(world.services.views, "queue_status", fail_once)
+    initial = browser.get("/ui/queue").text
+    assert "The queue read timed out." in initial
+    assert 'id="queue-live"' in initial
+    assert 'hx-trigger="dms-queue-changed from:body, dms-live-sync from:body"' in initial
+    recovered = browser.get("/ui/queue", **{"HX-Request": "true", "HX-Target": "queue-live"}).text
+    assert 'data-queue-state="zero"' in recovered
 
 
 def test_brand_link_leads_to_the_start_page_it_names(world: ApiWorld) -> None:
@@ -372,6 +502,8 @@ def test_administration_creates_a_user_with_reauthentication(world: ApiWorld) ->
     )
     assert created.status_code == HTTPStatus.OK
     assert "newuser" in created.text
+    assert "newuser" in json.loads(created.headers["HX-Trigger"])["dms-toast"]["text"]
+    assert "ui-notification" not in created.text
     wrong = browser.post(
         "/ui/administration/users",
         name="other",
@@ -474,12 +606,24 @@ def test_timestamps_and_numbers_are_emitted_machine_readable_for_the_browser() -
 def test_antispam_shows_the_availability_of_each_setting_and_disables_an_unsupported_one(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "active"
     page = Browser(world).get("/ui/antispam").text
-    assert 'id="spam-greylisting-enabled-availability"' in page
-    assert "Availability: available" in page
+    assert 'id="spam-greylisting-enabled-availability"' not in page
 
     world.adapter.set_capability(Capability.RSPAMD, Availability.UNAVAILABLE)
     world.services.detector.detect()
     world.refresh()
     blocked = Browser(world).get("/ui/antispam").text
-    assert "Availability: unsupported" in blocked
+    assert "Cannot be changed" in blocked
     assert 'aria-describedby="spam-greylisting-enabled-availability"' in blocked
+
+
+def test_staged_alias_is_announced_as_a_toast_and_not_rendered_inline(world: ApiWorld) -> None:
+    answer = Browser(world).post(
+        "/ui/aliases/set", source="info@example.org", kind="address", targets="anna@example.org"
+    )
+
+    assert answer.status_code == HTTPStatus.OK
+    triggers = json.loads(answer.headers["HX-Trigger"])
+    assert triggers["pending-changed"] is True
+    assert triggers["dms-toast"]["kind"] == "success"
+    assert triggers["dms-toast"]["title"] == "Staged"
+    assert "ui-notification-success" not in answer.text

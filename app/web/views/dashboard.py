@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Any
@@ -21,17 +20,12 @@ from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_ov
 from app.services.tiles import LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
 from app.web import arrangement
 from app.web import readiness as web_readiness
-from app.web.support import Ctx, FormValues, Notice, attempt, first, fragment, page, read_view
+from app.web.support import Ctx, fragment, page, read_view
 
 router = APIRouter()
 BODY = "web/dashboard_body.html"
 TILE = "web/dashboard_tile.html"
 OVERVIEW = "web/dashboard_overview_fragment.html"
-ARRANGE = "web/dashboard_arrange.html"
-HOME = "/ui/dashboard"
-ACTION_SAVE = "save"
-ACTION_RESET = "reset"
-MOVE_FIELD = "move"
 PAGE_STYLES = ("/static/vendor/gridstack/gridstack.min.css", "/static/css/tiles.css")
 PAGE_SCRIPTS = (
     "/static/vendor/gridstack/gridstack-all.js",
@@ -59,13 +53,13 @@ def _overview(ctx: Ctx, tiles: dict[str, TileView], problem: Any) -> tuple[Any, 
     checked_at = datetime.now(UTC).isoformat()
     if problem is not None:
         return None, checked_at
-    inbound, outbound = ctx.services.dashboard.traffic_totals()
+    inbound, outbound, coverage = ctx.services.dashboard.traffic_totals()
     overview = build_overview(
         tiles,
         web_readiness.readiness_view(ctx),
         simulated=ctx.simulated,
         times=CheckTimes(checked_at, ctx.services.dashboard.last_successful_check()),
-        traffic=TrafficSummary(inbound, outbound),
+        traffic=TrafficSummary(inbound, outbound, coverage),
     )
     return overview, checked_at
 
@@ -85,9 +79,7 @@ def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) ->
         "item_defaults": {entry.id: entry for entry in arrangement.default_entries()},
         "problem": problem,
         "is_default": is_default,
-        "width_choices": arrangement.WIDTH_CHOICES,
         "height_choices": arrangement.HEIGHT_CHOICES,
-        "grid_columns": arrangement.GRID_COLUMNS,
         "page_styles": PAGE_STYLES,
         "page_scripts": PAGE_SCRIPTS,
         "layout_version": LAYOUT_VERSION,
@@ -121,37 +113,3 @@ def tile(ctx: Ctx, tile_id: str) -> HTMLResponse:
     if tile_id not in tiles:
         raise HTTPException(HTTPStatus.FORBIDDEN, "You do not have permission to view this widget.")
     return fragment(ctx, TILE, item={"tile": tiles[tile_id], "entry": entry})
-
-
-@router.post("/dashboard/layout")
-def arrange(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    """The keyboard form: visibility, size and order per tile, saved or reset without any script."""
-    action = first(values, "action")
-    entries, _ = _entries(ctx)
-    user_id = ctx.principal.user_id
-
-    def work() -> str:
-        nonlocal entries
-        if user_id is None:
-            message = "A dashboard layout belongs to an app user."
-            raise ValueError(message)
-        if action == ACTION_RESET:
-            ctx.services.layouts.reset(ctx.actor, user_id)
-            entries = arrangement.default_entries()
-            return "The standard layout applies again."
-        submitted = arrangement.entries_from_form(entries, values)
-        move_request = first(values, MOVE_FIELD)
-        if move_request:
-            tile_id, _, direction = move_request.partition(":")
-            submitted = arrangement.move(submitted, tile_id, direction)
-        placements = ctx.services.layouts.save(
-            ctx.actor, user_id, LAYOUT_VERSION, [asdict(item) for item in arrangement.flow(submitted)]
-        )
-        entries = arrangement.entries_of(placements)
-        return "The dashboard layout was saved."
-
-    notice: Notice = attempt(work, "Customize dashboard")
-    if notice.kind == "success":
-        # The grid holds the chart canvases, so it is reloaded as a page and never swapped as a fragment.
-        return HTMLResponse(status_code=HTTPStatus.OK, headers={"HX-Redirect": HOME})
-    return fragment(ctx, ARRANGE, notice, **_context(ctx, entries, is_default=False))

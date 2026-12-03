@@ -1,39 +1,31 @@
 {% import "components/ui.html" as ui %}
-{% set reasons = {
-  "permission": "The management container is not allowed to read the queue socket.",
-  "missing": "The queue socket does not exist.",
-  "unreachable": "The queue socket did not answer.",
-  "timeout": "The queue read timed out.",
-  "truncated": "The queue answer was cut off and is incomplete.",
-  "protocol": "The queue answer could not be understood."
-} %}
 {% if queue %}
   {% set shown = "unsupported" if queue.state.value == "unsupported" else ("unknown" if queue.state.value == "unknown" else ("stale" if queue.stale else queue.state.value)) %}
 {% endif %}
 <div id="view-body" class="view-body" data-queue-page>
   {{ ui.notice(notice) }}
   {{ ui.page_heading("Mail queue", "Messages accepted by the mail server that are still waiting for delivery. Read-only monitoring.") }}
-  {{ ui.capability(status) }}
-  {% if problem %}
-    {{ ui.problem_panel("Mail queue", problem) }}
-  {% else %}
-  <div id="queue-live" role="status" aria-live="polite" aria-atomic="true"
-       hx-get="/ui/queue" hx-trigger="every {{ queue.refresh_interval_seconds }}s, dms-live-sync from:body"
+  <p class="u-visually-hidden" data-queue-announcement role="status" aria-live="polite" aria-atomic="true"></p>
+  <div id="queue-live"
+       hx-get="/ui/queue" hx-trigger="dms-queue-changed from:body, dms-live-sync from:body"
        hx-target="this" hx-select="#queue-live-inner > *" hx-swap="innerHTML" hx-sync="this:replace"
-       data-queue-refresh-seconds="{{ queue.refresh_interval_seconds }}">
+       data-queue-refresh-seconds="{{ queue.refresh_interval_seconds if queue else queue_refresh_seconds }}">
     <div id="queue-live-inner">
+      {% if problem %}
+      <div data-queue-state="{{ problem.state|e }}" data-queue-reading="{{ problem.state|e }}">
+      {{ ui.problem_panel("Mail queue", problem) }}
+      </div>
+      {% else %}
       <div class="queue-state-{{ shown }}" data-queue-state="{{ shown }}" data-queue-reading="{{ queue.state.value }}" data-queue-stale="{{ 'true' if queue.stale else 'false' }}">
-        <p class="queue-summary" data-queue-summary>
-          {% if shown == "known" %}{{ ui.status_badge("pending", "Messages waiting") }} Messages are waiting for delivery.
-          {% elif shown == "zero" %}{{ ui.status_badge("success", "Queue empty") }} The queue was read completely and holds no messages.
-          {% elif shown == "stale" %}{{ ui.status_badge("pending", "Outdated") }} These counts are older than {{ queue.stale_after_seconds|local_number }} seconds and may no longer be correct.
-          {% elif shown == "unknown" %}{{ ui.status_badge("unknown") }} The queue could not be read, so no count is shown. {{ reasons.get(queue.reason.value if queue.reason else "", "") }}
-          {% else %}{{ ui.status_badge("unsupported") }} Reading the queue is not supported on this installation.
+        {% if shown != "zero" %}
+        <p class="queue-badge" data-queue-badge>
+          {% if shown == "known" %}{{ ui.status_badge("pending", "Messages waiting") }}
+          {% elif shown == "stale" %}{{ ui.status_badge("pending", "Outdated") }}
+          {% elif shown == "unknown" %}{{ ui.status_badge("unknown") }}
+          {% else %}{{ ui.status_badge("unsupported") }}
           {% endif %}
         </p>
-        <p class="queue-measured" data-queue-measured>
-          {% if queue.measured_at %}Last successful measurement: {{ queue.measured_at|local_time }}{% else %}No successful measurement yet.{% endif %}
-        </p>
+        {% endif %}
         {% set counted = queue.state.value in ("known", "zero") %}
         {% set placeholder = "Unsupported" if queue.state.value == "unsupported" else "Unknown" %}
         <dl class="queue-figures" aria-label="Queue figures">
@@ -60,9 +52,9 @@
           </div>
           {% endif %}
         </dl>
-        <p class="text-muted">Figures cover the combined queue and are refreshed every {{ queue.refresh_interval_seconds|local_number }} seconds. Inbound and outbound messages are not told apart.</p>
+        <p class="text-muted">Figures cover the combined queue and update as soon as the mail server's queue changes. Inbound and outbound messages are not told apart.</p>
       </div>
+      {% endif %}
     </div>
   </div>
-  {% endif %}
 </div>

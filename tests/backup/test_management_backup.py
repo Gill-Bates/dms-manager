@@ -6,13 +6,14 @@
 
 """Recovery tests for the Management_Backup ("Management data backup") and for the recovery paths of an Apply.
 
-Besides the backup itself the module covers the restoration of a Konfigurations_Snapshot as a Change_Set through
+Besides the backup itself the module covers the restoration of a Configuration_Snapshot as a Change_Set through
 the regular Apply (Requirement 14.8) and the recovery after a failed Apply (Requirement 46.11, 48.6).
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 import stat
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,7 +24,6 @@ import pytest
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.auth.roles import Role
 from app.db.sqlite.connection import Database
-from app.db.sqlite.migrations import MIGRATIONS, SCHEMA_VERSION
 from app.db.sqlite.repositories import (
     ApiKeyRepository,
     ApiKeyUpdate,
@@ -34,10 +34,12 @@ from app.db.sqlite.repositories import (
     SettingsRepository,
     UserRepository,
 )
+from app.db.sqlite.schema import SCHEMA_VERSION, current_schema_hash
 from app.schemas.domain import AliasKind
-from app.security.crypto import EncryptionKey, KeyRing, MissingKeyError, generate_key_text
+from app.security.crypto import EncryptionKey, KeyRing, MissingKeyError, generate_key_text, seal, unseal
 from app.services import backup as backup_module
 from app.services.backup import (
+    FORMAT_VERSION,
     LABEL,
     NOT_BACKED_UP,
     BackupConfig,
@@ -80,7 +82,9 @@ def test_backup_has_checksum_metadata_manifest_and_private_mode(backup_service: 
     assert backup_service.verify_checksum(result.path) == result.sha256
     assert stat.S_IMODE(result.path.stat().st_mode) == PRIVATE_MODE
     header = read_header(result.path)
+    assert header["format"] == FORMAT_VERSION
     assert header["schema_version"] == SCHEMA_VERSION
+    assert header["schema_hash"] == current_schema_hash()
     assert header["app_version"] == "0.1.0"
     assert header["dms_version"] == "unknown"  # the version is not detected; nothing is guessed
     assert set(NOT_BACKED_UP) <= set(header["manifest"]["not_backed_up"])
@@ -94,7 +98,7 @@ def test_without_a_key_there_is_no_backup_and_no_plaintext_fallback(populated: D
     with pytest.raises(MissingKeyError):
         keyless.create_management_backup()
 
-    assert not list(backup_dir.glob("*")) if backup_dir.exists() else True
+    assert not backup_dir.exists() or not list(backup_dir.glob("*"))
 
 
 def test_a_name_collision_does_not_delete_the_existing_backup(
@@ -166,7 +170,6 @@ def test_restore_returns_to_the_backed_up_state_and_writes_a_protocol(
     assert protocol.safety_backup is not None
     assert (backup_dir / protocol.safety_backup).exists()
     assert _protocols(backup_dir)[-1]["result"] == "restored"
-    # The database is usable after the replacement.
     SettingsRepository(populated).set("after", True)
     assert _state(populated)["after"] is True
 
@@ -187,22 +190,6 @@ def test_restore_creates_a_private_backup_directory_for_a_fresh_instance(
     assert (restore_directory / protocol.safety_backup).is_file()
     assert _protocols(restore_directory)[-1]["result"] == "restored"
     assert stat.S_IMODE(restore_directory.stat().st_mode) & 0o077 == 0
-
-
-def test_restore_creates_a_missing_backup_directory(
-    populated: Database, backup_service: BackupService, keyring: KeyRing, tmp_path: Path
-) -> None:
-    result = backup_service.create_management_backup()
-    SettingsRepository(populated).set("marker", "changed later")
-    restore_directory = tmp_path / "fresh-backup-directory"
-    assert not restore_directory.exists()
-
-    protocol = _service(populated, restore_directory, keyring).restore_management_backup(result.path)
-
-    assert _state(populated) == {"marker": MARKER}
-    assert protocol.result == "restored"
-    assert restore_directory.is_dir()
-    assert _protocols(restore_directory)[-1]["result"] == "restored"
 
 
 MANAGEMENT_QUERIES = (
@@ -422,7 +409,7 @@ def _assert_refused_without_side_effects(populated: Database, backup_service: Ba
     backups = sorted(path.name for path in artifact.parent.glob("management-backup-*"))
     with pytest.raises(BackupError) as caught:
         backup_service.restore_management_backup(artifact)
-    assert caught.value.code in {"incompatible", "integrity_failed"}
+    assert caught.value.code == "incompatible"
     assert _dump(populated) == before
     assert sorted(path.name for path in artifact.parent.glob("management-backup-*")) == backups
 
@@ -435,14 +422,35 @@ def test_a_backup_of_an_older_schema_is_refused_while_the_service_runs(
     _assert_refused_without_side_effects(populated, backup_service, result.path)
 
 
-def test_a_development_backup_with_the_same_schema_number_but_another_ledger_is_refused(
-    populated: Database, backup_service: BackupService
+def test_a_backup_payload_with_a_different_schema_is_refused_before_live_replacement(
+    populated: Database, backup_service: BackupService, keyring: KeyRing, tmp_path: Path
 ) -> None:
-    populated.execute("UPDATE schema_migrations SET name = 'initial_schema', checksum = 'legacy' WHERE version = 1")
     result = backup_service.create_management_backup()
-    populated.execute("UPDATE schema_migrations SET name = 'baseline' WHERE version = 1")
-    populated.execute("UPDATE schema_migrations SET checksum = ? WHERE version = 1", (MIGRATIONS[0].checksum,))
-    _assert_refused_without_side_effects(populated, backup_service, result.path)
+    SettingsRepository(populated).set("marker", "current")
+    data = result.path.read_bytes()
+    header = read_header(result.path)
+    header_bytes = json.dumps(header, sort_keys=True).encode()
+    prefix_end = data.index(header_bytes) + len(header_bytes)
+    aad = data[:prefix_end]
+    plaintext = unseal(keyring.active, data[prefix_end:], aad)
+    incompatible = tmp_path / "incompatible-schema.db"
+    incompatible.write_bytes(plaintext)
+    connection = sqlite3.connect(incompatible)
+    try:
+        connection.execute("ALTER TABLE settings_values ADD COLUMN old_development_column TEXT")
+        connection.commit()
+    finally:
+        connection.close()
+    result.path.write_bytes(aad + seal(keyring.active, incompatible.read_bytes(), aad))
+    digest = backup_module.sha256_file(result.path)
+    backup_module.sidecar_path(result.path).write_text(f"{digest}  {result.path.name}\n", encoding="ascii")
+
+    with pytest.raises(BackupError) as caught:
+        backup_service.restore_management_backup(result.path)
+
+    assert caught.value.code == "incompatible"
+    assert _state(populated) == {"marker": "current"}
+    assert not list(result.path.parent.glob("*pre-restore*"))
 
 
 @pytest.mark.usefixtures("populated")

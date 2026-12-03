@@ -7,12 +7,26 @@
 """Alias keys and encodings, antispam form parsing and the domain list limits of the web views."""
 
 from __future__ import annotations
+
+import html
+import json
+from collections.abc import Callable
 from http import HTTPStatus
+from pathlib import Path
 from urllib.parse import urlencode
+
 import pytest
+from fastapi.testclient import TestClient
+
+from app.adapters import version_declaration
+from app.auth.roles import Role
+from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
+from app.services.dms_views import DmsUnavailableError
+from app.services.mail_objects import InventoryUnavailableError
+from app.web.text import ERROR_TEXT, version_lock_text
 from app.web.views import domains
 from tests.api.support import FORM, ORIGIN, ApiWorld, build_world
-from tests.web.test_views import Browser
+from tests.web.test_views import CREDENTIAL, Browser
 
 
 @pytest.fixture
@@ -35,6 +49,8 @@ def _keys(world: ApiWorld) -> list[str]:
 def test_alias_set_and_remove_use_the_registry_key_of_their_kind(
     world: ApiWorld, kind: str, source: str, key: str
 ) -> None:
+    world.adapter.state.aliases[(kind, source)] = ["bert@example.org"]
+    world.services.drift.refresh_snapshot()
     browser = Browser(world)
     staged = browser.post("/ui/aliases/set", source=source, kind=kind, targets="anna@example.org")
     assert staged.status_code == HTTPStatus.OK
@@ -53,23 +69,20 @@ def test_alias_refuses_an_unknown_kind_without_staging(world: ApiWorld, path: st
     assert _keys(world) == []
 
 
-def test_alias_and_antispam_forms_parse_a_plain_form_post_with_utf8(world: ApiWorld) -> None:
+def test_alias_and_antispam_forms_parse_urlencoded_bodies(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "active"
     browser = Browser(world)
-    headers = {
-        "Origin": ORIGIN,
-        "content-type": f"{FORM}; charset=utf-8",
-        "HX-Request": "true",
-        "X-CSRF-Token": browser.client.cookies.get("csrf", ""),
-    }
-    del headers["X-CSRF-Token"]
-    fields = urlencode({"source": "ünï@example.org", "kind": "address", "targets": "anna@example.org"})
-    answer = Browser(world).post("/ui/aliases/set", source="ünï@example.org", kind="address", targets="a@example.org")
+    answer = browser.post("/ui/aliases/set", source="info@example.org", kind="address", targets="a@example.org")
     assert answer.status_code == HTTPStatus.OK
-    assert fields
-    setting = Browser(world).post("/ui/antispam/settings", key="spam.greylisting.enabled", value="true")
+    setting = browser.post("/ui/antispam/settings", key="spam.greylisting.enabled", value="true")
     assert setting.status_code == HTTPStatus.OK
-    assert "spam.greylisting.enabled" in _keys(world)
+    assert _keys(world) == ["alias.info@example.org.targets", "spam.greylisting.enabled"]
+
+
+def test_alias_refuses_a_non_ascii_source_without_staging(world: ApiWorld) -> None:
+    answer = Browser(world).post("/ui/aliases/set", source="ünï@example.org", kind="address", targets="a@example.org")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _keys(world) == []
 
 
 def _many_domains(count: int) -> ApiWorld:
@@ -95,3 +108,327 @@ def test_domain_list_shows_every_domain_and_queries_dkim_for_the_first_hundred_o
     for index in range(count):
         assert f"d{index:03d}.org" in page
     assert page.count("DKIM: not queried") == count - domains.MAX_DKIM_LOOKUPS
+
+
+def _inventory_down() -> object:
+    message = "list-mailboxes: failed"
+    raise InventoryUnavailableError(message)
+
+
+@pytest.mark.parametrize(
+    ("path", "fields"),
+    [
+        ("/ui/domains/add", {"domain": "new.example", "password": CREDENTIAL}),
+        ("/ui/aliases/set", {"source": "info@example.org", "kind": "address", "targets": "anna@example.org"}),
+    ],
+)
+def test_a_refused_stage_is_a_plain_language_toast_and_not_inline(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str, fields: dict[str, str]
+) -> None:
+    monkeypatch.setattr(world.services.staging, "_inventory", _inventory_down)
+    answer = Browser(world).post(path, **fields)
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert answer.headers["X-UI-Fragment"] == "1"
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert toast["kind"] == "error"
+    assert ERROR_TEXT["inventory_unavailable"] in toast["text"]
+    assert "inventory_unavailable" not in toast["text"]
+    assert "ui-notification-error" not in answer.text
+    assert _keys(world) == []
+
+
+_LOCK_STATES = list(version_declaration.LockState)
+
+
+def _locked(state: str | None) -> Callable[..., object]:
+    def read(*_args: object) -> object:
+        raise DmsUnavailableError(
+            "version_unconfirmed", "DMS version not confirmed; the configuration is not read", state
+        )
+
+    return read
+
+
+@pytest.mark.parametrize("state", _LOCK_STATES)
+def test_the_domain_list_explains_each_version_lock_state_in_plain_words(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    monkeypatch.setattr(world.services.views, "domains", _locked(state))
+    page = Browser(world).get("/ui/domains").text
+    text = version_lock_text("version_unconfirmed", state)
+    assert text is not None
+    assert html.escape(text, quote=False) in page or html.escape(text) in page
+    assert "Unavailable" in page
+    assert "not supported:" not in page
+    assert "not confirmed; the configuration is not read" not in page
+
+
+def test_each_version_lock_state_has_its_own_text() -> None:
+    texts = {version_lock_text("version_unconfirmed", state) for state in _LOCK_STATES}
+    assert len(texts) == len(_LOCK_STATES)
+    assert version_lock_text("unexpected_response", "unreachable") is None
+
+
+def test_an_unknown_version_lock_state_falls_back_to_a_neutral_text() -> None:
+    neutral = version_lock_text("version_unconfirmed", "unconfirmed")
+    assert version_lock_text("version_unconfirmed", "some_future_state") == neutral
+    assert version_lock_text("version_unconfirmed", None) == neutral
+
+
+@pytest.mark.parametrize(("path", "view"), [("/ui/aliases", "aliases"), ("/ui/mailboxes", "mailboxes")])
+def test_the_alias_and_mailbox_lists_explain_the_version_lock(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str, view: str
+) -> None:
+    monkeypatch.setattr(world.services.views, view, _locked("unreachable"))
+    page = Browser(world).get(path).text
+    assert "could not be reached to confirm its version" in page
+    assert "Unavailable" in page
+
+
+STAGED_NOTICE = "Key generated in staging only. Not installed. DKIM signing is not active."
+
+
+@pytest.fixture
+def dkim_world(tmp_path: Path) -> ApiWorld:
+    world = build_world(users={"operator": Role.OPERATOR, "viewer": Role.READ_ONLY})
+    world.services.dkim_managed_dir = tmp_path / "managed"
+    world.services.dkim_managed_dir.mkdir()
+    world.services.dkim_config_dir = tmp_path / "config"
+    (world.services.dkim_config_dir / "rspamd" / "dkim").mkdir(parents=True)
+    return world
+
+
+def _staging(world: ApiWorld) -> Path:
+    assert world.services.dkim_managed_dir is not None
+    return world.services.dkim_managed_dir / "dkim-staging"
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def _toast_of(answer: object) -> dict[str, str]:
+    return json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+
+
+def _dkim_audit(world: ApiWorld) -> list[dict[str, object]]:
+    return world.rows("SELECT actor, result, target FROM audit_log WHERE action = 'dkim.key.generate' ORDER BY id")
+
+
+def test_loading_the_dkim_tab_generates_no_key_and_shows_no_signing_status(dkim_world: ApiWorld) -> None:
+    answer = Browser(dkim_world).get("/ui/domains")
+    assert answer.status_code == HTTPStatus.OK
+    assert 'hx-post="/ui/domains/dkim-generate"' in answer.text
+    assert STAGED_NOTICE not in answer.text
+    assert not _staging(dkim_world).exists()
+    assert _dkim_audit(dkim_world) == []
+
+
+def test_an_administrator_stages_a_key_and_sees_only_the_public_record(dkim_world: ApiWorld) -> None:
+    answer = Browser(dkim_world).post("/ui/domains/dkim-generate", domain="Example.ORG", selector="mail")
+    assert answer.status_code == HTTPStatus.OK
+    body = html.unescape(answer.text)
+    assert STAGED_NOTICE in body
+    assert _toast_of(answer)["text"] == STAGED_NOTICE
+    assert "mail._domainkey.example.org" in body
+    assert "v=DKIM1; k=rsa; p=" in body
+    assert "signing is active" not in body.lower().replace("signing is not active", "")
+    staged = _staging(dkim_world) / "example.org-mail.private"
+    pem = staged.read_bytes()
+    assert pem.startswith(b"-----BEGIN PRIVATE KEY-----")
+    key_body = b"".join(pem.splitlines()[1:-1]).decode("ascii")
+    for text in (body, answer.headers.get("HX-Trigger", "")):
+        assert not any(marker in text for marker in ("PRIVATE KEY", "-----BEGIN"))
+        assert key_body[:64] not in text
+    assert _dkim_audit(dkim_world) == [{"actor": "root", "result": "success", "target": "mail._domainkey.example.org"}]
+    assert "PRIVATE" not in json.dumps(dkim_world.rows("SELECT * FROM audit_log"))
+    assert "data-dkim-active-selector" not in body
+
+
+def test_another_active_selector_is_shown_apart_from_the_staged_key(dkim_world: ApiWorld) -> None:
+    assert dkim_world.services.dkim_config_dir is not None
+    (dkim_world.services.dkim_config_dir / "rspamd" / "dkim_selectors.map").write_text("example.org mail\n")
+    answer = Browser(dkim_world).post("/ui/domains/dkim-generate", domain="example.org", selector="s2026")
+    assert answer.status_code == HTTPStatus.OK
+    body = html.unescape(answer.text)
+    assert STAGED_NOTICE in body
+    active = body.split("data-dkim-active-selector>", 1)[1].split("</p>", 1)[0]
+    assert '<span class="u-mono">mail</span>' in active
+    assert "Signing has not switched to the staged selector" in active
+    assert '<span class="u-mono">s2026</span>' in active
+    assert 'value="s2026._domainkey.example.org"' in body
+    assert "mail._domainkey.example.org" not in body
+    assert (_staging(dkim_world) / "example.org-s2026.private").is_file()
+    assert [row["result"] for row in _dkim_audit(dkim_world)] == ["success"]
+
+
+@pytest.mark.parametrize("name", ["operator", "viewer"])
+def test_only_an_administrator_may_generate_a_dkim_key(dkim_world: ApiWorld, name: str) -> None:
+    browser = Browser(dkim_world, name)
+    assert 'hx-post="/ui/domains/dkim-generate"' not in browser.get("/ui/domains").text
+    answer = browser.post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _toast_of(answer)["title"] == "Not authorized"
+    assert not _staging(dkim_world).exists()
+    assert [row["result"] for row in _dkim_audit(dkim_world)] == ["denied"]
+
+
+def test_an_anonymous_request_cannot_generate_a_dkim_key(dkim_world: ApiWorld) -> None:
+    anonymous = TestClient(dkim_world.app, base_url=ORIGIN)
+    answer = anonymous.post(
+        "/ui/domains/dkim-generate",
+        content=urlencode({"domain": "example.org", "selector": "mail"}),
+        headers={"Origin": ORIGIN, "content-type": FORM, "HX-Request": "true"},
+        follow_redirects=False,
+    )
+    assert answer.status_code in {HTTPStatus.SEE_OTHER, HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}
+    assert not _staging(dkim_world).exists()
+
+
+@pytest.mark.parametrize("token", [None, "forged-token"])
+def test_dkim_generation_requires_the_csrf_token(dkim_world: ApiWorld, token: str | None) -> None:
+    browser = Browser(dkim_world)
+    headers = {"Origin": ORIGIN, "content-type": FORM, "HX-Request": "true"}
+    if token is not None:
+        headers[CSRF_HEADER] = token
+    assert browser.client.cookies.get(CSRF_COOKIE)
+    answer = browser.client.post(
+        "/ui/domains/dkim-generate", content=urlencode({"domain": "example.org", "selector": "mail"}), headers=headers
+    )
+    assert answer.status_code == HTTPStatus.FORBIDDEN
+    assert not _staging(dkim_world).exists()
+
+
+@pytest.mark.parametrize(
+    ("domain", "selector", "message"),
+    [
+        ("not a domain", "mail", "Enter a valid domain name"),
+        ("../../etc", "mail", "Enter a valid domain name"),
+        ("192.168.0.1", "mail", "Enter a valid domain name"),
+        ("example.123", "mail", "Enter a valid domain name"),
+        ("example.org\n", "mail", "Enter a valid domain name"),
+        ("exam\x00ple.org", "mail", "Enter a valid domain name"),
+        ("example.org", "ma\til", "Enter a selector of letters"),
+        ("example.org", "../mail", "Enter a selector of letters"),
+        ("example.org", "a/b", "Enter a selector of letters"),
+        ("example.org", "", "Enter a selector of letters"),
+    ],
+)
+def test_dkim_generation_refuses_an_invalid_domain_or_selector(
+    dkim_world: ApiWorld, domain: str, selector: str, message: str
+) -> None:
+    answer = Browser(dkim_world).post("/ui/domains/dkim-generate", domain=domain, selector=selector)
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert message in html.unescape(answer.text)
+    assert STAGED_NOTICE not in answer.text
+    assert not _staging(dkim_world).exists()
+
+
+@pytest.mark.parametrize(
+    ("root_attribute", "existing", "message"),
+    [
+        ("dkim_managed_dir", "dkim-staging", "already staged"),
+        ("dkim_config_dir", "rspamd/dkim", "already installed"),
+    ],
+)
+def test_dkim_generation_never_replaces_an_existing_key(
+    dkim_world: ApiWorld, root_attribute: str, existing: str, message: str
+) -> None:
+    root = getattr(dkim_world.services, root_attribute)
+    assert root is not None
+    folder = root / existing
+    folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+    folder.chmod(0o700)
+    (folder / "example.org-mail.private").write_bytes(b"existing key material")
+    before = _tree(root.parent)
+    answer = Browser(dkim_world).post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert message in html.unescape(answer.text)
+    assert STAGED_NOTICE not in answer.text
+    assert _tree(root.parent) == before
+    assert [row["result"] for row in _dkim_audit(dkim_world)] == ["rejected"]
+
+
+@pytest.mark.parametrize("domain", ["foreign.example", "sub.example.org"])
+def test_dkim_generation_refuses_a_domain_the_mail_server_does_not_manage(dkim_world: ApiWorld, domain: str) -> None:
+    answer = Browser(dkim_world).post("/ui/domains/dkim-generate", domain=domain, selector="mail")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "This domain is not managed by this mail server; no key was generated." in html.unescape(answer.text)
+    assert STAGED_NOTICE not in answer.text
+    assert not _staging(dkim_world).exists()
+    assert _dkim_audit(dkim_world) == [{"actor": "root", "result": "rejected", "target": f"mail._domainkey.{domain}"}]
+
+
+def test_dkim_generation_refuses_when_the_domain_list_cannot_be_read(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dkim_world.services.views, "domains", _locked("unreachable"))
+    answer = Browser(dkim_world).post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "The managed domains of the mail server could not be read; no key was generated." in html.unescape(
+        answer.text
+    )
+    assert STAGED_NOTICE not in answer.text
+    assert not _staging(dkim_world).exists()
+    assert [row["result"] for row in _dkim_audit(dkim_world)] == ["rejected"]
+
+
+def test_dkim_generation_refuses_when_the_selector_map_cannot_be_read(dkim_world: ApiWorld) -> None:
+    assert dkim_world.services.dkim_config_dir is not None
+    (dkim_world.services.dkim_config_dir / "rspamd" / "dkim_selectors.map").mkdir()
+    answer = Browser(dkim_world).post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "could not be checked; no key was generated" in html.unescape(answer.text)
+    assert not _staging(dkim_world).exists()
+    assert [row["result"] for row in _dkim_audit(dkim_world)] == ["rejected"]
+
+
+def test_dkim_generation_refuses_when_the_config_root_cannot_be_checked(dkim_world: ApiWorld) -> None:
+    dkim_world.services.dkim_config_dir = None
+    answer = Browser(dkim_world).post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "could not be checked; no key was generated" in html.unescape(answer.text)
+    assert STAGED_NOTICE not in answer.text
+    assert not _staging(dkim_world).exists()
+    assert [row["result"] for row in _dkim_audit(dkim_world)] == ["rejected"]
+
+
+@pytest.mark.parametrize(
+    ("domain", "selector"),
+    [
+        ("Example.ORG", "mail\n"),
+        ("example.org\r\nforged entry", "mail"),
+        ("example.org", "ma\x00il"),
+        ("example.org", "ma\til"),
+        ("exa\x1bmple.org", "\tmail"),
+    ],
+)
+def test_dkim_audit_target_carries_no_control_characters(dkim_world: ApiWorld, domain: str, selector: str) -> None:
+    Browser(dkim_world).post("/ui/domains/dkim-generate", domain=domain, selector=selector)
+    [row] = _dkim_audit(dkim_world)
+    target = str(row["target"])
+    assert target in {"(invalid input)", "mail._domainkey.example.org"}
+    assert target.isprintable()
+    if row["result"] == "success":
+        assert domain.strip().lower() == "example.org"
+        assert selector.strip() == "mail"
+
+
+def test_dkim_generation_without_a_managed_dir_is_audited(dkim_world: ApiWorld) -> None:
+    dkim_world.services.dkim_managed_dir = None
+    answer = Browser(dkim_world).post("/ui/domains/dkim-generate", domain="Example.ORG", selector="Mail")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "the managed directory is not configured" in html.unescape(answer.text)
+    assert _dkim_audit(dkim_world) == [
+        {"actor": "root", "result": "unavailable", "target": "mail._domainkey.example.org"}
+    ]
+
+
+def test_an_unsafe_staging_directory_is_an_understandable_error(dkim_world: ApiWorld) -> None:
+    staging = _staging(dkim_world)
+    staging.mkdir(mode=0o755)
+    staging.chmod(0o755)
+    answer = Browser(dkim_world).post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "The DKIM staging directory is not safe to use; no key was generated." in html.unescape(answer.text)
+    assert list(staging.iterdir()) == []

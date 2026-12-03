@@ -50,6 +50,10 @@ These actions ask for the password of the signed-in user again, and an API key c
 
 A wrong password is a failed sign-in attempt for the lockout.
 
+## Administration page
+The *Administration* page is visible with at least one of the permissions `users.manage`, `apikeys.manage`,
+`settings.manage` or `audit.view`. It manages users (create, change the role, activate or deactivate), the
+permissions of the roles, API keys, the session duration and shows the audit log.
 ## Initial administrator
 
 The first administrator and its password are created at the first start and must be changed at the first sign-in. See

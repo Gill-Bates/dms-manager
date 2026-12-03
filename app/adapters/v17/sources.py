@@ -13,7 +13,6 @@ read() returns the selected lines unchanged, bounded by max_lines, and counters 
 
 from __future__ import annotations
 
-import http
 import http.client
 import json
 import os
@@ -24,10 +23,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.adapters.base import TechnicalError
-from app.adapters.contract import SpamStatistics
+from app.adapters.contract import LogTail, SpamStatistics
+from app.adapters.log_tail import tail_file
 from app.adapters.stale_cache import CachedRspamd
 from app.adapters.v17.logcursor import CursorState, CursorStore, IncrementalLogCounter
 from app.adapters.v17.queue import QueueSource
+from app.adapters.v17.service_probe import StartProfile
+from app.startup import parse_port
 
 PASSWORD_FILE_ENV = "DMS_MANAGER_RSPAMD_PASSWORD_FILE"  # noqa: S105 - the name of the variable, not a secret
 RSPAMD_HOST_ENV = "DMS_MANAGER_RSPAMD_HOST"
@@ -52,6 +54,7 @@ class V17Sources:
     rspamd: RspamdController | CachedRspamd | None = None
     logs: MailLogs | None = None
     queue: QueueSource | None = None
+    profile: StartProfile | None = None
 
 
 class RspamdController:
@@ -61,6 +64,10 @@ class RspamdController:
         self._host = host
         self._password_file = password_file
         self._port = port
+
+    @property
+    def port(self) -> int:
+        return self._port
 
     def statistics(self) -> SpamStatistics:
         try:
@@ -130,6 +137,18 @@ class MailLogs:
             raise TechnicalError("interface_unreachable", f"{name} is not readable") from None
         return list(lines)
 
+    def tail(self, category: str, position: str | None, max_lines: int) -> LogTail:
+        name = _CATEGORY_FILES.get(category)
+        if name is None:
+            raise TechnicalError("unexpected_response", "unknown log category")
+        pattern = _CATEGORY_PATTERNS.get(category)
+        return tail_file(
+            self._directory / name,
+            position,
+            lambda text: pattern is None or pattern.search(text) is not None,
+            max_lines=max_lines,
+        )
+
     def readable(self) -> bool:
         """Whether mail.log can be opened now; after a DMS restart it may be root-only (gate case log-access)."""
         try:
@@ -155,15 +174,19 @@ class _MemoryCursorStore:
         self._states[source] = state
 
 
+def rspamd_endpoint(environ: Mapping[str, str], default_host: str) -> tuple[str, int]:
+    """The controller host and port; the host defaults to the DMS host."""
+    port_text = environ.get(RSPAMD_PORT_ENV, "").strip()
+    port = parse_port(RSPAMD_PORT_ENV, port_text) if port_text else CONTROLLER_PORT
+    return environ.get(RSPAMD_HOST_ENV, "").strip() or default_host, port
+
+
 def rspamd_from_environment(environ: Mapping[str, str], default_host: str) -> RspamdController | None:
     password_file = environ.get(PASSWORD_FILE_ENV, "").strip()
     if not password_file:
         return None
-    try:
-        port = int(environ.get(RSPAMD_PORT_ENV, "").strip() or CONTROLLER_PORT)
-    except ValueError:
-        port = CONTROLLER_PORT
-    return RspamdController(environ.get(RSPAMD_HOST_ENV, "").strip() or default_host, Path(password_file), port)
+    host, port = rspamd_endpoint(environ, default_host)
+    return RspamdController(host, Path(password_file), port)
 
 
 def logs_from_environment(environ: Mapping[str, str]) -> MailLogs | None:

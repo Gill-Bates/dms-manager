@@ -12,10 +12,12 @@ an external writer would, so the drift view has something to show.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import os
 import tempfile
 import threading
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,9 +25,12 @@ from urllib.parse import parse_qs, urlparse
 
 import uvicorn
 
-from app.adapters.base import Availability
+from app.adapters.base import Availability, OperationCall, OperationResult
+from app.adapters.contract import OperationStatus
 from app.adapters.simulated import SimulatedDmsAdapter
-from app.adapters.v17.definitions import SERVICE_ENV
+from app.adapters.v17.definitions import SERVICE_ENV, SERVICE_NAMES
+from app.audit.service import AuditLog
+from app.db.sqlite.repositories import AuditEvent
 from app.prototype import Prototype, build_prototype
 from app.schemas.capabilities import Capability
 from app.services.dms_views import LOG_CATEGORIES
@@ -39,7 +44,65 @@ PARTIAL_SOURCES = (
     Capability.SPAM_STATISTICS,
     Capability.LOG_ACCESS,
 )
+SOURCE_MODES = {
+    "partial",
+    "normal",
+    "healthy",
+    "core-partial",
+    "core-failed",
+    "rspamd-failed",
+    "stale",
+    "profile-gaps",
+}
+STALE_AFTER = timedelta(minutes=10)
+# Services that differ from "every check succeeded" per mode; profile-gaps leaves only core and Rspamd checked.
+SERVICE_OVERRIDES = {
+    "core-partial": {"imap": "unknown"},
+    "core-failed": {"submission": "inactive"},
+    "rspamd-failed": {"rspamd": "inactive"},
+    "profile-gaps": dict.fromkeys(set(SERVICE_NAMES) - {"smtp", "submission", "imap", "rspamd"}, "unknown"),
+}
+
+
+def event_log_line(number: int) -> str:
+    """One Dovecot line per index: a successful login, a failed authentication or a probe, each with a unique user."""
+    stamp = (datetime(2026, 12, 2, 18, 0, 0, tzinfo=UTC) + timedelta(seconds=number)).isoformat(timespec="microseconds")
+    head = f"{stamp} 9ca7caa6420a dovecot: imap-login:"
+    user = f"user{number}@example.org"
+    address = f"192.0.2.{number % 250}"
+    if number % 3 == 0:
+        return f"{head} Login: user=<{user}>, method=PLAIN, rip={address}"
+    if number % 3 == 1:
+        return (
+            f"{head} Disconnected: Connection closed (auth failed, 1 attempts in 2 secs): user=<{user}>, rip={address}"
+        )
+    return f"{head} Login aborted: Logged out (no auth attempts in 0 secs): user=<{user}>, rip={address}"
+
+
+def log_lines(category: str, count: int, style: str | None) -> list[str]:
+    """Plain numbered lines, or Dovecot events when `style` is "events"."""
+    if style == "events":
+        return [event_log_line(number) for number in range(count)]
+    return [f"{category} line {number} from 192.0.2.{number % 250}" for number in range(count)]
+
+
+def apply_service_mode(adapter: SimulatedDmsAdapter, mode: str) -> None:
+    """Sets the simulated service world of one source mode; every check succeeds unless the mode says otherwise."""
+    if mode in {"partial", "normal"}:
+        return
+    operational = dict.fromkeys(SERVICE_NAMES, "active")
+    operational.update(SERVICE_OVERRIDES.get(mode, {}))
+    adapter.state.operational = operational
+    if mode == "stale":
+        adapter.state.service_checked_at = datetime.now(UTC) - STALE_AFTER
+    # A service the profile disables does not run in the simulation either.
+    for name, variable in SERVICE_ENV.items():
+        if adapter.state.running_env.get(variable) == "0" and adapter.state.operational[name] == "active":
+            adapter.state.operational[name] = "inactive"
+
+
 PORT_ENV = "DMS_MANAGER_PORT"
+INVENTORY_READS = {"list-mailboxes", "list-aliases"}
 CONTROL_PORT_ENV = "DMS_MANAGER_E2E_CONTROL_PORT"
 
 
@@ -48,14 +111,32 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
     assert isinstance(adapter, SimulatedDmsAdapter)
     original = {item.capability: item.state for item in adapter.detect_capabilities()}
     original_operational = dict(adapter.state.operational)
+    original_running_env = dict(adapter.state.running_env)
     baseline: dict[str, object] = {}
     snapshot_dir = tempfile.TemporaryDirectory(prefix="dms-e2e-baseline-")
+    snapshots = itertools.count()
+    readable_run_operation = adapter.run_operation
+
+    def unreadable_inventory(call: OperationCall) -> OperationResult:
+        if call.operation not in INVENTORY_READS:
+            return readable_run_operation(call)
+        return OperationResult(
+            operation=call.operation,
+            status=OperationStatus.FAILED,
+            duration_ms=0,
+            message="simulated inventory read failure",
+            technical_error="interface_unreachable",
+            simulated=True,
+        )
 
     def take_baseline() -> None:
         """Remember database and simulated adapter as they are now; the next reset returns to this state."""
-        target = Path(snapshot_dir.name) / f"baseline-{len(list(Path(snapshot_dir.name).iterdir()))}.db"
+        target = Path(snapshot_dir.name) / f"baseline-{next(snapshots)}.db"
         prototype.services.database.online_backup(target)
+        previous = baseline.get("database")
         baseline["database"] = target
+        if isinstance(previous, Path):
+            previous.unlink(missing_ok=True)
         baseline["state"] = copy.deepcopy(adapter.state.__dict__)
         baseline["capabilities"] = {item.capability: item.state for item in adapter.detect_capabilities()}
 
@@ -66,12 +147,29 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
             adapter.set_capability(capability, availability)
         prototype.services.dashboard.use_quota_usage(DemoQuotaUsage())
         prototype.services.views.forget_queue_reading()
+        vars(adapter).pop("run_operation", None)
+        prototype.services.drift.refresh_snapshot()
+
+    def set_queue(mode: str, query: dict[str, str]) -> None:
+        if mode == "unsupported":
+            adapter.set_capability(Capability.MAIL_QUEUE_READ, Availability.UNAVAILABLE)
+        else:
+            adapter.set_capability(Capability.MAIL_QUEUE_READ, Availability.AVAILABLE)
+            adapter.state.queue = None if mode == "unreadable" else tuple(int(n) for n in query["counts"].split(","))
+            adapter.state.queue_age_seconds = int(query.get("age", "0"))
+        prototype.services.views.forget_queue_reading()
         prototype.services.drift.refresh_snapshot()
 
     take_baseline()
 
     class Control(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
+            try:
+                self._control()
+            except (KeyError, ValueError) as error:
+                self._answer(HTTPStatus.BAD_REQUEST, {"error": f"malformed control request: {error!r}"})
+
+        def _control(self) -> None:
             url = urlparse(self.path)
             query = {name: values[-1] for name, values in parse_qs(url.query).items()}
             if url.path == "/external/baseline":
@@ -86,36 +184,41 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 self._answer(HTTPStatus.OK, {"changed": query["address"]})
             elif url.path == "/external/queue":
                 mode = query.get("mode", "")
-                if mode == "unsupported":
-                    adapter.set_capability(Capability.MAIL_QUEUE_READ, Availability.UNAVAILABLE)
-                else:
-                    adapter.set_capability(Capability.MAIL_QUEUE_READ, Availability.AVAILABLE)
-                    adapter.state.queue = (
-                        None if mode == "unreadable" else tuple(int(n) for n in query["counts"].split(","))
-                    )
-                    adapter.state.queue_age_seconds = int(query.get("age", "0"))
-                prototype.services.views.forget_queue_reading()
-                prototype.services.drift.refresh_snapshot()
+                set_queue(mode, query)
                 self._answer(HTTPStatus.OK, {"queue": mode or "counts"})
             elif url.path == "/external/logs" and query.get("category") in LOG_CATEGORIES:
-                adapter.state.logs[query["category"]] = [
-                    f"{query['category']} line {number} from 192.0.2.{number % 250}"
-                    for number in range(int(query["count"]))
-                ]
+                adapter.state.logs[query["category"]] = log_lines(
+                    query["category"], int(query["count"]), query.get("style")
+                )
                 self._answer(HTTPStatus.OK, {"logs": query["category"]})
-            elif url.path == "/external/sources" and query.get("mode") in {"partial", "normal", "healthy"}:
+            elif url.path == "/external/sources" and query.get("mode") in SOURCE_MODES:
                 mode = query["mode"]
                 for capability in PARTIAL_SOURCES:
                     adapter.set_capability(
                         capability, Availability.UNAVAILABLE if mode == "partial" else original[capability]
                     )
                 adapter.state.operational = dict(original_operational)
-                if mode == "healthy":
-                    adapter.state.operational = dict.fromkeys(SERVICE_ENV, "active")
+                adapter.state.service_checked_at = None
+                adapter.state.running_env = dict(original_running_env)
+                apply_service_mode(adapter, mode)
                 prototype.services.dashboard.use_quota_usage(None if mode == "partial" else DemoQuotaUsage())
                 prototype.services.views.forget_queue_reading()
                 prototype.services.drift.refresh_snapshot()
                 self._answer(HTTPStatus.OK, {"sources": mode})
+            elif url.path == "/external/inventory" and query.get("mode") in {"readable", "unreadable"}:
+                vars(adapter).pop("run_operation", None)
+                if query["mode"] == "unreadable":
+                    vars(adapter)["run_operation"] = unreadable_inventory
+                    # The snapshot keeps the last good listing; without a reset a failed read stays invisible.
+                    prototype.services.snapshot.reset()
+                prototype.services.drift.refresh_snapshot()
+                self._answer(HTTPStatus.OK, {"inventory": query["mode"]})
+            elif url.path == "/external/audit" and {"actor", "action", "result", "at"} <= query.keys():
+                at = datetime.fromisoformat(query["at"])
+                AuditLog(prototype.services.database, clock=lambda: at).record(
+                    AuditEvent(query["actor"], query["action"], query["result"], query.get("target"), query.get("ip"))
+                )
+                self._answer(HTTPStatus.OK, {"audit": query["action"]})
             elif url.path == "/external/require-password-change" and query.get("name") in {"operator", "viewer"}:
                 prototype.services.database.execute(
                     "UPDATE app_users SET must_change_password = 1 WHERE name = ?", (query["name"],)

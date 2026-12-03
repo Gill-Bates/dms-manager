@@ -6,9 +6,9 @@
 
 """The last background reading of the Actual_State, served to every request.
 
-The GUI request path (staging, lists, review, tiles, status) never asks DMS: it reads this snapshot through
-``SnapshotAdapter``. Only the background drift reading and an Apply (preflight, plan, apply, verify) use
-the real adapter. A reading that fails keeps the last good answer of that operation.
+The listings and DKIM status of the GUI request path are read from this snapshot through
+``SnapshotAdapter``; the background reading and an Apply use the real adapter. A failed reading keeps the last
+good data but is reported as stale, never as a new success.
 """
 
 from __future__ import annotations
@@ -36,10 +36,19 @@ logger = logging.getLogger(__name__)
 
 LOADING_TEXT = "Loading actual state…"
 MAX_DKIM_DOMAINS = 100
-_LISTS = ("list-domains", "list-mailboxes", "list-aliases", "read-service-status")
+# read-service-status is not held here: the snapshot ages up to a drift round, a probe result must stay current.
+_LISTS = ("list-domains", "list-mailboxes", "list-aliases")
 _DKIM = "read-dkim-status"
 
 type ResultKey = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class ReadState:
+    """The last successful reading of one result and whether the latest attempt succeeded."""
+
+    last_success_at: datetime | None
+    latest_ok: bool
 
 
 @dataclass(frozen=True)
@@ -50,6 +59,7 @@ class Snapshot:
     state: ActualState
     results: Mapping[ResultKey, OperationResult]
     capabilities: tuple[CapabilityObservation, ...] | None
+    reads: Mapping[ResultKey, ReadState] = field(default_factory=dict)
 
 
 @dataclass
@@ -81,28 +91,42 @@ class ActualSnapshotStore:
         """Read the listings and capabilities from ``adapter`` and publish them together with ``state``."""
         previous = self.current()
         results = {} if previous is None else dict(previous.results)
+        reads = {} if previous is None else dict(previous.reads)
+        attempted_at = clock()
         for name in _LISTS:
-            self._keep_good(results, (name, ""), _call(adapter, name, {}))
+            self._keep_good(results, reads, (name, ""), _call(adapter, name, {}), attempted_at)
         domains = results.get(("list-domains", ""))
-        names = (
-            sorted(item.name for item in domains.data)
-            if domains and domains.status is OperationStatus.SUCCEEDED
-            else []
-        )
-        for name in names[:MAX_DKIM_DOMAINS]:
-            self._keep_good(results, (_DKIM, name), _call(adapter, _DKIM, {"domain": name}))
+        names = []
+        if domains and domains.status is OperationStatus.SUCCEEDED:
+            names = sorted(item.name for item in domains.data)[:MAX_DKIM_DOMAINS]
+            relevant = set(names)
+            for key in tuple(results):
+                if key[0] == _DKIM and key[1] not in relevant:
+                    results.pop(key)
+                    reads.pop(key, None)
+        for name in names:
+            self._keep_good(results, reads, (_DKIM, name), _call(adapter, _DKIM, {"domain": name}), attempted_at)
         capabilities = _capabilities(adapter, None if previous is None else previous.capabilities)
-        snapshot = Snapshot(clock(), state, results, capabilities)
+        snapshot = Snapshot(attempted_at, state, results, capabilities, reads)
         with self._lock:
             self._snapshot = snapshot
         return snapshot
 
     @staticmethod
-    def _keep_good(results: dict[ResultKey, OperationResult], key: ResultKey, new: OperationResult | None) -> None:
+    def _keep_good(
+        results: dict[ResultKey, OperationResult],
+        reads: dict[ResultKey, ReadState],
+        key: ResultKey,
+        new: OperationResult | None,
+        attempted_at: datetime,
+    ) -> None:
+        old = results.get(key)
+        succeeded = new is not None and new.status is OperationStatus.SUCCEEDED
+        last_success = attempted_at if succeeded else (reads[key].last_success_at if key in reads else None)
+        reads[key] = ReadState(last_success, succeeded)
         if new is None:
             return
-        old = results.get(key)
-        if new.status is OperationStatus.SUCCEEDED or old is None or old.status is not OperationStatus.SUCCEEDED:
+        if succeeded or old is None or old.status is not OperationStatus.SUCCEEDED:
             results[key] = new
 
 
@@ -137,6 +161,8 @@ class SnapshotAdapter:
         self.simulated = bool(real.simulated)
         if hasattr(real, "read_live_counters"):
             self.read_live_counters = real.read_live_counters
+        if hasattr(real, "unsupported_capabilities"):
+            self.unsupported_capabilities = real.unsupported_capabilities
 
     def detect_version(self) -> VersionResult:
         return self._real.detect_version()
@@ -164,6 +190,15 @@ class SnapshotAdapter:
 
     def from_dms(self, key: str, representation: DmsRepr) -> SettingValue:
         return self._real.from_dms(key, representation)
+
+    def stale_since(self, call: OperationCall) -> datetime | None:
+        """Time of the last good reading when the latest attempt failed and old data is served; else None."""
+        key = self._key(call)
+        snapshot = self._store.current()
+        state = None if key is None or snapshot is None else snapshot.reads.get(key)
+        if state is None or state.latest_ok or state.last_success_at is None:
+            return None
+        return state.last_success_at
 
     def run_operation(self, call: OperationCall) -> OperationResult:
         key = self._key(call)

@@ -14,6 +14,8 @@ recomputable and idempotent: the last line for a timestamp wins. An hourly aggre
 of its hour it consumed (mask) and a fingerprint of their values; raw data is pruned by whole hours and only
 where that record matches what the raw file holds. A raw point that arrives for an hour already pruned is not
 added to the aggregate: it is removed and counted (``rejected_late``), never dropped silently.
+Only the active series files, archives with a valid name (newest stamp, write order) and the import marker belong
+to the store; snapshot and restore take nothing else and no symlink.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ logger = logging.getLogger(__name__)
 TIER_RAW = "raw"
 TIER_HOUR = "1h"
 TIER_DAY = "1d"
-_IMPORTED = ".imported-metric-samples"
+IMPORTED_MARKER = ".imported-metric-samples"
 _REJECTED = ".rejected-late"
 _STAGE = ".replace-stage"
 _PREV = ".replace-prev"
@@ -63,9 +65,10 @@ _SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 SOURCE_MIXED = "mixed"
 _FINGERPRINT_MOD = 2**53 - 1
 _REASON = re.compile(r"^[a-z_]{0,32}$")
-_ARCHIVE = re.compile(r"^(?P<stem>[a-z-]+)\.(?P<tier>raw|1h|1d)\.(?P<stamp>\d{14})-\d{3}\.jsonl\.gz$")
+_ARCHIVE = re.compile(r"^(?P<stem>[a-z-]+)\.(?P<tier>raw|1h|1d)\.(?P<stamp>\d{14})-(?P<order>\d{6})\.jsonl\.gz$")
 _HOUR = 3600
 _DAY = 86400
+_ACTIVE_NAMES = frozenset(f"{stem}.{tier}.jsonl" for stem in SERIES_STEMS.values() for tier in TIERS)
 _TIER_UNIT = {TIER_RAW: timedelta(minutes=5), TIER_HOUR: timedelta(hours=1), TIER_DAY: timedelta(days=1)}
 
 
@@ -101,8 +104,37 @@ def _parse(text: str) -> datetime:
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
 
+def is_store_file_name(name: str) -> bool:
+    """Whether ``name`` belongs to the store layout: an active series file, a valid archive or the import marker."""
+    if name == IMPORTED_MARKER or name in _ACTIVE_NAMES:
+        return True
+    match = _ARCHIVE.match(name)
+    return match is not None and match["stem"] in SERIES_STEMS.values()
+
+
+def _verify_series_file(path: Path) -> None:
+    """Raise ValueError unless ``path`` decodes completely and every line is a valid point (strict, unlike reads)."""
+    opener = gzip.open if path.suffix == ".gz" else open
+    try:
+        with opener(path, "rt", encoding="utf-8", errors="strict") as handle:
+            for number, line in enumerate(handle, start=1):
+                if decode(line) is None:
+                    message = f"the restore source file {path.name} holds an invalid point in line {number}"
+                    raise ValueError(message)
+    except (OSError, EOFError, UnicodeDecodeError) as exc:
+        message = f"the restore source file {path.name} cannot be decoded"
+        raise ValueError(message) from exc
+
+
+def _regular(path: Path) -> bool:
+    return not path.is_symlink() and path.is_file()
+
+
 def _validate(point: Point) -> None:
     """The one rule set for writing and reading: strict types and ranges, fixed source and reason alphabets."""
+    if not isinstance(point.ts, datetime) or point.ts.utcoffset() != timedelta(0):
+        message = "timestamp must be UTC"
+        raise InvalidPointError(message)
     for number in (point.value, point.raw_counter):
         if number is not None and (type(number) is not int or not 0 <= number <= MAX_VALUE):
             message = "value or counter out of range"
@@ -221,7 +253,7 @@ class MetricStore:
         return len(leftovers)
 
     def _series_files(self) -> list[Path]:
-        return [p for p in self._dir.iterdir() if p.is_file() and (not p.name.startswith(".") or p.name == _IMPORTED)]
+        return [p for p in self._dir.iterdir() if is_store_file_name(p.name) and _regular(p)]
 
     def replace_from(self, source: Path) -> int:
         """Swap the store contents for the files in ``source`` (restore); the previous files survive an interruption.
@@ -231,7 +263,13 @@ class MetricStore:
         stage, prev = self._dir / _STAGE, self._dir / _PREV
         with self.exclusive():
             self._settle_replace()
-            names = sorted(p.name for p in source.iterdir() if p.is_file())
+            names = sorted(p.name for p in source.iterdir())
+            if not all(is_store_file_name(name) and _regular(source / name) for name in names):
+                message = "the restore source holds a file outside the store layout"
+                raise ValueError(message)
+            for name in names:
+                if name != IMPORTED_MARKER:
+                    _verify_series_file(source / name)
             shutil.rmtree(stage, ignore_errors=True)
             stage.mkdir(mode=0o700)
             for name in names:
@@ -287,12 +325,11 @@ class MetricStore:
         target.mkdir(parents=True, exist_ok=True, mode=0o700)
         names = []
         with self.exclusive():
-            for path in sorted(self._dir.iterdir()):
-                if (path.is_file() and not path.name.startswith(".")) or path.name == _IMPORTED:
-                    copy = target / path.name
-                    shutil.copyfile(path, copy)
-                    copy.chmod(0o600)
-                    names.append(path.name)
+            for path in sorted(self._series_files()):
+                copy = target / path.name
+                shutil.copyfile(path, copy)
+                copy.chmod(0o600)
+                names.append(path.name)
         return names
 
     @property
@@ -318,25 +355,43 @@ class MetricStore:
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
     def _archives(self, metric: str, tier: str) -> list[Path]:
+        """Archives in write order, so a later correction of an older timestamp wins over the earlier line."""
         stem = self._stem(metric, tier)
-        return sorted(self._dir.glob(f"{stem}.[0-9]*.jsonl.gz"))
+        found = [(_ARCHIVE.match(p.name), p) for p in self._dir.glob(f"{stem}.[0-9]*.jsonl.gz")]
+        return [p for _, p in sorted((int(m["order"]), p) for m, p in found if m and _regular(p))]
 
     def append_point(self, metric: str, tier: str, point: Point) -> None:
-        line = encode(point)
+        self.append_points(metric, tier, [point])
+
+    def append_points(self, metric: str, tier: str, points: Sequence[Point]) -> None:
+        """Append ``points`` in order with one fsync per chunk of at most the rotation size.
+        A crash loses at most the unsynced tail of the batch; rotation runs between chunks as for single points.
+        """
+        lines = [encode(point) for point in points]
+        chunks: list[list[str]] = [[]]
+        size = 0
+        for line in lines:
+            if chunks[-1] and size + len(line) > self._max:
+                chunks.append([])
+                size = 0
+            chunks[-1].append(line)
+            size += len(line)
         with self.exclusive():
             path = self._active(metric, tier)
-            with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as fh:
-                fh.write(line)
-                fh.flush()
-                os.fsync(fh.fileno())
-            if path.stat().st_size > self._max:
-                self._rotate(metric, tier)
+            for chunk in chunks:
+                flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+                with os.fdopen(os.open(path, flags, 0o600), "a", encoding="utf-8") as fh:
+                    fh.writelines(chunk)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                if path.stat().st_size > self._max:
+                    self._rotate(metric, tier)
 
     def _rotate(self, metric: str, tier: str) -> None:
         """Compress the active file to a new archive and start an empty one; a crash in between only duplicates.
         Readers keep the last line per timestamp, so a duplicate left by an interrupted rotation is harmless.
-        An archive name is never reused: the link fails on an existing name and the sequence number moves on.
-        The name stamp is the newest timestamp inside: a stamp before the query window proves the file lies outside.
+        The name carries the newest timestamp inside, so a stamp before the query window proves the file lies
+        outside, and an order number above every existing archive of the series, which readers sort by.
         """
         path = self._active(metric, tier)
         points = [p for p in self._read_file(path) if p is not None]
@@ -347,16 +402,18 @@ class MetricStore:
         partial = self._dir / f".{base}.part"
         with gzip.open(partial, "wt", encoding="utf-8") as out:
             out.writelines(encode(p) for p in points)
-        self._publish_new(partial, base)
+        archives = self._archives(metric, tier)
+        match = _ARCHIVE.match(archives[-1].name) if archives else None
+        self._publish_new(partial, base, int(match["order"]) + 1 if match else 0)
         empty = self._dir / f".{path.name}.new"
         empty.write_bytes(b"")
         self._publish(empty, path)
 
-    def _publish_new(self, partial: Path, base: str) -> Path:
+    def _publish_new(self, partial: Path, base: str, order: int) -> Path:
         partial.chmod(0o600)
         self._fsync_path(partial)
-        for sequence in range(1000):
-            archive = self._dir / f"{base}-{sequence:03d}.jsonl.gz"
+        for sequence in range(order, min(order + 1000, 10**6)):
+            archive = self._dir / f"{base}-{sequence:06d}.jsonl.gz"
             try:
                 os.link(partial, archive)
             except FileExistsError:

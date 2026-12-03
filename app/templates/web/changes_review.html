@@ -1,0 +1,64 @@
+{% import "components/ui.html" as ui %}
+{% import "web/changes_macros.html" as cart %}
+<div id="changes-review" class="view-body" aria-live="polite">
+  {{ ui.notice(notice) }}
+  {% if package and package.ready and package.plan %}
+  {% set plan = package.plan %}
+  <section class="panel" aria-labelledby="review-title">
+    <h2 id="review-title">Ready to apply</h2>
+    <dl class="key-value">
+      <dt>Changes</dt><dd>{{ operation_count|local_number }}</dd>
+      <dt>Mail server parts affected</dt><dd>{{ plan.affected_components|join(", ") or "none" }}</dd>
+      <dt>Interruption</dt><dd>{{ "Expected" if plan.interruption_expected else "None expected" }}</dd>
+      <dt>Container recreation</dt><dd>{{ plan.recreations|join(", ") or "none" }}</dd>
+      <dt>Management backup before applying</dt><dd>{{ "Taken automatically" if plan.requires_management_backup else "Not needed" }}</dd>
+    </dl>
+    {% if plan.recreations %}<p>The DMS container has to be recreated outside DMS Manager. The change is saved and exported, but it is not effective until the container is recreated.</p>{% endif %}
+    {% for note in plan.notes %}<p class="text-muted">{{ note }}</p>{% endfor %}
+    <details class="ui-disclosure">
+      <summary>Technical details</summary>
+      <dl class="key-value">
+        <dt>Plan</dt><dd class="u-mono">{{ plan.plan_id }}</dd>
+        <dt>Base revision</dt><dd>{{ plan.base_revision if plan.base_revision is not none else "none" }}</dd>
+        <dt>Content digest</dt><dd class="u-mono">{{ plan.content_digest }}</dd>
+        <dt>Apply classes</dt><dd>{{ package.preflight.apply_classes|join(", ") if package.preflight else "" }}</dd>
+      </dl>
+      {{ cart.plan_table(plan) }}
+    </details>
+    {% if access.apply %}
+    {% call ui.hx_form("/ui/changes/" ~ change_set_id ~ "/confirm", "Apply the changes", "apply-confirm", data_focus_result=true) %}
+      <p>Applying runs exactly this plan. If the changes, the base revision or the plan change in the meantime, this confirmation is void and you review again.</p>
+      <input type="hidden" name="content_digest" value="{{ plan.content_digest }}">
+      <input type="hidden" name="base_revision" value="{{ plan.base_revision if plan.base_revision is not none else 'none' }}">
+      <input type="hidden" name="plan_id" value="{{ plan.plan_id }}">
+      {% if plan.requires_risk_confirmation %}
+      <div class="ui-notification ui-notification-error" role="status"><strong class="ui-notification-title">Risk: no verified DMS backup</strong><span class="ui-notification-text">{{ plan.risk_reasons|join("; ") }}</span></div>
+      {{ ui.checkbox("I accept the risk of proceeding without a verified DMS backup.", "risk_acknowledged", id_prefix="apply") }}
+      {% endif %}
+      <div class="button-row">{{ ui.button("Apply " ~ operation_count ~ (" change" if operation_count == 1 else " changes"), kind="primary", type="submit") }}</div>
+    {% endcall %}
+    {% endif %}
+  </section>
+  {% elif package %}
+  <section class="panel" aria-labelledby="review-title">
+    <h2 id="review-title">These changes cannot be applied yet</h2>
+    {% if package.preflight and package.preflight.findings %}
+    <ul>
+      {% for finding in package.preflight.findings %}
+      <li>{{ finding|finding_text }}{% if finding.keys %} <span class="text-muted">({% for key in finding.keys %}{{ key|subject_title }}{% if not loop.last %}, {% endif %}{% endfor %})</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if package.conflicts %}<ul>{% for conflict in package.conflicts %}<li>{{ conflict.detail }}</li>{% endfor %}</ul>{% endif %}
+    {% for domain in domains %}<p>Domain {{ domain }}: <a href="/ui/mailboxes">add a mailbox</a> in this domain first. An alias alone does not create the domain.</p>{% endfor %}
+    {% if package.preflight and package.preflight.split_offer %}
+    <div class="ui-notification ui-notification-info" role="status">
+      <strong class="ui-notification-title">Apply in two steps</strong>
+      <span class="ui-notification-text">{{ package.preflight.split_offer.message }} Step 1 applies the other changes. Step 2 recreates the DMS container. Both steps stay in your changes, one after the other.</span>
+      {% if access.stage %}{{ ui.button("Apply in two steps", kind="primary", hx_post="/ui/changes/" ~ change_set_id ~ "/split", hx_target="#view-body", hx_swap="outerHTML") }}{% endif %}
+    </div>
+    {% endif %}
+    <div class="button-row">{{ cart.review_button(change_set_id, "Check again", "default", prepare_timeout_ms) }}</div>
+  </section>
+  {% endif %}
+</div>

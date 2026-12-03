@@ -1,37 +1,7 @@
 {% autoescape true %}
-{% set count = pending.count if pending else 0 %}
-<details class="topbar-pending" data-pending-menu>
-  <summary class="ui-icon-button" aria-label="Pending changes: {{ count|e }}" title="Pending changes">
-    <span class="material-icons" aria-hidden="true">layers</span>
-    {% if count %}<span class="notification-badge" aria-hidden="true">{{ count|e }}</span>{% endif %}
-  </summary>
-<section class="pending-popover" aria-labelledby="pending-changes-title"{% if count %} data-pending-count="{{ count|e }}"{% endif %}>
-  <header class="pending-header">
-    <h2 id="pending-changes-title" class="pending-title">Pending changes</h2>
-    {% if count %}<span class="ui-status ui-status-warning">{{ count|e }}</span>{% endif %}
-  </header>
-  {% if pending %}
-  {% for group in pending.groups %}
-  <div class="pending-group">
-    {% if pending.multiple %}<a class="pending-group-title" href="{{ group.url|e }}">Change set {{ group.id|e }}</a>{% endif %}
-    <ul class="pending-change-list">
-      {% for change in group.changes %}
-      <li class="pending-change">
-        <span class="pending-change-text">{{ change|e }}</span>
-        <span class="pending-change-state" data-config-state="{{ group.state[0]|e }}">{{ group.state[1]|e }} · {{ "Awaiting external apply · not effective yet" if group.awaiting else "not applied yet" }}</span>
-      </li>
-      {% endfor %}
-    </ul>
-  </div>
-  {% endfor %}
-  {% if pending.more %}<p class="pending-more">and {{ pending.more|e }} more</p>{% endif %}
-  <footer class="pending-actions">
-    <a class="ui-button ui-button-primary" href="{{ pending.review_url|e }}">{{ pending.review_label|e }}</a>
-    <a class="pending-link" href="{{ pending.all_url|e }}">All changes</a>
-  </footer>
-  {% else %}
-  <p class="pending-empty">No staged changes.</p>
-  {% endif %}
-</section>
-</details>
+{% set count = pending_count or 0 %}
+<a class="ui-icon-button topbar-pending" href="/ui/changes" aria-label="Pending changes: {{ count|e }}" title="Changes">
+  <span class="material-icons" aria-hidden="true">layers</span>
+  {% if count %}<span class="notification-badge" aria-hidden="true">{{ count|e }}</span>{% endif %}
+</a>
 {% endautoescape %}

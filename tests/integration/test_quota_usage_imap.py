@@ -21,7 +21,6 @@ from pathlib import Path
 
 import pytest
 from test_dms_adapter import (
-    HEALTH_TIMEOUT,
     IMAGE,
     LOGIN_A,
     Stack,
@@ -31,6 +30,7 @@ from test_dms_adapter import (
     _ok,
     _privileged,
     _seed,
+    _wait_healthy,
 )
 
 from app.adapters.imap_quota import (
@@ -92,15 +92,8 @@ def quota_stack() -> Iterator[tuple[Stack, Path, bytes]]:
             *("--health-cmd", "dms-healthcheck", "--health-interval", "5s", "--health-start-period", "120s"),
             IMAGE,
         )
-        deadline = time.monotonic() + HEALTH_TIMEOUT
-        status = ""
-        while time.monotonic() < deadline and status != "healthy":
-            time.sleep(5)
-            status = _docker("inspect", "--format", "{{.State.Health.Status}}", identifier).stdout.strip()
-        if status != "healthy":
-            pytest.fail(f"DMS stayed {status}: {_docker('logs', '--tail', '40', identifier, check=False).stdout}")
-        address = _docker("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", identifier)
-        yield Stack(host_dir, identifier, address.stdout.strip()), secrets_dir / CREDENTIAL_FILE, certificate
+        address = _wait_healthy(identifier)
+        yield Stack(host_dir, identifier, address), secrets_dir / CREDENTIAL_FILE, certificate
     finally:
         _docker("rm", "--force", "--volumes", identifier, check=False)
         _docker("network", "rm", identifier, check=False)
