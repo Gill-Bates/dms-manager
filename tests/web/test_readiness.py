@@ -11,12 +11,15 @@ from __future__ import annotations
 import re
 from http import HTTPStatus
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.auth.roles import Role
+from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations, DnsReport
 from app.services.dms_views import DmsUnavailableError
+from app.services.dns_status import DnsStatusCache
 from app.web import readiness as web_readiness
 from tests.api.support import ORIGIN, ApiWorld, build_world
 from tests.web.test_onboarding import attach
@@ -122,3 +125,88 @@ def test_an_htmx_fragment_without_the_shell_carries_no_dialog(world: ApiWorld) -
 def test_the_login_page_has_no_dialog(world: ApiWorld) -> None:
     attach(world, "fresh")
     assert PROMPT not in TestClient(world.app, base_url=ORIGIN).get("/ui/login").text
+
+
+class _Diagnostics:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, DnsExpectations]] = []
+
+    def check_dns(self, _actor: object, domain: str, expectations: DnsExpectations) -> DnsReport:
+        self.calls.append((domain, expectations))
+        return DnsReport(domain, ())
+
+
+def _ctx(*, operate: bool = True, diagnostics: object | None = None) -> SimpleNamespace:
+    services = SimpleNamespace(
+        diagnostics=diagnostics,
+        views=SimpleNamespace(
+            dkim_status=lambda _actor, _domain: SimpleNamespace(data=SimpleNamespace(selector="mail"))
+        ),
+    )
+    return SimpleNamespace(simulated=False, access=SimpleNamespace(operate=operate), services=services, actor="a")
+
+
+@pytest.fixture
+def dns_state(monkeypatch: pytest.MonkeyPatch) -> tuple[DnsStatusCache, list[str]]:
+    cache = DnsStatusCache()
+    started: list[str] = []
+
+    class Refresher:
+        def request(self, domain: str, _check: object) -> bool:
+            started.append(domain)
+            return True
+
+    monkeypatch.setattr(web_readiness, "DNS_CACHE", cache)
+    monkeypatch.setattr(web_readiness, "DNS_REFRESHER", Refresher())
+    return cache, started
+
+
+def _stored(cache: DnsStatusCache, **statuses: CheckStatus) -> None:
+    base = {
+        "MX": CheckStatus.CORRECT,
+        "SPF": CheckStatus.CORRECT,
+        "DKIM": CheckStatus.CORRECT,
+        "DMARC": CheckStatus.CORRECT,
+    }
+    base |= {name.upper(): status for name, status in statuses.items()}
+    items = tuple(
+        DnsCheckItem(record, "example.org", status, None, "10 mail.example.org" if record == "MX" else None)
+        for record, status in base.items()
+    )
+    cache.store(DnsReport("example.org", items))
+
+
+def test_correct_cached_records_make_the_dns_fact_pass(dns_state: tuple[DnsStatusCache, list[str]]) -> None:
+    cache, started = dns_state
+    _stored(cache)
+    assert web_readiness.dns_fact(_ctx(), "example.org", "mail.example.org") == (True, "")
+    assert started == []
+
+
+def test_a_missing_record_is_named_in_the_dns_fact(dns_state: tuple[DnsStatusCache, list[str]]) -> None:
+    cache, _ = dns_state
+    _stored(cache, dmarc=CheckStatus.MISSING)
+    assert web_readiness.dns_fact(_ctx(), "example.org", "mail.example.org") == (False, "DMARC missing")
+
+
+def test_failed_lookups_and_an_empty_cache_stay_unknown_and_start_one_background_lookup(
+    dns_state: tuple[DnsStatusCache, list[str]],
+) -> None:
+    cache, started = dns_state
+    _stored(cache, spf=CheckStatus.TIMEOUT)
+    assert web_readiness.dns_fact(_ctx(), "example.org", "mail.example.org")[0] is None
+    assert started == []
+    empty = web_readiness.dns_fact(_ctx(), "other.org", "mail.other.org")
+    assert empty[0] is None
+    assert started == ["other.org"]
+    web_readiness.dns_fact(_ctx(operate=False), "third.org", "mail.third.org")
+    assert started == ["other.org"]
+
+
+def test_the_background_lookup_expects_the_mail_host_and_the_dkim_selector() -> None:
+    diagnostics = _Diagnostics()
+    web_readiness.dns_lookup(_ctx(diagnostics=diagnostics), "example.org", "mail.example.org")
+    [(domain, expectations)] = diagnostics.calls
+    assert domain == "example.org"
+    assert expectations.mx_hosts == ("mail.example.org",)
+    assert expectations.dkim_selector == "mail"

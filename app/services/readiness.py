@@ -53,6 +53,7 @@ class ReadinessFacts:
     version_confirmed: bool | None = None
     tls_trusted: bool | None = None
     dns_configured: bool | None = None
+    dns_detail: str = ""
     postmaster_configured: bool | None = None
     activation: str | None = None
 
@@ -109,7 +110,10 @@ _LABELS = {
     "tls": ("TLS trust", "Install a certificate from a public authority and verify it."),
     "dns": (
         "DNS records",
-        "Create the MX, SPF, DKIM, DMARC and PTR records at your DNS provider; the manager does not check them.",
+        (
+            "Publish the MX, SPF, DKIM and DMARC records at your DNS provider, then run the DNS check on the "
+            "Domains page. The reverse DNS (PTR) record is not checked."
+        ),
     ),
     "postmaster": ("Postmaster mailbox", "Create the postmaster mailbox and verify its login."),
 }
@@ -131,7 +135,7 @@ def assess(facts: ReadinessFacts) -> Readiness:
         Reason(
             code,
             "failed" if value is False else "unknown",
-            failed if value is False else unknown,
+            _text(code, failed if value is False else unknown, facts),
             *_LABELS[code],
         )
         for code, name, failed, unknown in _CHECKS
@@ -165,6 +169,13 @@ def assess(facts: ReadinessFacts) -> Readiness:
         level = Level.READY
     stage = _stage(facts)
     return Readiness(level, _HEADLINES[level], stage, _STAGE_LABELS[stage], reasons, facts.activation)
+
+
+def _text(code: str, text: str, facts: ReadinessFacts) -> str:
+    """The DNS reason names the records that were found missing or could not be looked up."""
+    if code == "dns" and facts.dns_detail:
+        return f"{text.rstrip('.')}: {facts.dns_detail}."
+    return text
 
 
 def _stage(facts: ReadinessFacts) -> Stage:

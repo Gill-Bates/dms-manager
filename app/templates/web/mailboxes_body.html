@@ -12,7 +12,7 @@
   {% if problem %}
     {{ ui.problem_panel("Mailbox list", problem) }}
   {% else %}
-  {% call ui.grid(["Address", "Quota", "Storage usage", "Change", "Actions"], "Mailboxes", empty=(not rows and not created), empty_message="No mailboxes.") %}
+  {% call ui.grid(["Address", "Quota", "Storage usage", "Change", "Actions"], "Mailboxes", empty=(not rows and not created), empty_message="No mailboxes.", hidden_headers=("Actions",)) %}
     {% for row in rows %}
     <tr>
       <th scope="row">{{ row.address|e }}</th>
@@ -26,9 +26,9 @@
       <td>
         {% if access.stage and not row.removal_staged %}
         <div class="button-row">
-          {{ ui.dialog_open("quota-dialog", "Quota", size="compact", data_fill_address=row.address, aria_label="Change quota for " ~ row.address) }}
-          {{ ui.dialog_open("password-dialog", "Password", size="compact", data_fill_address=row.address, aria_label="Change password for " ~ row.address) }}
-          {{ ui.dialog_open("remove-mailbox-dialog", "Remove", kind="danger", size="compact", data_fill_address=row.address, aria_label="Remove mailbox " ~ row.address) }}
+          {{ ui.dialog_open("quota-dialog", "Quota", size="compact", icon="data_usage", icon_only=True, data_fill_address=row.address, aria_label="Change quota for " ~ row.address) }}
+          {{ ui.dialog_open("password-dialog", "Password", size="compact", icon="vpn_key", icon_only=True, data_fill_address=row.address, aria_label="Change password for " ~ row.address) }}
+          {{ ui.dialog_open("remove-mailbox-dialog", "Remove", kind="danger", size="compact", icon="delete", icon_only=True, data_fill_address=row.address, aria_label="Remove mailbox " ~ row.address) }}
         </div>
         {% endif %}
       </td>

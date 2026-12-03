@@ -24,7 +24,9 @@ from app.services.onboarding_verification import Check, CheckName, CheckResult
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-DNS_ADVISORY = "DNS records (MX, SPF, DKIM, DMARC, PTR) are not checked by the manager."
+DNS_ADVISORY = (
+    "DNS records (MX, SPF, DKIM, DMARC) are looked up after the setup and counted on the dashboard; PTR is not checked."
+)
 LOGIN_PROMPT = (
     "The mail server is ready for its final authentication check. Enter the postmaster password once to continue."
 )

@@ -16,7 +16,7 @@ The header shows one of five states, the time the page was last updated and the 
 | Setup required | Setup is not complete. |
 | Verification pending | Some data is not verified yet, for example service status or traffic. |
 
-The dashboard header carries the readiness state; no page shows a separate readiness banner.
+The dashboard header carries the readiness state; no page shows a separate readiness banner. The DNS item uses the cached lookup of the mail domain's MX, SPF, DKIM and DMARC records; see [First start](../first-start.md).
 
 ## Core cards
 

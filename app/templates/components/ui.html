@@ -223,12 +223,13 @@
     {% if hint %}<small id="{{ hint_id|e }}" class="text-muted">{{ hint|e }}</small>{% endif %}
   </div>
   {% endautoescape %}{%- endmacro %}
-{% macro grid(headers, caption, empty=False, empty_message="No entries.") -%}
+{#- hidden_headers stay in the table for screen readers but are not shown, e.g. above a column of icon buttons. #}
+{% macro grid(headers, caption, empty=False, empty_message="No entries.", hidden_headers=()) -%}
   {% autoescape true %}
   <div class="table-wrap" role="region" aria-label="{{ caption|e }}" tabindex="0">
     <table class="ui-table">
       <caption>{{ caption|e }}</caption>
-      <thead><tr>{% for header in headers %}<th scope="col">{{ header|e }}</th>{% endfor %}</tr></thead>
+      <thead><tr>{% for header in headers %}<th scope="col">{% if header in hidden_headers %}<span class="u-visually-hidden">{{ header|e }}</span>{% else %}{{ header|e }}{% endif %}</th>{% endfor %}</tr></thead>
       <tbody>
         {% if empty %}
         <tr><td colspan="{{ headers|length }}"><div class="empty-state">{{ empty_message|e }}</div></td></tr>
@@ -244,10 +245,14 @@
     {{ caller() }}
   </dialog>
   {% endautoescape %}{%- endmacro %}
-{% macro dialog_open(dialog_id, label, kind="default", icon=None, size=None) -%}
+{% macro dialog_open(dialog_id, label, kind="default", icon=None, size=None, icon_only=False) -%}
   {% autoescape true %}
   {% set icon = lead_icon(label, icon)|trim %}
+  {% if icon_only %}
+  <button class="{{ button_class(kind, size, "ui-button-icon") }}" type="button" data-dialog-open="{{ dialog_id|e }}" title="{{ label|e }}"{% if "aria_label" not in kwargs %} aria-label="{{ label|e }}"{% endif %}{{ attrs(kwargs) }}><span class="material-icons" aria-hidden="true">{{ icon|e }}</span></button>
+  {% else %}
   <button class="{{ button_class(kind, size) }}" type="button" data-dialog-open="{{ dialog_id|e }}"{{ attrs(kwargs) }}>{% if icon %}<span class="material-icons" aria-hidden="true">{{ icon|e }}</span> {% endif %}{{ label|e }}</button>
+  {% endif %}
   {% endautoescape %}{%- endmacro %}
 {#- A create form in a modal dialog: Esc, the close button and a click on the backdrop of an untouched form close it. A refused input is swapped into data-form-error and keeps the fields; success swaps the view. #}
 {% macro form_dialog(id, title, url, form_id, size=None) -%}

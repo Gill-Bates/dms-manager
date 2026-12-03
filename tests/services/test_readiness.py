@@ -139,3 +139,14 @@ def test_a_restored_activation_never_stands_in_for_a_measured_check(field: str, 
     readiness = assess(dataclasses.replace(ALL_TRUE, activation="restored", **{field: value}))
     assert readiness.level is Level.NOT_PRODUCTION_READY
     assert "activation" not in {reason.code for reason in readiness.reasons}
+
+
+def test_the_dns_reason_names_the_missing_record_and_the_unknown_reason_says_so() -> None:
+    failed = assess(dataclasses.replace(ALL_TRUE, dns_configured=False, dns_detail="SPF missing"))
+    [reason] = failed.reasons
+    assert reason.status == "failed"
+    assert reason.text.endswith("missing: SPF missing.")
+    unknown = assess(dataclasses.replace(ALL_TRUE, dns_configured=None, dns_detail="DKIM could not be looked up"))
+    assert unknown.reasons[0].status == "unknown"
+    assert "DKIM could not be looked up" in unknown.reasons[0].text
+    assert assess(dataclasses.replace(ALL_TRUE, dns_detail="ignored when passed")).level is Level.READY

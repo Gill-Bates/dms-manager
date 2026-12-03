@@ -142,9 +142,13 @@ page cannot read the status, it says so instead of showing an endless spinner. T
 
 !!! warning "Running is not production ready"
     *Mail server running* means the measured checks passed. *Ready for public production* is a separate statement:
-    it needs a publicly trusted certificate and DNS records, which the manager cannot measure from inside the
-    stack. Self-signed TLS is never production ready. Set DNS records (MX, SPF, DKIM, DMARC, reverse DNS)
-    yourself. The Docker healthcheck only says that a process answers.
+    it needs a publicly trusted certificate and published DNS records. TLS trust is the result of the certificate
+    check made during the setup; a self-signed or externally managed certificate is never counted as trusted.
+    After the setup the manager looks up the MX, SPF, DKIM and DMARC records of the mail domain in the background
+    and caches the answer. The dashboard counts DNS as passed only when all four are correct, names the missing or
+    deviating record otherwise, and keeps it open while a lookup is pending, failed or timed out. Publish the
+    records, then run the DNS check on the Domains page to refresh the result. The reverse DNS (PTR) record is not
+    checked. The Docker healthcheck only says that a process answers.
 
 Later changes are staged and applied on the Changes page, not through the setup page, see [Changes and drift](features/changes-and-drift.md).
 

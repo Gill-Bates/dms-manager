@@ -159,7 +159,9 @@ def _summary(ctx: Ctx, progress: Progress) -> dict[str, Any]:
         warnings.append("TLS is not publicly trusted: mail clients and other servers will warn or refuse.")
     if tls is not None:
         warnings.extend(tls.warnings)
-    warnings.append("DNS records (MX, SPF, DKIM, DMARC, PTR) are not checked by this wizard.")
+    warnings.append(
+        "DNS records (MX, SPF, DKIM, DMARC) are not checked by this wizard; the dashboard looks them up after the setup. PTR is not checked."
+    )
     checks = [
         ("Identity inputs validated", True),
         ("TLS input validated", tls is not None),

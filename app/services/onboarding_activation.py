@@ -161,6 +161,9 @@ class ActivationStatus:
     unknown: tuple[str, ...]
     message: str
     checks: tuple[Check, ...] = ()
+    hostname: str | None = None
+    mail_domain: str | None = None
+    tls_trusted: bool | None = None
 
 
 class LoginOutcome(StrEnum):
@@ -279,6 +282,8 @@ class ActivationService:
                 "login_refused": False,
                 "self_signed": plan.self_signed,
                 "tls_trusted": bool(progress.tls and progress.tls.production_ready),
+                "hostname": None if progress.identity is None else progress.identity.hostname,
+                "mail_domain": None if progress.identity is None else progress.identity.mail_domain,
                 "not_measured": sorted(name.value for name in self._options.not_measured),
                 "authorized_by": _authorization(principal),
             }
@@ -762,6 +767,9 @@ class ActivationService:
             unknown=tuple(record.get("unknown", [])),
             message=record.get("reason", ""),
             checks=_record_checks(record),
+            hostname=record.get("hostname"),
+            mail_domain=record.get("mail_domain"),
+            tls_trusted=record.get("tls_trusted"),
         )
 
     def _gate(self, principal: Principal, action: str, *, apply: bool) -> None:

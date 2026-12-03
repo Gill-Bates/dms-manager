@@ -26,7 +26,7 @@ from app.services.dkim_keygen import (
     normalize_domain,
     normalize_selector,
 )
-from app.services.dns_status import SPF_POLICIES, DnsStatusCache, build_spf_record, display_status
+from app.services.dns_status import DNS_CACHE, SPF_POLICIES, build_spf_record, display_status
 from app.services.mail_objects import PasswordPolicy
 from app.services.ports import PermissionDeniedError
 from app.services.staging import POSTMASTER, ChangeItemView, StagingError
@@ -52,7 +52,6 @@ from app.web.views.mailboxes import NEW_ASSETS, stage_creation
 router = APIRouter()
 BODY = "web/domains_body.html"
 MAX_DKIM_LOOKUPS = 100
-_DNS_CACHE = DnsStatusCache()
 ASSETS = {**NEW_ASSETS, "page_scripts": [*NEW_ASSETS["page_scripts"], "/static/js/copy-text.js"]}
 
 
@@ -71,7 +70,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         dkim = None
         if looked_up:
             dkim, _ = read_view(lambda name=name: ctx.services.views.dkim_status(ctx.actor, name))
-        cached = _DNS_CACHE.get(name)
+        cached = DNS_CACHE.get(name)
         rows.append(
             {
                 "name": name,
@@ -178,7 +177,7 @@ def dns_check(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         result = ctx.services.diagnostics.check_dns(ctx.actor, first(values, "domain").lower(), expectations)
         report["dns"] = result
-        _DNS_CACHE.store(result)
+        DNS_CACHE.store(result)
         return f"DNS check completed for {result.domain}."
 
     notice = attempt(work, "DNS check")
@@ -211,7 +210,7 @@ def _verify(ctx: Ctx, values: FormValues, key: str, expectations: DnsExpectation
 
     def work() -> str:
         result = ctx.services.diagnostics.check_dns(ctx.actor, first(values, "domain").lower(), expectations)
-        _DNS_CACHE.store(result)
+        DNS_CACHE.store(result)
         report["dns"] = result
         return f"{label} check completed for {result.domain}."
 
@@ -261,7 +260,10 @@ def spf_build(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return fragment(ctx, BODY, notice, toast=True, spf_built=built.get("record"), **_context(ctx))
 
 
-DKIM_STAGED_NOTICE = "Key generated in staging only. This key is not installed and is not used for signing. Existing active selectors remain unchanged."
+DKIM_STAGED_NOTICE = (
+    "Key generated in staging only. This key is not installed and is not used for signing. "
+    "Existing active selectors remain unchanged."
+)
 _DKIM_FIELD_TEXT = {
     "the domain is not a valid DNS name": ("domain", "Enter a valid domain name, such as example.org."),
     "the domain is not managed by this mail server": (

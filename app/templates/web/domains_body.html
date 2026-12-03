@@ -152,7 +152,7 @@
     {% if dns_report %}
     {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "DNS check results for " ~ dns_report.domain) %}
       {% for item in dns_report.items %}
-      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
+      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
       {% endfor %}
     {% endcall %}
     {% endif %}
