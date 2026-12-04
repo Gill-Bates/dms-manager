@@ -10,12 +10,14 @@ Standard library only. Commands print ``name=value`` lines for the shell; passwo
     states <key>             separate states of one setting
     adoption                 adoption summary of the written start settings
     apply <key=value>...     stage, review and apply one Change_Set; ``key=@reset`` stages reset_to_default
+    apply-rounds <n> <a> <b> apply the space-separated change lists a and b alternately n times after one login
 """
 
 import http.client
 import json
 import os
 import sys
+import time
 import urllib.parse
 
 PREFIX = "/api/v1"
@@ -23,6 +25,9 @@ TIMEOUT = 60
 CSRF_COOKIE = "dms_csrf"
 SUCCEEDED = "succeeded"
 STATES_ARGUMENTS = 2
+APPLY_ROUNDS_ARGUMENTS = 4
+LOGIN_ATTEMPTS = 6
+LOGIN_WAIT = 20
 
 
 class ApiError(Exception):
@@ -62,7 +67,17 @@ class Client:
         return json.loads(text) if text else None
 
     def log_in(self) -> None:
-        self.call("POST", "/auth/login", {"name": os.environ["API_USER"], "password": os.environ["API_PASSWORD"]})
+        body = {"name": os.environ["API_USER"], "password": os.environ["API_PASSWORD"]}
+        for attempt in range(LOGIN_ATTEMPTS):
+            try:
+                self.call("POST", "/auth/login", body)
+            except ApiError as error:
+                # Every gate call signs in once; the manager rate-limits logins, so wait and try again.
+                if " answered 429" not in str(error) or attempt == LOGIN_ATTEMPTS - 1:
+                    raise
+                time.sleep(LOGIN_WAIT)
+            else:
+                return
 
 
 def _state(value: dict | None) -> str:
@@ -131,6 +146,15 @@ def command_apply(client: Client, specs: list[str]) -> int:
     return 0 if outcome["status"] == SUCCEEDED else 1
 
 
+def command_apply_rounds(client: Client, rounds: int, first: str, second: str) -> int:
+    for number in range(1, rounds + 1):
+        for specs in (first.split(), second.split()):
+            if (code := command_apply(client, specs)) != 0:
+                print(f"round={number}")
+                return code
+    return 0
+
+
 def main(argv: list[str]) -> int:
     client = Client(os.environ["API_BASE"])
     try:
@@ -139,6 +163,8 @@ def main(argv: list[str]) -> int:
             return command_states(client, argv[1])
         if argv == ["adoption"]:
             return command_adoption(client)
+        if len(argv) == APPLY_ROUNDS_ARGUMENTS and argv[0] == "apply-rounds" and argv[1].isdecimal():
+            return command_apply_rounds(client, int(argv[1]), argv[2], argv[3])
         if argv and argv[0] == "apply" and len(argv) > 1:
             return command_apply(client, argv[1:])
     except (ApiError, OSError, KeyError, ValueError) as error:

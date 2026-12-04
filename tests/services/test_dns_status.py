@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
 from app.services.dkim_keygen import dns_record
 from app.services.dkim_overview import DkimState, DkimTarget, build_dkim_overview, describe_key
+from app.services.dns_record_state import MAX_SHOWN_LENGTH, RecordState
 from app.services.dns_status import (
     DnsRefresher,
     DnsStatusCache,
@@ -25,6 +26,7 @@ from app.services.dns_status import (
     dns_warnings,
     parse_spf,
 )
+from app.services.spf_overview import build_spf_overview
 
 
 def _item(record: str, status: CheckStatus) -> DnsCheckItem:
@@ -283,3 +285,73 @@ def test_describe_key_reads_rsa_and_ed25519_and_refuses_garbage(staged_record: s
     assert describe_key("v=DKIM1; k=ed25519; p=" + "A" * 43 + "=") == ("ed25519", 256)
     assert describe_key("v=DKIM1; p=not base64!") == ("rsa", None)
     assert describe_key("v=DKIM1; p=AAAA") == ("rsa", None)
+
+
+def _spf_status(status: CheckStatus, actual: str | None = None, detail: str = ""):
+    cache = DnsStatusCache()
+    cache.store(DnsReport("example.org", (DnsCheckItem("SPF", "example.org", status, None, actual, detail),)))
+    return cache.get("example.org")
+
+
+def test_a_published_spf_record_is_judged_correct_and_offers_its_own_settings_to_the_builder() -> None:
+    overview = build_spf_overview(
+        "example.org", _spf_status(CheckStatus.CORRECT, "v=spf1 mx include:spf.example.net -all")
+    )
+    assert overview.state is RecordState.CORRECT
+    assert overview.published == "v=spf1 mx include:spf.example.net -all"
+    assert overview.settings_from_published
+    assert overview.settings["includes"] == ["spf.example.net"]
+    assert (overview.builder_open, overview.builder_offered) == (False, True)
+
+
+def test_a_published_spf_record_the_builder_cannot_express_keeps_the_default_settings() -> None:
+    overview = build_spf_overview("example.org", _spf_status(CheckStatus.CORRECT, "v=spf1 a:other.example -all"))
+    assert overview.state is RecordState.CORRECT
+    assert not overview.settings_from_published
+    assert overview.settings["use_mx"] is True
+
+
+def test_an_invalid_spf_record_is_a_mismatch_with_the_reason_and_notes_for_a_permissive_policy() -> None:
+    multiple = build_spf_overview(
+        "example.org",
+        _spf_status(CheckStatus.DIVERGENT, "v=spf1 -all | v=spf1 mx -all", "multiple SPF records"),
+    )
+    assert multiple.state is RecordState.MISMATCH
+    assert "multiple SPF records" in multiple.reason
+    assert multiple.builder_offered
+    permissive = build_spf_overview("example.org", _spf_status(CheckStatus.CORRECT, "v=spf1 +all"))
+    assert any("+all" in note for note in permissive.notes)
+
+
+def test_a_missing_spf_record_opens_the_builder() -> None:
+    overview = build_spf_overview("example.org", _spf_status(CheckStatus.MISSING))
+    assert overview.state is RecordState.MISSING
+    assert (overview.builder_open, overview.builder_offered) == (True, False)
+    assert overview.published is None
+
+
+@pytest.mark.parametrize("status", [CheckStatus.TIMEOUT, CheckStatus.UNAVAILABLE])
+def test_a_failed_spf_lookup_is_unknown_and_never_opens_the_builder(status: CheckStatus) -> None:
+    overview = build_spf_overview("example.org", _spf_status(status))
+    assert overview.state is RecordState.UNKNOWN
+    assert "the state is unknown" in overview.reason
+    assert (overview.builder_open, overview.builder_offered) == (False, True)
+
+
+def test_without_a_cached_spf_lookup_the_state_is_checking_or_unknown_but_never_missing() -> None:
+    no_spf = DnsStatusCache()
+    no_spf.store(
+        DnsReport(
+            "example.org", (DnsCheckItem("DKIM", "mail._domainkey.example.org", CheckStatus.MISSING, None, None),)
+        )
+    )
+    for cached in (None, no_spf.get("example.org")):
+        assert build_spf_overview("example.org", cached, waiting=True).state is RecordState.CHECKING
+        assert build_spf_overview("example.org", cached).state is RecordState.UNKNOWN
+
+
+def test_a_published_spf_text_is_bounded_before_it_is_shown() -> None:
+    long = "v=spf1 " + "ip4:192.0.2.1 " * 400 + "-all"
+    overview = build_spf_overview("example.org", _spf_status(CheckStatus.DIVERGENT, long, "record too long"))
+    assert overview.published is not None
+    assert len(overview.published) == MAX_SHOWN_LENGTH + 1

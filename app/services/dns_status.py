@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
+from app.services.dns_record_state import bounded
 
 SPF_POLICIES = {"-all": "Reject others (-all)", "~all": "Soft fail others (~all)", "?all": "Neutral (?all)"}
 _INCLUDE_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
@@ -219,7 +220,7 @@ def dns_warnings(
     for record, item in (("MX", status.mx), ("SPF", status.spf), ("DKIM", status.dkim), ("DMARC", status.dmarc)):
         if item is not None and (text := _status_text(record, item)):
             found.append(DnsWarning(record, text))
-    found += _spf_warnings(status.spf)
+    found += spf_warnings(status.spf)
     if (text := _mx_text(status.mx, mail_host)) is not None:
         found.append(DnsWarning("MX", text))
     if (text := _dkim_text(status.dkim, staged_dkim)) is not None:
@@ -236,18 +237,17 @@ def _status_text(record: str, item: DnsCheckItem) -> str:
             if item.expected and item.actual:
                 return (
                     f"The published {record} record{reason} differs from the expected one. "
-                    f"Expected: {item.expected}. Published: {item.actual}."
+                    f"Expected: {bounded(item.expected)}. Published: {bounded(item.actual)}."
                 )
-            return (
-                f"The published {record} record does not match{reason}. Published: {item.actual or 'nothing usable'}."
-            )
+            published = bounded(item.actual) or "nothing usable"
+            return f"The published {record} record does not match{reason}. Published: {published}."
         case CheckStatus.TIMEOUT | CheckStatus.UNAVAILABLE:
             return f"The {record} record could not be looked up, so its state is unknown. Look it up again later."
         case _:
             return ""
 
 
-def _spf_warnings(spf: DnsCheckItem | None) -> list[DnsWarning]:
+def spf_warnings(spf: DnsCheckItem | None) -> list[DnsWarning]:
     if spf is None or not spf.actual or spf.status not in {CheckStatus.CORRECT, CheckStatus.DIVERGENT}:
         return []
     found = []

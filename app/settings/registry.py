@@ -443,8 +443,9 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         type=SettingType.INTEGER,
         description=(
             "Default mailbox size in bytes; 0 means unlimited. With the IMAP server active it is the default quota "
-            "of every mailbox without its own quota entry, rounded down to whole 1000000 bytes. It must be 0 or at "
-            "least the message size limit. How it interacts with quotas the Manager sets per mailbox is not verified."
+            "of every mailbox without its own quota entry, rounded down to whole 1000000 bytes. A mailbox with its "
+            "own quota entry keeps its own limit (DMS 17.0.0, gate SS-08). It must be 0 or at least the message size "
+            "limit. The effect on running mail is not observable, so an applied value stays unverified."
         ),
         default=0,
         minimum=0,

@@ -364,7 +364,7 @@
       ],
       "default": 0,
       "dependencies": [],
-      "description": "Default mailbox size in bytes; 0 means unlimited. With the IMAP server active it is the default quota of every mailbox without its own quota entry, rounded down to whole 1000000 bytes. It must be 0 or at least the message size limit. How it interacts with quotas the Manager sets per mailbox is not verified.",
+      "description": "Default mailbox size in bytes; 0 means unlimited. With the IMAP server active it is the default quota of every mailbox without its own quota entry, rounded down to whole 1000000 bytes. A mailbox with its own quota entry keeps its own limit (DMS 17.0.0, gate SS-08). It must be 0 or at least the message size limit. The effect on running mail is not observable, so an applied value stays unverified.",
       "group": "delivery",
       "key": "mail.mailbox_size_limit",
       "maximum": 9223372036854775807,

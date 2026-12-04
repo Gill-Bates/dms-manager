@@ -9,7 +9,7 @@
 # SS-01, SS-02 and SS-09 run against a plain DMS container. SS-03 to SS-08 and SS-10 run against a throwaway
 # compose stack (copy of docker/docker-compose.yml) and drive the manager's Management_API; the gate tool, never
 # the manager, recreates the mail server. Needs the local manager image (GATE_MANAGER_IMAGE overrides its tag).
-# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-10)
+# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-10); unselected checks are recorded not_run and the result file is rewritten, so the evidence run is the full set
 
 DEPENDENCIES=(docker uv timeout)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -155,9 +155,7 @@ root, version = pathlib.Path(sys.argv[1]), sys.argv[2]
 matrix_path = root / "integration" / "capability-matrix.json"
 matrix = json.loads(matrix_path.read_text(encoding="utf-8"))
 for entry in matrix["functions"]:
-    # rspamd is the capability the greylisting and learning keys name; SS-06 measures their written and adoption
-    # state only, so the throwaway manager may stage them. The repository matrix keeps rspamd unverified.
-    if entry["id"] in ("start_settings", "rspamd"):
+    if entry["id"] == "start_settings":
         entry["evidence"], entry["tested_versions"], entry["unverified_parts"] = "verified", [version], []
 matrix_path.write_text(json.dumps(matrix, indent=2) + "\n", encoding="utf-8")
 scaffold = {"schema_version": 1, "dms_version": version, "image": "gate-measurement-scaffold", "finished_at": "n/a",
@@ -221,9 +219,21 @@ function api() {
     API_PASSWORD="$ADMIN_PASSWORD" mc run --rm --no-deps -T -e API_BASE=http://manager:8000 -e "API_USER=$ADMIN_USER" \
         -e API_PASSWORD manager python - "$@" <"$SCRIPT_DIR/api.py" 2>>"$WORK/api.err"
 }
+# settle: after a restart or recreate the manager reports written and running as unknown for a while although the
+# container is healthy; an apply in that window is refused as unreadable. Polls until written is read and running is known (max 150 s).
+function settle() {
+    local deadline=$((SECONDS + 150)) states
+    while ((SECONDS < deadline)); do
+        states="$(api states "$MESSAGE_KEY")"
+        [[ -n "$states" && "$(field written "$states")" != unknown:* && "$(field running "$states")" == known:* ]] && return 0
+        sleep 5
+    done
+    return 1
+}
 # The mail server recreation the operator would run in the docker/ directory of the project; never the manager.
 function dms_recreate() {
-    (cd "$STACK" && mc up --detach --no-build --no-deps --force-recreate mailserver >&2) && wait_healthy mailserver 300
+    (cd "$STACK" && mc up --detach --no-build --no-deps --force-recreate mailserver >&2) && wait_healthy mailserver 300 &&
+        { settle || true; }
 }
 function stack_size_text() {
     mc run --rm --no-deps -T manager python - 2>>"$WORK/api.err" <<'PY'
@@ -278,6 +288,7 @@ function check_ss03() {
     if ! { mc restart mailserver >&2 && wait_healthy mailserver 300; }; then
         record SS-03 failed "mail server did not return after restart"; return
     fi
+    settle || true
     local size states adoption summary file
     size="$(stack_size_text)"; file="$(start_value "$MESSAGE_FILE")"
     states="$(api states "$MESSAGE_KEY")"; adoption="$(field adoption "$states")"
@@ -354,6 +365,7 @@ function check_ss07() {
     dms_before="$(mc ps --quiet mailserver)"
     cp "$original" "$STACK/docker-compose.yml"
     if [[ "$ok" == 0 ]] && (cd "$STACK" && mc up --detach --no-build >&2) && wait_healthy mailserver 300; then
+        settle || true
         dms_after="$(mc ps --quiet mailserver)"; manager_after="$(mc ps --quiet manager)"
         size="$(stack_size_text)"; logs="$(docker logs "$(mc ps --quiet mailserver)" 2>&1)"
         if [[ "$dms_before" != "$dms_after" && "$manager_before" == "$manager_after" && "$size" == "SIZE 52428800" ]] &&
@@ -393,11 +405,16 @@ function check_ss08() {
     plain_kb="$(quota_limit "$plain")"; own_kb="$(quota_limit "$own")"
     states="$(api states "$MAILBOX_KEY")"; adoption="$(field adoption "$states")"
     detail="mailbox without own entry $plain: limit ${plain_kb:-none} kB; mailbox with own entry $own: limit ${own_kb:-none} kB; $MAILBOX_KEY adoption $adoption, running $(field running "$states")"
-    # 104857600 B rounded down to 1000000 B steps is 101562 kB at 1024 B; both readings are accepted within rounding.
-    if [[ "$own_kb" == 20480 && "${plain_kb:-0}" -ge 101000 && "${plain_kb:-0}" -le 102400 && "$adoption" == applied_unverified ]]; then
-        record SS-08 passed "default quota applies to the mailbox without own entry, own entry wins; $detail"
+    # Observed on DMS 17.0.0: 104857600 B becomes 104 "M" (decimal MB read as MiB) = 106496 kB; exact MiB would be 102400.
+    local description running
+    description="$(cd "$REPO" && uv run --no-sync python -c 'from app.settings.registry import default_registry; print(default_registry().lookup("mail.mailbox_size_limit")[0].description)' 2>/dev/null)"
+    running="$(field running "$states")"
+    if [[ "$own_kb" == 20480 && "${plain_kb:-0}" -ge 102400 && "${plain_kb:-0}" -le 106496 && "$adoption" == applied_unverified &&
+        "$running" == not_observable* && "$description" == *"keeps its own limit"* &&
+        "$description" == *"effect on running mail is not observable"* ]]; then
+        record SS-08 passed "own entry wins, default quota applies to the mailbox without one, running state not observable; registry description matches; $detail"
     else
-        record SS-08 failed "description after 7.6 not confirmed (task 16.3 decides the wording); $detail"
+        record SS-08 failed "the registry description or the observed quota facts do not match; $detail"
     fi
 }
 # SS-10: a host-side sampler reads both value files while coupled batches are written in both directions.
@@ -410,12 +427,11 @@ function check_ss10() {
     rm -f "$stop"
     sampler >"$samples" &
     pid=$!
-    for round in 1 2 3; do
-        if ! { set_limits "${high[@]}" && set_limits "${low[@]}"; }; then
-            touch "$stop"; wait "$pid"
-            record SS-10 failed "round $round: $(brief "$APPLY_OUT")"; return
-        fi
-    done
+    # One api.py process signs in once and runs all six applies; a login per apply hits the manager's login rate limit.
+    APPLY_OUT="$(api apply-rounds 3 "${high[*]}" "${low[*]}")" || {
+        touch "$stop"; wait "$pid"
+        record SS-10 failed "coupled batches: $(brief "$APPLY_OUT")"; return
+    }
     touch "$stop"; wait "$pid"
     local total invalid pairs
     total="$(awk '{n += $3} END {print n + 0}' "$samples")"

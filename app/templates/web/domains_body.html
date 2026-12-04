@@ -87,33 +87,7 @@
   {% endcall %}
 
   {% call ui.tab_panel("domain-spf") %}
-  <section class="panel" aria-labelledby="spf-title">
-    <h2 id="spf-title">SPF</h2>
-    <p class="text-muted">Compose a record to publish as a TXT record at the domain apex, then verify what DNS serves. Nothing is stored or published by the manager.</p>
-    {% call ui.hx_form("/ui/domains/spf-build", "Compose SPF record", "spf-build") %}
-      {% set spf_form = prefill.get("spf", {"use_mx": True, "includes": [], "addresses": [], "policy": "~all"}) %}
-      <div class="ui-field"><label><input type="checkbox" name="use_mx" value="1"{% if spf_form.use_mx %} checked{% endif %}> Authorize the MX hosts of the domain</label></div>
-      {{ ui.field("Include hosts", "includes", value=spf_form.includes|join(" "), id_prefix="spf", hint=("Prefilled from the published SPF record." if prefill.get("spf_source") == "published" else "Optional; separate hosts with spaces, for example spf.example.net."), autocomplete="off") }}
-      {{ ui.field("IP addresses or networks", "addresses", value=spf_form.addresses|join(" "), id_prefix="spf", hint="Optional; separate with spaces.", autocomplete="off") }}
-      {{ ui.select_field("Policy", "policy", spf_policies, value=spf_form.policy, id_prefix="spf") }}
-      <div class="button-row">{{ ui.button("Compose", type="submit") }}</div>
-    {% endcall %}
-    {% if spf_built %}<p>Record to publish: <code class="u-mono" data-ip-enrichment>{{ spf_built|e }}</code></p>{% endif %}
-    {% call ui.hx_form("/ui/domains/spf-check", "SPF check", "spf-check") %}
-      {{ ui.field("Domain", "domain", value=prefill.get("domain", ""), required=True, id_prefix="spf-verify", list="domain-names") }}
-      {{ ui.field("Expected record", "record", id_prefix="spf-verify", value=spf_built or "", hint="Optional; without it, any well-formed record passes.", autocomplete="off") }}
-      <div class="button-row">{{ ui.button("Verify", type="submit") }}</div>
-    {% endcall %}
-    {{ lookup_form(prefill.get("domain")) }}
-    {{ dns_warning_block(dns_warnings, "SPF", prefill.get("domain", "")) }}
-    {% if spf_report %}
-    {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "SPF check results for " ~ spf_report.domain) %}
-      {% for item in spf_report.items if item.record == "SPF" %}
-      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown')) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
-      {% endfor %}
-    {% endcall %}
-    {% endif %}
-  </section>
+  {% include "web/domains_spf.html" %}
   {% endcall %}
 
   {% call ui.tab_panel("domain-dns") %}

@@ -122,6 +122,32 @@ test("the DKIM tab evaluates the key itself, fills the domain and keeps the gene
 	await expect(page.getByText("Key generated in staging only.")).toHaveCount(0);
 	await expect(page.getByText(/DKIM signing is active/)).toHaveCount(0);
 });
+test("the SPF tab evaluates the record itself, fills the domain and keeps the builder behind an explicit choice while DNS is unknown", async ({ page }) => {
+	await page.goto("/ui/domains");
+	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "SPF", exact: true }).click();
+	const panel = page.getByRole("tabpanel", { name: "SPF", exact: true });
+	// The server preselects a managed domain; changing it reloads the tab for the chosen domain.
+	const domain = panel.getByRole("combobox", { name: "Domain" });
+	const first = await domain.inputValue();
+	expect(first).not.toBe("");
+	const other = (await domain.locator("option").evaluateAll((options) => options.map((option) => option.value))).find((value) => value !== first);
+	await domain.selectOption(other);
+	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveValue(other);
+	// The test server runs simulated, so DNS is never queried on load: the state is stated as unknown, not as a missing record.
+	await expect(panel.locator("[data-spf-result]")).toContainText("Unknown");
+	await expect(panel.getByText(other, { exact: true }).first()).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Check again" })).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Verify" })).toHaveCount(0);
+	await expect(panel.getByRole("button", { name: "Look up" })).toHaveCount(0);
+	const form = panel.getByRole("form", { name: "Build SPF record" });
+	await expect(form).toBeHidden();
+	await panel.getByText("Build a new record anyway").click();
+	await expect(form).toBeVisible();
+	await expect(form.getByRole("combobox", { name: "Policy" })).toHaveValue("~all");
+	await form.getByRole("button", { name: "Build record" }).click();
+	await expect(panel.locator("[data-spf-built]")).toContainText("v=spf1 mx ~all");
+	await expect(panel.locator("[data-spf-built]")).toContainText(other);
+});
 test("tables are exposed with a name and column headers, and status words stay readable text", async ({ page }) => {
 	await page.goto("/ui/domains");
 	const table = page.getByRole("table", { name: "Managed domains" });

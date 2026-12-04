@@ -1,4 +1,5 @@
 {% import "components/ui.html" as ui %}
+{% import "web/domains_dns_macros.html" as shared %}
 {#- The DKIM tab content: one domain, the published key evaluated by the server, and the generator only where no key exists. -#}
 {% macro generator(ov, heading) %}
   <h3>{{ heading }}</h3>
@@ -24,7 +25,7 @@
   <span class="u-visually-hidden" role="status" data-copy-status></span>
 {% endmacro %}
 {% set ov = dkim_overview %}
-<div id="dkim-panel" data-dkim-state="{{ ov.state.value if ov else 'none' }}"{% if ov and ov.state.value == "checking" %} hx-get="/ui/domains/dkim-state?domain={{ ov.domain|urlencode }}&amp;wait={{ dkim_wait + 1 }}" hx-trigger="load delay:2s" hx-target="this" hx-swap="outerHTML"{% endif %}>
+<div id="dkim-panel" data-dkim-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/dkim-state", ov.domain, dkim_wait, ov.state.value) }}{% endif %}>
 {% if not ov %}
   <section class="panel" aria-labelledby="dkim-title">
     <h2 id="dkim-title">DKIM</h2>
@@ -33,18 +34,9 @@
 {% else %}
   <section class="panel" aria-labelledby="dkim-title">
     <h2 id="dkim-title">DKIM</h2>
-    {% if dkim_domains|length > 1 %}
-    <form action="/ui/domains" method="get" aria-label="DKIM domain" hx-get="/ui/domains" hx-trigger="change" hx-target="#view-body" hx-swap="outerHTML">
-      {{ ui.select_field("Domain", "domain", dkim_domains, value=ov.domain, id_prefix="dkim") }}
-      <noscript><div class="button-row">{{ ui.button("Show domain", type="submit") }}</div></noscript>
-    </form>
-    {% else %}
-    {{ ui.field("Domain", "domain", value=ov.domain, id_prefix="dkim", readonly=True) }}
-    {% endif %}
+    {{ shared.domain_picker(domain_options, ov.domain, "DKIM domain", "dkim") }}
     {% if not ov.generator_open %}
-    <div data-dkim-result role="status">
-      <p>{{ ui.status_badge(ov.state.value) }} <span data-dkim-reason>{{ ov.reason|e }}</span></p>
-    </div>
+    {{ shared.state_result("dkim", ov.state.value, ov.reason) }}
     <dl class="key-value">
       <dt>Record name</dt><dd class="u-mono">{{ ov.record_name|e }}</dd>
       <dt>Selector</dt><dd class="u-mono">{{ ov.selector|e }} <span class="text-muted">({{ {"staged": "from the staged key", "active": "reported by DMS", "default": "default selector"}[ov.selector_source] }})</span></dd>
@@ -56,10 +48,7 @@
       <dt>Expected record</dt><dd><code class="u-mono" data-dkim-expected>{{ ov.expected|e }}</code> <span class="text-muted">(staged key)</span></dd>
       {% endif %}
     </dl>
-    {% call ui.hx_form("/ui/domains/dkim-recheck", "Check DKIM again", "dkim-recheck") %}
-      <input type="hidden" name="domain" value="{{ ov.domain|e }}">
-      <div class="button-row">{{ ui.button("Check again", type="submit", icon="refresh") }}</div>
-    {% endcall %}
+    {{ shared.recheck_form("/ui/domains/dkim-recheck", "Check DKIM again", "dkim-recheck", ov.domain) }}
     <p class="text-muted">A DNS match does not prove that DMS signs mail. An expected record needs an independent source, so only a staged key supplies one.</p>
     {% endif %}
     {% if dkim_generated %}

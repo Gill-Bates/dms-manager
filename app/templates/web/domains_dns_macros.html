@@ -1,0 +1,26 @@
+{% import "components/ui.html" as ui %}
+{#- Parts the DKIM and SPF tabs share: the domain chosen by the server and the evaluated state of the published record. -#}
+{% macro domain_picker(options, selected, label, prefix) %}
+  {% if options|length > 1 %}
+  <form action="/ui/domains" method="get" aria-label="{{ label|e }}" hx-get="/ui/domains" hx-trigger="change" hx-target="#view-body" hx-swap="outerHTML">
+    {{ ui.select_field("Domain", "domain", options, value=selected, id_prefix=prefix) }}
+    <noscript><div class="button-row">{{ ui.button("Show domain", type="submit") }}</div></noscript>
+  </form>
+  {% else %}
+  {{ ui.field("Domain", "domain", value=selected, id_prefix=prefix, readonly=True) }}
+  {% endif %}
+{% endmacro %}
+{% macro state_result(kind, state, reason) %}
+  <div data-{{ kind }}-result role="status">
+    <p>{{ ui.status_badge(state) }} <span data-{{ kind }}-reason>{{ reason|e }}</span></p>
+  </div>
+{% endmacro %}
+{% macro recheck_form(url, label, id, domain) %}
+  {% call ui.hx_form(url, label, id) %}
+    <input type="hidden" name="domain" value="{{ domain|e }}">
+    <div class="button-row">{{ ui.button("Check again", type="submit", icon="refresh") }}</div>
+  {% endcall %}
+{% endmacro %}
+{% macro polling(path, domain, wait, state) -%}
+  {% if state == "checking" %} hx-get="{{ path }}?domain={{ domain|urlencode }}&amp;wait={{ wait + 1 }}" hx-trigger="load delay:2s" hx-target="this" hx-swap="outerHTML"{% endif %}
+{%- endmacro %}

@@ -15,29 +15,22 @@ from __future__ import annotations
 import base64
 import binascii
 from dataclasses import dataclass
-from enum import StrEnum
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.services.diagnostics import CheckStatus, DnsCheckItem
+from app.services.dns_record_state import RecordState, bounded, lookup_failure, pending
 from app.services.dns_status import DnsDomainStatus
 
 DEFAULT_SELECTOR = "mail"
 _ED25519_KEY_BYTES = 32
-_STATE_REASON = {
-    CheckStatus.MISSING: "No DKIM key is published at {name}.",
-    CheckStatus.TIMEOUT: "The resolver gave no answer for {name}, so the state is unknown.",
-    CheckStatus.UNAVAILABLE: "The lookup of {name} failed, so the state is unknown.",
-}
 _CORRECT_WITHOUT_EXPECTED = (
     "A well-formed DKIM key is published. No independent expected record is known, so the key was not compared."
 )
 _CORRECT_WITH_EXPECTED = "The published key matches the staged key."
 _MISMATCH_WITH_EXPECTED = "The published key differs from the staged key."
 _MISMATCH_PLAIN = "The published DKIM key does not match."
-_NOT_LOOKED_UP = "DNS has not been checked for this key yet. Use Check again."
-_CHECKING = "Looking up the published key."
 
 
 @dataclass(frozen=True)
@@ -50,14 +43,7 @@ class DkimTarget:
     staged_record: str | None = None
 
 
-class DkimState(StrEnum):
-    """The values are keys of the shared status vocabulary."""
-
-    CORRECT = "correct"
-    MISMATCH = "mismatch"
-    MISSING = "missing"
-    UNKNOWN = "unknown"
-    CHECKING = "checking"
+DkimState = RecordState
 
 
 @dataclass(frozen=True)
@@ -134,9 +120,8 @@ def build_dkim_overview(target: DkimTarget, status: DnsDomainStatus | None, *, w
     }
     item = None if status is None else status.dkim
     if item is None or item.name != name:
-        if waiting:
-            return DkimOverview(state=DkimState.CHECKING, reason=_CHECKING, **base)
-        return DkimOverview(state=DkimState.UNKNOWN, reason=_NOT_LOOKED_UP, **base)
+        state, reason = pending("DKIM key", waiting=waiting)
+        return DkimOverview(state=state, reason=reason, **base)
     return _judge(item, name, base)
 
 
@@ -158,6 +143,8 @@ def _judge(item: DnsCheckItem, name: str, base: dict[str, object]) -> DkimOvervi
                 reason = _MISMATCH_WITH_EXPECTED if expected else _MISMATCH_PLAIN
             state = DkimState.MISMATCH
         case _:
-            state = DkimState.MISSING if item.status is CheckStatus.MISSING else DkimState.UNKNOWN
-            return DkimOverview(state=state, reason=_STATE_REASON[item.status].format(name=name), **base)
-    return DkimOverview(state=state, reason=reason, published=item.actual, key_type=key_type, key_bits=bits, **base)
+            state, reason = lookup_failure(item.status, "DKIM key", name)
+            return DkimOverview(state=state, reason=reason, **base)
+    return DkimOverview(
+        state=state, reason=reason, published=bounded(item.actual), key_type=key_type, key_bits=bits, **base
+    )

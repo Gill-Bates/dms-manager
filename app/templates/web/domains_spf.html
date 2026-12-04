@@ -1,0 +1,55 @@
+{% import "components/ui.html" as ui %}
+{% import "web/domains_dns_macros.html" as shared %}
+{#- The SPF tab content: one domain, the published record evaluated by the server, and the builder where no record exists. -#}
+{% macro builder(ov, heading) %}
+  <h3>{{ heading }}</h3>
+  <p class="text-muted">Composes the TXT value to publish at the apex of {{ ov.domain|e }}. Nothing is stored or published by the manager.</p>
+  {% call ui.hx_form("/ui/domains/spf-build", "Build SPF record", "spf-build") %}
+    <input type="hidden" name="domain" value="{{ ov.domain|e }}">
+    {% set settings = ov.settings %}
+    <div class="ui-field"><label><input type="checkbox" name="use_mx" value="1"{% if settings.use_mx %} checked{% endif %}> Authorize the MX hosts of the domain</label></div>
+    {{ ui.field("Include hosts", "includes", value=settings.includes|join(" "), id_prefix="spf", hint=("Prefilled from the published SPF record." if ov.settings_from_published else "Optional; separate hosts with spaces, for example spf.example.net."), autocomplete="off") }}
+    {{ ui.field("IP addresses or networks", "addresses", value=settings.addresses|join(" "), id_prefix="spf", hint="Optional; separate with spaces.", autocomplete="off") }}
+    {{ ui.select_field("Policy", "policy", spf_policies, value=settings.policy, id_prefix="spf") }}
+    <div class="button-row">{{ ui.button("Build record", type="submit", icon="alternate_email") }}</div>
+  {% endcall %}
+{% endmacro %}
+{% set ov = spf_overview %}
+<div id="spf-panel" data-spf-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/spf-state", ov.domain, spf_wait, ov.state.value) }}{% endif %}>
+{% if not ov %}
+  <section class="panel" aria-labelledby="spf-title">
+    <h2 id="spf-title">SPF</h2>
+    <p class="text-muted" data-spf-no-domain>No managed domain yet. Create a domain first, then its SPF record is checked here.</p>
+  </section>
+{% else %}
+  <section class="panel" aria-labelledby="spf-title">
+    <h2 id="spf-title">SPF</h2>
+    {{ shared.domain_picker(domain_options, ov.domain, "SPF domain", "spf") }}
+    {% if not ov.builder_open %}
+    {{ shared.state_result("spf", ov.state.value, ov.reason) }}
+    <dl class="key-value">
+      <dt>Record name</dt><dd class="u-mono">{{ ov.record_name|e }}</dd>
+      {% if ov.published %}
+      <dt>Published record</dt><dd><code class="u-mono" data-spf-published data-ip-enrichment>{{ ov.published|e }}</code></dd>
+      {% endif %}
+    </dl>
+    {% if ov.notes %}
+    <ul data-spf-notes>{% for note in ov.notes %}<li>{{ note|e }}</li>{% endfor %}</ul>
+    {% endif %}
+    {{ shared.recheck_form("/ui/domains/spf-recheck", "Check SPF again", "spf-recheck", ov.domain) }}
+    {% endif %}
+    {% if spf_built %}
+    <p data-spf-built>Record to publish at <span class="u-mono">{{ ov.record_name|e }}</span> as a TXT record: <code class="u-mono" data-ip-enrichment>{{ spf_built|e }}</code></p>
+    {% endif %}
+    {% if ov.builder_open %}
+    {{ builder(ov, "Build an SPF record") }}
+    {% elif ov.builder_offered %}
+    <details class="ui-disclosure" data-spf-builder-disclosure>
+      <summary>{{ {"unknown": "Build a new record anyway", "mismatch": "Build a replacement record", "correct": "Build a changed record"}[ov.state.value] }}</summary>
+      {% if ov.state.value == "unknown" %}<p class="text-muted">The DNS state of this record is unknown. Publish a new record only if you know none exists.</p>{% endif %}
+      {{ builder(ov, "Build an SPF record") }}
+    </details>
+    {% endif %}
+  </section>
+{% endif %}
+</div>

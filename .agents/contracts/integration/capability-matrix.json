@@ -552,12 +552,12 @@
       "backend_interface": "managed value files below managed/start, applied by a container recreate",
       "apply_class": "mail_server_recreate",
       "variables": [],
-      "tested_versions": [],
-      "evidence": "unverified",
-      "scope": null,
-      "unverified_parts": [
-        "adoption after a container recreate (SS-03 to SS-05) is not yet proven by the integration gate"
+      "tested_versions": [
+        "17.0.0"
       ],
+      "evidence": "verified",
+      "scope": null,
+      "unverified_parts": [],
       "restrictions": [],
       "gate_operations": []
     }

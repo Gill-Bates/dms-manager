@@ -662,7 +662,7 @@ def test_without_a_cached_result_the_panel_says_checking_starts_one_lookup_and_p
     assert 'hx-get="/ui/domains/dkim-state?domain=example.org&wait=1"' in panel
     assert 'hx-post="/ui/domains/dkim-generate"' not in panel
     assert started == ["example.org"]
-    last = browser.get(f"/ui/domains/dkim-state?domain=example.org&wait={domains.MAX_DKIM_WAIT}")
+    last = browser.get(f"/ui/domains/dkim-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT}")
     assert last.status_code == HTTPStatus.OK
     assert 'data-dkim-state="unknown"' in last.text
     assert "hx-get" not in last.text.split('id="dkim-panel"', 1)[1].split(">", 1)[0]
@@ -680,7 +680,7 @@ def test_the_polled_panel_is_a_fragment_for_operators_and_refuses_everything_els
         HTTPStatus.FORBIDDEN
     )
     assert Browser(dkim_world).get("/ui/domains/dkim-state?domain=other.example").status_code == HTTPStatus.NOT_FOUND
-    too_long = f"/ui/domains/dkim-state?domain=example.org&wait={domains.MAX_DKIM_WAIT + 1}"
+    too_long = f"/ui/domains/dkim-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT + 1}"
     assert Browser(dkim_world).get(too_long).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
 
@@ -773,11 +773,208 @@ def test_an_empty_cache_says_nothing_was_looked_up_and_queries_no_dns(dkim_world
     assert "data-dns-warnings" not in page
 
 
-def test_the_spf_builder_is_prefilled_from_a_parsable_published_record(
+def _spf_cache(
+    monkeypatch: pytest.MonkeyPatch, status: CheckStatus, actual: str | None = None, detail: str = ""
+) -> None:
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    cache.store(DnsReport("example.org", (DnsCheckItem("SPF", "example.org", status, None, actual, detail),)))
+
+
+def _spf_panel(browser: Browser, path: str = "/ui/domains") -> str:
+    """The SPF tab of the page, unescaped."""
+    page = html.unescape(browser.get(path).text)
+    return page.split('id="spf-panel"', 1)[1].split('id="domain-dns-pane"', 1)[0]
+
+
+def test_a_published_spf_record_is_found_by_the_server_judged_and_prefills_the_builder_behind_a_disclosure(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _cache_with(monkeypatch, spf=(CheckStatus.CORRECT, "v=spf1 include:spf.example.net ip4:192.0.2.0/24 -all"))
-    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
-    assert 'name="includes" type="text" value="spf.example.net"' in page
-    assert 'name="addresses" type="text" value="192.0.2.0/24"' in page
-    assert '<option value="-all" selected>' in page
+    _spf_cache(monkeypatch, CheckStatus.CORRECT, "v=spf1 include:spf.example.net ip4:192.0.2.0/24 -all")
+    panel = _spf_panel(Browser(dkim_world))
+    assert 'data-spf-state="correct"' in panel
+    assert "Correct" in panel
+    assert "v=spf1 include:spf.example.net ip4:192.0.2.0/24 -all" in panel.split("data-spf-published", 1)[1]
+    assert 'id="spf-domain" name="domain" type="text" value="example.org"' in panel
+    assert "Check again</button>" in panel
+    assert ">Verify</button>" not in panel
+    assert "Look up</button>" not in panel
+    assert 'id="spf-verify-domain"' not in panel
+    assert "Build a changed record" in panel
+    builder = panel.split("data-spf-builder-disclosure", 1)[1]
+    assert 'name="includes" type="text" value="spf.example.net"' in builder
+    assert 'name="addresses" type="text" value="192.0.2.0/24"' in builder
+    assert '<option value="-all" selected>' in builder
+    assert 'name="domain" value="example.org"' in builder
+
+
+def test_a_missing_spf_record_shows_the_builder_instead_of_the_evaluation_with_the_domain_filled_in(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _spf_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _spf_panel(Browser(dkim_world))
+    assert 'data-spf-state="missing"' in panel
+    assert 'hx-post="/ui/domains/spf-build"' in panel
+    assert "<details" not in panel
+    assert 'name="domain" value="example.org"' in panel
+    assert "data-spf-result" not in panel
+    assert "spf-recheck" not in panel
+
+
+def test_an_unknown_spf_lookup_is_unknown_and_the_builder_waits_behind_a_disclosure(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _spf_cache(monkeypatch, CheckStatus.TIMEOUT)
+    panel = _spf_panel(Browser(dkim_world))
+    assert 'data-spf-state="unknown"' in panel
+    assert "the state is unknown" in panel
+    assert "Check again</button>" in panel
+    disclosure = panel.split("data-spf-builder-disclosure", 1)[1]
+    assert "Build a new record anyway" in disclosure
+    assert 'hx-post="/ui/domains/spf-build"' in disclosure
+    assert 'hx-post="/ui/domains/spf-build"' not in panel.split("data-spf-builder-disclosure", 1)[0]
+
+
+def test_an_invalid_spf_record_is_a_mismatch_with_the_reason(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _spf_cache(monkeypatch, CheckStatus.DIVERGENT, "v=spf1 -all | v=spf1 mx -all", "multiple SPF records")
+    panel = _spf_panel(Browser(dkim_world))
+    assert 'data-spf-state="mismatch"' in panel
+    assert "multiple SPF records" in panel
+    assert "Build a replacement record" in panel
+
+
+def test_a_published_spf_text_is_escaped_and_bounded(dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    hostile = "v=spf1 <script>alert(1)</script> " + "x" * 5000
+    _spf_cache(monkeypatch, CheckStatus.DIVERGENT, hostile, "malformed")
+    answer = Browser(dkim_world).get("/ui/domains")
+    assert "<script>alert(1)</script>" not in answer.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in answer.text
+    assert "x" * 2001 not in answer.text
+
+
+def test_an_operator_sees_the_spf_evaluation_and_the_builder(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _spf_cache(monkeypatch, CheckStatus.MISSING)
+    assert 'hx-post="/ui/domains/spf-build"' in _spf_panel(Browser(dkim_world, "operator"))
+
+
+def test_without_a_cached_spf_result_the_panel_says_checking_shares_the_lookup_and_polls_with_a_limit(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[str] = []
+
+    class Refresher:
+        def request(self, domain: str, _check: object) -> bool:
+            started.append(domain)
+            return True
+
+    monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
+    monkeypatch.setattr(domains, "DNS_REFRESHER", Refresher())
+    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
+    browser = Browser(dkim_world)
+    panel = _spf_panel(browser)
+    assert 'data-spf-state="checking"' in panel
+    assert 'hx-get="/ui/domains/spf-state?domain=example.org&wait=1"' in panel
+    assert 'hx-post="/ui/domains/spf-build"' not in panel
+    assert set(started) == {"example.org"}
+    last = browser.get(f"/ui/domains/spf-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT}")
+    assert last.status_code == HTTPStatus.OK
+    assert 'data-spf-state="unknown"' in last.text
+    assert "hx-get" not in last.text.split('id="spf-panel"', 1)[1].split(">", 1)[0]
+
+
+def test_the_polled_spf_panel_is_a_fragment_for_operators_and_refuses_everything_else(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _spf_cache(monkeypatch, CheckStatus.MISSING)
+    answer = Browser(dkim_world).get("/ui/domains/spf-state?domain=example.org")
+    assert answer.status_code == HTTPStatus.OK
+    assert answer.text.lstrip().startswith('<div id="spf-panel"')
+    assert "<html" not in answer.text
+    assert 'hx-post="/ui/domains/spf-build"' in answer.text
+    assert Browser(dkim_world, "viewer").get("/ui/domains/spf-state?domain=example.org").status_code == (
+        HTTPStatus.FORBIDDEN
+    )
+    assert Browser(dkim_world).get("/ui/domains/spf-state?domain=other.example").status_code == HTTPStatus.NOT_FOUND
+    too_long = f"/ui/domains/spf-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT + 1}"
+    assert Browser(dkim_world).get(too_long).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+def test_several_domains_give_one_preselected_domain_for_both_tabs() -> None:
+    world = build_world(mailboxes={"a@alpha.org": None, "b@beta.org": None})
+    browser = Browser(world)
+    panel = _spf_panel(browser)
+    assert '<select class="ui-select" id="spf-domain" name="domain"' in panel
+    assert '<option value="alpha.org" selected>' in panel
+    chosen = _spf_panel(browser, "/ui/domains?domain=beta.org")
+    assert '<option value="beta.org" selected>' in chosen
+    assert "SPF record" in chosen.split("data-spf-state", 1)[1]
+    fallback = _spf_panel(browser, "/ui/domains?domain=unmanaged.example")
+    assert '<option value="alpha.org" selected>' in fallback
+    assert "unmanaged.example" not in fallback
+
+
+def test_a_single_domain_is_a_read_only_spf_field_and_the_page_without_a_domain_says_so() -> None:
+    panel = _spf_panel(Browser(build_world(mailboxes={"a@alpha.org": None})))
+    assert 'id="spf-domain" name="domain" type="text" value="alpha.org"' in panel
+    assert "readonly" in panel.split('id="spf-domain"', 1)[1].split(">", 1)[0]
+    empty = _spf_panel(Browser(build_world()))
+    assert "data-spf-no-domain" in empty
+    assert 'name="domain"' not in empty
+
+
+def test_the_spf_check_again_action_looks_up_the_managed_domain_on_the_server(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    seen: list[tuple[str, object]] = []
+
+    def check_dns(_actor: object, domain: str, expectations: DnsExpectations) -> DnsReport:
+        seen.append((domain, expectations))
+        return DnsReport(domain, (DnsCheckItem("SPF", domain, CheckStatus.MISSING, None, None),))
+
+    monkeypatch.setattr(dkim_world.services.diagnostics, "check_dns", check_dns)
+    answer = Browser(dkim_world).post("/ui/domains/spf-recheck", domain="EXAMPLE.org", spf="forged")
+    assert answer.status_code == HTTPStatus.OK
+    [(domain, expectations)] = seen
+    assert domain == "example.org"
+    assert expectations.spf is None
+    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["title"] == "SPF check"
+    assert 'data-spf-state="missing"' in answer.text
+    assert cache.get("example.org") is not None
+
+
+def test_the_spf_check_again_action_refuses_a_domain_the_server_does_not_manage(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(dkim_world.services.diagnostics, "check_dns", lambda *_args: calls.append("lookup"))
+    answer = Browser(dkim_world).post("/ui/domains/spf-recheck", domain="other.example")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "not managed by this mail server" in _toast_of(answer)["text"]
+    assert calls == []
+
+
+def test_the_spf_builder_composes_a_record_for_the_chosen_domain_and_refuses_bad_input(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _spf_cache(monkeypatch, CheckStatus.MISSING)
+    browser = Browser(dkim_world)
+    built = browser.post(
+        "/ui/domains/spf-build",
+        domain="example.org",
+        use_mx="1",
+        includes="spf.Example.net",
+        addresses="192.0.2.0/24",
+        policy="-all",
+    )
+    assert built.status_code == HTTPStatus.OK
+    assert "v=spf1 mx include:spf.example.net ip4:192.0.2.0/24 -all" in html.unescape(built.text)
+    assert "data-spf-built" in built.text
+    refused = browser.post("/ui/domains/spf-build", domain="example.org", includes="bad host!", policy="-all")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "data-spf-built" not in refused.text
