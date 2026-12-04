@@ -166,7 +166,7 @@
       "observation": "none"
     },
     "mail.message_size_limit": {
-      "covers": "The largest single message the SMTP service accepts, announced in its greeting; not a mailbox quota",
+      "covers": "The largest single message the SMTP service accepts, as announced in its greeting; not a quota",
       "observation": "ehlo_size"
     },
     "spam.greylisting.enabled": {

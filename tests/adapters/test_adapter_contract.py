@@ -100,6 +100,7 @@ VALID_PARAMETERS: dict[str, st.SearchStrategy[dict[str, Any]]] = {
             "order": ["mail.message_size_limit", "spam.greylisting.enabled"],
         }
     ),
+    "restore-start-settings": st.just({"keys": ["mail.message_size_limit"]}),
     "read-start-settings": st.just({"keys": ["mail.message_size_limit"]}),
     "read-running-settings": st.just({"keys": ["mail.message_size_limit"]}),
     "read-quota-usage": st.fixed_dictionaries({"address": addresses}),

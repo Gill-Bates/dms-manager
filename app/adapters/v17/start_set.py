@@ -148,7 +148,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _SIZE_LIMIT_CHARSET,
             "10240000",
             observation=_OBSERVATION_EHLO_SIZE,
-            covers="The largest single message the SMTP service accepts, announced in its greeting; not a mailbox quota",
+            covers="The largest single message the SMTP service accepts, as announced in its greeting; not a quota",
         ),
         StartVariable(
             KEY_MAILBOX_SIZE_LIMIT,

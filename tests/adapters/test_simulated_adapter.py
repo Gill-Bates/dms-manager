@@ -145,7 +145,7 @@ def test_no_result_exposes_a_password_hash() -> None:
 def test_translation_follows_the_starting_proposal_names() -> None:
     adapter = SimulatedDmsAdapter()
     assert adapter.to_dms("spam.greylisting.enabled", True) == DmsRepr(
-        target="env", name="RSPAMD_GREYLISTING", value="1"
+        target="file:start", name="RSPAMD_GREYLISTING", value="1"
     )
     assert adapter.to_dms("spam.learning.auto.enabled", False).value == "0"
     assert adapter.to_dms("services.rspamd.enabled", True).name == "ENABLE_RSPAMD"
@@ -271,3 +271,80 @@ def test_log_tail_needs_the_operator_role() -> None:
         adapter.run_operation(
             OperationCall(operation="read-log-tail", parameters={"category": "imap"}, role=Role.READ_ONLY)
         )
+
+
+SIZE_KEY = "mail.message_size_limit"
+GREYLIST_KEY = "spam.greylisting.enabled"
+SIZE_FILE = "POSTFIX_MESSAGE_SIZE_LIMIT"
+NEW_SIZE = 52428800
+
+
+def write_start(adapter: SimulatedDmsAdapter, settings: dict[str, Any], **before: str | None) -> OperationResult:
+    return change(
+        adapter,
+        "write-start-settings",
+        settings=settings,
+        expected_before={key: before.get(key) for key in settings},
+        order=list(settings),
+    )
+
+
+def test_start_settings_translate_to_the_value_file_representation_and_back() -> None:
+    adapter = SimulatedDmsAdapter()
+    representation = adapter.to_dms(SIZE_KEY, NEW_SIZE)
+    assert representation == DmsRepr(target="file:start", name=SIZE_FILE, value=str(NEW_SIZE))
+    assert adapter.from_dms(SIZE_KEY, representation).value == NEW_SIZE
+    assert adapter.from_dms(SIZE_KEY, DmsRepr(target="env", name=SIZE_FILE, value="1")).state is (
+        ObservationState.UNKNOWN
+    )
+
+
+def test_a_written_start_value_is_running_only_after_a_recreate_not_after_a_restart() -> None:
+    adapter = SimulatedDmsAdapter()
+    started = adapter.state.running_started_at
+    written = write_start(adapter, {SIZE_KEY: NEW_SIZE, GREYLIST_KEY: {"reset": True}}, **{SIZE_KEY: None})
+    assert written.status is OperationStatus.SUCCEEDED
+    assert adapter.state.start_values == {SIZE_FILE: str(NEW_SIZE)}
+    stored = {r.key: r for r in read(adapter, "read-start-settings", keys=[SIZE_KEY, GREYLIST_KEY]).data}
+    assert (stored[SIZE_KEY].value, stored[SIZE_KEY].value_source) == (NEW_SIZE, "user_override")
+    assert stored[GREYLIST_KEY].value_source == "never_set"
+    running = read(adapter, "read-running-settings", keys=[SIZE_KEY, GREYLIST_KEY]).data
+    assert [(r.key, r.state) for r in running] == [(SIZE_KEY, "known"), (GREYLIST_KEY, "not_observable")]
+    assert running[0].value != NEW_SIZE
+    adapter.restart()
+    assert read(adapter, "read-running-settings", keys=[SIZE_KEY]).data[0].value != NEW_SIZE
+    adapter.recreate()
+    after = read(adapter, "read-running-settings", keys=[SIZE_KEY]).data[0]
+    assert after.value == NEW_SIZE
+    assert after.started_at > started
+
+
+def test_a_write_against_a_changed_value_file_changes_nothing() -> None:
+    adapter = SimulatedDmsAdapter()
+    adapter.state.start_values[SIZE_FILE] = "1"
+    result = write_start(adapter, {SIZE_KEY: NEW_SIZE}, **{SIZE_KEY: "2"})
+    assert result.functional_error == "external_change"
+    assert adapter.state.start_values == {SIZE_FILE: "1"}
+
+
+def test_a_recreate_between_two_files_shows_only_the_first_one_and_a_failed_write_is_restored() -> None:
+    adapter = SimulatedDmsAdapter()
+    seen: list[dict[str, Any]] = []
+
+    def recreate_after_first(key: str) -> None:
+        adapter.recreate()
+        seen.append(dict(adapter.state.running))
+        if key == GREYLIST_KEY:
+            message = "simulated failure"
+            raise RuntimeError(message)
+
+    adapter.start.after_file_written = recreate_after_first
+    failed = write_start(adapter, {SIZE_KEY: NEW_SIZE, GREYLIST_KEY: True})
+    assert seen[0][SIZE_KEY] == NEW_SIZE
+    assert seen[0][GREYLIST_KEY] is False
+    assert failed.status is OperationStatus.FAILED
+    assert adapter.state.start_values == {}
+    adapter.start.after_file_written = None
+    restored = change(adapter, "restore-start-settings", keys=[SIZE_KEY, GREYLIST_KEY])
+    assert restored.status is OperationStatus.SUCCEEDED
+    assert adapter.state.start_values == {}
