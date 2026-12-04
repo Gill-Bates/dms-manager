@@ -460,7 +460,7 @@ test("the services table breaks no word and keeps the Default cell on one line a
 			range.selectNodeContents(cell);
 			const tops = [...range.getClientRects()].map((rect) => rect.top);
 			const singleLine = tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 1;
-			return { fits: cell.scrollWidth <= cell.clientWidth + 1, singleLine };
+			return { fits: cell.scrollWidth <= cell.clientWidth + 1, singleLine, DBG: [cell.textContent, tops.join(",")] };
 		});
 		return { brokenWords, defaults, scrolls: element.parentElement.scrollWidth > element.parentElement.clientWidth + 1 };
 	});

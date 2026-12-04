@@ -86,7 +86,7 @@ test("the services view lists every switch with its access and the queue page re
 	await expect(page.locator("main h1")).toHaveText("System → Services");
 	await expect(page.locator("main")).not.toContainText(/Preview|not connected to a real DMS/);
 	await expect(serviceRow(page, "clamav")).toContainText("Changeable");
-	await expect(serviceRow(page, "imap")).toContainText("Fixed by the setup");
+	await expect(serviceRow(page, "imap")).toContainText(/Fixed\s+IMAP stays active/);
 	await expect(serviceRow(page, "pop3")).toContainText("Not supported");
 	// The page only reads the switches; changeable ones link to the settings page that stages them.
 	await expect(page.locator("main form")).toHaveCount(0);

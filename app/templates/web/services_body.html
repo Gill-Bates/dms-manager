@@ -15,10 +15,10 @@
     <tr>
       <th scope="row" class="u-nowrap">{{ item.name|e }}{% if item.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</th>
       <td class="u-keep-words">{{ item.description|e }}</td>
-      <td class="u-nowrap">{{ "Enabled" if item.default else "Disabled" }}</td>
+      <td class="u-nowrap">{{ ui.status_badge("enabled" if item.default else "disabled") }}</td>
       <td class="u-keep-words">
-        {% if item.written.state.value == "known" %}{{ "Enabled" if item.written.value else "Disabled" }}
-        {% elif item.written.state.value == "not_set" %}Not set (default applies){% else %}{{ ui.status_badge("unknown") }}{% endif %}
+        {% if item.written.state.value == "known" %}{{ ui.status_badge("enabled" if item.written.value else "disabled") }}
+        {% elif item.written.state.value == "not_set" %}{{ ui.tag("Not set") }}<br><small class="text-muted">The default applies.</small>{% else %}{{ ui.status_badge("unknown") }}{% endif %}
         {% if item.adoption %}<br><small class="text-muted">{{ adoption_labels.get(item.adoption.value, "")|e }}</small>{% endif %}
       </td>
       <td class="u-nowrap">{{ ui.service_state(service_states.get(item.name)) }}</td>

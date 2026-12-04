@@ -634,8 +634,8 @@ def test_an_overlapping_change_blocks_review_with_a_clear_message(world: ApiWorl
     page = root.get("/ui/changes").text
     assert "Review and apply stay blocked" in page and "wait until the other change set is completed" in page
     refused = root.post("/ui/changes/1/prepare")
-    assert "cannot be reviewed or applied yet" in refused.text
-    assert "unresolved_conflicts" not in refused.text
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "cannot be reviewed or applied yet" in _toast(refused)["text"]
 
 
 def test_a_stale_base_revision_is_explained_and_offers_the_update(world: ApiWorld) -> None:

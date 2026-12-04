@@ -611,7 +611,20 @@ def test_services_page_reports_the_written_state_and_its_source_without_assuming
     rspamd = _service_row(page, "rspamd")
     assert rspamd.endswith("Fixed </td> </tr>") and "Unknown" in rspamd
     postgrey = _service_row(page, "postgrey")
-    assert "Not set (default applies)" in postgrey
+    assert "Not set" in postgrey and "The default applies." in postgrey
+
+
+def test_services_page_shows_default_written_and_running_as_badges_in_every_row(world: ApiWorld) -> None:
+    world.adapter.state.start_values["ENABLE_CLAMAV"] = "1"
+    page = Browser(world).get("/ui/system/services").text
+    table = page.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+    rows = re.findall(r"<tr>.*?</tr>", table, re.DOTALL)
+    assert rows
+    for row in rows:
+        cells = re.findall(r"<td\b.*?</td>", row, re.DOTALL)
+        for index in (1, 2, 3):
+            assert 'class="ui-status ' in cells[index], (index, re.sub(r"\s+", " ", cells[index]))
+    assert 'ui-status-success"><span>Enabled' in _service_row(page, "clamav").replace("\n", "")
 
 
 def test_services_page_has_no_staging_controls_and_points_changeable_rows_to_anti_spam(world: ApiWorld) -> None:
