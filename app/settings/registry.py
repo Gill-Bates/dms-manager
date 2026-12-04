@@ -85,6 +85,13 @@ class ApplyClass(StrEnum):
     UNSUPPORTED = "unsupported"
 
 
+class Restriction(StrEnum):
+    """Why a visible setting cannot be staged: the setup fixes it, or no verified path exists."""
+
+    PROFILE_FIXED = "profile_fixed"
+    UNSUPPORTED = "unsupported"
+
+
 class UnknownSettingError(KeyError):
     """The key is not managed by the registry."""
 
@@ -167,9 +174,15 @@ class SettingDefinition(BaseModel):
     apply_class: ApplyClass
     readable_actual: bool
     min_dms_version: str = _MIN_DMS_VERSION
+    restriction: Restriction | None = None
+    restriction_reason: str | None = None
 
     @model_validator(mode="after")
     def _consistent(self) -> SettingDefinition:
+        if (self.restriction is None) != (self.restriction_reason is None):
+            raise ValueError(_RESTRICTION_REASON)
+        if (self.restriction is None) == (self.apply_class is ApplyClass.UNSUPPORTED):
+            raise ValueError(_RESTRICTION_CLASS)
         if self.type is SettingType.ENUM and not self.allowed_values:
             raise ValueError(_ENUM_WITHOUT_VALUES)
         if self.default is not None:
@@ -208,6 +221,8 @@ class SettingDefinition(BaseModel):
 
 
 _ENUM_WITHOUT_VALUES = "an enum setting needs allowed_values"
+_RESTRICTION_REASON = "a restriction and its reason belong together"
+_RESTRICTION_CLASS = "a restricted setting has the apply class unsupported, and only a restricted setting does"
 _ADDRESS_TARGET = TypeAdapter(Address)
 _REGEX_TARGET = TypeAdapter(RegexAliasTarget)
 # A regex alias target may also carry back-references; a plain alias target may not.
@@ -335,16 +350,43 @@ _CONSTRAINT_KEYS = "a constraint names only defined settings that have a default
 _MISSING = object()
 
 
-def _service(name: str, purpose: str, *, default: bool, depends: list[Dependency] | None = None) -> SettingDefinition:
+_FIXED_BY_PROFILE = "The setup fixes this service; the function profile of the mail server does not change here."
+_NOT_MANAGED_DKIM = "DKIM signing by OpenDKIM needs OpenDKIM keys, which the manager does not manage."
+_NOT_MANAGED_FETCH = "The manager does not manage the configuration files of this service."
+_NO_PORTS = "Compose does not publish the ports of this service (decision E3)."
+_NO_CAPABILITY = "Compose does not grant the NET_ADMIN capability this service needs (decision E3)."
+
+
+def _service(
+    name: str,
+    purpose: str,
+    *,
+    default: bool,
+    changeable: bool = False,
+    restricted: tuple[Restriction, str] = (Restriction.PROFILE_FIXED, _FIXED_BY_PROFILE),
+) -> SettingDefinition:
+    if changeable:
+        return SettingDefinition(
+            key=f"services.{name}.enabled",
+            type=SettingType.BOOLEAN,
+            description=f"Desired state of the {purpose} service.",
+            default=default,
+            capabilities=[Capability.START_SETTINGS],
+            apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+            readable_actual=False,
+            group="services",
+        )
     return SettingDefinition(
         key=f"services.{name}.enabled",
         type=SettingType.BOOLEAN,
         description=f"Desired state of the {purpose} service.",
         default=default,
-        dependencies=depends or [],
         capabilities=[Capability.SERVICE_PROFILE],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
+        apply_class=ApplyClass.UNSUPPORTED,
         readable_actual=False,
+        group="services",
+        restriction=restricted[0],
+        restriction_reason=restricted[1],
     )
 
 
@@ -356,7 +398,30 @@ def _requires_rspamd(key: str, reason: str) -> Dependency:
     )
 
 
+_UNSUPPORTED = Restriction.UNSUPPORTED
 SERVICE_DEFINITIONS: tuple[SettingDefinition, ...] = (
+    _service("rspamd", "Rspamd spam filter", default=True),
+    _service("opendkim", "OpenDKIM signing", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_DKIM)),
+    _service("opendmarc", "OpenDMARC verification", default=False),
+    _service("policyd_spf", "SPF policy", default=False),
+    _service("amavis", "Amavis content filter", default=False),
+    _service("spamassassin", "SpamAssassin", default=False),
+    _service("postgrey", "Postgrey greylisting", default=False, changeable=True),
+    _service("clamav", "ClamAV virus scanner", default=False, changeable=True),
+    _service("fail2ban", "Fail2ban", default=False, restricted=(_UNSUPPORTED, _NO_CAPABILITY)),
+    _service(
+        "imap",
+        "IMAP access",
+        default=True,
+        restricted=(Restriction.PROFILE_FIXED, "IMAP stays active: the quota query and the health check use it."),
+    ),
+    _service("pop3", "POP3 access", default=False, restricted=(_UNSUPPORTED, _NO_PORTS)),
+    _service("managesieve", "ManageSieve", default=False, restricted=(_UNSUPPORTED, _NO_PORTS)),
+    _service("fetchmail", "Fetchmail", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_FETCH)),
+    _service("getmail", "Getmail", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_FETCH)),
+)
+
+DEFINITIONS: tuple[SettingDefinition, ...] = (
     _service("rspamd", "Rspamd spam filter", default=True),
     _service("opendkim", "OpenDKIM signing", default=False),
     _service("opendmarc", "OpenDMARC verification", default=False),
@@ -394,8 +459,10 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
             ),
         ],
         capabilities=[Capability.SERVICE_PROFILE],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
+        apply_class=ApplyClass.UNSUPPORTED,
         readable_actual=False,
+        restriction=_UNSUPPORTED,
+        restriction_reason=_NOT_MANAGED_DKIM,
     ),
     SettingDefinition(
         key="spam.greylisting.enabled",

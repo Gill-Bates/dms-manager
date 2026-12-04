@@ -168,7 +168,8 @@ class ActualStateReader:
             return None
         if definition.sensitive:
             return SOURCE_NONE
-        if definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE:
+        # A fixed or unsupported service switch is read from the value file the setup wrote; no file means Unknown.
+        if definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE or definition.restriction is not None:
             return SOURCE_WRITTEN
         if definition.readable_actual:
             return SOURCE_STATE

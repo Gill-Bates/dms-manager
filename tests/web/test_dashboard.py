@@ -188,8 +188,6 @@ def test_the_hero_cards_are_listed_first_in_the_widget_editor_with_their_titles(
         "Open issues",
         "Mailboxes",
     ]
-    assert 'aria-label="Move earlier: Mail flow"' in form
-    assert 'aria-label="Move later: Mail flow"' in form
 
 
 def test_a_saved_hero_order_and_visibility_shape_the_overview_and_its_fragment(world: ApiWorld) -> None:

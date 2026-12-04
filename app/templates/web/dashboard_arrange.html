@@ -18,8 +18,6 @@
           <strong class="arrange-title">{{ tile.title|ui_text }}</strong>
         </div>
         <div class="arrange-actions">
-          <button class="ui-icon-button" type="button" data-hero-shift="earlier" aria-label="Move earlier: {{ tile.title|ui_text }}" title="Move earlier"><span class="material-icons" aria-hidden="true">arrow_upward</span></button>
-          <button class="ui-icon-button" type="button" data-hero-shift="later" aria-label="Move later: {{ tile.title|ui_text }}" title="Move later"><span class="material-icons" aria-hidden="true">arrow_downward</span></button>
           <button class="ui-button ui-button-compact{% if entry.hidden %} ui-button-primary{% endif %}" type="button" id="visible-{{ tile.id }}" name="visible" value="{{ tile.id }}" aria-pressed="{{ 'false' if entry.hidden else 'true' }}" aria-label="{{ 'Add' if entry.hidden else 'Remove' }} widget: {{ tile.title|ui_text }}" data-arrange-visible>{{ "Add" if entry.hidden else "Remove" }}</button>
         </div>
       </li>

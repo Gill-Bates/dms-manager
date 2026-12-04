@@ -32,7 +32,7 @@ import logging
 import sqlite3
 import threading
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -153,6 +153,7 @@ from app.settings.registry import (
     MANAGER_INTERNAL_KEYS,
     ApplyClass,
     SettingsRegistry,
+    UnknownSettingError,
     logical_key,
 )
 
@@ -604,7 +605,9 @@ class ApplyEngine:
         actual = self._reader.read(item["logical_key"] for item in items)
         conflicts = self._conflicts(record, items, actual, latest)
         detection = self._detector.detect()
-        preflight = self._with_structure(items, run_preflight(items, self._context(actor, detection, latest, actual)))
+        observed = self._observed_requirements(items, latest)
+        context = self._context(actor, detection, latest, actual, observed)
+        preflight = self._with_structure(items, run_preflight(items, context))
         plan = None
         if preflight.ok and not conflicts:
             plan = build_plan(
@@ -640,8 +643,26 @@ class ApplyEngine:
         found = [Finding(code=issue.code.value, message=issue.message, keys=list(issue.keys)) for issue in issues]
         return preflight.model_copy(update={"ok": False, "findings": [*preflight.findings, *found]})
 
+    def _observed_requirements(self, items: list[Record], latest: Record | None) -> dict[str, Any]:
+        """Known written values of the keys staged settings depend on and the Desired_State does not hold."""
+        held = snapshot_values(latest).keys()
+        required: set[str] = set()
+        for item in items:
+            try:
+                definition, _ = self._registry.lookup(item["logical_key"])
+            except UnknownSettingError:
+                continue
+            required.update(dependency.requires.key for dependency in definition.dependencies)
+        required -= held
+        return self._reader.read(required).known() if required else {}
+
     def _context(
-        self, actor: Actor, detection: DetectionResult, latest: Record | None, actual: ActualState
+        self,
+        actor: Actor,
+        detection: DetectionResult,
+        latest: Record | None,
+        actual: ActualState,
+        observed: Mapping[str, Any],
     ) -> PreflightContext:
         def holds(permission: str) -> bool:
             try:
@@ -661,6 +682,7 @@ class ApplyEngine:
             management_backup_available=self._options.management_backup is not None,
             actual_complete=actual.complete,
             coupled_start_batches_proven=coupled_start_batches_proven(detection.version),
+            observed_values=observed,
         )
 
     def _adapter_state(self, detection: DetectionResult, items: list[Record]) -> dict[str, Any]:

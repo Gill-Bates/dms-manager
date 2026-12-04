@@ -173,22 +173,6 @@
 		row.hidden = list.every((entry) => entry.hidden);
 	}
 
-	function shiftHero(id, direction) {
-		const list = heroList();
-		const index = list.findIndex((entry) => entry.id === id);
-		const other = list[index + (direction === "earlier" ? -1 : 1)];
-		if (index < 0 || !other) {
-			return;
-		}
-		const entry = list[index];
-		heroDraft.set(entry.id, { ...entry, x: other.x, y: other.y });
-		heroDraft.set(other.id, { ...other, x: entry.x, y: entry.y });
-		resetRequested = false;
-		renderHeroes();
-		refreshEditor();
-		announce(`${editor.querySelector(`[data-arrange-row="${id}"] .arrange-title`).textContent.trim()} moved ${direction}. Select Done to save the layout.`);
-	}
-
 	function visualPosition(entry) {
 		return { x: entry.x, y: entry.y, w: entry.w, h: entry.h };
 	}
@@ -404,18 +388,12 @@
 	function refreshEditor() {
 		const rowById = new Map([...editor.querySelectorAll("[data-arrange-row]")].map((row) => [row.dataset.arrangeRow, row]));
 		let position = editor.firstElementChild;
-		const heroes = heroList();
-		for (const entry of [...heroes, ...orderedLayout()]) {
+		for (const entry of [...heroList(), ...orderedLayout()]) {
 			const row = rowById.get(entry.id);
 			if (!row) {
 				continue;
 			}
 			setVisibleControl(row.querySelector("[data-arrange-visible]"), !entry.hidden);
-			if (row.hasAttribute("data-arrange-hero")) {
-				const index = heroes.findIndex((hero) => hero.id === entry.id);
-				row.querySelector('[data-hero-shift="earlier"]').disabled = index === 0;
-				row.querySelector('[data-hero-shift="later"]').disabled = index === heroes.length - 1;
-			}
 			if (position !== row) {
 				editor.insertBefore(row, position);
 			}
@@ -639,10 +617,6 @@
 				visible.checked = !visible.checked;
 				visibilityChanged(visible);
 			}
-			const shift = event.target.closest("[data-hero-shift]");
-			if (shift && editing) {
-				shiftHero(shift.closest("[data-arrange-row]").dataset.arrangeRow, shift.dataset.heroShift);
-			}
 		});
 		doc.addEventListener("htmx:afterSwap", renderHeroes);
 		doc.addEventListener("keydown", (event) => {
@@ -737,15 +711,6 @@
 			if (visible) {
 				setVisibleControl(visible, !visible.checked);
 				void saveRows();
-			}
-			const shift = event.target.closest("[data-hero-shift]");
-			if (shift) {
-				const row = shift.closest("[data-arrange-row]");
-				const neighbour = shift.dataset.heroShift === "earlier" ? row.previousElementSibling : row.nextElementSibling;
-				if (neighbour?.hasAttribute("data-arrange-hero")) {
-					editor.insertBefore(row, shift.dataset.heroShift === "earlier" ? neighbour : neighbour.nextElementSibling);
-					void saveRows();
-				}
 			}
 		});
 		doc.addEventListener("htmx:afterSwap", renderHeroes);

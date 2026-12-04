@@ -348,36 +348,39 @@
 
 .ui-card-hero {
   min-block-size: 7rem;
-  align-content: center;
-  gap: var(--space-1);
 }
 
-.ui-card-hero-main {
+/* The whole card is one link; its text stays plain so no fragment reads as a second link. */
+.ui-card-hero-link {
   display: flex;
   min-width: 0;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.ui-card-hero-content {
-  display: grid;
-  min-width: 0;
-  gap: var(--space-1);
-}
-
-.ui-card-hero-icon {
-  flex: none;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-kpi);
-}
-
-.ui-card-hero-link {
+  flex-direction: column;
+  gap: var(--space-2);
   color: inherit;
   text-decoration: none;
 }
 
-.ui-card-hero-link:hover {
+.ui-card-hero-link:hover .ui-metric-label {
   text-decoration: underline;
+}
+
+/* A fixed icon column keeps the title and the chevron from ever sharing space with wrapped text. */
+.ui-card-hero-head {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ui-card-hero-icon,
+.ui-card-hero-more {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-section-title);
+}
+
+.ui-card-hero .ui-metric-note {
+  line-height: var(--line-height-body);
 }
 
 .ui-card-header {
@@ -486,6 +489,12 @@
 .ui-metric-state .ui-metric-value {
   font-size: var(--font-size-section-title);
   line-height: var(--line-height-heading);
+}
+
+.ui-metric-state-icon {
+  margin-inline-end: var(--space-1);
+  font-size: inherit;
+  vertical-align: text-bottom;
 }
 
 .ui-card-hero[data-overview-state="healthy"] .ui-metric-value {

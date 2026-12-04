@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any, Literal
 
-from app.adapters.v17.definitions import STARTING_PROPOSAL_ENV
+from app.adapters.v17.definitions import SERVICE_ENV, STARTING_PROPOSAL_ENV
 from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.schemas.domain import SettingScalar, ValueSource
 from app.settings.registry import (
@@ -161,6 +161,10 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
         StartVariable(
             "spam.greylisting.enabled", "RSPAMD_GREYLISTING", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
         ),
+        StartVariable("services.clamav.enabled", "ENABLE_CLAMAV", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
+        StartVariable(
+            "services.postgrey.enabled", "ENABLE_POSTGREY", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
+        ),
         StartVariable(
             "spam.learning.auto.enabled", "RSPAMD_LEARN", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
         ),
@@ -168,6 +172,15 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
 }
 _MANAGED_BY_KEY = {variable.logical_key: variable for variable in MANAGED_START_VARIABLES.values()}
 PROFILE_FIXED_VARIABLES = frozenset(STARTING_PROPOSAL_ENV) - MANAGED_START_VARIABLES.keys()
+# Service switches the wizard fixes: read for display and dependencies, never written (Property 4). The DMS
+# default is the one DMS applies to a missing variable, not the registry default of the starting profile.
+FIXED_SERVICE_VARIABLES: dict[str, StartVariable] = {
+    f"services.{service}.enabled": StartVariable(
+        f"services.{service}.enabled", name, _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
+    )
+    for service, name in SERVICE_ENV.items()
+    if name in PROFILE_FIXED_VARIABLES
+}
 ALLOWED_VARIABLES = WIZARD_FIXED_VARIABLES | PROFILE_FIXED_VARIABLES | frozenset(MANAGED_START_VARIABLES)
 
 
@@ -280,7 +293,7 @@ def render_managed_values(changes: Mapping[str, SettingScalar | Reset]) -> list[
     for key, value in changes.items():
         variable = _MANAGED_BY_KEY.get(key)
         if variable is None:
-            fixed = key in WIZARD_FIXED_VARIABLES or key in PROFILE_FIXED_VARIABLES
+            fixed = key in FIXED_SERVICE_VARIABLES
             message = f"{key} is fixed by the setup" if fixed else f"{key} is not a managed start setting"
             raise StartValueError(message)
         text = None if isinstance(value, Reset) else variable.render(value)

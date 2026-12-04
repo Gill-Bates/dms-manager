@@ -30,6 +30,7 @@ from app.adapters.contract import (
 )
 from app.adapters.v17.start_probe import RunningObservation
 from app.adapters.v17.start_set import (
+    FIXED_SERVICE_VARIABLES,
     MANAGED_START_VARIABLES,
     RESET,
     START_VALUE_DIR,
@@ -312,7 +313,7 @@ class StartSettingsOperations:
         )
 
     def _read_one(self, key: str) -> StartSettingReading:
-        variable = START_VARIABLE_BY_KEY.get(key)
+        variable = START_VARIABLE_BY_KEY.get(key) or FIXED_SERVICE_VARIABLES.get(key)
         if variable is None:
             return _unknown(key, "setting_not_managed")
         try:
@@ -323,9 +324,16 @@ class StartSettingsOperations:
             return _unknown(key, "invalid_value_file")
         except OSError:
             return _unknown(key, "unreadable")
-        try:
-            value = None if text is None else variable.parse(text)
-            source = classify_value_source(variable.name, text)
-        except StartValueError:
-            return _unknown(key, "invalid_value_file")
-        return StartSettingReading(key=key, state="known", value=value, value_source=source)
+        return read_start_text(key, variable, text)
+
+
+def read_start_text(key: str, variable: StartVariable, text: str | None) -> StartSettingReading:
+    """The reading of one value file text; a fixed service switch without a file is unknown, never its default."""
+    if text is None and key in FIXED_SERVICE_VARIABLES:
+        return _unknown(key, "value_file_missing")
+    try:
+        value = None if text is None else variable.parse(text)
+        source = classify_value_source(variable.name, text)
+    except StartValueError:
+        return _unknown(key, "invalid_value_file")
+    return StartSettingReading(key=key, state="known", value=value, value_source=source)

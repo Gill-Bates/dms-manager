@@ -358,6 +358,7 @@ class StagingService:
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
             definition = self._definition(key, actor)
+            self._reject_restricted(definition)
             self._reject_direct_secret(definition)
             checked = self._checked(definition, key, value)
             items = self._items(change_set_id)
@@ -377,6 +378,7 @@ class StagingService:
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
             definition = self._definition(key, actor)
+            self._reject_restricted(definition)
             if definition.apply_class is not ApplyClass.MAIL_SERVER_RECREATE:
                 raise StagingError("reset_not_supported", f"{key} has no stored value that a reset could remove")
             self._reject_direct_secret(definition)
@@ -801,6 +803,12 @@ class StagingService:
         return definition
 
     @staticmethod
+    def _reject_restricted(definition: SettingDefinition) -> None:
+        if definition.restriction is not None:
+            code = f"{definition.restriction.value}_setting"
+            raise StagingError(code, f"{definition.key}: {definition.restriction_reason}")
+
+    @staticmethod
     def _reject_direct_secret(definition: SettingDefinition) -> None:
         if definition.sensitive:
             message = "this value is staged only through the password procedure"
@@ -905,6 +913,11 @@ class StagingService:
 
     def _effective_values(self, items: list[Record]) -> dict[str, Any]:
         values = self._desired_values()
+        # A required key the Desired_State does not hold counts with the value its start file shows now.
+        for key in self._required_keys(items) - values.keys():
+            written = self._read_written(key)
+            if written is not None and written.value_source is not ValueSource.NEVER_SET:
+                values[key] = written.value
         for item in items:
             definition, _ = self._registry.lookup(item["logical_key"])
             if definition.sensitive:
@@ -914,6 +927,13 @@ class StagingService:
             else:
                 values[item["logical_key"]] = item["new_value"]
         return values
+
+    def _required_keys(self, items: list[Record]) -> set[str]:
+        required: set[str] = set()
+        for item in items:
+            definition, _ = self._registry.lookup(item["logical_key"])
+            required.update(dependency.requires.key for dependency in definition.dependencies)
+        return required
 
     def _dependency_violations(self, items: list[Record]) -> list[Any]:
         staged = {item["logical_key"] for item in items}

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.adapters.base import Availability, DmsAdapter, FunctionalError, NotTranslatableError, TechnicalError
@@ -80,6 +80,8 @@ class PreflightContext:
     management_backup_available: bool
     actual_complete: bool = True
     coupled_start_batches_proven: bool = False
+    # Known written values of keys a staged setting depends on; the Desired_State wins where it holds the key.
+    observed_values: Mapping[str, Any] = field(default_factory=dict)
 
 
 _EVIDENCED = frozenset({FunctionSupport.SUPPORTED, FunctionSupport.RESTRICTED})
@@ -156,6 +158,8 @@ def _resolve(
             continue
         if definition.apply_class in {ApplyClass.OPERATIONAL_ACTION, ApplyClass.UNSUPPORTED}:
             message = f"{key}: apply class {definition.apply_class.value} cannot be executed in a change set"
+            if definition.restriction_reason:
+                message = f"{message} ({definition.restriction_reason})"
             findings.append(Finding(code=CODE_UNSUPPORTED, message=message, keys=[key]))
             continue
         if definition.apply_class in _NOT_PLANNED:
@@ -259,7 +263,8 @@ def _check_dependencies(
     findings: list[Finding],
 ) -> None:
     """Dependencies of the Candidate_State: approved plus staged values, never defaults (40.5, 40.9)."""
-    values = {key: value for key, value in context.desired_values.items() if _known(context.registry, key)}
+    values = {key: value for key, value in context.observed_values.items() if _known(context.registry, key)}
+    values.update({key: value for key, value in context.desired_values.items() if _known(context.registry, key)})
     staged = set()
     for item in items:
         key = item["logical_key"]

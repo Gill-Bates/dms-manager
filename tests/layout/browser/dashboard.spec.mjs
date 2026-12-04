@@ -611,19 +611,18 @@ test.describe("Edit dashboard", () => {
 		await expect(page.locator('[data-tile-slot="spam-rate"]')).toBeHidden();
 		await chartReady(page);
 	});
-	test("hides, shows and reorders a hero card, saves with Done and keeps the choice after a reload", async ({ page }) => {
+	test("hides and shows a hero card, saves with Done and keeps the choice after a reload", async ({ page }) => {
 		const shownCards = () => page.locator(".overview-card:visible").evaluateAll((cards) => cards.map((card) => card.dataset.card));
 		await resetLayout(page);
 		await openWidgets(page);
-		await page.getByRole("button", { name: "Move later: System status" }).click();
 		await page.locator("#visible-open-issues").click();
 		await expect(page.locator("#card-open-issues")).toBeHidden();
-		expect(await shownCards()).toEqual(["mail-flow", "system", "mailboxes"]);
+		expect(await shownCards()).toEqual(["system", "mail-flow", "mailboxes"]);
 		await page.keyboard.press("Escape");
 		await page.locator("[data-dashboard-done]").click();
 		await expect.poll(async () => (await storedLayout(page)).is_default).toBe(false);
 		await page.reload();
-		expect(await shownCards()).toEqual(["mail-flow", "system", "mailboxes"]);
+		expect(await shownCards()).toEqual(["system", "mail-flow", "mailboxes"]);
 		await page.locator("[data-dashboard-edit]").click();
 		await page.locator("[data-dashboard-widgets]").click();
 		await expect(page.locator("#visible-open-issues")).toHaveAttribute("aria-pressed", "false");
@@ -636,7 +635,7 @@ test.describe("Edit dashboard", () => {
 		await expect(page.locator("#overview-cards")).toBeHidden();
 		await page.keyboard.press("Escape");
 		await page.locator("[data-dashboard-cancel]").click();
-		expect(await shownCards()).toEqual(["mail-flow", "system", "mailboxes"]);
+		expect(await shownCards()).toEqual(["system", "mail-flow", "mailboxes"]);
 	});
 	test("pointer drag and resize persist after Done", async ({ page }) => {
 		const reports = [];

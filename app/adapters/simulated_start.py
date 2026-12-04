@@ -28,12 +28,12 @@ from app.adapters.contract import (
     StartWriteState,
     WriteStartSettingsParams,
 )
-from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY, plan_start_write
+from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY, plan_start_write, read_start_text
 from app.adapters.v17.start_set import (
+    FIXED_SERVICE_VARIABLES,
     MANAGED_START_VARIABLES,
     RESET,
     StartValueError,
-    classify_value_source,
     render_managed_values,
 )
 from app.schemas.domain import SettingScalar
@@ -209,13 +209,7 @@ class SimulatedStartSettings:
         return TechnicalError("unexpected_response", message, data=result)
 
     def _read_one(self, key: str) -> StartSettingReading:
-        variable = START_VARIABLE_BY_KEY.get(key)
+        variable = START_VARIABLE_BY_KEY.get(key) or FIXED_SERVICE_VARIABLES.get(key)
         if variable is None:
             return StartSettingReading(key=key, state="unknown", error="setting_not_managed")
-        text = self._state.start_values.get(variable.name)
-        try:
-            value = None if text is None else variable.parse(text)
-            source = classify_value_source(variable.name, text)
-        except StartValueError:
-            return StartSettingReading(key=key, state="unknown", error="invalid_value_file")
-        return StartSettingReading(key=key, state="known", value=value, value_source=source)
+        return read_start_text(key, variable, self._state.start_values.get(variable.name))
