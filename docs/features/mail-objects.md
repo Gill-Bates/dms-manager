@@ -3,7 +3,16 @@ The pages *Domains*, *Mailboxes* and *Aliases* list what DMS holds and stage cha
 after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The REST API reads these objects
 (`/domains`, `/mailboxes`, `/aliases`, `/quotas`, `/dkim/{domain}`) and stages changes through change sets.
 ## Domains
-- *Add* and *Remove* stage a domain as managed or not managed.
+- *Add* stages a domain as managed.
+- *Remove* opens a confirmation dialog. It names the number of mailboxes and aliases that go with the domain and says
+  that mailbox data is removed from the DMS when the changes are applied and cannot be undone afterwards. After you type
+  the domain name, one step stages the removal of the domain, of all its mailboxes and of all its address aliases and
+  its catch-all (`@domain`). Either everything is staged or nothing. The set is derived on the server. Changes that
+  are staged for objects of the domain but not yet applied are discarded.
+  Regular-expression aliases are not removed, because their scope cannot be derived safely; the dialog and the notice
+  list those that mention the domain or deliver to it. Aliases of other domains that forward to removed
+  addresses stay and are listed as well. Apply removes aliases and mailboxes before the domain. A change set that
+  removes a domain without all its mailboxes and aliases is still rejected by the preflight check.
 - *DNS check* and *TLS check* test the DNS records and the certificates of a domain. They need the permission
   `operational_action.execute`.
 - The page shows the DKIM state of each domain.

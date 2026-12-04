@@ -109,7 +109,7 @@ ERROR_TEXT = {
     "invalid_value": "The setting value is invalid.",
     "invalid_address": "Enter a valid mail address.",
     "domain_not_managed": "The address belongs to a domain that is not managed.",
-    "domain_has_dependents": "Remove the domain's mailboxes and aliases first.",
+    "domain_has_dependents": "A domain can only be removed together with all of its mailboxes and aliases in the same change set.",
     "duplicate_address": "The address already exists.",
     "mailbox_not_found": "Create the mailbox before changing its attributes.",
     "alias_not_found": "The alias does not exist.",
@@ -156,6 +156,7 @@ AUDIT_ACTION_TEXT = {
     "login": "Sign in",
     "theme.preference.update": "Theme preference updated",
     "changeset.stage": "Stage change",
+    "changeset.stage_domain_removal": "Stage domain removal",
 }
 
 # Keys are `ui.status_badge` statuses chosen for their tone; refusals never use a success tone.

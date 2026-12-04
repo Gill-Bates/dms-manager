@@ -45,6 +45,7 @@ from app.db.sqlite.repositories import (
     utc_now,
 )
 from app.schemas.domain import AliasKind, ObservationState, SettingScalar, ValueSource, alias_kind_of
+from app.services.domain_removal import DomainRemovalPlan, plan_domain_removals
 from app.services.mail_objects import (
     MAIL_OBJECT_TEMPLATES,
     AdapterInventoryProvider,
@@ -68,6 +69,7 @@ from app.settings.registry import (
     KEY_DOMAIN_EXISTS,
     KEY_MAILBOX_CREDENTIAL,
     KEY_MAILBOX_EXISTS,
+    KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
     STAGE_PERMISSION,
     ApplyClass,
@@ -474,6 +476,93 @@ class StagingService:
             self._after_edit(change_set)
 
         self._act(actor, action, work)
+
+    def preview_domain_removals(self, actor: Actor, domains: Iterable[str]) -> dict[str, DomainRemovalPlan]:
+        """What removing each domain takes with it, judged on the actor's own open change set."""
+        self._permissions.require(actor, PERMISSION_VIEW)
+        own = [
+            record
+            for record in self._change_sets.list_all()
+            if record["creator"] == actor.name and record["status"] in EDITABLE_STATUSES
+        ]
+        items = self._items(int(max(own, key=lambda record: int(record["id"]))["id"])) if own else []
+        return plan_domain_removals(domains, self._read_inventory(), self._staged(items), self._registry)
+
+    def stage_domain_removal(self, actor: Actor, change_set_id: int, domain: str) -> DomainRemovalPlan:
+        """Stage the removal of a domain with all its mailboxes and address or catch-all aliases in one step.
+
+        The set is derived from the Actual_State and the staged changes, never from the caller. Staged
+        creations inside the domain are discarded, and either everything is staged or nothing.
+        """
+        action = _Action("changeset.stage_domain_removal", PERMISSION_STAGE, change_set_id, domain)
+
+        def work() -> DomainRemovalPlan:
+            change_set = self._editable(change_set_id)
+            items = self._items(change_set_id)
+            inventory = self._read_inventory()
+            staged = self._staged(items)
+            domain_key = logical_key(KEY_DOMAIN_EXISTS, domain)
+            if not any(change.key == domain_key and change.value is True for change in staged) and (
+                domain not in inventory.domains()
+            ):
+                raise StagingError("domain_not_managed", f"domain {domain} is not managed")
+            plan = plan_domain_removals([domain], inventory, staged, self._registry)[domain]
+            by_key = {item["logical_key"]: item for item in items}
+            touched = self._stage_cascade(actor, change_set_id, inventory, plan, by_key)
+            domain_item = by_key.get(domain_key)
+            if domain_item is not None and domain_item["new_value"] is True:
+                self._change_sets.delete_item(int(domain_item["id"]))
+            elif domain_item is None and (domain in inventory.domains() or domain in self.manager_domains()):
+                self._add_removal(actor, change_set_id, domain_key, True, False)
+                touched.add(domain_key)
+            for issue in self._validator.validate(inventory, self._staged(self._items(change_set_id))):
+                if touched & set(issue.keys):
+                    raise StagingError(issue.code.value, issue.message, dict(issue.detail))
+            self._after_edit(change_set)
+            return plan
+
+        return self._act(actor, action, work)
+
+    def _add_removal(self, actor: Actor, change_set_id: int, key: str, old: object, new: object) -> None:
+        definition = self._definition(key, actor)
+        self._change_sets.add_item(change_set_id, key, old, new, definition.apply_class.value)
+
+    def _stage_cascade(
+        self,
+        actor: Actor,
+        change_set_id: int,
+        inventory: MailObjectInventory,
+        plan: DomainRemovalPlan,
+        by_key: dict[str, Record],
+    ) -> set[str]:
+        """Write the removals of the mailboxes and aliases of ``plan``; returns the keys it touched."""
+        touched: set[str] = set()
+        for address in plan.mailboxes:
+            for template in (KEY_MAILBOX_QUOTA, KEY_MAILBOX_CREDENTIAL):
+                attribute = by_key.get(logical_key(template, address))
+                if attribute is not None:
+                    self._change_sets.delete_item(int(attribute["id"]))
+            key = logical_key(KEY_MAILBOX_EXISTS, address)
+            touched.add(key)
+            existing = by_key.get(key)
+            if address not in inventory.mailboxes:
+                if existing is not None:
+                    self._change_sets.delete_item(int(existing["id"]))
+            elif existing is None:
+                self._add_removal(actor, change_set_id, key, True, False)
+        for source in plan.aliases:
+            key = logical_key(KEY_ALIAS_TARGETS, source)
+            touched.add(key)
+            existing = by_key.get(key)
+            published = inventory.aliases.get((alias_kind_of(source), source))
+            if published is None:
+                if existing is not None:
+                    self._change_sets.delete_item(int(existing["id"]))
+            elif existing is None:
+                self._add_removal(actor, change_set_id, key, list(published), [])
+            else:
+                self._change_sets.update_item(int(existing["id"]), [])
+        return touched
 
     def _postmaster_companions(self, change_set_id: int, item: Record) -> list[Record]:
         """The staged postmaster creation that only exists because the discarded domain creation needed it."""

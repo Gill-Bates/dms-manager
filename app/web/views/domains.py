@@ -39,6 +39,7 @@ from app.services.dns_status import (
     display_status,
     dns_warnings,
 )
+from app.services.domain_removal import DomainRemovalPlan
 from app.services.mail_objects import PasswordPolicy
 from app.services.onboarding_activation import ActivationError
 from app.services.ports import PermissionDeniedError
@@ -69,11 +70,46 @@ RECOMMENDED_SPF = "v=spf1 mx -all"
 router = APIRouter()
 BODY = "web/domains_body.html"
 MAX_DKIM_LOOKUPS = 100
+# Names listed in a sentence or a dialog; the staged changes themselves are never cut.
+MAX_NAMED = 10
 # The DKIM and SPF panels ask for the background lookup every 2 seconds; after this many polls they report unknown.
 MAX_LOOKUP_WAIT = 8
 DKIM_PANEL = "web/domains_dkim.html"
 SPF_PANEL = "web/domains_spf.html"
 ASSETS = {**NEW_ASSETS, "page_scripts": [*NEW_ASSETS["page_scripts"], "/static/js/copy-text.js"]}
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def named(items: tuple[str, ...]) -> str:
+    """The first names of a list for a sentence; the rest is counted."""
+    shown = ", ".join(items[:MAX_NAMED])
+    return shown if len(items) <= MAX_NAMED else f"{shown} and {len(items) - MAX_NAMED} more"
+
+
+def _removal_notice(plan: DomainRemovalPlan) -> str:
+    text = (
+        f"Removal of domain {plan.domain} is staged with {_plural(len(plan.mailboxes), 'mailbox')} and "
+        f"{_plural(len(plan.aliases), 'alias')}. DMS remains unchanged until apply; "
+        "mailbox data is removed when the changes are applied and cannot be undone afterwards."
+    )
+    if plan.regex_aliases:
+        text += f" Regular-expression aliases are not removed; review them: {named(plan.regex_aliases)}."
+    if plan.forwarders:
+        text += f" Aliases of other domains that forward to removed addresses stay: {named(plan.forwarders)}."
+    return text
+
+
+def _removal_plans(ctx: Ctx, names: list[str]) -> dict[str, DomainRemovalPlan]:
+    """What each removal takes with it; empty when the mail objects cannot be read, which hides the removal."""
+    if not names or not ctx.access.stage:
+        return {}
+    try:
+        return ctx.services.staging.preview_domain_removals(ctx.actor, names)
+    except StagingError, PermissionDeniedError:
+        return {}
 
 
 def _removal_staged(staged: dict[str, ChangeItemView], name: str) -> bool:
@@ -110,6 +146,9 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
     for name in manager_only:
         removal = _removal_staged(staged, name)
         rows.append({"name": name, "dkim": None, "selector": None, "removal_staged": removal, "not_in_dms": True})
+    plans = _removal_plans(ctx, [row["name"] for row in rows])
+    for row in rows:
+        row["removal_plan"] = plans.get(row["name"])
     created = sorted(
         domain
         for key, item in staged.items()
@@ -126,6 +165,7 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
         "min_password": PasswordPolicy.min_length,
         "spf_policies": list(SPF_POLICIES.items()),
         "domain_names": [row["name"] for row in rows],
+        "max_named": MAX_NAMED,
         **_prefill(ctx, [row for row in rows if not row.get("not_in_dms")], domain, selector, lookup=lookup),
     }
 
@@ -285,8 +325,8 @@ def _stage_creation(ctx: Ctx, domain: str, password: str) -> str:
     return f"Creation of domain {domain} with mailbox {address} is staged; DMS remains unchanged until apply."
 
 
-def _respond(ctx: Ctx, work: Callable[[], str]) -> HTMLResponse:
-    notice = attempt(work, "Staged", "domain")
+def _respond(ctx: Ctx, work: Callable[[], str], field: str = "domain") -> HTMLResponse:
+    notice = attempt(work, "Staged", field)
     return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=as_toast(notice), **_context(ctx))
 
 
@@ -297,13 +337,17 @@ def add(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
 @router.post("/domains/remove")
 def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    domain = first(values, "domain").lower()
+    """Staging after the confirmation dialog: the domain with all its mailboxes and aliases, or nothing."""
+    domain = first(values, "domain").strip().lower()
 
     def work() -> str:
-        stage_value(ctx, logical_key(KEY_DOMAIN_EXISTS, domain), False)
-        return f"Removal of domain {domain} is staged; DMS remains unchanged until apply."
+        if first(values, "confirm_domain").strip().lower() != domain:
+            message = "Enter the domain name to confirm."
+            raise FieldError(message, "confirm_domain")
+        plan = ctx.services.staging.stage_domain_removal(ctx.actor, draft(ctx).id, domain)
+        return _removal_notice(plan)
 
-    return _respond(ctx, work)
+    return _respond(ctx, work, "confirm_domain")
 
 
 def _mail_host(ctx: Ctx) -> str | None:

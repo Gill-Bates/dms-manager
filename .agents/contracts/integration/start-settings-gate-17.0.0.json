@@ -2,7 +2,7 @@
   "schema_version": 1,
   "dms_version": "17.0.0",
   "image": "ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2",
-  "finished_at": "2026-12-04T15:09:52+00:00",
+  "finished_at": "2026-12-04T15:23:44+00:00",
   "checks": [
     {
       "id": "SS-01",
@@ -42,7 +42,7 @@
     {
       "id": "SS-08",
       "status": "failed",
-      "detail": "description after 7.6 not confirmed (task 16.3 decides the wording); mailbox without own entry postmaster@gate-check.org: limit 106496 kB; mailbox with own entry second@gate-check.org: limit 20480 kB; mail.mailbox_size_limit adoption applied_unverified, running not_observable:None"
+      "detail": "the registry description or the observed quota facts do not match; mailbox without own entry postmaster@gate-check.org: limit 106496 kB; mailbox with own entry second@gate-check.org: limit 20480 kB; mail.mailbox_size_limit adoption recreate_pending, running not_observable:None"
     },
     {
       "id": "SS-09",
@@ -51,8 +51,8 @@
     },
     {
       "id": "SS-10",
-      "status": "failed",
-      "detail": "round 2: error=ApiError: POST /auth/login answered 429: {\"code\":\"rate_limited\",\"message\":\"too many requests\",\"correlation_id\":\"3e4bb6e26a724e18beffe833005e6484\"};"
+      "status": "passed",
+      "detail": "6 coupled batches, 1572 stable samples, no invalid pair seen [10240000/20480000 x1317|10240000/104857600 x1|52428800/104857600 x254]; DMS reads 10240000/20480000 (sampling, not exhaustive)"
     }
   ]
 }

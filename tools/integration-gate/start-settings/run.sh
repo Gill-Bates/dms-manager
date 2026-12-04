@@ -403,6 +403,7 @@ function check_ss08() {
     set_limits "mailbox.$own.quota=20971520" || { record SS-08 failed "quota apply failed: $(brief "$APPLY_OUT")"; return; }
     dms_recreate || { record SS-08 failed "mail server did not return after the recreate"; return; }
     plain_kb="$(quota_limit "$plain")"; own_kb="$(quota_limit "$own")"
+    wait_adoption "$MAILBOX_KEY" applied_unverified
     states="$(api states "$MAILBOX_KEY")"; adoption="$(field adoption "$states")"
     detail="mailbox without own entry $plain: limit ${plain_kb:-none} kB; mailbox with own entry $own: limit ${own_kb:-none} kB; $MAILBOX_KEY adoption $adoption, running $(field running "$states")"
     # Observed on DMS 17.0.0: 104857600 B becomes 104 "M" (decimal MB read as MiB) = 106496 kB; exact MiB would be 102400.

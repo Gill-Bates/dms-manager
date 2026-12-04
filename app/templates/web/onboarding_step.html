@@ -68,7 +68,7 @@
   {% elif view == "tls" %}
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
     {{ card_header("TLS certificate") }}
-    <div class="ui-notification ui-notification-warning" role="note"><strong class="ui-notification-title">Local test versus production.</strong> <span class="ui-notification-text">A self-signed certificate is for local testing only: mail clients and other mail servers will not trust it. For production use a certificate from a public authority, provided here or by your own certificate management.</span></div>
+    <p class="text-muted">A self-signed certificate is for local testing only: mail clients and other mail servers will not trust it. For production use a certificate from a public authority, provided here or by your own certificate management.</p>
     {% call ui.hx_form("/ui/setup/tls", "TLS certificate", "wizard-tls", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
       {% set mode = values.get("mode", "self_signed") %}
       <fieldset class="wizard-modes"{% if errors.get("mode") %} aria-describedby="tls-mode-error"{% endif %}>

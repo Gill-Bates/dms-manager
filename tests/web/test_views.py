@@ -274,7 +274,7 @@ def test_audit_results_render_as_display_text_without_changing_stored_rows(world
     assert '<span class="ui-status ui-status-neutral"><span>Unknown</span>' in text
     assert "mystery&lt;i&gt;" in text
     assert text.count("ui-status-success") == text.count("<span>Successful</span>")
-    assert "Remove the domain&#39;s mailboxes and aliases first." in text
+    assert "A domain can only be removed together with all of its mailboxes and aliases in the same change set." in text
     assert '<code class="audit-code">domain_has_dependents</code>' in text
     assert '<code class="audit-code">unknown_reason_code</code>' in text
     assert "&lt;b&gt;setting.key&lt;/b&gt;" in text

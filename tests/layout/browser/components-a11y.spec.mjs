@@ -135,7 +135,7 @@ test("the SPF tab evaluates the record itself, fills the domain and keeps the bu
 	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveValue(other);
 	// The test server runs simulated, so DNS is never queried on load: the state is stated as unknown, not as a missing record.
 	await expect(panel.locator("[data-spf-result]")).toContainText("Unknown");
-	await expect(panel.getByText(other, { exact: true }).first()).toBeVisible();
+	await expect(panel.locator("dl.key-value dd").first()).toHaveText(other);
 	await expect(panel.getByRole("button", { name: "Check again" })).toBeVisible();
 	await expect(panel.getByRole("button", { name: "Verify" })).toHaveCount(0);
 	await expect(panel.getByRole("button", { name: "Look up" })).toHaveCount(0);

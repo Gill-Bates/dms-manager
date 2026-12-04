@@ -52,8 +52,9 @@
     <p class="text-muted">A DNS match does not prove that DMS signs mail. An expected record needs an independent source, so only a staged key supplies one.</p>
     {% endif %}
     {% if dkim_generated %}
-    <div class="ui-notification ui-notification-warning" role="status" data-dkim-staged>
-      <p><strong>Key generated in staging only. This key is not installed and is not used for signing. Existing active selectors remain unchanged.</strong></p>
+    <div role="status" data-dkim-staged>
+      <h3>Key staged {{ ui.status_badge("staged") }}</h3>
+      <p>Key generated in staging only. This key is not installed and is not used for signing. Existing active selectors remain unchanged.</p>
       {% if dkim_generated.active_selectors %}
       <p data-dkim-active-selector>Currently active selector: <span class="u-mono">{{ dkim_generated.active_selectors|join(", ")|e }}</span> (from the productive selector map). Signing has not switched to the staged selector <span class="u-mono">{{ dkim_generated.selector|e }}</span>.</p>
       {% endif %}

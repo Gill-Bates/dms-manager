@@ -3,10 +3,10 @@
 {% macro dns_warning_block(warnings, record=None, domain="") %}
   {% set shown = warnings|selectattr("record", "equalto", record)|list if record else warnings %}
   {% if shown %}
-  <div class="ui-notification ui-notification-warning" role="status" data-dns-warnings>
-    <strong class="ui-notification-title">DNS findings from the last lookup</strong>
-    <ul>{% for item in shown %}<li><span class="ui-notification-text"><strong>{{ item.record|e }}:</strong> {{ item.text|e }}</span></li>{% endfor %}</ul>
-  </div>
+  <section aria-labelledby="dns-findings-title" data-dns-warnings>
+    <h3 id="dns-findings-title">DNS findings from the last lookup</h3>
+    <ul>{% for item in shown %}<li><strong>{{ item.record|e }}:</strong> {{ item.text|e }}</li>{% endfor %}</ul>
+  </section>
   {% elif domain %}
   <p class="text-muted" data-dns-not-looked-up>No lookup result is cached for {{ domain|e }} yet. Use <em>Look up</em> to fetch the published records; nothing is queried while this page loads.</p>
   {% endif %}
@@ -41,11 +41,8 @@
       <td>{% if row.removal_staged %}Removal {{ ui.status_badge("staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
       <td>
         <div class="button-row">
-        {% if access.stage and not row.removal_staged %}
-        <form hx-post="/ui/domains/remove" hx-target="#view-body" hx-swap="outerHTML">
-          <input type="hidden" name="domain" value="{{ row.name|e }}">
-          {{ ui.button("Stage removal", kind="danger", type="submit", size="compact", icon="delete", icon_only=True, aria_label="Stage removal of domain " ~ row.name) }}
-        </form>
+        {% if access.stage and not row.removal_staged and row.removal_plan %}
+        {{ ui.dialog_open("remove-domain-dialog-" ~ loop.index, "Remove", kind="danger", size="compact", icon="delete", icon_only=True, aria_label="Remove domain " ~ row.name ~ " with its mailboxes and aliases") }}
         {% endif %}
         {% if access.operate and not row.not_in_dms %}
         <form hx-post="/ui/domains/dns-refresh" hx-target="#view-body" hx-swap="outerHTML">
@@ -64,6 +61,28 @@
   {% endif %}
 
   {% if access.stage %}
+  {% for row in rows %}{% if row.removal_plan and not row.removal_staged %}
+  {% set plan = row.removal_plan %}{% set dialog_index = loop.index %}
+  {% call ui.dialog("remove-domain-dialog-" ~ dialog_index, "Remove domain", intent="critical", size="compact") %}
+    <form hx-post="/ui/domains/remove" hx-target="#view-body" hx-swap="outerHTML">
+      <div class="ui-modal-body">
+        <input type="hidden" name="domain" value="{{ plan.domain|e }}">
+        <p>The domain <strong>{{ plan.domain|e }}</strong> will be staged for removal together with its <strong>{{ plan.mailboxes|length }} {{ "mailbox" if plan.mailboxes|length == 1 else "mailboxes" }}</strong> and <strong>{{ plan.aliases|length }} {{ "alias" if plan.aliases|length == 1 else "aliases" }}</strong>.</p>
+        <p><strong>Mail data:</strong> The mailbox data is removed from the DMS when the changes are applied and cannot be undone after apply. DMS remains unchanged until then.</p>
+        {% if plan.regex_aliases %}
+        <p>Regular-expression aliases are not removed because their scope cannot be derived safely. Review them yourself:</p>
+        <ul>{% for source in plan.regex_aliases[:max_named] %}<li class="u-mono">{{ source|e }}</li>{% endfor %}{% if plan.regex_aliases|length > max_named %}<li>and {{ plan.regex_aliases|length - max_named }} more</li>{% endif %}</ul>
+        {% endif %}
+        {% if plan.forwarders %}
+        <p>Aliases of other domains that forward to these addresses stay and will have no target. Review them:</p>
+        <ul>{% for source in plan.forwarders[:max_named] %}<li class="u-mono">{{ source|e }}</li>{% endfor %}{% if plan.forwarders|length > max_named %}<li>and {{ plan.forwarders|length - max_named }} more</li>{% endif %}</ul>
+        {% endif %}
+        {{ ui.field("Enter the domain name to confirm", "confirm_domain", required=True, id_prefix="remove-domain-" ~ dialog_index, autocomplete="off") }}
+      </div>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Stage removal", kind="danger", type="submit") }}</footer>
+    </form>
+  {% endcall %}
+  {% endif %}{% endfor %}
   {% call ui.form_dialog("domain-add-dialog", "Create domain", "/ui/domains/add", "domain-add") %}
     {{ ui.field("Domain", "domain", required=True, id_prefix="add", hint="DMS knows no empty domain: the mailbox postmaster@<domain> is staged with it unless it already exists. DMS changes only after review and apply.", autocomplete="off") }}
     <div class="ui-field">

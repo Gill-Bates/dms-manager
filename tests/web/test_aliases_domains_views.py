@@ -312,6 +312,7 @@ def test_an_administrator_stages_a_key_and_sees_only_the_public_record(dkim_worl
     body = html.unescape(answer.text)
     assert STAGED_NOTICE in body
     assert _toast_of(answer)["text"] == STAGED_NOTICE
+    assert "ui-notification" not in body.split("data-dkim-staged", 1)[1].split("data-copy-status", 1)[0]
     assert "mail._domainkey.example.org" in body
     assert "v=DKIM1; k=rsa; p=" in body
     assert "signing is active" not in body.lower().replace("signing is not active", "")
@@ -765,6 +766,9 @@ def test_cached_dns_findings_are_warnings_and_a_failed_lookup_is_never_green(
     assert "No SPF record found at example.org" in page
     assert "The DKIM record could not be looked up, so its state is unknown" in page
     assert "Published: v=DMARC1; p=none" in page
+    findings = page.split("data-dns-warnings", 1)[1].split("</section>", 1)[0]
+    assert "ui-notification" not in findings
+    assert "No SPF record found at example.org" in findings
 
 
 def test_an_empty_cache_says_nothing_was_looked_up_and_queries_no_dns(dkim_world: ApiWorld) -> None:
