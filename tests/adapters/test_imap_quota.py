@@ -19,10 +19,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 
 from app.adapters import imap_quota
 from app.adapters.imap_quota import (
@@ -545,38 +541,52 @@ def test_an_unreadable_trust_anchor_fails_closed(tmp_path: Path, server_factory)
     assert "LOGIN" not in server.verbs
 
 
-def test_only_a_self_signed_installed_certificate_replaces_the_system_trust_store(
-    tmp_path: Path, pki: tuple[bytes, bytes], server_factory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cafiles: list[object] = []
-    create = ssl.create_default_context
-
-    def record(*args: object, **kwargs: object) -> ssl.SSLContext:
-        cafiles.append(kwargs.get("cafile"))
-        return create(*args, **kwargs)
-
-    monkeypatch.setattr(imap_quota.ssl, "create_default_context", record)
-    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
-    ca_issued = tmp_path / "ca-issued"
-    make_reader(server, write_credential(tmp_path / "s", pki[0]), list(server.quotas)).read()
-    make_reader(server, write_credential(ca_issued, _ca_issued_chain()), list(server.quotas)).read()
-    assert cafiles == [str(tmp_path / "s" / "fullchain.pem"), None]
-
-
-def _ca_issued_chain() -> bytes:
-    ca_key, leaf_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
-    now = datetime.now(UTC)
-    leaf = (
-        x509.CertificateBuilder()
-        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, HOSTNAME)]))
-        .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")]))
-        .public_key(leaf_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(days=1))
-        .sign(ca_key, hashes.SHA256())
+def _private_ca_reader(
+    tmp_path: Path, private_ca, *, explicit: bool, bundle_preamble: bytes = b""
+) -> tuple[FakeImap, ImapQuotaUsageReader]:
+    pki = private_ca(HOSTNAME)
+    server = FakeImap(pki.leaf + pki.ca, pki.leaf_key, tmp_path, {"a@mail-test.org": b"(STORAGE 1 10)"})
+    master_file = write_credential(tmp_path / "s", pki.leaf + pki.ca)
+    ca_file = tmp_path / "private-ca.pem"
+    ca_file.write_bytes(bundle_preamble + pki.ca)
+    config = ImapQuotaConfig(
+        master_file,
+        "127.0.0.1",
+        server.port,
+        HOSTNAME,
+        timeout=3,
+        tls_dir=master_file.parent,
+        explicit_ca_file=ca_file if explicit else None,
     )
-    return leaf.public_bytes(serialization.Encoding.PEM)
+    return server, ImapQuotaUsageReader(config, lambda: list(server.quotas), lambda: START)
+
+
+@pytest.mark.parametrize("bundle_preamble", [b"", "# Autorité racine privée\n".encode()])
+def test_a_private_ca_chain_is_trusted_through_the_explicit_ca_file(
+    tmp_path: Path, private_ca, bundle_preamble: bytes
+) -> None:
+    server, reader = _private_ca_reader(tmp_path, private_ca, explicit=True, bundle_preamble=bundle_preamble)
+    try:
+        assert reader.read().available is True
+    finally:
+        server.close()
+
+
+def test_a_private_ca_chain_without_an_explicit_ca_file_is_not_trusted(tmp_path: Path, private_ca) -> None:
+    server, reader = _private_ca_reader(tmp_path, private_ca, explicit=False)
+    try:
+        snapshot = reader.read()
+        assert (snapshot.available, snapshot.reason) == (False, imap_quota.REASON_TLS)
+        assert "LOGIN" not in server.verbs
+    finally:
+        server.close()
+
+
+def test_the_explicit_ca_file_comes_from_the_environment() -> None:
+    environ = {"DMS_MANAGER_QUOTA_MASTER_FILE": "/srv/m.json", "DMS_MANAGER_IMAP_CA_FILE": "/srv/ca.pem"}
+    config = config_from_environment(environ)
+    assert config is not None
+    assert config.explicit_ca_file == Path("/srv/ca.pem")
 
 
 def test_certificate_and_hostname_verification_are_mandatory(

@@ -75,16 +75,16 @@ class StaleCache[T]:
 
     def refresh(self) -> T:
         """Read the source now (blocking) and store the result."""
-        self._read()
-        if self._error is not None:
-            raise self._error
-        assert self._value is not None  # noqa: S101 - a stored result holds a value or an error
-        return self._value
+        value, error = self._read()
+        if error is not None:
+            raise error
+        assert value is not None  # noqa: S101 - a stored result holds a value or an error
+        return value
 
     def _background(self) -> None:
         self._read(background=True)
 
-    def _read(self, *, background: bool = False) -> None:
+    def _read(self, *, background: bool = False) -> tuple[T | None, Exception | None]:
         # Loads run one at a time and publish in the order they finish, so the stored result is the last read.
         with self._load_guard:
             value: T | None = None
@@ -103,6 +103,7 @@ class StaleCache[T]:
                 self._stored_at = self._monotonic()
                 if background:
                     self._running = False
+            return value, error
 
 
 class CachedServiceProbe:

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.adapters.net_connect import IMAP4TLS
-from app.adapters.tls_trust import self_signed_anchor
+from app.adapters.tls_trust import trusted_anchor, verifying_context
 from app.startup import parse_port
 
 HOST_ENV = "DMS_MANAGER_DMS_HOST"
@@ -65,13 +65,12 @@ class ImapLoginConfig:
         An explicit CA file wins. Otherwise a self-signed certificate installed by the wizard is trusted as the
         only anchor and checked against the name it carries; any other chain keeps the system CAs.
         """
-        if self.ca_file is not None:
-            return self.ca_file, self.tls_hostname or self.host
-        installed = self_signed_anchor(None if self.tls_dir is None else self.tls_dir / CERTIFICATE_FILE)
-        if installed is None:
-            return None, self.tls_hostname or self.host
+        installed = None if self.tls_dir is None else self.tls_dir / CERTIFICATE_FILE
+        anchor = trusted_anchor(self.ca_file, installed)
+        if anchor is None or anchor == self.ca_file:
+            return anchor, self.tls_hostname or self.host
         name = self.tls_hostname or self._wizard_hostname()
-        return (installed, name) if name else None
+        return (anchor, name) if name else None
 
     def _wizard_hostname(self) -> str:
         if self.managed_dir is None:
@@ -145,7 +144,7 @@ class ImapLoginVerifier:
             if trust is None:
                 return None
             ca_file, tls_hostname = trust
-            context = ssl.create_default_context(cafile=None if ca_file is None else str(ca_file))
+            context = verifying_context(ca_file)
             client = _GuardedImap(self._config, context, tls_hostname)
         except OSError, ssl.SSLError, imaplib.IMAP4.error:
             return None

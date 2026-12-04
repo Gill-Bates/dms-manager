@@ -344,3 +344,13 @@ def test_end_conversation_sends_the_goodbye_and_survives_a_silent_peer() -> None
         net_connect.end_conversation(client, b"QUIT\r\n", wait=0.2)
         assert server.recv(16) == b"QUIT\r\n"
         net_connect.end_conversation(client, b"QUIT\r\n", wait=0.05)
+
+
+def test_race_opens_no_socket_once_the_clock_passed_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[tuple] = []
+    monkeypatch.setattr(net_connect.time, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(net_connect, "_start", lambda info, *_args: started.append(info))
+    trace = net_connect._Trace("host", 1, 0.0)  # noqa: SLF001
+    with pytest.raises(TimeoutError):
+        net_connect._race([("a",), ("b",)], 1.0, None, trace)  # noqa: SLF001
+    assert started == []

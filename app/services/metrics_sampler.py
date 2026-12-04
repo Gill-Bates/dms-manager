@@ -109,16 +109,26 @@ class MetricsSampler:
         readings = self._readings()
         if readings is None:
             return 0
-        with self._db.transaction():
-            for metric in active:
-                source, counter = readings.get(metric.counter, (SOURCE_SIMULATED, None))
-                sample = self._sample(metric.name, bucket, counter, source, restarted=restarted)
-                if self._store is None:
+        samples = [
+            self._sample(metric.name, bucket, *self._reading(readings, metric.counter), restarted=restarted)
+            for metric in active
+        ]
+        if self._store is None:
+            with self._db.transaction():
+                for sample in samples:
                     self._samples.upsert(sample)
-                else:
-                    self._store.append_point(metric.name, TIER_RAW, _point(sample))
+        else:
+            # The store is append-only and not part of any SQLite transaction. A failing append raises before the
+            # change callback and the count; points already appended stay and the next round sees them as its base.
+            for sample in samples:
+                self._store.append_point(sample.metric, TIER_RAW, _point(sample))
         self._options.changed()
         return len(active)
+
+    @staticmethod
+    def _reading(readings: Mapping[str, tuple[str, int | None]], counter: str) -> tuple[int | None, str]:
+        source, value = readings.get(counter, (SOURCE_SIMULATED, None))
+        return value, source
 
     def _readings(self) -> Mapping[str, tuple[str, int | None]] | None:
         """Counter by name as (source, value); a real source reports itself, the simulated one is the fallback."""

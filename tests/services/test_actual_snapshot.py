@@ -28,6 +28,7 @@ class FlakyAdapter:
 
     def __init__(self) -> None:
         self.mode = "ok"
+        self.capabilities_fail = False
 
     def run_operation(self, call: OperationCall) -> OperationResult:
         if self.mode == "raise":
@@ -44,6 +45,8 @@ class FlakyAdapter:
         )
 
     def detect_capabilities(self) -> list:
+        if self.capabilities_fail:
+            raise TimeoutError
         return []
 
 
@@ -139,11 +142,11 @@ def test_failed_capability_reading_keeps_old_values_but_reports_them_stale() -> 
     call = OperationCall(operation="detect-capabilities", parameters={}, role=Role.READ_ONLY)
     _refresh(store, adapter, START)
     assert snapshot_adapter.stale_since(call) is None
-    adapter.detect_capabilities = lambda: (_ for _ in ()).throw(TimeoutError())  # type: ignore[method-assign]
+    adapter.capabilities_fail = True
     _refresh(store, adapter, START + timedelta(minutes=1))
     assert store.current().capabilities == ()
     assert snapshot_adapter.stale_since(call) == START
-    adapter.detect_capabilities = lambda: []  # type: ignore[method-assign]
+    adapter.capabilities_fail = False
     _refresh(store, adapter, START + timedelta(minutes=2))
     assert snapshot_adapter.stale_since(call) is None
 

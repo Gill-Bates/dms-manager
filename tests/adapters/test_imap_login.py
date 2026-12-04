@@ -231,6 +231,23 @@ def test_a_chain_that_is_not_self_signed_keeps_the_system_trust_store(served) ->
     assert _verifier(server.port, tls_dir=tls_dir, managed_dir=managed_dir).login("a@mail-test.org", CREDENTIAL) is None
 
 
+def test_a_private_ca_chain_needs_the_explicit_ca_file(tmp_path: Path, private_ca) -> None:
+    pki = private_ca(WIZARD_NAME)
+    server = _TlsImap(pki.leaf + pki.ca, pki.leaf_key, tmp_path)
+    tls_dir = tmp_path / "tls"
+    tls_dir.mkdir()
+    (tls_dir / "fullchain.pem").write_bytes(pki.leaf + pki.ca)
+    ca_file = tmp_path / "private-ca.pem"
+    ca_file.write_bytes(pki.ca)
+    try:
+        without = _verifier(server.port, tls_hostname=WIZARD_NAME, tls_dir=tls_dir)
+        assert without.login("a@mail-test.org", CREDENTIAL) is None
+        explicit = _verifier(server.port, tls_hostname=WIZARD_NAME, tls_dir=tls_dir, ca_file=ca_file)
+        assert explicit.login("a@mail-test.org", CREDENTIAL) is True
+    finally:
+        server.close()
+
+
 def test_the_directories_come_from_the_environment(tmp_path: Path) -> None:
     config = config_from_environment(
         {HOST_ENV: HOST, TLS_DIR_ENV: str(tmp_path / "t"), MANAGED_DIR_ENV: str(tmp_path / "m"), CA_FILE_ENV: ""}

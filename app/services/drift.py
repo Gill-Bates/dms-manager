@@ -483,9 +483,11 @@ class DriftService:
         def observe() -> _Observation:
             if not text:
                 raise DriftError("reason_required", "Keep_Drift requires a reason")
+            self._refuse_while_applying()
             return self._observe()
 
         def work(observed: _Observation) -> Deviation:
+            self._refuse_while_applying()
             report = self._check(TRIGGER_RECONCILIATION, observed)
             item = next((i for i in report.configuration_drift + report.operational_drift if i.key == key), None)
             if item is None:
@@ -851,6 +853,10 @@ class DriftService:
     def _created_by_setup(self, key: str, mailboxes: frozenset[str]) -> bool:
         definition, placeholders = self._registry.lookup(key)
         return definition.key in {KEY_MAILBOX_EXISTS, KEY_MAILBOX_QUOTA} and placeholders["address"] in mailboxes
+
+    def _refuse_while_applying(self) -> None:
+        if self._runs.running():
+            raise DriftError("apply_running", "no drift is kept while an apply is running")
 
     def _takeover_guard(self, origin: str) -> Record | None:
         latest = self._desired.latest()

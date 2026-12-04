@@ -146,9 +146,13 @@ test("a written value waits for the operator's recreate; the page says so and ne
 	await expect(step.locator("[data-recreate-command]")).toHaveText(RECREATE_COMMAND);
 	await expect(step.locator("[data-working-directory]")).toHaveText("docker/");
 	await expect(step).toContainText("A restart is not enough");
-	// A restart is never named as the way to apply a start setting.
-	await expect(page.locator("#view-body")).not.toContainText(/docker compose restart/i);
-	await expect(page.locator("#view-body")).not.toContainText("Effective");
+	// A restart is named only as what does not apply a start setting; the one command shown is the recreate.
+	await expect(step.locator("code")).toHaveText(["docker/", RECREATE_COMMAND]);
+	await expect(step.locator("[data-operator-note]")).toContainText("A restart (docker compose restart) does not apply start settings.");
+	const restartMentions = await page.locator("#view-body").evaluate((element) => element.textContent.match(/[^.]*docker compose restart[^.]*\./gi) ?? []);
+	for (const sentence of restartMentions) expect(sentence).toMatch(/does not apply/);
+	await expect(page.locator('[data-state-of="adoption"][data-adoption="effective"]')).toHaveCount(0);
+	await expect(page.locator('dd[data-state-of="adoption"]', { hasText: "Effective" })).toHaveCount(0);
 
 	const reported = page.waitForResponse(isPost("report-recreated"));
 	await page.getByRole("button", { name: "I recreated the mail server" }).click();
@@ -158,7 +162,8 @@ test("a written value waits for the operator's recreate; the page says so and ne
 	// A report is a statement of the operator: it changes no state and shows nothing as effective.
 	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", "recreate_pending");
 	await expect(stateOf(page, MESSAGE_LIMIT, "running")).not.toContainText("20480000");
-	await expect(page.locator("#view-body")).not.toContainText("Effective");
+	await expect(page.locator('[data-state-of="adoption"][data-adoption="effective"]')).toHaveCount(0);
+	await expect(page.locator('dd[data-state-of="adoption"]', { hasText: "Effective" })).toHaveCount(0);
 });
 
 test("while a start write runs the page offers no recreate command and no report", async ({ page, context }) => {

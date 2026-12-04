@@ -177,9 +177,25 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
     class Control(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             try:
-                self._control()
+                if urlparse(self.path).path == "/external/start-write":
+                    self._start_write()
+                else:
+                    self._control()
             except (KeyError, ValueError) as error:
                 self._answer(HTTPStatus.BAD_REQUEST, {"error": f"malformed control request: {error!r}"})
+
+        def _start_write(self) -> None:
+            mode = parse_qs(urlparse(self.path).query).get("mode", [""])[-1]
+            if mode not in {"hold", "release"}:
+                self._answer(HTTPStatus.NOT_FOUND, {"error": "unknown control request"})
+                return
+            if mode == "hold":
+                write_gate.clear()
+                vars(adapter)["run_operation"] = gated_run_operation
+            else:
+                write_gate.set()
+                vars(adapter).pop("run_operation", None)
+            self._answer(HTTPStatus.OK, {"start_write": mode})
 
         def _control(self) -> None:
             url = urlparse(self.path)
@@ -225,14 +241,6 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                     prototype.services.snapshot.reset()
                 prototype.services.drift.refresh_snapshot()
                 self._answer(HTTPStatus.OK, {"inventory": query["mode"]})
-            elif url.path == "/external/start-write" and query.get("mode") in {"hold", "release"}:
-                if query["mode"] == "hold":
-                    write_gate.clear()
-                    vars(adapter)["run_operation"] = gated_run_operation
-                else:
-                    write_gate.set()
-                    vars(adapter).pop("run_operation", None)
-                self._answer(HTTPStatus.OK, {"start_write": query["mode"]})
             elif url.path == "/external/audit" and {"actor", "action", "result", "at"} <= query.keys():
                 at = datetime.fromisoformat(query["at"])
                 AuditLog(prototype.services.database, clock=lambda: at).record(

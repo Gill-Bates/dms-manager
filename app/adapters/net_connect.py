@@ -249,6 +249,9 @@ def _race(
         try:
             while winner is None:
                 now = time.monotonic()
+                if deadline is not None and now >= deadline and (candidates or pending):
+                    _log_exhausted(trace, TimeoutError("timed out"))
+                    raise TimeoutError(errno.ETIMEDOUT, "timed out")
                 if candidates and (not pending or now >= next_start):
                     next_start = now + ATTEMPT_DELAY
                     info = candidates.pop(0)
@@ -263,9 +266,6 @@ def _race(
                 if not pending:
                     _log_exhausted(trace, last_error)
                     raise last_error if last_error is not None else OSError(errno.EHOSTUNREACH, "no address")
-                if deadline is not None and now >= deadline:
-                    _log_exhausted(trace, TimeoutError("timed out"))
-                    raise TimeoutError(errno.ETIMEDOUT, "timed out")
                 waits = [t - now for t in (deadline, next_start if candidates else None) if t is not None]
                 for key, _ in selector.select(max(0.0, min(waits)) if waits else None):
                     sock = key.fileobj

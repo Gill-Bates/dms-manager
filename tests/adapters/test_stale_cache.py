@@ -162,3 +162,34 @@ def test_a_failing_service_probe_is_read_again_after_ten_then_twenty_then_thirty
         cache()
         _wait(lambda: not any(t.name == "stale-cache-refresh" for t in threading.enumerate()))
     assert results == [0.0, 10.0, 30.0, 60.0, 90.0]
+
+
+def test_refresh_returns_its_own_result_despite_a_following_failed_background_read() -> None:
+    first_done, second_started = threading.Event(), threading.Event()
+    outcomes: list[object] = ["fresh", TechnicalError("interface_unreachable", "down")]
+    cache = StaleCache(lambda: _next(outcomes), pending=lambda: "pending", ttl=0.0)
+    original = cache._read  # noqa: SLF001
+
+    def read_then_let_another_finish(*, background: bool = False):
+        result = original(background=background)
+        if not background:
+            first_done.set()
+            second_started.wait(2.0)
+        return result
+
+    cache._read = read_then_let_another_finish  # noqa: SLF001
+    result: list[str] = []
+    worker = threading.Thread(target=lambda: result.append(cache.refresh()))
+    worker.start()
+    assert first_done.wait(2.0)
+    assert isinstance(original()[1], TechnicalError)
+    second_started.set()
+    worker.join(2.0)
+    assert result == ["fresh"]
+
+
+def _next(outcomes: list[object]) -> str:
+    outcome = outcomes.pop(0)
+    if isinstance(outcome, Exception):
+        raise outcome
+    return str(outcome)

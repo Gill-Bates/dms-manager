@@ -446,6 +446,60 @@ def test_adopt_is_refused_while_an_apply_is_running(initialized: World) -> None:
     assert caught.value.code == "apply_running"
 
 
+def _start_running_apply(world: World) -> None:
+    world.database.execute(
+        "INSERT INTO change_sets (creator, created_at, updated_at, base_revision, status) "
+        "VALUES ('admin', 'x', 'x', 1, 'applying')"
+    )
+    world.database.execute(
+        "INSERT INTO apply_runs (instance, change_set_id, kind, plan_id, confirmer, state, started_at) "
+        "VALUES ('default', 1, 'apply', 'p', 'admin', 'running', 'x')"
+    )
+
+
+def _assert_keep_refused_without_decision(world: World, code: str) -> None:
+    assert world.database.query_all("SELECT * FROM drift_decisions") == []
+    results = world.database.query_all("SELECT result FROM audit_log WHERE action = 'drift.keep'")
+    assert [row["result"] for row in results] == [f"rejected: {code}"]
+
+
+def test_keep_drift_is_refused_while_an_apply_is_running_before_dms_is_read(initialized: World) -> None:
+    initialized.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = EXTERNAL_QUOTA
+    _start_running_apply(initialized)
+
+    with pytest.raises(DriftError) as caught:
+        initialized.drift.keep_drift(ADMIN, QUOTA_ANNA, "hosting team")
+
+    assert caught.value.code == "apply_running"
+    _assert_keep_refused_without_decision(initialized, "apply_running")
+
+
+def test_keep_drift_is_refused_when_an_apply_starts_during_the_dms_read() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = EXTERNAL_QUOTA
+    adapter.gate = "list-mailboxes"
+    outcome: dict[str, str] = {}
+
+    def keep() -> None:
+        try:
+            prepared.drift.keep_drift(ADMIN, QUOTA_ANNA, "hosting team")
+        except DriftError as error:
+            outcome["code"] = error.code
+
+    thread = threading.Thread(target=keep, daemon=True)
+    thread.start()
+    assert adapter.entered.wait(10)
+    _start_running_apply(prepared)
+    adapter.release.set()
+    thread.join(10)
+
+    assert not thread.is_alive()
+    assert outcome == {"code": "apply_running"}
+    _assert_keep_refused_without_decision(prepared, "apply_running")
+
+
 def test_keep_drift_stores_reason_and_actor_and_keeps_showing_the_deviation(initialized: World) -> None:
     initialized.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = EXTERNAL_QUOTA
 

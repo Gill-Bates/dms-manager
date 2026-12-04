@@ -27,9 +27,9 @@ from pathlib import Path
 
 from app.adapters.base import DmsAdapter, OperationCall
 from app.adapters.contract import OperationStatus, Role
-from app.adapters.imap_login import DEFAULT_PORT
+from app.adapters.imap_login import CA_FILE_ENV, DEFAULT_PORT
 from app.adapters.net_connect import create_connection
-from app.adapters.tls_trust import self_signed_anchor
+from app.adapters.tls_trust import trusted_anchor, verifying_context
 from app.adapters.version_declaration import HOST_ENV
 from app.logging_throttle import EscalatingLog
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
@@ -93,6 +93,7 @@ class ImapQuotaConfig:
     cache_seconds: float = CACHE_SECONDS
     tls_dir: Path | None = None
     managed_dir: Path | None = None
+    explicit_ca_file: Path | None = None
 
     @property
     def ca_file(self) -> Path | None:
@@ -131,6 +132,7 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapQuotaConfig | Non
         environ.get(TLS_HOSTNAME_ENV, "").strip(),
         tls_dir=_optional_path(environ.get(TLS_DIR_ENV, "")),
         managed_dir=_optional_path(environ.get(MANAGED_DIR_ENV, "")),
+        explicit_ca_file=_optional_path(environ.get(CA_FILE_ENV, "")),
     )
 
 
@@ -311,9 +313,8 @@ class ImapQuotaUsageReader:
             return _unavailable(now, REASON_TLS)
 
     def _tls_context(self) -> ssl.SSLContext:
-        """Verification and host name checks stay on; only a self-signed installed certificate replaces system CAs."""
-        anchor = self_signed_anchor(self._config.ca_file)
-        context = ssl.create_default_context(cafile=None if anchor is None else str(anchor))
+        """Certificate and host name checks stay on; an explicit or self-signed anchor replaces the system CAs."""
+        context = verifying_context(trusted_anchor(self._config.explicit_ca_file, self._config.ca_file))
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         return context
 
