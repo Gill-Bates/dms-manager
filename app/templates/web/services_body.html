@@ -1,5 +1,4 @@
 {% import "components/ui.html" as ui %}
-{% set source_labels = {"never_set": "Not set", "explicit_default": "Set to the default", "user_override": "Changed from the default", "profile_fixed": "Fixed by the setup"} %}
 {% set access_labels = {"changeable": "Changeable", "fixed": "Fixed", "unsupported": "Not supported"} %}
 {% set adoption_labels = {"recreate_pending": "Waiting for the mail server to be recreated", "applied_unverified": "Applied, not verifiable", "effective": "Running"} %}
 <div id="view-body" class="view-body">
@@ -10,7 +9,7 @@
   {% elif not entries %}
   <div class="empty-state">No service switches can be shown for your role.</div>
   {% else %}
-  {% call ui.grid(["Service", "Description", "Default", "Written", "Running", "Value source", "Access"], "Service switches") %}
+  {% call ui.grid(["Service", "Description", "Default", "Written", "Running", "Access"], "Service switches") %}
     {% for item in entries %}
     <tr>
       <th scope="row" class="u-nowrap">{{ item.name|e }}{% if item.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</th>
@@ -22,9 +21,8 @@
         {% if item.adoption %}<br><small class="text-muted">{{ adoption_labels.get(item.adoption.value, "")|e }}</small>{% endif %}
       </td>
       <td class="u-nowrap">{{ ui.service_state(service_states.get(item.name)) }}</td>
-      <td class="u-keep-words">{% if item.value_source %}{{ source_labels.get(item.value_source.value, "")|e }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</td>
       <td class="u-keep-words">
-        {{ access_labels.get(item.access.value, "")|e }}
+        {% if item.access.value == "fixed" and not item.reason %}Fixed by the setup{% else %}{{ access_labels.get(item.access.value, "")|e }}{% endif %}
         {% if item.access.value == "changeable" and access.stage %}<br><a href="/ui/antispam">Change on Anti-Spam</a>{% endif %}
         {% if item.reason %}<br><small class="text-muted">{{ item.reason|e }}</small>{% endif %}
       </td>

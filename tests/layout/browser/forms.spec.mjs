@@ -268,3 +268,34 @@ test("fields for a current or confirming password get no copy and no generate bu
 	expect(await current.count()).toBeGreaterThan(0);
 	await expect(page.locator('.ui-input-group:has(input[autocomplete="current-password"])')).toHaveCount(0);
 });
+const CHEVRON_MIN_EDGE_PX = 10;
+const CHEVRON_MIN_PADDING_PX = 32;
+test("a single-value select draws its chevron clear of the right edge and keeps its text out from under it", async ({ page }) => {
+	const targets = [["/ui/logs", "#log-event"], ["/ui/logs", "#log-range"], ["/ui/administration", "#user-role"]];
+	for (const width of [1280, 375]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const [href, selector] of targets) {
+			await page.goto(href);
+			const measured = await page.locator(selector).evaluate((select) => {
+				const style = getComputedStyle(select);
+				// Computed background-position-x is a list such as "calc(100% - 28px), calc(100% - 12px)".
+				const edges = style.backgroundPositionX.split(",").map((part) => Number(/-\s*([\d.]+)px/.exec(part)?.[1]));
+				return {
+					appearance: style.appearance,
+					padding: Number.parseFloat(style.paddingRight),
+					nearestEdge: Math.min(...edges),
+					layers: edges.length,
+					repeat: style.backgroundRepeat,
+					overflow: select.scrollWidth - select.clientWidth,
+				};
+			});
+			const label = `${width}px ${selector}`;
+			expect(measured.appearance, `${label}: native arrow replaced`).toBe("none");
+			expect(measured.layers, `${label}: chevron drawn`).toBe(2);
+			expect(measured.nearestEdge, `${label}: chevron distance from the edge`).toBeGreaterThanOrEqual(CHEVRON_MIN_EDGE_PX);
+			expect(measured.padding, `${label}: text clears the chevron`).toBeGreaterThanOrEqual(CHEVRON_MIN_PADDING_PX);
+			expect(measured.repeat, `${label}: no repeat`).toBe("no-repeat, no-repeat");
+			expect(measured.overflow, `${label}: no clipping`).toBeLessThanOrEqual(0);
+		}
+	}
+});

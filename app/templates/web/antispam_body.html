@@ -42,7 +42,7 @@
 
   {% set antispam_tabs = [("antispam-filtering", "Filtering", "filter_alt"), ("antispam-learning", "Learning", "school")] %}
   {% if rspamd_state != "inactive" %}
-  {% set antispam_tabs = [("antispam-statistics", "Statistics", "query_stats")] + antispam_tabs %}
+  {% set antispam_tabs = [("antispam-statistics", "Statistics", "query_stats")] + antispam_tabs + [("antispam-rules", "Rules", "rule")] %}
   {% endif %}
   {{ ui.tabs("antispam-tabs", "Anti-Spam topics", antispam_tabs) }}
   <div class="tab-content ui-tab-content">
@@ -62,10 +62,6 @@
 
   {% call ui.tab_panel("antispam-filtering", active=(rspamd_state == "inactive")) %}
   {{ setting_area(ui, "filtering", "Filtering settings", areas.filtering, access) }}
-  {% if rspamd_state != "inactive" %}
-    {{ ui.unsupported("Allow lists, block lists and scores", "Not supported by the current DMS Manager adapter.", "unsupported") }}
-    {% if filter_problem %}{{ ui.unsupported("Filter rules", filter_problem.reason, filter_problem.state) }}{% endif %}
-  {% endif %}
   {% endcall %}
 
   {% call ui.tab_panel("antispam-learning") %}
@@ -74,5 +70,11 @@
     <p class="text-muted">Manual Bayes training is not available in DMS Manager.</p>
   {% endif %}
   {% endcall %}
+  {% if rspamd_state != "inactive" %}
+  {% call ui.tab_panel("antispam-rules") %}
+    {{ ui.unsupported("Allow lists, block lists and scores", "Not supported by the current DMS Manager adapter.", "unsupported") }}
+    {% if filter_problem %}{{ ui.unsupported("Filter rules", filter_problem.reason, filter_problem.state) }}{% endif %}
+  {% endcall %}
+  {% endif %}
   </div>
 </div>

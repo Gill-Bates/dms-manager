@@ -36,6 +36,7 @@ from app.schemas.capabilities import Capability
 from app.services.dms_views import LOG_CATEGORIES
 from app.services.drift import TRIGGER_VIEW
 from app.services.quota_demo import DemoQuotaUsage
+from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
 
 LOOPBACK = "127.0.0.1"
 PARTIAL_SOURCES = (
@@ -108,6 +109,20 @@ GATED_OPERATION = "write-start-settings"
 GATE_TIMEOUT_SECONDS = 30
 
 
+class HeldQuotaUsage:
+    """Demo quota data whose first read stays pending, row by row, until the event is set."""
+
+    def __init__(self, released: threading.Event) -> None:
+        self._released = released
+
+    def read(self) -> QuotaUsageSnapshot:
+        demo = DemoQuotaUsage().read()
+        if self._released.is_set():
+            return demo
+        rows = tuple(MailboxQuotaUsage(box.address, None, None, "pending") for box in demo.mailboxes)
+        return QuotaUsageSnapshot(demo.observed_at, rows, available=True, reason=None, pending=True)
+
+
 def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
     adapter = prototype.services.adapter
     assert isinstance(adapter, SimulatedDmsAdapter)
@@ -140,6 +155,9 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
             write_gate.wait(GATE_TIMEOUT_SECONDS)
         return readable_run_operation(call)
 
+    held = threading.Event()
+    held.set()
+
     def take_baseline() -> None:
         """Remember database and simulated adapter as they are now; the next reset returns to this state."""
         target = Path(snapshot_dir.name) / f"baseline-{next(snapshots)}.db"
@@ -153,6 +171,7 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
 
     def restore_baseline() -> None:
         write_gate.set()
+        held.set()
         prototype.services.database.replace_contents(baseline["database"])  # type: ignore[arg-type]
         adapter.state.__dict__.update(copy.deepcopy(baseline["state"]))  # type: ignore[arg-type]
         for capability, availability in baseline["capabilities"].items():  # type: ignore[attr-defined]
@@ -177,12 +196,27 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
     class Control(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             try:
-                if urlparse(self.path).path == "/external/start-write":
+                path = urlparse(self.path).path
+                if path == "/external/start-write":
                     self._start_write()
+                elif path == "/external/quota-read":
+                    self._quota_read()
                 else:
                     self._control()
             except (KeyError, ValueError) as error:
                 self._answer(HTTPStatus.BAD_REQUEST, {"error": f"malformed control request: {error!r}"})
+
+        def _quota_read(self) -> None:
+            mode = parse_qs(urlparse(self.path).query).get("mode", [""])[-1]
+            if mode not in {"pending", "ready"}:
+                self._answer(HTTPStatus.NOT_FOUND, {"error": "unknown control request"})
+                return
+            if mode == "pending":
+                held.clear()
+                prototype.services.dashboard.use_quota_usage(HeldQuotaUsage(held))
+            else:
+                held.set()
+            self._answer(HTTPStatus.OK, {"quota_read": mode})
 
         def _start_write(self) -> None:
             mode = parse_qs(urlparse(self.path).query).get("mode", [""])[-1]

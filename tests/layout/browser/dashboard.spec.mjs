@@ -143,7 +143,8 @@ test.describe("Operator overview", () => {
 		}
 		await expect(page.locator("article[data-tile]:visible")).toHaveCount(0);
 		await expect(page.locator("#dashboard-overview canvas, #dashboard-overview table")).toHaveCount(0);
-		await expect(page.locator('#card-mailboxes a[href="/ui/mailboxes"]')).toBeVisible();
+		// The demo quota snapshot has a mailbox near its limit, so the tile opens the quota section.
+		await expect(page.locator('#card-mailboxes a[href="/ui/mailboxes#quota"]')).toBeVisible();
 		await expect(page.locator("#dashboard-overview .ui-status-success, #dashboard-overview .ui-status-danger")).toHaveCount(0);
 		await expect(page.locator("main")).not.toContainText(/Available\b/);
 		await expect(page.locator("main")).not.toContainText(/read-only|readonly/i);

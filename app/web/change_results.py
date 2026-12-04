@@ -73,6 +73,7 @@ class HistoryRow:
 
     change_set: ChangeSetView
     titles: tuple[str, ...]
+    history: ApplyHistory | None = None
 
 
 def _settled_state(statuses: set[str]) -> str:
@@ -118,6 +119,11 @@ def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
         steps_total=len(history.steps),
         all_verified=bool(operations) and all(item.status == "verified" for item in operations),
     )
+
+
+def is_verified_success(run: SetResult) -> bool:
+    """A finished apply whose every change was read back from the mail server; it needs no result box."""
+    return run.change_set.status == STATUS_SUCCEEDED and run.all_verified
 
 
 def shown_results(finished: Sequence[ChangeSetView]) -> list[ChangeSetView]:

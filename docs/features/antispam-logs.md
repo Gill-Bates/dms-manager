@@ -1,6 +1,6 @@
 # Anti-Spam and logs
 ## Anti-Spam
-The *Anti-Spam* page shows the Rspamd statistics and stages the spam settings and two service switches.
+The *Anti-Spam* page has the tabs *Statistics*, *Filtering*, *Learning* and *Rules*. It shows the Rspamd statistics and stages the spam settings and two service switches.
 
 On the *Filtering* and *Learning* tabs the settings are tiles in two columns (one column on a narrow screen). Switch the tiles you want to change and select *Stage changes* once at the end of the tab: all changed settings are staged together, and settings you did not touch are left alone. If nothing changed, nothing is staged.
 | Setting | Meaning |
@@ -16,7 +16,7 @@ All four are start settings: you recreate the mail server container after the ap
 The two spam settings need the Rspamd service and are refused while it is disabled. The other service switches and the
 DKIM signing engine are not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
-Training a message as spam or ham and filter rules are not supported: the API answers HTTP 501 `not_supported`.
+The *Rules* tab shows *Allow lists, block lists and scores* and *Filter rules* with the status *Not supported*; it has no controls. Training a message as spam or ham and filter rules are not supported: the API answers HTTP 501 `not_supported`.
 ## Logs
 The *Logs* page shows the DMS log events in the categories SMTP, IMAP, Spam and Security, newest first. It reads the
 log directory described in [Mail log access](dashboard-metrics.md#mail-log-access).

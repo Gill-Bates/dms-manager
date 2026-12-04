@@ -9,6 +9,14 @@
   "conflicted": "Changes not applied",
   "awaiting_external_apply": "Saved, not effective yet"
 } %}
+{% macro technical_details(history, result) %}
+      <dl class="key-value">
+        <dt>Journal</dt><dd class="u-mono">{{ history.journal_id or "not created yet" }}</dd>
+        <dt>Run</dt><dd>{{ history.run_state or "No run" }}{% if history.started_at %}, started {{ history.started_at|local_time }}{% endif %}{% if history.finished_at %}, finished {{ history.finished_at|local_time }}{% endif %}</dd>
+        {% if result %}<dt>Result</dt><dd>{{ result|ui_text }}</dd>{% endif %}
+      </dl>
+      {% if history.plan %}{{ cart.plan_table(history.plan) }}{% endif %}
+{% endmacro %}
 <div id="changes-results" class="view-body" hx-get="/ui/changes/results" hx-trigger="dms-apply-progress from:body, dms-changes-pending from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
   {% if results %}
   {% for entry in results.entries %}
@@ -84,12 +92,7 @@
     {% if run.history.journal_id or change_set.result %}
     <details class="ui-disclosure">
       <summary>Technical details</summary>
-      <dl class="key-value">
-        <dt>Journal</dt><dd class="u-mono">{{ run.history.journal_id or "not created yet" }}</dd>
-        <dt>Run</dt><dd>{{ run.history.run_state or "No run" }}{% if run.history.started_at %}, started {{ run.history.started_at|local_time }}{% endif %}{% if run.history.finished_at %}, finished {{ run.history.finished_at|local_time }}{% endif %}</dd>
-        {% if change_set.result %}<dt>Result</dt><dd>{{ change_set.result|ui_text }}</dd>{% endif %}
-      </dl>
-      {% if run.history.plan %}{{ cart.plan_table(run.history.plan) }}{% endif %}
+      {{ technical_details(run.history, change_set.result) }}
     </details>
     {% endif %}
   </section>
@@ -103,7 +106,8 @@
       <tr>
         <td>{{ row.change_set.updated_at|local_time }}</td>
         <td>{{ row.change_set.creator }}</td>
-        <td class="ui-cell-fill"><details class="ui-disclosure"><summary>{{ row.titles|length }} change{{ "" if row.titles|length == 1 else "s" }}</summary><ul class="list-unstyled">{% for title in row.titles %}<li>{{ title }}</li>{% endfor %}</ul></details></td>
+        <td class="ui-cell-fill"><details class="ui-disclosure"><summary>{{ row.titles|length }} change{{ "" if row.titles|length == 1 else "s" }}</summary><ul class="list-unstyled">{% for title in row.titles %}<li>{{ title }}</li>{% endfor %}</ul>
+          {% if row.history %}{{ technical_details(row.history, row.change_set.result) }}{% endif %}</details></td>
         <td>{{ ui.status_badge(row.change_set.status) }}</td>
       </tr>
       {% endfor %}

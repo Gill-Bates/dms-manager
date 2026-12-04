@@ -16,7 +16,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import Any
 
@@ -46,8 +46,10 @@ from app.settings.registry import KEY_DOMAIN_EXISTS, KEY_MAILBOX_EXISTS, Unknown
 from app.web.change_results import (
     FINISHED_STATUSES,
     FINISHED_WINDOW,
+    HistoryRow,
     compact_history,
     describe_run,
+    is_verified_success,
     shown_results,
 )
 from app.web.change_text import Operation, edit_url, format_value, group_changes, subject_title
@@ -363,6 +365,13 @@ def _result_entry(ctx: Ctx, change_set: ChangeSetView) -> dict[str, Any]:
     }
 
 
+def _history_with_details(ctx: Ctx, row: HistoryRow) -> HistoryRow:
+    """A succeeded run carries its journal read, so its technical details open from the history row."""
+    if row.change_set.status != STATUS_SUCCEEDED or not row.change_set.journal_id:
+        return row
+    return replace(row, history=ctx.services.engine.history_of(ctx.actor, row.change_set.id))
+
+
 def _results_context(ctx: Ctx) -> dict[str, Any]:
     """Applies in progress, changes waiting for the external apply, failures that need an answer, and the history.
 
@@ -375,15 +384,28 @@ def _results_context(ctx: Ctx) -> dict[str, Any]:
     running = staging.list_change_sets(ctx.actor, (STATUS_APPLYING, STATUS_AWAITING_EXTERNAL))
     finished = staging.list_change_sets(ctx.actor, FINISHED_STATUSES, newest=FINISHED_WINDOW)
     shown = shown_results(finished)
-    history = compact_history(finished, shown)
     entries = [_result_entry(ctx, change_set) for change_set in (*running, *shown)]
+    # A fully verified apply gets no result box; its details stay reachable through the recent changes row.
+    entries = [entry for entry in entries if not is_verified_success(entry["run"])]
+    shown = [item for item in shown if item.id in {entry["run"].change_set.id for entry in entries}]
+    history = [_history_with_details(ctx, row) for row in compact_history(finished, shown)]
     return {"results": {"entries": entries, "history": history} if entries or history else None}
 
 
-def _apply_notice(outcome: ApplyOutcome) -> Notice:
+def _applied_text(ctx: Ctx, outcome: ApplyOutcome) -> str:
+    """A fully verified apply says so in one short sentence; anything else points at the result below."""
+    change_set = ctx.services.staging.get_change_set(ctx.actor, outcome.change_set_id)
+    run = describe_run(change_set, ctx.services.engine.history_of(ctx.actor, outcome.change_set_id))
+    if is_verified_success(run):
+        count = len(run.operations)
+        return f"{count} change{'' if count == 1 else 's'} applied and verified."
+    return "The changes were applied. The result of each change is shown below."
+
+
+def _apply_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
     """The one sentence after a confirmed apply; the results below carry the detail."""
     texts = {
-        STATUS_SUCCEEDED: ("success", "The changes were applied. The result of each change is shown below."),
+        STATUS_SUCCEEDED: ("success", _applied_text(ctx, outcome) if outcome.status == STATUS_SUCCEEDED else ""),
         STATUS_AWAITING_EXTERNAL: (
             "warning",
             ("The changes are saved and exported, but they are not effective yet. " + RECREATE_ELSEWHERE),
@@ -409,7 +431,7 @@ def _external_notice(ctx: Ctx, change_set_id: int, outcome: ApplyOutcome) -> Not
             "success", "Verification", "The running configuration matches the export. The changes are effective."
         )
     if outcome.status != STATUS_AWAITING_EXTERNAL:
-        return _apply_notice(outcome)
+        return _apply_notice(ctx, outcome)
     parts = ["Not effective yet."]
     if outcome.message:
         parts.append(outcome.message[:1].upper() + outcome.message[1:] + ".")
@@ -552,7 +574,7 @@ def prepare(change_set_id: int, ctx: Ctx) -> HTMLResponse:
     notice = _run(work, "Review")
     if result.get("applying"):
         if "outcome" in result:
-            notice = _apply_notice(result["outcome"])
+            notice = _apply_notice(ctx, result["outcome"])
         answer = _body(ctx, notice)
         # The click targeted the review part; an apply answers like the confirmation, with the whole body.
         answer.headers["HX-Retarget"] = "#view-body"
@@ -581,7 +603,7 @@ def confirm(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     notice = _run(work, "Apply")
     if "outcome" in result:
-        notice = _apply_notice(result["outcome"])
+        notice = _apply_notice(ctx, result["outcome"])
     return _body(ctx, notice)
 
 

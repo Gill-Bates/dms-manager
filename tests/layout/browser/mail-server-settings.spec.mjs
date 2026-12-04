@@ -274,6 +274,8 @@ test("size limits travel as decimal text: the maximum is kept exactly and nothin
 		expect(answered.status()).toBe(422);
 		expect(await answered.headerValue("x-error-code")).toBe("invalid_value");
 		await expect(page.locator("[data-toast-alert] .ui-notification-error")).toBeVisible();
+		// The refused text stays in the field; a fresh page keeps it out of the next submit of the same area.
+		await visit(page, PAGE);
 	});
 	await test.step("the maximum is staged and shown digit for digit", async () => {
 		const sent = page.waitForRequest(isAreaRequest);
@@ -362,7 +364,7 @@ const areaBoxes = (page) => page.locator(".mail-server-group").evaluateAll((grou
 	const grid = group.querySelector(".tile-grid");
 	return {
 		forms: group.querySelectorAll("form.settings-area").length,
-		buttons: [...group.querySelectorAll("button")].filter((button) => button.textContent.trim() === "Stage changes").map(measure),
+		buttons: [...group.querySelectorAll("button")].filter((button) => button.textContent.trim().endsWith("Stage changes")).map(measure),
 		tiles: grid ? [...grid.children].map(measure) : [],
 		grid: grid ? measure(grid) : null,
 	};

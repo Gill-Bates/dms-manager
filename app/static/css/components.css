@@ -234,6 +234,46 @@
   font-size: var(--font-size-body);
 }
 
+/* Single-value select: the native arrow is replaced by a chevron of two gradient strokes in a token colour (no image request, CSP-neutral). */
+.ui-select {
+  --select-chevron-color: var(--color-text-muted);
+  --select-chevron-inset: 0.75rem;
+  --select-chevron-size: 1rem;
+}
+
+.ui-select:not([multiple]):not([size]:not([size="1"])) {
+  padding-inline-end: calc(var(--select-chevron-inset) + var(--select-chevron-size) + var(--space-2));
+  -webkit-appearance: none;
+  appearance: none;
+  background-image:
+    linear-gradient(to top right, transparent calc(50% - 1px), var(--select-chevron-color) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)),
+    linear-gradient(to top left, transparent calc(50% - 1px), var(--select-chevron-color) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px));
+  background-position:
+    right calc(var(--select-chevron-inset) + var(--select-chevron-size) / 2) center,
+    right var(--select-chevron-inset) center;
+  background-repeat: no-repeat;
+  background-size: calc(var(--select-chevron-size) / 2) calc(var(--select-chevron-size) / 2);
+}
+
+.ui-select:not([multiple]):not([size]:not([size="1"])):dir(rtl) {
+  background-position:
+    left var(--select-chevron-inset) center,
+    left calc(var(--select-chevron-inset) + var(--select-chevron-size) / 2) center;
+}
+
+.ui-select:disabled {
+  --select-chevron-color: var(--color-disabled-fg);
+}
+
+@media (forced-colors: active) {
+  .ui-select:not([multiple]):not([size]:not([size="1"])) {
+    padding-inline-end: var(--space-3);
+    -webkit-appearance: auto;
+    appearance: auto;
+    background-image: none;
+  }
+}
+
 .ui-input-compact {
   min-height: var(--control-height-compact);
   padding-block: var(--space-1);

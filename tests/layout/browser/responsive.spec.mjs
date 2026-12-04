@@ -439,6 +439,7 @@ test("the services table breaks no word and keeps the Default cell on one line a
 	await page.goto("/ui/system/services");
 	const table = page.locator("main .ui-table");
 	await expect(table.locator("tbody tr").first()).toBeVisible();
+	await expect(table.locator("thead th")).toHaveText(["Service", "Description", "Default", "Written", "Running", "Access"]);
 	const measured = await table.evaluate((element) => {
 		const cells = [...element.querySelectorAll("tbody th, tbody td")];
 		const brokenWords = [];

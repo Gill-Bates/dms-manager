@@ -50,7 +50,7 @@
   {% endif %}
   {% if row.can_reset %}
   {#- A plain button, not a form: the tile sits inside its area form, and a nested form is invalid. -#}
-  <div class="button-row">{{ ui.button("Reset to DMS default", kind="default", icon="restart_alt", id="reset-" ~ dom, hx_post=base_url ~ "/reset", hx_vals='{"key": "' ~ row.key ~ '"}', hx_target="#view-body", hx_swap="outerHTML", aria_describedby=dom ~ "-title") }}</div>
+  <div class="button-row">{{ ui.button("Reset to DMS default", kind="default", icon="restart_alt", id="reset-" ~ dom, hx_post=base_url ~ "/reset", hx_vals='{"key": "' ~ row.key ~ '"}', hx_target="#view-body", hx_swap="outerHTML", hx_disabled_elt="this", aria_describedby=dom ~ "-title") }}</div>
   {% endif %}
 </section>
 {% endmacro %}

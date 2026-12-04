@@ -19,6 +19,7 @@ from app.services.dashboard import (
     SERVICE_STATUS_MAX_AGE,
     TileView,
     service_status_value,
+    settle_tile,
     traffic_total,
 )
 from app.services.dashboard_overview import (
@@ -29,6 +30,7 @@ from app.services.dashboard_overview import (
     build_overview,
 )
 from app.services.metrics import Delta
+from app.services.read_state import REFRESH_LIMIT
 from app.services.readiness import ReadinessFacts, assess
 from app.services.tiles import TILES, TileState
 
@@ -605,3 +607,20 @@ def test_a_missing_outbound_count_is_a_traffic_gap():
         tiles_of(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(12, None)
     )
     assert any(gap.code == "traffic" for gap in overview.gaps)
+
+
+def test_a_pending_quota_read_is_analyzing_and_a_settled_one_is_never_claimed_complete():
+    rows = [{"address": "a", "level": "unknown"}]
+    pending = replace(tile("quota-usage", {"rows": rows}), pending=True)
+    overview = build_overview(
+        tiles_of(**{"quota-usage": pending}), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT)
+    )
+    mailboxes = card(overview, "mailboxes")
+    assert figures(mailboxes)["Quota monitoring"] == "Analyzing"
+    assert mailboxes.status == "analyzing"
+    settled = settle_tile(pending, REFRESH_LIMIT)
+    assert not settled.pending
+    overview = build_overview(
+        tiles_of(**{"quota-usage": settled}), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT)
+    )
+    assert figures(card(overview, "mailboxes"))["Quota monitoring"] != "Analyzing"

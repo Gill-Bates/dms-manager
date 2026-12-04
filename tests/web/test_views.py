@@ -69,6 +69,7 @@ def world() -> ApiWorld:
 PAGE_ACCEPT = {"Accept": "text/html,application/xhtml+xml"}
 EXPECTED_ENRICHED_ADDRESSES = 3
 EXPECTED_GEOIP_DATABASES = 2
+EXPECTED_UNSUPPORTED_RULE_PANELS = 2
 GEOIP_DOWNLOAD_HOST = "github.com"
 GOOGLE_ASN = 15169
 
@@ -472,8 +473,27 @@ def test_the_antispam_chart_asks_only_for_ranges_the_timeseries_api_serves(world
 def test_antispam_lists_unsupported_functions_with_reason(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "active"
     page = Browser(world).get("/ui/antispam").text
-    assert "Filter rules" in page
-    assert "Not supported by the current DMS Manager adapter." in page
+    assert 'id="antispam-rules-tab"' in page
+    assert 'id="antispam-rules-pane"' in page
+    rules = re.search(r'<section[^>]*id="antispam-rules-pane".*?</section>\s*(?=</div>)', page, re.DOTALL)
+    assert rules is not None
+    panel = rules.group(0)
+    assert panel.count("unsupported-panel") == EXPECTED_UNSUPPORTED_RULE_PANELS
+    assert 'aria-label="Allow lists, block lists and scores"' in panel
+    assert 'aria-label="Filter rules"' in panel
+    assert "Not supported by the current DMS Manager adapter." in panel
+    assert "Filter rules: no integration path has been verified" in panel
+    assert panel.count("ui-status-neutral") == EXPECTED_UNSUPPORTED_RULE_PANELS
+    assert "Not supported" in panel
+    assert "unsupported-panel" not in page.replace(panel, "")
+
+
+def test_antispam_rules_tab_is_absent_when_rspamd_is_disabled(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "inactive"
+    world.refresh()
+    page = Browser(world).get("/ui/antispam").text
+    assert "antispam-rules" not in page
+    assert 'aria-label="Filter rules"' not in page
 
 
 def test_antispam_setting_is_staged_with_the_learning_warning(world: ApiWorld) -> None:
@@ -607,8 +627,9 @@ def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_
     assert ">Preview<" not in page
     rspamd = _service_row(page, "rspamd")
     assert "Spam filter" in rspamd and "Desired state" not in rspamd
-    assert rspamd.count("Fixed by the setup") <= 1 and "The setup fixes this service" not in rspamd
-    assert rspamd.endswith("Fixed </td> </tr>")
+    assert rspamd.count("Fixed by the setup") == 1 and "The setup fixes this service" not in rspamd
+    assert "Value source" not in page and "Set to the default" not in page
+    assert rspamd.endswith("Fixed by the setup </td> </tr>")
     assert "Not supported" in _service_row(page, "pop3")
     assert "Compose does not publish its ports" in _service_row(page, "pop3")
     assert "Changeable" in _service_row(page, "clamav")
