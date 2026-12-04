@@ -39,7 +39,7 @@
 {% macro analyzing_icon() -%}
   {% autoescape true %}
   {% set label = STATUS_VOCABULARY["analyzing"][1] %}
-  <span class="ui-status ui-status-info ui-status-analyzing ui-status-icon-only" role="img" aria-label="{{ label|e }}" title="{{ label|e }}"><span class="material-icons ui-status-icon" aria-hidden="true">{{ PENDING_ICON }}</span></span>
+  <span class="ui-status ui-status-info ui-status-analyzing ui-status-compact" role="img" aria-label="{{ label|e }}" title="{{ label|e }}"><span class="material-icons ui-status-icon" aria-hidden="true">{{ PENDING_ICON }}</span></span>
   {% endautoescape %}{%- endmacro %}
 
 {# A category or kind chip (log category, hint kind). Never a state word: states go through status_badge. #}

@@ -203,12 +203,25 @@ test("a new-password field is one joined row: input, Copy, Show/Hide, Generate",
 	const OVERLAP_TOLERANCE_PX = 1.5;
 	for (const width of [1280, 375]) {
 		await page.setViewportSize({ width, height: 900 });
-		const field = await input.boundingBox();
-		let previousEnd = field.x + field.width;
 		for (const button of buttons) {
 			await expect(button).toBeVisible();
-			const box = await button.boundingBox();
-			expect(Math.abs((box.y + box.height / 2) - (field.y + field.height / 2)), `${width}px: same row`).toBeLessThanOrEqual(VERTICAL_TOLERANCE_PX);
+		}
+		// One synchronous read of all rectangles, polled until the dialog's opening animation has settled.
+		const rects = () => page.evaluate(([inputId, ...names]) => {
+			const read = (element) => {
+				const { x, y, width, height } = element.getBoundingClientRect();
+				return { x, y, width, height };
+			};
+			const group = document.getElementById(inputId);
+			return [read(group), ...names.map((name) => read(document.querySelector(`[aria-label="${name}"]`)))];
+		}, ["domain-postmaster-password", "Copy to clipboard", "Show password", "Generate password"]);
+		await expect.poll(async () => {
+			const [field, ...boxes] = await rects();
+			return Math.max(...boxes.map((box) => Math.abs((box.y + box.height / 2) - (field.y + field.height / 2))));
+		}, { message: `${width}px: same row` }).toBeLessThanOrEqual(VERTICAL_TOLERANCE_PX);
+		const [field, ...boxes] = await rects();
+		let previousEnd = field.x + field.width;
+		for (const box of boxes) {
 			expect(Math.abs(box.height - field.height), `${width}px: same height`).toBeLessThanOrEqual(VERTICAL_TOLERANCE_PX);
 			expect(box.x, `${width}px: in order, joined`).toBeGreaterThanOrEqual(previousEnd - OVERLAP_TOLERANCE_PX);
 			expect(box.x, `${width}px: no gap`).toBeLessThanOrEqual(previousEnd + OVERLAP_TOLERANCE_PX);

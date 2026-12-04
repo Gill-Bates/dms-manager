@@ -266,7 +266,7 @@ def _current(definition: Any, row: Row) -> Any:
         return row.control_value is True
     try:
         return _typed(definition, "" if row.control_value is None else str(row.control_value))
-    except (StagingError, ValueError):
+    except StagingError, ValueError:
         return None
 
 

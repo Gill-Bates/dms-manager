@@ -10,13 +10,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from http import HTTPStatus
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from app.services.dashboard import TileView, settle_tile
 from app.services.mail_objects import PasswordPolicy
 from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
+from app.services.read_state import REFRESH_LIMIT
 from app.settings.registry import (
     KEY_MAILBOX_CREDENTIAL,
     KEY_MAILBOX_EXISTS,
@@ -44,12 +46,20 @@ from app.web.support import (
 router = APIRouter()
 BODY = "web/mailboxes_body.html"
 NEW_BODY = "web/mailbox_new_body.html"
+QUOTA_FRAGMENT = "web/mailboxes_quota_fragment.html"
 LIST_URL = "/ui/mailboxes"
 NEW_ASSETS = {
     "page_styles": ["/static/css/mailbox-create.css"],
     "page_scripts": ["/static/js/mailbox-create.js"],
 }
 MIB = 1024 * 1024
+
+
+def _quota_tile(ctx: Ctx, attempt: int = 0) -> TileView | None:
+    """The quota tile; once the bounded refresh is used up a still pending read shows as unknown, never Analyzing."""
+    tiles, _ = read_view(lambda: ctx.services.dashboard.tiles(ctx.actor))
+    tile = next((item for item in tiles or () if item.id == QUOTA_TILE_ID), None)
+    return None if tile is None else settle_tile(tile, attempt)
 
 
 def _context(ctx: Ctx) -> dict[str, Any]:
@@ -79,8 +89,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         and item.new_value is True
         and address not in known
     )
-    tiles, _ = read_view(lambda: ctx.services.dashboard.tiles(ctx.actor))
-    quota_tile = next((tile for tile in tiles or () if tile.id == QUOTA_TILE_ID), None)
+    quota_tile = _quota_tile(ctx)
     return {
         "rows": rows,
         "created": created,
@@ -107,6 +116,15 @@ def _quota_bytes(text: str) -> int | None:
 @router.get("/mailboxes")
 def show(ctx: Ctx) -> HTMLResponse:
     return page(ctx, BODY, title="Mailboxes", active="mailboxes", **_context(ctx))
+
+
+@router.get("/mailboxes/quota-usage")
+def quota_usage(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
+    """The Quota monitoring panel as an HTMX fragment for the bounded refresh while a first read is pending."""
+    tile = _quota_tile(ctx, pending)
+    if tile is None:
+        raise HTTPException(HTTPStatus.NOT_FOUND, "Quota monitoring is not available.")
+    return fragment(ctx, QUOTA_FRAGMENT, quota_tile=tile, quota_attempt=pending)
 
 
 def _answer(ctx: Ctx, work: Callable[[], str], title: str, field: str = "") -> HTMLResponse:

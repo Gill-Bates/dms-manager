@@ -1,3 +1,5 @@
+{% import "components/ui.html" as ui %}
+{% import "components/pending_refresh.html" as refresh %}
 {# Quota tile body. The server emits raw numbers only; quota-usage-chart.js and locale-format.js format them in the browser. #}
 {% macro level_label(level) -%}
   {%- if level == "critical" %}Critical{% elif level == "warning" %}Near limit{% elif level == "unlimited" %}No limit{% elif level == "unknown" %}Unknown{% else %}OK{% endif -%}
@@ -8,6 +10,8 @@
 {% macro table(tile) -%}
   {% autoescape true %}
   {% set value = tile.value %}
+  {% set reads = {} %}
+  {% for read in tile.fields %}{% set _ = reads.update({read.key: read}) %}{% endfor %}
         {% if value.stale_since %}<p class="text-muted" data-quota-stale role="status">Outdated: the last refresh failed. These values were measured at <time datetime="{{ value.stale_since }}">{{ value.stale_since }}</time>.</p>{% endif %}
         <div class="table-wrap" role="region" aria-label="{{ tile.title|ui_text }}" tabindex="0">
         <table class="ui-table quota-table">
@@ -15,12 +19,17 @@
           <thead><tr><th scope="col">Mailbox</th><th scope="col">Used</th><th scope="col">Limit</th><th scope="col">Share</th><th scope="col">Status</th></tr></thead>
           <tbody>
             {% for row in value.rows %}
-            <tr data-quota-row data-address="{{ row.address }}" data-level="{{ row.level }}"{% if row.used_bytes is not none %} data-used="{{ row.used_bytes }}"{% endif %}{% if row.limit_bytes is not none %} data-limit="{{ row.limit_bytes }}"{% endif %}{% if row.ratio is not none %} data-ratio="{{ row.ratio }}"{% endif %}>
+            {% set read = reads.get(row.address) %}
+            <tr data-quota-row data-address="{{ row.address }}" data-level="{{ row.level }}"{% if read %} data-read="{{ read.state.value }}"{% endif %}{% if row.used_bytes is not none %} data-used="{{ row.used_bytes }}"{% endif %}{% if row.limit_bytes is not none %} data-limit="{{ row.limit_bytes }}"{% endif %}{% if row.ratio is not none %} data-ratio="{{ row.ratio }}"{% endif %}>
               <th scope="row">{{ row.address }}</th>
               <td>{% if row.used_bytes is none %}–{% else %}<span data-bytes="{{ row.used_bytes }}">{{ row.used_bytes }} B</span>{% endif %}</td>
               <td>{% if row.limit_bytes is none %}–{% else %}<span data-bytes="{{ row.limit_bytes }}">{{ row.limit_bytes }} B</span>{% endif %}</td>
               <td>{% if row.ratio is none %}–{% else %}{{ row.ratio|local_number(fraction=0, percent=True) }}{% endif %}</td>
-              <td><span class="ui-status ui-status-{{ level_tone(row.level) }}">{{ level_label(row.level) }}</span></td>
+              <td>
+                {%- if read and read.state.value == "pending" %}{{ ui.status_badge("analyzing") }}
+                {%- elif row.level == "unknown" %}<span{% if read and read.reason %} title="{{ read.reason|ui_text }}"{% endif %}>{{ ui.status_badge("unknown") }}</span>{% if read and read.reason %} <span class="text-muted" data-quota-reason>{{ read.reason|ui_text }}</span>{% endif %}
+                {%- else %}<span class="ui-status ui-status-{{ level_tone(row.level) }}">{{ level_label(row.level) }}</span>{% endif -%}
+              </td>
             </tr>
             {% endfor %}
           </tbody>
@@ -38,7 +47,7 @@
     <div class="tile-chart-frame quota-usage-frame"><canvas id="chart-quota-usage" role="img" aria-label="{{ tile.title|ui_text }}: bar chart, the table lists every value"></canvas></div>
     {% endif %}
     <div data-quota-data>
-      <p class="tile-caption" data-quota-summary role="status"></p>
+      <p class="tile-caption" data-quota-summary role="status">{% if tile.pending %}Quota usage is being read; each row updates when its mailbox has been read.{% endif %}</p>
       <details class="tile-services quota-all"{% if not value.chart_count %} open{% endif %}>
         <summary>All mailboxes ({{ value.rows|length|local_number }})</summary>
         {{ table(tile) }}
@@ -46,4 +55,20 @@
     </div>
   </div>
   {% endif %}
+  {% endautoescape %}{%- endmacro %}
+{# The Quota monitoring panel of the Mailboxes page; while a first read is pending it asks the server again, bounded. #}
+{% macro section(tile, attempt=0) -%}
+  {% autoescape true %}
+  <section class="quota-section" id="quota" aria-label="Quota monitoring" data-quota-section{% if tile.pending %} {{ refresh.attrs("/ui/mailboxes/quota-usage", attempt) }}{% endif %}>
+    {% if tile.value is none and tile.pending %}
+      <p data-quota-pending>{{ ui.status_badge("analyzing") }} {{ tile.reason|ui_text }}. Usage per mailbox appears here as soon as it has been read.</p>
+    {% elif tile.value is none %}
+      <p data-quota-unavailable>{{ tile.reason|ui_text }}. Usage per mailbox appears here once the quota source is connected and readable.</p>
+    {% elif not tile.value.rows %}
+      <p data-quota-empty>No mailboxes to report.</p>
+    {% else %}
+      {% if tile.pending %}<p class="tile-caption" data-quota-pending>Quota usage is being read; each row updates when its mailbox has been read.</p>{% endif %}
+      {{ table(tile) }}
+    {% endif %}
+  </section>
   {% endautoescape %}{%- endmacro %}

@@ -10,13 +10,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
-from app.services.dashboard import TileView
+from app.services.dashboard import TileView, settle_tile
 from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
+from app.services.read_state import REFRESH_LIMIT
 from app.services.tiles import HERO_WIDGETS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
 from app.web import arrangement
 from app.web import readiness as web_readiness
@@ -108,8 +109,11 @@ def overview_fragment(ctx: Ctx) -> HTMLResponse:
 
 
 @router.get("/dashboard/tiles/{tile_id}")
-def tile(ctx: Ctx, tile_id: str) -> HTMLResponse:
-    """One tile as an HTMX fragment; the value comes from the same Service_Layer function as the API."""
+def tile(ctx: Ctx, tile_id: str, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
+    """One tile as an HTMX fragment; the value comes from the same Service_Layer function as the API.
+
+    ``pending`` counts the bounded refreshes of a first read; once they are used up the tile no longer shows Analyzing.
+    """
     if tile_id not in TILE_IDS:
         raise HTTPException(HTTPStatus.NOT_FOUND, "Unknown widget.")
     tiles, _problem = _tile_views(ctx)
@@ -117,4 +121,4 @@ def tile(ctx: Ctx, tile_id: str) -> HTMLResponse:
     entry = next(item for item in entries if item.id == tile_id)
     if tile_id not in tiles:
         raise HTTPException(HTTPStatus.FORBIDDEN, "You do not have permission to view this widget.")
-    return fragment(ctx, TILE, item={"tile": tiles[tile_id], "entry": entry})
+    return fragment(ctx, TILE, item={"tile": settle_tile(tiles[tile_id], pending), "entry": entry})

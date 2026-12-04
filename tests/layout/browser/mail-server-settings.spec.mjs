@@ -31,7 +31,8 @@ const DMS_REPRESENTATION = /__FILE|file:start|managed\/start|write-start-setting
 const domOf = (key) => key.replaceAll(".", "-");
 const section = (page, key) => page.locator(`#setting-${domOf(key)}`);
 const stateOf = (page, key, state) => section(page, key).locator(`dd[data-state-of="${state}"]`);
-const stageForm = (page, key) => page.locator(`form[data-stage-form="${key}"]`);
+/** The option area (one form per topic group) that holds the control of a setting. */
+const areaOf = (page, key) => page.locator("form.settings-area").filter({ has: page.locator(`[name="${key}"]`) });
 const successToast = (page) => page.locator("[data-toast-status] .ui-notification-success");
 
 test.afterEach(async ({ request }) => {
@@ -39,13 +40,15 @@ test.afterEach(async ({ request }) => {
 });
 
 const isPost = (suffix) => (response) => response.url().endsWith(`${PAGE}/${suffix}`) && response.request().method() === "POST";
+const isAreaPost = (response) => response.url().includes(`${PAGE}/groups/`) && response.request().method() === "POST";
+const isAreaRequest = (request) => request.url().includes(`${PAGE}/groups/`) && request.method() === "POST";
 
-/** Submits the stage form of one setting; `raw` turns the browser's own validation off to reach the server's refusal. */
+/** Submits the area form that holds one setting; `raw` turns the browser's own validation off to reach the server's refusal. */
 async function stage(page, key, value, { raw = false } = {}) {
-	const form = stageForm(page, key);
+	const form = areaOf(page, key);
 	if (raw) await form.evaluate((element) => { element.noValidate = true; });
-	await form.locator('input[name="value"]').fill(value);
-	const answered = page.waitForResponse(isPost("stage"));
+	await form.locator(`input[name="${key}"]`).fill(value);
+	const answered = page.waitForResponse(isAreaPost);
 	await form.getByRole("button", { name: "Stage changes" }).click();
 	return answered;
 }
@@ -223,7 +226,7 @@ const REFUSALS = [
 
 for (const { label, value, json } of REFUSALS) {
 	test(`a size limit ${label} is refused with the code the REST API answers`, async ({ page, allow }) => {
-		allow.status(422, `${PAGE}/stage`);
+		allow.status(422, `${PAGE}/groups/`);
 		allow.status(422, "/api/v1/change-sets/");
 		await visit(page, PAGE);
 		const answered = await stage(page, MESSAGE_LIMIT, value, { raw: true });
@@ -243,7 +246,7 @@ test("a reset of a setting that already uses the default is refused with the RES
 	allow.status(422, "/api/v1/change-sets/");
 	await visit(page, PAGE);
 	// The page offers no reset where it can change nothing; the request is sent directly.
-	await expect(page.locator(`form#reset-${domOf(MESSAGE_LIMIT)}`)).toHaveCount(0);
+	await expect(page.locator(`#reset-${domOf(MESSAGE_LIMIT)}`)).toHaveCount(0);
 	const headers = await unsafeHeaders(page.context());
 	const answered = await page.request.post(`${PAGE}/reset`, { headers, form: { key: MESSAGE_LIMIT } });
 	expect(answered.status()).toBe(422);
@@ -254,10 +257,10 @@ test("a reset of a setting that already uses the default is refused with the RES
 
 test("size limits travel as decimal text: the maximum is kept exactly and nothing above it is accepted", async ({ page, allow }) => {
 	test.setTimeout(SCENARIO_TIMEOUT_MS);
-	allow.status(422, `${PAGE}/stage`);
+	allow.status(422, `${PAGE}/groups/`);
 	await visit(page, PAGE);
 	await test.step("the browser blocks what is not a whole number before any request", async () => {
-		const input = stageForm(page, MESSAGE_LIMIT).locator('input[name="value"]');
+		const input = areaOf(page, MESSAGE_LIMIT).locator(`input[name="${MESSAGE_LIMIT}"]`);
 		await expect(input).toHaveAttribute("inputmode", "numeric");
 		for (const text of ["-1", "0x10", "1e3", "12.5", " "]) {
 			await input.fill(text);
@@ -273,10 +276,10 @@ test("size limits travel as decimal text: the maximum is kept exactly and nothin
 		await expect(page.locator("[data-toast-alert] .ui-notification-error")).toBeVisible();
 	});
 	await test.step("the maximum is staged and shown digit for digit", async () => {
-		const sent = page.waitForRequest((request) => request.url().endsWith(`${PAGE}/stage`) && request.method() === "POST");
+		const sent = page.waitForRequest(isAreaRequest);
 		const answered = await stage(page, MAILBOX_LIMIT, INT64_MAX);
 		// The request carries the decimal text; a JavaScript number would read ...5808.
-		expect(new URLSearchParams((await sent).postData() ?? "").get("value")).toBe(INT64_MAX);
+		expect(new URLSearchParams((await sent).postData() ?? "").get(MAILBOX_LIMIT)).toBe(INT64_MAX);
 		expect(answered.status()).toBe(200);
 		await expectStaged(page, MAILBOX_LIMIT, INT64_MAX);
 	});
@@ -295,15 +298,15 @@ test("a staged reset to the DMS default goes through review and leaves the setti
 	await expectStaged(page, MESSAGE_LIMIT, "20480000");
 	await applyStaged(page);
 	await visit(page, PAGE);
-	const reset = page.locator(`form#reset-${domOf(MESSAGE_LIMIT)}`);
-	await expect(reset.getByRole("button", { name: "Reset to DMS default" })).toBeVisible();
+	const reset = page.locator(`#reset-${domOf(MESSAGE_LIMIT)}`);
+	await expect(reset).toHaveAccessibleName("Reset to DMS default");
 	const answered = page.waitForResponse(isPost("reset"));
-	await reset.getByRole("button", { name: "Reset to DMS default" }).click();
+	await reset.click();
 	expect((await answered).status()).toBe(200);
 	await expect(successToast(page).filter({ hasText: /Reset of .* to the DMS default/ }).last()).toBeVisible();
 	await expect(stateOf(page, MESSAGE_LIMIT, "staged")).toContainText("Reset to the DMS default");
 	// A second change of the same setting waits until this one is applied or discarded.
-	await expect(stageForm(page, MESSAGE_LIMIT)).toHaveCount(0);
+	await expect(page.locator(`input[name="${MESSAGE_LIMIT}"]`)).toHaveCount(0);
 	await expect(reset).toHaveCount(0);
 	const review = await reviewPlan(page);
 	await expect(review.locator("dt", { hasText: "Interruption" }).locator("xpath=following-sibling::dd[1]")).toHaveText("Expected");
@@ -312,7 +315,7 @@ test("a staged reset to the DMS default goes through review and leaves the setti
 	await expect(stateOf(page, MESSAGE_LIMIT, "written")).not.toContainText("20480000");
 	await expect(stateOf(page, MESSAGE_LIMIT, "source")).not.toContainText("Changed from the default");
 	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", /^(recreate_pending|applied_unverified|effective)$/);
-	await expect(page.locator(`form#reset-${domOf(MESSAGE_LIMIT)}`)).toHaveCount(0);
+	await expect(page.locator(`#reset-${domOf(MESSAGE_LIMIT)}`)).toHaveCount(0);
 });
 
 test("a boolean start setting is a switch whose staged value is exact text", async ({ page }) => {
@@ -323,9 +326,9 @@ test("a boolean start setting is a switch whose staged value is exact text", asy
 	await toggle.focus();
 	await page.keyboard.press("Space");
 	await expect(toggle).toBeChecked({ checked: !checked });
-	const sent = page.waitForRequest((request) => request.url().endsWith(`${PAGE}/stage`) && request.method() === "POST");
-	await stageForm(page, "spam.greylisting.enabled").getByRole("button", { name: "Stage changes" }).click();
-	const values = new URLSearchParams((await sent).postData() ?? "").getAll("value");
+	const sent = page.waitForRequest(isAreaRequest);
+	await areaOf(page, "spam.greylisting.enabled").getByRole("button", { name: "Stage changes" }).click();
+	const values = new URLSearchParams((await sent).postData() ?? "").getAll("spam.greylisting.enabled");
 	expect(values.at(-1)).toBe(checked ? "false" : "true");
 	await expectStaged(page, "spam.greylisting.enabled", checked ? "Disabled" : "Enabled");
 });
@@ -349,58 +352,98 @@ test("the page has no axe violation and stays readable at 320 px in both themes"
 	}
 });
 
-/** Border boxes of the group cards in document order. */
-const cardBoxes = (page) => page.locator(".mail-server-group").evaluateAll((nodes) => nodes.map((node) => {
-	const { left, top, width, height, right } = node.getBoundingClientRect();
-	return { left, top, width, height, right };
-}));
 const TOLERANCE = 1;
-
-/** Rows of cards: boxes whose tops differ by less than the tolerance share a row. */
+/** Per option area (one per topic group): its tiles, its Stage changes buttons and its tile grid. */
+const areaBoxes = (page) => page.locator(".mail-server-group").evaluateAll((groups) => groups.map((group) => {
+	const measure = (node) => {
+		const { left, top, width, height, right } = node.getBoundingClientRect();
+		return { left, top, width, height, right };
+	};
+	const grid = group.querySelector(".tile-grid");
+	return {
+		forms: group.querySelectorAll("form.settings-area").length,
+		buttons: [...group.querySelectorAll("button")].filter((button) => button.textContent.trim() === "Stage changes").map(measure),
+		tiles: grid ? [...grid.children].map(measure) : [],
+		grid: grid ? measure(grid) : null,
+	};
+}));
+/** Rows of tiles: boxes whose tops differ by less than the tolerance share a row. */
 function rowsOf(boxes) {
 	const rows = [];
-	for (const box of boxes) {
-		const row = rows.find((candidate) => Math.abs(candidate[0].top - box.top) < TOLERANCE);
-		if (row) row.push(box);
-		else rows.push([box]);
+	for (const item of boxes) {
+		const row = rows.find((candidate) => Math.abs(candidate[0].top - item.top) < TOLERANCE);
+		if (row) row.push(item);
+		else rows.push([item]);
 	}
 	return rows;
 }
-
-test("the topic groups are cards: two per row of equal height on a wide screen", async ({ page }) => {
+test("each topic group is one option area: two tiles per row of equal height and one Stage changes button at the right end", async ({ page }) => {
 	await visit(page, PAGE);
 	await expect(page.locator(".mail-server-group h2").first()).toBeVisible();
-	const boxes = await cardBoxes(page);
-	expect(boxes.length).toBeGreaterThanOrEqual(3);
-	const rows = rowsOf(boxes);
-	expect(rows[0]).toHaveLength(2);
-	for (const row of rows.slice(0, -1)) expect(row).toHaveLength(2);
-	expect(rows.at(-1).length).toBeLessThanOrEqual(2);
-	for (const row of rows) {
-		for (const box of row) expect(Math.abs(box.height - row[0].height), "cards of one row differ in height").toBeLessThan(TOLERANCE);
-		if (row.length === 2) {
-			expect(row[1].left).toBeGreaterThan(row[0].right - TOLERANCE);
-			expect(Math.abs(row[0].width - row[1].width)).toBeLessThan(TOLERANCE);
+	const areas = await areaBoxes(page);
+	expect(areas.length).toBeGreaterThanOrEqual(3);
+	for (const area of areas) {
+		expect(area.forms).toBe(1);
+		expect(area.buttons).toHaveLength(1);
+		const rows = rowsOf(area.tiles);
+		for (const row of rows) {
+			expect(row.length).toBeLessThanOrEqual(2);
+			for (const tile of row) expect(Math.abs(tile.height - row[0].height), "tiles of one row differ in height").toBeLessThan(TOLERANCE);
+			if (row.length === 2) {
+				expect(row[1].left).toBeGreaterThan(row[0].right - TOLERANCE);
+				expect(Math.abs(row[0].width - row[1].width)).toBeLessThan(TOLERANCE);
+			}
 		}
+		if (area.tiles.length >= 2) expect(rows[0], "the first row holds two tiles").toHaveLength(2);
+		expect(Math.abs(area.buttons[0].right - area.grid.right)).toBeLessThan(TOLERANCE);
+		expect(area.buttons[0].top).toBeGreaterThan(Math.max(...area.tiles.map((tile) => tile.top)));
 	}
-	// Every setting sits inside the card of its topic.
-	const outside = await page.locator(".mail-server-setting").evaluateAll((nodes) => nodes.filter((node) => !node.closest(".mail-server-group")).length);
+	// Every setting is a tile of its topic's area.
+	const outside = await page.locator(".mail-server-setting").evaluateAll((nodes) => nodes.filter((node) => !node.closest(".mail-server-group .tile-grid")).length);
 	expect(outside).toBe(0);
 });
-
+test("an area stages only the changed settings in one submit and an unchanged form stages nothing", async ({ page }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	await visit(page, PAGE);
+	const area = areaOf(page, MESSAGE_LIMIT);
+	await expect(areaOf(page, MAILBOX_LIMIT)).toHaveCount(1);
+	await test.step("an unchanged form answers that there is nothing to stage", async () => {
+		const answered = page.waitForResponse(isAreaPost);
+		await area.getByRole("button", { name: "Stage changes" }).click();
+		expect((await answered).status()).toBe(200);
+		await expect(page.locator("[data-toast-status]").filter({ hasText: "No changes to stage." }).last()).toBeVisible();
+		await expect(page.locator(BADGE)).toHaveCount(0);
+	});
+	await test.step("two changed settings go in one request and one notice", async () => {
+		await area.locator(`input[name="${MESSAGE_LIMIT}"]`).fill("20480000");
+		await area.locator(`input[name="${MAILBOX_LIMIT}"]`).fill("1048576");
+		const answered = page.waitForResponse(isAreaPost);
+		await area.getByRole("button", { name: "Stage changes" }).click();
+		expect((await answered).status()).toBe(200);
+		await expect(successToast(page).filter({ hasText: "2 changes staged." }).last()).toBeVisible();
+		await expect(stateOf(page, MESSAGE_LIMIT, "staged")).toContainText("20480000");
+		await expect(stateOf(page, MAILBOX_LIMIT, "staged")).toContainText("1048576");
+		await expect(page.locator(BADGE)).toHaveText("2");
+	});
+});
 for (const width of [375, 320]) {
-	test(`the topic cards stack in one column at ${width} px and nothing runs out of the page`, async ({ page }) => {
+	test(`the tiles stack in one column at ${width} px, the Stage changes button spans the area and nothing runs out of the page`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 800 });
 		await visit(page, PAGE);
 		await expect(page.locator(".mail-server-group h2").first()).toBeVisible();
-		// The longest value a size limit can hold is part of the card.
+		// The longest value a size limit can hold is part of the tile.
 		await stage(page, MAILBOX_LIMIT, INT64_MAX);
 		await expectStaged(page, MAILBOX_LIMIT, INT64_MAX);
-		const boxes = await cardBoxes(page);
-		for (const row of rowsOf(boxes)) expect(row).toHaveLength(1);
-		for (const box of boxes) {
-			expect(box.left).toBeGreaterThanOrEqual(0);
-			expect(box.right).toBeLessThanOrEqual(width + TOLERANCE);
+		const areas = await areaBoxes(page);
+		for (const area of areas) {
+			expect(area.buttons).toHaveLength(1);
+			for (const row of rowsOf(area.tiles)) expect(row).toHaveLength(1);
+			for (const tile of area.tiles) {
+				expect(tile.left).toBeGreaterThanOrEqual(0);
+				expect(tile.right).toBeLessThanOrEqual(width + TOLERANCE);
+			}
+			expect(Math.abs(area.buttons[0].left - area.grid.left)).toBeLessThan(TOLERANCE);
+			expect(Math.abs(area.buttons[0].right - area.grid.right)).toBeLessThan(TOLERANCE);
 		}
 		expect(await overflowsHorizontally(page)).toBe(false);
 		const clipped = await page.locator(".mail-server-group").evaluateAll((cards) => cards.flatMap((card) => {

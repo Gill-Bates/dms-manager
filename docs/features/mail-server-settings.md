@@ -47,6 +47,13 @@ Each setting shows its states separately. Nothing is derived from another state.
 | Written | The value in the value file. A file that is missing means the mail server default applies. |
 | Running | The value read from the running mail server. *Unknown* if the measurement failed, *Not observable* if the mail server cannot show the value. |
 
+The settings of one topic (Delivery, Security, Forwarding, Spam, Reports) form one option area. Its settings sit side by
+side in two columns on a wide screen and in one column on a narrow one. Change as many of them as you like, then select
+the single *Stage changes* button at the end of the area: it stages only the settings whose value you changed and
+reports "No changes to stage." if you changed none. A setting that is blocked, read-only for your role or already staged
+shows no control. If one value is refused, the others of the same submit are still staged and the notice names the
+refused setting.
+
 The origin of the written value is one of these (`value_source` in the API):
 
 | Value source | Meaning |

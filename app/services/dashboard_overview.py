@@ -25,6 +25,7 @@ from app.services.dashboard import (
     TileView,
 )
 from app.services.quota_tile import LEVEL_CRITICAL, LEVEL_UNKNOWN, LEVEL_WARNING
+from app.services.read_state import BADGE_KEY_PENDING
 from app.services.readiness import Level, Readiness, Stage, production_reasons
 from app.services.tiles import TileState
 
@@ -526,7 +527,7 @@ def _quota_note(quota_text: str, near: int | None, complete: bool) -> tuple[str,
         suffix = "" if complete else "; usage only partly read"
         return "warning", _noun(near, "mailbox is", "mailboxes are") + f" near or over the storage limit{suffix}."
     notes = {
-        QUOTA_PENDING_TEXT: ("analyzing", "Storage usage is being read."),
+        QUOTA_PENDING_TEXT: (BADGE_KEY_PENDING, "Storage usage is being read."),
         "Outdated": ("unknown", "Storage usage is outdated; the last read failed."),
         REASON_KIND_LABELS[REASON_KIND_UNAVAILABLE]: ("unavailable", "Storage usage is unavailable right now."),
         REASON_KIND_LABELS[REASON_KIND_UNREADABLE]: ("unknown", "Storage usage is not read."),

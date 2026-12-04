@@ -96,8 +96,9 @@ def stage_area(ctx: Ctx, values: dict[str, list[str]], tiles: Sequence[AreaTile]
         text = _count_text(staged) if staged else "No changes to stage."
         return AreaResult(Notice("success" if staged else "info", "Staged" if staged else "No changes", text), staged)
     tile, outcome = failed[0]
+    code = codes[0] if codes else ""
     more = f" (+{len(failed) - 1} more)" if len(failed) > 1 else ""
     reason = f"{tile.label}{more}: {outcome.text}"
     if not staged:
-        return AreaResult(Notice("error", outcome.title, reason), 0, codes[0] if codes else "")
-    return AreaResult(Notice("warning", "Partly staged", f"{_count_text(staged)} {reason}"), staged, codes[0] if codes else "")
+        return AreaResult(Notice("error", outcome.title, reason), 0, code)
+    return AreaResult(Notice("warning", "Partly staged", f"{_count_text(staged)} {reason}"), staged, code)
