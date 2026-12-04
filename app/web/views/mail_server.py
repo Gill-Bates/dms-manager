@@ -13,9 +13,10 @@ services and builds every row from registry metadata; it knows no DMS variable, 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
 from app.api.v1.deps import get_mail_server
@@ -30,6 +31,7 @@ from app.services.start_adoption import (
 )
 from app.settings.registry import SettingType, UnknownSettingError
 from app.web.setting_labels import setting_label
+from app.web.settings_area import AreaTile, stage_area
 from app.web.support import Ctx, FormValues, attempt, first, fragment, page, raw_value, read_view, stage_value
 from app.web.support import draft as open_draft
 
@@ -256,6 +258,44 @@ def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
         return f"{display_label(key)} change staged."
 
     return _answer(ctx, attempt(work, "Staged"), refused)
+
+
+def _current(definition: Any, row: Row) -> Any:
+    """The value the control was rendered with, in the type the posted text is parsed to."""
+    if definition.type is SettingType.BOOLEAN:
+        return row.control_value is True
+    try:
+        return _typed(definition, "" if row.control_value is None else str(row.control_value))
+    except (StagingError, ValueError):
+        return None
+
+
+def _area_tiles(ctx: Ctx, rows: list[Row]) -> list[AreaTile]:
+    tiles = []
+    for row in rows:
+        definition = _definition(ctx, row.key)
+        tiles.append(
+            AreaTile(
+                key=row.key,
+                label=row.label,
+                current=_current(definition, row),
+                stageable=row.can_set,
+                parse=lambda raw, definition=definition: _typed(definition, raw),
+            )
+        )
+    return tiles
+
+
+@router.post("/system/mail-server/groups/{group}")
+def stage_group(group: str, ctx: Ctx, values: FormValues) -> HTMLResponse:
+    rows = next((item["rows"] for item in _context(ctx)["groups"] if item["id"] == group), None)
+    if rows is None:
+        raise HTTPException(HTTPStatus.NOT_FOUND)
+    result = stage_area(ctx, values, _area_tiles(ctx, rows))
+    answer = fragment(ctx, BODY, result.notice, stage_changed=result.staged > 0, toast=True, **_context(ctx))
+    if result.code:
+        answer.headers[ERROR_CODE_HEADER] = result.code
+    return answer
 
 
 @router.post("/system/mail-server/reset")

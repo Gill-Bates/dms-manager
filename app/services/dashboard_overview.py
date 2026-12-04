@@ -378,11 +378,15 @@ def _kind_label(tile: TileView | None, *, allow_unreadable: bool) -> str:
     return REASON_KIND_LABELS[kind]
 
 
+QUOTA_PENDING_TEXT = "Analyzing"
+
+
 def _quota_counts(tiles: Mapping[str, TileView]) -> tuple[str, int | None, bool]:
     """Status text, mailboxes at or over the warning level (None if unknown), and whether every row was read."""
     tile = tiles.get("quota-usage")
-    if tile is None or tile.value is None:
-        return _kind_label(tile, allow_unreadable=True), None, False
+    if tile is None or tile.value is None or tile.pending:
+        pending = tile is not None and tile.pending
+        return (QUOTA_PENDING_TEXT if pending else _kind_label(tile, allow_unreadable=True)), None, False
     rows = tile.value.get("rows", [])
     if rows and all(row["level"] == LEVEL_UNKNOWN for row in rows):
         return REASON_KIND_LABELS[REASON_KIND_UNREADABLE], None, False
@@ -521,12 +525,14 @@ def _quota_note(quota_text: str, near: int | None, complete: bool) -> tuple[str,
     if near:
         suffix = "" if complete else "; usage only partly read"
         return "warning", _noun(near, "mailbox is", "mailboxes are") + f" near or over the storage limit{suffix}."
-    if quota_text == "Outdated":
-        return "unknown", "Storage usage is outdated; the last read failed."
-    if quota_text == REASON_KIND_LABELS[REASON_KIND_UNAVAILABLE]:
-        return "unavailable", "Storage usage is unavailable right now."
-    if quota_text == REASON_KIND_LABELS[REASON_KIND_UNREADABLE]:
-        return "unknown", "Storage usage is not read."
+    notes = {
+        QUOTA_PENDING_TEXT: ("analyzing", "Storage usage is being read."),
+        "Outdated": ("unknown", "Storage usage is outdated; the last read failed."),
+        REASON_KIND_LABELS[REASON_KIND_UNAVAILABLE]: ("unavailable", "Storage usage is unavailable right now."),
+        REASON_KIND_LABELS[REASON_KIND_UNREADABLE]: ("unknown", "Storage usage is not read."),
+    }
+    if quota_text in notes:
+        return notes[quota_text]
     return "unknown", "Storage usage is only partly read."
 
 

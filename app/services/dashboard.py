@@ -15,7 +15,7 @@ the state the evidence of the Capability_Matrix gives.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
@@ -46,6 +46,7 @@ from app.services.quota_tile import (
 )
 from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
 from app.services.quota_usage import QuotaUsageSource
+from app.services.read_state import REASON_REFRESH_EXHAUSTED, FieldRead, exhausted, settle
 from app.services.staging import PERMISSION_VIEW, STATUS_IN_REVIEW, STATUS_STAGED
 from app.services.tiles import (
     TILES,
@@ -185,6 +186,18 @@ class TileView:
     simulated: bool
     value: dict[str, Any] | None
     reason_kind: str = ""
+    # Web only: a first read is in flight (Analyzing), and the fields of the value that are not known.
+    pending: bool = False
+    fields: tuple[FieldRead, ...] = ()
+
+
+def settle_tile(tile: TileView, attempt: int) -> TileView:
+    """The tile after ``attempt`` bounded refreshes: still pending fields are unknown with a reason, never Analyzing."""
+    if not exhausted(attempt):
+        return tile
+    fields = tuple(settle(read, attempt) for read in tile.fields)
+    reason = REASON_REFRESH_EXHAUSTED if tile.pending and tile.value is None else tile.reason
+    return replace(tile, pending=False, fields=fields, reason=reason)
 
 
 @dataclass(frozen=True)
@@ -254,6 +267,8 @@ class DashboardService:
                 if tile.id == QUOTA_TILE_ID
                 else (self._value(actor, tile) if states[tile.id].value_allowed else None),
                 reason_kind=self._reason_kind(tile, states[tile.id]),
+                pending=states[tile.id].pending,
+                fields=states[tile.id].fields,
             )
             for tile in TILES
         ]

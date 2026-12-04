@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot, QuotaUsageSource
+from app.services.read_state import FieldRead, ReadState
 from app.services.tiles import REASON_SIMULATED, TileState, TileStatus
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,17 @@ def _row(usage: MailboxQuotaUsage) -> dict[str, Any]:
     }
 
 
+def field_reads(snapshot: QuotaUsageSnapshot) -> tuple[FieldRead, ...]:
+    """Rows that are not known: still pending, or unknown with the reason the read gave."""
+    return tuple(
+        FieldRead(
+            usage.address, ReadState.PENDING if usage.state == "pending" else ReadState.UNKNOWN, usage.reason or ""
+        )
+        for usage in snapshot.mailboxes
+        if usage.state in {"pending", "unknown"}
+    )
+
+
 def _order(row: dict[str, Any]) -> tuple[int, float, str]:
     rank = {LEVEL_UNLIMITED: 1, LEVEL_UNKNOWN: 2}.get(row["level"], 0)
     measure = row["ratio"] if rank == 0 else row["used_bytes"] or 0
@@ -87,7 +99,9 @@ def quota_tile(source: QuotaUsageSource | None, *, simulated: bool) -> tuple[Til
         logger.warning("quota usage source failed", exc_info=True)
         return TileStatus(TILE_ID, TileState.UNAVAILABLE, REASON_UNREADABLE), None
     if not snapshot.available:
-        return TileStatus(TILE_ID, TileState.UNAVAILABLE, snapshot.reason or REASON_NO_DETAIL), None
+        reason = snapshot.reason or REASON_NO_DETAIL
+        return TileStatus(TILE_ID, TileState.UNAVAILABLE, reason, pending=snapshot.pending), None
+    reads = field_reads(snapshot)
     if simulated:
-        return TileStatus(TILE_ID, TileState.SIMULATED, REASON_SIMULATED), tile_value(snapshot)
-    return TileStatus(TILE_ID, TileState.AVAILABLE, ""), tile_value(snapshot)
+        return TileStatus(TILE_ID, TileState.SIMULATED, REASON_SIMULATED, snapshot.pending, reads), tile_value(snapshot)
+    return TileStatus(TILE_ID, TileState.AVAILABLE, "", snapshot.pending, reads), tile_value(snapshot)

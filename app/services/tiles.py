@@ -18,6 +18,7 @@ from enum import StrEnum
 
 from app.adapters.capability_matrix import CapabilityMatrix, Evidence
 from app.schemas.capabilities import Capability
+from app.services.read_state import FieldRead
 
 GRID_COLUMNS = 12
 MAX_TILE_HEIGHT = 4
@@ -68,6 +69,9 @@ class TileStatus:
     tile_id: str
     state: TileState
     reason: str
+    # Web only: the API keeps state and reason as they are while a first read is in flight.
+    pending: bool = False
+    fields: tuple[FieldRead, ...] = ()
 
     @property
     def value_allowed(self) -> bool:

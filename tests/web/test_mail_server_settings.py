@@ -27,6 +27,7 @@ PAGE = "/ui/system/mail-server"
 SIZE = KEY_MESSAGE_SIZE_LIMIT
 MAILBOX = KEY_MAILBOX_SIZE_LIMIT
 LONG_MAX = 2**63 - 1
+GROUP = "delivery"
 RECREATE_COMMAND = "docker compose up -d --force-recreate mailserver"
 
 
@@ -162,10 +163,62 @@ def test_a_staged_value_is_shown_and_hides_the_controls(world: ApiWorld) -> None
     page = section(browser.get(PAGE).text, SIZE)
     assert "5242880" in state(browser.get(PAGE).text, SIZE, "staged")
     assert "data-already-staged" in page
-    assert "data-stage-form" not in page
+    assert f'name="{SIZE}"' not in page
     again = browser.stage(SIZE, "1")
     assert again.status_code == HTTPStatus.OK  # the same draft edits the item, as in the other views
     assert items(world) == [(SIZE, 1, ChangeItemKind.SET)]
+
+
+def test_every_group_is_one_option_area_with_one_stage_button_and_no_nested_form(world: ApiWorld) -> None:
+    page = Browser(world).get(PAGE).text
+    areas = re.findall(r'<form class="form-panel settings-area" id="area-([a-z_]+)" hx-post="([^"]+)"', page)
+    assert areas
+    assert all(url == f"{PAGE}/groups/{group}" for group, url in areas)
+    assert page.count("Stage changes") == len(areas)
+    for part in page.split('<form class="form-panel settings-area"')[1:]:
+        assert "<form" not in part.split("</form>", 1)[0]
+    assert f'name="{SIZE}"' in page
+    assert 'name="value"' not in page
+
+
+def test_an_area_stages_only_the_changed_settings_in_one_submit(world: ApiWorld) -> None:
+    browser = Browser(world)
+    answer = browser.post(f"{PAGE}/groups/{GROUP}", **{SIZE: "5242880", MAILBOX: "0"})
+    assert answer.status_code == HTTPStatus.OK
+    assert sorted(items(world), key=str) == sorted(
+        [(SIZE, 5242880, ChangeItemKind.SET), (MAILBOX, 0, ChangeItemKind.SET)], key=str
+    )
+    assert toast(answer)["text"] == "2 changes staged."
+    assert f'name="{SIZE}"' not in browser.get(PAGE).text
+
+
+def test_an_unchanged_area_form_stages_nothing(world: ApiWorld) -> None:
+    browser = Browser(world)
+    page = browser.get(PAGE).text
+    rendered = re.search(rf'<input[^>]*name="{re.escape(SIZE)}"[^>]*value="([^"]*)"', page)
+    assert rendered
+    answer = browser.post(f"{PAGE}/groups/{GROUP}", **{SIZE: rendered.group(1)})
+    assert answer.status_code == HTTPStatus.OK
+    assert toast(answer)["text"] == "No changes to stage."
+    assert items(world) == []
+
+
+def test_a_refused_key_does_not_hide_the_other_staged_keys_and_carries_the_rest_code(world: ApiWorld) -> None:
+    answer = Browser(world).post(f"{PAGE}/groups/{GROUP}", **{SIZE: "5242880", MAILBOX: "-1"})
+    assert answer.status_code == HTTPStatus.OK
+    assert items(world) == [(SIZE, 5242880, ChangeItemKind.SET)]
+    assert toast(answer)["text"].startswith("1 change staged.")
+    assert answer.headers["X-Error-Code"]
+    refused = Browser(world).post(f"{PAGE}/groups/{GROUP}", **{MAILBOX: "abc"})
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+def test_a_key_of_another_group_or_an_unknown_group_is_not_staged(world: ApiWorld) -> None:
+    browser = Browser(world)
+    assert browser.post(f"{PAGE}/groups/no-such-group", **{SIZE: "1"}).status_code == HTTPStatus.NOT_FOUND
+    other = browser.post(f"{PAGE}/groups/{GROUP}", **{"dkim.signing.engine": "x"})
+    assert toast(other)["text"] == "No changes to stage."
+    assert items(world) == []
 
 
 def test_a_reset_is_offered_only_for_a_written_value_and_staged_as_its_own_kind(world: ApiWorld) -> None:
@@ -245,11 +298,13 @@ def test_a_viewer_sees_the_states_but_no_control_and_cannot_stage_or_report(worl
     staged_before = items(world)
     page = viewer.get(PAGE).text
     assert RECREATE_COMMAND in page
-    assert "data-stage-form" not in page
+    assert "settings-area" not in page
+    assert "Stage changes" not in page
     assert "report-recreated" not in page
     assert "Your role cannot change settings" in page
     refusals = (
         viewer.stage(SIZE, "1"),
+        viewer.post(f"{PAGE}/groups/{GROUP}", **{SIZE: "1"}),
         viewer.post(f"{PAGE}/reset", key=SIZE),
         viewer.post(f"{PAGE}/report-recreated"),
     )

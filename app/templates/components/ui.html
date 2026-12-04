@@ -219,9 +219,9 @@
   <div class="tile-grid" role="group" aria-label="{{ label|e }}">{{ caller() }}</div>
   {% endif %}
   {% endautoescape %}{%- endmacro %}
-{% macro select_field(label, name, options, value="", hint=None, id_prefix=None) -%}
+{% macro select_field(label, name, options, value="", hint=None, id_prefix=None, field_id=None) -%}
   {% autoescape true %}
-  {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ name %}
+  {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ (field_id or name) %}
   <div class="ui-field">
     <label for="{{ control_id|e }}">{{ label|e }}</label>
     <select class="ui-select" id="{{ control_id|e }}" name="{{ name|e }}"{% if hint %} aria-describedby="{{ control_id|e }}-hint"{% endif %}{{ attrs(kwargs) }}>

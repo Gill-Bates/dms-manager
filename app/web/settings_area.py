@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from app.services.staging import StagingError
 from app.web.support import Ctx, Notice, attempt, raw_value, stage_value
 from app.web.text import ERROR_TEXT
 
@@ -46,18 +47,23 @@ class AreaTile:
 class AreaResult:
     notice: Notice
     staged: int
+    code: str = ""
 
 
-def _apply(ctx: Ctx, tile: AreaTile, values: dict[str, list[str]]) -> str:
-    wanted = tile.parse(raw_value(values, tile.key).strip())
-    if wanted == tile.current:
-        return _UNCHANGED
-    if not tile.stageable:
-        message = "It is not available."
-        raise ValueError(message)
-    if tile.check is not None:
-        tile.check()
-    stage_value(ctx, tile.key, wanted)
+def _apply(ctx: Ctx, tile: AreaTile, values: dict[str, list[str]], codes: list[str]) -> str:
+    try:
+        wanted = tile.parse(raw_value(values, tile.key).strip())
+        if wanted == tile.current:
+            return _UNCHANGED
+        if not tile.stageable:
+            message = "It is not available."
+            raise ValueError(message)
+        if tile.check is not None:
+            tile.check()
+        stage_value(ctx, tile.key, wanted)
+    except StagingError as error:
+        codes.append(error.code)
+        raise
     return _STAGED
 
 
@@ -74,11 +80,12 @@ def stage_area(ctx: Ctx, values: dict[str, list[str]], tiles: Sequence[AreaTile]
     if not ctx.access.stage:
         return AreaResult(Notice("error", _NOT_AUTHORIZED, ERROR_TEXT["permission_denied"]), 0)
     staged = 0
+    codes: list[str] = []
     failed: list[tuple[AreaTile, Notice]] = []
     for tile in tiles:
         if tile.key not in values:
             continue
-        outcome = attempt(lambda tile=tile: _apply(ctx, tile, values), "Staged")
+        outcome = attempt(lambda tile=tile: _apply(ctx, tile, values, codes), "Staged")
         if outcome.kind != "success":
             if outcome.title == _NOT_AUTHORIZED:
                 return AreaResult(outcome, staged)
@@ -92,5 +99,5 @@ def stage_area(ctx: Ctx, values: dict[str, list[str]], tiles: Sequence[AreaTile]
     more = f" (+{len(failed) - 1} more)" if len(failed) > 1 else ""
     reason = f"{tile.label}{more}: {outcome.text}"
     if not staged:
-        return AreaResult(Notice("error", outcome.title, reason), 0)
-    return AreaResult(Notice("warning", "Partly staged", f"{_count_text(staged)} {reason}"), staged)
+        return AreaResult(Notice("error", outcome.title, reason), 0, codes[0] if codes else "")
+    return AreaResult(Notice("warning", "Partly staged", f"{_count_text(staged)} {reason}"), staged, codes[0] if codes else "")

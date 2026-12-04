@@ -18,7 +18,9 @@ class MailboxQuotaUsage:
     address: str
     used_bytes: int | None
     limit_bytes: int | None
-    state: Literal["ok", "unlimited", "unknown"]
+    state: Literal["ok", "unlimited", "unknown", "pending"]
+    # Why an unknown row could not be read; a pending row carries none.
+    reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +30,8 @@ class QuotaUsageSnapshot:
     available: bool
     reason: str | None
     stale_since: datetime | None = None
+    # The first read is still running; rows not read yet are "pending".
+    pending: bool = False
 
 
 class QuotaUsageSource(Protocol):

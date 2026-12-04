@@ -327,7 +327,7 @@ def test_a_credential_that_vanishes_replaces_the_cached_snapshot_in_the_backgrou
     reader = ImapQuotaUsageReader(config, lambda: list(server.quotas), lambda: clock[0], background=True)
     reader.read()
     deadline = datetime.now(UTC) + timedelta(seconds=5)
-    while not reader.read().available and datetime.now(UTC) < deadline:
+    while ((read := reader.read()).pending or not read.available) and datetime.now(UTC) < deadline:
         time.sleep(0.005)
     assert reader.read().available
     master_file.unlink()
@@ -355,7 +355,7 @@ def test_failed_background_refreshes_keep_the_last_measurement_but_mark_it_stale
     reader = ImapQuotaUsageReader(config, addresses, lambda: clock[0], background=True)
     deadline = datetime.now(UTC) + timedelta(seconds=5)
     reader.read()
-    while not reader.read().available and datetime.now(UTC) < deadline:
+    while ((read := reader.read()).pending or not read.available) and datetime.now(UTC) < deadline:
         time.sleep(0.005)
     good = reader.read()
     assert good.available
@@ -412,7 +412,9 @@ def test_an_uninterpretable_quota_answer_is_unknown_not_unlimited(
     server = server_factory({"a@mail-test.org": answer})
     snapshot = make_reader(server, write_credential(tmp_path / "s", pki[0]), list(server.quotas)).read()
     assert snapshot.available is True
-    assert snapshot.mailboxes == (MailboxQuotaUsage("a@mail-test.org", None, None, "unknown"),)
+    assert snapshot.mailboxes == (
+        MailboxQuotaUsage("a@mail-test.org", None, None, "unknown", imap_quota.ROW_NOT_UNDERSTOOD),
+    )
 
 
 def test_a_well_formed_answer_without_a_storage_resource_stays_unlimited(
@@ -517,7 +519,7 @@ def test_a_background_read_answers_loading_at_once_and_collects_off_the_caller_t
     assert reader.read().reason == imap_quota.REASON_LOADING
     release.set()
     deadline = datetime.now(UTC) + timedelta(seconds=2)
-    while not reader.read().available and datetime.now(UTC) < deadline:
+    while ((read := reader.read()).pending or not read.available) and datetime.now(UTC) < deadline:
         time.sleep(0.005)
     assert reader.read().available
     assert len(listed) == 1
