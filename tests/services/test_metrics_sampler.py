@@ -265,3 +265,24 @@ def test_the_configured_retention_reaches_the_store_at_the_next_purge_and_invali
     for key, bad in ((KEY_METRICS_RAW_DAYS, 29), (KEY_METRICS_AGGREGATE_DAYS, 365)):
         with pytest.raises(SettingValueError):
             registry.validate(key, bad)
+
+
+def test_a_failing_store_append_is_a_failed_round_that_reports_nothing_as_written(adapter, tmp_path):
+    changed = []
+    sampler, database = build(adapter, options=SamplerOptions(changed=lambda: changed.append(1)))
+    store = MetricStore(tmp_path / "tsdb")
+    sampler.attach_store(store)
+    calls = []
+    real_append = store.append_point
+
+    def failing_second(metric, tier, point):
+        calls.append(metric)
+        if len(calls) > 1:
+            raise OSError
+        real_append(metric, tier, point)
+
+    store.append_point = failing_second
+    with pytest.raises(OSError):
+        sampler.sample_once(T0)
+    assert changed == []
+    assert not database.query_all("SELECT 1 FROM metric_samples")

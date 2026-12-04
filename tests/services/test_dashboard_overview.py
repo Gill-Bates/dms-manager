@@ -592,3 +592,16 @@ def test_open_issues_never_shows_a_clean_zero_while_the_checks_are_not_read():
     assert "Failed checks not read" in issues.facts
     assert issues.summary == "No issues found so far"
     assert issues.status == "unknown"
+
+
+def test_open_issues_headline_is_unknown_while_the_drift_check_is_missing():
+    tiles = tiles_of(drift={"checked": False, "complete": False, "drift_count": 0})
+    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    assert card(overview, "open-issues").headline is None
+
+
+def test_a_missing_outbound_count_is_a_traffic_gap():
+    overview = build_overview(
+        tiles_of(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(12, None)
+    )
+    assert any(gap.code == "traffic" for gap in overview.gaps)

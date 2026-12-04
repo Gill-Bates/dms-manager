@@ -10,7 +10,7 @@
     {% set card = overview.cards|selectattr("id", "equalto", hero_id)|first %}
     {% set hero_hidden = heroes and (heroes|selectattr("id", "equalto", hero_id)|first).hidden %}
     {% set primary = card.lines[0] %}
-    {% set headline = card.headline if card.headline is not none else primary.value %}
+    {% set headline = card.headline if card.headline is not none or card.id == "open-issues" else primary.value %}
     {% set destination = overview.action.href if card.id == "system" and overview.action else (card.link.href if card.link else "/ui/changes") %}
     <article class="ui-card ui-card-compact ui-card-hero overview-card" id="card-{{ card.id }}" data-card="{{ card.id }}"{% if hero_hidden %} hidden{% endif %} data-quality="{{ card.quality.value }}"{% if card.id == "system" %} data-overview-state="{{ overview.state.value }}"{% endif %} aria-labelledby="card-{{ card.id }}-title">
       <a class="ui-card-hero-link" href="{{ destination }}">

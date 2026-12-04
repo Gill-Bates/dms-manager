@@ -434,3 +434,60 @@ def test_alias_kinds_follow_the_source_notation_and_staging_them_leaves_the_dms_
     service.stage_change(ADMIN, change_set.id, f"alias.@{DOMAIN}.targets", [at("anna")])
     service.stage_change(ADMIN, change_set.id, f"alias.{at('info')}.targets", [at("anna")])
     assert adapter.state.aliases == {}
+
+
+def _pairwise_collisions(addresses: list[str]) -> set[tuple[str, str]]:
+    distinct = set(addresses)
+    return {(a, b) for a in distinct for b in distinct if a != b and a in b}
+
+
+COLLISION_ADDRESSES = [
+    "a@example.org",
+    "ba@example.org",
+    "a@example.org",
+    "A@example.org",
+    "anna@example.org",
+    "anna+tag@example.org",
+    "anna@sub.example.org",
+    "@example.org",
+    "x@example.org.evil",
+    "other@example.net",
+    "ample.org",
+]
+
+
+def test_address_collisions_matches_the_pairwise_definition() -> None:
+    assert address_collisions(COLLISION_ADDRESSES) == _pairwise_collisions(COLLISION_ADDRESSES)
+    assert ("A@example.org", "a@example.org") not in address_collisions(COLLISION_ADDRESSES)
+    assert address_collisions([]) == set()
+
+
+class _FullRecompute(MailObjectValidator):
+    """Reference: every address of the candidate counts as changed."""
+
+    def _inventory_collisions(self, inventory):
+        _base, before = super()._inventory_collisions(inventory)
+        return set(), before
+
+
+SCENARIOS = [
+    ([at("anna"), at("bert")], [], [f"mailbox.{at('carl')}.exists"]),
+    ([at("anna"), at("bert")], [], [f"mailbox.{at('nna')}.exists"]),
+    ([at("a"), at("ba")], [], [f"mailbox.{at('carl')}.exists"]),
+    ([at("a"), at("ba")], [], [f"mailbox.{at('a')}.exists"]),
+    ([at("anna")], ["inventory-alias"], [f"alias.{at('xanna')}.targets"]),
+    ([at("anna"), at("annab")], [], [f"alias.{at('zed')}.targets", f"mailbox.{at('zed')}.exists"]),
+    ([at("anna")], [], [f"mailbox.{at('anna+tag')}.exists", f"mailbox.{at('Anna')}.exists"]),
+]
+
+
+@pytest.mark.parametrize(("mailboxes", "alias_keys", "change_keys"), SCENARIOS)
+def test_incremental_substring_check_equals_the_full_recomputation(
+    mailboxes: list[str], alias_keys: list[str], change_keys: list[str]
+) -> None:
+    aliases = {(AliasKind.ADDRESS, at("fwd")): (at("anna"),)} if alias_keys else {}
+    inventory = MailObjectInventory(mailboxes=frozenset(mailboxes), aliases=aliases)
+    changes = [StagedChange(key, [at("anna")] if key.endswith(".targets") else True) for key in change_keys]
+    for subset in (changes, changes[:1]):
+        expected = _FullRecompute(REGISTRY).validate(inventory, subset)
+        assert MailObjectValidator(REGISTRY).validate(inventory, subset) == expected

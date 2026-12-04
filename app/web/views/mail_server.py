@@ -36,6 +36,7 @@ from app.web.support import draft as open_draft
 router = APIRouter()
 BODY = "web/mail_server_settings.html"
 BASE = "/ui/system/mail-server"
+PAGE_STYLES = ("/static/css/mail-server.css",)
 ERROR_CODE_HEADER = "X-Error-Code"
 # An integer start setting never needs more digits; a longer text is refused before it reaches int().
 MAX_DIGITS = 64
@@ -207,7 +208,9 @@ def _context(ctx: Ctx) -> dict[str, Any]:
 
 @router.get("/system/mail-server")
 def show(ctx: Ctx) -> HTMLResponse:
-    return page(ctx, BODY, title="System → Mail server settings", active="mail-server", **_context(ctx))
+    return page(
+        ctx, BODY, title="System → Mail server settings", active="mail-server", page_styles=PAGE_STYLES, **_context(ctx)
+    )
 
 
 def _definition(ctx: Ctx, key: str) -> Any:

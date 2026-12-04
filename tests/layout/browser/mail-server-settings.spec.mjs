@@ -8,7 +8,7 @@
 // confirmation, the operator's recreate step, 64-bit size limits as decimal text, and refusals that carry the REST code.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, layoutIssues, resetTheme, unsafeHeaders, visit } from "./support.mjs";
+import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 test.use({ pristine: true });
@@ -347,3 +347,67 @@ test("the page has no axe violation and stays readable at 320 px in both themes"
 		await resetTheme(page);
 	}
 });
+
+/** Border boxes of the group cards in document order. */
+const cardBoxes = (page) => page.locator(".mail-server-group").evaluateAll((nodes) => nodes.map((node) => {
+	const { left, top, width, height, right } = node.getBoundingClientRect();
+	return { left, top, width, height, right };
+}));
+const TOLERANCE = 1;
+
+/** Rows of cards: boxes whose tops differ by less than the tolerance share a row. */
+function rowsOf(boxes) {
+	const rows = [];
+	for (const box of boxes) {
+		const row = rows.find((candidate) => Math.abs(candidate[0].top - box.top) < TOLERANCE);
+		if (row) row.push(box);
+		else rows.push([box]);
+	}
+	return rows;
+}
+
+test("the topic groups are cards: two per row of equal height on a wide screen", async ({ page }) => {
+	await visit(page, PAGE);
+	await expect(page.locator(".mail-server-group h2").first()).toBeVisible();
+	const boxes = await cardBoxes(page);
+	expect(boxes.length).toBeGreaterThanOrEqual(3);
+	const rows = rowsOf(boxes);
+	expect(rows[0]).toHaveLength(2);
+	for (const row of rows.slice(0, -1)) expect(row).toHaveLength(2);
+	expect(rows.at(-1).length).toBeLessThanOrEqual(2);
+	for (const row of rows) {
+		for (const box of row) expect(Math.abs(box.height - row[0].height), "cards of one row differ in height").toBeLessThan(TOLERANCE);
+		if (row.length === 2) {
+			expect(row[1].left).toBeGreaterThan(row[0].right - TOLERANCE);
+			expect(Math.abs(row[0].width - row[1].width)).toBeLessThan(TOLERANCE);
+		}
+	}
+	// Every setting sits inside the card of its topic.
+	const outside = await page.locator(".mail-server-setting").evaluateAll((nodes) => nodes.filter((node) => !node.closest(".mail-server-group")).length);
+	expect(outside).toBe(0);
+});
+
+for (const width of [375, 320]) {
+	test(`the topic cards stack in one column at ${width} px and nothing runs out of the page`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 800 });
+		await visit(page, PAGE);
+		await expect(page.locator(".mail-server-group h2").first()).toBeVisible();
+		// The longest value a size limit can hold is part of the card.
+		await stage(page, MAILBOX_LIMIT, INT64_MAX);
+		await expectStaged(page, MAILBOX_LIMIT, INT64_MAX);
+		const boxes = await cardBoxes(page);
+		for (const row of rowsOf(boxes)) expect(row).toHaveLength(1);
+		for (const box of boxes) {
+			expect(box.left).toBeGreaterThanOrEqual(0);
+			expect(box.right).toBeLessThanOrEqual(width + TOLERANCE);
+		}
+		expect(await overflowsHorizontally(page)).toBe(false);
+		const clipped = await page.locator(".mail-server-group").evaluateAll((cards) => cards.flatMap((card) => {
+			const frame = card.getBoundingClientRect();
+			return [...card.querySelectorAll("dd, code, label, button, input, p, h2, h3")]
+				.filter((node) => node.getClientRects().length > 0 && node.getBoundingClientRect().right > frame.right + 1)
+				.map((node) => `${node.tagName.toLowerCase()} ${node.textContent.trim().slice(0, 40)}`);
+		}));
+		expect(clipped).toEqual([]);
+	});
+}

@@ -38,12 +38,13 @@
   {% if not groups %}
   <div class="empty-state" id="no-settings">No mail server settings can be shown.</div>
   {% endif %}
+  {% if groups %}<div class="mail-server-groups">{% endif %}
   {% for group in groups %}
-  <section aria-labelledby="group-{{ group.id|e }}-title" data-setting-group="{{ group.id|e }}">
+  <section class="panel mail-server-group" aria-labelledby="group-{{ group.id|e }}-title" data-setting-group="{{ group.id|e }}">
     <h2 id="group-{{ group.id|e }}-title">{{ group.title|e }}</h2>
     {% for row in group.rows %}
     {% set dom = row.dom_id %}
-    <section class="panel" id="setting-{{ dom|e }}" aria-labelledby="{{ dom|e }}-title" data-setting-key="{{ row.key|e }}" data-setting-type="{{ row.setting.type.value|e }}">
+    <section class="mail-server-setting" id="setting-{{ dom|e }}" aria-labelledby="{{ dom|e }}-title" data-setting-key="{{ row.key|e }}" data-setting-type="{{ row.setting.type.value|e }}">
       <h3 id="{{ dom|e }}-title">{{ row.label|e }}{% if row.staged %} {{ ui.status_badge("staged") }}{% endif %}</h3>
       <p class="text-muted">{{ row.setting.description|e }}</p>
       <dl class="key-value">
@@ -100,5 +101,6 @@
     {% endfor %}
   </section>
   {% endfor %}
+  {% if groups %}</div>{% endif %}
   {% endif %}
 </div>

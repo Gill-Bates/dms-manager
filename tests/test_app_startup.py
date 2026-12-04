@@ -38,7 +38,7 @@ from app.main import _watched, create_app
 from app.security.crypto import KEY_ENV as BACKUP_KEY_ENV
 from app.services.backup_actions import BackupActions
 from app.services.tiles import TileState
-from app.startup import SESSION_KEY_ENV, SESSION_KEY_FILE_ENV, StartupError
+from app.startup import SESSION_KEY_ENV, SESSION_KEY_FILE_ENV, StartupError, parse_port
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 VENDOR_DIR = APP_DIR / "static" / "vendor"
@@ -563,3 +563,9 @@ def test_shutdown_waits_for_a_capability_detection_that_is_still_running(monkeyp
     with TestClient(app):
         assert started.wait(READY_WITHIN_SECONDS)
     assert events == ["detection finished", "services shut down"]
+
+
+@pytest.mark.parametrize("text", ["9" * 5000, "65536", "0", ""])
+def test_parse_port_rejects_out_of_range_text_with_startup_error(text):
+    with pytest.raises(StartupError, match="must be a port number"):
+        parse_port("PORT", text)

@@ -151,8 +151,20 @@ class PasswordPolicy:
 
 def address_collisions(addresses: Iterable[str]) -> set[tuple[str, str]]:
     """Pairs (inner, outer) of distinct addresses where one is a substring of the other."""
-    ordered = sorted(set(addresses), key=len)
-    return {(a, b) for i, a in enumerate(ordered) for b in ordered[i + 1 :] if a in b}
+    known = set(addresses)
+    return {pair for address in known for pair in _collisions_of(address, known)}
+
+
+def _collisions_of(address: str, known: set[str]) -> set[tuple[str, str]]:
+    """Collision pairs of `address` against `known`: its substrings in `known`, and the entries containing it."""
+    size = len(address)
+    inner = {
+        (part, address)
+        for start in range(size)
+        for end in range(start + 1, size + 1)
+        if (part := address[start:end]) != address and part in known
+    }
+    return inner | {(address, other) for other in known if other != address and address in other}
 
 
 @dataclass
@@ -190,6 +202,7 @@ class MailObjectValidator:
         self._registry = registry
         self._lifecycle = lifecycle or DomainLifecycle()
         self._self_entries = confirmed_catch_all_self_entries
+        self._baseline: tuple[MailObjectInventory, set[str], set[tuple[str, str]]] | None = None
 
     def validate(self, inventory: MailObjectInventory, changes: Sequence[StagedChange]) -> list[Issue]:
         """All issues of the Candidate_State that results from the changes."""
@@ -367,11 +380,21 @@ class MailObjectValidator:
     def _addresses(mailboxes: Iterable[str], aliases: Iterable[tuple[AliasKind, str]]) -> set[str]:
         return set(mailboxes) | {source for kind, source in aliases if kind is AliasKind.ADDRESS}
 
+    def _inventory_collisions(self, inventory: MailObjectInventory) -> tuple[set[str], set[tuple[str, str]]]:
+        """Addresses and collisions of the inventory, computed once per inventory instance."""
+        if self._baseline is None or self._baseline[0] is not inventory:
+            base = self._addresses(inventory.mailboxes, inventory.aliases)
+            self._baseline = (inventory, base, address_collisions(base))
+        return self._baseline[1], self._baseline[2]
+
     def _check_substrings(self, inventory: MailObjectInventory, candidate: _Candidate) -> list[Issue]:
         """Decision ADR-001 (Op 9): DMS 17.0.0 resolves addresses by substring, so no address may contain another."""
         known = self._addresses(candidate.mailboxes, candidate.aliases)
-        now = address_collisions(known)
-        before = address_collisions(self._addresses(inventory.mailboxes, inventory.aliases))
+        base, before = self._inventory_collisions(inventory)
+        # Collisions among unchanged addresses carry over; only added addresses are compared again.
+        now = {pair for pair in before if known.issuperset(pair)}
+        for address in known - base:
+            now |= _collisions_of(address, known)
         keys = {address: logical_key(KEY_MAILBOX_EXISTS, address) for address in candidate.created_mailboxes}
         keys |= {
             source: logical_key(KEY_ALIAS_TARGETS, source)

@@ -1,0 +1,36 @@
+/* Mail server settings: one card per topic group, two cards per row from 40rem at equal height, one column below. */
+.mail-server-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+}
+
+@media (width >= 40rem) {
+  .mail-server-groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.mail-server-group {
+  align-content: start;
+}
+
+.mail-server-setting {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.mail-server-setting + .mail-server-setting {
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--color-divider);
+}
+
+.mail-server-group h2,
+.mail-server-setting h3,
+.mail-server-setting dd,
+.mail-server-setting p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

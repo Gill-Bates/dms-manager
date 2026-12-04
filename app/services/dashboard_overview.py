@@ -356,7 +356,7 @@ def _statistics_note(tiles: Mapping[str, TileView], traffic: TrafficSummary | No
     """Badge key and plain sentence for the traffic and spam statistics; empty key when traffic is measured."""
     spam = _allowed_value(tiles, "spam-rate")
     missing = []
-    if traffic is None or traffic.inbound is None:
+    if traffic is None or traffic.inbound is None or traffic.outbound is None:
         missing.append(("Traffic", _kind_label(tiles.get("traffic-24h"), allow_unreadable=False)))
     if spam is None or spam.get("rate") is None:
         missing.append(("Spam", _kind_label(tiles.get("spam-rate"), allow_unreadable=False)))
@@ -474,7 +474,7 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
         "Open issues",
         quality,
         tuple(lines),
-        headline=None if pending is None else str(total),
+        headline=None if pending is None or (partial and total == 0) else str(total),
         summary=summary,
         facts=tuple(facts),
         status=status,
@@ -531,7 +531,7 @@ def _gaps(tiles: Mapping[str, TileView], traffic: TrafficSummary | None, *, stat
     queue = _allowed_value(tiles, "queue")
     if queue is None or queue.get("total") is None:
         gaps.append(Gap("queue", "Mail queue could not be read", Link("Open mail queue", "/ui/queue")))
-    if traffic is None or traffic.inbound is None:
+    if traffic is None or traffic.inbound is None or traffic.outbound is None:
         label = _kind_label(tiles.get("traffic-24h"), allow_unreadable=False)
         gaps.append(Gap("traffic", f"Mail traffic: {label}", Link("Open system status", "/ui/system")))
     quota_text, _, complete = _quota_counts(tiles)

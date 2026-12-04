@@ -89,7 +89,7 @@ def _read_secret_file(path: Path) -> str:
 
 def parse_port(name: str, text: str) -> int:
     """The TCP port in ``text`` (ASCII digits only); anything else is a StartupError naming ``name``."""
-    if text.isascii() and text.isdigit() and 1 <= int(text) <= MAX_PORT:
+    if text.isascii() and text.isdigit() and len(text.lstrip("0")) <= len(str(MAX_PORT)) and 1 <= int(text) <= MAX_PORT:
         return int(text)
     message = f"{name} must be a port number between 1 and {MAX_PORT}"
     raise StartupError(message)
