@@ -463,8 +463,8 @@ def test_refused_domain_removal_leaves_an_empty_cart_that_can_be_checked_and_reu
 ) -> None:
     browser = Browser(world)
     browser.take_over()
-    refused = browser.post("/ui/domains/remove", domain="example.org")
-    assert "domain_has_dependents" in str(world.rows("SELECT result FROM audit_log"))
+    refused = browser.post("/ui/domains/remove", domain="unmanaged.example", confirm_domain="unmanaged.example")
+    assert "domain_not_managed" in str(world.rows("SELECT result FROM audit_log"))
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "Nothing staged" in browser.get("/ui/changes").text
     assert not world.services.staging.get_change_set(_root(world), 1).items
@@ -1086,3 +1086,25 @@ def test_a_restore_with_a_failed_metric_part_is_shown_as_partial_not_as_restored
     assert "metrics:" in toast["text"]
     assert "(result partial" in toast["text"]
     assert "restored (result restored" not in toast["text"]
+
+
+SEVERAL_HUNDRED = 400
+
+
+def test_removing_a_domain_with_several_hundred_objects_stages_and_plans_them_all_in_the_right_order() -> None:
+    world = build_world(mailboxes={f"m{index:04d}@big.example": None for index in range(SEVERAL_HUNDRED)} | {ANNA: MIB})
+    for index in range(SEVERAL_HUNDRED // 4):
+        world.adapter.state.aliases[("address", f"a{index:04d}@big.example")] = [f"m{index:04d}@big.example"]
+    world.services.drift.refresh_snapshot()
+    browser = Browser(world)
+    browser.take_over()
+    answer = browser.post("/ui/domains/remove", domain="big.example", confirm_domain="big.example")
+    assert answer.status_code == HTTPStatus.OK
+    items = world.services.staging.get_change_set(_root(world), 1).items
+    assert len(items) == SEVERAL_HUNDRED + SEVERAL_HUNDRED // 4 + 1
+    cart = browser.get("/ui/changes").text
+    assert f"m{SEVERAL_HUNDRED - 1:04d}@big.example" in cart
+    package = world.services.engine.prepare(_root(world), 1)
+    assert package.plan is not None, package
+    steps = [step.operation for step in package.plan.steps]
+    assert steps == ["delete-alias"] * (SEVERAL_HUNDRED // 4) + ["delete-mailbox"] * SEVERAL_HUNDRED

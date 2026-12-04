@@ -478,3 +478,18 @@ test("the Changes view starts no timer and has no timed or load-triggered fragme
 	expect(triggers.filter((trigger) => /\bevery\b|\bload\b|\bintersect\b/.test(trigger))).toEqual([]);
 	expect(await page.evaluate(() => window.__timers)).toEqual([]);
 });
+test("removing a domain asks for its name and stages it with its mailboxes and aliases", async ({ page }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	await visit(page, "/ui/domains");
+	await page.getByRole("tab", { name: "Domains", exact: true }).click();
+	await page.locator("tr", { hasText: "example.org" }).locator('button[data-dialog-open^="remove-domain-dialog-"]').click();
+	const dialog = page.locator("dialog[open]");
+	await expect(dialog).toContainText("will be staged for removal together with");
+	await expect(dialog).toContainText("cannot be undone after apply");
+	await dialog.getByLabel("Enter the domain name to confirm").fill("example.org");
+	await dialog.getByRole("button", { name: "Stage removal" }).click();
+	await expect(page.locator("[data-toast-status] .ui-notification-success")).toContainText(/Removal of domain example\.org is staged with \d+ mailbox/);
+	await expect(page.locator("dialog[open]")).toHaveCount(0);
+	await visit(page, "/ui/changes");
+	await expect(page.locator("#changes-cart")).not.toContainText("Nothing staged");
+});

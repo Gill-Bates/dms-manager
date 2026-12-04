@@ -958,7 +958,7 @@
     "schema_version": 1,
     "dms_version": "17.0.0",
     "image": "ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2",
-    "finished_at": "2026-12-04T15:23:44+00:00",
+    "finished_at": "2026-12-04T15:35:30+00:00",
     "checks": [
       {
         "id": "SS-01",
@@ -997,8 +997,8 @@
       },
       {
         "id": "SS-08",
-        "status": "failed",
-        "detail": "the registry description or the observed quota facts do not match; mailbox without own entry postmaster@gate-check.org: limit 106496 kB; mailbox with own entry second@gate-check.org: limit 20480 kB; mail.mailbox_size_limit adoption recreate_pending, running not_observable:None"
+        "status": "passed",
+        "detail": "own entry wins, default quota applies to the mailbox without one, running state not observable; registry description matches; mailbox without own entry postmaster@gate-check.org: limit 106496 kB; mailbox with own entry second@gate-check.org: limit 20480 kB; mail.mailbox_size_limit adoption applied_unverified, running not_observable:None"
       },
       {
         "id": "SS-09",
@@ -1008,7 +1008,7 @@
       {
         "id": "SS-10",
         "status": "passed",
-        "detail": "6 coupled batches, 1572 stable samples, no invalid pair seen [10240000/20480000 x1317|10240000/104857600 x1|52428800/104857600 x254]; DMS reads 10240000/20480000 (sampling, not exhaustive)"
+        "detail": "6 coupled batches, 1798 stable samples, no invalid pair seen [10240000/20480000 x1485|52428800/104857600 x310|10240000/104857600 x3]; DMS reads 10240000/20480000 (sampling, not exhaustive)"
       }
     ]
   }

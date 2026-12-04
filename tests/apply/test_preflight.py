@@ -174,6 +174,21 @@ def test_a_domain_created_together_with_its_first_mailbox_is_translatable() -> N
     assert CODE_NOT_TRANSLATABLE not in result.codes()
 
 
+def test_a_domain_removed_together_with_its_objects_is_translatable_but_never_on_its_own() -> None:
+    together = run_preflight(
+        [
+            item("domain.example.org.exists", False),
+            item("mailbox.anna@example.org.exists", False),
+            item("alias.info@example.org.targets", []),
+        ],
+        context(),
+    )
+    alone = run_preflight([item("domain.example.org.exists", False)], context())
+
+    assert CODE_NOT_TRANSLATABLE not in together.codes()
+    assert CODE_NOT_TRANSLATABLE in alone.codes()
+
+
 def test_a_missing_permission_and_an_unavailable_capability_are_named() -> None:
     adapter = SimulatedDmsAdapter()
     adapter.set_capability(Capability.QUOTA_TARGET, Availability.UNAVAILABLE)

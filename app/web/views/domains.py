@@ -79,8 +79,8 @@ SPF_PANEL = "web/domains_spf.html"
 ASSETS = {**NEW_ASSETS, "page_scripts": [*NEW_ASSETS["page_scripts"], "/static/js/copy-text.js"]}
 
 
-def _plural(count: int, noun: str) -> str:
-    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+def _count(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count == 1 else plural}"
 
 
 def named(items: tuple[str, ...]) -> str:
@@ -91,8 +91,8 @@ def named(items: tuple[str, ...]) -> str:
 
 def _removal_notice(plan: DomainRemovalPlan) -> str:
     text = (
-        f"Removal of domain {plan.domain} is staged with {_plural(len(plan.mailboxes), 'mailbox')} and "
-        f"{_plural(len(plan.aliases), 'alias')}. DMS remains unchanged until apply; "
+        f"Removal of domain {plan.domain} is staged with {_count(len(plan.mailboxes), 'mailbox', 'mailboxes')} and "
+        f"{_count(len(plan.aliases), 'alias', 'aliases')}. DMS remains unchanged until apply; "
         "mailbox data is removed when the changes are applied and cannot be undone afterwards."
     )
     if plan.regex_aliases:

@@ -49,8 +49,10 @@ from app.apply.model import (
 from app.apply.plan import StartBatchPreparer, start_target
 from app.db.sqlite.repositories import Record
 from app.schemas.capabilities import Capability
+from app.schemas.domain import CATCH_ALL_PREFIX, AliasKind, alias_kind_of
 from app.services.staging import ChangeItemKind
 from app.settings.registry import (
+    KEY_ALIAS_TARGETS,
     KEY_DOMAIN_EXISTS,
     KEY_MAILBOX_CREDENTIAL,
     KEY_MAILBOX_EXISTS,
@@ -143,6 +145,7 @@ def _resolve(
     """Look up every key; keys that fail an input check are reported and left out of the later checks."""
     resolved: dict[str, tuple[SettingDefinition, dict[str, str]]] = {}
     carried = _domains_with_created_mailbox(items, context.registry)
+    emptied = _domains_with_removed_objects(items, context.registry)
     for item in sorted(items, key=lambda record: record["logical_key"]):
         key = item["logical_key"]
         try:
@@ -158,8 +161,8 @@ def _resolve(
         if definition.apply_class in _NOT_PLANNED:
             message = f"{key}: apply class {definition.apply_class.value} cannot be executed in a change set yet"
             findings.append(Finding(code=CODE_UNSUPPORTED, message=message, keys=[key]))
-        carried_domain = definition.key == KEY_DOMAIN_EXISTS and item["new_value"] is True
-        if carried_domain and placeholders["domain"] in carried:
+        carried_domain = definition.key == KEY_DOMAIN_EXISTS
+        if carried_domain and placeholders["domain"] in (carried if item["new_value"] is True else emptied):
             resolved[key] = (definition, placeholders)
             continue
         if not _translatable(item, definition, context, findings):
@@ -178,6 +181,27 @@ def _domains_with_created_mailbox(items: list[Record], registry: SettingsRegistr
             continue
         if definition.key == KEY_MAILBOX_EXISTS and item["new_value"] is True:
             domains.add(placeholders["address"].rpartition("@")[2])
+    return domains
+
+
+def _domains_with_removed_objects(items: list[Record], registry: SettingsRegistry) -> set[str]:
+    """Domains that DMS forgets once their mailboxes or aliases are removed in the same Change_Set.
+
+    A domain removal without such an object stays untranslatable, and the dependents check of the Apply refuses
+    one that leaves objects behind.
+    """
+    domains: set[str] = set()
+    for item in items:
+        try:
+            definition, placeholders = registry.lookup(item["logical_key"])
+        except UnknownSettingError:
+            continue
+        if definition.key == KEY_MAILBOX_EXISTS and item["new_value"] is False:
+            domains.add(placeholders["address"].rpartition("@")[2])
+        elif definition.key == KEY_ALIAS_TARGETS and item["new_value"] == []:
+            source = placeholders["alias"]
+            catch_all = alias_kind_of(source) is AliasKind.CATCH_ALL
+            domains.add(source.removeprefix(CATCH_ALL_PREFIX) if catch_all else source.rpartition("@")[2])
     return domains
 
 

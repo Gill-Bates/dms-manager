@@ -271,7 +271,6 @@
     {
       "apply_class": "mail_server_recreate",
       "capabilities": [
-        "rspamd",
         "start_settings"
       ],
       "constraints": [],
@@ -301,7 +300,6 @@
     {
       "apply_class": "mail_server_recreate",
       "capabilities": [
-        "rspamd",
         "start_settings"
       ],
       "constraints": [],

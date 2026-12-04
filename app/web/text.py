@@ -109,7 +109,9 @@ ERROR_TEXT = {
     "invalid_value": "The setting value is invalid.",
     "invalid_address": "Enter a valid mail address.",
     "domain_not_managed": "The address belongs to a domain that is not managed.",
-    "domain_has_dependents": "A domain can only be removed together with all of its mailboxes and aliases in the same change set.",
+    "domain_has_dependents": (
+        "A domain can only be removed together with all of its mailboxes and aliases in the same change set."
+    ),
     "duplicate_address": "The address already exists.",
     "mailbox_not_found": "Create the mailbox before changing its attributes.",
     "alias_not_found": "The alias does not exist.",

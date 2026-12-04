@@ -14,6 +14,7 @@ import json
 from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
 import pytest
@@ -23,14 +24,16 @@ from fastapi.testclient import TestClient
 
 from app.adapters import version_declaration
 from app.auth.roles import Role
+from app.db.sqlite.repositories import ChangeSetRepository
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations, DnsReport
 from app.services.dms_views import DmsUnavailableError
 from app.services.dns_status import DnsStatusCache
 from app.services.mail_objects import InventoryUnavailableError
+from app.services.staging import StagingError
 from app.web.text import ERROR_TEXT, version_lock_text
 from app.web.views import domains
-from tests.api.support import FORM, ORIGIN, ApiWorld, build_world
+from tests.api.support import FORM, LOGIN, ORIGIN, ApiWorld, build_world
 from tests.web.test_views import CREDENTIAL, Browser
 
 
@@ -982,3 +985,121 @@ def test_the_spf_builder_composes_a_record_for_the_chosen_domain_and_refuses_bad
     refused = browser.post("/ui/domains/spf-build", domain="example.org", includes="bad host!", policy="-all")
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "data-spf-built" not in refused.text
+
+
+FAILING_ITEM = 3
+REGEX_ALIAS = r"^help\..*@example\.org$"
+CASCADE_KEYS = {
+    "domain.example.org.exists",
+    "mailbox.anna@example.org.exists",
+    "mailbox.bert@example.org.exists",
+    "alias.info@example.org.targets",
+    "alias.@example.org.targets",
+}
+
+
+def _cascade_world() -> ApiWorld:
+    world = build_world(
+        mailboxes={"anna@example.org": None, "bert@example.org": None, "zed@beta.org": None},
+        users={"viewer": Role.READ_ONLY, "operator": Role.OPERATOR},
+    )
+    aliases = world.adapter.state.aliases
+    aliases[("address", "info@example.org")] = ["anna@example.org"]
+    aliases[("catch_all", "@example.org")] = ["bert@example.org"]
+    aliases[("regex", REGEX_ALIAS)] = ["anna@example.org"]
+    aliases[("address", "fwd@beta.org")] = ["anna@example.org"]
+    world.services.drift.refresh_snapshot()
+    return world
+
+
+def _remove(browser: Browser, domain: str = "example.org", confirm: str | None = None) -> object:
+    return browser.post("/ui/domains/remove", domain=domain, confirm_domain=domain if confirm is None else confirm)
+
+
+def test_the_removal_dialog_names_the_objects_that_go_with_the_domain() -> None:
+    page = Browser(_cascade_world()).get("/ui/domains").text
+    assert "<strong>2 mailboxes</strong> and <strong>2 aliases</strong>" in page
+    assert "removed from the DMS when the changes are applied and cannot be undone after apply" in page
+    assert 'name="confirm_domain"' in page and "ui-notification-warning" not in page
+    assert REGEX_ALIAS in page and "fwd@beta.org" in page
+    assert "remove-domain-dialog" not in Browser(_cascade_world(), "viewer").get("/ui/domains").text
+
+
+@pytest.mark.parametrize("who", ["root", "operator"])
+def test_removing_a_domain_stages_it_with_all_its_mailboxes_and_aliases_in_one_step(who: str) -> None:
+    world = _cascade_world()
+    answer = _remove(Browser(world, who), confirm="EXAMPLE.ORG")
+    assert answer.status_code == HTTPStatus.OK
+    assert set(_keys(world)) == CASCADE_KEYS
+    rows = world.rows("SELECT logical_key, new_value FROM change_items")
+    values = {row["logical_key"]: row["new_value"] for row in rows}
+    assert {value for key, value in values.items() if key.startswith(("mailbox.", "domain."))} == {"false"}
+    assert {values["alias.info@example.org.targets"], values["alias.@example.org.targets"]} == {"[]"}
+    text = json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"]
+    assert "2 mailboxes and 2 aliases" in text and "cannot be undone" in text
+    assert REGEX_ALIAS in text and "fwd@beta.org" in text
+    [event] = world.rows("SELECT action, result, target FROM audit_log WHERE action = 'changeset.stage_domain_removal'")
+    assert (event["result"], event["target"]) == ("success", "example.org")
+
+
+@pytest.mark.parametrize(
+    ("who", "domain", "confirm", "status"),
+    [
+        ("root", "example.org", "exampl.org", HTTPStatus.UNPROCESSABLE_ENTITY),
+        ("root", "example.org", "", HTTPStatus.UNPROCESSABLE_ENTITY),
+        ("root", "nowhere.example", "nowhere.example", HTTPStatus.UNPROCESSABLE_ENTITY),
+        ("viewer", "example.org", "example.org", HTTPStatus.UNPROCESSABLE_ENTITY),
+    ],
+)
+def test_a_domain_removal_stages_nothing_without_confirmation_a_real_domain_or_permission(
+    who: str, domain: str, confirm: str, status: HTTPStatus
+) -> None:
+    world = _cascade_world()
+    answer = _remove(Browser(world, who), domain, confirm)
+    assert answer.status_code == status
+    assert _keys(world) == []
+
+
+def test_the_confirmation_mismatch_names_the_field() -> None:
+    answer = _remove(Browser(_cascade_world()), confirm="other.example")
+    assert 'data-field="confirm_domain"' in answer.text
+
+
+def test_a_failure_part_way_through_the_cascade_stages_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = _cascade_world()
+    original, calls = ChangeSetRepository.add_item, []
+
+    def failing(repository: ChangeSetRepository, *args: Any) -> int:
+        calls.append(args)
+        if len(calls) == FAILING_ITEM:
+            raise StagingError("invalid_value", "simulated failure")
+        return original(repository, *args)
+
+    monkeypatch.setattr(ChangeSetRepository, "add_item", failing)
+    answer = _remove(Browser(world))
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert len(calls) == FAILING_ITEM
+    assert _keys(world) == []
+
+
+def test_the_cascade_discards_staged_changes_of_the_domain_instead_of_leaving_them_dangling() -> None:
+    world = _cascade_world()
+    browser = Browser(world)
+    assert (
+        browser.post("/ui/mailboxes/create", address="carl@example.org", password=CREDENTIAL).status_code
+        == HTTPStatus.OK
+    )
+    assert browser.post("/ui/mailboxes/quota", address="anna@example.org", quota_mib="5").status_code == HTTPStatus.OK
+    staged = browser.post("/ui/aliases/set", source="sales@example.org", kind="address", targets="anna@example.org")
+    assert staged.status_code == HTTPStatus.OK
+    assert _remove(browser).status_code == HTTPStatus.OK
+    assert set(_keys(world)) == CASCADE_KEYS
+
+
+def test_a_domain_removal_without_its_objects_in_the_change_set_is_still_refused() -> None:
+    world = _cascade_world()
+    actor = world.services.auth.login("root", LOGIN).principal.actor
+    change_set = world.services.staging.create_change_set(actor)
+    with pytest.raises(StagingError) as refused:
+        world.services.staging.stage_change(actor, change_set.id, "domain.example.org.exists", False)
+    assert refused.value.code == "domain_has_dependents"
