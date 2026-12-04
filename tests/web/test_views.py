@@ -636,14 +636,14 @@ def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_
     assert "IMAP stays active" in _service_row(page, "imap")
 
 
-def test_services_page_reports_the_written_state_and_its_source_without_assuming_defaults(world: ApiWorld) -> None:
+def test_services_page_reports_the_written_state_without_assuming_defaults(world: ApiWorld) -> None:
     world.adapter.state.start_values["ENABLE_CLAMAV"] = "1"
     world.adapter.state.wizard_files.pop("ENABLE_RSPAMD", None)
     page = Browser(world).get("/ui/system/services").text
     clamav = _service_row(page, "clamav")
-    assert "Enabled" in clamav and "Changed from the default" in clamav
+    assert "Enabled" in clamav and "Changed from the default" not in clamav
     rspamd = _service_row(page, "rspamd")
-    assert rspamd.endswith("Fixed </td> </tr>") and "Unknown" in rspamd
+    assert rspamd.endswith("Fixed by the setup </td> </tr>") and "Unknown" in rspamd
     postgrey = _service_row(page, "postgrey")
     assert "Not set" in postgrey and "The default applies." in postgrey
 

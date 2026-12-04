@@ -433,7 +433,7 @@ def test_a_plain_plan_is_applied_by_the_one_click_with_the_prepared_digests(
         plan.plan_id,
     )
     assert not confirmation.risk_acknowledged
-    assert "Changes applied" in answer.text and "Nothing staged" in answer.text
+    assert 'id="changes-result-1"' not in answer.text and "Nothing staged" in answer.text
     assert 'id="apply-confirm"' not in answer.text and "Apply 1 change" not in answer.text
     assert _toast(answer)["kind"] == "success"
 
@@ -498,15 +498,15 @@ def test_the_confirmation_applies_the_reviewed_plan_to_the_simulation_only(world
     assert 'tabindex="-1" data-focus-target' in answer.text
     assert _toast(answer)["kind"] == "success"
     assert "ui-notification-success" not in answer.text
-    for expected in (
-        "Changes applied",
-        f"Set quota of {ANNA} to 3 MiB",
-        "Verified",
-        "Every change was applied",
-    ):
-        assert expected in answer.text
+    assert _toast(answer)["text"] == "1 change applied and verified."
+    for hidden in ("Changes applied", "Every change was applied", "Result of the changes by", "changes-result-1"):
+        assert hidden not in answer.text
+    # The run stays reachable through the recent changes row: journal, run times and execution plan.
+    history = answer.text[answer.text.index("Recent changes") :]
+    for expected in (f"Set quota of {ANNA} to 3 MiB", "Applied", "Journal", "Execution plan"):
+        assert expected in history
     assert "Nothing staged" in browser.get("/ui/changes").text
-    assert "Changes applied" in browser.get("/ui/changes/results").text
+    assert "changes-result-1" not in browser.get("/ui/changes/results").text
     audit = [row["action"] for row in world.rows("SELECT action FROM audit_log")]
     assert "apply.confirm" in audit or "apply.finalize" in audit
 
@@ -712,7 +712,7 @@ def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(
     done = browser.post("/ui/changes/1/verify-external", reported_applied="true")
     assert "running configuration matches the export" in _toast(done)["text"]
     assert world.services.staging.get_change_set(actor, 1).status == "succeeded"
-    assert "Changes applied" in browser.get("/ui/changes/results").text
+    assert "changes-result-1" not in browser.get("/ui/changes/results").text
 
 
 def _faulty_world() -> tuple[ApiWorld, FaultyAdapter]:
@@ -804,7 +804,7 @@ def test_a_running_apply_shows_its_progress_to_every_other_tab() -> None:
         adapter.gate = None
         adapter.release.set()
         thread.join(timeout=20)
-    assert "Changes applied" in answers[0]
+    assert "changes-result-1" not in answers[0] and "Recent changes" in answers[0]
     assert "Applying changes" not in Browser(world).get("/ui/changes/results").text
 
 
@@ -816,7 +816,7 @@ def test_a_partial_result_stays_in_front_until_a_later_apply_succeeded_and_then_
     assert "Changes partly applied" in unchanged and "Recent changes" not in unchanged
     assert browser.post("/ui/changes/2/confirm", **browser.review(2)).status_code == HTTPStatus.OK
     page = browser.get("/ui/changes/results").text
-    assert page.count("Changes partly applied") == 0 and page.count("Changes applied") == 1
+    assert page.count("Changes partly applied") == 0 and "Result of the changes by" not in page
     history = page[page.index("Recent changes") :]
     assert "Partially applied" in history and "<summary>2 changes</summary>" in history
     assert "Create alias sales@example.org" in history
@@ -836,7 +836,7 @@ def test_the_history_is_newest_first_bounded_and_skips_a_cart_that_was_only_remo
     history = page[page.index("Recent changes") :]
     assert history.count("<summary>1 change</summary>") == HISTORY_ROWS
     assert "Discarded" not in history
-    assert page.count("Changes applied") == 1
+    assert "Result of the changes by" not in page
 
 
 def test_a_conflicted_set_offers_the_update_to_its_owner_only(world: ApiWorld) -> None:
@@ -861,7 +861,7 @@ def test_results_follow_the_permission_to_view(world: ApiWorld) -> None:
     admin.stage_quota()
     admin.post("/ui/changes/1/confirm", **admin.review())
     viewer = Browser(world, "viewer").get("/ui/changes").text
-    assert "Changes applied" in viewer
+    assert "Changes applied" not in viewer and "Recent changes" in viewer
     assert "/reverify" not in viewer and "verify-external" not in viewer
 
 
