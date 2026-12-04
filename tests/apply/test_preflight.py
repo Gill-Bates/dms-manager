@@ -32,6 +32,7 @@ from app.apply.model import (
     CODE_PERMISSION,
     CODE_UNMANAGED,
     CODE_UNREADABLE_STATE,
+    CODE_UNSUPPORTED,
     CODE_WRITES_LOCKED,
 )
 from app.apply.preflight import PreflightContext, run_preflight

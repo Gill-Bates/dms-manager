@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -43,9 +44,17 @@ def test_an_incompatible_existing_database_is_refused_without_changes(raw_databa
     raw_database.execute("CREATE TABLE old_state (value TEXT NOT NULL)")
     raw_database.execute("INSERT INTO old_state VALUES ('keep')")
 
-    with pytest.raises(DatabaseSchemaError, match="no upgrade path"):
+    content_before = Path(raw_database.path).read_bytes()
+
+    with pytest.raises(DatabaseSchemaError, match="no upgrade path") as refusal:
         initialize_schema(raw_database)
 
+    # Requirement 6.6: the refusal names the reason and the documented way, a fresh manager database.
+    message = str(refusal.value)
+    assert str(raw_database.path) in message
+    assert "fresh manager database" in message
+    assert "release notes" in message
+    assert Path(raw_database.path).read_bytes() == content_before
     assert {row["name"] for row in raw_database.query_all("SELECT name FROM sqlite_master WHERE type = 'table'")} == {
         "old_state"
     }

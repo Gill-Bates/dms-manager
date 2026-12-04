@@ -343,8 +343,8 @@ def test_the_diff_shows_old_and_new_values_and_the_kind_of_change(
     assert entries["alias.sales@example.org.targets"].change == "added"
     assert entries["alias.old@example.org.targets"].change == "removed"
     greylisting = entries["spam.greylisting.enabled"]
-    assert (greylisting.old_value, greylisting.new_value) == (False, True)
-    assert greylisting.text == "spam.greylisting.enabled: false → true"
+    assert (greylisting.old_value, greylisting.new_value) == (None, True)
+    assert greylisting.text == "spam.greylisting.enabled: unknown → true"
     assert len(entries) == STAGED_CHANGES
 
 

@@ -359,7 +359,7 @@
             "mail.message_size_limit"
           ],
           "kind": "mailbox_zero_or_at_least_message",
-          "reason": "the mailbox size limit must be 0 or at least the message size limit, which must then be above 0"
+          "reason": "the mailbox size limit must be 0 or at least the message size limit, which is then above 0"
         }
       ],
       "default": 0,

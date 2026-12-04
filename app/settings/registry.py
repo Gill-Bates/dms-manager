@@ -448,7 +448,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
             Constraint(
                 kind="mailbox_zero_or_at_least_message",
                 keys=(KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT),
-                reason="the mailbox size limit must be 0 or at least the message size limit, which must then be above 0",
+                reason="the mailbox size limit must be 0 or at least the message size limit, which is then above 0",
             )
         ],
         capabilities=[Capability.START_SETTINGS],

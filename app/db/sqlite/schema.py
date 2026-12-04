@@ -320,7 +320,12 @@ def initialize_schema(database: Database) -> None:
                     connection.execute(statement)
             return
         if existing != _baseline_schema_objects():
-            message = "the database does not match the current development schema; no upgrade path is available"
+            message = (
+                f"the database {database.path} does not match the current development schema; "
+                "no upgrade path is available. The manager leaves it unchanged. Before 1.0 this release needs a "
+                "fresh manager database that the operator creates deliberately; see the release notes "
+                "(docs/configuration/release-notes.md). Backups of an older schema cannot be restored."
+            )
             raise DatabaseSchemaError(message)
 
 
