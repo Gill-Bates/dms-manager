@@ -92,7 +92,8 @@ test("result badges carry their tone and a known refusal reason is explained", a
 	await expect(badge(1)).toHaveClass(/\bui-status-danger\b/);
 	await expect(badge(3)).toHaveClass(/\bui-status-danger\b/);
 	await expect(badge(4)).toHaveClass(/\bui-status-neutral\b/);
-	await expect(badge(4)).toHaveText("odd-outcome");
+	await expect(badge(4)).toHaveText("Unknown");
+	await expect(rowOf(page, ROWS[4].target).locator("td.audit-result code.audit-code")).toHaveText("odd-outcome");
 	const refused = rowOf(page, ROWS[1].target).locator("td.audit-result");
 	await expect(refused.locator(".audit-reason")).toHaveText("A domain can only be removed together with all of its mailboxes and aliases in the same change set.");
 	await expect(refused.locator("code.audit-code")).toHaveText("domain_has_dependents");

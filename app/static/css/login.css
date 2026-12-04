@@ -23,7 +23,7 @@
   display: block;
   width: 10rem;
   max-width: 100%;
-  aspect-ratio: 156.7522 / 140.03461;
+  aspect-ratio: 157 / 140;
   background-color: var(--color-text);
   mask: url("/static/img/dms-logo.svg") center / contain no-repeat;
 }
