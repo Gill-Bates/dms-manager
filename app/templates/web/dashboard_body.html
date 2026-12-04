@@ -25,7 +25,7 @@
     {{ ui.unsupported("Dashboard", problem.reason, problem.state) }}
     {% if setup_offered %}<p><a class="ui-button ui-button-primary" href="/ui/setup">Open setup</a></p>{% endif %}
   {% else %}
-  {{ overview_view.view(overview, checked_at) }}
+  {{ overview_view.view(overview, checked_at, heroes) }}
   <section class="row g-3 dashboard-grid" id="dashboard-grid" data-max-tile-rows="{{ height_choices|last }}" aria-label="Optional detail tiles">
     {% for item in items %}
     {% set defaults = item_defaults[item.tile.id] %}

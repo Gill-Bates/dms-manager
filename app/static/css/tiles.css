@@ -156,6 +156,12 @@
   padding: var(--space-3) var(--space-4);
 }
 
+.arrange-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .arrange-row + .arrange-row {
   border-top: 1px solid var(--color-divider);
 }
@@ -364,6 +370,11 @@
 .overview-action {
   min-width: 0;
   max-width: 100%;
+}
+
+.overview-cards[hidden],
+.overview-card[hidden] {
+  display: none;
 }
 
 .overview-cards {

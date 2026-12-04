@@ -21,7 +21,7 @@ RESULTS=()
 FAILED=0
 FIRST_START="$REPO/tools/integration-gate/first-start"
 GATE_HOSTNAME="mail.gate-check.org" ; GATE_DOMAIN="gate-check.org"
-STACK="" ; PROJECT="" ; STACK_STATE="" ; STACK_REASON="" ; ADMIN_USER="" ; ADMIN_PASSWORD="" ; SECOND_USER=""
+STACK="" ; PROJECT="" ; STACK_STATE="" ; STACK_REASON="" ; STACK_VERDICT=failed ; ADMIN_USER="" ; ADMIN_PASSWORD="" ; SECOND_USER=""
 GATE_VERSION="" ; MESSAGE_FILE="POSTFIX_MESSAGE_SIZE_LIMIT" ; MAILBOX_FILE="POSTFIX_MAILBOX_SIZE_LIMIT"
 MESSAGE_KEY="mail.message_size_limit" ; MAILBOX_KEY="mail.mailbox_size_limit"
 
@@ -190,7 +190,7 @@ function ensure_stack() {
     build_stack || { STACK_REASON="the compose stack could not be prepared"; return 1; }
     local image out
     while read -r image; do
-        [[ -z "$image" ]] || docker image inspect "$image" >/dev/null 2>&1 || { STACK_REASON="image $image is not available locally"; return 1; }
+        [[ -z "$image" ]] || docker image inspect "$image" >/dev/null 2>&1 || { STACK_REASON="image $image is not available locally"; STACK_VERDICT=not_run; return 1; }
     done < <(mc config --images 2>/dev/null)
     if ! { mc up --detach --no-build >&2 && wait_healthy manager 180; }; then
         STACK_REASON="the manager did not become healthy"; return 1
@@ -209,10 +209,10 @@ function ensure_stack() {
     wait_healthy mailserver 420 || { STACK_REASON="the mail server did not become healthy after the wizard"; return 1; }
     STACK_STATE=ready
 }
-# need_stack <check>: records the check as failed when the stack is unavailable; the check was selected but could not run.
+# need_stack <check>: a missing local image is a prerequisite gap (not_run); a stack that came up wrong is a failure.
 function need_stack() {
     ensure_stack && return 0
-    record "$1" failed "compose stack unavailable: $STACK_REASON"
+    record "$1" "$STACK_VERDICT" "compose stack unavailable: $STACK_REASON"
     return 1
 }
 function api() {
@@ -453,13 +453,19 @@ for (message, mailbox), count in seen.items():
 PY
 }
 function write_results() {
-    uv run --no-sync python - "$OUTPUT" "$1" "$IMAGE" "${RESULTS[@]}" <<'PY'
+    uv run --no-sync python - "$OUTPUT" "$1" "$IMAGE" "${START_SETTINGS_GATE_OUTPUT:+custom}" "${RESULTS[@]}" <<'PY'
 import datetime, json, pathlib, sys
-target, version, image, *flat = sys.argv[1:]
+target, version, image, custom, *flat = sys.argv[1:]
 checks = [{"id": flat[i], "status": flat[i + 1], "detail": flat[i + 2]} for i in range(0, len(flat), 3)]
 document = {"schema_version": 1, "dms_version": version, "image": image,
             "finished_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"), "checks": checks}
 pathlib.Path(target).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+# The evaluated gate result carries the same document as its start_settings section (evaluate.py rewrites that file).
+summary = pathlib.Path(target).with_name(f"gate-result-{version}.json")
+if not custom and summary.is_file():
+    result = json.loads(summary.read_text(encoding="utf-8"))
+    result["start_settings"] = document
+    summary.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 PY
 }
 function main() {

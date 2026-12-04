@@ -11,7 +11,7 @@ import { animationsSettled, expectContrastTiers, layoutIssues, overflowsHorizont
 
 const HEIGHT = 900;
 const CONTRAST_PAGES = ["/ui/dashboard", "/ui/mailboxes", "/ui/changes", "/ui/system"];
-const BOUNDARY_PAGES = ["/ui/mailboxes/new", "/ui/aliases", "/ui/domains"];
+const BOUNDARY_PAGES = ["/ui/mailboxes/new", "/ui/aliases/new", "/ui/aliases", "/ui/domains"];
 // Semantic roles of DESIGN.md section 3.5 that every theme must define.
 const SEMANTIC_TOKENS = ["--color-canvas", "--color-surface", "--color-text", "--color-text-muted", "--color-divider", "--color-border", "--color-action-primary-bg", "--color-focus", "--color-success-bg", "--color-success-fg", "--color-warning-bg", "--color-warning-fg", "--color-danger-bg", "--color-danger-fg", "--color-info-bg", "--color-info-fg", "--color-neutral-bg", "--color-neutral-fg"];
 const luminanceOf = (color) => {

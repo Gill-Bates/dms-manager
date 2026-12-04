@@ -80,7 +80,7 @@ TILES: tuple[TileDefinition, ...] = (
         "Mailboxes",
         TileKind.METRIC,
         "Mailbox and domain counts from actual state",
-        Placement("mailboxes", 0, 4, 3, 1, hidden=True),
+        Placement("mailboxes", 9, 0, 3, 1),
         (Capability.MAILBOX_MANAGEMENT,),
     ),
     TileDefinition(
@@ -145,9 +145,30 @@ TILE_IDS = tuple(tile.id for tile in TILES)
 OPTIONAL_TILE_IDS = ("spam-rate", "traffic-24h", "quota-usage")
 
 
+@dataclass(frozen=True)
+class HeroWidget:
+    """A core card of the dashboard overview that the user can show, hide and order like a tile."""
+
+    id: str
+    title: str
+    default: Placement
+
+
+# The hero row keeps its own order: heroes are compared with each other only, never with the grid tiles.
+HERO_WIDGETS: tuple[HeroWidget, ...] = (
+    HeroWidget("system", "System status", Placement("system", 0, 0, 3, 1)),
+    HeroWidget("mail-flow", "Mail flow", Placement("mail-flow", 3, 0, 3, 1)),
+    HeroWidget("open-issues", "Open issues", Placement("open-issues", 6, 0, 3, 1)),
+    HeroWidget("mailboxes", "Mailboxes", Placement("mailboxes", 9, 0, 3, 1)),
+)
+HERO_IDS = tuple(hero.id for hero in HERO_WIDGETS)
+# Every id a layout holds: the heroes first, then the registry tiles that are not a hero.
+LAYOUT_IDS = (*HERO_IDS, *(tile_id for tile_id in TILE_IDS if tile_id not in HERO_IDS))
+
+
 def default_layout() -> tuple[Placement, ...]:
     """The Standard_Layout on the 12-column grid."""
-    return tuple(tile.default for tile in TILES)
+    return (*(hero.default for hero in HERO_WIDGETS), *(tile.default for tile in TILES if tile.id not in HERO_IDS))
 
 
 def evidence_from_matrix(matrix: CapabilityMatrix) -> dict[Capability, Evidence]:

@@ -65,6 +65,18 @@
 		h: Number(slot.dataset.defaultH),
 		hidden: slot.dataset.defaultHidden === "true",
 	}]));
+	// The hero cards sit in their own row above the grid; they are shown, hidden and ordered, never resized.
+	const heroRows = [...editor.querySelectorAll("[data-arrange-hero]")];
+	const heroOrder = heroRows.map((row) => row.dataset.arrangeRow);
+	const heroDefaults = new Map(heroRows.map((row) => [row.dataset.arrangeRow, {
+		id: row.dataset.arrangeRow,
+		x: Number(row.dataset.defaultX),
+		y: Number(row.dataset.defaultY),
+		w: Number(row.dataset.w),
+		h: Number(row.dataset.h),
+		hidden: false,
+	}]));
+	let heroDraft = new Map();
 	let grid;
 	let savedLayout = [];
 	let draft = new Map();
@@ -122,6 +134,61 @@
 		return [...draft.values()].sort(compare).map((entry) => ({ ...entry }));
 	}
 
+	function heroList() {
+		const byHeroOrder = (a, b) => a.y - b.y || a.x - b.x || heroOrder.indexOf(a.id) - heroOrder.indexOf(b.id);
+		return [...heroDraft.values()].sort(byHeroOrder).map((entry) => ({ ...entry }));
+	}
+
+	function fullLayout() {
+		return [...heroList(), ...orderedLayout()];
+	}
+
+	function normalizeHeroes(entries) {
+		const normalized = new Map(heroOrder.map((id) => [id, { ...heroDefaults.get(id) }]));
+		for (const candidate of entries) {
+			const base = normalized.get(candidate.id);
+			if (base && [candidate.x, candidate.y].every(Number.isInteger) && candidate.x >= 0 && candidate.y >= 0) {
+				base.x = candidate.x;
+				base.y = candidate.y;
+				base.hidden = Boolean(candidate.hidden);
+			}
+		}
+		return normalized;
+	}
+
+	// The overview fragment is swapped by HTMX, so the cards are looked up again on every call.
+	function renderHeroes() {
+		const row = doc.getElementById("overview-cards");
+		if (!row || heroDraft.size === 0) {
+			return;
+		}
+		const list = heroList();
+		for (const entry of list) {
+			const card = row.querySelector(`[data-card="${entry.id}"]`);
+			if (card) {
+				card.hidden = entry.hidden;
+				row.append(card);
+			}
+		}
+		row.hidden = list.every((entry) => entry.hidden);
+	}
+
+	function shiftHero(id, direction) {
+		const list = heroList();
+		const index = list.findIndex((entry) => entry.id === id);
+		const other = list[index + (direction === "earlier" ? -1 : 1)];
+		if (index < 0 || !other) {
+			return;
+		}
+		const entry = list[index];
+		heroDraft.set(entry.id, { ...entry, x: other.x, y: other.y });
+		heroDraft.set(other.id, { ...other, x: entry.x, y: entry.y });
+		resetRequested = false;
+		renderHeroes();
+		refreshEditor();
+		announce(`${editor.querySelector(`[data-arrange-row="${id}"] .arrange-title`).textContent.trim()} moved ${direction}. Select Done to save the layout.`);
+	}
+
 	function visualPosition(entry) {
 		return { x: entry.x, y: entry.y, w: entry.w, h: entry.h };
 	}
@@ -162,6 +229,8 @@
 			base.hidden = Boolean(candidate.hidden);
 		}
 		draft = normalized;
+		heroDraft = normalizeHeroes(entries);
+		renderHeroes();
 		const placement = resolvePlacement([...draft.values()].filter((entry) => !entry.hidden));
 		applyingLayout = true;
 		grid.batchUpdate();
@@ -335,12 +404,18 @@
 	function refreshEditor() {
 		const rowById = new Map([...editor.querySelectorAll("[data-arrange-row]")].map((row) => [row.dataset.arrangeRow, row]));
 		let position = editor.firstElementChild;
-		for (const entry of orderedLayout()) {
+		const heroes = heroList();
+		for (const entry of [...heroes, ...orderedLayout()]) {
 			const row = rowById.get(entry.id);
 			if (!row) {
 				continue;
 			}
 			setVisibleControl(row.querySelector("[data-arrange-visible]"), !entry.hidden);
+			if (row.hasAttribute("data-arrange-hero")) {
+				const index = heroes.findIndex((hero) => hero.id === entry.id);
+				row.querySelector('[data-hero-shift="earlier"]').disabled = index === 0;
+				row.querySelector('[data-hero-shift="later"]').disabled = index === heroes.length - 1;
+			}
 			if (position !== row) {
 				editor.insertBefore(row, position);
 			}
@@ -381,7 +456,7 @@
 	}
 
 	function defaultLayout() {
-		return tileOrder.map((id) => ({ ...defaults.get(id) }));
+		return [...heroOrder, ...tileOrder].map((id) => ({ ...(heroDefaults.get(id) ?? defaults.get(id)) }));
 	}
 
 	function resetDraft() {
@@ -392,7 +467,7 @@
 
 	function currentLayout() {
 		syncDraftFromGrid();
-		return tileOrder.map((id) => ({ ...draft.get(id) }));
+		return [...heroList(), ...tileOrder.map((id) => ({ ...draft.get(id) }))];
 	}
 
 	async function saveLayout() {
@@ -452,24 +527,32 @@
 
 	function visibilityChanged(checkbox) {
 		const row = checkbox.closest("[data-arrange-row]");
-		const old = draft.get(row.dataset.arrangeRow);
+		const id = row.dataset.arrangeRow;
+		const old = heroDraft.get(id) ?? draft.get(id);
 		if (!old) {
 			return;
 		}
-		draft.set(old.id, { ...old, hidden: !checkbox.checked });
-		applyLayout(orderedLayout());
+		(heroDraft.has(id) ? heroDraft : draft).set(id, { ...old, hidden: !checkbox.checked });
+		applyLayout(fullLayout());
 		announce(`${row.querySelector(".arrange-title").textContent.trim()} updated. Select Done to save the layout.`);
 	}
 
 	function initialize() {
-		savedLayout = slots.map((slot) => ({
+		savedLayout = [...heroRows.map((row) => ({
+			id: row.dataset.arrangeRow,
+			x: Number(row.dataset.x),
+			y: Number(row.dataset.y),
+			w: Number(row.dataset.w),
+			h: Number(row.dataset.h),
+			hidden: row.hasAttribute("data-hidden"),
+		})), ...slots.map((slot) => ({
 			id: slot.dataset.tileSlot,
 			x: Number(slot.getAttribute("gs-x")),
 			y: Number(slot.getAttribute("gs-y")),
 			w: Number(slot.getAttribute("gs-w")),
 			h: Number(slot.getAttribute("gs-h")),
 			hidden: slot.hasAttribute("hidden"),
-		}));
+		}))];
 		for (const slot of slots) {
 			slot.hidden = false;
 		}
@@ -556,7 +639,12 @@
 				visible.checked = !visible.checked;
 				visibilityChanged(visible);
 			}
+			const shift = event.target.closest("[data-hero-shift]");
+			if (shift && editing) {
+				shiftHero(shift.closest("[data-arrange-row]").dataset.arrangeRow, shift.dataset.heroShift);
+			}
 		});
+		doc.body.addEventListener("htmx:afterSwap", renderHeroes);
 		doc.addEventListener("keydown", (event) => {
 			if (!editing || event.key !== "Escape" || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || widgetDialog.open || event.target.closest?.("input, select, textarea, [contenteditable]")) {
 				return;
@@ -569,6 +657,12 @@
 	// Without GridStack the widget dialog is the only editor and every change is saved at once.
 	function initializeWithoutGrid() {
 		widgetButton.hidden = false;
+		heroDraft = normalizeHeroes(heroRows.map((row) => ({
+			id: row.dataset.arrangeRow,
+			x: Number(row.dataset.x),
+			y: Number(row.dataset.y),
+			hidden: row.hasAttribute("data-hidden"),
+		})));
 		for (const button of editor.querySelectorAll("[data-arrange-visible]")) {
 			setVisibleControl(button, button.getAttribute("aria-pressed") === "true");
 		}
@@ -579,8 +673,8 @@
 			const rows = [...editor.querySelectorAll("[data-arrange-row]")];
 			return flow(rows.map((row) => ({
 				id: row.dataset.arrangeRow,
-				w: Number(byId.get(row.dataset.arrangeRow).getAttribute("gs-w")),
-				h: Number(byId.get(row.dataset.arrangeRow).getAttribute("gs-h")),
+				w: Number(row.dataset.w ?? byId.get(row.dataset.arrangeRow).getAttribute("gs-w")),
+				h: Number(row.dataset.h ?? byId.get(row.dataset.arrangeRow).getAttribute("gs-h")),
 				hidden: !row.querySelector("[data-arrange-visible]").checked,
 			})));
 		}
@@ -624,8 +718,13 @@
 						return;
 					}
 					for (const entry of layout) {
-						byId.get(entry.id).hidden = entry.hidden;
+						if (heroDraft.has(entry.id)) {
+							heroDraft.set(entry.id, { ...heroDraft.get(entry.id), x: entry.x, y: entry.y, hidden: entry.hidden });
+						} else {
+							byId.get(entry.id).hidden = entry.hidden;
+						}
 					}
+					renderHeroes();
 					markUnsaved(false);
 					announce("Dashboard layout saved.");
 				} while (saveQueued);
@@ -639,7 +738,17 @@
 				setVisibleControl(visible, !visible.checked);
 				void saveRows();
 			}
+			const shift = event.target.closest("[data-hero-shift]");
+			if (shift) {
+				const row = shift.closest("[data-arrange-row]");
+				const neighbour = shift.dataset.heroShift === "earlier" ? row.previousElementSibling : row.nextElementSibling;
+				if (neighbour?.hasAttribute("data-arrange-hero")) {
+					editor.insertBefore(row, shift.dataset.heroShift === "earlier" ? neighbour : neighbour.nextElementSibling);
+					void saveRows();
+				}
+			}
 		});
+		doc.body.addEventListener("htmx:afterSwap", renderHeroes);
 	}
 
 	if (root.GridStack) {

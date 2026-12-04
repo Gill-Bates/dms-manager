@@ -99,15 +99,6 @@ test("a confirmation password does not survive closing and reopening the same di
 	await expect(state.locator("#active-reauth_password")).toHaveValue("");
 	await expect(state.locator('input[name="user_id"]')).not.toHaveValue("");
 });
-test("the alias form uses the same dialog", async ({ page }) => {
-	await page.goto("/ui/aliases");
-	await page.locator("#alias-set-open").click();
-	await expect(page.locator("#alias-set-dialog")).toBeVisible();
-	await expect(page.locator("#alias-source")).toBeFocused();
-	await page.keyboard.press("Escape");
-	await expect(page.locator("#alias-set-dialog")).toBeHidden();
-	await expect(page.locator("#alias-set-open")).toBeFocused();
-});
 for (const theme of ["light", "dark"]) {
 	test(`on a 390px phone the dialog fits the viewport and stays usable in the ${theme} theme`, async ({ page }) => {
 		await page.setViewportSize({ width: 390, height: 700 });

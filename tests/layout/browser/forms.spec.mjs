@@ -15,7 +15,7 @@ const NAME_WAIT_MS = 1000;
 
 test.use({ viewport: { width: 1280, height: 900 } });
 
-const FORM_VIEWS = ["/ui/domains", "/ui/mailboxes", "/ui/aliases", "/ui/logs", "/ui/administration"];
+const FORM_VIEWS = ["/ui/domains", "/ui/mailboxes", "/ui/aliases", "/ui/aliases/new", "/ui/logs", "/ui/administration"];
 
 const CONTROLS = "main input:not([type=hidden]), main select, main textarea, main button";
 
@@ -81,16 +81,16 @@ test("native validation opens the first invalid field tab, including nested tabs
 	await expect(page.locator("#mailbox-settings-tab")).toHaveAttribute("aria-selected", "true");
 	await expect(page.locator("#create-password")).toBeFocused();
 
-	await page.goto("/ui/aliases");
-	await page.locator("#alias-set-open").click();
+	await page.goto("/ui/aliases/new");
 	await page.getByRole("tab", { name: "Recipients" }).click();
-	await page.locator("#alias-set button[type=submit]").click();
+	await page.locator("#alias-create").getByRole("button", { name: "Stage changes", exact: true }).click();
 	await expect(page.locator("#alias-address-tab")).toHaveAttribute("aria-selected", "true");
-	await expect(page.locator("#alias-source")).toBeFocused();
-
-	await page.locator("#alias-source").fill("info@example.org");
+	await expect(page.locator("#alias-local-part")).toBeFocused();
+	await page.locator("#alias-local-part").fill("info");
+	await page.locator("#alias-domain-trigger").click();
+	await page.getByRole("option", { name: "example.org" }).click();
 	await page.getByRole("tab", { name: "Recipients" }).click();
-	await page.locator("#alias-set button[type=submit]").click();
+	await page.locator("#alias-create").getByRole("button", { name: "Stage changes", exact: true }).click();
 	await expect(page.locator("#alias-recipients-tab")).toHaveAttribute("aria-selected", "true");
 	await expect(page.locator("#alias-targets")).toBeFocused();
 });

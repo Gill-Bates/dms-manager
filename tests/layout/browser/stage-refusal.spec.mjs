@@ -55,15 +55,16 @@ test("a refused domain shows the reason as a toast", async ({ page, allow }) => 
 
 test("a refused alias shows the reason as a toast", async ({ page, allow }) => {
 	allow.status(422, "/ui/aliases/set");
-	await page.goto("/ui/aliases");
-	await page.locator("#alias-set-open").click();
-	const form = page.locator("#alias-set");
-	await form.locator("#alias-source").fill("refused@example.org");
+	await page.goto("/ui/aliases/new");
+	const form = page.locator("#alias-create");
+	await form.locator("#alias-local-part").fill("refused");
+	await form.locator("#alias-domain-trigger").click();
+	await page.getByRole("option", { name: "example.org" }).click();
 	await page.getByRole("tab", { name: "Recipients" }).click();
 	await form.locator("#alias-targets").fill("anna@example.org");
-	await expectRefusalToast(page, form, form.locator("button[type=submit]"), "/ui/aliases/set");
+	await expectRefusalToast(page, form, form.getByRole("button", { name: "Stage changes", exact: true }), "/ui/aliases/set");
+	await expect(form.locator("#alias-local-part")).toHaveValue("refused");
 });
-
 test("a refused mailbox shows the reason as a toast", async ({ page, allow }) => {
 	allow.status(422, "/ui/mailboxes/create");
 	await page.goto("/ui/mailboxes/new");

@@ -1,11 +1,13 @@
-{% macro view(overview, checked_at) -%}
+{% macro view(overview, checked_at, heroes=none) -%}
   {% autoescape true %}
   <div id="dashboard-overview" hx-get="/ui/dashboard/overview" hx-trigger="dms-dashboard-changed from:body, dms-live-sync from:body" hx-swap="outerHTML">
-  <section class="overview-cards" aria-label="Core status">
-    {% for card in overview.cards %}
+  <section class="overview-cards" id="overview-cards" aria-label="Core status"{% if heroes and heroes|rejectattr("hidden")|list|length == 0 %} hidden{% endif %}>
+    {% for hero_id in (heroes|map(attribute="id")|list if heroes else overview.cards|map(attribute="id")|list) %}
+    {% set card = overview.cards|selectattr("id", "equalto", hero_id)|first %}
+    {% set hero_hidden = heroes and (heroes|selectattr("id", "equalto", hero_id)|first).hidden %}
     {% set primary = card.lines[0] %}
     {% set destination = overview.action.href if card.id == "system" and overview.action else (card.link.href if card.link else "/ui/changes") %}
-    <article class="ui-card ui-card-compact ui-card-hero overview-card" id="card-{{ card.id }}" data-card="{{ card.id }}" data-quality="{{ card.quality.value }}"{% if card.id == "system" %} data-overview-state="{{ overview.state.value }}"{% endif %} aria-labelledby="card-{{ card.id }}-title">
+    <article class="ui-card ui-card-compact ui-card-hero overview-card" id="card-{{ card.id }}" data-card="{{ card.id }}"{% if hero_hidden %} hidden{% endif %} data-quality="{{ card.quality.value }}"{% if card.id == "system" %} data-overview-state="{{ overview.state.value }}"{% endif %} aria-labelledby="card-{{ card.id }}-title">
       <a class="ui-card-hero-main ui-card-hero-link" href="{{ destination }}">
         <span class="material-icons ui-card-hero-icon" aria-hidden="true">{{ {"system": "dns", "mail-flow": "mail", "open-issues": "rule", "mailboxes": "inbox"}[card.id] }}</span>
         <div class="ui-card-hero-content">

@@ -31,6 +31,8 @@ from app.services.dashboard_layout import (
 from app.services.ports import AuditWriteError
 from app.services.tiles import (
     GRID_COLUMNS,
+    HERO_IDS,
+    LAYOUT_IDS,
     LAYOUT_VERSION,
     MAX_TILE_HEIGHT,
     OPTIONAL_TILE_IDS,
@@ -59,14 +61,24 @@ def test_registry_has_the_tiles_and_a_non_overlapping_default_layout_on_the_grid
         "drift",
         "quota-usage",
     )
+    assert LAYOUT_IDS == ("system", "mail-flow", "open-issues", "mailboxes", *(i for i in TILE_IDS if i != "mailboxes"))
     placements = validate_layout(LAYOUT_VERSION, DEFAULT_JSON)
     assert placements == default_layout()
     assert all(placement.x + placement.w <= GRID_COLUMNS for placement in placements)
 
 
-def test_core_cards_and_the_optional_tiles_are_hidden_in_the_standard_layout():
+def test_the_hero_cards_are_shown_in_order_and_every_other_tile_is_hidden_in_the_standard_layout():
     assert OPTIONAL_TILE_IDS == ("spam-rate", "traffic-24h", "quota-usage")
-    assert all(placement.hidden for placement in default_layout())
+    assert HERO_IDS == ("system", "mail-flow", "open-issues", "mailboxes")
+    heroes = [placement for placement in default_layout() if placement.id in HERO_IDS]
+    assert [(p.id, p.x, p.y) for p in heroes] == [
+        ("system", 0, 0),
+        ("mail-flow", 3, 0),
+        ("open-issues", 6, 0),
+        ("mailboxes", 9, 0),
+    ]
+    assert not any(placement.hidden for placement in heroes)
+    assert all(placement.hidden for placement in default_layout() if placement.id not in HERO_IDS)
 
 
 def test_a_valid_custom_layout_is_kept_and_hidden_tiles_take_no_space():
@@ -171,12 +183,19 @@ def test_property_mutated_layouts_and_foreign_versions_fall_back_to_the_standard
 @settings(max_examples=EXAMPLES, deadline=None)
 @given(
     data=st.data(),
-    hidden=st.lists(st.booleans(), min_size=len(TILES), max_size=len(TILES)),
+    hidden=st.lists(st.booleans(), min_size=len(LAYOUT_IDS), max_size=len(LAYOUT_IDS)),
 )
 def test_property_valid_layouts_stack_in_any_order_and_survive_resolution(data, hidden):
-    order = data.draw(st.permutations(TILE_IDS))
+    order = data.draw(st.permutations(LAYOUT_IDS))
     layout = [
-        {"id": tile_id, "x": 0, "y": row * MAX_TILE_HEIGHT, "w": GRID_COLUMNS, "h": MAX_TILE_HEIGHT, "hidden": flag}
+        {
+            "id": tile_id,
+            "x": 0,
+            "y": row * MAX_TILE_HEIGHT,
+            "w": 3 if tile_id in HERO_IDS else GRID_COLUMNS,
+            "h": 1 if tile_id in HERO_IDS else MAX_TILE_HEIGHT,
+            "hidden": flag,
+        }
         for row, (tile_id, flag) in enumerate(zip(order, hidden, strict=True))
     ]
     resolved = resolve_layout(LAYOUT_VERSION, layout)
@@ -360,3 +379,44 @@ def test_an_invalid_stored_version_1_layout_falls_back_to_the_standard_layout(st
     assert service.load(user_id).is_default
     with pytest.raises(LayoutInvalidError):
         service.save(ADMIN, user_id, 1, broken)
+
+
+def test_every_hero_card_can_be_hidden_and_the_hero_row_is_validated_apart_from_the_grid():
+    layout = copy.deepcopy(DEFAULT_JSON)
+    for entry in layout:
+        entry["hidden"] = entry["hidden"] or entry["id"] in HERO_IDS
+    assert all(placement.hidden for placement in validate_layout(LAYOUT_VERSION, layout))
+    shown = copy.deepcopy(SHOWN_JSON)
+    assert validate_layout(LAYOUT_VERSION, shown)
+
+
+def test_hero_cards_reject_overlap_among_themselves_and_a_changed_size():
+    layout = copy.deepcopy(DEFAULT_JSON)
+    layout[1].update(x=layout[0]["x"], y=layout[0]["y"])
+    with pytest.raises(LayoutInvalidError):
+        validate_layout(LAYOUT_VERSION, layout)
+    resized = copy.deepcopy(DEFAULT_JSON)
+    resized[0].update(w=6)
+    with pytest.raises(LayoutInvalidError):
+        validate_layout(LAYOUT_VERSION, resized)
+
+
+def test_a_stored_layout_from_before_the_hero_cards_shows_them_in_the_standard_order(stack):
+    database, user_id, service = stack
+    stored = [asdict(item) for item in default_layout() if item.id not in HERO_IDS]
+    stored.append({"id": "mailboxes", "x": 0, "y": 4, "w": 3, "h": 1, "hidden": True})
+    stored = [{**entry, "hidden": False} if entry["id"] == "spam-rate" else entry for entry in stored]
+    DashboardLayoutRepository(database).save(user_id, LAYOUT_VERSION, stored)
+    resolved = service.load(user_id)
+    assert not resolved.is_default
+    by_id = {placement.id: placement for placement in resolved.placements}
+    assert [(i, by_id[i].hidden) for i in HERO_IDS] == [(i, False) for i in HERO_IDS]
+    assert [(by_id[i].x, by_id[i].y) for i in HERO_IDS] == [(0, 0), (3, 0), (6, 0), (9, 0)]
+    assert not by_id["spam-rate"].hidden
+
+
+def test_a_save_without_the_hero_cards_is_rejected(stack):
+    _, user_id, service = stack
+    layout = [entry for entry in DEFAULT_JSON if entry["id"] not in HERO_IDS]
+    with pytest.raises(LayoutInvalidError):
+        service.save(ADMIN, user_id, LAYOUT_VERSION, layout)

@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse
 
 from app.services.dashboard import TileView
 from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
-from app.services.tiles import LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
+from app.services.tiles import HERO_WIDGETS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
 from app.web import arrangement
 from app.web import readiness as web_readiness
 from app.web.support import Ctx, fragment, page, read_view
@@ -72,10 +72,14 @@ def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) ->
         if entry.id in tiles and entry.id in OPTIONAL_TILE_IDS
     ]
     overview, checked_at = _overview(ctx, tiles, problem)
+    hero_titles = {hero.id: hero.title for hero in HERO_WIDGETS}
+    heroes = arrangement.hero_entries(entries)
     return {
         "overview": overview,
         "checked_at": checked_at,
         "items": items,
+        "heroes": heroes,
+        "hero_items": [{"tile": {"id": hero.id, "title": hero_titles[hero.id]}, "entry": hero} for hero in heroes],
         "item_defaults": {entry.id: entry for entry in arrangement.default_entries()},
         "problem": problem,
         "is_default": is_default,
@@ -99,7 +103,8 @@ def overview_fragment(ctx: Ctx) -> HTMLResponse:
     overview, checked_at = _overview(ctx, tiles, problem)
     if overview is None:
         raise HTTPException(HTTPStatus.SERVICE_UNAVAILABLE, "The dashboard could not be read.")
-    return fragment(ctx, OVERVIEW, overview=overview, checked_at=checked_at)
+    entries, _ = _entries(ctx)
+    return fragment(ctx, OVERVIEW, overview=overview, checked_at=checked_at, heroes=arrangement.hero_entries(entries))
 
 
 @router.get("/dashboard/tiles/{tile_id}")
