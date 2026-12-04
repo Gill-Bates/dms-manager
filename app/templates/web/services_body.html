@@ -23,7 +23,7 @@
       <td class="u-nowrap">{{ ui.service_state(service_states.get(item.name)) }}</td>
       <td class="u-keep-words">
         {% if item.access.value == "fixed" and not item.reason %}Fixed by the setup{% else %}{{ access_labels.get(item.access.value, "")|e }}{% endif %}
-        {% if item.access.value == "changeable" and access.stage %}<br><a href="/ui/antispam">Change on Anti-Spam</a>{% endif %}
+        {% if item.access.value == "changeable" and access.stage %}<p><a href="/ui/antispam">Change on Anti-Spam</a></p>{% endif %}
         {% if item.reason %}<br><small class="text-muted">{{ item.reason|e }}</small>{% endif %}
       </td>
     </tr>

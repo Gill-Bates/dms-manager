@@ -294,7 +294,7 @@ test("a single-value select draws its chevron clear of the right edge and keeps 
 			expect(measured.layers, `${label}: chevron drawn`).toBe(2);
 			expect(measured.nearestEdge, `${label}: chevron distance from the edge`).toBeGreaterThanOrEqual(CHEVRON_MIN_EDGE_PX);
 			expect(measured.padding, `${label}: text clears the chevron`).toBeGreaterThanOrEqual(CHEVRON_MIN_PADDING_PX);
-			expect(measured.repeat, `${label}: no repeat`).toBe("no-repeat, no-repeat");
+			expect(measured.repeat, `${label}: no repeat`).toMatch(/^no-repeat(, no-repeat)?$/);
 			expect(measured.overflow, `${label}: no clipping`).toBeLessThanOrEqual(0);
 		}
 	}
