@@ -569,9 +569,9 @@ def test_a_published_key_is_found_by_the_server_and_judged_without_any_form_inpu
     assert "was not compared" in panel
     assert "data-dkim-expected" not in panel
     assert 'id="dkim-domain" name="domain" type="text" value="example.org"' in panel
-    assert ">Check again<" in panel
-    assert ">Verify<" not in panel
-    assert ">Look up<" not in panel
+    assert "Check again</button>" in panel
+    assert ">Verify</button>" not in panel
+    assert "Look up</button>" not in panel
     assert 'hx-post="/ui/domains/dkim-generate"' not in panel
 
 
@@ -602,7 +602,7 @@ def test_a_missing_key_shows_the_generator_instead_of_the_evaluation_with_the_do
     assert "<details" not in panel
     assert 'name="domain" value="example.org"' in panel
     assert 'id="dkim-generate-selector" name="selector" type="text" value="mail"' in panel
-    assert ">Generate DKIM key<" in panel
+    assert "Generate DKIM key</button>" in panel
     assert "data-dkim-result" not in panel
     assert "DKIM key staging" not in page
     assert "DKIM verification" not in page
@@ -615,7 +615,7 @@ def test_an_unknown_lookup_is_evaluated_as_unknown_and_the_generator_waits_behin
     panel = _dkim_panel(Browser(dkim_world))
     assert 'data-dkim-state="unknown"' in panel
     assert "the state is unknown" in panel
-    assert ">Check again<" in panel
+    assert "Check again</button>" in panel
     disclosure = panel.split("data-dkim-generator-disclosure", 1)[1]
     assert "Generate a new key anyway" in disclosure
     assert 'hx-post="/ui/domains/dkim-generate"' in disclosure
@@ -674,7 +674,7 @@ def test_the_polled_panel_is_a_fragment_for_operators_and_refuses_everything_els
     _dkim_cache(monkeypatch, CheckStatus.MISSING)
     answer = Browser(dkim_world).get("/ui/domains/dkim-state?domain=example.org")
     assert answer.status_code == HTTPStatus.OK
-    assert answer.text.lstrip().startswith("<div id=\"dkim-panel\"")
+    assert answer.text.lstrip().startswith('<div id="dkim-panel"')
     assert "<html" not in answer.text
     assert Browser(dkim_world, "viewer").get("/ui/domains/dkim-state?domain=example.org").status_code == (
         HTTPStatus.FORBIDDEN
@@ -724,7 +724,9 @@ def test_the_check_again_action_composes_selector_and_expectation_on_the_server(
 
     def check_dns(_actor: object, domain: str, expectations: DnsExpectations) -> DnsReport:
         seen.append((domain, expectations))
-        item = DnsCheckItem("DKIM", f"{expectations.dkim_selector}._domainkey.{domain}", CheckStatus.MISSING, None, None)
+        item = DnsCheckItem(
+            "DKIM", f"{expectations.dkim_selector}._domainkey.{domain}", CheckStatus.MISSING, None, None
+        )
         return DnsReport(domain, (item,))
 
     monkeypatch.setattr(dkim_world.services.diagnostics, "check_dns", check_dns)
@@ -746,7 +748,7 @@ def test_the_check_again_action_refuses_a_domain_the_server_does_not_manage(
     monkeypatch.setattr(dkim_world.services.diagnostics, "check_dns", lambda *_args: calls.append("lookup"))
     answer = Browser(dkim_world).post("/ui/domains/dkim-recheck", domain="other.example")
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "not managed by this mail server" in html.unescape(answer.text)
+    assert "not managed by this mail server" in _toast_of(answer)["text"]
     assert calls == []
 
 

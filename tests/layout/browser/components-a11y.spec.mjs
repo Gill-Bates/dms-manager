@@ -90,20 +90,34 @@ test("the arrow keys move between the DKIM and SPF tabs in both directions and s
 		await expect(page.getByRole("tabpanel", { name, exact: true })).toBeVisible();
 	}
 });
-test("the DKIM tab offers a named key generator that stages nothing on load and claims no signing", async ({ page, allow }) => {
+test("the DKIM tab evaluates the key itself, fills the domain and keeps the generator behind an explicit choice while DNS is unknown", async ({ page, allow }) => {
 	allow.status(422, "/ui/domains/dkim-generate");
 	await page.goto("/ui/domains");
 	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
 	const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
+	// The server preselects a managed domain; changing it reloads the tab for the chosen domain.
+	const domain = panel.getByRole("combobox", { name: "Domain" });
+	const first = await domain.inputValue();
+	expect(first).not.toBe("");
+	await expect(panel.getByText(`mail._domainkey.${first}`, { exact: true })).toBeVisible();
+	const other = (await domain.locator("option").evaluateAll((options) => options.map((option) => option.value))).find((value) => value !== first);
+	await domain.selectOption(other);
+	await expect(panel.getByText(`mail._domainkey.${other}`, { exact: true })).toBeVisible();
+	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveValue(other);
+	// The test server runs simulated, so DNS is never queried on load: the state is stated as unknown, not as a missing key.
+	await expect(panel.locator("[data-dkim-result]")).toContainText("Unknown");
+	await expect(panel.getByRole("button", { name: "Check again" })).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Verify" })).toHaveCount(0);
+	await expect(panel.getByRole("button", { name: "Look up" })).toHaveCount(0);
+	await expect(panel.getByText("DKIM key staging")).toHaveCount(0);
 	const form = panel.getByRole("form", { name: "Generate DKIM key" });
+	await expect(form).toBeHidden();
+	await panel.getByText("Generate a new key anyway").click();
 	await expect(form).toBeVisible();
-	await expect(form.getByRole("textbox", { name: "Domain" })).toBeVisible();
-	await expect(form.getByRole("textbox", { name: "Selector" })).toBeVisible();
+	await expect(form.getByRole("textbox", { name: "Selector" })).toHaveValue("mail");
 	await expect(panel.getByText("Key generated in staging only.")).toHaveCount(0);
 	// The test server has no managed directory, so the explicit action must refuse in plain words.
-	await form.getByRole("textbox", { name: "Domain" }).fill("example.org");
-	await form.getByRole("textbox", { name: "Selector" }).fill("mail");
-	await form.getByRole("button", { name: "Generate key" }).click();
+	await form.getByRole("button", { name: "Generate DKIM key" }).click();
 	await expect(page.getByText("DKIM key generation is unavailable: the managed directory is not configured.")).toBeVisible();
 	await expect(page.getByText("Key generated in staging only.")).toHaveCount(0);
 	await expect(page.getByText(/DKIM signing is active/)).toHaveCount(0);

@@ -145,7 +145,7 @@ function wait_healthy() {
     return 1
 }
 # measurement_contracts: a copy of the contract artifacts for the throwaway manager only. It lets the manager
-# stage start settings and coupled batches so that the gate can observe them; the repository files stay as they are.
+# stage start settings, the rspamd keys of SS-06 and coupled batches so that the gate can observe them; the repository files stay as they are.
 function measurement_contracts() {
     local target="$STACK/contracts"
     cp -r "$REPO/.agents/contracts" "$target" && chmod -R a+rX "$target" || return 1
@@ -155,7 +155,9 @@ root, version = pathlib.Path(sys.argv[1]), sys.argv[2]
 matrix_path = root / "integration" / "capability-matrix.json"
 matrix = json.loads(matrix_path.read_text(encoding="utf-8"))
 for entry in matrix["functions"]:
-    if entry["id"] == "start_settings":
+    # rspamd is the capability the greylisting and learning keys name; SS-06 measures their written and adoption
+    # state only, so the throwaway manager may stage them. The repository matrix keeps rspamd unverified.
+    if entry["id"] in ("start_settings", "rspamd"):
         entry["evidence"], entry["tested_versions"], entry["unverified_parts"] = "verified", [version], []
 matrix_path.write_text(json.dumps(matrix, indent=2) + "\n", encoding="utf-8")
 scaffold = {"schema_version": 1, "dms_version": version, "image": "gate-measurement-scaffold", "finished_at": "n/a",

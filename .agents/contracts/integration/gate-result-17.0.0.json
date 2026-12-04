@@ -958,7 +958,7 @@
     "schema_version": 1,
     "dms_version": "17.0.0",
     "image": "ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2",
-    "finished_at": "2026-12-04T14:48:12+00:00",
+    "finished_at": "2026-12-04T14:57:40+00:00",
     "checks": [
       {
         "id": "SS-01",
@@ -973,32 +973,32 @@
       {
         "id": "SS-03",
         "status": "failed",
-        "detail": "compose stack unavailable: the manager did not become healthy"
+        "detail": "after restart: SIZE 10240000, value file 52428800, adoption none, operator step none"
       },
       {
         "id": "SS-04",
         "status": "failed",
-        "detail": "compose stack unavailable: the manager did not become healthy"
+        "detail": "apply failed: ready=false;preflight={\"apply_classes\": [\"mail_server_recreate\"], \"findings\": [{\"code\": \"actual_state_unreadable\", \"detail\": {}, \"keys\": [], \"message\": \"the actual state is not fully readable; nothing is applied without it\"}], \"ok\": false, \"split_offer\": null};"
       },
       {
         "id": "SS-05",
-        "status": "failed",
-        "detail": "compose stack unavailable: the manager did not become healthy"
+        "status": "passed",
+        "detail": "after reset and recreate: value file absent, value_source never_set, SIZE 10240000, adoption effective"
       },
       {
         "id": "SS-06",
         "status": "failed",
-        "detail": "compose stack unavailable: the manager did not become healthy"
+        "detail": "apply failed: ready=false;preflight={\"apply_classes\": [\"mail_server_recreate\"], \"findings\": [{\"code\": \"capability_unavailable\", \"detail\": {\"capability\": \"rspamd\", \"state\": \"unavailable\"}, \"keys\": [\"spam.greylisting.enabled\"], \"message\": \"spam.greylisting.enabled: capability rspamd is unavailable\"}, {\"code\": \"capability_unavailable\", \"detail\": {\"capability\": \"rspamd\", \"state\": \"unavailable\"}, \"keys\": [\"spam.lear"
       },
       {
         "id": "SS-07",
-        "status": "failed",
-        "detail": "compose stack unavailable: the manager did not become healthy"
+        "status": "passed",
+        "detail": "pointer set changed with an unchanged manager: mail server recreated, started with the existing value file (SIZE 52428800) and a warning for the new pointer without a file"
       },
       {
         "id": "SS-08",
         "status": "failed",
-        "detail": "compose stack unavailable: the manager did not become healthy"
+        "detail": "baseline (default SIZE 10240000) not reached"
       },
       {
         "id": "SS-09",
@@ -1007,8 +1007,8 @@
       },
       {
         "id": "SS-10",
-        "status": "failed",
-        "detail": "compose stack unavailable: the manager did not become healthy"
+        "status": "passed",
+        "detail": "6 coupled batches, 10523 stable samples, no invalid pair seen [10240000/20480000 x5224|52428800/104857600 x5297|10240000/104857600 x2]; DMS reads 10240000/20480000 (sampling, not exhaustive)"
       }
     ]
   }
