@@ -13,7 +13,7 @@
   "deviating": ("warning", "Mismatch"), "mismatch": ("warning", "Mismatch"),
   "applied_unknown": ("neutral", "Applied, result unknown"),
   "info": ("info", "Information"), "in_review": ("info", "In review"), "in review": ("info", "In review"),
-  "applying": ("info", "Applying"), "checking": ("info", "Checking"),
+  "applying": ("info", "Applying"), "checking": ("info", "Checking"), "analyzing": ("info", "Analyzing"),
   "unknown": ("neutral", "Unknown"), "not_observable": ("neutral", "Unknown"), "not observable": ("neutral", "Unknown"),
   "timeout": ("neutral", "Unknown"), "open": ("neutral", "Unknown"), "stale": ("neutral", "Unknown"),
   "unsupported": ("neutral", "Not supported"), "unavailable": ("neutral", "Unavailable"),
@@ -24,10 +24,22 @@
   "rejected": ("danger", "Rejected"), "denied": ("danger", "Denied"), "locked": ("danger", "Locked"),
   "action_required": ("warning", "Action required")
 } %}
+{# The one icon of the pending state; it belongs to the Analyzing badge only, never to Unknown or Unavailable. #}
+{% set PENDING_ICON = "hourglass_empty" %}
 {% macro status_badge(status) -%}
   {% autoescape true %}
   {% set entry = STATUS_VOCABULARY.get(status, ("neutral", "Unknown")) %}
+  {% if status == "analyzing" %}
+  <span class="ui-status ui-status-{{ entry[0] }} ui-status-analyzing"><span class="material-icons ui-status-icon" aria-hidden="true">{{ PENDING_ICON }}</span><span>{{ entry[1]|e }}</span></span>
+  {% else %}
   <span class="ui-status ui-status-{{ entry[0] }}"><span>{{ entry[1]|e }}</span></span>
+  {% endif %}
+  {% endautoescape %}{%- endmacro %}
+{# Icon-only Analyzing for a cell or tile too narrow for the word: the accessible name and the tooltip carry it. #}
+{% macro analyzing_icon() -%}
+  {% autoescape true %}
+  {% set label = STATUS_VOCABULARY["analyzing"][1] %}
+  <span class="ui-status ui-status-info ui-status-analyzing ui-status-icon-only" role="img" aria-label="{{ label|e }}" title="{{ label|e }}"><span class="material-icons ui-status-icon" aria-hidden="true">{{ PENDING_ICON }}</span></span>
   {% endautoescape %}{%- endmacro %}
 
 {# A category or kind chip (log category, hint kind). Never a state word: states go through status_badge. #}

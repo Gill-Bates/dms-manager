@@ -136,6 +136,7 @@
 .tile-chart[data-chart-tile="antispam-statistics"] {
   --tile-chart-min-height: min(24rem, 60dvh);
 }
+
 .tile-chart[data-chart-empty] .tile-chart-frame {
   display: none;
 }
@@ -397,9 +398,11 @@
   gap: var(--space-1) var(--space-2);
   margin-block-start: auto;
 }
+
 .overview-sub-badge {
   display: inline-flex;
 }
+
 /* Four cards fill one row or a 2 x 2 grid; a 3 + 1 split would look arbitrary. */
 @media (width >= 40rem) {
   .overview-cards {

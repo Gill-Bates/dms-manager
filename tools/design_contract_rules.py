@@ -205,6 +205,7 @@ RULES: dict[str, tuple[str, str]] = {
     "TABLE-003": ("B", "data-table states: macro tests"),
     "TABLE-004": ("P", ".ui-table th reads --font-size-label; tabular numbers are manual MP-1"),
     "TABLE-005": ("M", "intended, not implemented: no check"),
+    "TABLE-006": ("B", "compact record table: macro tests and browser row height"),
     "CHART-007": ("B", "chart anatomy: dashboard.spec.mjs, quota-usage.spec.mjs, dashboard-charts.test.mjs"),
     "CHART-008": ("B", "chart states and range switch: dashboard.spec.mjs, dashboard-charts.test.mjs"),
     "DASH-001": ("B", "dashboard anatomy: dashboard.spec.mjs"),

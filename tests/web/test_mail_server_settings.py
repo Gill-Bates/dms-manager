@@ -183,10 +183,10 @@ def test_every_group_is_one_option_area_with_one_stage_button_and_no_nested_form
 
 def test_an_area_stages_only_the_changed_settings_in_one_submit(world: ApiWorld) -> None:
     browser = Browser(world)
-    answer = browser.post(f"{PAGE}/groups/{GROUP}", **{SIZE: "5242880", MAILBOX: "0"})
+    answer = browser.post(f"{PAGE}/groups/{GROUP}", **{SIZE: "5242880", MAILBOX: "1048576"})
     assert answer.status_code == HTTPStatus.OK
     assert sorted(items(world), key=str) == sorted(
-        [(SIZE, 5242880, ChangeItemKind.SET), (MAILBOX, 0, ChangeItemKind.SET)], key=str
+        [(SIZE, 5242880, ChangeItemKind.SET), (MAILBOX, 1048576, ChangeItemKind.SET)], key=str
     )
     assert toast(answer)["text"] == "2 changes staged."
     assert f'name="{SIZE}"' not in browser.get(PAGE).text
