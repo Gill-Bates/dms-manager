@@ -29,8 +29,10 @@ log directory described in [Mail log access](dashboard-metrics.md#mail-log-acces
   the page does not know is shown as the log line.
 - Secrets in log lines, such as passwords, `AUTH` values and `Authorization` headers, are masked on the server before
   anything is shown.
-- Search, *Event type* and *Time range* filter on the server, so they cover more than the visible page. Older events
-  are on the history pages (100 events per page).
+- Search, *Event type* and *Time range* filter on the server, so they cover more than the visible page. There is no
+  Search button: a changed selection applies at once, and typing applies about 0.3 seconds after the last keystroke.
+  The search matches the typed text anywhere in the masked log line, ignoring case; special characters are literal and
+  spaces at the start and end are ignored. Older events are on the history pages (100 events per page).
 - On the newest page the list updates live through the live update channel of the browser, without reloading and
   without polling. The control shows the state as text: Live, Paused, Reconnecting or Disconnected. Scrolling away from
   the top, opening a row or selecting text pauses the list; *N new events · Show* or the toggle resumes it without

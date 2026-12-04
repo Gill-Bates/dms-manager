@@ -73,6 +73,13 @@ def test_grid_has_caption_column_headers_and_its_own_empty_state() -> None:
     assert region.has("tabindex")
 
 
+def test_compact_grid_adds_the_density_class_and_marks_the_fill_column() -> None:
+    document = parse('{% call ui.grid(["A", "B"], "Title", compact=True, fill="B") %}<tr><td>1</td><td class="ui-cell-fill">2</td></tr>{% endcall %}')
+    assert "ui-table-compact" in document.one("table").classes
+    headers = document.find_all("th")
+    assert ["ui-cell-fill" in header.classes for header in headers] == [False, True]
+    plain = parse('{% call ui.grid(["A"], "Title") %}{% endcall %}')
+    assert "ui-table-compact" not in plain.one("table").classes
 def test_dialog_is_a_native_modal_with_an_accessible_name() -> None:
     document = parse('{% call ui.dialog("confirm", "Remove") %}<p>x</p>{% endcall %}')
     dialog = document.one("dialog")

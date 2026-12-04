@@ -505,7 +505,9 @@ def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
             Line("Domains", None if value is None else str(value["domains"])),
             Line("Quota monitoring", quota_text, Link("Open quota details", "/ui/mailboxes#quota")),
         ),
-        Link("Open mailboxes", "/ui/mailboxes"),
+        Link("Open quota details", "/ui/mailboxes#quota")
+        if status != "verified"
+        else Link("Open mailboxes", "/ui/mailboxes"),
         summary=summary,
         status=status,
         status_text=status_text,

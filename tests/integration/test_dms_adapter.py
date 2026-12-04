@@ -360,9 +360,9 @@ def test_a_change_is_applied_successfully_only_after_the_read_back_and_an_unprov
     services = _services(stack, database, keyring, backup_service)
     _initialized(services)
     deployment = services.staging.create_change_set(ADMIN)
-    services.staging.stage_change(ADMIN, deployment.id, "services.clamav.enabled", True)
+    services.staging.stage_change(ADMIN, deployment.id, "domain.unproven.example.test.exists", True)
     refused = services.engine.prepare(ADMIN, deployment.id)
-    # The gate did not prove a Deployment_Export or a way to observe the Running_Configuration.
+    # A domain without a first mailbox has no proven write path, so the planner refuses it.
     assert refused.plan is None
     assert [finding.code for finding in refused.preflight.findings] == ["not_translatable"]
     change_set = services.staging.create_change_set(ADMIN)

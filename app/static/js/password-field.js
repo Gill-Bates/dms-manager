@@ -114,6 +114,12 @@
 			input.value = generatePassword();
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 			input.dispatchEvent(new Event("change", { bubbles: true }));
+			// A confirmation field next to it gets the same value, so the pair matches.
+			const confirm = generate.dataset.passwordConfirm && doc.getElementById(generate.dataset.passwordConfirm);
+			if (confirm) {
+				confirm.value = input.value;
+				confirm.dispatchEvent(new Event("input", { bubbles: true }));
+			}
 			announce(generate, "A password was generated.");
 			return;
 		}

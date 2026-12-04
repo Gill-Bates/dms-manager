@@ -285,9 +285,7 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 		await expect(rows.first()).toBeVisible();
 		const measured = await rows.evaluateAll((list) => list.map((row) => {
 			const cell = row.cells[0];
-			const range = document.createRange();
-			range.selectNodeContents(cell);
-			return { rowHeight: row.getBoundingClientRect().height, lines: range.getClientRects().length, overflow: cell.scrollWidth - cell.clientWidth };
+			return { rowHeight: row.getBoundingClientRect().height, lines: cell.querySelector("time").getClientRects().length, overflow: cell.scrollWidth - cell.clientWidth };
 		}));
 		console.log(`history row heights at 1280 px: ${measured.map((entry) => entry.rowHeight).join(", ")}`);
 		expect(measured.length).toBeGreaterThan(0);
@@ -308,7 +306,7 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 				await expect(page.locator("#changes-results")).toContainText("Changes applied");
 				await expect(page.locator("#changes-results .ui-status").first()).toBeVisible();
 				expect(await overflowsHorizontally(page), `Changes view overflows the page (375 px, ${theme})`).toBe(false);
-				const historyPanel = await page.locator("#changes-history").evaluate((panel) => ({ overflow: panel.scrollWidth - panel.clientWidth, times: [...panel.querySelectorAll("tbody td:first-child")].every((cell) => { const range = document.createRange(); range.selectNodeContents(cell); return range.getClientRects().length === 1; }) }));
+				const historyPanel = await page.locator("#changes-history").evaluate((panel) => ({ overflow: panel.scrollWidth - panel.clientWidth, times: [...panel.querySelectorAll("tbody td:first-child time")].every((time) => time.getClientRects().length === 1) }));
 				expect(historyPanel.overflow).toBeLessThanOrEqual(1);
 				expect(historyPanel.times).toBe(true);
 				const issues = await layoutIssues(page, { label: `Changes result (375 px, ${theme})` });
