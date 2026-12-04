@@ -190,7 +190,7 @@
   line-height: var(--line-height-tight);
 }
 
-/* Binary switch: the control is 24 px high and its label fills a full touch-height row, so a click anywhere in the row toggles it. */
+/* Binary switch: the control is 24 px high inside a label that fills a full touch-height row, so a click anywhere in the row toggles it. */
 .ui-field .form-switch {
   display: flex;
   align-items: center;
@@ -202,7 +202,9 @@
   float: none;
   flex: none;
   margin: 0;
-  font-size: var(--font-size-switch);
+  width: calc(var(--font-size-switch) * 2);
+  height: var(--font-size-switch);
+  border-radius: var(--radius-pill);
 }
 
 .ui-field .form-switch .form-check-label {

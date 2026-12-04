@@ -82,7 +82,7 @@ All sizes are `rem` tokens on a 16 px root. Font families: `--font-sans` (IBM Pl
 | Caption | `--font-size-caption` | 0.8125rem (13 px) | 400 | 1.4 | Subordinate detail only: footers, chart axes. Never status words or badge text |
 | Badge | `--font-size-badge` | 0.7rem (11.2 px) | 500 | 1 (`--line-height-badge`) | The word inside a status badge or tag chip only (DMS-STATUS-001) |
 | KPI value | `--font-size-kpi` | 2rem (32 px) | 600 | 1.1 | Metric values (5.6) |
-| Switch size | `--font-size-switch` | 1.5rem (24 px) | n/a | n/a | Scales the binary switch (`em` based control); never text |
+| Switch size | `--font-size-switch` | 1.5rem (24 px) | n/a | n/a | Height of the binary switch (its width is twice that); never text |
 
 - **DMS-TYPE-001** Every `font-size`, `font-weight` and `line-height` in a component or page rule reads a token of this table (weights: `--font-weight-regular` 400, `--font-weight-medium` 500, `--font-weight-semibold` 600, `--font-weight-bold` 700; line heights: `--line-height-body`, `--line-height-heading`, `--line-height-tight`, `--line-height-display` 1.1 for the KPI value only, `--line-height-badge` 1 for the badge only). `inherit` and `1em` relative to the parent are allowed. The sizes are binding.
 - **DMS-TYPE-002** Text smaller than the caption size MUST NOT be used. Caption size is used only for information that is subordinate to a neighbouring element; content a user must read to act (status words, form help, error text, table data) uses meta size or larger. The one exception is the word inside a status badge: it uses the badge size on a solid tone fill that reaches 4.5:1 (DMS-STATUS-001).

@@ -348,7 +348,7 @@ def test_failed_background_refreshes_keep_the_last_measurement_but_mark_it_stale
 
     def addresses() -> list[str]:
         if broken[0]:
-            raise RuntimeError("mailbox list failed")
+            raise RuntimeError
         return list(server.quotas)
 
     config = ImapQuotaConfig(master_file, "127.0.0.1", server.port, HOSTNAME, timeout=3, tls_dir=master_file.parent)

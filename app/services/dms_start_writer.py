@@ -164,7 +164,7 @@ class DmsStartWriter:
             return
         line = ACCOUNTS_FORMAT.print_entry(AccountEntry(plan.postmaster_address, plan.postmaster_hash)) + "\n"
         separator = "" if not existing or existing.endswith("\n") else "\n"
-        _write_file(self._dirs.managed, ACCOUNTS_FILE, f"{existing}{separator}{line}".encode(), _PUBLIC_FILE)
+        _write_file(self._dirs.managed, ACCOUNTS_FILE, f"{existing}{separator}{line}".encode(), _PRIVATE_FILE)
 
     def _ensure_certificate(self, hostname: str) -> None:
         directory = _require_tls_dir(self._dirs.tls)

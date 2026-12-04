@@ -43,6 +43,9 @@ from app.config.manager import ConfigManagerError, ConflictError, UnsafeTargetEr
 
 LOCK_NAME = ".manager.lock"
 FILE_MODE = 0o644
+# Files that hold password hashes are created private; DMS reads them as root.
+PRIVATE_FILE_MODE = 0o600
+PRIVATE_FILES = frozenset({"postfix-accounts.cf"})
 RENAME_NOREPLACE = 1
 RENAME_EXCHANGE = 2
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -593,13 +596,14 @@ class ManagedVolume:
 
     @staticmethod
     def _replacement_mode(slot: _Slot, expected: str) -> int:
-        """New files get ``FILE_MODE``; a replaced file keeps its permission bits, never more than ``FILE_MODE``."""
+        """New files get 0644 (0600 for ``PRIVATE_FILES``); a replaced file keeps its bits, at most 0644."""
+        default = PRIVATE_FILE_MODE if slot.leaf in PRIVATE_FILES else FILE_MODE
         if expected == ABSENT_HASH:
-            return FILE_MODE
+            return default
         try:
             info = os.stat(slot.leaf, dir_fd=slot.directory, follow_symlinks=False)
         except FileNotFoundError:
-            return FILE_MODE
+            return default
         return stat.S_IMODE(info.st_mode) & FILE_MODE
 
     def _write_temporary(self, slot: _Slot, content: bytes, mode: int) -> str:

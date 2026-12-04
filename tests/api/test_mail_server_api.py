@@ -22,7 +22,7 @@ LONG_MAX = 2**63 - 1
 
 @pytest.fixture
 def world() -> ApiWorld:
-    return build_world(users={"viewer": Role.READ_ONLY})
+    return build_world(users={"viewer": Role.READ_ONLY, "operator": Role.OPERATOR})
 
 
 def stage(api: Api, body: dict[str, object]) -> tuple[int, object]:
@@ -80,8 +80,9 @@ def test_the_settings_status_names_group_value_source_and_adoption(admin: Api) -
     assert {"value_source", "adoption"} <= set(entry)
 
 
-def test_a_viewer_cannot_report_a_recreation(world: ApiWorld) -> None:
-    viewer = world.signed_in("viewer")
+@pytest.mark.parametrize("user", ["viewer", "operator"])
+def test_a_role_without_apply_rights_cannot_report_a_recreation(world: ApiWorld, user: str) -> None:
+    viewer = world.signed_in(user)
     assert viewer.post("/mail-server/adoption/report-recreated").status_code == HTTPStatus.FORBIDDEN
     assert viewer.get("/mail-server/adoption").status_code == HTTPStatus.OK
     assert viewer.get("/mail-server/adoption").json()["reported_recreate"] is None

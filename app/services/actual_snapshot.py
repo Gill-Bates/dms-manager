@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from app.adapters.base import (
+    Availability,
     CapabilityObservation,
     DmsAdapter,
     DmsRepr,
@@ -43,6 +44,7 @@ MAX_DKIM_DOMAINS = 100
 _LISTS = ("list-domains", "list-mailboxes", "list-aliases")
 _DKIM = "read-dkim-status"
 _CAPABILITIES = "detect-capabilities"
+_CAPABILITIES_CALL = OperationCall(operation=_CAPABILITIES, parameters={}, role=Role.READ_ONLY)
 
 type ResultKey = tuple[str, str]
 
@@ -217,7 +219,12 @@ class SnapshotAdapter:
 
     def detect_capabilities(self) -> list[CapabilityObservation]:
         snapshot = self._store.current()
-        return [] if snapshot is None or snapshot.capabilities is None else list(snapshot.capabilities)
+        if snapshot is None or snapshot.capabilities is None:
+            return []
+        if self.stale_since(_CAPABILITIES_CALL) is not None:
+            # Old capability data is no evidence: every consumer sees the capabilities as unknown.
+            return [item.model_copy(update={"state": Availability.UNKNOWN}) for item in snapshot.capabilities]
+        return list(snapshot.capabilities)
 
     def read_state(self, keys: list[str]) -> dict[str, SettingValue]:
         snapshot = self._store.current()

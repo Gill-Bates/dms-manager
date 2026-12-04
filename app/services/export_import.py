@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
 #
-# app/services/export_import.py
-# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
-#
-
 # app/services/export_import.py  # noqa: ERA001 - path header, not code; "import" in the file name trips the heuristic
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #

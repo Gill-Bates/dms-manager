@@ -1370,6 +1370,28 @@
               }
             ],
             "title": "Other Change Set Id"
+          },
+          "other_creator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Other Creator"
+          },
+          "related_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Related Key"
           }
         },
         "required": [

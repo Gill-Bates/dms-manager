@@ -14,11 +14,13 @@ from typing import Any
 
 import pytest
 
-from app.adapters.base import OperationCall, OperationResult
+from app.adapters.base import Availability, CapabilityObservation, OperationCall, OperationResult
 from app.adapters.contract import OperationStatus, Role
+from app.schemas.capabilities import Capability
 from app.schemas.domain import Domain
 from app.services.actual_snapshot import ActualSnapshotStore, SnapshotAdapter
 from app.services.actual_state import ActualState
+from app.services.metrics_sampler import available_capabilities
 
 START = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 
@@ -47,7 +49,7 @@ class FlakyAdapter:
     def detect_capabilities(self) -> list:
         if self.capabilities_fail:
             raise TimeoutError
-        return []
+        return [CapabilityObservation(capability=next(iter(Capability)), state=Availability.AVAILABLE)]
 
 
 class DomainAdapter:
@@ -144,11 +146,27 @@ def test_failed_capability_reading_keeps_old_values_but_reports_them_stale() -> 
     assert snapshot_adapter.stale_since(call) is None
     adapter.capabilities_fail = True
     _refresh(store, adapter, START + timedelta(minutes=1))
-    assert store.current().capabilities == ()
+    assert store.current().capabilities
     assert snapshot_adapter.stale_since(call) == START
     adapter.capabilities_fail = False
     _refresh(store, adapter, START + timedelta(minutes=2))
     assert snapshot_adapter.stale_since(call) is None
+
+
+def test_stale_capabilities_are_not_evidenced_until_a_reading_succeeds() -> None:
+    adapter, store = FlakyAdapter(), ActualSnapshotStore()
+    snapshot_adapter = SnapshotAdapter(adapter, store)
+    _refresh(store, adapter, START)
+    assert available_capabilities(snapshot_adapter.detect_capabilities())
+    adapter.capabilities_fail = True
+    _refresh(store, adapter, START + timedelta(minutes=1))
+    stale = snapshot_adapter.detect_capabilities()
+    assert stale
+    assert {item.state for item in stale} == {Availability.UNKNOWN}
+    assert not available_capabilities(stale)
+    adapter.capabilities_fail = False
+    _refresh(store, adapter, START + timedelta(minutes=2))
+    assert available_capabilities(snapshot_adapter.detect_capabilities())
 
 
 class GatedAdapter(DomainAdapter):

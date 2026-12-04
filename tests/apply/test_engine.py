@@ -159,6 +159,7 @@ def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_ve
 ) -> None:
     world, adapter = faulty_world(management_backup=lambda: None)
     expected_origins = ["bootstrap"]
+    awaiting: int | None = None
     for number, step in enumerate(steps, start=1):
         before = world.snapshots()
         quota = 100 + number
@@ -179,8 +180,12 @@ def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_ve
             world.drift.adopt_actual_state(ADMIN, preview.digest)
             expected_origins.append("adopt")
         else:
+            if awaiting is not None:
+                # A change set still awaiting its external apply would conflict over the same setting.
+                world.staging.transition(ADMIN, awaiting, "discarded")
             outcome = world.apply({"services.fail2ban.enabled": bool(number % 2)}, risk=True)
             assert outcome.status == "awaiting_external_apply"
+            awaiting = outcome.change_set_id
         after = world.snapshots()
         assert after[: len(before)] == before
         assert [row["origin"] for row in after] == expected_origins

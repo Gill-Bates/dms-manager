@@ -235,6 +235,17 @@ def test_other_accounts_stay_when_the_postmaster_is_added(dirs: WriterDirectorie
     assert [entry.address for entry in entries] == ["alice@acme-corp.de", ADDRESS]
 
 
+def test_the_postmaster_account_file_is_private_when_created_and_when_extended(dirs: WriterDirectories) -> None:
+    path = dirs.managed / "postfix-accounts.cf"
+    DmsStartWriter(dirs).write(make_plan())
+    assert path.stat().st_mode & 0o777 == PRIVATE_MODE
+    path.unlink()
+    path.write_text(f"alice@acme-corp.de|{PREFIX}$6$salt$hash\n")
+    path.chmod(0o644)
+    DmsStartWriter(dirs).write(make_plan())
+    assert path.stat().st_mode & 0o777 == PRIVATE_MODE
+
+
 def _accounts_of_size(size: int) -> bytes:
     head = f"alice@acme-corp.de|{PREFIX}$6$salt$hash\n".encode()
     count = size // len(head) - 1

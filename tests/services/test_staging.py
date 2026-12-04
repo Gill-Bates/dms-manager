@@ -40,7 +40,9 @@ from app.services.staging import (
     CONFLICT_OVERLAP,
     CONFLICT_STALE,
     MASKED_TEXT,
+    STATUS_IN_REVIEW,
     STATUS_LABELS,
+    STATUS_STAGED,
     VALIDATION_INVALID,
     VALIDATION_VALID,
     StagingError,
@@ -397,6 +399,30 @@ def test_parallel_change_sets_conflict_over_overlapping_keys_and_shared_dependen
     assert any(c.kind == CONFLICT_DEPENDENCY and c.other_change_set_id == fourth.id for c in shared)
     service.discard_change_set(ADMIN, fourth.id)
     assert not [c for c in service.conflicts(ADMIN, third.id) if c.other_change_set_id == fourth.id]
+
+
+def test_review_is_refused_while_a_conflict_is_unresolved_and_allowed_after_resolution(service: StagingService) -> None:
+    first = service.create_change_set(ADMIN)
+    second = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, first.id, "spam.greylisting.enabled", False)
+    item = service.stage_change(ADMIN, second.id, "spam.greylisting.enabled", True)
+    (conflict,) = service.conflicts(ADMIN, first.id)
+    assert (conflict.other_creator, conflict.related_key) == (second.creator, None)
+    assert "True" not in conflict.detail
+    with pytest.raises(StagingError) as refused:
+        service.transition(ADMIN, first.id, STATUS_IN_REVIEW)
+    assert refused.value.code == "unresolved_conflicts"
+    assert refused.value.detail["conflicts"] == [
+        {
+            "kind": CONFLICT_OVERLAP,
+            "key": "spam.greylisting.enabled",
+            "related_key": None,
+            "other_change_set_id": second.id,
+        }
+    ]
+    assert service.get_change_set(ADMIN, first.id).status == STATUS_STAGED
+    service.discard_change(ADMIN, second.id, item.id)
+    assert service.transition(ADMIN, first.id, STATUS_IN_REVIEW).status == STATUS_IN_REVIEW
 
 
 def test_a_mailbox_change_and_its_removal_in_other_change_sets_conflict(service: StagingService) -> None:
