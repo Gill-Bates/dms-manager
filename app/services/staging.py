@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -296,6 +297,7 @@ class StagingService:
         self._changed = options.changed
         self._remember_password = options.remember_password
         self._deferred = threading.local()
+        self._scope = threading.local()
         self._policy = options.policy
         self._lifecycle = options.lifecycle
         self._validator = MailObjectValidator(
@@ -637,7 +639,7 @@ class StagingService:
             if new_status in ENGINE_ONLY_STATUSES:
                 raise StagingError("transition_reserved", f"only the apply engine sets {new_status}")
             if new_status == STATUS_IN_REVIEW:
-                self.require_no_conflicts(change_set_id)
+                self.require_no_conflicts(actor, change_set_id)
             self._change_sets.set_status(change_set_id, new_status, result=result, journal_id=journal_id)
             return self._view(change_set_id)
 
@@ -650,14 +652,11 @@ class StagingService:
     def list_change_sets(
         self, actor: Actor, statuses: Iterable[str] | None = None, *, newest: int | None = None
     ) -> list[ChangeSetView]:
-        """The change sets in creation order; ``newest`` keeps only the last ones so a long history stays cheap."""
+        """The change sets in creation order; the query applies ``statuses`` and keeps only the ``newest`` ones."""
         self._permissions.require(actor, PERMISSION_VIEW)
-        wanted = None if statuses is None else set(statuses)
-        records = [record for record in self._change_sets.list_all() if wanted is None or record["status"] in wanted]
-        return [
-            self._view_of(record)
-            for record in (records if newest is None else records[max(len(records) - newest, 0) :])
-        ]
+        records = self._change_sets.list_filtered(statuses, newest=newest)
+        items = self._change_sets.items_of(int(record["id"]) for record in records)
+        return [self._view_of(record, items[int(record["id"])]) for record in records]
 
     def diff(self, actor: Actor, change_set_id: int) -> list[DiffEntry]:
         """The complete Configuration_Diff; a password shows only the fact of the change (Requirement 27.3)."""
@@ -697,19 +696,30 @@ class StagingService:
         self._permissions.require(actor, PERMISSION_VIEW)
         return self._conflicts_of(change_set_id)
 
-    def require_no_conflicts(self, change_set_id: int, *, kinds: frozenset[str] | None = None) -> None:
-        """Refuse a change set with unresolved conflicts of the given kinds (all kinds by default)."""
+    def require_no_conflicts(self, actor: Actor, change_set_id: int, *, kinds: frozenset[str] | None = None) -> None:
+        """Refuse a change set with unresolved conflicts of the given kinds (all kinds by default).
+
+        An actor without ``config.view`` learns only the kinds and counts, never other change sets or keys.
+        """
         found = [c for c in self._conflicts_of(change_set_id) if kinds is None or c.kind in kinds]
-        if found:
-            raise StagingError(
-                "unresolved_conflicts",
-                "the change set has unresolved conflicts; edit or remove the conflicting changes first",
-                {
-                    "conflicts": [
-                        c.model_dump(include={"kind", "key", "related_key", "other_change_set_id"}) for c in found
-                    ]
-                },
-            )
+        if not found:
+            return
+        try:
+            self._permissions.require(actor, PERMISSION_VIEW)
+        except PermissionDeniedError:
+            counts = Counter(c.kind for c in found)
+            detail: dict[str, Any] = {"conflicts": [{"kind": kind, "count": counts[kind]} for kind in sorted(counts)]}
+        else:
+            detail = {
+                "conflicts": [
+                    c.model_dump(include={"kind", "key", "related_key", "other_change_set_id"}) for c in found
+                ]
+            }
+        raise StagingError(
+            "unresolved_conflicts",
+            "the change set has unresolved conflicts; edit or remove the conflicting changes first",
+            detail,
+        )
 
     def _conflicts_of(self, change_set_id: int) -> list[ConflictView]:
         change_set = self._load(change_set_id)
@@ -724,11 +734,10 @@ class StagingService:
             )
         own_items = self._items(change_set_id)
         own_tokens = {item["logical_key"]: self._tokens(item["logical_key"], item["new_value"]) for item in own_items}
-        for other in self._change_sets.list_all():
-            other_id = int(other["id"])
-            if other_id == change_set_id or other["status"] not in OPEN_STATUSES:
-                continue
-            found += self._pairwise_conflicts(own_tokens, other, self._items(other_id))
+        others = [o for o in self._change_sets.list_filtered(OPEN_STATUSES) if int(o["id"]) != change_set_id]
+        other_items = self._change_sets.items_of(int(other["id"]) for other in others)
+        for other in others:
+            found += self._pairwise_conflicts(own_tokens, other, other_items[int(other["id"])])
         return found
 
     @property
@@ -756,6 +765,16 @@ class StagingService:
         return states
 
     def _act[T](self, actor: Actor, action: _Action, work: Callable[[], T]) -> T:
+        outermost = not getattr(self._scope, "active", False)
+        self._scope.active = True
+        try:
+            return self._act_scoped(actor, action, work)
+        finally:
+            if outermost:
+                self._scope.active = False
+                self._scope.inventory = None
+
+    def _act_scoped[T](self, actor: Actor, action: _Action, work: Callable[[], T]) -> T:
         try:
             with self._db.transaction():
                 # Checked under the write lock, so a revocation committed meanwhile is honoured.
@@ -878,9 +897,19 @@ class StagingService:
         keys = {item["logical_key"] for item in items}
         return [issue for issue in self._validator.validate(inventory, staged) if keys & set(issue.keys)]
 
+    def _action_inventory(self) -> MailObjectInventory:
+        """One inventory per action, so the validator's per-inventory cache serves every check of the change set."""
+        scope = self._scope
+        if getattr(scope, "inventory", None) is None:
+            inventory = self._inventory()
+            if not getattr(scope, "active", False):
+                return inventory
+            scope.inventory = inventory
+        return scope.inventory
+
     def _read_inventory(self) -> MailObjectInventory:
         try:
-            return self._inventory()
+            return self._action_inventory()
         except InventoryUnavailableError as error:
             message = f"the actual state of mailboxes and aliases cannot be determined ({error})"
             raise StagingError("inventory_unavailable", message) from None
@@ -901,7 +930,7 @@ class StagingService:
         problems = bool(self._dependency_violations(items))
         if any(self._is_mail_object(item["logical_key"]) for item in items):
             try:
-                inventory = self._inventory()
+                inventory = self._action_inventory()
             except InventoryUnavailableError:
                 problems = True
             else:
@@ -1061,9 +1090,9 @@ class StagingService:
     def _view(self, change_set_id: int) -> ChangeSetView:
         return self._view_of(self._load(change_set_id))
 
-    def _view_of(self, record: Record) -> ChangeSetView:
+    def _view_of(self, record: Record, items: list[Record] | None = None) -> ChangeSetView:
         change_set_id = int(record["id"])
-        items = self._items(change_set_id)
+        items = self._items(change_set_id) if items is None else items
         return ChangeSetView(
             id=change_set_id,
             creator=record["creator"],

@@ -88,9 +88,11 @@ test("the services view lists every switch with its access and the queue page re
 	await expect(serviceRow(page, "clamav")).toContainText("Changeable");
 	await expect(serviceRow(page, "imap")).toContainText("Fixed by the setup");
 	await expect(serviceRow(page, "pop3")).toContainText("Not supported");
-	// Only the changeable switches carry a staging control.
-	await expect(page.locator('main form[hx-post="/ui/system/services/stage"]')).toHaveCount(2);
-	await expect(page.getByRole("switch", { name: "Enable imap" })).toHaveCount(0);
+	// The page only reads the switches; changeable ones link to the settings page that stages them.
+	await expect(page.locator("main form")).toHaveCount(0);
+	await expect(page.getByRole("switch")).toHaveCount(0);
+	await expect(serviceRow(page, "clamav").getByRole("link", { name: "Change on Anti-Spam" })).toHaveAttribute("href", "/ui/antispam");
+	await expect(serviceRow(page, "imap").getByRole("link")).toHaveCount(0);
 	await page.goto("/ui/queue");
 	await expect(page.locator("main h1")).toHaveText("Mail queue");
 	await expect(page.locator("[data-queue-page]")).toBeVisible();
@@ -98,18 +100,20 @@ test("the services view lists every switch with its access and the queue page re
 
 test.describe("staging a service switch", () => {
 	test.use({ pristine: true });
-
-	test("a changeable switch is staged from the services view and marked there", async ({ page }) => {
-		await page.goto("/ui/system/services");
-		const form = page.locator('main form[aria-label="clamav switch"]');
-		await form.getByRole("switch", { name: "Enable clamav" }).check();
+	test("a changeable switch is staged on the Anti-Spam filtering tab and marked on both pages", async ({ page }) => {
+		await page.goto("/ui/antispam");
+		await page.getByRole("tab", { name: "Filtering" }).click();
+		await expect(page.getByRole("switch", { name: "Enable Postgrey greylisting" })).toBeVisible();
+		const form = page.getByRole("form", { name: "Virus scanning stage" });
+		await form.getByRole("switch", { name: "Enable ClamAV virus scanning" }).check();
 		await form.getByRole("button", { name: "Stage changes" }).click();
-		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "Service clamav change staged." }).last()).toBeVisible();
-		await expect(serviceRow(page, "clamav")).toContainText("Staged");
+		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "Service ClamAV change staged." }).last()).toBeVisible();
+		await expect(page.locator("#services-clamav-enabled-title")).toContainText("Staged");
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
+		await page.goto("/ui/system/services");
+		await expect(serviceRow(page, "clamav")).toContainText("Staged");
 	});
 });
-
 test("a request without a session is sent to the login page", async ({ newContext }) => {
 	const context = await newContext({ storageState: { cookies: [], origins: [] } });
 	const page = await context.newPage();

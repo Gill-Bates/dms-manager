@@ -432,3 +432,40 @@ for (const width of [375, 1280]) {
 		});
 	}
 }
+
+// DMS-TABLE-004: a data table column wraps between words, never inside a word, at a normal desktop width.
+test("the services table breaks no word and keeps the Default cell on one line at 1280 px", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: HEIGHT });
+	await page.goto("/ui/system/services");
+	const table = page.locator("main .ui-table");
+	await expect(table.locator("tbody tr").first()).toBeVisible();
+	const measured = await table.evaluate((element) => {
+		const cells = [...element.querySelectorAll("tbody th, tbody td")];
+		const brokenWords = [];
+		for (const cell of cells) {
+			const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				for (const match of node.data.matchAll(/\S+/g)) {
+					const range = document.createRange();
+					range.setStart(node, match.index);
+					range.setEnd(node, match.index + match[0].length);
+					if (range.getClientRects().length > 1) brokenWords.push(match[0]);
+				}
+			}
+		}
+		const column = [...element.querySelectorAll("thead th")].findIndex((header) => header.textContent.trim() === "Default");
+		const defaults = [...element.querySelectorAll("tbody tr")].map((row) => {
+			const cell = row.children[column];
+			const range = document.createRange();
+			range.selectNodeContents(cell);
+			const tops = [...range.getClientRects()].map((rect) => rect.top);
+			const singleLine = tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 1;
+			return { fits: cell.scrollWidth <= cell.clientWidth + 1, singleLine };
+		});
+		return { brokenWords, defaults, scrolls: element.parentElement.scrollWidth > element.parentElement.clientWidth + 1 };
+	});
+	expect(measured.brokenWords).toEqual([]);
+	expect(measured.defaults.length).toBeGreaterThan(0);
+	for (const cell of measured.defaults) expect(cell).toEqual({ fits: true, singleLine: true });
+	expect(measured.scrolls).toBe(false);
+});

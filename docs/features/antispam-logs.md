@@ -1,16 +1,18 @@
 # Anti-Spam and logs
 ## Anti-Spam
-The *Anti-Spam* page shows the Rspamd statistics and stages the spam settings.
+The *Anti-Spam* page shows the Rspamd statistics and stages the spam settings and two service switches.
 | Setting | Meaning |
 | --- | --- |
 | `spam.greylisting.enabled` | Greylisting of unknown senders by the spam filter. |
 | `spam.learning.auto.enabled` | Automatic spam learning. Off initially, because the mail server learns into one database shared by all mailboxes. |
+| `services.postgrey.enabled` | The separate Postgrey greylisting service, on the *Filtering* tab. It does not depend on Rspamd. |
+| `services.clamav.enabled` | ClamAV virus scanning (tile *Virus scanning*), on the *Filtering* tab. It does not depend on Rspamd. |
 
-Both are start settings: you recreate the mail server container after the apply with
+All four are start settings: you recreate the mail server container after the apply with
 `docker compose up -d --force-recreate mailserver` in the `docker/` directory. A restart is not enough. See
 [Mail server settings](mail-server-settings.md) and [Settings that need a restart](changes-and-drift.md#settings-that-need-a-restart).
-Both need the Rspamd service and are refused while it is disabled. The service switches and the DKIM signing engine are
-not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
+The two spam settings need the Rspamd service and are refused while it is disabled. The other service switches and the
+DKIM signing engine are not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
 Training a message as spam or ham and filter rules are not supported: the API answers HTTP 501 `not_supported`.
 ## Logs
@@ -37,3 +39,4 @@ log directory described in [Mail log access](dashboard-metrics.md#mail-log-acces
 ## Services
 *System → Services* shows the services of the mail server with their observed state. A service switch that can be
 changed is a start setting and follows the recreate step described in [Mail server settings](mail-server-settings.md).
+The page only reads the switches; the row of a changeable service links to the *Anti-Spam* page, where it is staged.

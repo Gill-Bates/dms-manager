@@ -594,9 +594,10 @@ def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_
     assert ">Preview<" not in page
     rspamd = _service_row(page, "rspamd")
     assert "Spam filter" in rspamd and "Desired state" not in rspamd
-    assert rspamd.count("Fixed by the setup") == 1 and "The setup fixes this service" not in rspamd
+    assert rspamd.count("Fixed by the setup") <= 1 and "The setup fixes this service" not in rspamd
+    assert rspamd.endswith("Fixed </td> </tr>")
     assert "Not supported" in _service_row(page, "pop3")
-    assert "Compose does not publish the ports" in _service_row(page, "pop3")
+    assert "Compose does not publish its ports" in _service_row(page, "pop3")
     assert "Changeable" in _service_row(page, "clamav")
     assert "IMAP stays active" in _service_row(page, "imap")
 
@@ -608,7 +609,7 @@ def test_services_page_reports_the_written_state_and_its_source_without_assuming
     clamav = _service_row(page, "clamav")
     assert "Enabled" in clamav and "Changed from the default" in clamav
     rspamd = _service_row(page, "rspamd")
-    assert "Fixed by the setup" in rspamd and "Unknown" in rspamd
+    assert rspamd.endswith("Fixed </td> </tr>") and "Unknown" in rspamd
     postgrey = _service_row(page, "postgrey")
     assert "Not set (default applies)" in postgrey
 

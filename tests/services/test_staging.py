@@ -55,6 +55,7 @@ from tests.services.doubles import (
     AuditThenFail,
     FailingAudit,
     RealSecurity,
+    ScriptedPermissions,
     build_staging,
     fresh_database,
     seed_mailboxes,
@@ -423,6 +424,23 @@ def test_review_is_refused_while_a_conflict_is_unresolved_and_allowed_after_reso
     assert service.get_change_set(ADMIN, first.id).status == STATUS_STAGED
     service.discard_change(ADMIN, second.id, item.id)
     assert service.transition(ADMIN, first.id, STATUS_IN_REVIEW).status == STATUS_IN_REVIEW
+
+
+def test_an_actor_without_view_permission_sees_only_conflict_kinds_and_counts() -> None:
+    database = fresh_database()
+    grants = {"applier": frozenset({"changeset.apply"})}
+    service = build_staging(database, permissions=ScriptedPermissions(grants))
+    applier = Actor("applier")
+    first = service.create_change_set(ADMIN)
+    second = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, first.id, "spam.greylisting.enabled", False)
+    service.stage_change(ADMIN, second.id, "spam.greylisting.enabled", True)
+    with pytest.raises(StagingError) as refused:
+        service.transition(applier, first.id, STATUS_IN_REVIEW)
+    assert refused.value.detail == {"conflicts": [{"kind": CONFLICT_OVERLAP, "count": 1}]}
+    with pytest.raises(StagingError) as admin_refused:
+        service.transition(ADMIN, first.id, STATUS_IN_REVIEW)
+    assert admin_refused.value.detail["conflicts"][0]["other_change_set_id"] == second.id
 
 
 def test_a_mailbox_change_and_its_removal_in_other_change_sets_conflict(service: StagingService) -> None:

@@ -119,6 +119,39 @@ def test_page_beyond_the_last_page_redirects_and_page_two_starts_with_the_newest
     assert empty.headers["location"] == "/ui/logs?category=imap&q=&page=1"
 
 
+def test_the_filters_apply_without_a_search_button(world: ApiWorld) -> None:
+    world.adapter.state.logs["smtp"] = ["connect from a", "reject from b"]
+    text = Browser(world).get("/ui/logs?category=smtp").text
+    form = re.search(r"<form[^>]*data-logs-toolbar[^>]*>(.*?)</form>", text, re.DOTALL)
+    assert form is not None
+    markup = re.sub(r"<noscript>.*?</noscript>", "", form.group(0), flags=re.DOTALL)
+    assert 'type="submit"' not in markup and ">Search</button>" not in markup
+    assert "<noscript>" in form.group(0)
+    opening = re.search(r"<form[^>]*>", form.group(0))
+    assert opening is not None
+    for part in ("submit", "change from:#log-event", "change from:#log-range", "input changed delay:300ms from:#log-q"):
+        assert part in opening.group(0)
+    assert 'hx-target="#log-results"' in opening.group(0) and 'hx-sync="#view-body:replace"' in opening.group(0)
+    assert 'hx-replace-url="true"' in opening.group(0)
+
+
+def test_a_results_request_returns_the_filtered_region_only(world: ApiWorld) -> None:
+    world.adapter.state.logs["smtp"] = ["connect from a", "reject from b", "Connect from C"]
+    headers = {"HX-Request": "true", "HX-Target": "log-results"}
+    fragment = Browser(world).get("/ui/logs?category=smtp&q=%20CONNECT%20&event=all&range=all", **headers).text
+    assert fragment.lstrip().startswith('<div id="log-results"') and "<form" not in fragment and 'id="view-body"' not in fragment
+    assert "connect from a" in fragment and "Connect from C" in fragment and "reject from b" not in fragment
+    assert "2 lines" in fragment and "search CONNECT, 2 lines" in fragment
+
+
+def test_the_search_text_is_literal_and_ignores_masked_secrets(world: ApiWorld) -> None:
+    world.adapter.state.logs["smtp"] = ["a.b 100% done", "axb 1000 done", "password=hunter2 ok"]
+    browser = Browser(world)
+    assert "1 lines" in browser.get("/ui/logs?category=smtp&q=a.b").text
+    assert "1 lines" in browser.get("/ui/logs?category=smtp&q=100%25").text
+    assert "0 lines" in browser.get("/ui/logs?category=smtp&q=hunter2").text
+
+
 def test_fragment_request_returns_the_body_only(world: ApiWorld) -> None:
     world.adapter.state.logs["smtp"] = ["connect from a", "password=hunter2 login"]
     fragment = Browser(world).get("/ui/logs?category=smtp&q=connect", **HTMX).text

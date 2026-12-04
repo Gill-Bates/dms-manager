@@ -333,7 +333,9 @@ class ApplyEngine:
             raise self._refused(actor, "apply.confirm", change_set_id, "status_conflict", record["status"])
         try:
             # A stale base revision stays with the assessment, which marks the set conflicted.
-            self._staging.require_no_conflicts(change_set_id, kinds=frozenset({CONFLICT_OVERLAP, CONFLICT_DEPENDENCY}))
+            self._staging.require_no_conflicts(
+                actor, change_set_id, kinds=frozenset({CONFLICT_OVERLAP, CONFLICT_DEPENDENCY})
+            )
         except StagingError as error:
             self._audit.record(self._event(actor, "apply.confirm", f"rejected: {error.code}", change_set_id))
             raise

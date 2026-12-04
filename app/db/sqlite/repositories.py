@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict, Unpack
@@ -213,6 +213,29 @@ class ChangeSetRepository(Repository):
         else:
             rows = self._db.query_all("SELECT * FROM change_sets WHERE status = ? ORDER BY id", (status,))
         return [dict(row) for row in rows]
+
+    def list_filtered(self, statuses: Iterable[str] | None = None, *, newest: int | None = None) -> list[Record]:
+        """Change sets in id order; ``statuses`` and ``newest`` (the last ones) are applied by the query."""
+        wanted = None if statuses is None else json.dumps(sorted(set(statuses)))
+        limit = -1 if newest is None else max(newest, 0)
+        rows = self._db.query_all(
+            "SELECT * FROM (SELECT * FROM change_sets "
+            "WHERE ?1 IS NULL OR status IN (SELECT value FROM json_each(?1)) ORDER BY id DESC LIMIT ?2) ORDER BY id",
+            (wanted, limit),
+        )
+        return [dict(row) for row in rows]
+
+    def items_of(self, change_set_ids: Iterable[int]) -> dict[int, list[Record]]:
+        """The items of several change sets in one query, each list in id order."""
+        ids = sorted(set(change_set_ids))
+        found: dict[int, list[Record]] = {change_set_id: [] for change_set_id in ids}
+        rows = self._db.query_all(
+            "SELECT * FROM change_items WHERE change_set_id IN (SELECT value FROM json_each(?)) ORDER BY id",
+            (json.dumps(ids),),
+        )
+        for row in rows:
+            found[int(row["change_set_id"])].append(self._item(row))
+        return found
 
     def set_status(
         self,

@@ -195,6 +195,46 @@ def test_filter_matches_kind_text_and_time_range() -> None:
     assert LogFilter.of(kind="bogus", range_="forever") == LogFilter()
 
 
+@pytest.mark.parametrize(
+    ("text", "line", "found"),
+    [
+        ("LOGIN: user", "dovecot: Login: user=<a@b.de>", True),
+        ("n: us", "dovecot: Login: user=<a@b.de>", True),
+        (".*", "dovecot: Login: user=<a@b.de>", False),
+        ("a.b", "x a.b y", True),
+        ("a.b", "x axb y", False),
+        ("[a-z]+", "abc", False),
+        ("(", "call(x)", True),
+        ("100%", "load 100% ok", True),
+        ("100%", "load 1000 ok", False),
+        ("a_c", "a_c", True),
+        ("a_c", "abc", False),
+        ("it's", "say it's \"x\"", True),
+        ("\\d", "digit 1 and \\d", True),
+        ("ÄÖ", "größe äö", True),
+        ("two  spaces", "has two  spaces", True),
+        ("two  spaces", "has two spaces", False),
+        ("x" * 200, "y" + "x" * 200 + "y", True),
+    ],
+)
+def test_the_search_is_a_literal_case_insensitive_substring(text: str, line: str, found: bool) -> None:
+    event = parse("smtp", line)
+    assert LogFilter.of(q=text).matches(event, NOW) is found
+
+
+def test_surrounding_whitespace_is_not_part_of_the_search() -> None:
+    event = parse("smtp", "connect from host")
+    assert LogFilter.of(q="  connect ").q == "connect" and LogFilter.of(q="  connect ").matches(event, NOW)
+    assert LogFilter.of(q="   ") == LogFilter()
+
+
+def test_the_search_sees_only_the_masked_text() -> None:
+    event = parse("smtp", prepare("auth failed password=hunter2 AUTH PLAIN dGVzdAB0ZXN0AHNlY3JldA=="))
+    assert not LogFilter.of(q="hunter2").matches(event, NOW)
+    assert not LogFilter.of(q="dGVzdAB0ZXN0AHNlY3JldA").matches(event, NOW)
+    assert LogFilter.of(q="auth failed").matches(event, NOW)
+
+
 def test_the_skipped_marker_passes_every_filter() -> None:
     marker = skipped_marker("imap", 1, NOW)
     assert marker.marker and LogFilter.of(q="nothing", kind="error", range_="15m").matches(marker, NOW)

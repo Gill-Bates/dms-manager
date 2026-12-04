@@ -120,6 +120,95 @@ async function settle(page, request, category, count) {
 	await expect(row(page, count - 1)).toBeVisible();
 }
 
+// Auto filter: the toolbar has no Search button; a changed select applies at once, typing after the debounce.
+const SEARCH = () => "#log-q";
+const filterRequests = (page) => {
+	const seen = [];
+	page.on("request", (item) => {
+		const url = new URL(item.url());
+		if (url.pathname === "/ui/logs" && item.headers()["hx-request"]) seen.push(url);
+	});
+	return seen;
+};
+test("the toolbar has no Search button and filters while typing, without a click", async ({ page, request }) => {
+	await openLive(page, request, "imap", 30);
+	await expect(page.getByRole("button", { name: "Search" })).toHaveCount(0);
+	const requests = filterRequests(page);
+	await page.locator(SEARCH()).pressSequentially("USER22@");
+	await expect(rows(page)).toHaveCount(1);
+	await expect(row(page, 22)).toBeVisible();
+	await expect(page).toHaveURL(/q=USER22%40/);
+	await expect(page.locator(ANNOUNCER)).toContainText("search USER22@, 1 lines");
+	await expect(page.locator(SEARCH())).toBeFocused();
+	await expect(page.locator(SEARCH())).toHaveValue("USER22@");
+	// One burst of keystrokes is one request, not one per character.
+	expect(requests.length).toBeLessThanOrEqual(2);
+	await page.locator(SEARCH()).fill("");
+	await expect(rows(page)).toHaveCount(30);
+});
+test("a text with regular expression characters is searched literally", async ({ page, request }) => {
+	await openLive(page, request, "imap", 30);
+	await page.locator(SEARCH()).fill(".*");
+	await expect(page.locator("[data-logs-empty]")).toBeVisible();
+	await page.locator(SEARCH()).fill("user2");
+	await expect(rows(page)).toHaveCount(11);
+});
+test("choosing an event type or a time range filters at once and updates the address", async ({ page, request }) => {
+	await openLive(page, request, "imap", 30);
+	await page.getByLabel("Event type").selectOption("warning");
+	await expect(rows(page)).toHaveCount(matching(30, 1));
+	await expect(page).toHaveURL(/event=warning/);
+	await page.getByLabel("Time range").selectOption("15m");
+	await expect(page.locator("[data-logs-empty]")).toBeVisible();
+	await expect(page).toHaveURL(/range=15m/);
+	await expect(page.getByLabel("Event type")).toHaveValue("warning");
+});
+test("the caret and the focus stay in the search field while the results are replaced", async ({ page, request }) => {
+	await openLive(page, request, "imap", 30);
+	const field = page.locator(SEARCH());
+	await field.fill("user2");
+	await expect(page.locator(ANNOUNCER)).toContainText("search user2, 11 lines");
+	await field.evaluate((input) => input.setSelectionRange(2, 2));
+	await page.keyboard.type("X");
+	await expect(page.locator(ANNOUNCER)).toContainText("search usXer2, 0 lines");
+	await expect(field).toBeFocused();
+	expect(await field.evaluate((input) => [input.value, input.selectionStart])).toEqual(["usXer2", 3]);
+});
+test("a newer filter request replaces a slower older one", async ({ page, request }) => {
+	await openLive(page, request, "imap", 30);
+	let release = () => {};
+	const held = new Promise((resolve) => (release = resolve));
+	let first = true;
+	await page.route("**/ui/logs?*", async (route) => {
+		if (first && route.request().headers()["hx-request"]) {
+			first = false;
+			await held;
+		}
+		await route.continue();
+	});
+	const older = page.waitForRequest((item) => item.url().includes("q=user1"));
+	await page.locator(SEARCH()).fill("user1");
+	await older;
+	await page.locator(SEARCH()).fill("user22@");
+	await expect(rows(page)).toHaveCount(1);
+	release();
+	await page.unroute("**/ui/logs?*");
+	await expect(row(page, 22)).toBeVisible();
+	await expect(rows(page)).toHaveCount(1);
+	await expect(page).toHaveURL(/q=user22%40/);
+});
+test("the live tail keeps the changed filter and shows each new event once", async ({ page, request }) => {
+	await openLive(page, request, "imap", 12);
+	const tails = tailRequests(page);
+	await page.getByLabel("Event type").selectOption("warning");
+	await expect(rows(page)).toHaveCount(matching(12, 1));
+	await expect(page.locator(STATE)).toHaveText("Live");
+	await seedEvents(request, "imap", 18);
+	await expect(row(page, 16)).toBeVisible();
+	await expect(rows(page)).toHaveCount(matching(18, 1));
+	for (const other of [12, 14, 15, 17]) await expect(row(page, other)).toHaveCount(0);
+	expect(tails.at(-1)).toContain("event=warning");
+});
 test("a new event is added at the top once, with its type shown as text", async ({ page, request }) => {
 	await openLive(page, request, "imap", 6);
 	await expect(rows(page)).toHaveCount(6);
