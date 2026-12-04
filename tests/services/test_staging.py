@@ -12,6 +12,7 @@ import contextlib
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
+from http import HTTPStatus
 from pathlib import Path
 
 import pytest
@@ -20,8 +21,9 @@ from hypothesis import strategies as st
 from passlib.hash import sha512_crypt
 
 from app.adapters.base import OperationCall, OperationResult
-from app.adapters.contract import OperationStatus, StartSettingReading
+from app.adapters.contract import OperationStatus, ResetMarker, StartSettingReading
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.api.v1.errors import status_for_code
 from app.audit.service import AuditLog
 from app.auth.roles import Role
 from app.db.sqlite.connection import Database
@@ -834,6 +836,7 @@ def test_a_reset_is_limited_to_start_settings_and_never_to_profile_fixed_ones(db
         "reset_not_supported"
     )
     assert rejection_code(lambda: service.stage_reset(ADMIN, change_set.id, SIZE_KEY)) == "profile_fixed_setting"
+    assert status_for_code("profile_fixed_setting", HTTPStatus.UNPROCESSABLE_ENTITY) == HTTPStatus.UNPROCESSABLE_ENTITY
     assert service.get_change_set(ADMIN, change_set.id).items == []
 
 
@@ -858,7 +861,7 @@ DMS_DEFAULT_SIZE = 10_240_000
 READ_ONLY_OPERATIONS = {"list-mailboxes", "list-aliases", "read-start-settings"}
 
 
-@settings(max_examples=50, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@EXAMPLES
 @given(steps=st.lists(st.sampled_from(["set", "default", "reset"]), max_size=8), data=st.data())
 def test_property_3_set_default_and_reset_follow_the_value_file(steps: list[str], data: st.DataObject) -> None:
     adapter = SimulatedDmsAdapter()
@@ -871,7 +874,14 @@ def test_property_3_set_default_and_reset_follow_the_value_file(steps: list[str]
                 stored = data.draw(st.integers(1, 10**8).filter(lambda size: size != DMS_DEFAULT_SIZE))
             elif step == "default":
                 stored = DMS_DEFAULT_SIZE
-            elif step == "reset":
+            if step in {"set", "default"}:
+                before = adapter.state.snapshot()
+                change_set = service.create_change_set(ADMIN)
+                staged = service.stage_change(ADMIN, change_set.id, SIZE_KEY, stored)
+                assert (staged.kind, staged.new_value) == (staging_module.ChangeItemKind.SET, stored)
+                assert adapter.state.snapshot() == before
+                service.discard_change_set(ADMIN, change_set.id)
+            if step == "reset":
                 before = adapter.state.snapshot()
                 adapter.executed.clear()
                 change_set = service.create_change_set(ADMIN)
@@ -886,10 +896,11 @@ def test_property_3_set_default_and_reset_follow_the_value_file(steps: list[str]
                     assert item.old_value == stored
                     assert adapter.state.snapshot() == before
                 service.discard_change_set(ADMIN, change_set.id)
+            if step == "reset" and stored is not None:
+                adapter.start.write(adapter.start.prepare_write({SIZE_KEY: ResetMarker(reset=True)}))
                 stored = None
-            if step != "start":
-                target = ResetMarker(reset=True) if stored is None else stored
-                adapter.start.write(adapter.start.prepare_write({SIZE_KEY: target}))
+            elif step in {"set", "default"}:
+                adapter.start.write(adapter.start.prepare_write({SIZE_KEY: stored}))
             [reading] = adapter.start.read([SIZE_KEY])
             expected = (
                 (None, ValueSource.NEVER_SET)

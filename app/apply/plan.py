@@ -320,18 +320,22 @@ def _mailbox_drafts(address: str, parts: Mapping[str, Record]) -> list[_Draft]:
     return drafts
 
 
+def start_target(items: list[Record]) -> dict[str, SettingScalar | ResetMarker]:
+    """The staged start settings as the adapter's planner takes them: target values and reset markers by key."""
+    return {
+        item["logical_key"]: ResetMarker(reset=True) if item["kind"] == ChangeItemKind.RESET else item["new_value"]
+        for item in sorted(items, key=lambda item: item["logical_key"])
+    }
+
+
 def _start_draft(items: list[Record], inputs: PlanInputs) -> _Draft:
     """One batch for all start settings; the adapter plans files, observed texts and write order (Requirement 3.2)."""
     prepare = inputs.prepare_start_write
     if prepare is None:
         message = "start settings cannot be planned without the adapter's write planner"
         raise ApplyError("unplannable_key", message)
-    ordered = sorted(items, key=lambda item: item["logical_key"])
-    resets = {item["logical_key"] for item in ordered if item["kind"] == ChangeItemKind.RESET}
-    target: dict[str, SettingScalar | ResetMarker] = {
-        item["logical_key"]: ResetMarker(reset=True) if item["logical_key"] in resets else item["new_value"]
-        for item in ordered
-    }
+    target = start_target(items)
+    resets = {key for key, value in target.items() if isinstance(value, ResetMarker)}
     try:
         batch = prepare(target)
     except FunctionalError as error:
@@ -375,4 +379,4 @@ def _service_of(key: str) -> str:
     return "rspamd" if key.startswith("spam.") else "dkim"
 
 
-__all__ = ["PlanInputs", "build_plan"]
+__all__ = ["PlanInputs", "StartBatchPreparer", "build_plan", "start_target"]

@@ -14,7 +14,7 @@ to the version-specific DMS_Adapter.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
 from typing import Any, Literal, TypeGuard
 
@@ -315,6 +315,11 @@ class SettingsRegistry:
                     ConstraintViolation(kind=constraint.kind, keys=constraint.keys, reason=constraint.reason)
                 )
         return violations
+
+    def coupled_keys(self, keys: Iterable[str]) -> list[tuple[str, ...]]:
+        """The key groups of constraints that the given keys cover completely."""
+        present = set(keys)
+        return [constraint.keys for constraint in self._constraints if present.issuperset(constraint.keys)]
 
     def export_schema(self) -> dict[str, Any]:
         """Machine-readable form for ``settings/settings-schema.json`` (Requirement 10.5)."""

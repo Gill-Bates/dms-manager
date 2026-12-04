@@ -13,17 +13,20 @@ another Apply class (43.16), and it names the reason of every rejection.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from app.adapters.base import Availability, DmsAdapter, NotTranslatableError
+from app.adapters.base import Availability, DmsAdapter, FunctionalError, NotTranslatableError, TechnicalError
 from app.adapters.capability_detector import DetectionResult
-from app.adapters.capability_matrix import FunctionSupport
+from app.adapters.capability_matrix import FunctionSupport, contracts_dir
 from app.apply.deployment_export import DeploymentExportError, build_variables, export_settings
 from app.apply.model import (
     CODE_BASELINE_UNKNOWN,
     CODE_CAPABILITY,
+    CODE_CONSTRAINT,
+    CODE_COUPLED_UNPROVEN,
     CODE_DEPENDENCY,
     CODE_EMPTY,
     CODE_EXPORT_INVALID,
@@ -31,6 +34,7 @@ from app.apply.model import (
     CODE_MISSING_CREDENTIAL,
     CODE_MIXED,
     CODE_NO_BACKUP,
+    CODE_NO_SAFE_ORDER,
     CODE_NOT_INITIALIZED,
     CODE_NOT_TRANSLATABLE,
     CODE_PERMISSION,
@@ -42,8 +46,10 @@ from app.apply.model import (
     PreflightResult,
     SplitOffer,
 )
+from app.apply.plan import StartBatchPreparer, start_target
 from app.db.sqlite.repositories import Record
 from app.schemas.capabilities import Capability
+from app.services.staging import ChangeItemKind
 from app.settings.registry import (
     KEY_DOMAIN_EXISTS,
     KEY_MAILBOX_CREDENTIAL,
@@ -71,6 +77,7 @@ class PreflightContext:
     holds: Callable[[str], bool]
     management_backup_available: bool
     actual_complete: bool = True
+    coupled_start_batches_proven: bool = False
 
 
 _EVIDENCED = frozenset({FunctionSupport.SUPPORTED, FunctionSupport.RESTRICTED})
@@ -95,6 +102,7 @@ def run_preflight(items: list[Record], context: PreflightContext) -> PreflightRe
         message = f"Write operations are blocked: {context.detection.reason}"
         findings.append(Finding(code=CODE_WRITES_LOCKED, message=message))
     _check_dependencies(items, resolved, context, findings)
+    _check_start_settings(items, resolved, context, findings)
     _check_baseline(resolved, context, findings)
     _check_passwords(items, context.registry, findings)
     split = _check_mixed(resolved, findings)
@@ -102,8 +110,19 @@ def run_preflight(items: list[Record], context: PreflightContext) -> PreflightRe
     return PreflightResult(ok=not findings, findings=findings, apply_classes=classes, split_offer=split)
 
 
-# The plan has no branch for these classes yet (task 10.1); such keys stay resolved so the other checks still report.
-_NOT_YET_PLANNED = frozenset({ApplyClass.MAIL_SERVER_RECREATE, ApplyClass.MAIL_SERVER_RESTART})
+# No setting has this class until an integration check proves that a restart adopts the value (Requirement 3.1).
+_NOT_PLANNED = frozenset({ApplyClass.MAIL_SERVER_RESTART})
+_RECREATE_LABELS = {
+    ApplyClass.CONTAINER_RECREATE: "Container_Recreate",
+    ApplyClass.MAIL_SERVER_RECREATE: "Mail_Server_Recreate",
+}
+COUPLED_BATCH_CHECK = "SS-10"
+_ADAPTER_CODES = {
+    "setting_not_managed": CODE_UNMANAGED,
+    "invalid_value": CODE_INVALID_VALUE,
+    "baseline_unknown": CODE_BASELINE_UNKNOWN,
+    "no_safe_write_order": CODE_NO_SAFE_ORDER,
+}
 
 
 def _touches_dms(items: list[Record], registry: SettingsRegistry) -> bool:
@@ -136,7 +155,7 @@ def _resolve(
             message = f"{key}: apply class {definition.apply_class.value} cannot be executed in a change set"
             findings.append(Finding(code=CODE_UNSUPPORTED, message=message, keys=[key]))
             continue
-        if definition.apply_class in _NOT_YET_PLANNED:
+        if definition.apply_class in _NOT_PLANNED:
             message = f"{key}: apply class {definition.apply_class.value} cannot be executed in a change set yet"
             findings.append(Finding(code=CODE_UNSUPPORTED, message=message, keys=[key]))
         carried_domain = definition.key == KEY_DOMAIN_EXISTS and item["new_value"] is True
@@ -235,6 +254,96 @@ def _known(registry: SettingsRegistry, key: str) -> bool:
     return True
 
 
+def start_preparer(adapter: DmsAdapter) -> StartBatchPreparer | None:
+    """The adapter's planner of the start-settings batch; the adapter protocol leaves it optional."""
+    preparer: StartBatchPreparer | None = getattr(adapter, "prepare_start_write", None)
+    return preparer
+
+
+def coupled_start_batches_proven(version: str | None, environ: Mapping[str, str] | None = None) -> bool:
+    """True when the start-settings gate of this DMS version passed the overlapping-read check (SS-10)."""
+    if not version:
+        return False
+    source = contracts_dir(environ) / "integration" / f"start-settings-gate-{version}.json"
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+        checks = data["checks"]
+        return data["dms_version"] == version and any(
+            check["id"] == COUPLED_BATCH_CHECK and check["status"] == "passed" for check in checks
+        )
+    except OSError, ValueError, KeyError, TypeError:
+        return False
+
+
+def _check_start_settings(
+    items: list[Record],
+    resolved: Mapping[str, tuple[SettingDefinition, dict[str, str]]],
+    context: PreflightContext,
+    findings: list[Finding],
+) -> None:
+    """Size relations, release of coupled batches and the adapter's write plan (Requirements 3.9, 7.3)."""
+    start = [
+        item
+        for item in items
+        if item["logical_key"] in resolved
+        and resolved[item["logical_key"]][0].apply_class is ApplyClass.MAIL_SERVER_RECREATE
+    ]
+    if not start:
+        return
+    keys = sorted(item["logical_key"] for item in start)
+    violated = _check_constraints(items, resolved, context, findings)
+    coupled = context.registry.coupled_keys(keys)
+    if coupled and not context.coupled_start_batches_proven:
+        grouped = "; ".join(" with ".join(group) for group in coupled)
+        message = (
+            f"start settings that depend on each other cannot be written in one change set yet ({grouped}): "
+            f"the integration check {COUPLED_BATCH_CHECK} has not shown that DMS reads a valid value pair "
+            "while the files are being written; stage them in separate change sets"
+        )
+        findings.append(
+            Finding(code=CODE_COUPLED_UNPROVEN, message=message, keys=keys, detail={"check": COUPLED_BATCH_CHECK})
+        )
+    if violated:
+        return
+    preparer = start_preparer(context.adapter)
+    if preparer is None:
+        message = "the DMS adapter cannot plan start settings"
+        findings.append(Finding(code=CODE_UNSUPPORTED, message=message, keys=keys))
+        return
+    try:
+        preparer(start_target(start))
+    except FunctionalError as error:
+        findings.append(Finding(code=_ADAPTER_CODES.get(error.code, error.code), message=error.message, keys=keys))
+    except TechnicalError as error:
+        message = f"the stored start settings cannot be read: {error.message}"
+        findings.append(Finding(code=CODE_UNREADABLE_STATE, message=message, keys=keys))
+
+
+def _check_constraints(
+    items: list[Record],
+    resolved: Mapping[str, tuple[SettingDefinition, dict[str, str]]],
+    context: PreflightContext,
+    findings: list[Finding],
+) -> bool:
+    """Relations between values of the Candidate_State: approved plus staged values, a reset counts as default."""
+    values = {key: value for key, value in context.desired_values.items() if _known(context.registry, key)}
+    staged = set()
+    for item in items:
+        key = item["logical_key"]
+        if key not in resolved or resolved[key][0].sensitive:
+            continue
+        staged.add(key)
+        if item["kind"] == ChangeItemKind.RESET:
+            values.pop(key, None)
+        else:
+            values[key] = item["new_value"]
+    found = [v for v in context.registry.check_constraints(values) if staged.intersection(v.keys)]
+    for violation in found:
+        message = f"{' and '.join(violation.keys)}: {violation.reason}"
+        findings.append(Finding(code=CODE_CONSTRAINT, message=message, keys=list(violation.keys)))
+    return bool(found)
+
+
 def _check_baseline(
     resolved: Mapping[str, tuple[SettingDefinition, dict[str, str]]], context: PreflightContext, findings: list[Finding]
 ) -> None:
@@ -264,17 +373,31 @@ def _check_passwords(items: list[Record], registry: SettingsRegistry, findings: 
 def _check_mixed(
     resolved: Mapping[str, tuple[SettingDefinition, dict[str, str]]], findings: list[Finding]
 ) -> SplitOffer | None:
-    recreate = sorted(key for key, (d, _) in resolved.items() if d.apply_class is ApplyClass.CONTAINER_RECREATE)
-    other = sorted(key for key, (d, _) in resolved.items() if d.apply_class is not ApplyClass.CONTAINER_RECREATE)
-    if not recreate or not other:
+    """A recreate class (Container_Recreate, Mail_Server_Recreate) is applied on its own (Requirements 43.16, 3.2)."""
+    groups = {
+        apply_class: sorted(key for key, (d, _) in resolved.items() if d.apply_class is apply_class)
+        for apply_class in _RECREATE_LABELS
+    }
+    present = [apply_class for apply_class, keys in groups.items() if keys]
+    other = sorted(key for key, (d, _) in resolved.items() if d.apply_class not in _RECREATE_LABELS)
+    if not present or (len(present) == 1 and not other):
         return None
     classes = sorted({d.apply_class.value for d, _ in resolved.values()})
-    message = (
-        f"the change set mixes Container_Recreate with other apply classes ({', '.join(classes)}); "
-        "split it into one change set with only Container_Recreate and one with the remaining changes"
+    names = " and ".join(_RECREATE_LABELS[apply_class] for apply_class in present)
+    if len(present) == 1:
+        counterpart = "other apply classes"
+        advice = f"one change set with only {names} and one with the remaining changes"
+    else:
+        counterpart = "other apply classes" if other else "each other"
+        advice = "one change set per recreate class" + (" and one with the remaining changes" if other else "")
+    message = f"the change set mixes {names} with {counterpart} ({', '.join(classes)}); split it into {advice}"
+    container = groups[ApplyClass.CONTAINER_RECREATE]
+    mail_server = groups[ApplyClass.MAIL_SERVER_RECREATE]
+    keys = [*container, *mail_server, *other]
+    findings.append(Finding(code=CODE_MIXED, message=message, keys=keys, detail={"classes": classes}))
+    return SplitOffer(
+        container_recreate_keys=container, other_keys=other, mail_server_recreate_keys=mail_server, message=message
     )
-    findings.append(Finding(code=CODE_MIXED, message=message, keys=[*recreate, *other], detail={"classes": classes}))
-    return SplitOffer(container_recreate_keys=recreate, other_keys=other, message=message)
 
 
 def _check_recreate(

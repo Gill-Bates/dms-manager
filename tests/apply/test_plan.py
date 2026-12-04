@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 
 from app.adapters.simulated import SimulatedDmsAdapter
@@ -203,6 +203,55 @@ def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_ov
     assert operator.working_directory == "docker/"
     assert operator.command == "docker compose up -d --force-recreate mailserver"
     assert "docker compose restart" in operator.note
+
+
+START_KEYS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RECREATE]
+
+
+@st.composite
+def staged_start_items(draw: st.DrawFn) -> list[Record]:
+    """Start settings only: a value or a reset per picked key, with a valid size relation."""
+    picked = draw(
+        st.lists(st.sampled_from(START_KEYS), min_size=1, max_size=len(START_KEYS), unique_by=lambda d: d.key)
+    )
+    items = []
+    for definition in picked:
+        if draw(st.booleans()):
+            items.append({**record(definition.key, None), "kind": "reset"})
+        else:
+            items.append(record(definition.key, draw(values_for(definition))))
+    values = {item["logical_key"]: item["new_value"] for item in items if item["kind"] != "reset"}
+    assume(not REGISTRY.check_constraints(values))
+    return items
+
+
+# Property 7: Plan für Start_Settings
+
+
+@EXAMPLES
+@given(items=staged_start_items(), data=st.data())
+def test_property_7_a_start_settings_plan_is_one_write_step_with_one_operator_step(
+    items: list[Record], data: st.DataObject
+) -> None:
+    shuffled = data.draw(st.permutations(items))
+
+    plan = build_plan(start_inputs(items, {}))
+    reordered = build_plan(start_inputs(list(shuffled), {}))
+
+    (step,) = plan.steps
+    assert step.operation == "write-start-settings"
+    assert "export-deployment" not in [s.operation for s in plan.steps]
+    for item in items:
+        key = item["logical_key"]
+        if item["kind"] == "reset":
+            assert step.expected[key] == {"present": False}  # never the Registry_Default
+        else:
+            assert step.expected[key] == {"present": True, "value": item["new_value"]}
+    (operator,) = plan.operator_steps
+    assert operator.working_directory == "docker/"
+    assert operator.command == "docker compose up -d --force-recreate mailserver"
+    assert plan.interruption_expected
+    assert plan.plan_id == reordered.plan_id
 
 
 def test_the_plan_id_follows_the_observed_start_files() -> None:

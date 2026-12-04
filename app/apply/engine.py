@@ -87,7 +87,13 @@ from app.apply.model import (
     VerificationReport,
 )
 from app.apply.plan import PlanInputs, build_plan
-from app.apply.preflight import PreflightContext, required_capabilities, run_preflight
+from app.apply.preflight import (
+    PreflightContext,
+    coupled_start_batches_proven,
+    required_capabilities,
+    run_preflight,
+    start_preparer,
+)
 from app.apply.verify import CredentialCheck, LoginVerification, values_equal, verify_step
 from app.config.volume import ABSENT_HASH
 from app.db.sqlite.connection import Database
@@ -597,6 +603,7 @@ class ApplyEngine:
                     adapter_state=self._adapter_state(detection, items),
                     simulated=self._adapter.simulated,
                     last_verified_dms_backup=self._last_dms_backup(),
+                    prepare_start_write=start_preparer(self._adapter),
                 )
             )
         return _Assessment(record, items, digest, actual, detection, preflight, conflicts, plan, latest)
@@ -637,6 +644,7 @@ class ApplyEngine:
             holds=holds,
             management_backup_available=self._options.management_backup is not None,
             actual_complete=actual.complete,
+            coupled_start_batches_proven=coupled_start_batches_proven(detection.version),
         )
 
     def _adapter_state(self, detection: DetectionResult, items: list[Record]) -> dict[str, Any]:

@@ -39,6 +39,9 @@ CODE_MISSING_CREDENTIAL = "missing_credential"
 CODE_NO_BACKUP = "management_backup_unavailable"
 CODE_UNREADABLE_STATE = "actual_state_unreadable"
 CODE_EXPORT_INVALID = "export_invalid"
+CODE_CONSTRAINT = "constraint_violated"
+CODE_NO_SAFE_ORDER = "no_safe_write_order"
+CODE_COUPLED_UNPROVEN = "coupled_start_batch_unproven"
 
 
 class Verification(StrEnum):
@@ -64,10 +67,11 @@ class Finding(ModelBase):
 
 
 class SplitOffer(ModelBase):
-    """The split offered for a mixed Change_Set (Requirement 43.16)."""
+    """The split offered for a mixed Change_Set (Requirement 43.16, 3.9)."""
 
     container_recreate_keys: list[str]
     other_keys: list[str]
+    mail_server_recreate_keys: list[str] = Field(default_factory=list)
     message: str
 
 
