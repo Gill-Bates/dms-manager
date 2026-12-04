@@ -353,7 +353,7 @@ test.describe("chart tile", () => {
 		await page.emulateMedia({ colorScheme: "light" });
 		await page.goto("/ui/dashboard");
 		await chartReady(page);
-		// The colour tokens are light-dark() expressions that only resolve when the canvas is drawn, so a redraw is the observable.
+		// The chart copies resolved token colours into its options, so a theme change is observable only as a redraw.
 		await page.evaluate((selector) => {
 			const chart = window.Chart.getChart(document.querySelector(selector));
 			window.__themeRedraws = 0;
@@ -377,7 +377,7 @@ test.describe("chart tile", () => {
 				probe.style.color = `var(${name})`;
 				return getComputedStyle(probe).color;
 			};
-			const tokens = { series: resolve("--color-action-primary-bg"), grid: resolve("--color-divider"), surface: resolve("--color-surface") };
+			const tokens = { series: resolve("--color-chart-series-1"), grid: resolve("--color-divider"), surface: resolve("--color-surface") };
 			probe.remove();
 			const drawn = { series: chart.data.datasets[0].borderColor, grid: chart.options.scales.y.grid.color, surface: chart.options.plugins.tooltip.backgroundColor };
 			return { tokens, drawn };

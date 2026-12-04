@@ -20,6 +20,13 @@ async function pageHrefs(page) {
 	return hrefs;
 }
 
+// A chart that is still loading would be aborted by the next navigation; DMS-CHART-008 ends "Loading data." once its series settled.
+async function visit(page, href) {
+	await page.goto(href);
+	await page.waitForFunction(() => [...document.querySelectorAll("[data-chart] [data-chart-summary]")]
+		.every((summary) => summary.closest("[hidden]") || summary.textContent.trim() !== "Loading data."));
+}
+
 /** Interactive controls that are shown and smaller than the minimum; runs in the browser. */
 function undersizedControls({ selector, minimum }) {
 	const probe = document.createElement("div");
@@ -52,7 +59,7 @@ test.describe("target size", () => {
 	test("DMS-SIZE-004: every interactive target is at least 24 x 24 CSS px on every page", async ({ page }) => {
 		const issues = [];
 		for (const href of await pageHrefs(page)) {
-			await page.goto(href);
+			await visit(page, href);
 			const { found } = await page.evaluate(undersizedControls, { selector: CONTROLS, minimum: 24 });
 			issues.push(...found.map((item) => `${href}: ${item}`));
 		}
@@ -66,7 +73,7 @@ test.describe("target size on a coarse pointer", () => {
 		test.skip(browserName === "firefox", "Firefox cannot emulate (pointer: coarse) through Playwright; DMS-SIZE-002 stays unmeasured there");
 		const issues = [];
 		for (const href of await pageHrefs(page)) {
-			await page.goto(href);
+			await visit(page, href);
 			expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
 			const { found } = await page.evaluate(undersizedControls, { selector: CONTROLS, minimum: "target-min" });
 			issues.push(...found.map((item) => `${href}: ${item}`));
@@ -80,7 +87,7 @@ for (const width of [320, 1280]) {
 		await page.setViewportSize({ width, height: 900 });
 		const issues = [];
 		for (const href of [...(await pageHrefs(page)), "/ui/mailboxes/new"]) {
-			await page.goto(href);
+			await visit(page, href);
 			const sizes = await page.evaluate(() =>
 				[...document.querySelectorAll("input:not([type=hidden], [type=checkbox], [type=radio], [type=range], [type=file]), select, textarea")]
 					.filter((field) => getComputedStyle(field).display !== "none" && field.getBoundingClientRect().width > 1)
@@ -95,7 +102,7 @@ test("DMS-SCROLL-002: vertical scroll regions never nest and a card has no inner
 	await page.setViewportSize({ width: 1280, height: 900 });
 	const issues = [];
 	for (const href of await pageHrefs(page)) {
-		await page.goto(href);
+		await visit(page, href);
 		const found = await page.evaluate(() => {
 			const owners = new Set([document.documentElement, document.body, document.querySelector(".app-shell"), document.querySelector("main.page-content")]);
 			const scrolls = (element) => ["auto", "scroll"].includes(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight + 1;
@@ -163,7 +170,7 @@ test("DMS-SHELL-005: one h1 per page and the page actions never overlap the head
 	await page.setViewportSize({ width: 320, height: 700 });
 	const issues = [];
 	for (const href of await pageHrefs(page)) {
-		await page.goto(href);
+		await visit(page, href);
 		const found = await page.evaluate(() => {
 			const problems = [];
 			const headings = [...document.querySelectorAll("main h1")].filter((heading) => heading.getBoundingClientRect().width > 0);

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import UTC, datetime, timedelta, timezone
 from http import HTTPStatus
@@ -17,6 +18,8 @@ from urllib.parse import urlencode
 
 import pytest
 from fastapi.testclient import TestClient
+from gillbates_geoip import GeoIPConfig, GeoIPUnavailableError, LogSink
+from gillbates_geoip import GeoIPDatabases as PinnedGeoIPDatabases
 
 from app import __version__
 from app.adapters.base import Availability
@@ -65,6 +68,8 @@ def world() -> ApiWorld:
 
 PAGE_ACCEPT = {"Accept": "text/html,application/xhtml+xml"}
 EXPECTED_ENRICHED_ADDRESSES = 3
+EXPECTED_GEOIP_DATABASES = 2
+GEOIP_DOWNLOAD_HOST = "github.com"
 GOOGLE_ASN = 15169
 
 
@@ -99,25 +104,31 @@ def test_pages_need_a_session(world: ApiWorld) -> None:
 
 
 def test_ip_enrichment_is_authenticated_bounded_to_literal_ips_and_keeps_ipv6_keys(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     database_calls: list[str] = []
     updater_starts: list[object] = []
+    log_sinks: list[LogSink] = []
 
     class Updater:
         def stop(self) -> None:
             pass
 
     class Databases:
-        def __init__(self, _config: object) -> None:
+        def __init__(self, _config: object, *, log: LogSink) -> None:
             self.calls = database_calls
+            self.log = log
+            log_sinks.append(log)
 
         def lookup(self, ip: str) -> dict[str, str | int | None]:
+            self.log.info("City DB not found at /cache/GeoLite2-City.mmdb")
+            self.log.info("ASN DB not found at /cache/GeoLite2-ASN.mmdb")
             self.calls.append(ip)
             return {"city": None, "country": "US" if ":" not in ip else None, "asn": GOOGLE_ASN, "provider": "Google"}
 
         def start_auto_update(self, **kwargs: object) -> Updater:
             updater_starts.append(kwargs)
+            self.log.info("City DB updated at /cache/GeoLite2-City.mmdb")
             return Updater()
 
         def close(self) -> None:
@@ -132,11 +143,12 @@ def test_ip_enrichment_is_authenticated_bounded_to_literal_ips_and_keeps_ipv6_ke
     assert denied.headers["location"] == "/ui/login"
 
     browser = Browser(world)
-    answer = browser.client.post(
-        "/ui/ip-enrichment",
-        json={"ips": ["8.8.8.8", "8.8.8.8", "8.8.8.8:53", "localhost", "10.0.0.1", "2001:4860:4860:0:0:0:0:8888"]},
-        headers={"Origin": ORIGIN, CSRF_HEADER: browser.client.cookies.get("dms_csrf", "")},
-    )
+    with caplog.at_level(logging.DEBUG, logger="app.services.ip_enrichment"):
+        answer = browser.client.post(
+            "/ui/ip-enrichment",
+            json={"ips": ["8.8.8.8", "8.8.8.8", "8.8.8.8:53", "localhost", "10.0.0.1", "2001:4860:4860:0:0:0:0:8888"]},
+            headers={"Origin": ORIGIN, CSRF_HEADER: browser.client.cookies.get("dms_csrf", "")},
+        )
     assert answer.status_code == HTTPStatus.OK
     assert database_calls == ["8.8.8.8", "2001:4860:4860::8888"]
     data = answer.json()["data"]
@@ -145,11 +157,74 @@ def test_ip_enrichment_is_authenticated_bounded_to_literal_ips_and_keeps_ipv6_ke
     assert data["2001:4860:4860:0:0:0:0:8888"]["asn"] == GOOGLE_ASN
     assert "localhost" not in data and "8.8.8.8:53" not in data
     assert len(data) == EXPECTED_ENRICHED_ADDRESSES
+    app_records = [record for record in caplog.records if record.name == "app.services.ip_enrichment"]
+    cache_misses = [record for record in app_records if "DB not found at /cache/" in record.message]
+    assert {record.levelno for record in cache_misses} == {logging.DEBUG}
+    assert any(
+        record.levelno == logging.INFO and record.message == "City DB updated at /cache/GeoLite2-City.mmdb"
+        for record in app_records
+    )
+    assert len(log_sinks) == 1
     enrichment.close()
     closed = enrichment.lookup_many(["8.8.4.4"])
     assert len(updater_starts) == 1, "a closed enrichment must not start a new updater"
     assert "8.8.4.4" not in database_calls, "a closed enrichment must not touch the closed database"
     assert closed["8.8.4.4"] == {"city": None, "country": None, "asn": None, "provider": None, "global": True}
+
+
+def test_pinned_geoip_cache_misses_are_debug_and_failed_bootstrap_stays_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    log_sinks: list[LogSink] = []
+
+    class SinkCapture:
+        def __init__(self, _config: object, *, log: LogSink) -> None:
+            log_sinks.append(log)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("app.services.ip_enrichment.GeoIPDatabases", SinkCapture)
+    enrichment = IpEnrichment()
+    try:
+        log_sink = log_sinks[0]
+    finally:
+        enrichment.close()
+
+    resolver_calls: list[str] = []
+
+    def offline_resolver(host: str) -> list[str]:
+        resolver_calls.append(host)
+        message = "network disabled by the test"
+        raise OSError(message)
+
+    databases = PinnedGeoIPDatabases(
+        GeoIPConfig(directory=tmp_path / "geoip", min_city_size=1, min_asn_size=1, max_attempts=1),
+        log=log_sink,
+        resolver=offline_resolver,
+    )
+    try:
+        with caplog.at_level(logging.DEBUG, logger="app.services.ip_enrichment"):
+            databases.lookup("8.8.8.8")
+            before_ensure = [record for record in caplog.records if record.name == "app.services.ip_enrichment"]
+            assert not any(record.levelno >= logging.WARNING for record in before_ensure)
+            with pytest.raises(GeoIPUnavailableError):
+                databases.ensure()
+    finally:
+        databases.close()
+
+    records = [record for record in caplog.records if record.name == "app.services.ip_enrichment"]
+    cache_misses = [record for record in records if "DB not found at " in record.message]
+    assert len(cache_misses) == EXPECTED_GEOIP_DATABASES
+    assert {record.levelno for record in cache_misses} == {logging.DEBUG}
+    assert resolver_calls == [GEOIP_DOWNLOAD_HOST] * EXPECTED_GEOIP_DATABASES
+    assert any(
+        record.levelno == logging.ERROR and "download failed after 1 attempts" in record.message for record in records
+    )
+    assert any(
+        record.levelno == logging.WARNING and "GeoIP City DB unavailable" in record.message for record in records
+    )
+    assert any(record.levelno == logging.WARNING and "GeoIP ASN DB unavailable" in record.message for record in records)
 
 
 def test_the_browser_batches_ip_lookups_within_the_server_limit() -> None:

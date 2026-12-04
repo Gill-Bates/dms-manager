@@ -10,7 +10,7 @@
 	const FETCH_TIMEOUT_MS = 10000;
 	const RANGES = ["24h", "7d", "30d", "90d", "1y"];
 	const DEFAULT_RANGE = "24h";
-	const SERIES_COLORS = ["--color-action-primary-bg", "--color-warning-fg"];
+	const SERIES_COLORS = ["--color-chart-series-1", "--color-chart-series-2", "--color-chart-series-3", "--color-chart-series-4"];
 	// Marker shapes and line patterns cycle independently of the two colours, so up to seven series stay distinct.
 	const POINT_STYLES = ["circle", "triangle", "rect", "rectRot", "cross", "star", "crossRot"];
 	const DASH_PATTERNS = [[], [6, 4], [2, 3], [10, 3, 2, 3]];

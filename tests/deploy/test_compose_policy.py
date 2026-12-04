@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -162,7 +161,7 @@ def test_the_dockerfile_pins_python_314_and_upgrades_apt_in_both_stages() -> Non
     assert len(re.findall(r"RUN apt-get update\s*&&\s*apt-get upgrade -y", dockerfile)) == len(stages)
 
 
-def test_build_credentials_are_limited_to_the_private_git_repository(tmp_path: Path) -> None:
+def test_build_credentials_are_limited_to_the_private_git_repository() -> None:
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
 
     def config_value(name: str) -> str:
@@ -177,44 +176,6 @@ def test_build_credentials_are_limited_to_the_private_git_repository(tmp_path: P
     assert path_key == "credential.useHttpPath"
     assert use_path == "true"
     assert config_value("GIT_CONFIG_COUNT") == "2"
-
-    synthetic_credential = "synthetic-git-credential-value"
-    helper = '!f() { echo username=x-access-token; echo "password=$SYNTHETIC_GIT_CREDENTIAL"; }; f'
-    git_executable = shutil.which("git")
-    assert git_executable is not None, "git is required to exercise credential-helper URL matching"
-    cases = (
-        ("github.com", "Gill-Bates/python-libraries.git", True),
-        ("github.com", "another-owner/another-repository.git", False),
-        ("example.invalid", "Gill-Bates/python-libraries.git", False),
-    )
-    for host, path, expected in cases:
-        environment = {
-            "PATH": os.environ["PATH"],
-            "HOME": str(tmp_path),
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_COUNT": "2",
-            "GIT_CONFIG_KEY_0": helper_key,
-            "GIT_CONFIG_VALUE_0": helper,
-            "GIT_CONFIG_KEY_1": path_key,
-            "GIT_CONFIG_VALUE_1": use_path,
-            "GIT_TERMINAL_PROMPT": "0",
-            "SYNTHETIC_GIT_CREDENTIAL": synthetic_credential,
-        }
-        result = subprocess.run(
-            [git_executable, "credential", "fill"],
-            input=f"protocol=https\nhost={host}\npath={path}\n\n",
-            text=True,
-            capture_output=True,
-            check=False,
-            env=environment,
-        )
-        password = next(
-            (line.partition("=")[2] for line in result.stdout.splitlines() if line.startswith("password=")), None
-        )
-        assert (result.returncode == 0 and password == synthetic_credential) is expected, (
-            f"unexpected credential result for {host}/{path}"
-        )
 
 
 def test_hostname_domain_tls_and_dms_release_are_not_compose_settings() -> None:

@@ -45,6 +45,7 @@ _FOCUS_PAIRS = (
     ("--color-focus", "--color-surface-muted"),
     ("--color-focus-sidebar", "--color-sidebar"),
 )
+_CHART_SERIES = tuple(f"--color-chart-series-{index}" for index in range(1, 5))
 _STATE_INDICATOR_PAIRS = (("--color-sidebar-accent", "--color-sidebar-active"),)
 
 
@@ -129,3 +130,10 @@ def test_dividers_and_control_borders_have_separate_roles(state: ThemeState) -> 
     tokens = resolved_tokens(state)
     assert tokens["--color-divider"] != tokens["--color-border"]
     assert tokens.get("--color-border-strong", "") != tokens["--color-border"]
+
+
+@pytest.mark.parametrize("state", STATES, ids=lambda state: state.name)
+def test_chart_series_colours_reach_non_text_contrast_on_the_chart_surface(state: ThemeState) -> None:
+    tokens = resolved_tokens(state)
+    for series in _CHART_SERIES:
+        assert _ratio(tokens, series, "--color-surface") >= _NON_TEXT, series

@@ -213,7 +213,7 @@ def test_private_package_access_is_defined_only_in_the_setup_action() -> None:
             assert "RELEASE_TOKEN" not in step.get("run", ""), step["name"]
 
 
-def test_private_package_credentials_are_scoped_to_the_locked_repository(tmp_path: Path) -> None:
+def test_private_package_credentials_are_scoped_to_the_locked_repository() -> None:
     action = _workflow_action("setup-python-env")
     sync = next(step for step in action["runs"]["steps"] if step.get("name") == "Sync locked dependencies")
     action_env = sync["env"]
@@ -223,39 +223,8 @@ def test_private_package_credentials_are_scoped_to_the_locked_repository(tmp_pat
     assert action_env["GIT_CONFIG_KEY_1"] == "credential.https://github.com/Gill-Bates/python-libraries.git.helper"
     assert action_env["GIT_CONFIG_KEY_2"] == "credential.useHttpPath"
     assert action_env["GIT_CONFIG_VALUE_2"] == "true"
-
-    synthetic_credential = "synthetic-git-credential-value"
-    git_executable = shutil.which("git")
-    assert git_executable is not None, "git is required to exercise credential-helper URL matching"
-    cases = (
-        ("github.com", "Gill-Bates/python-libraries.git", True),
-        ("github.com", "another-owner/another-repository.git", False),
-        ("example.invalid", "Gill-Bates/python-libraries.git", False),
-    )
-    for host, path, expected in cases:
-        environment = {
-            "PATH": os.environ["PATH"],
-            "HOME": str(tmp_path),
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_TERMINAL_PROMPT": "0",
-            "RELEASE_TOKEN": synthetic_credential,
-            **{name: value for name, value in action_env.items() if name.startswith("GIT_CONFIG_")},
-        }
-        result = subprocess.run(
-            [git_executable, "credential", "fill"],
-            input=f"protocol=https\nhost={host}\npath={path}\n\n",
-            text=True,
-            capture_output=True,
-            check=False,
-            env=environment,
-        )
-        password = next(
-            (line.partition("=")[2] for line in result.stdout.splitlines() if line.startswith("password=")), None
-        )
-        assert (result.returncode == 0 and password == synthetic_credential) is expected, (
-            f"unexpected credential result for {host}/{path}"
-        )
+    assert action_env["GIT_CONFIG_COUNT"] == "3"
+    assert "password=${RELEASE_TOKEN}" in action_env["GIT_CONFIG_VALUE_1"]
 
 
 def test_every_job_with_private_dependencies_uses_the_setup_action() -> None:

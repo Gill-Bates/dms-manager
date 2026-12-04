@@ -82,6 +82,10 @@
     --color-action-primary-hover-bg: light-dark(#1e40af, #bfd1fb);
     --color-action-primary-active-bg: light-dark(#1e3a8a, #d6e2fd);
     --color-focus: light-dark(#1d4ed8, #a4bff9);
+    --color-chart-series-1: light-dark(#1d4ed8, #a4bff9);
+    --color-chart-series-2: light-dark(#7e22ce, #d8b4fe);
+    --color-chart-series-3: light-dark(#0e7490, #67e8f9);
+    --color-chart-series-4: light-dark(#a21caf, #f0abfc);
     --color-focus-sidebar: light-dark(#1d4ed8, #c3d4ff);
     --color-success-bg: light-dark(#e1f0e4, #1b2e23);
     --color-success-fg: light-dark(#245f3c, #6fcf97);

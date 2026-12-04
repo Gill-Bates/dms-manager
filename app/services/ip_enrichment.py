@@ -9,20 +9,38 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import threading
 from collections.abc import Iterable
 
-from gillbates_geoip import GeoIPConfig, GeoIPDatabases
+from gillbates_geoip import GeoIPConfig, GeoIPDatabases, LogSink
 
 MAX_LOOKUP_IPS = 100
 MAX_IP_LITERAL_LENGTH = 64
+_LOGGER = logging.getLogger(__name__)
+_CACHE_MISS_PREFIXES = ("City DB not found at ", "ASN DB not found at ")
+
+
+def _log_info(message: str) -> None:
+    if message.startswith(_CACHE_MISS_PREFIXES):
+        _LOGGER.debug("%s", message)
+    else:
+        _LOGGER.info("%s", message)
 
 
 class IpEnrichment:
     """Look up public addresses locally and refresh the databases in a background thread."""
 
     def __init__(self) -> None:
-        self._databases = GeoIPDatabases(GeoIPConfig(user_agent="dms-manager"))
+        self._databases = GeoIPDatabases(
+            GeoIPConfig(user_agent="dms-manager"),
+            log=LogSink(
+                debug=_LOGGER.debug,
+                info=_log_info,
+                warning=_LOGGER.warning,
+                error=_LOGGER.error,
+            ),
+        )
         self._lock = threading.Lock()
         self._idle = threading.Condition(self._lock)
         self._in_flight = 0

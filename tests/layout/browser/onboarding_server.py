@@ -16,6 +16,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import app.container
 import app.main
 from app.__main__ import main
 from app.container import Services, build_services_from_environment
@@ -121,5 +122,8 @@ def _with_scripted_activation(environ: dict[str, str]) -> Services:
 if __name__ == "__main__":
     prepare(Path(os.environ[ROOT_ENV]))
     app.main.build_services_from_environment = _with_scripted_activation
+    # The specs script the mail server via probe.json on the simulated adapter,
+    # as before the start check required the managed dir.
+    app.container.build_real_adapter = lambda *_: None
     sys.argv = [sys.argv[0]]
     main()
