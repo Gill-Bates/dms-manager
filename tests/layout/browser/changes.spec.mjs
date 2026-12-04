@@ -17,7 +17,6 @@ test.use({ pristine: true });
 const SCENARIO_TIMEOUT_MS = 90_000;
 const NEW_ADDRESS = "new@example.org";
 const NEW_DOMAIN = "cart.example.net";
-const GREYLISTING = "Greylisting";
 const FAIL2BAN = "Fail2ban";
 const NEW_LOGIN = "a-sufficiently-long-password-1";
 const DRIFT_ADDRESS = "anna@example.org";
@@ -101,20 +100,6 @@ const STAGED_TEXT = "is staged; DMS remains unchanged until apply";
 async function expectStagedToast(page) {
 	await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: STAGED_TEXT }).last()).toBeVisible();
 	await expect(page.locator("main", { hasText: STAGED_TEXT })).toHaveCount(0);
-}
-
-async function stageAntispamToggle(page) {
-	await page.request.post(`${CONTROL_URL}/external/sources?mode=healthy`);
-	await visit(page, "/ui/antispam");
-	await page.getByRole("tab", { name: "Filtering" }).click();
-	const form = page.getByRole("form", { name: "Greylisting stage" });
-	const toggle = form.getByRole("switch", { name: "New value for Greylisting" });
-	const current = await toggle.isChecked();
-	await toggle.focus();
-	await page.keyboard.press("Space");
-	await expect(toggle).toBeChecked({ checked: !current });
-	await form.getByRole("button", { name: "Stage changes" }).click();
-	await expectStagedToast(page);
 }
 
 /** Stages one service switch through the API; the web views offer no control for a container recreate setting. */

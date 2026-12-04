@@ -84,8 +84,14 @@ function ehlo() {
         exec 3<>"/dev/tcp/$0/$1" || exit 2
         cr="$(printf "\r")"
         while IFS= read -r line <&3; do [[ "$line" == "220 "* ]] && break; [[ "$line" == 220-* ]] || exit 3; done
+        [[ "$line" == "220 "* ]] || exit 3
         printf "EHLO gate.example.test\r\n" >&3
-        while IFS= read -r line <&3; do printf "%s\n" "${line%"$cr"}"; [[ "$line" == "250 "* ]] && break; done
+        while IFS= read -r line <&3; do
+            printf "%s\n" "${line%"$cr"}"
+            [[ "$line" == "250 "* ]] && break
+            [[ "$line" == 250-* ]] || exit 4
+        done
+        [[ "$line" == "250 "* ]] || exit 4
         printf "QUIT\r\n" >&3' "$address" "$1" 2>/dev/null
 }
 function size_lines() { grep -E '^250[- ]SIZE( |$)' <<<"$1"; }
@@ -119,10 +125,19 @@ function check_ss02() {
 function check_ss09() {
     start_dms POSTFIX_MESSAGE_SIZE_LIMIT=0 POSTFIX_MAILBOX_SIZE_LIMIT
     if ! wait_up; then record SS-09 failed "DMS did not start with POSTFIX_MESSAGE_SIZE_LIMIT=0"; return; fi
-    local postconf reply
-    postconf="$(docker exec "$NAME" postconf message_size_limit mailbox_size_limit virtual_mailbox_limit 2>&1 | paste -sd';')"
-    reply="$(ehlo 587)"
-    record SS-09 passed "started; $postconf; EHLO 587 SIZE lines [$(size_lines "$reply" | paste -sd'|')]"
+    local postconf reply expected
+    expected=$'0\n0\n0'
+    if ! postconf="$(docker exec "$NAME" postconf -h message_size_limit mailbox_size_limit virtual_mailbox_limit 2>&1)"; then
+        record SS-09 failed "could not read effective size limits: $(brief "$postconf")"; return
+    fi
+    if ! reply="$(ehlo 587)"; then
+        record SS-09 failed "EHLO 587 failed while checking the unlimited size advertisement"; return
+    fi
+    if [[ "$postconf" == "$expected" && "$(size_lines "$reply")" =~ ^250[-\ ]SIZE$ ]]; then
+        record SS-09 passed "started; all three effective size limits are 0; EHLO 587 advertises SIZE without a limit"
+    else
+        record SS-09 failed "effective limits [$(brief "$postconf")]; EHLO 587 SIZE lines [$(size_lines "$reply" | paste -sd'|')]"
+    fi
 }
 # field <name> <text>: the value of the first "name=value" line of an api.py answer.
 function field() { sed -n "s/^$1=//p" <<<"$2" | head -n1; }
@@ -144,8 +159,8 @@ function wait_healthy() {
     done
     return 1
 }
-# measurement_contracts: a copy of the contract artifacts for the throwaway manager only. It lets the manager
-# stage start settings, the rspamd keys of SS-06 and coupled batches so that the gate can observe them; the repository files stay as they are.
+# The throwaway manager receives scaffolding for start settings and coupled batches so the gate can measure them.
+# The copied scaffolding is not integration evidence and does not change the repository contracts.
 function measurement_contracts() {
     local target="$STACK/contracts"
     cp -r "$REPO/.agents/contracts" "$target" && chmod -R a+rX "$target" || return 1
@@ -424,7 +439,7 @@ function check_ss10() {
     baseline || { record SS-10 failed "baseline (default SIZE 10240000) not reached"; return; }
     local low=("$MESSAGE_KEY=10240000" "$MAILBOX_KEY=20480000") high=("$MESSAGE_KEY=52428800" "$MAILBOX_KEY=104857600")
     set_limits "${low[@]}" || { record SS-10 failed "initial pair could not be staged: $(brief "$APPLY_OUT")"; return; }
-    local stop="$WORK/sampler.stop" samples="$WORK/sampler.out" round pid
+    local stop="$WORK/sampler.stop" samples="$WORK/sampler.out" pid
     rm -f "$stop"
     sampler >"$samples" &
     pid=$!

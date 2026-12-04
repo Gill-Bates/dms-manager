@@ -800,10 +800,13 @@ test.describe("Edit dashboard", () => {
 		const handle = await page.locator('[data-tile-slot="spam-rate"] [data-dashboard-drag-handle]').boundingBox();
 		await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
 		await page.mouse.down();
+		// The footer sits below the scrolling content area; the auto-scroll needs the dragged tile to overlap that area's lower edge.
+		const area = await page.locator("main").boundingBox();
+		const edge = area.y + area.height - 8;
 		let nudge = 0;
 		await expect.poll(async () => {
 			nudge = 1 - nudge;
-			await page.mouse.move(handle.x + handle.width / 2 + nudge, 590, { steps: 4 });
+			await page.mouse.move(handle.x + handle.width / 2 + nudge, edge, { steps: 4 });
 			return scrolled();
 		}).toBeGreaterThan(reached);
 		await page.mouse.up();

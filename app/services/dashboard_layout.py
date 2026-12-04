@@ -154,7 +154,9 @@ def migrate_v1_layout(layout: object) -> list[dict[str, object]]:
 
 def with_core_tiles(layout: object) -> object:
     """The GUI arranges the heroes and the optional tiles; a missing core tile keeps its hidden default placement."""
-    if not isinstance(layout, list) or not all(isinstance(entry, Mapping) for entry in layout):
+    if not isinstance(layout, list) or not all(
+        isinstance(entry, Mapping) and isinstance(entry.get("id"), str) for entry in layout
+    ):
         return layout
     present = {entry.get("id") for entry in layout}
     selectable = {*OPTIONAL_TILE_IDS, *HERO_IDS}
@@ -177,7 +179,9 @@ def complete_stored_layout(layout: object, *, with_heroes: bool = True) -> objec
 
     A layout without a hero card predates them: its ``mailboxes`` entry was a hidden core placeholder, not a choice.
     """
-    if not isinstance(layout, list) or not all(isinstance(entry, Mapping) for entry in layout):
+    if not isinstance(layout, list) or not all(
+        isinstance(entry, Mapping) and isinstance(entry.get("id"), str) for entry in layout
+    ):
         return layout
     if with_heroes and all(entry.get("id") not in HERO_IDS or entry.get("id") == "mailboxes" for entry in layout):
         layout = [entry for entry in layout if entry.get("id") != "mailboxes"]

@@ -65,7 +65,7 @@ def display_status(item: DnsCheckItem | None) -> str:
 
 
 class DnsStatusCache:
-    """Bounded in-memory cache; entries are filled by explicit checks only, so rendering never queries DNS."""
+    """Bounded cache filled by explicit checks and background refreshes, without blocking page rendering."""
 
     def __init__(self, *, ttl_seconds: float = 900.0, max_entries: int = 256) -> None:
         self._ttl = ttl_seconds
@@ -149,7 +149,13 @@ class DnsRefresher:
             self._attempts[domain] = now
             while len(self._attempts) > self._max:
                 self._attempts.popitem(last=False)
-        threading.Thread(target=self._run, args=(domain, check), name="dns-refresh", daemon=True).start()
+        try:
+            threading.Thread(target=self._run, args=(domain, check), name="dns-refresh", daemon=True).start()
+        except RuntimeError:
+            with self._lock:
+                self._running.discard(domain)
+            logger.warning("DNS refresh for %s could not start", domain, exc_info=True)
+            return False
         return True
 
     def _run(self, domain: str, check: Callable[[], DnsReport]) -> None:

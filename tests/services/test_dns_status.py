@@ -138,6 +138,30 @@ def test_a_missing_record_wins_over_a_failed_lookup() -> None:
     assert _verdict(_report(spf=CheckStatus.MISSING, dkim=CheckStatus.TIMEOUT)) == (False, "SPF missing")
 
 
+def test_a_failed_refresh_thread_start_can_be_retried_after_the_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [100.0]
+    attempts = []
+
+    def start(thread: threading.Thread) -> None:
+        attempts.append(1)
+        if len(attempts) == 1:
+            message = "cannot start a new thread"
+            raise RuntimeError(message)
+        thread.run()
+
+    monkeypatch.setattr("app.services.dns_status.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr(threading.Thread, "start", start)
+    cache = DnsStatusCache()
+    refresher = DnsRefresher(cache, retry_seconds=60.0)
+    assert refresher.request("example.org", _report) is False
+    assert refresher.request("example.org", _report) is False
+    assert cache.get("example.org") is None
+    clock[0] += 60.0
+    assert refresher.request("example.org", _report) is True
+    assert attempts == [1, 1]
+    assert cache.get("example.org") is not None
+
+
 def test_the_refresher_fills_the_cache_once_and_retries_a_failure_only_after_the_pause() -> None:
     cache = DnsStatusCache()
     refresher = DnsRefresher(cache, retry_seconds=3600.0)

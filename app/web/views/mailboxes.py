@@ -140,7 +140,6 @@ def _submitted_address(values: dict[str, list[str]]) -> str:
 
 
 def stage_creation(ctx: Ctx, address: str, password: str, quota: int | None) -> None:
-    # The password goes last: its in-memory copy is remembered right after its own commit and cannot be rolled back.
     with ctx.services.staging.atomic_changes():
         stage_value(ctx, logical_key(KEY_MAILBOX_EXISTS, address), True)
         if quota is not None:

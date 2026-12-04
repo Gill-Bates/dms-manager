@@ -239,6 +239,21 @@ def test_an_invalid_layout_is_rejected_without_a_write_or_an_audit_entry(stack):
     assert actions(database) == []
 
 
+@pytest.mark.parametrize("invalid_id", [[], {}, None, True, 42])
+def test_invalid_tile_ids_are_rejected_on_save_and_fall_back_on_load(stack, invalid_id):
+    database, user_id, service = stack
+    layout = copy.deepcopy(DEFAULT_JSON)
+    layout[0]["id"] = invalid_id
+    with pytest.raises(LayoutInvalidError):
+        service.save(ADMIN, user_id, LAYOUT_VERSION, layout)
+    assert DashboardLayoutRepository(database).get(user_id) is None
+    assert actions(database) == []
+    DashboardLayoutRepository(database).save(user_id, LAYOUT_VERSION, layout)
+    resolved = service.load(user_id)
+    assert resolved.is_default
+    assert resolved.placements == default_layout()
+
+
 def test_reset_deletes_the_entry_and_is_audited(stack):
     database, user_id, service = stack
     service.save(ADMIN, user_id, LAYOUT_VERSION, DEFAULT_JSON)
