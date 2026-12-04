@@ -795,7 +795,10 @@
   flex-wrap: nowrap;
   gap: var(--space-2);
   min-width: 0;
-  max-width: 100%;
+
+  /* The padding keeps the focus ring inside the scroll box; the negative margin puts the first tab itself on the content edge. */
+  max-width: calc(100% + 2 * var(--space-2));
+  margin-inline: calc(-1 * var(--space-2));
   overflow: auto hidden;
   overscroll-behavior-x: contain;
   padding-inline: var(--space-2);
@@ -855,6 +858,7 @@
   gap: var(--space-3);
   overflow: auto hidden;
   overscroll-behavior-x: contain;
+  margin-inline: calc(-1 * var(--space-2));
   padding-inline: var(--space-2);
   padding-block-end: var(--space-2);
 }
@@ -862,6 +866,7 @@
 .ui-tab-row .ju-tabs {
   flex: 0 0 auto;
   max-width: none;
+  margin-inline: 0;
   overflow: visible;
   padding-inline: 0;
   padding-block-end: 0;

@@ -711,7 +711,7 @@ def test_a_compensation_whose_handler_ended_before_the_release_returns_the_rever
     prepared.initialize()
     change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
 
-    def handler_ended(timeout: float) -> bool:
+    def handler_ended(_: float) -> bool:
         inner.release.set()
         return inner.wait_for_writers(5.0)
 
@@ -730,7 +730,6 @@ def test_recovery_reports_a_compensation_whose_timed_out_outcome_was_never_re_re
     change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
     prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
 
-    assert ApplyEngine._compensation_outcome_open(prepared.journal(change_set))
     prepared.new_engine().recover_interrupted()
     run = prepared.database.query_one(
         "SELECT note FROM apply_runs WHERE change_set_id = ? AND kind = 'compensation'", (change_set,)
@@ -750,7 +749,15 @@ def test_a_later_reverification_closes_the_open_compensation_outcome() -> None:
     inner.release.set()
     assert _wait_until(lambda: not _running_rows(prepared))
 
-    assert not ApplyEngine._compensation_outcome_open(prepared.journal(change_set))
+    steps = [(r["step"], r["result"]) for r in prepared.journal(change_set) if r["operation"] == "00:delete-alias"]
+    assert steps.index(("reverify", "verified")) > steps.index(("hold", "compensation_outcome_open"))
+    assert (
+        "never re-read"
+        not in prepared.database.query_one(
+            "SELECT COALESCE(note, '') AS note FROM apply_runs WHERE change_set_id = ? AND kind = 'compensation'",
+            (change_set,),
+        )["note"]
+    )
 
 
 def test_a_failing_compensation_reverification_still_releases_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:

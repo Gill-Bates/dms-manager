@@ -322,6 +322,7 @@ The shell is defined in `base.html` (head, stylesheet order, sidebar, topbar, ma
 ### 5.10 Tabs
 
 - **DMS-TAB-001** Every tab strip is `ju-tabs` on Bootstrap `nav nav-pills`, behaviour from `ui-tabs.js` and Bootstrap's Tab plugin. Colours are mapped from DMS tokens in the Tabs section. A page MUST NOT style `.nav-link`, `.nav-pills` or `.ju-tabs`.
+  The first tab's own box starts on the content edge of the page title and the panels below: the strip's inline padding (`--space-2`, room for the focus ring inside its scroll box) is cancelled by an equal negative inline margin on the strip (`.ju-tabs`, and `.ui-tab-row` for a combined row). Check: `tests/layout/browser/responsive.spec.mjs` (first tab against the title and the content edge, 1 px).
   The `ui-tab-subgroup` part sits inside its owning panel, below the primary strip. Its selected tab uses a muted surface, semibold text and an inline-length bottom border; primary tabs retain the filled action colour. Both levels keep the same control height, focus indicator and keyboard behaviour.
 
 ### 5.11 Dialogs

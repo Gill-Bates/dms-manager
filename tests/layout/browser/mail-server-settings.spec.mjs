@@ -8,7 +8,7 @@
 // confirmation, the operator's recreate step, 64-bit size limits as decimal text, and refusals that carry the REST code.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, unsafeHeaders, visit } from "./support.mjs";
+import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, settled, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 test.use({ pristine: true });
@@ -179,10 +179,10 @@ test("while a start write runs the page offers no recreate command and no report
 	await confirmed;
 
 	const watcher = await context.newPage();
-	await watcher.goto(PAGE);
+	await visit(watcher, PAGE);
 	// The write is registered once the apply holds its lock; the page shows it as soon as it is.
 	await expect.poll(async () => {
-		await watcher.reload();
+		await visit(watcher, PAGE);
 		return watcher.locator("#write-running[data-writing='true']").count();
 	}).toBe(1);
 	await expect(watcher.locator("#operator-step")).toHaveCount(0);
@@ -192,9 +192,10 @@ test("while a start write runs the page offers no recreate command and no report
 
 	expect((await page.request.post(`${CONTROL_URL}/external/start-write?mode=release`)).ok()).toBe(true);
 	await expectApplied(page);
-	await watcher.reload();
+	await visit(watcher, PAGE);
 	await expect(watcher.locator("#write-running")).toHaveCount(0);
 	await expect(watcher.locator("[data-recreate-command]")).toHaveText(RECREATE_COMMAND);
+	await settled(watcher);
 	await watcher.close();
 });
 

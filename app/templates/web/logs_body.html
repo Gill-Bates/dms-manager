@@ -1,61 +1,25 @@
 {% import "components/ui.html" as ui %}
-{% import "web/logs_rows.html" as rows %}
 {% set category_label = (categories | selectattr("0", "equalto", category) | first)[1] %}
-{% set announcement = "Logs, " ~ category_label ~ (", search " ~ query if query else "") ~ (", " ~ result.total ~ " lines, page " ~ page_number ~ " of " ~ pages if result else "") %}
-<div id="view-body" class="view-body" data-swap-announce="{{ announcement|e }}">
+<div id="view-body" class="view-body">
   {{ ui.page_heading("Logs", "SMTP, IMAP, spam and security logs; secrets are masked.") }}
   <nav class="ui-segmented" aria-label="Log categories">
     {% for name, label in categories %}
-    <a class="ui-segmented-option" href="/ui/logs?category={{ name|e }}" hx-get="/ui/logs?category={{ name|e }}" hx-target="#view-body" hx-swap="outerHTML" hx-push-url="true" data-focus-key="logs-category-{{ name|e }}"{% if name == category %} aria-current="page"{% endif %}>{{ label|e }}</a>
+    <a class="ui-segmented-option" href="/ui/logs?category={{ name|e }}" hx-get="/ui/logs?category={{ name|e }}" hx-target="#view-body" hx-swap="outerHTML" hx-push-url="true" hx-sync="#view-body:replace" data-focus-key="logs-category-{{ name|e }}"{% if name == category %} aria-current="page"{% endif %}>{{ label|e }}</a>
     {% endfor %}
   </nav>
-  {% set newest_url %}/ui/logs?category={{ category|e }}&q={{ query|urlencode }}&event={{ event_kind|e }}&range={{ time_range|e }}{% endset %}
   <div class="ui-card ui-card-compact log-card">
     <div class="ui-card-header">
       <p class="ui-card-title">Logs</p>
       {{ ui.tag(category_label) }}
     </div>
-    <form class="form-panel log-toolbar" action="/ui/logs" method="get" hx-get="/ui/logs" hx-target="#view-body" hx-swap="outerHTML" hx-push-url="true" role="search" aria-label="Search logs" data-logs-toolbar>
+    {#- The filters apply as they change; only #log-results is swapped, so the focus and the caret in the search field stay. -#}
+    <form class="form-panel log-toolbar" action="/ui/logs" method="get" hx-get="/ui/logs" hx-target="#log-results" hx-swap="outerHTML" hx-replace-url="true" hx-sync="#view-body:replace" hx-trigger="submit, change from:#log-event, change from:#log-range, input changed delay:300ms from:#log-q" role="search" aria-label="Search logs" data-logs-toolbar>
       <input type="hidden" name="category" value="{{ category|e }}">
-      {{ ui.field("Search", "q", value=query, input_type="search", id_prefix="log", maxlength="200", autocomplete="off", enterkeyhint="search", placeholder="Search logs…", data_focus_key="logs-search") }}
-      {{ ui.select_field("Event type", "event", event_options, value=event_kind, id_prefix="log", data_focus_key="logs-event") }}
-      {{ ui.select_field("Time range", "range", range_options, value=time_range, id_prefix="log", data_focus_key="logs-range") }}
-      <div class="button-row">{{ ui.button("Search", type="submit", data_focus_key="logs-search-submit") }}</div>
+      {{ ui.field("Search", "q", value=query, input_type="search", id_prefix="log", maxlength="200", autocomplete="off", enterkeyhint="search", placeholder="Search logs…") }}
+      {{ ui.select_field("Event type", "event", event_options, value=event_kind, id_prefix="log") }}
+      {{ ui.select_field("Time range", "range", range_options, value=time_range, id_prefix="log") }}
+      <noscript><div class="button-row">{{ ui.button("Search", type="submit") }}</div></noscript>
     </form>
-    {% if problem %}
-      {{ ui.problem_panel("Logs", problem) }}
-    {% elif result %}
-    <section data-logs-view data-category="{{ category|e }}" data-q="{{ query|e }}" data-event="{{ event_kind|e }}" data-range="{{ time_range|e }}" data-cursor="{{ cursor|e }}" data-tail-url="/ui/logs/tail" data-live="{{ 'true' if live else 'false' }}" data-tail-state="{{ tail_state|e }}" aria-labelledby="log-events-heading">
-      <h2 class="u-visually-hidden" id="log-events-heading">{{ category_label|e }} log events</h2>
-      {% if live %}
-      <div class="log-live" data-logs-live hidden>
-        <button class="ui-segmented-option log-live-toggle" type="button" aria-pressed="true" aria-label="Live updates" data-logs-toggle data-live-state="connecting"><span class="log-live-icon" aria-hidden="true"></span> <span data-logs-state>Connecting</span></button>
-        <button class="{{ ui.button_class('primary', 'compact') }}" type="button" data-logs-show hidden></button>
-        <p class="log-live-note text-muted" data-logs-capped hidden>Older events are on the history pages.</p>
-        <p class="u-visually-hidden" role="status" aria-live="polite" aria-atomic="true" data-logs-announce></p>
-      </div>
-      {% elif page_number > 1 %}
-      <p class="log-live-note text-muted">Live updates are shown on the newest page. <a href="{{ newest_url }}" hx-get="{{ newest_url }}" hx-target="#view-body" hx-swap="outerHTML" hx-push-url="true">Show the newest events</a></p>
-      {% elif tail_state == "unsupported" %}
-      <p class="log-live-note text-muted">Live updates are not supported by the current DMS Manager adapter.</p>
-      {% endif %}
-      {% if result.events %}
-      <ol class="log-list" aria-labelledby="log-events-heading" data-logs-list>
-        {% for event in result.events %}{{ rows.log_row(event) }}{% endfor %}
-      </ol>
-      {% else %}
-      <p class="empty-state" data-logs-empty>No log events match this selection.</p>
-      {% if live %}<ol class="log-list" aria-labelledby="log-events-heading" data-logs-list></ol>{% endif %}
-      {% endif %}
-    </section>
-    {% endif %}
+    {% include "web/logs_results.html" %}
   </div>
-  {% if result and not problem %}
-  <p class="text-muted" tabindex="-1" data-focus-fallback>{{ result.total|e }} lines{% if result.truncated %} (newest lines only, older lines not loaded){% endif %} · page {{ page_number|e }} of {{ pages|e }}</p>
-  <div class="button-row">
-    {% set page_url %}{{ newest_url }}&page={% endset %}
-    {% if page_number > 1 %}{{ ui.link_button("Previous", page_url ~ (page_number - 1), data_focus_key="logs-page-previous", hx_get=page_url ~ (page_number - 1), hx_target="#view-body", hx_swap="outerHTML", hx_push_url="true") }}{% endif %}
-    {% if page_number < pages %}{{ ui.link_button("Next", page_url ~ (page_number + 1), data_focus_key="logs-page-next", hx_get=page_url ~ (page_number + 1), hx_target="#view-body", hx_swap="outerHTML", hx_push_url="true") }}{% endif %}
-  </div>
-  {% endif %}
 </div>

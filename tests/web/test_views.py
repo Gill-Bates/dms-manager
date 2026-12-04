@@ -613,22 +613,49 @@ def test_services_page_reports_the_written_state_and_its_source_without_assuming
     assert "Not set (default applies)" in postgrey
 
 
-def test_services_page_offers_staging_only_for_changeable_switches(world: ApiWorld) -> None:
+def test_services_page_has_no_staging_controls_and_points_changeable_rows_to_anti_spam(world: ApiWorld) -> None:
     page = Browser(world).get("/ui/system/services").text
-    keys = set(
-        re.findall(r'<form[^>]*hx-post="/ui/system/services/stage".*?name="key" value="([^"]+)"', page, re.DOTALL)
-    )
-    assert keys == {"services.clamav.enabled", "services.postgrey.enabled"}
+    assert "Change a service switch" not in page
+    assert "<form" not in page.split("<main", 1)[1]
+    assert 'href="/ui/antispam">Change on Anti-Spam</a>' in _service_row(page, "clamav")
+    assert "Change on Anti-Spam" not in _service_row(page, "rspamd")
     viewer = Browser(world, "viewer").get("/ui/system/services").text
-    assert "/ui/system/services/stage" not in viewer
     assert "Changeable" in _service_row(viewer, "clamav")
+    assert "Change on Anti-Spam" not in viewer
+    assert Browser(world).post(
+        "/ui/system/services/stage", key="services.clamav.enabled", value="true"
+    ).status_code == (HTTPStatus.NOT_FOUND)
 
 
-def test_services_page_stages_a_changeable_switch_and_marks_it(world: ApiWorld) -> None:
+def test_antispam_filtering_tab_offers_the_changeable_service_switches(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    page = Browser(world).get("/ui/antispam").text
+    keys = set(re.findall(r'<form[^>]*hx-post="/ui/antispam/settings".*?name="key" value="([^"]+)"', page, re.DOTALL))
+    assert {"services.postgrey.enabled", "services.clamav.enabled", "spam.greylisting.enabled"} <= keys
+    assert 'for="services-postgrey-enabled-value"' in page and "Enable Postgrey greylisting" in page
+    assert 'for="services-clamav-enabled-value"' in page and "Enable ClamAV virus scanning" in page
+    assert 'aria-label="Virus scanning stage"' in page
+    viewer = Browser(world, "viewer").get("/ui/antispam").text
+    assert "Enable ClamAV virus scanning" not in viewer and "Enable Postgrey greylisting" not in viewer
+    assert "Virus scanning" in viewer
+
+
+def test_antispam_service_switches_stay_available_while_rspamd_is_disabled(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "inactive"
+    world.refresh()
+    page = Browser(world).get("/ui/antispam").text
+    assert "Enable ClamAV virus scanning" in page and "Enable Postgrey greylisting" in page
+    assert "Enable Greylisting" not in page
+
+
+def test_antispam_stages_a_service_switch_and_marks_it_on_both_pages(world: ApiWorld) -> None:
     browser = Browser(world)
-    answer = browser.post("/ui/system/services/stage", key="services.clamav.enabled", value="true")
+    answer = browser.post("/ui/antispam/settings", key="services.clamav.enabled", value="true")
     assert answer.status_code == HTTPStatus.OK
-    assert "clamav" in json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"]
+    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == "Service ClamAV change staged."
+    title = re.search(r'<h2 id="services-clamav-enabled-title">(.*?)</h2>', answer.text, re.DOTALL)
+    assert title is not None and "<span>Staged</span>" in title.group(1)
+    assert re.search(r'id="services-clamav-enabled-value"[^>]* checked', answer.text)
     assert "Staged" in _service_row(browser.get("/ui/system/services").text, "clamav")
     items = world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor)[0].items
     assert [(i.logical_key, i.new_value) for i in items] == [("services.clamav.enabled", True)]
@@ -642,18 +669,19 @@ def test_services_page_stages_a_changeable_switch_and_marks_it(world: ApiWorld) 
         ("services.pop3.enabled", "true"),
         ("services.fail2ban.enabled", "true"),
         ("services.clamav.enabled", "maybe"),
-        ("spam.greylisting.enabled", "true"),
         ("nonsense", "true"),
     ],
 )
-def test_services_page_refuses_fixed_unsupported_and_malformed_switches(world: ApiWorld, key: str, value: str) -> None:
-    refused = Browser(world).post("/ui/system/services/stage", key=key, value=value)
+def test_antispam_refuses_fixed_unsupported_and_malformed_service_switches(
+    world: ApiWorld, key: str, value: str
+) -> None:
+    refused = Browser(world).post("/ui/antispam/settings", key=key, value=value)
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor) == []
 
 
-def test_services_page_refuses_staging_for_a_read_only_user(world: ApiWorld) -> None:
-    refused = Browser(world, "viewer").post("/ui/system/services/stage", key="services.clamav.enabled", value="true")
+def test_antispam_refuses_staging_a_service_switch_for_a_read_only_user(world: ApiWorld) -> None:
+    refused = Browser(world, "viewer").post("/ui/antispam/settings", key="services.clamav.enabled", value="true")
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor) == []
 

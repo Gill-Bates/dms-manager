@@ -336,7 +336,7 @@
 					root.location.assign(url);
 					return;
 				}
-				Promise.resolve(root.htmx.ajax("GET", url, { target: "#view-body", swap: "outerHTML" })).then(settle, settle);
+				Promise.resolve(root.htmx.ajax("GET", url, { target: "#log-results", swap: "outerHTML" })).then(settle, settle);
 			},
 			scrollToTop() {
 				// scrollIntoView would align a list taller than the viewport by its end and leave the follow position.

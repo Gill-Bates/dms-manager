@@ -25,6 +25,7 @@ from app.web.support import Ctx, Problem, page, read_view, render
 
 router = APIRouter()
 BODY = "web/logs_body.html"
+RESULTS = "web/logs_results.html"
 TAIL_BODY = "web/logs_tail.html"
 PAGE_STYLES = ["/static/css/logs.css"]
 PAGE_SCRIPTS = ["/static/js/logs.js"]
@@ -86,8 +87,9 @@ class LogsQuery(BaseModel):
 
 @router.get("/logs")
 def show(ctx: Ctx, query: Annotated[LogsQuery, Query()]) -> Response:
-    category, q, page_number = query.category, query.q, query.page
-    log_filter = LogFilter.of(q, query.event, query.time_range)
+    category, page_number = query.category, query.page
+    log_filter = LogFilter.of(query.q, query.event, query.time_range)
+    q = log_filter.q
     chosen = category if category in LOG_CATEGORIES else "smtp"
     history, problem = _read(ctx, chosen, log_filter)
     pages = 1 if history is None else max(1, -(-history.total // PAGE_SIZE))
@@ -106,6 +108,7 @@ def show(ctx: Ctx, query: Annotated[LogsQuery, Query()]) -> Response:
         active="logs",
         page_styles=PAGE_STYLES,
         page_scripts=PAGE_SCRIPTS,
+        partials={"log-results": RESULTS},
         category=chosen,
         categories=[(name, CATEGORY_LABELS[name]) for name in LOG_CATEGORIES],
         query=q,

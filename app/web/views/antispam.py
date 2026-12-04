@@ -56,6 +56,8 @@ def _service_tiles(ctx: Ctx, availability: dict[str, Any]) -> list[dict[str, Any
             }
         )
     return tiles
+
+
 def _require_changeable_service(ctx: Ctx, key: str) -> str:
     """The display name of a service switch that may be staged here; any other key is refused."""
     known = get_mail_server(ctx.request, ctx.services).service_profile.access(key)
@@ -68,6 +70,8 @@ def _require_changeable_service(ctx: Ctx, key: str) -> str:
         message = f"{name} cannot be changed here: {reason}"
         raise ValueError(message)
     return name
+
+
 def _context(ctx: Ctx) -> dict[str, Any]:
     state = _rspamd_state(ctx)
     staged = open_items(ctx)

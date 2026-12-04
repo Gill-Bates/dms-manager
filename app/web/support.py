@@ -270,8 +270,19 @@ def _prompt_session(principal: Principal) -> str:
     return hashlib.sha256(b"setup-prompt:" + (principal.session_id or "").encode()).hexdigest()[:16]
 
 
-def page(ctx: WebContext, template: str, *, title: str, active: str, **context: Any) -> HTMLResponse:
-    """A complete page in the layout shell; an HTMX request for the same URL gets the body fragment only."""
+def page(
+    ctx: WebContext,
+    template: str,
+    *,
+    title: str,
+    active: str,
+    partials: dict[str, str] | None = None,
+    **context: Any,
+) -> HTMLResponse:
+    """A complete page in the layout shell; an HTMX request for the same URL gets the body fragment only.
+
+    ``partials`` maps an HTMX target id to a template, so a region swap gets just that region.
+    """
     onboarding = ctx.services.onboarding
     setup_offered = onboarding is not None and onboarding.may_run(ctx.principal)
     values = {
@@ -288,6 +299,8 @@ def page(ctx: WebContext, template: str, *, title: str, active: str, **context: 
     }
     if ctx.request.headers.get("HX-Request") and ctx.request.headers.get("HX-Target") == "view-body":
         return render(ctx, template, values)
+    if partials and ctx.request.headers.get("HX-Request") and ctx.request.headers.get("HX-Target") in partials:
+        return render(ctx, partials[ctx.request.headers["HX-Target"]], values)
     return render(ctx, "web/page.html", values)
 
 

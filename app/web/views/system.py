@@ -16,7 +16,6 @@ from fastapi.responses import HTMLResponse
 from app.api.v1.deps import get_mail_server
 from app.container import APP_VERSION
 from app.services.dms_backup import coverage as backup_coverage
-from app.services.service_profile import ServiceAccess
 from app.web.support import (
     Ctx,
     FormValues,
@@ -28,7 +27,6 @@ from app.web.support import (
     page,
     raw_value,
     read_view,
-    stage_value,
 )
 
 router = APIRouter()
@@ -68,45 +66,12 @@ def _services_context(ctx: Ctx) -> dict[str, Any]:
     if ctx.access.view:
         mail_server = get_mail_server(ctx.request, ctx.services)
         profile, profile_problem = read_view(lambda: mail_server.service_profile.profile(ctx.actor))
-    availability = {s.key: s for s in ctx.services.setting_statuses(ctx.actor)} if ctx.access.view else {}
-    return {
-        **context,
-        "entries": [] if profile is None else profile.entries,
-        "profile_problem": profile_problem,
-        "availability": availability,
-    }
+    return {**context, "entries": [] if profile is None else profile.entries, "profile_problem": profile_problem}
 
 
 @router.get("/system/services")
 def show_services(ctx: Ctx) -> HTMLResponse:
     return page(ctx, SERVICES_BODY, title="System → Services", active="services", **_services_context(ctx))
-
-
-@router.post("/system/services/stage")
-def stage_service(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    """Stage the switch of one changeable service; DMS stays unchanged until the change set is applied."""
-    key = first(values, "key")
-    value = first(values, "value")
-
-    def work() -> str:
-        known = get_mail_server(ctx.request, ctx.services).service_profile.access(key)
-        if known is None:
-            message = "Unknown service."
-            raise ValueError(message)
-        name, access, reason = known
-        if value not in {"true", "false"}:
-            message = "The value must be true or false."
-            raise ValueError(message)
-        if access is not ServiceAccess.CHANGEABLE:
-            message = f"{name} cannot be changed here: {reason}"
-            raise ValueError(message)
-        stage_value(ctx, key, value == "true")
-        return f"Service {name} change staged."
-
-    notice = attempt(work, "Staged")
-    return fragment(
-        ctx, SERVICES_BODY, notice, stage_changed=notice.kind == "success", toast=True, **_services_context(ctx)
-    )
 
 
 @router.post("/system/backup")

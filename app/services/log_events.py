@@ -98,7 +98,8 @@ class LogFilter:
     def of(cls, q: str = "", kind: str = "all", range_: str = "all") -> LogFilter:
         known_kinds = {name for name, _label in KIND_OPTIONS}
         known_ranges = {name for name, _label in RANGE_OPTIONS}
-        return cls(q, kind if kind in known_kinds else "all", range_ if range_ in known_ranges else "all")
+        # Surrounding whitespace is never part of a search; whitespace inside the text matches literally.
+        return cls(q.strip(), kind if kind in known_kinds else "all", range_ if range_ in known_ranges else "all")
 
     def matches(self, event: LogEvent, now: datetime) -> bool:
         if event.marker:

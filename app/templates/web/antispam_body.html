@@ -10,11 +10,14 @@
   <p id="{{ setting_id }}-availability">{{ ui.status_badge("unsupported") }}
     {{ availability.reason|e }}</p>
   {% endif %}
-  {% if access.stage and rspamd_state != "inactive" %}
+  {% if setting.problem and not setting.editable %}
+  <p>{{ ui.status_badge(setting.problem.state) }} {{ setting.problem.reason|e }}</p>
+  {% endif %}
+  {% if access.stage and setting.editable %}
   <form class="form-panel" hx-post="/ui/antispam/settings" hx-target="#view-body" hx-swap="outerHTML" aria-label="{{ setting.label|e }} stage">
     <input type="hidden" name="key" value="{{ setting.key|e }}">
     {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
-    {{ ui.binary_switch("Enable " ~ setting.label, "value", checked=(selected_value == true), id_prefix=setting_id, disabled=blocked) }}
+    {{ ui.binary_switch(setting.switch_label or ("Enable " ~ setting.label), "value", checked=(selected_value == true), id_prefix=setting_id, disabled=blocked) }}
     <div class="button-row">{{ ui.stage_button(kind="default", disabled=blocked, aria_describedby=(setting_id ~ "-availability") if blocked else none) }}</div>
   </form>
   {% endif %}
@@ -51,7 +54,7 @@
   {% endif %}
 
   {% call ui.tab_panel("antispam-filtering", active=(rspamd_state == "inactive")) %}
-  {% for setting in settings if setting.key == "spam.greylisting.enabled" %}
+  {% for setting in settings if setting.key in ("spam.greylisting.enabled", "services.postgrey.enabled", "services.clamav.enabled") %}
     {{ setting_card(ui, setting, access, rspamd_state) }}
   {% endfor %}
   {% if rspamd_state != "inactive" %}

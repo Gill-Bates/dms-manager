@@ -25,28 +25,11 @@
       <td class="u-keep-words">{% if item.value_source %}{{ source_labels.get(item.value_source.value, "")|e }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</td>
       <td class="u-keep-words">
         {{ access_labels.get(item.access.value, "")|e }}
+        {% if item.access.value == "changeable" and access.stage %}<br><a href="/ui/antispam">Change on Anti-Spam</a>{% endif %}
         {% if item.reason %}<br><small class="text-muted">{{ item.reason|e }}</small>{% endif %}
       </td>
     </tr>
     {% endfor %}
   {% endcall %}
-  {% set changeable = entries|selectattr("access.value", "equalto", "changeable")|list %}
-  {% if changeable and access.stage %}
-  <section class="panel" aria-labelledby="service-stage-title">
-    <h2 id="service-stage-title">Change a service switch</h2>
-    <p class="text-muted">The change is staged and reviewed first. The mail server stays unchanged until you apply it.</p>
-    {% for item in changeable %}
-    {% set item_id = "service-" ~ item.name %}
-    {% set status = availability.get(item.key) %}
-    {% set blocked = status is not none and status.status.value == "unsupported" %}
-    <form class="form-panel" hx-post="/ui/system/services/stage" hx-target="#view-body" hx-swap="outerHTML" aria-label="{{ item.name|e }} switch">
-      <input type="hidden" name="key" value="{{ item.key|e }}">
-      {{ ui.binary_switch("Enable " ~ item.name, "value", checked=(item.control_value == true), id_prefix=item_id, hint=item.description, disabled=blocked) }}
-      {% if blocked %}<p>{{ ui.status_badge("unsupported") }} {{ status.reason|e }}</p>{% endif %}
-      <div class="button-row">{{ ui.stage_button(kind="default", disabled=blocked) }}</div>
-    </form>
-    {% endfor %}
-  </section>
-  {% endif %}
   {% endif %}
 </div>
