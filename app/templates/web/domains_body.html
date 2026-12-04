@@ -13,9 +13,8 @@
 {% endmacro %}
 {% macro lookup_form(domain) %}
   {% if domain %}
-  <form hx-post="/ui/domains/dns-refresh" hx-target="#view-body" hx-swap="outerHTML" data-dns-lookup>
+  <form id="dns-lookup" hx-post="/ui/domains/dns-refresh" hx-target="#view-body" hx-swap="outerHTML" data-dns-lookup>
     <input type="hidden" name="domain" value="{{ domain|e }}">
-    <div class="button-row">{{ ui.button("Look up", type="submit") }}</div>
   </form>
   {% endif %}
 {% endmacro %}
@@ -118,7 +117,10 @@
       {{ ui.field("Expected MX hosts", "mx_hosts", value=prefill.get("mx_hosts", ""), id_prefix="dns", hint=("Prefilled with the mail host of the setup." if prefill.get("mx_hosts") else "Optional; separate hosts with spaces.")) }}
       {{ ui.field("Expected SPF record", "spf", value=prefill.get("dns_spf", ""), id_prefix="dns", hint=("Prefilled from the published record; edit it to expect something else." if prefill.get("dns_spf") else None)) }}
       {{ ui.field("Expected DMARC record", "dmarc", value=prefill.get("dns_dmarc", ""), id_prefix="dns", hint=("Prefilled from the published record; edit it to expect something else." if prefill.get("dns_dmarc") else None)) }}
-      <div class="button-row">{{ ui.button("Check", type="submit") }}</div>
+      <div class="button-row">
+        {{ ui.button("Check", type="submit") }}
+        {% if prefill.get("domain") %}{{ ui.button("Look up", type="submit", form="dns-lookup") }}{% endif %}
+      </div>
     {% endcall %}
     {{ lookup_form(prefill.get("domain")) }}
     {{ dns_warning_block(dns_warnings, None, prefill.get("domain", ""), cached=dns_checked) }}

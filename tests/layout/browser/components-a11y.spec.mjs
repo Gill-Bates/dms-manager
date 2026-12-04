@@ -150,6 +150,25 @@ test("the SPF tab evaluates the record itself, fills the domain and keeps the bu
 	await expect(panel.locator("[data-spf-built]")).toContainText("v=spf1 mx ~all");
 	await expect(panel.locator("[data-spf-built]")).toContainText(other);
 });
+for (const width of [1280, 375]) {
+	test(`the DNS check and Look up buttons share one row at ${width}px and the lookup keeps its own form`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		await page.goto("/ui/domains");
+		await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DNS check", exact: true }).click();
+		const panel = page.getByRole("tabpanel", { name: "DNS check", exact: true });
+		const check = panel.getByRole("button", { name: "Check", exact: true });
+		const lookup = panel.getByRole("button", { name: "Look up", exact: true });
+		await expect(check).toBeVisible();
+		await expect(lookup).toBeVisible();
+		const [a, b] = [await check.boundingBox(), await lookup.boundingBox()];
+		expect(Math.abs(a.y - b.y)).toBeLessThan(2);
+		expect(b.x).toBeGreaterThan(a.x + a.width - 1);
+		expect(b.x + b.width).toBeLessThanOrEqual(width);
+		// The lookup posts through its own form, not through the check form it sits next to.
+		expect(await lookup.evaluate((button) => button.form?.matches("[data-dns-lookup]"))).toBe(true);
+		expect(await check.evaluate((button) => button.form?.id)).toBe("dns-check");
+	});
+}
 test("tables are exposed with a name and column headers, and status words stay readable text", async ({ page }) => {
 	await page.goto("/ui/domains");
 	const table = page.getByRole("table", { name: "Managed domains" });

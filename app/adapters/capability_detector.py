@@ -170,7 +170,13 @@ class CapabilityDetector:
         flaky_log.success("detector:refresh", "detector refresh of the adapter's version check")
         return None
 
-    def _detect(self, *, refreshed: bool = False, refresh_failure: str | None = None) -> DetectionResult:
+    def _detect(
+        self,
+        *,
+        refreshed: bool = False,
+        refresh_failure: str | None = None,
+        observations: dict[Capability, CapabilityObservation] | None = None,
+    ) -> DetectionResult:
         started = datetime.now(UTC)
         logger.debug("detector detect start refreshed=%s", refreshed)
         if not refreshed:
@@ -179,7 +185,8 @@ class CapabilityDetector:
         if refresh_failure is not None:
             # A failed explicit refresh voids the earlier proof, whatever the adapter still caches.
             version, confirmed = None, False
-        observations = self._observe_capabilities()
+        if observations is None:
+            observations = self._observe_capabilities()
         compatibility = evaluate(self._matrix, version if confirmed else None)
         lock = refresh_failure or self._version_lock()
         outcomes = {
@@ -219,7 +226,7 @@ class CapabilityDetector:
         return result
 
     def poll(self) -> DetectionResult | None:
-        """Re-detect after a restart or a version change (Requirement 13.8); None when nothing changed.
+        """Re-detect after a restart, version or capability change (Requirement 13.8); None when nothing changed.
 
         A restart is only noticed when a probe reports a changed marker. No probe for the start time of
         the container is proven yet, so without one only a changed version answer triggers a new run.
@@ -247,7 +254,18 @@ class CapabilityDetector:
             (version if confirmed else None) != previous.version,
             refresh_failure is not None,
         )
-        return self._detect(refreshed=True, refresh_failure=refresh_failure) if changed else None
+        if changed:
+            return self._detect(refreshed=True, refresh_failure=refresh_failure)
+        # Same version and marker: a capability may still have changed its availability.
+        observations = self._observe_capabilities()
+        current = {
+            capability: self._outcome(observations.get(capability), previous.capabilities[capability].support)
+            for capability in Capability
+        }
+        if current == previous.capabilities:
+            return None
+        logger.debug("detector poll capability availability changed")
+        return self._detect(refreshed=True, observations=observations)
 
     def _observe_version(self) -> tuple[str | None, bool]:
         try:

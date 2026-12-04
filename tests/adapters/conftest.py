@@ -1,3 +1,9 @@
+#!/usr/bin/env python3
+#
+# tests/adapters/conftest.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 """Shared fixtures for adapter tests."""
 
 from __future__ import annotations

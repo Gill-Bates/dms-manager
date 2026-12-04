@@ -780,6 +780,17 @@ def test_an_empty_cache_says_nothing_was_looked_up_and_queries_no_dns(dkim_world
     assert "data-dns-warnings" not in page
 
 
+def test_the_look_up_button_sits_in_the_check_row_and_posts_through_its_own_form(dkim_world: ApiWorld) -> None:
+    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    form = page.split('id="dns-check"', 1)[1].split("</form>", 1)[0]
+    row = form.split('<div class="button-row">', 1)[1]
+    assert row.index(">Check<") < row.index(">Look up<")
+    assert 'form="dns-lookup"' in row
+    lookup = page.split('id="dns-lookup"', 1)[1].split("</form>", 1)[0]
+    assert 'hx-post="/ui/domains/dns-refresh"' in page.split('id="dns-lookup"', 1)[1][:200]
+    assert 'name="domain"' in lookup
+
+
 def test_a_successful_cached_lookup_does_not_claim_that_no_result_is_cached(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

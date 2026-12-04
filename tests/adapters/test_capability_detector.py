@@ -375,6 +375,23 @@ def test_a_failing_refresh_found_by_a_poll_replaces_a_confirmed_result() -> None
     assert (renewed.writes_enabled, renewed.version_confirmed) == (False, False)
 
 
+def test_a_poll_at_an_unchanged_version_notices_a_capability_going_unavailable() -> None:
+    capability = next(iter(Capability))
+
+    def observed(state: Availability) -> list[CapabilityObservation]:
+        return [CapabilityObservation(capability=capability, state=state, basis=EvidenceBasis.STATUS_QUERY)]
+
+    adapter = FakeAdapter(VersionResult(version=TESTED_VERSION, confirmed=True), observed(Availability.AVAILABLE))
+    detector = CapabilityDetector(adapter, MATRIX)
+    assert detector.detect().capabilities[capability].state is Availability.AVAILABLE
+    assert detector.poll() is None
+    adapter.observations = observed(Availability.UNAVAILABLE)
+    renewed = detector.poll()
+    assert renewed is not None
+    assert renewed.capabilities[capability].state is Availability.UNAVAILABLE
+    assert detector.poll() is None
+
+
 def test_an_error_while_deriving_the_lock_reason_counts_as_locked_with_a_reason() -> None:
     class Broken(FakeAdapter):
         def version_lock_reason(self) -> str | None:

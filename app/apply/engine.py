@@ -424,7 +424,9 @@ class ApplyEngine:
             except BaseException:
                 self._release_after_writers(run_id, RUN_INTERRUPTED, "unexpected error")
                 raise
-            self._release_after_writers(run_id, RUN_FINISHED, None, before_release=deferred)
+            reverified = self._release_after_writers(run_id, RUN_FINISHED, None, before_release=deferred)
+            if reverified is not None:
+                outcome = reverified
             if outcome is None:
                 raise self._refused(actor, "apply.compensate", change_set_id, "compensation_conflict", str(step_index))
             return outcome
@@ -1252,6 +1254,11 @@ class ApplyEngine:
         record = self._load(change_set_id)
         plan = ExecutionPlan.model_validate(run["plan"]) if run["plan"] else None
         if run["kind"] != KIND_APPLY or plan is None or record["status"] not in _RUNNING_STATES:
+            journal = self._run_entries(change_set_id, record["journal_id"] or "")
+            if run["kind"] == KIND_COMPENSATION and any(
+                entry["result"] == "compensation_outcome_open" for entry in journal
+            ):
+                reason = f"{reason}; a compensation timed out and its outcome was never re-read"
             with self._db.transaction():
                 self._runs.finish(int(run["id"]), RUN_INTERRUPTED, reason)
                 self._audit.record(self._event(SYSTEM_ACTOR, "apply.recovery", f"interrupted: {reason}", change_set_id))
@@ -1362,6 +1369,10 @@ class ApplyEngine:
         if result.status is not OperationStatus.TIMED_OUT:
             return outcome, None
         ref = _Ref(journal_id, change_set_id)
+        try:
+            self._log_raw(ref, "hold", label, "compensation_outcome_open")
+        except _STORE_ERRORS:
+            logger.warning("the open compensation outcome could not be journaled", exc_info=True)
         outcome = outcome.model_copy(
             update={"message": f"{outcome.message}; the outcome stays undetermined until the state was re-read"}
         )
@@ -1372,13 +1383,13 @@ class ApplyEngine:
         verification, text = Verification.NOT_OBSERVABLE, "the state could not be re-read after the timeout"
         try:
             current = self._reader.read(step.logical_keys)
-            observed = [current.values[key] for key in step.logical_keys]
-            if all(value.known for value in observed):
-                gone = not any(value.present for value in observed)
-                verification = Verification.VERIFIED if gone else Verification.MISMATCH
+            observed = {key: current.values[key] for key in step.logical_keys}
+            if all(value.known for value in observed.values()):
+                restored = all(matches_expected(step.before.get(key), value) for key, value in observed.items())
+                verification = Verification.VERIFIED if restored else Verification.MISMATCH
                 text = (
                     "the compensation took effect after the timeout"
-                    if gone
+                    if restored
                     else "the compensation did not take effect after the timeout"
                 )
         except Exception:
@@ -1676,23 +1687,31 @@ class ApplyEngine:
             logger.exception("releasing the apply lock failed")
 
     def _release_after_writers(
-        self, run_id: int, state: str, note: str | None, before_release: Callable[[], object] | None = None
-    ) -> None:
-        """Release the lock now if no writing handler runs, otherwise as soon as the last one has ended."""
+        self, run_id: int, state: str, note: str | None, before_release: Callable[[], StepOutcome] | None = None
+    ) -> StepOutcome | None:
+        """Release the lock now if no writing handler runs, otherwise as soon as the last one has ended.
+
+        Returns the result of ``before_release`` when it ran synchronously.
+        """
         if self._adapter.wait_for_writers(0):
-            if before_release is not None:
-                before_release()
+            result = None
+            try:
+                if before_release is not None:
+                    result = before_release()
+            except Exception:
+                logger.exception("the deferred re-verification failed; the lock is released")
             self._release(run_id, state, note)
-            return
+            return result
         threading.Thread(
             target=self._release_when_idle,
             args=(run_id, state, note, before_release),
             name=f"apply-release-{run_id}",
             daemon=True,
         ).start()
+        return None
 
     def _release_when_idle(
-        self, run_id: int, state: str, note: str | None, before_release: Callable[[], object] | None = None
+        self, run_id: int, state: str, note: str | None, before_release: Callable[[], StepOutcome] | None = None
     ) -> None:
         while not self._adapter.wait_for_writers(1.0):
             if self._stop.is_set():

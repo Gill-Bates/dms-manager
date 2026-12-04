@@ -389,6 +389,7 @@
   margin: var(--space-2) 0 0;
   color: var(--color-text-muted);
   font-size: var(--font-size-meta);
+
   /* 1.5 × 14 px is a whole pixel; the tight 1.4 gave 19.6 px and shifted every panel below to a sub-pixel position. */
   line-height: var(--line-height-body);
 }

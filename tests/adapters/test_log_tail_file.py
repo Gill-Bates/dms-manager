@@ -50,7 +50,7 @@ def test_a_partial_line_waits_for_its_newline_and_selected_lines_only(tmp_path: 
     assert second.lines == ["keep two"] and not second.gap
 
 
-def test_rotation_drains_the_old_file_then_reads_the_new_one(tmp_path: Path) -> None:
+def test_rotation_drains_complete_lines_and_reports_an_unterminated_remainder_as_a_gap(tmp_path: Path) -> None:
     log = tmp_path / "mail.log"
     log.write_text("before\n")
     position = read(log, None).position
@@ -58,8 +58,8 @@ def test_rotation_drains_the_old_file_then_reads_the_new_one(tmp_path: Path) -> 
     log.rename(tmp_path / "mail.log.1")
     log.write_text("first of new\n")
     result = read(log, position)
-    assert result.lines == ["last of old", "unterminated", "first of new"]
-    assert result.restarted and not result.gap
+    assert result.lines == ["last of old", "first of new"]
+    assert result.restarted and result.gap
     assert read(log, result.position).lines == []
 
 

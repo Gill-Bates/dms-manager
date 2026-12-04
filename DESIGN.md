@@ -78,7 +78,7 @@ All sizes are `rem` tokens on a 16 px root. Font families: `--font-sans` (IBM Pl
 | Card title | `--font-size-card-title` | 1rem (16 px) | 600 | 1.25 | Card, tile and panel headings |
 | Body | `--font-size-body` | 1rem (16 px) | 400 | 1.5 | Running text, table cells, form values |
 | Label | `--font-size-label` | 0.875rem (14 px) | 600 | 1.4 | Field labels, table headers, KPI labels |
-| Meta | `--font-size-meta` | 0.875rem (14 px) | 400 | 1.4 | Secondary facts, help text, timestamps |
+| Meta | `--font-size-meta` | 0.875rem (14 px) | 400 | 1.4 (1.5 for the hero tile note and the page description, whole 21 px lines) | Secondary facts, help text, timestamps |
 | Caption | `--font-size-caption` | 0.8125rem (13 px) | 400 | 1.4 | Subordinate detail only: footers, chart axes. Never status words or badge text |
 | Badge | `--font-size-badge` | 0.7rem (11.2 px) | 500 | 1 (`--line-height-badge`) | The word inside a status badge or tag chip only (DMS-STATUS-001) |
 | KPI value | `--font-size-kpi` | 2rem (32 px) | 600 | 1.1 | Metric values (5.6) |

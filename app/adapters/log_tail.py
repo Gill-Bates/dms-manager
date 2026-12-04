@@ -124,16 +124,18 @@ def _read_complete(handle: BinaryIO, start: int, size: int, max_bytes: int) -> _
 
 
 def _drain_rotated(path: Path, known: _Position, max_bytes: int) -> _Chunk | None:
-    """The rest of the file this position pointed at, now ``<name>.1``; None when it cannot be identified."""
+    """Complete lines of the file this position pointed at, now ``<name>.1``; None when it cannot be identified.
+
+    An incomplete trailing remainder is dropped and reported through ``gap``.
+    """
     try:
         with path.with_name(path.name + ".1").open("rb") as sibling:
             stat = os.fstat(sibling.fileno())
             if (stat.st_dev, stat.st_ino) != (known.device, known.inode) or stat.st_size < known.offset:
                 return None
             chunk = _read_complete(sibling, known.offset, stat.st_size, max_bytes)
-            sibling.seek(chunk.offset)
-            rest = sibling.read(stat.st_size - chunk.offset)
-            return _Chunk(chunk.lines + ([rest] if rest else []), chunk.offset, chunk.gap)
+            # An unterminated remainder is never completed after rotation: report it as lost data.
+            return _Chunk(chunk.lines, chunk.offset, chunk.gap or stat.st_size > chunk.offset)
     except OSError:
         return None
 

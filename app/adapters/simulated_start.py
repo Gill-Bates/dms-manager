@@ -106,6 +106,8 @@ class SimulatedStartSettings:
                     unclear.append(key)
                     continue
                 self._set(variable.name, entry[0])
+                # A second restore from an older apply must not roll back past this write.
+                del self._written[variable.name]
                 rolled_back.append(key)
         result = StartWriteResult(
             state=StartWriteState.UNCLEAR if unclear else StartWriteState.ROLLED_BACK,

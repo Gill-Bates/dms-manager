@@ -680,7 +680,28 @@ def test_a_compensation_whose_handler_outlives_its_timeout_keeps_the_lock_until_
         prepared.engine.apply(ADMIN, other, confirm_other)
     inner.release.set()
     assert _wait_until(lambda: not _running_rows(prepared))
+    reverified = [
+        r for r in prepared.journal(change_set) if r["step"] == "reverify" and r["operation"] == "00:delete-alias"
+    ]
+    assert [r["result"] for r in reverified] == ["verified"]
     assert prepared.engine.apply(ADMIN, other, confirmation_for(prepared.engine, other)).status == "succeeded"
+
+
+def test_a_failing_compensation_reverification_still_releases_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    inner = _BlockingAliasAdapter()
+    adapter = FaultyAdapter(inner)
+    prepared = build_world(adapter)
+    prepared.initialize()
+    change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
+
+    def broken(*_: Any) -> Any:
+        raise RuntimeError
+
+    monkeypatch.setattr(prepared.engine, "_reverified_compensation", broken)
+    prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+    inner.release.set()
+
+    assert _wait_until(lambda: not _running_rows(prepared))
 
 
 @pytest.mark.parametrize("wait", [0, -1.0, float("nan"), float("inf"), 3601.0, True, "5"])
