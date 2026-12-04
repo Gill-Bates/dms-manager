@@ -87,6 +87,78 @@ def test_alias_refuses_a_non_ascii_source_without_staging(world: ApiWorld) -> No
     assert _keys(world) == []
 
 
+def test_alias_page_offers_the_managed_domains_and_is_closed_to_viewers() -> None:
+    world = build_world(mailboxes={"anna@example.org": None}, users={"viewer": Role.READ_ONLY})
+    page = Browser(world).get("/ui/aliases/new").text
+    assert '<option value="example.org">' in page
+    assert 'id="alias-create"' in page
+    assert 'href="/ui/aliases"' in page
+    assert "/static/js/alias-create.js" in page
+    assert "/static/js/mailbox-create.js" in page
+    listing = Browser(world).get("/ui/aliases").text
+    assert 'href="/ui/aliases/new"' in listing
+    assert "alias-set-dialog" not in listing
+    refused = Browser(world, "viewer").client.get("/ui/aliases/new", follow_redirects=False)
+    assert refused.status_code == HTTPStatus.SEE_OTHER
+    assert refused.headers["location"] == "/ui/aliases"
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields", "key"),
+    [
+        ("address", {"local_part": "Info", "domain": "example.org"}, "alias.info@example.org.targets"),
+        ("catch_all", {"domain": "example.org"}, "alias.@example.org.targets"),
+        ("catch_all", {"local_part": "ignored", "domain": "example.org"}, "alias.@example.org.targets"),
+        ("regex", {"source": "/^a.*@example\\.org$/"}, "regex-alias./^a.*@example\\.org$/.targets"),
+    ],
+)
+def test_alias_source_is_composed_per_kind_on_the_server(
+    world: ApiWorld, kind: str, fields: dict[str, str], key: str
+) -> None:
+    answer = Browser(world).post("/ui/aliases/set", kind=kind, targets="anna@example.org", **fields)
+    assert answer.status_code == HTTPStatus.OK
+    assert answer.headers["HX-Push-Url"] == "/ui/aliases"
+    assert _keys(world) == [key]
+
+
+def test_alias_stage_and_new_stays_on_an_empty_form(world: ApiWorld) -> None:
+    again = Browser(world).post(
+        "/ui/aliases/set", kind="address", local_part="info", domain="example.org", targets="a@example.org", after="new"
+    )
+    assert again.status_code == HTTPStatus.OK
+    assert 'id="alias-create"' in again.text
+    assert "HX-Push-Url" not in again.headers
+    assert _keys(world) == ["alias.info@example.org.targets"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields", "field"),
+    [
+        ("address", {"local_part": "info@example.org", "domain": "example.org"}, "local_part"),
+        ("address", {"local_part": "", "domain": "example.org"}, "local_part"),
+        ("address", {"local_part": "info", "domain": ""}, "domain"),
+        ("catch_all", {"domain": ""}, "domain"),
+        ("regex", {"source": "/(/"}, "source"),
+    ],
+)
+def test_alias_refused_source_stages_nothing_and_names_its_field(
+    world: ApiWorld, kind: str, fields: dict[str, str], field: str
+) -> None:
+    answer = Browser(world).post("/ui/aliases/set", kind=kind, targets="anna@example.org", **fields)
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert f'data-field="{field}"' in answer.text
+    assert _keys(world) == []
+
+
+def test_alias_without_recipients_names_the_recipients_field(world: ApiWorld) -> None:
+    answer = Browser(world).post(
+        "/ui/aliases/set", kind="address", local_part="info", domain="example.org", targets=" "
+    )
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert 'data-field="targets"' in answer.text
+    assert _keys(world) == []
+
+
 def _many_domains(count: int) -> ApiWorld:
     return build_world(mailboxes={f"u@d{index:03d}.org": None for index in range(count)})
 

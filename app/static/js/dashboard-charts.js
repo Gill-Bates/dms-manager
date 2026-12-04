@@ -281,12 +281,16 @@
 				// A chart without a single valid value collapses to its one-line summary instead of an empty plot.
 				const valid = model.series.some((values) => values.some((value) => value !== null));
 				container.toggleAttribute("data-chart-empty", !valid);
+				container.setAttribute("data-chart-ready", "");
 				if (summary) {
 					const totals = valid && container.hasAttribute("data-chart-totals") ? ` ${totalsText(model, config.labels)}` : "";
 					summary.textContent = valid ? summarize(model, range) + totals : emptySummary(model, range);
 				}
 			})
 			.catch(() => {
+				if (!container.hasAttribute("data-chart-ready") && sequence.get(container) === current) {
+					container.setAttribute("data-chart-empty", "");
+				}
 				if (summary && sequence.get(container) === current) {
 					summary.textContent = "The time series could not be loaded. It loads again with the next live update, range change or return to this tab.";
 				}

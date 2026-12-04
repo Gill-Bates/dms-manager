@@ -135,6 +135,10 @@
 .tile-chart[data-chart-empty] .tile-chart-frame {
   display: none;
 }
+/* Until the first answer arrives the empty plot stays invisible but keeps its height, so nothing flashes or jumps. */
+.tile-chart[data-chart]:not([data-chart-ready]) .tile-chart-frame {
+  visibility: hidden;
+}
 
 .arrange-list {
   margin: 0;

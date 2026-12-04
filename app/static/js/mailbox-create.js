@@ -166,7 +166,7 @@
 		select.hidden = true;
 		label.htmlFor = trigger.id;
 		select.form.addEventListener("submit", (event) => {
-			if (!select.value) {
+			if (!select.disabled && !select.value) {
 				event.preventDefault();
 				event.stopImmediatePropagation();
 				trigger.setAttribute("aria-invalid", "true");
