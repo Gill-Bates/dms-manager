@@ -3,43 +3,10 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// Searchable domain combobox over the native select; password generator and reveal toggle for creation forms.
+// Searchable domain combobox over the native select for the creation forms.
 "use strict";
 (function initializeMailboxCreate(root) {
 	const doc = root.document;
-	// Without look-alike characters, because the password may have to be typed by hand.
-	const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_.!#%+=";
-	const LENGTH = 16;
-	const CHARACTER_CLASSES = [/[A-Z]/, /[a-z]/, /[0-9]/, /[^A-Za-z0-9]/];
-	const REQUIRED_CLASSES = 3;
-
-	function randomPassword() {
-		// Values above the last full multiple of the alphabet are rejected to avoid modulo bias.
-		const limit = 256 - (256 % ALPHABET.length);
-		const byte = new Uint8Array(1);
-		let password = "";
-		while (password.length < LENGTH) {
-			root.crypto.getRandomValues(byte);
-			if (byte[0] < limit) {
-				password += ALPHABET[byte[0] % ALPHABET.length];
-			}
-		}
-		return password;
-	}
-
-	// Require a digit, a special character, and the server's minimum three character classes.
-	function generatePassword() {
-		let password = randomPassword();
-		while (
-			!/[0-9]/.test(password)
-			|| !/[^A-Za-z0-9]/.test(password)
-			|| CHARACTER_CLASSES.filter((pattern) => pattern.test(password)).length < REQUIRED_CLASSES
-		) {
-			password = randomPassword();
-		}
-		return password;
-	}
-
 	function element(tag, attributes) {
 		const node = doc.createElement(tag);
 		for (const [name, value] of Object.entries(attributes)) {
@@ -177,48 +144,13 @@
 		showValue();
 	}
 
-	function setRevealed(form, revealed) {
-		const toggle = form.querySelector("[data-password-toggle]");
-		doc.getElementById(toggle.dataset.passwordToggle).type = revealed ? "text" : "password";
-		toggle.setAttribute("aria-pressed", String(revealed));
-	}
-
 	function enhance() {
 		for (const box of doc.querySelectorAll("[data-combobox]:not([data-enhanced])")) {
 			box.dataset.enhanced = "";
 			enhanceDomain(box);
 		}
-		for (const button of doc.querySelectorAll("[data-password-generate][hidden], [data-password-toggle][hidden]")) {
-			button.hidden = false;
-		}
 	}
 
-	doc.addEventListener("click", (event) => {
-		const generate = event.target.closest("[data-password-generate]");
-		if (generate) {
-			const input = doc.getElementById(generate.dataset.passwordGenerate);
-			input.value = generatePassword();
-			input.dispatchEvent(new Event("input", { bubbles: true }));
-			input.dispatchEvent(new Event("change", { bubbles: true }));
-			input.form.querySelector("[data-password-status]").textContent = "A password was generated.";
-			return;
-		}
-		const toggle = event.target.closest("[data-password-toggle]");
-		if (toggle) {
-			setRevealed(toggle.form, toggle.getAttribute("aria-pressed") !== "true");
-		}
-	});
-	// Mask again before the request, so password managers see a password field.
-	doc.addEventListener("submit", (event) => {
-		if (event.target.querySelector("[data-password-toggle]")) {
-			setRevealed(event.target, false);
-		}
-	}, true);
-	doc.addEventListener("reset", (event) => {
-		if (event.target.querySelector("[data-password-toggle]")) {
-			setRevealed(event.target, false);
-		}
-	});
 	doc.addEventListener("htmx:load", enhance);
 	enhance();
 })(window);

@@ -97,6 +97,27 @@
   </div>
   {% endautoescape %}{%- endmacro %}
 
+{#- Field for a NEW password: input, Copy, Show/Hide and Generate in one joined row (DMS-FORM-004). The buttons stay hidden until
+    password-field.js runs. Current-password, login and confirmation fields use field() and never get Copy or Generate. -#}
+{% macro password_field(label, name, control_id, hint=None, error=None, required=True, min_length=None, size=None) -%}
+  {% autoescape true %}
+  {% set hint_id = control_id ~ "-hint" %}
+  {% set error_id = control_id ~ "-error" %}
+  {% set button_cls = button_class("default", size, "ui-button-icon") %}
+  <div class="ui-field">
+    <label for="{{ control_id|e }}">{{ label|e }}{% if required %} <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span>{% endif %}</label>
+    <div class="ui-input-group">
+      <input class="ui-input{% if size in ['compact', 'large'] %} ui-input-{{ size }}{% endif %}" id="{{ control_id|e }}" name="{{ name|e }}" type="password"{% if required %} required{% endif %}{% if min_length %} minlength="{{ min_length|e }}"{% endif %} autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true"{% if error %} aria-invalid="true" aria-describedby="{{ error_id|e }}{% if hint %} {{ hint_id|e }}{% endif %}"{% elif hint %} aria-describedby="{{ hint_id|e }}"{% endif %}>
+      <button class="{{ button_cls }}" type="button" data-password-copy="{{ control_id|e }}" title="Copy to clipboard" aria-label="Copy to clipboard" hidden><span class="material-icons" aria-hidden="true">content_copy</span></button>
+      <button class="{{ button_cls }}" type="button" data-password-toggle="{{ control_id|e }}" title="Show password" aria-label="Show password" aria-pressed="false" aria-controls="{{ control_id|e }}" hidden><span class="material-icons" aria-hidden="true">visibility</span></button>
+      <button class="{{ button_cls }}" type="button" data-password-generate="{{ control_id|e }}" title="Generate password" aria-label="Generate password" hidden><span class="material-icons" aria-hidden="true">autorenew</span></button>
+    </div>
+    {% if hint %}<small id="{{ hint_id|e }}" class="text-muted">{{ hint|e }}</small>{% endif %}
+    {% if error %}<small id="{{ error_id|e }}" class="ui-status ui-status-danger">{{ error|e }}</small>{% endif %}
+    <span class="u-visually-hidden" role="status" data-password-status></span>
+  </div>
+  {% endautoescape %}{%- endmacro %}
+
 {#- Dialog classes: intent (form, confirm, critical, info) and size (compact, wide) are separate axes (DMS-MODAL-002). -#}
 {% macro dialog_class(intent=None, size=None) -%}
   {{- "ui-modal" -}}

@@ -476,6 +476,24 @@ test.describe("chart tile", () => {
 		await expect(chart.locator("[data-chart-summary]")).toContainText("No valid measurements");
 	});
 });
+test.describe("Anti-Spam statistics chart", () => {
+	const FRAME = '[data-chart-tile="antispam-statistics"] .tile-chart-frame';
+	const READY = '[data-chart-tile="antispam-statistics"][data-chart-ready]';
+	test("the plot frame is 384 px high at 1280 px and the chart fills it", async ({ page }) => {
+		await page.goto("/ui/antispam");
+		await expect(page.locator(READY)).toBeVisible();
+		const frame = await page.locator(FRAME).evaluate((element) => element.getBoundingClientRect().height);
+		expect(Math.abs(frame - 384)).toBeLessThanOrEqual(2);
+		const canvas = await page.locator("#chart-antispam-statistics").evaluate((element) => element.getBoundingClientRect().height);
+		expect(Math.abs(canvas - frame)).toBeLessThanOrEqual(2);
+	});
+	test("the chart does not overflow sideways at 375 px", async ({ page }) => {
+		await page.setViewportSize({ width: 375, height: 800 });
+		await page.goto("/ui/antispam");
+		await expect(page.locator(READY)).toBeVisible();
+		expect(await overflowsHorizontally(page)).toBe(false);
+	});
+});
 test.describe("optional tiles without data", () => {
 	test.afterEach(async ({ page, request }) => {
 		await setSources(request, "normal");

@@ -456,11 +456,18 @@ test("the services table breaks no word and keeps the Default cell on one line a
 		const column = [...element.querySelectorAll("thead th")].findIndex((header) => header.textContent.trim() === "Default");
 		const defaults = [...element.querySelectorAll("tbody tr")].map((row) => {
 			const cell = row.children[column];
-			const range = document.createRange();
-			range.selectNodeContents(cell);
-			const tops = [...range.getClientRects()].map((rect) => rect.top);
+			const tops = [];
+			const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				for (const match of node.data.matchAll(/\S+/g)) {
+					const range = document.createRange();
+					range.setStart(node, match.index);
+					range.setEnd(node, match.index + match[0].length);
+					tops.push(...[...range.getClientRects()].map((rect) => rect.top));
+				}
+			}
 			const singleLine = tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 1;
-			return { fits: cell.scrollWidth <= cell.clientWidth + 1, singleLine, DBG: [cell.textContent, tops.join(",")] };
+			return { fits: cell.scrollWidth <= cell.clientWidth + 1, singleLine };
 		});
 		return { brokenWords, defaults, scrolls: element.parentElement.scrollWidth > element.parentElement.clientWidth + 1 };
 	});
@@ -468,4 +475,16 @@ test("the services table breaks no word and keeps the Default cell on one line a
 	expect(measured.defaults.length).toBeGreaterThan(0);
 	for (const cell of measured.defaults) expect(cell).toEqual({ fits: true, singleLine: true });
 	expect(measured.scrolls).toBe(false);
+});
+
+test("the services table scrolls inside its container at 375 px instead of widening the page", async ({ page }) => {
+	await page.setViewportSize({ width: 375, height: HEIGHT });
+	await page.goto("/ui/system/services");
+	const table = page.locator("main .ui-table");
+	await expect(table.locator("tbody tr").first()).toBeVisible();
+	const measured = await table.evaluate((element) => ({
+		containerScrolls: element.parentElement.scrollWidth > element.parentElement.clientWidth + 1,
+		pageScrolls: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+	}));
+	expect(measured).toEqual({ containerScrolls: true, pageScrolls: false });
 });

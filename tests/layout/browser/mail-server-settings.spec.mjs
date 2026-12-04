@@ -269,6 +269,7 @@ test("size limits travel as decimal text: the maximum is kept exactly and nothin
 	await test.step("a number longer than the setting allows is refused by the application", async () => {
 		const answered = await stage(page, MESSAGE_LIMIT, "9".repeat(65), { raw: true });
 		expect(answered.status()).toBe(422);
+		expect(await answered.headerValue("x-error-code")).toBe("invalid_value");
 		await expect(page.locator("[data-toast-alert] .ui-notification-error")).toBeVisible();
 	});
 	await test.step("the maximum is staged and shown digit for digit", async () => {

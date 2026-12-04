@@ -375,6 +375,11 @@ def test_domain_form_asks_for_the_postmaster_password_with_its_assets(world: Api
         assert 'id="domain-add" hx-post="/ui/domains/add"' in body
         assert "postmaster@&lt;domain&gt; is staged" in body
         assert f'name="password" type="password" required minlength="{PasswordPolicy.min_length}"' in body
+        # One joined row in this order: input, Copy, Show/Hide, Generate.
+        group = body[body.index('class="ui-input-group"'):]
+        order = [group.index(marker) for marker in ('id="domain-postmaster-password"', "data-password-copy=", "data-password-toggle=", "data-password-generate=")]
+        assert order == sorted(order)
+        assert 'autocomplete="new-password"' in group
 
 
 def test_staging_errors_are_shown_as_fragment_notice(world: ApiWorld) -> None:

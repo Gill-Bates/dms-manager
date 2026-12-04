@@ -56,7 +56,7 @@
     <h2 id="user-create-title">Create user</h2>
     {% call ui.hx_form("/ui/administration/users", "Create user", "user-create") %}
       {{ ui.field("Name", "name", required=True, id_prefix="user", autocomplete="off") }}
-      {{ ui.field("Password", "password", input_type="password", required=True, id_prefix="user", autocomplete="new-password") }}
+      {{ ui.password_field("Password", "password", "user-password") }}
       {{ ui.select_field("Role", "role", roles, id_prefix="user") }}
       {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="user", autocomplete="current-password") }}
       <div class="button-row">{{ ui.button("Create user", kind="primary", type="submit") }}</div>

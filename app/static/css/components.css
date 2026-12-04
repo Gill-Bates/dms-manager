@@ -268,6 +268,32 @@
   cursor: not-allowed;
 }
 
+/* Input group: one control row. Neighbours overlap by their 1 px border; only the outer ends keep a radius. */
+.ui-input-group {
+  display: flex;
+  min-width: 0;
+  align-items: stretch;
+}
+.ui-input-group > .ui-input {
+  flex: 1 1 0;
+  width: auto;
+}
+.ui-input-group > .ui-button {
+  flex: none;
+}
+.ui-input-group > :not(:first-child) {
+  margin-inline-start: -1px;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+.ui-input-group > :not(:last-child) {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.ui-input-group > :focus-visible {
+  position: relative;
+  z-index: var(--z-raised);
+}
 .ui-check {
   display: flex;
   flex-wrap: wrap;

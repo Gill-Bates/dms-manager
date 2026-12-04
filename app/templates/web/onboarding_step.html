@@ -61,7 +61,7 @@
       {{ ui.field("Host name (FQDN)", "hostname", value=values.get("hostname", ""), required=True, id_prefix="identity", error=errors.get("hostname"), hint="For example mail.company.tld; it must resolve to this server.", autocomplete="off", autocapitalize="none", spellcheck="false", data_suggest_source=true) }}
       {{ ui.field("Mail domain", "mail_domain", value=values.get("mail_domain", ""), required=True, id_prefix="identity", error=errors.get("mail_domain"), hint="The domain of your mail addresses.", autocomplete="off", autocapitalize="none", spellcheck="false", data_suggest_domain=true) }}
       {{ ui.field("Postmaster address", "postmaster_address", value=values.get("postmaster_address", ""), required=True, id_prefix="identity", error=errors.get("postmaster_address"), hint="Must be postmaster@ followed by the mail domain.", autocomplete="off", autocapitalize="none", spellcheck="false", data_suggest_postmaster=true) }}
-      {{ ui.field("Postmaster password", "postmaster_password", input_type="password", required=True, id_prefix="identity", error=errors.get("postmaster_password"), hint="It is stored only as a salted hash.", autocomplete="new-password") }}
+      {{ ui.password_field("Postmaster password", "postmaster_password", "identity-postmaster_password", error=errors.get("postmaster_password"), hint="It is stored only as a salted hash.") }}
       {{ actions("Continue") }}
     {% endcall %}
   </section>

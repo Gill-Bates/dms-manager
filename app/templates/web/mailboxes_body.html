@@ -71,7 +71,7 @@
       <div class="ui-modal-body">
         <input type="hidden" name="address">
         <p>Mailbox <strong data-fill-text="address"></strong></p>
-        {{ ui.field("New password", "password", input_type="password", required=True, id_prefix="pw", autocomplete="new-password") }}
+        {{ ui.password_field("New password", "password", "pw-password") }}
       </div>
       <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.stage_button() }}</footer>
     </form>

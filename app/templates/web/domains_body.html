@@ -84,16 +84,7 @@
   {% endif %}{% endfor %}
   {% call ui.form_dialog("domain-add-dialog", "Create domain", "/ui/domains/add", "domain-add") %}
     {{ ui.field("Domain", "domain", required=True, id_prefix="add", hint="DMS knows no empty domain: the mailbox postmaster@<domain> is staged with it unless it already exists. DMS changes only after review and apply.", autocomplete="off") }}
-    <div class="ui-field">
-      <label for="domain-postmaster-password">Postmaster password <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span></label>
-      <div class="mailbox-password">
-        {{ ui.button("Generate", data_password_generate="domain-postmaster-password", hidden=True) }}
-        <input class="ui-input" id="domain-postmaster-password" name="password" type="password" required minlength="{{ min_password|e }}" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="domain-postmaster-password-hint">
-        {{ ui.button("Show password", data_password_toggle="domain-postmaster-password", aria_pressed="false", aria_controls="domain-postmaster-password", hidden=True) }}
-      </div>
-      <small id="domain-postmaster-password-hint" class="text-muted">For the mailbox postmaster@&lt;domain&gt;; at least {{ min_password|e }} characters with 3 of: uppercase, lowercase, digit, special character; no common password. Ignored when postmaster already exists. Note it before submitting: only the hash is staged.</small>
-      <span class="u-visually-hidden" role="status" data-password-status></span>
-    </div>
+    {{ ui.password_field("Postmaster password", "password", "domain-postmaster-password", min_length=min_password, hint="For the mailbox postmaster@<domain>; at least " ~ min_password ~ " characters with 3 of: uppercase, lowercase, digit, special character; no common password. Ignored when postmaster already exists. Note it before submitting: only the hash is staged.") }}
   {% endcall %}
   {% endif %}
   {% endcall %}

@@ -230,8 +230,7 @@ def _typed(definition: Any, raw: str) -> Any:
     if definition.type is SettingType.BOOLEAN and text in {"true", "false"}:
         return text == "true"
     if definition.type is SettingType.INTEGER and text.isascii() and text.isdecimal() and len(text) > MAX_DIGITS:
-        message = "The number is too long."
-        raise ValueError(message)
+        raise StagingError("invalid_value", "The number is too long.", {"key": definition.key})
     return parse_wire_value(definition, raw)
 
 
