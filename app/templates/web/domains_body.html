@@ -1,13 +1,13 @@
 {% import "components/ui.html" as ui %}
 {% set check_map = {"correct": "ok", "mismatch": "deviating", "missing": "missing", "timeout": "timeout", "unavailable": "unavailable"} %}
-{% macro dns_warning_block(warnings, record=None, domain="") %}
+{% macro dns_warning_block(warnings, record=None, domain="", cached=False) %}
   {% set shown = warnings|selectattr("record", "equalto", record)|list if record else warnings %}
   {% if shown %}
   <section aria-labelledby="dns-findings-title" data-dns-warnings>
     <h3 id="dns-findings-title">DNS findings from the last lookup</h3>
     <ul>{% for item in shown %}<li><strong>{{ item.record|e }}:</strong> {{ item.text|e }}</li>{% endfor %}</ul>
   </section>
-  {% elif domain %}
+  {% elif domain and not cached %}
   <p class="text-muted" data-dns-not-looked-up>No lookup result is cached for {{ domain|e }} yet. Use <em>Look up</em> to fetch the published records; nothing is queried while this page loads.</p>
   {% endif %}
 {% endmacro %}
@@ -121,7 +121,7 @@
       <div class="button-row">{{ ui.button("Check", type="submit") }}</div>
     {% endcall %}
     {{ lookup_form(prefill.get("domain")) }}
-    {{ dns_warning_block(dns_warnings, None, prefill.get("domain", "")) }}
+    {{ dns_warning_block(dns_warnings, None, prefill.get("domain", ""), cached=dns_checked) }}
     {% if dns_report %}
     {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "DNS check results for " ~ dns_report.domain) %}
       {% for item in dns_report.items %}

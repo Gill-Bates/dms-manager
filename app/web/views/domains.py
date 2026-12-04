@@ -170,17 +170,6 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
     }
 
 
-def _mail_host(ctx: Ctx) -> str:
-    """The mail host of the setup identity, or empty when no activation recorded one."""
-    service = ctx.services.activation
-    if service is None:
-        return ""
-    try:
-        return service.status(ctx.principal).hostname or ""
-    except PermissionDeniedError, ActivationError:
-        return ""
-
-
 def _options(names: list[str]) -> list[tuple[str, str]]:
     return [(name, name) for name in names]
 
@@ -254,6 +243,7 @@ def _prefill(ctx: Ctx, rows: list[dict[str, Any]], domain: str, hint: str, *, lo
         return {
             "prefill": {},
             "dns_warnings": [],
+            "dns_checked": False,
             "dkim_overview": None,
             "spf_overview": None,
             "domain_options": [],
@@ -279,6 +269,7 @@ def _prefill(ctx: Ctx, rows: list[dict[str, Any]], domain: str, hint: str, *, lo
     return {
         "prefill": prefill,
         "dns_warnings": dns_warnings(cached, mail_host=host, staged_dkim=target.staged_record),
+        "dns_checked": cached is not None,
         "dkim_overview": dkim_overview,
         "spf_overview": spf_overview,
         "domain_options": _options([item["name"] for item in rows]),

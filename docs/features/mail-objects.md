@@ -53,4 +53,5 @@ The *Quota monitoring* tab of the *Mailboxes* page (`/ui/mailboxes#quota`) shows
 [First start](../first-start.md#quota-master-account).
 ## Aliases
 An alias, a forwarding, a catch-all (`@domain`) and a regular-expression alias each have a list of target addresses.
-*Set* stages new targets; an empty list removes the alias.
+*Create alias* opens a form for the source, type and recipients. *Stage changes* adds the change for review and apply.
+*Stage removal* in the alias list stages deletion of an existing alias.

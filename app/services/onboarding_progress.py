@@ -99,7 +99,7 @@ class ProgressItem:
 
 @dataclass(frozen=True)
 class Stage:
-    """Legacy three-stage view of the items, kept until the page reads ``items``."""
+    """Three-stage projection of the ordered activation checklist."""
 
     name: StageName
     label: str

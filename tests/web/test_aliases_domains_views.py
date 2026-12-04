@@ -780,6 +780,20 @@ def test_an_empty_cache_says_nothing_was_looked_up_and_queries_no_dns(dkim_world
     assert "data-dns-warnings" not in page
 
 
+def test_a_successful_cached_lookup_does_not_claim_that_no_result_is_cached(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cache_with(
+        monkeypatch,
+        spf=(CheckStatus.CORRECT, "v=spf1 mx -all"),
+        dkim=(CheckStatus.CORRECT, PUBLISHED),
+        dmarc=(CheckStatus.CORRECT, "v=DMARC1; p=quarantine"),
+    )
+    page = Browser(dkim_world).get("/ui/domains").text
+    assert "data-dns-not-looked-up" not in page
+    assert "data-dns-warnings" not in page
+
+
 def _spf_cache(
     monkeypatch: pytest.MonkeyPatch, status: CheckStatus, actual: str | None = None, detail: str = ""
 ) -> None:
