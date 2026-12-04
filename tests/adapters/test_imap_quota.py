@@ -338,6 +338,40 @@ def test_a_credential_that_vanishes_replaces_the_cached_snapshot_in_the_backgrou
     assert not reader.read().available
 
 
+def test_failed_background_refreshes_keep_the_last_measurement_but_mark_it_stale(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    master_file = write_credential(tmp_path / "s", pki[0])
+    clock = [START]
+    broken = [False]
+
+    def addresses() -> list[str]:
+        if broken[0]:
+            raise RuntimeError("mailbox list failed")
+        return list(server.quotas)
+
+    config = ImapQuotaConfig(master_file, "127.0.0.1", server.port, HOSTNAME, timeout=3, tls_dir=master_file.parent)
+    reader = ImapQuotaUsageReader(config, addresses, lambda: clock[0], background=True)
+    deadline = datetime.now(UTC) + timedelta(seconds=5)
+    reader.read()
+    while not reader.read().available and datetime.now(UTC) < deadline:
+        time.sleep(0.005)
+    good = reader.read()
+    assert good.available
+    assert good.stale_since is None
+    broken[0] = True
+    for step in (61, 122, 183):
+        clock[0] = START + timedelta(seconds=step)
+        while reader.read().stale_since is None and datetime.now(UTC) < deadline:
+            time.sleep(0.005)
+        shown = reader.read()
+        assert shown.stale_since == START
+        assert shown.observed_at == START
+        assert shown.mailboxes == good.mailboxes
+        assert shown.available
+
+
 def test_a_finished_background_read_announces_a_changed_view_once_and_never_a_bare_timestamp(
     tmp_path: Path, pki: tuple[bytes, bytes], server_factory
 ) -> None:

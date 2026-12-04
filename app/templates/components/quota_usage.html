@@ -8,6 +8,7 @@
 {% macro table(tile) -%}
   {% autoescape true %}
   {% set value = tile.value %}
+        {% if value.stale_since %}<p class="text-muted" data-quota-stale role="status">Outdated: the last refresh failed. These values were measured at <time datetime="{{ value.stale_since }}">{{ value.stale_since }}</time>.</p>{% endif %}
         <div class="table-wrap" role="region" aria-label="{{ tile.title|ui_text }}" tabindex="0">
         <table class="ui-table quota-table">
           <caption>{{ tile.title|ui_text }}</caption>

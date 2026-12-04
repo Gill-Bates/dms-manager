@@ -21,7 +21,7 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -193,6 +193,7 @@ class ImapQuotaUsageReader:
         self._state_lock = threading.Lock()
         self._running = False
         self._cached: QuotaUsageSnapshot | None = None
+        self._refresh_failed = False
 
     def read(self) -> QuotaUsageSnapshot:
         """The cached snapshot; with ``background`` a stale one is refreshed off the caller's thread, never awaited."""
@@ -205,11 +206,17 @@ class ImapQuotaUsageReader:
             cached = self._cached
             now = self._clock()
             start = not self._fresh(cached, now) and not self._running
+            failed = self._refresh_failed
             if start:
                 self._running = True
         if start:
             threading.Thread(target=self._refresh_in_background, name="quota-refresh", daemon=True).start()
-        return cached if cached is not None else _unavailable(now, REASON_LOADING)
+        if cached is None:
+            return _unavailable(now, REASON_LOADING)
+        if failed and cached.available and not self._fresh(cached, now):
+            # The values stay readable but are no longer a current measurement.
+            return replace(cached, stale_since=cached.observed_at)
+        return cached
 
     def _refresh_in_background(self) -> None:
         before = _visible(self._cached)
@@ -217,6 +224,8 @@ class ImapQuotaUsageReader:
             self._read_now()
         except Exception:
             log.warning("quota read failed in the background", exc_info=True)
+            with self._state_lock:
+                self._refresh_failed = True
         finally:
             with self._state_lock:
                 self._running = False
@@ -235,6 +244,7 @@ class ImapQuotaUsageReader:
             credential = self._load_credential()
             if isinstance(credential, str):
                 self._cached = _unavailable(now, credential)
+                self._refresh_failed = False
                 return self._cached
             started = time.monotonic()
             log.debug("quota read start host=%s port=%d", self._config.host, self._config.port)
@@ -249,6 +259,7 @@ class ImapQuotaUsageReader:
                 (time.monotonic() - started) * 1000,
             )
             self._cached = snapshot
+            self._refresh_failed = False
             return snapshot
 
     def _fresh(self, snapshot: QuotaUsageSnapshot | None, now: datetime) -> bool:

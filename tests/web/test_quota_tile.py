@@ -86,6 +86,16 @@ def test_rows_are_sorted_by_percent_descending_and_unlimited_and_unknown_follow(
     assert 'data-quota-count="4"' in html
 
 
+def test_a_stale_snapshot_keeps_its_values_but_is_marked_outdated(world: ApiWorld) -> None:
+    snapshot = QuotaUsageSnapshot(
+        OBSERVED, (MailboxQuotaUsage("low@example.org", 1, 10, "ok"),), True, None, stale_since=OBSERVED
+    )
+    html = _tile(world, FakeSource(snapshot))
+    assert _rows(html) == ["low@example.org"]
+    assert "data-quota-stale" in html
+    assert OBSERVED.isoformat() in html
+
+
 def test_every_row_kind_gets_its_level(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_snapshot(*MIXED)))
     levels = dict(re.findall(r'data-address="([^"]+)" data-level="([^"]+)"', html))

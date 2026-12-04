@@ -227,7 +227,9 @@ class ConflictView(BaseModel):
 
     kind: str
     key: str | None = None
+    related_key: str | None = None
     other_change_set_id: int | None = None
+    other_creator: str | None = None
     detail: str
 
 
@@ -634,6 +636,8 @@ class StagingService:
                 raise StagingError("invalid_transition", message)
             if new_status in ENGINE_ONLY_STATUSES:
                 raise StagingError("transition_reserved", f"only the apply engine sets {new_status}")
+            if new_status == STATUS_IN_REVIEW:
+                self.require_no_conflicts(change_set_id)
             self._change_sets.set_status(change_set_id, new_status, result=result, journal_id=journal_id)
             return self._view(change_set_id)
 
@@ -685,8 +689,29 @@ class StagingService:
         return views
 
     def conflicts(self, actor: Actor, change_set_id: int) -> list[ConflictView]:
-        """Conflicts by base revision, overlapping keys and shared dependencies (Requirement 42.9)."""
+        """Conflicts by base revision, overlapping keys and shared dependencies (Requirement 42.9).
+
+        Results name keys and change set ids, never setting values. The other creator is shown
+        because ``config.view``, required here, also exposes every change set's creator.
+        """
         self._permissions.require(actor, PERMISSION_VIEW)
+        return self._conflicts_of(change_set_id)
+
+    def require_no_conflicts(self, change_set_id: int, *, kinds: frozenset[str] | None = None) -> None:
+        """Refuse a change set with unresolved conflicts of the given kinds (all kinds by default)."""
+        found = [c for c in self._conflicts_of(change_set_id) if kinds is None or c.kind in kinds]
+        if found:
+            raise StagingError(
+                "unresolved_conflicts",
+                "the change set has unresolved conflicts; edit or remove the conflicting changes first",
+                {
+                    "conflicts": [
+                        c.model_dump(include={"kind", "key", "related_key", "other_change_set_id"}) for c in found
+                    ]
+                },
+            )
+
+    def _conflicts_of(self, change_set_id: int) -> list[ConflictView]:
         change_set = self._load(change_set_id)
         found = []
         current = self._latest_revision()
@@ -703,7 +728,7 @@ class StagingService:
             other_id = int(other["id"])
             if other_id == change_set_id or other["status"] not in OPEN_STATUSES:
                 continue
-            found += self._pairwise_conflicts(own_tokens, other_id, self._items(other_id))
+            found += self._pairwise_conflicts(own_tokens, other, self._items(other_id))
         return found
 
     @property
@@ -1102,14 +1127,17 @@ class StagingService:
         return strong, weak
 
     def _pairwise_conflicts(
-        self, own_tokens: dict[str, tuple[set[str], set[str]]], other_id: int, other_items: list[Record]
+        self, own_tokens: dict[str, tuple[set[str], set[str]]], other: Record, other_items: list[Record]
     ) -> list[ConflictView]:
+        other_id = int(other["id"])
+        creator = other["creator"]
         other_keys = {item["logical_key"] for item in other_items}
         found = [
             ConflictView(
                 kind=CONFLICT_OVERLAP,
                 key=key,
                 other_change_set_id=other_id,
+                other_creator=creator,
                 detail=f"{key} is also staged in change set {other_id}",
             )
             for key in sorted(set(own_tokens) & other_keys)
@@ -1124,7 +1152,9 @@ class StagingService:
                         ConflictView(
                             kind=CONFLICT_DEPENDENCY,
                             key=key,
+                            related_key=item["logical_key"],
                             other_change_set_id=other_id,
+                            other_creator=creator,
                             detail=f"{key} is functionally related to {item['logical_key']} in change set {other_id}",
                         )
                     )

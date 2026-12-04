@@ -70,6 +70,7 @@ def tile_value(snapshot: QuotaUsageSnapshot) -> dict[str, Any]:
     measured = sum(1 for row in rows if row["ratio"] is not None)
     return {
         "observed_at": snapshot.observed_at,
+        "stale_since": snapshot.stale_since.isoformat() if snapshot.stale_since else None,
         "rows": rows,
         "chart_count": min(TOP_N, measured),
         "top_n": TOP_N,

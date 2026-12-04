@@ -387,6 +387,8 @@ def _quota_counts(tiles: Mapping[str, TileView]) -> tuple[str, int | None, bool]
     if rows and all(row["level"] == LEVEL_UNKNOWN for row in rows):
         return REASON_KIND_LABELS[REASON_KIND_UNREADABLE], None, False
     near = sum(1 for row in rows if row["level"] in (LEVEL_WARNING, LEVEL_CRITICAL))
+    if tile.value.get("stale_since"):
+        return "Outdated", near, False
     complete = not any(row["level"] == LEVEL_UNKNOWN for row in rows)
     if not complete and not near:
         return "Partly unreadable", None, False
@@ -485,6 +487,8 @@ def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
     value = _allowed_value(tiles, "mailboxes")
     quota_text, near, complete = _quota_counts(tiles)
     quality = DataQuality.UNKNOWN if value is None else DataQuality.VERIFIED if complete else DataQuality.PARTIAL
+    if value is not None and quota_text == "Outdated":
+        quality = DataQuality.STALE
     status, status_text = _quota_note(quota_text, near, complete)
     if value is None:
         summary = "The mailbox list could not be read."
@@ -515,6 +519,8 @@ def _quota_note(quota_text: str, near: int | None, complete: bool) -> tuple[str,
     if near:
         suffix = "" if complete else "; usage only partly read"
         return "warning", _noun(near, "mailbox is", "mailboxes are") + f" near or over the storage limit{suffix}."
+    if quota_text == "Outdated":
+        return "unknown", "Storage usage is outdated; the last read failed."
     if quota_text == REASON_KIND_LABELS[REASON_KIND_UNAVAILABLE]:
         return "unavailable", "Storage usage is unavailable right now."
     if quota_text == REASON_KIND_LABELS[REASON_KIND_UNREADABLE]:

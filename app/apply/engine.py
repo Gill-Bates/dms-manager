@@ -133,6 +133,8 @@ from app.services.drift import TRIGGER_AFTER_APPLY, TRIGGER_BEFORE_APPLY
 from app.services.mail_objects import MAIL_OBJECT_TEMPLATES, AdapterInventoryProvider, InventoryUnavailableError
 from app.services.ports import Actor, AuditSink, AuditWriteError, PermissionChecker, PermissionDeniedError
 from app.services.staging import (
+    CONFLICT_DEPENDENCY,
+    CONFLICT_OVERLAP,
     CONFLICT_STALE,
     PERMISSION_APPLY,
     STATUS_APPLYING,
@@ -329,6 +331,12 @@ class ApplyEngine:
         record = self._load(change_set_id)
         if record["status"] != STATUS_IN_REVIEW:
             raise self._refused(actor, "apply.confirm", change_set_id, "status_conflict", record["status"])
+        try:
+            # A stale base revision stays with the assessment, which marks the set conflicted.
+            self._staging.require_no_conflicts(change_set_id, kinds=frozenset({CONFLICT_OVERLAP, CONFLICT_DEPENDENCY}))
+        except StagingError as error:
+            self._audit.record(self._event(actor, "apply.confirm", f"rejected: {error.code}", change_set_id))
+            raise
         with self._counted():
             run_id = self._acquire(actor, change_set_id, confirmation.plan_id, KIND_APPLY)
             try:

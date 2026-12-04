@@ -27,6 +27,7 @@ class QuotaUsageSnapshot:
     mailboxes: tuple[MailboxQuotaUsage, ...]
     available: bool
     reason: str | None
+    stale_since: datetime | None = None
 
 
 class QuotaUsageSource(Protocol):

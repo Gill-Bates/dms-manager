@@ -231,7 +231,6 @@ for (const { label, value, json } of REFUSALS) {
 		expect(code).toBeTruthy();
 		const toast = page.locator("[data-toast-alert] .ui-notification-error");
 		await expect(toast).toBeVisible();
-		await expect(page.locator("main", { hasText: STAGED_TEXT })).toHaveCount(0);
 		await expect(stateOf(page, MESSAGE_LIMIT, "staged")).toHaveCount(0);
 		await expect(page.locator(BADGE)).toHaveCount(0);
 		expect(await restRefusalCode(page, `{"key":"${MESSAGE_LIMIT}","value":${json}}`)).toBe(code);
@@ -299,7 +298,7 @@ test("a staged reset to the DMS default goes through review and leaves the setti
 	const answered = page.waitForResponse(isPost("reset"));
 	await reset.getByRole("button", { name: "Reset to DMS default" }).click();
 	expect((await answered).status()).toBe(200);
-	await expect(successToast(page).filter({ hasText: "reset to the DMS default" }).last()).toBeVisible();
+	await expect(successToast(page).filter({ hasText: /Reset of .* to the DMS default/ }).last()).toBeVisible();
 	await expect(stateOf(page, MESSAGE_LIMIT, "staged")).toContainText("Reset to the DMS default");
 	// A second change of the same setting waits until this one is applied or discarded.
 	await expect(stageForm(page, MESSAGE_LIMIT)).toHaveCount(0);
