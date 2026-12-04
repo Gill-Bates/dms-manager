@@ -27,8 +27,15 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from app.adapters.base import DmsAdapter
-from app.adapters.contract import Classification, UnknownOperationError, operation
+from app.adapters.base import DmsAdapter, OperationCall
+from app.adapters.contract import (
+    Classification,
+    OperationStatus,
+    Role,
+    StartSettingReading,
+    UnknownOperationError,
+    operation,
+)
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import (
     AuditEvent,
@@ -37,7 +44,7 @@ from app.db.sqlite.repositories import (
     Record,
     utc_now,
 )
-from app.schemas.domain import AliasKind, ObservationState, SettingScalar, alias_kind_of
+from app.schemas.domain import AliasKind, ObservationState, SettingScalar, ValueSource, alias_kind_of
 from app.services.mail_objects import (
     MAIL_OBJECT_TEMPLATES,
     AdapterInventoryProvider,
@@ -129,11 +136,15 @@ MASKED_TEXT = "Password changed"
 CHANGE_CREATED = "added"
 CHANGE_CHANGED = "changed"
 CHANGE_REMOVED = "removed"
+CHANGE_RESET = "reset"
 UNKNOWN_TEXT = "unknown"
+RESET_TEXT = "Reset to DMS default"
 
 CONFLICT_STALE = "stale_base_revision"
 CONFLICT_OVERLAP = "overlapping_key"
 CONFLICT_DEPENDENCY = "shared_dependency"
+
+OPERATION_READ_START_SETTINGS = "read-start-settings"
 
 _EXISTENCE_KEYS = frozenset({KEY_MAILBOX_EXISTS, KEY_DOMAIN_EXISTS})
 _ALIAS_KEYS = frozenset({KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS})
@@ -348,8 +359,7 @@ class StagingService:
             self._reject_direct_secret(definition)
             checked = self._checked(definition, key, value)
             items = self._items(change_set_id)
-            if any(item["logical_key"] == key for item in items):
-                raise StagingError("already_staged", f"{key} is already staged; edit the existing change instead")
+            self._reject_duplicate(items, key, resetting=False)
             self._validate_structure(items, StagedChange(key, checked))
             item_id = self._change_sets.add_item(
                 change_set_id, key, self._current_value(key, definition), checked, definition.apply_class.value
@@ -358,6 +368,28 @@ class StagingService:
             return self._item_view(self._required_item(item_id), definition)
 
         return self._act(actor, _Action("changeset.stage", PERMISSION_STAGE, change_set_id, key), work)
+
+    def stage_reset(self, actor: Actor, change_set_id: int, key: str) -> ChangeItemView:
+        """Stage the removal of a start setting's value file, so DMS falls back to its own default (Requirement 4.7)."""
+
+        def work() -> ChangeItemView:
+            change_set = self._editable(change_set_id)
+            definition = self._definition(key, actor)
+            if definition.apply_class is not ApplyClass.MAIL_SERVER_RECREATE:
+                raise StagingError("reset_not_supported", f"{key} has no stored value that a reset could remove")
+            self._reject_direct_secret(definition)
+            self._reject_duplicate(self._items(change_set_id), key, resetting=True)
+            written = self._read_written(key)
+            if written is not None and written.value_source is ValueSource.PROFILE_FIXED:
+                raise StagingError("profile_fixed_setting", f"{key} is fixed by the setup and cannot be reset")
+            if self._already_default(key, written, change_set_id):
+                raise StagingError("unchanged", f"{key} already uses the DMS default")
+            old_value = None if written is None else written.value
+            item_id = self._change_sets.add_reset_item(change_set_id, key, old_value, definition.apply_class.value)
+            self._after_edit(change_set)
+            return self._item_view(self._required_item(item_id), definition)
+
+        return self._act(actor, _Action("changeset.reset", PERMISSION_STAGE, change_set_id, key), work)
 
     def stage_password(self, actor: Actor, change_set_id: int, address: str, password: str) -> ChangeItemView:
         """Stage a password change: policy check, then only the target hash is stored (Requirement 17.4, 27.2)."""
@@ -417,6 +449,8 @@ class StagingService:
             action.target = item["logical_key"]
             definition = self._definition(item["logical_key"], actor)
             self._reject_direct_secret(definition)
+            if item["kind"] == ChangeItemKind.RESET:
+                raise StagingError("reset_not_editable", "a reset has no value; discard it and stage a value instead")
             checked = self._checked(definition, item["logical_key"], value)
             others = [other for other in self._items(change_set_id) if other["id"] != item_id]
             self._validate_structure(others, StagedChange(item["logical_key"], checked))
@@ -759,7 +793,8 @@ class StagingService:
 
     def _staged(self, items: list[Record]) -> list[StagedChange]:
         domains = [StagedChange(logical_key(KEY_DOMAIN_EXISTS, domain), True) for domain in self.manager_domains()]
-        return [*domains, *(StagedChange(item["logical_key"], item["new_value"]) for item in items)]
+        staged = (item for item in items if item["kind"] != ChangeItemKind.RESET)
+        return [*domains, *(StagedChange(item["logical_key"], item["new_value"]) for item in staged)]
 
     def _latest_revision(self) -> int | None:
         latest = self._desired.latest()
@@ -783,7 +818,11 @@ class StagingService:
         values = self._desired_values()
         for item in items:
             definition, _ = self._registry.lookup(item["logical_key"])
-            if not definition.sensitive:
+            if definition.sensitive:
+                continue
+            if item["kind"] == ChangeItemKind.RESET:
+                values.pop(item["logical_key"], None)
+            else:
                 values[item["logical_key"]] = item["new_value"]
         return values
 
@@ -798,7 +837,47 @@ class StagingService:
             return None
         if definition.key in MAIL_OBJECT_TEMPLATES:
             return self._current_mail_value(key, definition)
+        if definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE:
+            written = self._read_written(key)
+            return None if written is None else written.value
         return self._read_state_value(key)
+
+    def _read_written(self, key: str) -> StartSettingReading | None:
+        """The stored start value of ``key``; None unless the adapter answered with a known reading."""
+        call = OperationCall(operation=OPERATION_READ_START_SETTINGS, parameters={"keys": [key]}, role=Role.READ_ONLY)
+        try:
+            result = self._adapter.run_operation(call)
+        except Exception:
+            logger.warning("reading the stored start value of %s failed", key, exc_info=True)
+            return None
+        if result.status is not OperationStatus.SUCCEEDED:
+            return None
+        reading = next((r for r in result.data or () if r.key == key), None)
+        return reading if reading is not None and reading.state == "known" else None
+
+    def _already_default(self, key: str, written: StartSettingReading | None, change_set_id: int) -> bool:
+        """True when the file is confirmed absent, no override is recorded and no open change set stages the key."""
+        if written is None or written.value_source is not ValueSource.NEVER_SET or key in self._desired_values():
+            return False
+        return not any(
+            item["logical_key"] == key
+            for record in self._change_sets.list_all()
+            if int(record["id"]) != change_set_id and record["status"] in OPEN_STATUSES
+            for item in self._items(int(record["id"]))
+        )
+
+    @staticmethod
+    def _reject_duplicate(items: list[Record], key: str, *, resetting: bool) -> None:
+        existing = next((item for item in items if item["logical_key"] == key), None)
+        if existing is None:
+            return
+        if existing["kind"] == ChangeItemKind.RESET:
+            message = f"{key} is already staged as a reset; discard that change first"
+        elif resetting:
+            message = f"{key} is already staged with a value; discard that change first"
+        else:
+            message = f"{key} is already staged; edit the existing change instead"
+        raise StagingError("already_staged", message)
 
     def _read_state_value(self, key: str) -> Any:
         try:
@@ -867,6 +946,8 @@ class StagingService:
         if definition.sensitive:
             return DiffEntry(logical_key=key, change=CHANGE_CHANGED, sensitive=True, text=f"{key}: {MASKED_TEXT}")
         old, new = item["old_value"], item["new_value"]
+        if item["kind"] == ChangeItemKind.RESET:
+            return DiffEntry(logical_key=key, change=CHANGE_RESET, old_value=old, text=f"{key}: {RESET_TEXT}")
         change = CHANGE_CHANGED
         if definition.key in _EXISTENCE_KEYS:
             change = CHANGE_CREATED if new else CHANGE_REMOVED

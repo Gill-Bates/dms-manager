@@ -31,7 +31,9 @@ from app.db.sqlite.repositories import (
     AuditLogRepository,
     ChangeSetRepository,
     DesiredStateRepository,
+    GenerationTarget,
     SettingsRepository,
+    StartGenerationRepository,
     UserRepository,
 )
 from app.db.sqlite.schema import SCHEMA_VERSION, current_schema_hash
@@ -53,6 +55,7 @@ from tests.services.doubles import ADMIN
 
 MARKER = "marker-value-that-must-not-appear-in-a-backup-file"
 PRIVATE_MODE = 0o600
+WRITTEN = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def _state(database: Database) -> dict[str, object]:
@@ -199,6 +202,7 @@ MANAGEMENT_QUERIES = (
     "SELECT * FROM desired_state_snapshots ORDER BY 1",
     "SELECT * FROM change_sets ORDER BY 1",
     "SELECT * FROM change_items ORDER BY 1",
+    "SELECT * FROM start_setting_generations ORDER BY 1",
 )
 # A restore keeps audit entries written after the backup, so audit_log is compared as a superset.
 AUDIT_QUERY = "SELECT * FROM audit_log ORDER BY 1"
@@ -217,6 +221,10 @@ def _seed_related_records(database: Database) -> None:
     ApiKeyRepository(database).create("key-hash-1", "admin", label="ci")
     change_set_id = ChangeSetRepository(database).create("operator", None)
     ChangeSetRepository(database).add_item(change_set_id, "spam.greylisting.enabled", True, False, "runtime_change")
+    ChangeSetRepository(database).add_reset_item(change_set_id, "mail.mailbox_size_limit", 5, "mail_server_recreate")
+    generations = StartGenerationRepository(database)
+    generations.add(change_set_id, "mail.message_size_limit", WRITTEN, GenerationTarget(True, 1, "user_override"))
+    generations.add(change_set_id, "mail.mailbox_size_limit", WRITTEN, GenerationTarget(False, None, "never_set"))
     DesiredStateRepository(database).append("bootstrap", "operator", {"values": {"k": user_id}})
     AuditLogRepository(database).append(
         AuditEvent(actor="operator", action="changeset.create", result="success", change_set_id=change_set_id)
@@ -242,6 +250,11 @@ def test_restore_returns_every_management_table_and_its_relations_to_the_backed_
     revoked_after_backup: list[dict[str, Any]] = []
     expected[MANAGEMENT_QUERIES.index("SELECT * FROM api_keys ORDER BY 1")] = revoked_after_backup
     assert _dump(populated) == expected
+    assert [row["kind"] for row in populated.query_all("SELECT kind FROM change_items ORDER BY id")] == ["set", "reset"]
+    assert [row["logical_key"] for row in StartGenerationRepository(populated).latest_per_key().values()] == [
+        "mail.mailbox_size_limit",
+        "mail.message_size_limit",
+    ]
     audit_after = _audit(populated)
     assert all(row in audit_after for row in audit_before_restore)
     assert populated.query_all("PRAGMA foreign_key_check") == []
@@ -422,8 +435,17 @@ def test_a_backup_of_an_older_schema_is_refused_while_the_service_runs(
     _assert_refused_without_side_effects(populated, backup_service, result.path)
 
 
+@pytest.mark.parametrize(
+    "statements",
+    [
+        ["ALTER TABLE settings_values ADD COLUMN old_development_column TEXT"],
+        # The schema before the generations table and the typed item kind.
+        ["DROP TABLE start_setting_generations", "ALTER TABLE change_items DROP COLUMN kind"],
+    ],
+    ids=["extra-column", "schema-before-generations-and-item-kind"],
+)
 def test_a_backup_payload_with_a_different_schema_is_refused_before_live_replacement(
-    populated: Database, backup_service: BackupService, keyring: KeyRing, tmp_path: Path
+    populated: Database, backup_service: BackupService, keyring: KeyRing, tmp_path: Path, statements: list[str]
 ) -> None:
     result = backup_service.create_management_backup()
     SettingsRepository(populated).set("marker", "current")
@@ -437,7 +459,8 @@ def test_a_backup_payload_with_a_different_schema_is_refused_before_live_replace
     incompatible.write_bytes(plaintext)
     connection = sqlite3.connect(incompatible)
     try:
-        connection.execute("ALTER TABLE settings_values ADD COLUMN old_development_column TEXT")
+        for statement in statements:
+            connection.execute(statement)
         connection.commit()
     finally:
         connection.close()

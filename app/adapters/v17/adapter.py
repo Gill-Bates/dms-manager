@@ -52,6 +52,7 @@ from app.adapters.contract import (
     ReadLogsParams,
     ReadLogTailParams,
     ReadStateParams,
+    RestoreStartSettingsParams,
     RunningSettingReading,
     ServiceObservation,
     ServiceRole,
@@ -470,6 +471,7 @@ class DmsAdapterV17:
             "delete-alias": bind(DeleteAliasParams, self._delete_alias),
             "set-quota-target": bind(SetQuotaParams, self._set_quota),
             "write-start-settings": bind(WriteStartSettingsParams, self._write_start_settings),
+            "restore-start-settings": bind(RestoreStartSettingsParams, self._restore_start_settings),
             "read-start-settings": bind(StartKeysParams, self._read_start_settings),
             "read-running-settings": bind(StartKeysParams, self._read_running_settings),
             **self._source_handlers(),
@@ -490,6 +492,10 @@ class DmsAdapterV17:
     def _write_start_settings(self, params: WriteStartSettingsParams) -> StartWriteResult:
         self._require_confirmed()
         return self._start.write(params)
+
+    def _restore_start_settings(self, params: RestoreStartSettingsParams) -> StartWriteResult:
+        self._require_confirmed()
+        return self._start.restore(params)
 
     def _read_start_settings(self, params: StartKeysParams) -> list[StartSettingReading]:
         self._require_confirmed()

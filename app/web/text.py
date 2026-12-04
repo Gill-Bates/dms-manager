@@ -96,6 +96,10 @@ ERROR_TEXT = {
         "The current mailboxes and aliases could not be read from the mail server, so nothing was staged. "
         "Check that the mail server is running on the System page, then try again."
     ),
+    "reset_not_supported": "This setting has no stored value to reset.",
+    "reset_not_editable": "A reset has no value to edit. Remove it and stage a value instead.",
+    "profile_fixed_setting": "This setting is fixed by the setup and cannot be reset.",
+    "unchanged": "This setting already uses the DMS default.",
     "sensitive_setting": "This setting holds a secret and cannot be staged here. Use its dedicated form instead.",
     "operation_not_stageable": "This change cannot be staged directly. Use the form for the object instead.",
     "unknown_operation": "This operation is not supported. Reload the page and try again.",

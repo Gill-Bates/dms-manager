@@ -13,6 +13,8 @@ import json
 import os
 import shutil
 import stat
+import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -30,6 +32,7 @@ from app.adapters.v17.start_set import (
     value_file_pointers,
 )
 from app.adapters.version_declaration import REVIEWED_RELEASES, SHIPPED_RELEASE, load_shipped_release
+from app.config import volume as volume_module
 from app.config.volume import LockTimeoutError, ManagedVolume
 from app.provisioning.master import (
     CREDENTIAL_FILE,
@@ -443,3 +446,35 @@ def test_installing_over_a_symlink_is_refused_and_leaves_the_target_alone(
 def test_installing_without_a_tls_mount_names_the_cause() -> None:
     with pytest.raises(StartWriteError, match="no TLS directory"):
         install_certificate(None, "x", "y")
+
+
+def test_a_writer_waits_for_a_volume_user_in_another_thread_and_writes_after_the_release(
+    dirs: WriterDirectories, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = make_plan()
+    polling = threading.Event()
+    real_sleep = time.sleep
+
+    def signalling_sleep(seconds: float) -> None:
+        polling.set()
+        real_sleep(seconds)
+
+    monkeypatch.setattr(volume_module.time, "sleep", signalling_sleep)
+    finished: list[str] = []
+
+    def write() -> None:
+        DmsStartWriter(dirs, volume=ManagedVolume(dirs.managed, (), lock_timeout=30)).write(plan)
+        finished.append("written")
+
+    holder = ManagedVolume(dirs.managed, ())
+    thread = threading.Thread(target=write)
+    with holder.lock():
+        thread.start()
+        # The writer only polls for the lock after it failed to take it: the signal proves it is waiting.
+        assert polling.wait(timeout=10)
+        assert not (dirs.managed / START_VALUE_DIR).exists()
+        assert finished == []
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+    assert finished == ["written"]
+    assert {path.name for path in (dirs.managed / START_VALUE_DIR).iterdir()} == set(plan.variables)

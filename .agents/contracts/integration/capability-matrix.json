@@ -543,7 +543,12 @@
     {
       "id": "start_settings",
       "function": "Start settings of the DMS container (value files read at container start)",
-      "operations": [],
+      "operations": [
+        "write-start-settings",
+        "restore-start-settings",
+        "read-start-settings",
+        "read-running-settings"
+      ],
       "backend_interface": "managed value files below managed/start, applied by a container recreate",
       "apply_class": "mail_server_recreate",
       "variables": [],

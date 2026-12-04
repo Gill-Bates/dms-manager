@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.services.staging import ChangeItemKind
 from app.settings.registry import (
     KEY_ALIAS_TARGETS,
     KEY_DOMAIN_EXISTS,
@@ -25,6 +26,8 @@ from app.web.setting_labels import service_name, setting_label
 
 if TYPE_CHECKING:
     from app.services.staging import ChangeItemView
+
+RESET_TEXT = "DMS default"
 
 _UNITS = ("B", "KiB", "MiB", "GiB", "TiB")
 _BINARY = 1024
@@ -56,8 +59,10 @@ def _alias(label: str, name: str, old_value: Any, new_value: Any) -> str:
     return f"{'Change targets of' if old_value else 'Create'} {label} {name}"
 
 
-def describe_change(key: str, old_value: Any = None, new_value: Any = None) -> str:
+def describe_change(key: str, old_value: Any = None, new_value: Any = None, *, reset: bool = False) -> str:
     """Describe a staged change in plain English; an unlabelled setting gets a neutral text, never its Logical_Key."""
+    if reset:
+        return f"Reset {setting_label(key) or 'an advanced setting'} to the DMS default"
     verb = "Create" if new_value else "Remove"
     subject = setting_label(key)
     if subject is None:
@@ -159,6 +164,8 @@ def _line(item: ChangeItemView, *, postmaster: bool) -> Line:
     label = _label(kind, aspect, postmaster=postmaster and kind == "mailbox")
     if item.sensitive:
         return Line(label, "Not shown", "New password set")
+    if item.kind is ChangeItemKind.RESET:
+        return Line(label, format_value(item.logical_key, item.old_value), RESET_TEXT)
     return Line(label, format_value(item.logical_key, item.old_value), format_value(item.logical_key, item.new_value))
 
 
@@ -172,7 +179,8 @@ def _mailbox_title(name: str, items: Sequence[ChangeItemView]) -> str:
     if "password" in by_aspect and "quota" in by_aspect:
         return f"Change the password and the quota of {name}"
     first = items[0]
-    return describe_change(first.logical_key, first.old_value, first.new_value)
+    reset = first.kind is ChangeItemKind.RESET
+    return describe_change(first.logical_key, first.old_value, first.new_value, reset=reset)
 
 
 def group_changes(items: Sequence[ChangeItemView], descriptions: Mapping[str, str] | None = None) -> list[Operation]:
@@ -204,7 +212,9 @@ def _operation(token: str, members: list[ChangeItemView], descriptions: Mapping[
         title = _mailbox_title(name, members)
     else:
         domain = next(item for item in members if _classify(item.logical_key)[0] == kind)
-        title = describe_change(domain.logical_key, domain.old_value, domain.new_value)
+        title = describe_change(
+            domain.logical_key, domain.old_value, domain.new_value, reset=domain.kind is ChangeItemKind.RESET
+        )
         if folded:
             title += " with its postmaster mailbox"
     detail = descriptions.get(members[0].logical_key, "") if kind == "setting" else ""

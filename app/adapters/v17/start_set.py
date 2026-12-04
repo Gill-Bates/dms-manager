@@ -19,7 +19,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
-from typing import Literal
+from typing import Any, Literal
 
 from app.adapters.v17.definitions import STARTING_PROPOSAL_ENV
 from app.adapters.version_declaration import SHIPPED_RELEASE
@@ -148,7 +148,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _SIZE_LIMIT_CHARSET,
             "10240000",
             observation=_OBSERVATION_EHLO_SIZE,
-            covers="Postfix message_size_limit; not the Dovecot quota",
+            covers="The largest single message the SMTP service accepts, announced in its greeting; not a mailbox quota",
         ),
         StartVariable(
             KEY_MAILBOX_SIZE_LIMIT,
@@ -319,6 +319,17 @@ def write_order(before: Mapping[str, SettingScalar], target: Mapping[str, Settin
         order.append(key)
         remaining.remove(key)
     return order
+
+
+def running_observation_contract() -> dict[str, Any]:
+    """Per Logical_Key what a running mail server can show for it and what that proves, for the adapter contract."""
+    return {
+        "settings": {
+            variable.logical_key: {"observation": variable.observation, "covers": variable.covers or None}
+            for variable in MANAGED_START_VARIABLES.values()
+        },
+        "recreate_evidence": [],
+    }
 
 
 def classify_value_source(name: str, text: str | None) -> ValueSource:

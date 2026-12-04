@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from app.adapters.registry import REAL_ADAPTERS
+from app.adapters.v17.start_set import PROFILE_FIXED_VARIABLES, START_VALUE_DIR, WIZARD_FIXED_VARIABLES
 from app.config import volume as volume_module
 from app.config.manager import ConflictError, UnsafeTargetError
 from app.config.volume import (
@@ -291,12 +293,16 @@ def test_a_start_file_is_written_below_an_existing_directory_and_the_directory_i
     assert START not in volume.files
 
 
-@pytest.mark.parametrize("case", ["linked-directory", "group-writable-directory", "fifo", "writable-file", "directory"])
+@pytest.mark.parametrize(
+    "case", ["linked-directory", "file-as-directory", "group-writable-directory", "fifo", "writable-file", "directory"]
+)
 def test_an_unsafe_start_path_is_refused_without_a_change(tmp_path: Path, case: str) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     if case == "linked-directory":
         (tmp_path / "start").symlink_to(outside)
+    elif case == "file-as-directory":
+        (tmp_path / "start").write_text("not a directory")
     else:
         directory = _start_dir(tmp_path, 0o775 if case == "group-writable-directory" else 0o755)
         if case == "fifo":
@@ -418,3 +424,60 @@ def test_restore_removes_a_file_that_was_absent_and_leaves_changed_content_alone
     assert not (root / START).exists()
     assert not (root / NAME).exists()
     assert volume.external_changes() == []
+
+
+@pytest.mark.parametrize("operation", ["read_optional", "update", "remove"])
+def test_a_symbolic_link_as_start_value_file_is_refused_and_its_target_stays(tmp_path: Path, operation: str) -> None:
+    directory = _start_dir(tmp_path)
+    secret = tmp_path / "secret"
+    secret.write_text("keep")
+    (directory / "RSPAMD_LEARN").symlink_to(secret)
+    volume = _start_volume(tmp_path)
+    arguments = (START, str) if operation == "update" else (START,)
+    with pytest.raises(UnsafeTargetError):
+        getattr(volume, operation)(*arguments)
+    assert secret.read_text() == "keep"
+    assert (directory / "RSPAMD_LEARN").is_symlink()
+
+
+def test_only_a_managed_start_variable_is_reachable_below_start(tmp_path: Path) -> None:
+    spec = REAL_ADAPTERS["17.0.0"]
+    directory = _start_dir(tmp_path)
+    volume = ManagedVolume(tmp_path, [NAME, *spec.start_files])
+    refused = [
+        "user-patches.sh",
+        "start/NOT_A_VARIABLE",
+        *(f"{START_VALUE_DIR}/{name}" for name in sorted(WIZARD_FIXED_VARIABLES | PROFILE_FIXED_VARIABLES)),
+    ]
+    for name in refused:
+        assert name not in spec.start_files
+        with pytest.raises(UnsafeTargetError):
+            volume.read_optional(name)
+        with pytest.raises(UnsafeTargetError):
+            volume.update(name, str)
+        with pytest.raises(UnsafeTargetError):
+            volume.remove(name)
+    assert list(directory.iterdir()) == []
+    volume.update(spec.start_files[0], lambda _text: "1")
+    assert volume.read_optional(spec.start_files[0]) == "1"
+
+
+def test_an_external_change_of_a_start_value_file_stops_update_and_removal_without_overwriting(
+    journaled: tuple[Path, ConfigSnapshotRepository, int], keyring: KeyRing
+) -> None:
+    root, snapshots, change_set = journaled
+    _start_dir(root)
+    journal = ConfigSnapshotJournal(snapshots, secret_files=[NAME], keyring=keyring)
+    first = _start_volume(root, journal=journal)
+    with first.change_set(change_set):
+        first.update(START, lambda _text: "1")
+    (root / START).write_text("0")
+    (root / START).chmod(0o644)
+    restarted = _start_volume(root, journal=journal)
+    with restarted.change_set(change_set):
+        with pytest.raises(ExternalChangeError):
+            restarted.update(START, lambda _text: "1")
+        with pytest.raises(ExternalChangeError):
+            restarted.remove(START)
+    assert (root / START).read_text() == "0"
+    assert not list((root / "start").glob(".mgr-*"))

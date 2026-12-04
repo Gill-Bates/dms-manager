@@ -30,6 +30,7 @@ REPLY = b"250-mail.example.test\r\n250-PIPELINING\r\n250-SIZE 52428800\r\n250 8B
         (GREETING + REPLY, 52428800),
         (b"220-postscreen\r\n" + GREETING + REPLY + b"221 Bye\r\n", 52428800),
         (GREETING + b"250 SIZE 0\r\n", 0),
+        (GREETING + b"250-SIZE 0\r\n250 mail.example.test221 Bye\r\n", 0),
         (GREETING + b"250-a\r\n250 SIZE\r\n", None),
         (GREETING + b"250-SIZE 1\r\n250 SIZE 1\r\n", None),
         (GREETING + b"250-SIZE 010\r\n250 OK\r\n", None),
@@ -77,7 +78,8 @@ def conversations(draw: st.DrawFn) -> tuple[bytes, int | None]:
     texts = draw(st.lists(_REPLY_LINE, max_size=5))
     greeting = draw(st.sampled_from(["final", "refused", "unfinished"]))
     ending = draw(st.sampled_from(["complete", "unfinished", "error", "cut"]))
-    trailer = draw(st.sampled_from([b"", b"221 Bye\r\n"]))
+    # A line "cut" mid-way ends the stream; a trailer glued to it would complete that line, not follow it.
+    trailer = draw(st.sampled_from([b"", b"221 Bye\r\n"])) if ending != "cut" else b""
     padding = draw(st.sampled_from([0, 0, 0, 1, 2000, 5000]))
 
     data = b"".join(b"220-banner\r\n" for _ in range(draw(st.integers(0, 2))))

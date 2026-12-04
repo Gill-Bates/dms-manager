@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from app.adapters.base import FunctionalError, TechnicalError
 from app.adapters.contract import (
     ResetMarker,
+    RestoreStartSettingsParams,
     RunningSettingReading,
     StartSettingReading,
     StartWriteResult,
@@ -78,6 +79,38 @@ class StartSettingsOperations:
                 return self._write_locked(targets)
         except LockTimeoutError as error:
             raise TechnicalError("timeout", str(error)) from error
+
+    def restore(self, params: RestoreStartSettingsParams) -> StartWriteResult:
+        """Put the files of an Apply's earlier write back; a file the volume does not prove to be that write stays."""
+        change_set = APPLY_CHANGE_SET.get()
+        if change_set is None:
+            raise TechnicalError("unexpected_response", "no change set is in scope; nothing was restored")
+        files = {}
+        for key in params.keys:
+            variable = START_VARIABLE_BY_KEY.get(key)
+            if variable is None:
+                message = f"{key} is not a managed start setting"
+                raise FunctionalError("setting_not_managed", message)
+            files[key] = start_file(variable)
+        rolled_back, unclear = [], []
+        try:
+            with self._volume.lock():
+                for key in reversed(params.keys):
+                    try:
+                        self._volume.restore(change_set, [files[key]])
+                    except Exception:
+                        log.warning("restoring the start value %s failed", key, exc_info=True)
+                        unclear.append(key)
+                    else:
+                        rolled_back.append(key)
+        except LockTimeoutError as error:
+            raise TechnicalError("timeout", str(error)) from error
+        state = StartWriteState.UNCLEAR if unclear else StartWriteState.ROLLED_BACK
+        result = StartWriteResult(state=state, rolled_back=rolled_back, unclear=unclear)
+        if unclear:
+            message = f"{len(unclear)} of {len(params.keys)} start values could not be restored"
+            raise FunctionalError("external_change", message, data=result)
+        return result
 
     def read(self, keys: list[str]) -> list[StartSettingReading]:
         return [self._read_one(key) for key in keys]

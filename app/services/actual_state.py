@@ -26,6 +26,7 @@ from app.adapters.base import DmsAdapter, OperationCall
 from app.adapters.contract import OperationStatus, Role
 from app.db.sqlite.repositories import Record, utc_now
 from app.schemas.domain import AliasKind, ObservationState
+from app.services.staging import ChangeItemKind
 from app.settings.registry import (
     KEY_ALIAS_TARGETS,
     KEY_DOMAIN_EXISTS,
@@ -236,7 +237,7 @@ def overlay_applied(
         definition, placeholders = registry.lookup(key)
         if definition.sensitive:
             continue
-        if definition.key == KEY_DOMAIN_EXISTS and new is False:
+        if item["kind"] == ChangeItemKind.RESET or (definition.key == KEY_DOMAIN_EXISTS and new is False):
             values.pop(key, None)
         elif definition.key == KEY_MAILBOX_EXISTS and new is False:
             values.pop(key, None)

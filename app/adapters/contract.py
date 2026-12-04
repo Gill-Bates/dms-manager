@@ -227,6 +227,12 @@ class StartKeysParams(ReadStateParams):
     """Logical_Keys of start settings."""
 
 
+class RestoreStartSettingsParams(StartKeysParams):
+    """Logical_Keys whose stored values return to the state the running Apply found them in."""
+
+    keys: list[str] = Field(min_length=1, max_length=50, description="Logical_Keys")
+
+
 class StartWriteState(StrEnum):
     """State of the start values after ``write-start-settings``, read back from the volume."""
 
@@ -702,6 +708,30 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         ],
         apply_class=ApplyClass.MAIL_SERVER_RECREATE,
         idempotent=False,
+        compensating_actions=[
+            {
+                "operation": "restore-start-settings",
+                "safe": True,
+                "condition": "a write failed after it changed at least one stored value",
+            }
+        ],
+    ),
+    _change(
+        name="restore-start-settings",
+        semantics="Put the stored values of start settings back to the state the running Apply found them in. A value "
+        "is changed only while it still holds what the same Apply wrote; any other state is left in place and "
+        "reported. The state read back is the result.",
+        parameters=RestoreStartSettingsParams,
+        result=StartWriteResult,
+        capabilities=[Capability.START_SETTINGS],
+        functional_errors=["setting_not_managed", "external_change", "unsafe_target"],
+        security=[
+            *_WRITE_SECURITY,
+            "changes only the managed start settings of the Settings_Registry",
+            "runs only inside the change set of the Apply that wrote the values, never from a client request",
+        ],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        idempotent=True,
     ),
     _read(
         name="read-start-settings",

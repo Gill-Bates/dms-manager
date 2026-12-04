@@ -35,6 +35,7 @@ from app.services.staging import (
     STATUS_FAILED,
     STATUS_PARTIAL,
     STATUS_SUCCEEDED,
+    ChangeItemKind,
     ChangeSetView,
     ConflictView,
 )
@@ -636,7 +637,10 @@ def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
                 raise ValueError(message)
             new_id = staging.create_change_set(actor).id
             for item in moved:
-                staging.stage_change(actor, new_id, item.logical_key, item.new_value)
+                if item.kind is ChangeItemKind.RESET:
+                    staging.stage_reset(actor, new_id, item.logical_key)
+                else:
+                    staging.stage_change(actor, new_id, item.logical_key, item.new_value)
             for item in moved:
                 staging.discard_change(actor, change_set_id, item.id)
         return (

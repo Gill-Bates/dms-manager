@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from app.adapters.contract import export_operations
+from app.adapters.v17.start_set import running_observation_contract
 from app.container import build_in_memory_services
 from app.main import create_app
 from app.schemas.domain import export_canonical_model
@@ -27,6 +28,7 @@ OPENAPI_PATH = "public-api/openapi-v1.json"
 SETTINGS_PATH = "settings/settings-schema.json"
 CANONICAL_MODEL_PATH = "domain-model/canonical-model.json"
 ADAPTER_DIR = "dms-adapter"
+OPERATION_READ_RUNNING_SETTINGS = "read-running-settings"
 CAPABILITY_MATRIX_PATH = "integration/capability-matrix.json"
 
 
@@ -37,6 +39,7 @@ def generated_artifacts() -> dict[str, dict[str, Any]]:
         SETTINGS_PATH: default_registry().export_schema(),
     }
     artifacts.update({f"{ADAPTER_DIR}/{name}": data for name, data in export_operations().items()})
+    artifacts[f"{ADAPTER_DIR}/{OPERATION_READ_RUNNING_SETTINGS}.json"].update(running_observation_contract())
     return artifacts
 
 

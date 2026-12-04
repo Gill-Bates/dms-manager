@@ -16,7 +16,7 @@ import re
 from enum import StrEnum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 
 from app.schemas.regex import check_alias_pattern
 
@@ -187,6 +187,7 @@ class DkimStatus(CanonicalModelBase):
 
 
 MODELS: tuple[type[CanonicalModelBase], ...] = (SettingValue, Domain, Quota, Mailbox, Alias, DkimStatus)
+ENUMS: tuple[type[StrEnum], ...] = (ValueSource, Adoption)
 
 
 def export_canonical_model() -> dict[str, Any]:
@@ -198,5 +199,8 @@ def export_canonical_model() -> dict[str, Any]:
             "Version-independent business objects. Setting values are addressed by Logical_Keys; "
             "values that cannot be observed are Unknown."
         ),
-        "models": {model.__name__: model.model_json_schema() for model in MODELS},
+        "models": {
+            **{model.__name__: model.model_json_schema() for model in MODELS},
+            **{enum.__name__: TypeAdapter(enum).json_schema() for enum in ENUMS},
+        },
     }
