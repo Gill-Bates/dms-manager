@@ -152,6 +152,7 @@ def faulty_world(**options: Any) -> tuple[World, FaultyAdapter]:
 
 @EXAMPLES
 @given(steps=st.lists(st.sampled_from(["apply", "fail", "adopt", "export"]), max_size=6))
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_verified_applies_create_one(
     steps: list[str],
 ) -> None:
@@ -1067,6 +1068,7 @@ def test_an_audit_failure_while_finalizing_leaves_no_snapshot_and_an_interrupted
     assert prepared.database.query_one("SELECT state FROM apply_runs")["state"] == "interrupted"
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_an_unreadable_mail_inventory_blocks_only_change_sets_with_mail_objects() -> None:
     prepared, adapter = faulty_world()
     settings_only = prepared.stage({"services.fail2ban.enabled": False})

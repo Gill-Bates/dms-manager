@@ -562,3 +562,25 @@ def test_the_production_notice_counts_and_names_the_open_readiness_items():
     )
     assert overview.production == "Not yet production ready: 2 checks open (TLS trust, DNS records)."
     assert overview.production_ready is False
+
+
+def test_core_cards_carry_plain_wording_and_an_issue_total_that_never_hides_unknowns():
+    rows = [{"address": "a", "level": "critical"}]
+    tiles = tiles_of(**{"pending-changes": {"count": 1}, "drift": {"checked": False}, "quota-usage": {"rows": rows}})
+    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    issues = card(overview, "open-issues")
+    assert issues.headline == "2"
+    assert issues.facts[:2] == ("1 pending change", "0 failed checks")
+    assert "Differences not checked yet" in issues.facts
+    assert issues.status == "action_required"
+    flow = card(overview, "mail-flow")
+    assert (flow.status, flow.status_text) == (
+        "unavailable",
+        "Traffic statistics are not available from this mail server.",
+    )
+    assert card(overview, "mailboxes").summary == "1 mailbox in 1 domain"
+    unread = build_overview(partial_tiles(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    assert (card(unread, "mailboxes").status, card(unread, "mailboxes").status_text) == (
+        "unknown",
+        "Storage usage is not read.",
+    )

@@ -365,7 +365,6 @@ def test_default_dashboard_on_a_partial_state_is_partially_verified_with_one_act
     assert "Available" not in html
     assert not any(marker in overview for marker in GREEN_MARKERS)
     assert "Source:" not in html
-    assert "ui-status" not in overview
     assert re.findall(r'data-card="([^"]+)"', overview) == [
         "system",
         "mail-flow",
@@ -377,13 +376,15 @@ def test_default_dashboard_on_a_partial_state_is_partially_verified_with_one_act
     assert "readiness-banner" not in html
 
 
-def test_default_dashboard_lists_data_gaps_with_links_to_the_fix(world: ApiWorld) -> None:
+def test_default_dashboard_states_data_gaps_in_plain_words_without_a_second_link(world: ApiWorld) -> None:
     html = Browser(world).get("/ui/dashboard").text
-    gaps = re.findall(r"<a [^>]*data-gap=\"[^\"]+\"[^>]*>.*?</a>", html, re.DOTALL)
+    overview = _overview_html(html)
+    gaps = re.findall(r"<p [^>]*data-gap=\"[^\"]+\"[^>]*>.*?</p>", overview, re.DOTALL)
     assert gaps
-    assert "Some data is not available yet" not in html
-    assert all(re.search(r'href="/ui/[^"]+"', gap) for gap in gaps)
-    assert 'href="/ui/mailboxes#quota"' in html
+    assert all("ui-status" in gap and "overview-foot-text" in gap for gap in gaps)
+    assert not re.search(r"<a [^>]*>(?:(?!</a>).)*<a ", overview, re.DOTALL)
+    assert overview.count("<a ") == len(re.findall(r'data-card="', overview))
+    assert not re.search(r"Quota: |Traffic: |Spam: |Unreadable", overview)
     assert not re.search(r"data-gap=[^>]*>[^<]*(could not be read|DMS 17)", html)
 
 

@@ -34,6 +34,7 @@ from app.settings.registry import ApplyClass, default_registry
 from tests.apply.support import FaultyAdapter, World, WorldOptions, build_world
 from tests.services.doubles import ADMIN
 
+pytestmark = pytest.mark.usefixtures("legacy_container_recreate")
 PROBE = "not-a-valid-value-4711"
 
 
@@ -65,9 +66,9 @@ def test_invalid_stored_desired_value_becomes_an_export_error_without_the_value(
 # Container_Recreate in v1: the export, AwaitingExternalApply and the verification (Requirement 42.13 to 42.16, 45)
 
 FAIL2BAN = "services.fail2ban.enabled"
-CLAMAV = "services.clamav.enabled"
+OPENDMARC = "services.opendmarc.enabled"
 WAIT_EXCEEDED = timedelta(hours=25)
-EXPECTED_SERVICES = 14
+EXPECTED_SERVICES = 12
 
 
 @pytest.fixture
@@ -77,7 +78,7 @@ def exported(backup_service: BackupService, database: Database) -> tuple[World, 
         options=WorldOptions(database=database, management_backup=backup_service.create_management_backup)
     )
     prepared.initialize()
-    outcome = prepared.apply({FAIL2BAN: True, CLAMAV: True}, risk=True)
+    outcome = prepared.apply({FAIL2BAN: True, OPENDMARC: True}, risk=True)
     return prepared, outcome
 
 
@@ -102,7 +103,7 @@ def test_the_export_sets_every_profile_service_explicitly_and_changes_nothing_el
     assert len(services) == EXPECTED_SERVICES
     assert set(names) == set(services)
     assert "ENABLE_FAIL2BAN=1" in export.env_text
-    assert "ENABLE_CLAMAV=1" in export.env_text
+    assert "ENABLE_OPENDMARC=1" in export.env_text
     assert 'ENABLE_FAIL2BAN: "1"' in export.compose_text
     assert names[FAIL2BAN].source == "staged_in_change_set"
     assert names["services.rspamd.enabled"].source == "last_approved"
@@ -230,14 +231,14 @@ def test_a_verified_external_application_completes_the_change_set_with_exactly_o
     assert snapshots[-1]["change_set_id"] == outcome.change_set_id
     values = json.loads(snapshots[-1]["payload"])["values"]
     assert values[FAIL2BAN] is True
-    assert values[CLAMAV] is True
+    assert values[OPENDMARC] is True
 
 
 def test_a_reported_application_with_a_deviation_is_partial_without_a_snapshot(
     exported: tuple[World, ApplyOutcome],
 ) -> None:
     world, outcome = exported
-    world.adapter.state.running_env["ENABLE_CLAMAV"] = "1"  # one of the two exported values arrived
+    world.adapter.state.running_env["ENABLE_OPENDMARC"] = "1"  # one of the two exported values arrived
 
     partial = world.engine.verify_external_apply(outcome.change_set_id, actor=ADMIN, reported_applied=True)
 
@@ -263,7 +264,7 @@ def test_an_unobservable_running_configuration_keeps_the_change_set_waiting_even
         adapter, WorldOptions(database=database, management_backup=backup_service.create_management_backup)
     )
     world.initialize()
-    outcome = world.apply({FAIL2BAN: True, CLAMAV: True}, risk=True)
+    outcome = world.apply({FAIL2BAN: True, OPENDMARC: True}, risk=True)
     assert outcome.status == "awaiting_external_apply"
     adapter.unsupported.add("read-deployment-state")
     reported = world.engine.verify_external_apply(outcome.change_set_id, actor=ADMIN, reported_applied=True)
@@ -315,10 +316,10 @@ def test_an_environment_variable_is_not_active_before_the_running_configuration_
     assert before[FAIL2BAN].exported_value == "1"
     assert before[FAIL2BAN].in_container == "mismatch"
     assert not before[FAIL2BAN].active
-    assert before[CLAMAV].adopted_by_service in {"not adopted", "unknown"}
+    assert before[OPENDMARC].adopted_by_service in {"not adopted", "unknown"}
     assert after[FAIL2BAN].in_container == "confirmed"
     assert after[FAIL2BAN].active
-    assert after[CLAMAV].adopted_by_service == "adopted"
+    assert after[OPENDMARC].adopted_by_service == "adopted"
     assert after[FAIL2BAN].adopted_by_service == "adopted"
 
 

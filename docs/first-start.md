@@ -246,6 +246,7 @@ A private CA needs no extra file: its chain is the `fullchain.pem` in `mailserve
 | Configured installation | Nothing changes on `up` or a restart; the setup is not offered. |
 | DMS data without manager configuration | Treated as an existing installation: nothing is written and the setup is not offered. You bring your own TLS. |
 | Interrupted setup (`partial`) | The setup is offered again; the manager writes only files that do not exist yet and refuses to replace a different postmaster account or certificate, naming the file. |
+| Manager database of an older schema | The manager refuses to start and leaves the database unchanged. See the [release notes](configuration/release-notes.md). |
 | Missing permissions on a directory | `dms-prepare` or the manager stops with a message that names the path and the user. |
 
 `docker compose run --rm dms-prepare python -m app.provisioning installation-state` prints `fresh`, `partial` or

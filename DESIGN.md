@@ -236,8 +236,8 @@ The shell is defined in `base.html` (head, stylesheet order, sidebar, topbar, ma
 | --- | --- | --- | --- | --- |
 | Button | `ui-button` (a pending label adds `ui-request-button` with parts `ui-request-label`, `ui-request-pending`), `ui-icon-button` | `-primary`, `-secondary`, `-danger`, `-ghost`, `-icon`; `-compact`, `-large` | `button`, `stage_button`, `link_button`, `dialog_open` | Buttons |
 | Field | `ui-field`, `ui-input`, `ui-select`, `ui-textarea`, `ui-check`, `ui-checkbox` | `-compact`, `-large` on `ui-input` and `ui-select` | `field`, `select_field`, `textarea_field`, `checkbox`, `form`, `hx_form` | Fields |
-| Card | `ui-card` (family: `panel`, `table-wrap`, `chart-panel`, `form-panel`, `tile`, overview cards, queue figures), parts `-header`, `-title`, `-body`, `-footer`; hero parts `ui-card-hero-link`, `ui-card-hero-head`, `ui-card-hero-icon`, `ui-card-hero-more` | `-compact`, `-accent`, `-form`, `-hero` | `tile.card`, `chart`, `grid`, page templates | Cards |
-| Metric (KPI) | `ui-metric`, parts `-label`, `-value`, `-note`, `-state-icon` | `-unknown`, `-state` | `tile.metric_value`, queue figures | Metrics |
+| Card | `ui-card` (family: `panel`, `table-wrap`, `chart-panel`, `form-panel`, `tile`, overview cards, queue figures), parts `-header`, `-title`, `-body`, `-footer`; hero parts `ui-card-hero-link`, `ui-card-hero-head`, `ui-card-hero-icon`, `ui-card-hero-more`, `ui-card-hero-state` | `-compact`, `-accent`, `-form`, `-hero` | `tile.card`, `chart`, `grid`, page templates | Cards |
+| Metric (KPI) | `ui-metric`, parts `-label`, `-value`, `-note` | `-unknown`, `-state` | `tile.metric_value`, queue figures | Metrics |
 | Table | `ui-table` inside `table-wrap` | none; row actions use `ui-button-compact` | `table`, `grid` | Tables |
 | Status badge | `ui-status` | `-success`, `-warning`, `-danger`, `-info`, `-neutral` | `status_badge`, `service_state`, `capability` | Status |
 | Notification (alert) | `ui-notification`, parts `-title`, `-text` | `-info`, `-success`, `-warning`, `-error` | `notice`, `problem_panel`, `unsupported` | Notifications |

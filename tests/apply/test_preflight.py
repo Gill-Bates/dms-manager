@@ -44,13 +44,14 @@ from app.apply.preflight import PreflightContext, coupled_start_batches_proven, 
 from app.auth.roles import Role
 from app.schemas.capabilities import Capability
 from app.services.ports import Actor, PermissionDeniedError
-from app.settings.registry import ApplyClass, SettingDefinition, SettingsRegistry, SettingType, default_registry
+from app.settings.registry import ApplyClass, SettingDefinition, SettingsRegistry, SettingType
 from tests.apply.support import FaultyAdapter, World, WorldOptions, build_world
+from tests.legacy_registry import legacy_registry
 from tests.services.doubles import ADMIN
 from tests.strategies import keys_for, values_for
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-REGISTRY = default_registry()
+REGISTRY = legacy_registry()
 MESSAGE_LIMIT = "mail.message_size_limit"
 MAILBOX_LIMIT = "mail.mailbox_size_limit"
 RUNTIME_DEFINITIONS = [
@@ -93,6 +94,7 @@ def changes(draw: st.DrawFn, definitions: list[Any], *, minimum: int) -> list[di
 
 @EXAMPLES
 @given(recreate=changes(RECREATE_DEFINITIONS, minimum=1), runtime=changes(RUNTIME_DEFINITIONS, minimum=1))
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_property_4_a_change_set_mixing_container_recreate_with_another_class_is_rejected(
     recreate: list[dict[str, Any]], runtime: list[dict[str, Any]]
 ) -> None:
@@ -112,6 +114,7 @@ def test_property_4_a_change_set_mixing_container_recreate_with_another_class_is
 
 @EXAMPLES
 @given(single=st.one_of(changes(RECREATE_DEFINITIONS, minimum=1), changes(RUNTIME_DEFINITIONS, minimum=1)))
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_property_4_a_change_set_with_one_class_is_not_rejected_as_mixed(single: list[dict[str, Any]]) -> None:
     result = run_preflight(single, context())
 
@@ -119,6 +122,7 @@ def test_property_4_a_change_set_with_one_class_is_not_rejected_as_mixed(single:
     assert result.split_offer is None
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_the_rejection_of_a_mixed_change_set_leaves_the_simulated_dms_unchanged() -> None:
     world = build_world()
     world.initialize()
@@ -144,6 +148,7 @@ def test_an_empty_change_set_and_an_uninitialized_state_are_rejected() -> None:
     assert {CODE_EMPTY, CODE_NOT_INITIALIZED} <= result.codes()
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_unmanaged_unsupported_and_untranslatable_changes_are_rejected_before_any_effect() -> None:
     adapter = SimulatedDmsAdapter()
     before = adapter.state.snapshot()
@@ -391,6 +396,7 @@ def test_a_start_setting_mixed_with_another_class_is_rejected_and_split() -> Non
     assert "Mail_Server_Recreate" in result.split_offer.message
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_a_start_setting_and_a_container_recreate_setting_are_mixed() -> None:
     items = [item(MESSAGE_LIMIT, 5242880), item("services.fail2ban.enabled", False)]
 
@@ -434,6 +440,7 @@ def test_an_actual_state_that_cannot_be_read_blocks_the_apply() -> None:
     assert CODE_UNREADABLE_STATE in result.codes()
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_a_container_recreate_change_needs_a_possible_management_backup() -> None:
     result = run_preflight(
         [item("services.fail2ban.enabled", False)],

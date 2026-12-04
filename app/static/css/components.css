@@ -11,20 +11,22 @@
   padding: var(--space-2) var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background: transparent;
+  box-shadow: var(--shadow-control);
   color: var(--color-text);
   font: inherit;
-  font-size: var(--font-size-body);
+  font-size: var(--font-size-label);
   font-weight: var(--font-weight-medium);
   line-height: var(--line-height-tight);
   text-decoration: none;
   overflow-wrap: anywhere;
   cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
-
 .ui-button:disabled {
   border-color: var(--color-disabled-border);
   background: var(--color-disabled-bg);
+  box-shadow: none;
   color: var(--color-disabled-fg);
   cursor: not-allowed;
 }
@@ -32,6 +34,7 @@
 @media (hover: hover) {
   .ui-button:hover:not(:disabled) {
     background: var(--color-surface-muted);
+    box-shadow: var(--shadow-control-hover);
   }
 }
 
@@ -68,14 +71,25 @@
 }
 
 .ui-button-danger {
-  border-color: var(--color-danger-fg);
-  background: var(--color-danger-bg);
-  color: var(--color-danger-fg);
+  border-color: var(--color-action-danger-bg);
+  background: var(--color-action-danger-bg);
+  color: var(--color-action-danger-fg);
+}
+@media (hover: hover) {
+  .ui-button-danger:hover:not(:disabled) {
+    border-color: var(--color-action-danger-hover-bg);
+    background: var(--color-action-danger-hover-bg);
+  }
+}
+.ui-button-danger:active:not(:disabled) {
+  border-color: var(--color-action-danger-active-bg);
+  background: var(--color-action-danger-active-bg);
 }
 
 .ui-button-ghost {
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
 }
 
 .ui-button-compact {
@@ -91,7 +105,7 @@
 
 .ui-button-icon {
   min-width: var(--control-height);
-  padding-inline: var(--space-2);
+  padding-inline: 0;
 }
 
 .ui-button-icon.ui-button-compact {
@@ -360,10 +374,6 @@
   text-decoration: none;
 }
 
-.ui-card-hero-link:hover .ui-metric-label {
-  text-decoration: underline;
-}
-
 /* A fixed icon column keeps the title and the chevron from ever sharing space with wrapped text. */
 .ui-card-hero-head {
   display: grid;
@@ -377,10 +387,6 @@
 .ui-card-hero-more {
   color: var(--color-text-muted);
   font-size: var(--font-size-section-title);
-}
-
-.ui-card-hero .ui-metric-note {
-  line-height: var(--line-height-body);
 }
 
 .ui-card-header {
@@ -480,6 +486,14 @@
   line-height: var(--line-height-tight);
 }
 
+.ui-card-hero-link:hover .ui-metric-label {
+  text-decoration: underline;
+}
+
+.ui-card-hero .ui-metric-note {
+  line-height: var(--line-height-body);
+}
+
 /* A value that is not known or not supported is shown as a word, muted and italic (DMS-KPI-002). */
 .ui-metric-unknown .ui-metric-value {
   color: var(--color-text-muted);
@@ -491,7 +505,7 @@
   line-height: var(--line-height-heading);
 }
 
-.ui-metric-state-icon {
+.ui-card-hero-state {
   margin-inline-end: var(--space-1);
   font-size: inherit;
   vertical-align: text-bottom;
@@ -687,26 +701,28 @@
 }
 
 /* Status */
+/* Badge padding is relative to the badge's own type size, so it scales with it. */
 .ui-status {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 1.75rem;
-  padding: 0 var(--space-2);
-  border: 1px solid currentcolor;
-  border-radius: var(--radius-pill);
-  font-size: var(--font-size-meta);
-  font-weight: var(--font-weight-semibold);
-  line-height: var(--line-height-tight);
+  padding: 0.35em 0.6em;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-badge);
+  font-size: var(--font-size-badge);
+  font-weight: var(--font-weight-medium);
+  line-height: 1;
   letter-spacing: normal;
-  white-space: normal;
+  text-align: center;
+  white-space: nowrap;
+  vertical-align: baseline;
 }
 
-.ui-status-success { background: var(--color-success-bg); color: var(--color-success-fg); }
-.ui-status-warning { background: var(--color-warning-bg); color: var(--color-warning-fg); }
-.ui-status-danger { background: var(--color-danger-bg); color: var(--color-danger-fg); }
-.ui-status-info { background: var(--color-info-bg); color: var(--color-info-fg); }
-.ui-status-neutral { background: var(--color-neutral-bg); color: var(--color-neutral-fg); }
+.ui-status-success { background: var(--color-badge-success-bg); color: var(--color-badge-success-fg); }
+.ui-status-warning { background: var(--color-badge-warning-bg); color: var(--color-badge-warning-fg); }
+.ui-status-danger { background: var(--color-badge-danger-bg); color: var(--color-badge-danger-fg); }
+.ui-status-info { background: var(--color-badge-info-bg); color: var(--color-badge-info-fg); }
+.ui-status-neutral { background: var(--color-badge-neutral-bg); color: var(--color-badge-neutral-fg); }
 
 /* Notifications: the tone sets frame, background and text; the inline-start edge is the same width for every tone. */
 .ui-notification {

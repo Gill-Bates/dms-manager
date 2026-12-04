@@ -22,14 +22,15 @@ from app.db.sqlite.repositories import Record
 from app.schemas.domain import ObservationState
 from app.services.actual_state import ActualState, Observed
 from app.services.staging import content_digest
-from app.settings.registry import ApplyClass, default_registry
+from app.settings.registry import ApplyClass
 from tests.apply.support import PHRASE, build_world
+from tests.legacy_registry import legacy_registry
 from tests.services.doubles import ADMIN
 from tests.strategies import keys_for, values_for
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 QUOTA_FOR_NEW_MAILBOX = 5
-REGISTRY = default_registry()
+REGISTRY = legacy_registry()
 READ_AT = datetime(2026, 11, 28, tzinfo=UTC)
 ADAPTER_STATE = {"simulated": True, "version": "unknown", "writes_allowed": True, "capabilities": {}}
 PLANNABLE = [
@@ -74,6 +75,7 @@ def staged_items(draw: st.DrawFn) -> list[Record]:
 
 @EXAMPLES
 @given(items=staged_items(), data=st.data())
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_property_7_the_plan_is_the_same_for_the_same_change_set_and_actual_state(
     items: list[Record], data: st.DataObject
 ) -> None:
@@ -91,6 +93,7 @@ def test_property_7_the_plan_is_the_same_for_the_same_change_set_and_actual_stat
 
 @EXAMPLES
 @given(items=staged_items())
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_property_7_the_time_of_the_reading_does_not_change_the_plan(items: list[Record]) -> None:
     later = ActualState(datetime(2027, 1, 1, tzinfo=UTC), {}, simulated=True)
 
@@ -158,6 +161,7 @@ def test_a_plan_never_carries_a_secret() -> None:
     assert plan.steps[0].secret_parameters == ["password_hash"]
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_a_container_recreate_plan_names_the_recreation_the_interruption_and_the_risk() -> None:
     plan = build_plan(inputs([record("services.fail2ban.enabled", False)]))
 
@@ -276,6 +280,7 @@ def test_start_settings_without_a_safe_order_or_a_planner_are_not_planned() -> N
     assert unplanned.value.code == "unplannable_key"
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_the_plan_id_covers_the_backup_and_risks_the_confirmation_shows() -> None:
     items = [record("services.fail2ban.enabled", False)]
     without = build_plan(inputs(items))

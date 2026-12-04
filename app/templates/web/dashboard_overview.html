@@ -22,7 +22,7 @@
         <dl class="ui-metric{% if card.id == 'system' or headline is none %} ui-metric-state{% endif %}">
           <div class="overview-line">
             <dt class="u-visually-hidden">{{ primary.label if card.headline is none else card.title }}</dt>
-            <dd class="ui-metric-value"{% if card.id != "system" and headline|float(default=none) is not none %} data-number="{{ headline }}"{% endif %}>{% if card.id == "system" %}<span class="material-icons ui-metric-state-icon" aria-hidden="true">{{ state_icons.get(overview.state.value, "warning") }}</span><span data-overview-label>{% endif %}{% if headline is none %}<span class="overview-unknown">Unknown</span>{% else %}{{ headline }}{% endif %}{% if card.id == "system" %}</span>{% endif %}</dd>
+            <dd class="ui-metric-value"{% if card.id != "system" and headline|float(default=none) is not none %} data-number="{{ headline }}"{% endif %}>{% if card.id == "system" %}<span class="material-icons ui-card-hero-state" aria-hidden="true">{{ state_icons.get(overview.state.value, "warning") }}</span><span data-overview-label>{% endif %}{% if headline is none %}<span class="overview-unknown">Unknown</span>{% else %}{{ headline }}{% endif %}{% if card.id == "system" %}</span>{% endif %}</dd>
           </div>
         </dl>
         <p class="ui-metric-note">{{ card.summary }}</p>

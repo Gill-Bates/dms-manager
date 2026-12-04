@@ -37,6 +37,7 @@ nav = [
       { "Environment variables" = "configuration/environment.md" },
       { "Reverse proxy" = "configuration/reverse-proxy.md" },
       { "DMS version" = "configuration/dms-version.md" },
+      { "Release notes" = "configuration/release-notes.md" },
   ] },
   { "Security" = [
       { "Overview" = "security/overview.md" },

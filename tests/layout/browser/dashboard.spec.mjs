@@ -143,8 +143,8 @@ test.describe("Operator overview", () => {
 		}
 		await expect(page.locator("article[data-tile]:visible")).toHaveCount(0);
 		await expect(page.locator("#dashboard-overview canvas, #dashboard-overview table")).toHaveCount(0);
-		await expect(page.locator('#card-mailboxes a[href="/ui/mailboxes#quota"]').first()).toBeVisible();
-		await expect(page.locator("#dashboard-overview .ui-status")).toHaveCount(0);
+		await expect(page.locator('#card-mailboxes a[href="/ui/mailboxes"]')).toBeVisible();
+		await expect(page.locator("#dashboard-overview .ui-status-success, #dashboard-overview .ui-status-danger")).toHaveCount(0);
 		await expect(page.locator("main")).not.toContainText(/Available\b/);
 		await expect(page.locator("main")).not.toContainText(/read-only|readonly/i);
 		await shoot(page, "healthy", "desktop");
@@ -160,9 +160,9 @@ test.describe("Operator overview", () => {
 		await expect(header.locator("a.ui-card-hero-link")).toHaveAttribute("href", "/ui/system/services");
 		await expect(page.locator("#card-system")).toContainText("Core checks: Unknown");
 		await expect(page.locator("#card-mail-flow [data-overview-gaps]")).toBeVisible();
-		for (const gap of await page.locator("[data-overview-gaps] a[data-gap]").all()) {
-			await expect(gap).toHaveAttribute("href", /^\/ui\//);
-		}
+		await expect(page.locator("#card-mail-flow [data-overview-gaps] .ui-status")).toBeVisible();
+		await expect(page.locator("#card-mail-flow [data-overview-gaps]")).toContainText("statistics are not available from this mail server");
+		await expect(page.locator("#dashboard-overview .overview-card a")).toHaveCount(CARDS.length);
 		expect(await greenElements(page)).toEqual([]);
 		await expect(page.locator("#dashboard-overview canvas, #dashboard-overview table, article[data-tile]:visible, .tile-placeholder:visible")).toHaveCount(0);
 		await expect(page.locator("main")).not.toContainText(/Available\b/);

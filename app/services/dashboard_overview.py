@@ -364,9 +364,10 @@ def _statistics_note(tiles: Mapping[str, TileView], traffic: TrafficSummary | No
         return "", ""
     subject = " and ".join(name.lower() if index else name for index, (name, _) in enumerate(missing))
     unavailable = any(label == REASON_KIND_LABELS[REASON_KIND_UNAVAILABLE] for _, label in missing)
-    if unavailable:
-        return "unavailable", f"{subject} statistics could not be read right now."
-    return "unsupported", f"{subject} statistics are not available from this mail server."
+    return (
+        "unavailable" if unavailable else "unsupported",
+        f"{subject} statistics are not available from this mail server.",
+    )
 
 
 def _kind_label(tile: TileView | None, *, allow_unreadable: bool) -> str:

@@ -130,12 +130,12 @@ test("only queue state changes are announced, not every refreshed count", async 
 test.describe("dashboard mail-flow card", () => {
 	const card = (page) => page.locator(CARD);
 	const queued = (page) => overviewValue(page, "mail-flow", "Queued");
-	const deferred = (page) => card(page).locator(".ui-metric-note").filter({ hasText: /^Deferred:/ });
+	const deferred = (page) => card(page).locator(".ui-metric-note").filter({ hasText: /deferred/ });
 	test("shows the total and the deferred count with the quality of the reading", async ({ page, request }) => {
 		await setQueue(request, `counts=${COUNTS}`);
 		await page.goto("/ui/dashboard");
 		await expect(queued(page)).toHaveText(FIGURES.total);
-		await expect(deferred(page)).toHaveText(`Deferred: ${FIGURES.deferred}`);
+		await expect(deferred(page)).toHaveText(`Messages in the queue, ${FIGURES.deferred} deferred`);
 		await expect(card(page)).not.toHaveAttribute("data-quality", /^(stale|unknown)$/);
 		await expect(page.locator(`${CARD} a[href="/ui/queue"]`)).toBeVisible();
 	});
@@ -160,7 +160,7 @@ test.describe("dashboard mail-flow card", () => {
 		await page.reload();
 		await expect(card(page)).toHaveAttribute("data-quality", "stale");
 		await expect(queued(page)).toHaveText(FIGURES.total);
-		await expect(deferred(page)).toHaveText(`Deferred: ${FIGURES.deferred}`);
+		await expect(deferred(page)).toHaveText(`Messages in the queue, ${FIGURES.deferred} deferred (outdated)`);
 		await card(page).getByRole("link", { name: /Mail flow/ }).click();
 		await expect(pageState(page)).toHaveAttribute("data-queue-state", "stale");
 		await expect(page.locator(`${PAGE} [data-queue-badge]`)).toHaveText("Unknown");
