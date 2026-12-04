@@ -22,12 +22,13 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
 from app.adapters.base import DmsAdapter, OperationCall
-from app.adapters.contract import OperationStatus, Role, RunningSettingReading
+from app.adapters.contract import OperationStatus, Role, RunningSettingReading, StartSettingReading
 from app.apply.model import OperatorStep
 from app.apply.plan import (
     OPERATOR_RECREATE_COMMAND,
@@ -44,11 +45,25 @@ from app.db.sqlite.repositories import (
     StartGenerationRepository,
     utc_now,
 )
-from app.schemas.domain import Adoption
+from app.schemas.domain import Adoption, ValueSource
 from app.services.actual_state import ActualStateReader, Observed
 from app.services.ports import Actor, AuditSink, PermissionChecker
-from app.services.staging import PERMISSION_APPLY, PERMISSION_VIEW
-from app.settings.registry import KEY_MESSAGE_SIZE_LIMIT, SettingsRegistry, UnknownSettingError
+from app.services.staging import (
+    LABEL_LAST_APPROVED,
+    OPEN_STATUSES,
+    PERMISSION_APPLY,
+    PERMISSION_VIEW,
+    ChangeItemKind,
+    StagingService,
+)
+from app.settings.registry import (
+    KEY_MESSAGE_SIZE_LIMIT,
+    ApplyClass,
+    SettingDefinition,
+    SettingsRegistry,
+    SettingType,
+    UnknownSettingError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -384,6 +399,309 @@ class StartAdoptionService:
                 Observation(reading.state, reading.value, reading.started_at, reading.observed_at)
             ]
         return measurement
+
+    def read_running(self, keys: Sequence[str]) -> tuple[dict[str, RunningSettingReading] | None, bool]:
+        """The running values of start settings and whether the adapter has no such reading; (None, False) = failed."""
+        call = OperationCall(operation="read-running-settings", parameters={"keys": list(keys)}, role=Role.READ_ONLY)
+        try:
+            result = self._deps.adapter.run_operation(call)
+        except Exception:
+            logger.warning("reading the running start settings failed", exc_info=True)
+            return None, False
+        if result.status is OperationStatus.UNSUPPORTED:
+            return None, True
+        if result.status is not OperationStatus.SUCCEEDED:
+            return None, False
+        return {reading.key: reading for reading in result.data or ()}, False
+
+    def read_stored(self, keys: Sequence[str]) -> dict[str, StartSettingReading] | None:
+        """The stored (written) values of start settings; None when no reading exists."""
+        call = OperationCall(operation="read-start-settings", parameters={"keys": list(keys)}, role=Role.READ_ONLY)
+        try:
+            result = self._deps.adapter.run_operation(call)
+        except Exception:
+            logger.warning("reading the stored start values failed", exc_info=True)
+            return None
+        if result.status is not OperationStatus.SUCCEEDED:
+            return None
+        return {reading.key: reading for reading in result.data or ()}
+
+
+class StateKind(StrEnum):
+    """How a single state of a setting is known; a missing value is never shown as a value."""
+
+    KNOWN = "known"
+    NOT_SET = "not_set"
+    UNKNOWN = "unknown"
+    NOT_OBSERVABLE = "not_observable"
+    NOT_APPLICABLE = "not_applicable"
+
+
+class StateValue(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    state: StateKind
+    value: Any = None
+    observed_at: datetime | None = None
+    covers: str | None = None
+
+
+class StagedValue(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    change_set_id: int
+    label: str
+    kind: ChangeItemKind
+    value: Any = None
+
+
+class SettingStates(BaseModel):
+    """The separate states of one setting (Requirement 4.2); nothing is derived from another one."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    desired: StateValue
+    staged: list[StagedValue]
+    written: StateValue
+    running: StateValue
+    adoption: AdoptionView | None
+    value_source: ValueSource | None
+
+
+class SettingStatesView(SettingStates):
+    key: str
+
+
+class MailServerSetting(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    key: str
+    group: str
+    type: SettingType
+    description: str
+    apply_class: ApplyClass
+    default: Any = None
+    minimum: str | None = None
+    maximum: str | None = None
+    allowed_values: list[str] | None = None
+    sensitive: bool = False
+    states: SettingStates
+
+
+class MailServerGroup(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    group: str
+    settings: list[MailServerSetting]
+
+
+class MailServerSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    writing: bool
+    groups: list[MailServerGroup]
+
+
+class StartSettingExtras(BaseModel):
+    """What `/settings/status` adds for one start setting."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    group: str | None
+    value_source: ValueSource | None
+    adoption: Adoption | None
+
+
+GROUP_ORDER = ("delivery", "security", "forwarding", "spam", "reports")
+_NO_GROUP = "other"
+
+
+def is_start_setting(definition: SettingDefinition) -> bool:
+    return definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+
+
+def wire_value(definition: SettingDefinition, value: Any) -> Any:
+    """Integers of integer settings travel as decimal strings, so no client rounds a 64-bit limit (Requirement 5.6)."""
+    if definition.type is SettingType.INTEGER and type(value) is int:
+        return str(value)
+    return value
+
+
+def parse_wire_value(definition: SettingDefinition, value: Any) -> Any:
+    """The integer behind a decimal string of an integer start setting; every other value stays as sent."""
+    if is_start_setting(definition) and definition.type is SettingType.INTEGER and isinstance(value, str):
+        text = value.strip()
+        if text.isascii() and text.isdecimal():
+            return int(text)
+    return value
+
+
+@dataclass(frozen=True)
+class MailServerDependencies:
+    registry: SettingsRegistry
+    staging: StagingService
+    adoption: StartAdoptionService
+    permissions: PermissionChecker
+
+
+class MailServerSettingsService:
+    """The read case behind `GET /mail-server/settings`, `/settings/{key}/states` and the Web_GUI (Requirement 4.3)."""
+
+    def __init__(self, dependencies: MailServerDependencies) -> None:
+        self._deps = dependencies
+
+    def settings(self, actor: Actor) -> MailServerSettings:
+        self._deps.permissions.require(actor, PERMISSION_VIEW)
+        definitions = [d for d in self._deps.registry.definitions if is_start_setting(d)]
+        context = self._context(actor, definitions)
+        grouped: dict[str, list[MailServerSetting]] = {}
+        for definition in sorted(definitions, key=lambda d: d.key):
+            group = definition.group or _NO_GROUP
+            grouped.setdefault(group, []).append(self._setting(actor, definition, context))
+        order = [g for g in GROUP_ORDER if g in grouped] + sorted(g for g in grouped if g not in GROUP_ORDER)
+        return MailServerSettings(
+            writing=context.summary.writing, groups=[MailServerGroup(group=g, settings=grouped[g]) for g in order]
+        )
+
+    def states(self, actor: Actor, key: str) -> SettingStatesView:
+        self._deps.permissions.require(actor, PERMISSION_VIEW)
+        definition, _ = self._deps.registry.lookup(key)
+        context = self._context(actor, [definition] if is_start_setting(definition) else [])
+        return SettingStatesView(key=key, **self._states(actor, key, definition, context).model_dump())
+
+    def extras(self, actor: Actor) -> dict[str, StartSettingExtras]:
+        """Group, Value_Source and adoption state of every start setting."""
+        self._deps.permissions.require(actor, PERMISSION_VIEW)
+        definitions = [d for d in self._deps.registry.definitions if is_start_setting(d)]
+        context = self._context(actor, definitions, running=False)
+        result: dict[str, StartSettingExtras] = {}
+        for definition in definitions:
+            adoption = context.summary.settings.get(definition.key)
+            result[definition.key] = StartSettingExtras(
+                group=definition.group,
+                value_source=self._value_source(definition, context),
+                adoption=None if adoption is None else adoption.state,
+            )
+        return result
+
+    def _context(self, actor: Actor, definitions: list[SettingDefinition], *, running: bool = True) -> _Context:
+        summary = self._deps.adoption.summary(actor)
+        keys = [d.key for d in definitions if not d.sensitive]
+        stored = self._deps.adoption.read_stored(keys) if keys else {}
+        live, unsupported = self._deps.adoption.read_running(keys) if keys and running else ({}, False)
+        return _Context(summary, stored, live, unsupported, self._deps.staging.list_change_sets(actor, None))
+
+    def _setting(self, actor: Actor, definition: SettingDefinition, context: _Context) -> MailServerSetting:
+        return MailServerSetting(
+            key=definition.key,
+            group=definition.group or _NO_GROUP,
+            type=definition.type,
+            description=definition.description,
+            apply_class=definition.apply_class,
+            default=wire_value(definition, definition.default),
+            minimum=None if definition.minimum is None else str(definition.minimum),
+            maximum=None if definition.maximum is None else str(definition.maximum),
+            allowed_values=definition.allowed_values,
+            sensitive=definition.sensitive,
+            states=self._states(actor, definition.key, definition, context),
+        )
+
+    def _states(self, actor: Actor, key: str, definition: SettingDefinition, context: _Context) -> SettingStates:
+        hidden = StateValue(state=StateKind.NOT_OBSERVABLE)
+        not_applicable = StateValue(state=StateKind.NOT_APPLICABLE)
+        approved = next(
+            (s for s in self._deps.staging.setting_states(actor, key) if s.label == LABEL_LAST_APPROVED), None
+        )
+        if definition.sensitive:
+            desired = hidden
+        elif approved is None:
+            desired = StateValue(state=StateKind.NOT_SET)
+        else:
+            desired = StateValue(state=StateKind.KNOWN, value=wire_value(definition, approved.value))
+        staged = self._staged(key, definition, context)
+        if not is_start_setting(definition):
+            return SettingStates(
+                desired=desired,
+                staged=staged,
+                written=not_applicable,
+                running=not_applicable,
+                adoption=None,
+                value_source=None,
+            )
+        if definition.sensitive:
+            return SettingStates(
+                desired=hidden, staged=staged, written=hidden, running=hidden, adoption=None, value_source=None
+            )
+        return SettingStates(
+            desired=desired,
+            staged=staged,
+            written=self._written(key, definition, context),
+            running=self._running(key, definition, context),
+            adoption=context.summary.settings.get(key),
+            value_source=self._value_source(definition, context),
+        )
+
+    def _staged(self, key: str, definition: SettingDefinition, context: _Context) -> list[StagedValue]:
+        if definition.sensitive:
+            return []
+        found: list[StagedValue] = []
+        for change_set in context.change_sets:
+            if change_set.status not in OPEN_STATUSES:
+                continue
+            for item in change_set.items:
+                if item.logical_key == key:
+                    value = None if item.kind is ChangeItemKind.RESET else wire_value(definition, item.new_value)
+                    found.append(
+                        StagedValue(
+                            change_set_id=change_set.id, label=change_set.status_label, kind=item.kind, value=value
+                        )
+                    )
+        return found
+
+    @staticmethod
+    def _value_source(definition: SettingDefinition, context: _Context) -> ValueSource | None:
+        if definition.sensitive or context.stored is None:
+            return None
+        reading = context.stored.get(definition.key)
+        return None if reading is None or reading.state != "known" else reading.value_source
+
+    @staticmethod
+    def _written(key: str, definition: SettingDefinition, context: _Context) -> StateValue:
+        if context.stored is None:
+            return StateValue(state=StateKind.UNKNOWN)
+        reading = context.stored.get(key)
+        if reading is None or reading.state != "known":
+            return StateValue(state=StateKind.UNKNOWN)
+        if reading.value_source is ValueSource.NEVER_SET:
+            return StateValue(state=StateKind.NOT_SET)
+        return StateValue(state=StateKind.KNOWN, value=wire_value(definition, reading.value))
+
+    @staticmethod
+    def _running(key: str, definition: SettingDefinition, context: _Context) -> StateValue:
+        if context.running_unsupported:
+            return StateValue(state=StateKind.NOT_OBSERVABLE)
+        if context.running is None:
+            return StateValue(state=StateKind.UNKNOWN)
+        reading = context.running.get(key)
+        if reading is None or reading.state == "unknown":
+            return StateValue(state=StateKind.UNKNOWN)
+        if reading.state == "not_observable":
+            return StateValue(state=StateKind.NOT_OBSERVABLE, covers=reading.covers)
+        return StateValue(
+            state=StateKind.KNOWN,
+            value=wire_value(definition, reading.value),
+            observed_at=reading.observed_at,
+            covers=reading.covers,
+        )
+
+
+@dataclass(frozen=True)
+class _Context:
+    summary: AdoptionSummary
+    stored: dict[str, StartSettingReading] | None
+    running: dict[str, RunningSettingReading] | None
+    running_unsupported: bool
+    change_sets: list[Any]
 
 
 def _generation(key: str, record: Record) -> Generation:
