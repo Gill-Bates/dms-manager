@@ -1,0 +1,123 @@
+# Mail server settings
+
+The *Mail server settings* page changes the settings that the mail server reads only when its container starts
+(start settings). It is for administrators who stage and apply changes. The settings use the same staging, review
+and apply as every other change, see [Changes and drift](changes-and-drift.md).
+
+## Start settings
+
+The manager writes each start setting as one value file below `mailserver/managed/start/`. The mail server reads
+these files when its container starts. Nobody edits the files by hand: a file changed outside the manager is
+detected as an external change, and the apply stops without overwriting it.
+
+| Setting | Key | Default | Notes |
+| --- | --- | --- | --- |
+| Message size limit | `mail.message_size_limit` | `10240000` | Largest single message in bytes; `0` means no limit. |
+| Mailbox size limit | `mail.mailbox_size_limit` | `0` | Default mailbox size in bytes; `0` means unlimited. |
+| Greylisting | `spam.greylisting.enabled` | off | Needs the Rspamd service. |
+| Automatic spam learning | `spam.learning.auto.enabled` | off | Needs the Rspamd service. |
+| Postgrey | `services.postgrey.enabled` | off | Service switch. |
+| ClamAV | `services.clamav.enabled` | off | Service switch. |
+
+### Size limits
+
+- Enter a size as a whole number of bytes in decimal digits, up to 9223372036854775807. The manager passes the digits
+  on unchanged, so a large value is never rounded.
+- The mailbox size limit must be `0` or at least the message size limit, and then the message size limit is above `0`.
+- With IMAP active, the mailbox size limit is the default quota of every mailbox that has no quota entry of its own.
+  A mailbox with its own quota keeps it. Both limits are rounded down to whole 1000000 bytes for IMAP; a value below
+  1000000 gives `0` there.
+- A message size limit that is too small loses bounce messages. The mail server accepts no mail while the free queue
+  space is below 1.5 times the limit.
+
+### Greylisting and automatic spam learning
+
+Greylisting delays the first message of an unknown sender; the sender's mail server must try again. Automatic spam
+learning is off by default, because the mail server learns into one database shared by all mailboxes. Both are
+functions of Rspamd: the change is refused while the Rspamd service is disabled. Neither can be read back from the
+running mail server, so an applied change stays [Applied_Unverified](#adoption-states).
+
+## What the page shows
+
+Each setting shows its states separately. Nothing is derived from another state.
+
+| State | Meaning |
+| --- | --- |
+| Saved | The value you staged or applied in the manager. |
+| Written | The value in the value file. A file that is missing means the mail server default applies. |
+| Running | The value read from the running mail server. *Unknown* if the measurement failed, *Not observable* if the mail server cannot show the value. |
+
+The origin of the written value is one of these (`value_source` in the API):
+
+| Value source | Meaning |
+| --- | --- |
+| `never_set` | No value file exists. The mail server uses its own default. |
+| `explicit_default` | A value file exists and holds the default value. |
+| `user_override` | A value file holds a value that differs from the default. |
+| `profile_fixed` | The setup wizard or the function profile set the value; it cannot be changed here. |
+
+A missing value file is never shown as the default value.
+
+## Make a change take effect
+
+1. Stage the change, review it and apply it on the *Changes* page. The review lists the part *Start settings* and
+   expects an interruption of the mail services.
+2. After the apply has finished, recreate the mail server container. Run this command in the `docker/` directory of
+   the project:
+
+    ```bash
+    docker compose up -d --force-recreate mailserver
+    ```
+
+!!! warning "`docker compose restart` is not enough"
+    A restart keeps the container and its environment, so the mail server keeps the old values. Only recreating the
+    container makes it read the value files again.
+
+The manager has no Docker access and never recreates the mail server. It also does not claim that you did. Until the
+running mail server shows the written value, the setting stays *Recreate_Pending*, or *Applied_Unverified* where the
+value cannot be observed. `POST /api/v1/mail-server/adoption/report-recreated` records that you recreated the
+container, as *reported by the operator, not proven*. It changes no state.
+
+### Adoption states
+
+| State | Meaning |
+| --- | --- |
+| Recreate_Pending | The value is written and the running mail server does not show it yet. Run the command above. |
+| Effective | A measurement that started after the write shows the written value. It proves only what the page names as covered, for example the largest message the SMTP service announces. |
+| Applied_Unverified | The value is written and verified, but the mail server shows no value for this setting. The page shows *adoption not confirmed* and the time of the write. Run the command after that time. The manager can neither confirm nor refute the adoption, so the value is never marked as effective. |
+
+Of the settings above, only the message size limit has a running value. All others stay *Applied_Unverified*, and so
+does a message size limit of `0`, because the mail server then announces no number.
+
+### While the manager is writing
+
+The command appears only after the write has finished and was verified. While the manager writes, the page shows no
+command and the API reports `writing: true`. Do not recreate the mail server in this time. The manager cannot detect
+a recreation during the write. The time shown for the write is the time it finished, never its start, so a recreation
+that began earlier is not counted.
+
+## Reset to the default
+
+*Reset to DMS default* stages the removal of the value file. After the apply, the written state is *file missing*
+(`never_set`), and the mail server default applies once the container is recreated. A reset is possible only for a
+setting that has a stored value and is not fixed by the setup. Staging through the API sends `reset_to_default` for
+the key.
+
+## Services you cannot change
+
+The page lists only settings you can change. These service switches are not offered:
+
+| Service | Reason |
+| --- | --- |
+| Rspamd, OpenDMARC, SPF policy, Amavis, SpamAssassin | Fixed by the setup. The function profile of the mail server does not change here. |
+| IMAP | Fixed. The quota query and the health check use it. |
+| OpenDKIM and the DKIM signing engine | Unsupported. The manager does not manage OpenDKIM keys. |
+| POP3, ManageSieve | Unsupported. Compose does not publish their ports. |
+| Fail2ban | Unsupported. Compose does not grant the container right it needs. |
+| Fetchmail, Getmail | Unsupported. The manager does not manage their configuration files. |
+
+Host name, mail domain, postmaster and TLS are fixed by the wizard, see [First start](../first-start.md).
+
+## Debug log
+
+For the manager log lines and the log level, see [Troubleshooting](../troubleshooting.md#read-the-manager-log).

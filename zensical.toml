@@ -25,6 +25,7 @@ nav = [
   ] },
   { "Features" = [
       { "Changes and drift" = "features/changes-and-drift.md" },
+      { "Mail server settings" = "features/mail-server-settings.md" },
       { "Domains, mailboxes and aliases" = "features/mail-objects.md" },
       { "Anti-Spam and logs" = "features/antispam-logs.md" },
       { "IP geolocation" = "features/ip-geolocation.md" },

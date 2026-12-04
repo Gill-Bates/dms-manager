@@ -36,6 +36,8 @@ SERVICE_NAMES: dict[str, str] = {
 
 _LABELS = {
     **{key: label for key, label, _ in ANTISPAM_SETTINGS},
+    "mail.message_size_limit": "Message size limit (bytes)",
+    "mail.mailbox_size_limit": "Mailbox size limit (bytes)",
     "dkim.signing.engine": "DKIM signing engine",
     "metrics.retention.raw_days": "Raw metrics retention (days)",
     "metrics.retention.aggregate_days": "Aggregated metrics retention (days)",

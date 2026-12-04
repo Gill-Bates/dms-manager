@@ -354,6 +354,7 @@ function check_ss06() {
     dms_recreate || { record SS-06 failed "mail server did not return after the recreate"; return; }
     local detail="" ok=1 key states
     for key in spam.greylisting.enabled spam.learning.auto.enabled; do
+        wait_adoption "$key" applied_unverified
         states="$(api states "$key")"
         detail+="$key: written $(field written "$states"), adoption $(field adoption "$states"), note [$(field adoption_note "$states")]; "
         [[ "$(field written "$states")" == known:True && "$(field adoption "$states")" == applied_unverified &&

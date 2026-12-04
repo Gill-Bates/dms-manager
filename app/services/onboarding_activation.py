@@ -28,7 +28,7 @@ from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import AuditEvent, DesiredStateRepository, SettingsRepository, utc_now
 from app.services.dms_start_writer import DmsStartWriter, StartPlan, StartWriteError, WriterDirectories
 from app.services.onboarding import OnboardingError, OnboardingStep
-from app.services.onboarding_progress import ActivationProgress, build_progress, ready_for_login
+from app.services.onboarding_progress import ActivationProgress, build_progress, ready_for_login, record_checks
 from app.services.onboarding_tls import TlsMode
 from app.services.onboarding_verification import (
     OBSERVABLE_VARIABLES,
@@ -565,7 +565,7 @@ class ActivationService:
             and record.get("state") != ActivationState.VERIFIED.value
             and not record.get("login_proven")
             and not in_memory
-            and ready_for_login(_record_checks(record))
+            and ready_for_login(record_checks(record))
         )
 
     def _measure(self, record: dict[str, Any]) -> dict[str, Any]:
@@ -769,7 +769,7 @@ class ActivationService:
             mismatches=tuple(record.get("mismatches", [])),
             unknown=tuple(record.get("unknown", [])),
             message=record.get("reason", ""),
-            checks=_record_checks(record),
+            checks=record_checks(record),
             hostname=record.get("hostname"),
             mail_domain=record.get("mail_domain"),
             tls_trusted=record.get("tls_trusted"),
@@ -821,12 +821,6 @@ def _login_outcome(evaluation: _Evaluation) -> LoginOutcome:
     if CheckName.AUTH_REJECTED.value in failed:
         return LoginOutcome.REJECTION_FAILED
     return LoginOutcome.LOGIN_ACCEPTED if record["login_proven"] else LoginOutcome.NOT_MEASURED
-
-
-def _record_checks(record: Mapping[str, Any]) -> tuple[Check, ...]:
-    return tuple(
-        Check(CheckName(item["name"]), CheckResult(item["result"]), item["detail"]) for item in record.get("checks", [])
-    )
 
 
 def _probe_interval(window: float, attempt: int) -> float:

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "dms_version": "17.0.0",
   "image": "ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2",
-  "finished_at": "2026-12-04T16:12:40+00:00",
+  "finished_at": "2026-12-04T19:49:23+00:00",
   "checks": [
     {
       "id": "SS-01",
@@ -32,7 +32,7 @@
     {
       "id": "SS-06",
       "status": "failed",
-      "detail": "apply failed: ready=false;preflight={\"apply_classes\": [\"mail_server_recreate\"], \"findings\": [{\"code\": \"dependency_violated\", \"detail\": {}, \"keys\": [\"spam.greylisting.enabled\", \"services.rspamd.enabled\"], \"message\": \"spam.greylisting.enabled requires services.rspamd.enabled: greylisting is a function of Rspamd\"}, {\"code\": \"dependency_violated\", \"detail\": {}, \"keys\": [\"spam.learning.auto.enabled\", \"services.rspam"
+      "detail": "spam.greylisting.enabled: written known:True, adoption recreate_pending, note [the running mail server does not show the written value yet]; spam.learning.auto.enabled: written known:True, adoption recreate_pending, note [the running mail server does not show the written value yet]; "
     },
     {
       "id": "SS-07",
@@ -47,12 +47,17 @@
     {
       "id": "SS-09",
       "status": "passed",
-      "detail": "started; message_size_limit = 0;mailbox_size_limit = 0;virtual_mailbox_limit = 0; EHLO 587 SIZE lines [250-SIZE]"
+      "detail": "started; all three effective size limits are 0; EHLO 587 advertises SIZE without a limit"
     },
     {
       "id": "SS-10",
       "status": "passed",
-      "detail": "6 coupled batches, 2070 stable samples, no invalid pair seen [10240000/20480000 x1701|10240000/104857600 x3|52428800/104857600 x366]; DMS reads 10240000/20480000 (sampling, not exhaustive)"
+      "detail": "6 coupled batches, 1577 stable samples, no invalid pair seen [10240000/20480000 x1394|10240000/104857600 x2|52428800/104857600 x181]; DMS reads 10240000/20480000 (sampling, not exhaustive)"
+    },
+    {
+      "id": "SS-16",
+      "status": "passed",
+      "detail": "services.clamav.enabled=true: start value 1, written known:True, adoption applied_unverified, supervisor clamav RUNNING, processes 1; services.postgrey.enabled=true: start value 1, written known:True, adoption applied_unverified, supervisor postgrey RUNNING, processes 1; postgrey policy service in the Postfix restrictions: 1, rspamd RUNNING; services.fail2ban.enabled refused: error=ApiError: POST /change-sets/22/changes answered 422: {\"code\":\"unsupported_setting\",\"message\":\"services.fail2ban.enabled: Compose does not grant the container right this service needs (decision E3).\",\"correlation_id\":\"fd8da1c59a254567b978d044729fea10\"};"
     }
   ]
 }

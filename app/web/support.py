@@ -87,6 +87,7 @@ NAVIGATION: tuple[tuple[str, str, str, str, str, bool], ...] = (
     ("changes", "", "Changes", "/ui/changes", "layers", False),
     ("system", "System", "System", "/ui/system", "monitor_heart", False),
     ("services", "", "Services (Preview)", "/ui/system/services", "dns", True),
+    ("mail-server", "", "Mail server settings", "/ui/system/mail-server", "tune", True),
     ("administration", "", "Administration", "/ui/administration", "admin_panel_settings", False),
 )
 
@@ -220,7 +221,7 @@ def pending_count(ctx: WebContext) -> int | None:
 def _visible(key: str, access: Access) -> bool:
     if key == "administration":
         return access.users or access.api_keys or access.settings or access.audit
-    if key in {"system", "services"}:
+    if key in {"system", "services", "mail-server"}:
         return access.view
     return True
 

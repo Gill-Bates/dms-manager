@@ -8,6 +8,9 @@ Before 1.0 the manager has no database upgrade. It creates a new database from t
 start on a non-empty database with a different schema, without changing it. The startup message then points to this
 page.
 
+The manager never deletes or moves the database itself. Supported upgrades of the database come with the 1.x line.
+Until then, discard the development database and start with an empty one.
+
 If you upgrade from an earlier version:
 
 1. Stop the stack and move the old manager database out of the way (a copy is enough for reference).

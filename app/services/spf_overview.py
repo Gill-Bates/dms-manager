@@ -18,7 +18,11 @@ from app.services.diagnostics import CheckStatus
 from app.services.dns_record_state import RecordState, bounded, lookup_failure, pending
 from app.services.dns_status import DnsDomainStatus, parse_spf, spf_warnings
 
-DEFAULT_SETTINGS = {"use_mx": True, "includes": [], "addresses": [], "policy": "~all"}
+
+def default_settings() -> dict[str, object]:
+    return {"use_mx": True, "includes": [], "addresses": [], "policy": "~all"}
+
+
 _CORRECT = "A single, well-formed SPF record is published."
 
 
@@ -30,7 +34,7 @@ class SpfOverview:
     reason: str
     published: str | None = None
     # Builder settings: those of the published record where the builder can express it, else the defaults.
-    settings: dict[str, object] = field(default_factory=lambda: dict(DEFAULT_SETTINGS))
+    settings: dict[str, object] = field(default_factory=default_settings)
     settings_from_published: bool = False
     notes: tuple[str, ...] = ()
 
@@ -65,7 +69,7 @@ def build_spf_overview(domain: str, status: DnsDomainStatus | None, *, waiting: 
             state=state,
             reason=reason,
             published=bounded(published),
-            settings=parsed or dict(DEFAULT_SETTINGS),
+            settings=parsed or default_settings(),
             settings_from_published=parsed is not None,
             notes=tuple(warning.text for warning in spf_warnings(item)),
         )

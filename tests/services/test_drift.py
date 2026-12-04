@@ -669,6 +669,31 @@ def test_keep_drift_waits_for_a_running_check_without_holding_the_database() -> 
     assert not keep.is_alive()
 
 
+def test_a_blocked_dms_read_of_keep_drift_does_not_hold_the_write_transaction() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = EXTERNAL_QUOTA
+    adapter.gate = "list-mailboxes"
+    keep = threading.Thread(target=lambda: prepared.drift.keep_drift(ADMIN, QUOTA_ANNA, "hosting team"), daemon=True)
+
+    def write() -> None:
+        with prepared.database.transaction():
+            pass
+
+    probe = threading.Thread(target=write, daemon=True)
+    keep.start()
+    assert adapter.entered.wait(10)
+    probe.start()
+    probe.join(2)
+    write_completed = not probe.is_alive()
+    adapter.release.set()
+    keep.join(10)
+
+    assert write_completed, "a blocked DMS read keeps the write transaction open"
+    assert not keep.is_alive()
+
+
 def test_an_apply_through_the_engine_refuses_when_nothing_is_initialized_even_with_a_forged_confirmation(
     world: World,
 ) -> None:

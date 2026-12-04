@@ -1,0 +1,104 @@
+{% import "components/ui.html" as ui %}
+{% macro shown_value(item) %}
+  {%- if item.kind in ["known", "not_set"] %}{{ item.text|e }}
+  {%- else %}{{ ui.status_badge("unknown") }}{% if item.note %} <small class="text-muted">{{ item.note|e }}</small>{% endif %}{% endif -%}
+{% endmacro %}
+<div id="view-body" class="view-body" data-mail-server-settings>
+  {{ ui.page_heading("System → Mail server settings", "Start settings of the mail server, grouped by topic.") }}
+  <p class="text-muted">Saved is the approved value of the manager. Written is the value stored for the next start of the mail server. Running is what the mail server shows now. They are separate statements: a changed value takes effect only after you recreate the mail server, which this page never does. Unknown means the state could not be read.</p>
+  {% if problem %}
+  {{ ui.problem_panel("Mail server settings", problem) }}
+  {% else %}
+  {% if writing %}
+  <section class="panel" id="write-running" aria-labelledby="write-running-title" data-writing="true">
+    <h2 id="write-running-title">{{ ui.status_badge("applying") }} A write is running</h2>
+    <p>The mail server settings are being written. Do not recreate the mail server now. The recreate step is offered after the write is verified.</p>
+  </section>
+  {% elif step %}
+  <section class="panel" id="operator-step" aria-labelledby="operator-step-title" data-operator-step="{{ step.kind|e }}">
+    <h2 id="operator-step-title">{{ ui.status_badge("action_required") }} Recreate the mail server</h2>
+    <p>You recreate the mail server yourself; the manager does not. A restart is not enough to apply start settings.</p>
+    <dl class="key-value">
+      <dt>Working directory</dt><dd><code class="u-mono" data-working-directory>{{ step.working_directory|e }}</code></dd>
+      <dt>Command</dt><dd><code class="u-mono" data-recreate-command>{{ step.command|e }}</code></dd>
+    </dl>
+    <p class="text-muted" data-operator-note>{{ step.note|e }}</p>
+    {% if access.apply %}
+    {% call ui.hx_form(base_url ~ "/report-recreated", "Report that you recreated the mail server", "report-recreated-form") %}
+      <p class="text-muted">The report is logged as reported by the operator, not proven. It changes no state: a setting is Effective only when the running mail server shows its value.</p>
+      <div class="button-row">{{ ui.button("I recreated the mail server", kind="default", type="submit", icon="check") }}</div>
+    {% endcall %}
+    {% endif %}
+  </section>
+  {% endif %}
+  {% if reported %}
+  <p id="reported-recreate" class="text-muted" data-reported-recreate>Reported by {{ reported.actor|e }} at {{ reported.reported_at|local_time }}: {{ reported.note|e }}.</p>
+  {% endif %}
+
+  {% if not groups %}
+  <div class="empty-state" id="no-settings">No mail server settings can be shown.</div>
+  {% endif %}
+  {% for group in groups %}
+  <section aria-labelledby="group-{{ group.id|e }}-title" data-setting-group="{{ group.id|e }}">
+    <h2 id="group-{{ group.id|e }}-title">{{ group.title|e }}</h2>
+    {% for row in group.rows %}
+    {% set dom = row.dom_id %}
+    <section class="panel" id="setting-{{ dom|e }}" aria-labelledby="{{ dom|e }}-title" data-setting-key="{{ row.key|e }}" data-setting-type="{{ row.setting.type.value|e }}">
+      <h3 id="{{ dom|e }}-title">{{ row.label|e }}{% if row.staged %} {{ ui.status_badge("staged") }}{% endif %}</h3>
+      <p class="text-muted">{{ row.setting.description|e }}</p>
+      <dl class="key-value">
+        <dt>Default</dt><dd data-state-of="default">{{ row.default_text|e }}</dd>
+        <dt>Saved</dt><dd data-state-of="saved" data-state="{{ row.saved.kind|e }}">{{ shown_value(row.saved) }}</dd>
+        <dt>Written</dt><dd data-state-of="written" data-state="{{ row.written.kind|e }}">{{ shown_value(row.written) }}</dd>
+        <dt>Running</dt><dd data-state-of="running" data-state="{{ row.running.kind|e }}">{{ shown_value(row.running) }}</dd>
+        <dt>Value source</dt><dd data-state-of="source">{% if row.source_text %}{{ row.source_text|e }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</dd>
+        <dt>Adoption</dt>
+        <dd data-state-of="adoption"{% if row.setting.states.adoption %} data-adoption="{{ row.setting.states.adoption.state.value|e }}"{% endif %}>
+          {% if row.adoption_text %}
+          {{ ui.status_badge(row.adoption_badge) }} <strong>{{ row.adoption_text|e }}</strong>
+          {% set view = row.setting.states.adoption %}
+          <br><small class="text-muted">{{ view.note|e }}.</small>
+          {% if view.state.value == "applied_unverified" %}
+          <br><small class="text-muted" data-unverified-hint>Written at {{ view.written_at|local_time }}. Run the recreate command after this time. The manager cannot confirm the adoption and does not show the value as effective.</small>
+          {% elif view.state.value == "recreate_pending" %}
+          <br><small class="text-muted">Written at {{ view.written_at|local_time }}. The mail server shows the new value only after you recreate it.</small>
+          {% endif %}
+          {% else %}No write recorded{% endif %}
+        </dd>
+        {% if row.staged %}
+        <dt>Staged</dt><dd data-state-of="staged">{% for text in row.staged %}{{ text|e }}{% if not loop.last %}, {% endif %}{% endfor %} <a href="/ui/changes">Review under Changes</a></dd>
+        {% endif %}
+      </dl>
+      {% if row.blocked %}
+      <p id="{{ dom|e }}-blocked" data-blocked>{{ ui.status_badge("unsupported") }} {{ row.blocked|e }}</p>
+      {% elif not access.stage %}
+      <p class="text-muted" data-readonly>Your role cannot change settings.</p>
+      {% elif row.staged %}
+      <p class="text-muted" data-already-staged>A change is already staged. Discard or apply it before you stage another one.</p>
+      {% endif %}
+      {% if row.can_set %}
+      {% call ui.hx_form(base_url ~ "/stage", "Change " ~ row.label, "stage-" ~ dom, data_stage_form=row.key) %}
+        <input type="hidden" name="key" value="{{ row.key|e }}">
+        {% set type = row.setting.type.value %}
+        {% if type == "boolean" %}
+        {{ ui.binary_switch("Enable " ~ row.label, "value", checked=(row.control_value == true), id_prefix=dom, hint=row.range_hint or none) }}
+        {% elif type == "enum" %}
+        {{ ui.select_field(row.label, "value", [(v, v) for v in row.setting.allowed_values], value=row.control_value, id_prefix=dom) }}
+        {% else %}
+        {{ ui.field(row.label, "value", value=row.control_value, hint=row.range_hint or none, required=True, id_prefix=dom, autocomplete="off", spellcheck="false", **({"inputmode": "numeric", "pattern": "[0-9]+", "enterkeyhint": "done"} if type == "integer" else {})) }}
+        {% endif %}
+        <div class="button-row">{{ ui.stage_button(kind="default") }}</div>
+      {% endcall %}
+      {% endif %}
+      {% if row.can_reset %}
+      {% call ui.hx_form(base_url ~ "/reset", "Reset " ~ row.label ~ " to the DMS default", "reset-" ~ dom) %}
+        <input type="hidden" name="key" value="{{ row.key|e }}">
+        <div class="button-row">{{ ui.button("Reset to DMS default", kind="default", type="submit", icon="restart_alt") }}</div>
+      {% endcall %}
+      {% endif %}
+    </section>
+    {% endfor %}
+  </section>
+  {% endfor %}
+  {% endif %}
+</div>

@@ -5,11 +5,12 @@ The *Anti-Spam* page shows the Rspamd statistics and stages the spam settings.
 | --- | --- |
 | `spam.greylisting.enabled` | Greylisting of unknown senders by the spam filter. |
 | `spam.learning.auto.enabled` | Automatic spam learning. Off initially, because the mail server learns into one database shared by all mailboxes. |
-| `dkim.signing.engine` | The component that signs outgoing mail with DKIM: OpenDKIM or Rspamd. The chosen engine needs its service enabled. |
-| `services.<name>.enabled` | Desired state of a mail server service. |
-These settings need a restart of the mail server container; see
-[Settings that need a restart](changes-and-drift.md#settings-that-need-a-restart). A setting that depends on another
-one, such as DKIM signing with Rspamd, is refused until its service is enabled. The spam statistics need the Rspamd
+
+Both are start settings: you recreate the mail server container after the apply with
+`docker compose up -d --force-recreate mailserver` in the `docker/` directory. A restart is not enough. See
+[Mail server settings](mail-server-settings.md) and [Settings that need a restart](changes-and-drift.md#settings-that-need-a-restart).
+Both need the Rspamd service and are refused while it is disabled. The service switches and the DKIM signing engine are
+not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
 Training a message as spam or ham and filter rules are not supported: the API answers HTTP 501 `not_supported`.
 ## Logs
@@ -33,6 +34,6 @@ log directory described in [Mail log access](dashboard-metrics.md#mail-log-acces
   reader gets a short summary at most every 15 seconds.
 - Reading the log requires the permission to view logs and the Operator role of the adapter, as for the API.
 - A missing or unreadable log source is shown as *Unavailable* or *Unreadable*, never as an empty list.
-## Services (Preview)
-*System → Services (Preview)* is a concept preview of a service overview. Use the dashboard and
-`GET /api/v1/services` for the service states.
+## Services
+*System → Services* shows the services of the mail server with their observed state. A service switch that can be
+changed is a start setting and follows the recreate step described in [Mail server settings](mail-server-settings.md).

@@ -73,9 +73,11 @@ class IpEnrichment:
             open_ = not self._closed
             if open_:
                 self._in_flight += 1
-                if self._updater is None and any(is_global for _, is_global in addresses.values()):
-                    self._updater = self._databases.start_auto_update(initial_delay=0)
         try:
+            if open_ and any(is_global for _, is_global in addresses.values()):
+                with self._lock:
+                    if self._updater is None and not self._closed:
+                        self._updater = self._databases.start_auto_update(initial_delay=0)
             return {
                 literal: {**self._databases.lookup(address), "global": True}
                 if is_global and open_

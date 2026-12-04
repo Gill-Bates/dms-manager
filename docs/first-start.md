@@ -6,7 +6,7 @@ no variable to set and no confirmation to tick.
 
 ## Start the stack
 
-Start the stack from the `docker/` directory. The Compose file uses the image `docker.cirrio.de/dms-manager:0.2.0`; to
+Start the stack from the `docker/` directory. The Compose file uses the image `docker.cirrio.de/dms-manager:latest`; to
 build it yourself, see [Build the image](#build-the-image).
 
 ```bash
@@ -34,8 +34,8 @@ come with the released manager and are fixed in the Compose file; you never ente
 !!! note "The mail server shows as restarting until the wizard is done"
     `docker compose ps` lists `mailserver` as restarting, and `docker compose logs mailserver` shows it stopping at
     start. That is expected. Docker restarts the container with a growing delay, up to about one minute. Once the
-    wizard has written its files, the next restart picks them up and the mail server runs. Nothing needs to be
-    started by hand.
+    wizard has written its files, the next automatic restart picks them up and the mail server runs. Run no command
+    other than `docker compose up -d` for this.
 
 !!! danger "Keep the keys"
     Export the recovery package in the wizard (below) or copy `manager/secrets/backup-key` to a place apart from the
@@ -48,7 +48,7 @@ libraries listed in `uv.lock`. Build from the repository root and tag the image 
 
 ```bash
 RELEASE_TOKEN='<your-token>' docker build -f docker/Dockerfile --secret id=release_token,env=RELEASE_TOKEN \
-  -t docker.cirrio.de/dms-manager:0.2.0 .
+  -t docker.cirrio.de/dms-manager:latest .
 ```
 
 ## Initial administrator
@@ -89,8 +89,8 @@ another one can take it over after the 30-minute lease ran out, or at once with 
    production ready.
 3. Mail server baseline: a read-only step. The manager applies a secure, minimal configuration for the DMS version of
    the release: SMTP, IMAP, TLS and Rspamd spam protection are enabled; optional services (ManageSieve, greylisting,
-   automatic spam learning, ClamAV, POP3 and the others) stay disabled. You enable optional features later in
-   Settings; nothing needs your acknowledgement here.
+   automatic spam learning, ClamAV, POP3 and the others) stay disabled. You change them later on the
+   [Mail server settings](features/mail-server-settings.md) page; nothing needs your acknowledgement here.
 4. Recovery package: export the backup key and the recovery data and store the file outside the server. *Continue*
    becomes available only after the export.
 5. Summary: review, warnings and effects. The one primary action is *Set up and start the mail server*.
@@ -113,8 +113,10 @@ these files, and Git never contains them:
 - For `self-signed`, the certificate and key in `mailserver/certs`.
 - The quota master account (see [Quota master account](#quota-master-account)).
 
-DMS reads these files when its container starts. The manager has no Docker socket and does not restart anything: the
-restart policy of the mail server does.
+DMS reads these files when its container starts. The manager has no Docker socket and does not restart anything: during
+the first start, the restart policy of the mail server does. A later change of a start setting needs the container to
+be recreated by you, see [Mail server settings](features/mail-server-settings.md#make-a-change-take-effect); a plain
+restart does not apply it.
 
 ### Verification
 
@@ -145,8 +147,8 @@ page cannot read the status, it says so instead of showing an endless spinner. T
     it needs a publicly trusted certificate and published DNS records. TLS trust is the result of the certificate
     check made during the setup; a self-signed or externally managed certificate is never counted as trusted.
     After the setup the manager looks up the MX, SPF, DKIM and DMARC records of the mail domain in the background
-    and caches the answer. The dashboard counts DNS as passed only when all four are correct, names the missing or
-    deviating record otherwise, and keeps it open while a lookup is pending, failed or timed out. Publish the
+    and caches the answer. DNS counts as passed only when all four are correct; a missing or deviating record, and a lookup that is
+    pending, failed or timed out, keep it open. Publish the
     records, then run the DNS check on the Domains page to refresh the result. The reverse DNS (PTR) record is not
     checked. The Docker healthcheck only says that a process answers.
 
@@ -283,8 +285,10 @@ container start.
 
 ## Readiness in the GUI
 
-The dashboard shows the operating state (*Setup required*, *Not yet production ready* and so on) with the failed and
-the unknown facts. It never derives readiness from the Docker healthcheck.
+The *System status* card on the dashboard shows the operating state (for example *Setup required*, *Verification
+pending* or *Healthy*) with its next action and the failed and unknown facts, see
+[Dashboard metrics](features/dashboard-metrics.md#system-status). The dashboard shows no separate production banner. It
+never derives readiness from the Docker healthcheck.
 
 ## Known limitations
 
