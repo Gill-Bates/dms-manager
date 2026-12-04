@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.apply.model import PlanStep, Verification
-from app.services.actual_state import ActualStateReader
+from app.services.actual_state import SOURCE_WRITTEN, ActualStateReader, Observed
 
 type CredentialCheck = Callable[[str, str], bool | None]
 type SecretLookup = Callable[[str], str | None]
@@ -46,6 +46,22 @@ def values_equal(expected: Any, actual: Any) -> bool:
     return bool(expected == actual)
 
 
+def matches_expected(expected: Any, observed: Observed) -> bool:
+    """Whether an observed value equals a plan step's ``expected`` entry; the one place that knows both shapes.
+
+    A start setting is read from its value file (``SOURCE_WRITTEN``): its ``expected`` is the Written_State
+    ``{"present": True, "value": v}`` or ``{"present": False}`` after a reset, and ``Observed`` keeps the scalar
+    ``value`` with ``present`` as a separate field. Every other setting compares the scalar value.
+    """
+    if observed.source != SOURCE_WRITTEN:
+        return values_equal(expected, observed.value)
+    if not isinstance(expected, dict) or not isinstance(expected.get("present"), bool):
+        return False
+    if not expected["present"]:
+        return not observed.present
+    return observed.present and "value" in expected and values_equal(expected["value"], observed.value)
+
+
 def verify_step(
     step: PlanStep,
     reader: ActualStateReader,
@@ -64,7 +80,7 @@ def verify_step(
             if not value.known:
                 verdicts.append(Verification.NOT_OBSERVABLE)
                 notes.append(f"{key}: not observable")
-            elif values_equal(expected, value.value):
+            elif matches_expected(expected, value):
                 verdicts.append(Verification.VERIFIED)
             else:
                 verdicts.append(Verification.MISMATCH)

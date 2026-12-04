@@ -163,12 +163,29 @@ class ApplyConfirmation(ModelBase):
     risk_acknowledged: bool = False
 
 
+class WriteEffect(ModelBase):
+    """What a failed start-settings write left on the volume per Logical_Key, as the adapter read it back."""
+
+    state: str
+    written: list[str] = Field(default_factory=list)
+    removed: list[str] = Field(default_factory=list)
+    rolled_back: list[str] = Field(default_factory=list)
+    residual: list[str] = Field(default_factory=list)
+    unclear: list[str] = Field(default_factory=list)
+
+    @property
+    def affected_keys(self) -> list[str]:
+        """The keys whose stored value may differ from before the run: still changed, or not provably restored."""
+        return sorted({*self.residual, *self.unclear})
+
+
 class StepOutcome(ModelBase):
     index: int
     operation: str
     status: str
     verification: Verification = Verification.NOT_RUN
     message: str = ""
+    effect: WriteEffect | None = None
 
 
 class ApplyOutcome(ModelBase):
@@ -181,6 +198,7 @@ class ApplyOutcome(ModelBase):
     message: str = ""
     run_id: int | None = None
     deployment_export: DeploymentExport | None = None
+    affected_keys: list[str] = Field(default_factory=list)
 
 
 class ApplyHistory(ModelBase):

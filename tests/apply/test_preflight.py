@@ -272,6 +272,16 @@ def test_a_reset_leaves_the_constraint_to_the_registry_default() -> None:
     assert CODE_CONSTRAINT not in result.codes()
 
 
+@pytest.mark.parametrize("key", [MESSAGE_LIMIT, "spam.greylisting.enabled"])
+def test_a_reset_carries_no_value_and_is_not_rejected_as_an_invalid_one(key: str) -> None:
+    reset = {**item(key, None), "kind": "reset"}
+
+    result = run_preflight([reset], context())
+
+    assert result.ok, result.findings
+    assert CODE_INVALID_VALUE not in result.codes()
+
+
 def test_start_settings_that_depend_on_each_other_stay_blocked_until_ss_10_passed() -> None:
     pair = [item(MESSAGE_LIMIT, 20_000_000), item(MAILBOX_LIMIT, 30_000_000)]
 

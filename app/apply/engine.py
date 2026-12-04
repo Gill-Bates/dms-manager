@@ -48,7 +48,13 @@ from app.adapters.base import (
     sanitize_message,
 )
 from app.adapters.capability_detector import VERSION_UNKNOWN_TEXT, CapabilityDetector, DetectionResult
-from app.adapters.contract import OPERATION_EXPORT_DEPLOYMENT, OperationStatus, Role
+from app.adapters.contract import (
+    OPERATION_EXPORT_DEPLOYMENT,
+    OPERATION_WRITE_START_SETTINGS,
+    OperationStatus,
+    Role,
+    StartWriteResult,
+)
 from app.apply.deployment_export import (
     DEFAULT_COMPOSE_SERVICE,
     SOURCE_STAGED,
@@ -85,6 +91,7 @@ from app.apply.model import (
     StepOutcome,
     Verification,
     VerificationReport,
+    WriteEffect,
 )
 from app.apply.plan import PlanInputs, build_plan
 from app.apply.preflight import (
@@ -94,7 +101,7 @@ from app.apply.preflight import (
     run_preflight,
     start_preparer,
 )
-from app.apply.verify import CredentialCheck, LoginVerification, values_equal, verify_step
+from app.apply.verify import CredentialCheck, LoginVerification, matches_expected, values_equal, verify_step
 from app.config.volume import ABSENT_HASH
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import (
@@ -106,9 +113,11 @@ from app.db.sqlite.repositories import (
     DeploymentExportRepository,
     DesiredStateRepository,
     ExecutionJournalRepository,
+    GenerationTarget,
     JournalEntry,
     Record,
     SettingsRepository,
+    StartGenerationRepository,
     utc_now,
 )
 from app.services.actual_state import (
@@ -163,6 +172,10 @@ CONFLICT_UNKNOWN_ACTUAL = "unknown_actual_state"
 DEFAULT_EXTERNAL_WAIT = timedelta(hours=24)
 DEFAULT_HANDLER_END_WAIT = 60.0
 MAX_HANDLER_END_WAIT = 3600.0
+START_WRITE_RECOVERY = (
+    "the stored values of {keys} may differ from before; stage them again, set a value or reset it, and apply "
+    "again, and do not recreate the mail server before that apply is verified"
+)
 _STORE_ERRORS = (AuditWriteError, sqlite3.Error)
 _RUNNING_STATES = {STATUS_APPLYING}
 _REVERIFIABLE = {STATUS_PARTIAL, STATUS_FAILED, STATUS_SUCCEEDED}
@@ -240,6 +253,8 @@ class _Run:
     interrupted: str | None = None
     export_reference: str | None = None
     in_doubt: str | None = None
+    # When the start-settings write was verified; it is the completion time of the generation, never its start.
+    written_at: datetime | None = None
 
 
 class ApplyEngine:
@@ -262,6 +277,7 @@ class ApplyEngine:
         self._journal = ExecutionJournalRepository(dependencies.database, clock)
         self._snapshots = ConfigSnapshotRepository(dependencies.database, clock)
         self._runs = ApplyRunRepository(dependencies.database, clock)
+        self._generations = StartGenerationRepository(dependencies.database, clock)
         self._exports = DeploymentExportRepository(dependencies.database, clock)
         self._stop = threading.Event()
         self._active = 0
@@ -824,15 +840,26 @@ class ApplyEngine:
         except _STORE_ERRORS as error:
             message = "the result of the operation could not be recorded"
             done = StepOutcome(
-                index=step.index, operation=step.operation, status=STEP_DONE if executed else STEP_FAILED
+                index=step.index,
+                operation=step.operation,
+                status=STEP_DONE if executed else STEP_FAILED,
+                effect=None if executed else self._write_effect(data),
             )
             raise JournalWriteError(message, done) from error
         if not executed:
-            return StepOutcome(index=step.index, operation=step.operation, status=STEP_FAILED, message=detail)
+            return StepOutcome(
+                index=step.index,
+                operation=step.operation,
+                status=STEP_FAILED,
+                message=detail,
+                effect=self._write_effect(data),
+            )
         if step.operation == OPERATION_EXPORT_DEPLOYMENT:
             run.export_reference = data.reference
             return StepOutcome(index=step.index, operation=step.operation, status=STEP_DONE)
         verification, text = self._verify(step, items)
+        if verification is Verification.VERIFIED and step.operation == OPERATION_WRITE_START_SETTINGS:
+            run.written_at = self._clock()
         outcome = StepOutcome(
             index=step.index,
             operation=step.operation,
@@ -871,7 +898,14 @@ class ApplyEngine:
             return True, "", result.data, False
         code = result.functional_error or result.technical_error or result.status.value
         detail = sanitize_message(f"{code}: {result.message}", secrets)
-        return False, detail, None, result.status is OperationStatus.TIMED_OUT
+        return False, detail, result.data, result.status is OperationStatus.TIMED_OUT
+
+    @staticmethod
+    def _write_effect(data: Any) -> WriteEffect | None:
+        """The typed state a failed start-settings write carried; nothing else is taken from a failed result."""
+        if not isinstance(data, StartWriteResult):
+            return None
+        return WriteEffect(**data.model_dump(mode="json"))
 
     @staticmethod
     def _secret_for(items: dict[str, Record], address: str) -> str | None:
@@ -893,6 +927,9 @@ class ApplyEngine:
         """All steps verified: exactly one new Desired_State_Snapshot and "succeeded" (Requirement 43.13)."""
         record = assessment.record
         change_set_id = int(record["id"])
+        generations = self._generations_of(run)
+        if generations is None:
+            return self._emergency(change_set_id, run, "the time of the verified write is missing")
         try:
             with self._db.transaction():
                 latest = self._desired.latest()
@@ -903,6 +940,8 @@ class ApplyEngine:
                     base_revision=record["base_revision"],
                     change_set_id=change_set_id,
                 )
+                for key, written_at, target in generations:
+                    self._generations.add(change_set_id, key, written_at, target)
                 settings = SettingsRepository(self._db)
                 for item in assessment.items:
                     if item["logical_key"] in MANAGER_INTERNAL_KEYS:
@@ -930,6 +969,40 @@ class ApplyEngine:
             message="all changes verified",
             run_id=run.run_id,
         )
+
+    def _generations_of(self, run: _Run) -> list[tuple[str, datetime, GenerationTarget]] | None:
+        """The generations T5 stores: the verified Written_State per start setting; None without a verified time."""
+        steps = [step for step in run.plan.steps if step.operation == OPERATION_WRITE_START_SETTINGS]
+        if not steps:
+            return []
+        if run.written_at is None:
+            return None
+        return [
+            (key, run.written_at, self._generation_target(key, step.expected[key]))
+            for step in steps
+            for key in step.logical_keys
+        ]
+
+    def _generation_target(self, key: str, expected: dict[str, Any]) -> GenerationTarget:
+        if not expected["present"]:
+            return GenerationTarget(present=False, value=None, value_source="never_set")
+        default = self._registry.lookup(key)[0].default
+        source = "explicit_default" if values_equal(default, expected["value"]) else "user_override"
+        return GenerationTarget(present=True, value=expected["value"], value_source=source)
+
+    def start_write_running(self) -> bool:
+        """Whether an Apply of this instance holds the lock and its plan writes start settings.
+
+        It stays true from the begin of the run until the run is concluded, also for a handler held in doubt.
+        """
+        for run in self._runs.running():
+            if run["instance"] != self._options.instance or run["kind"] != KIND_APPLY:
+                continue
+            plan = run["plan"]
+            steps = plan.get("steps", []) if isinstance(plan, dict) else []
+            if any(step.get("operation") == OPERATION_WRITE_START_SETTINGS for step in steps):
+                return True
+        return False
 
     def _payload_after(self, latest: Record | None, items: list[Record]) -> dict[str, Any]:
         applied = {item["logical_key"] for item in items}
@@ -1045,8 +1118,11 @@ class ApplyEngine:
             if self._applied(step, outcome, after)
         ]
         status = STATUS_PARTIAL if applied else STATUS_FAILED
+        affected = sorted({key for outcome in outcomes if outcome.effect for key in outcome.effect.affected_keys})
         reason = run.interrupted or next((o.message for o in outcomes if o.status == STEP_FAILED or o.message), "")
         message = f"{status}: {len(applied)} of {len(run.plan.steps)} steps applied; {reason}".strip("; ")
+        if affected:
+            message = f"{message}; {START_WRITE_RECOVERY.format(keys=', '.join(affected))}"
         try:
             with self._db.transaction():
                 self._log_raw(
@@ -1075,6 +1151,7 @@ class ApplyEngine:
             reconciliation_offer=True,
             message=message,
             run_id=run.run_id,
+            affected_keys=affected,
         )
 
     def _padded(self, run: _Run) -> list[StepOutcome]:
@@ -1091,12 +1168,35 @@ class ApplyEngine:
     def _applied(step: PlanStep, outcome: StepOutcome, after: ActualState) -> bool:
         if outcome.status in {STEP_DONE, STEP_VERIFIED}:
             return True
+        if outcome.effect is not None and outcome.effect.affected_keys:
+            return True
         if not step.expected:
             return False
+        if (
+            step.operation == OPERATION_WRITE_START_SETTINGS
+            and outcome.status == STEP_UNCONFIRMED
+            and ApplyEngine._start_prefix_written(step, after)
+        ):
+            return True
         return all(
-            after.values[key].known and values_equal(expected, after.values[key].value)
+            after.values[key].known and matches_expected(expected, after.values[key])
             for key, expected in step.expected.items()
         )
+
+    @staticmethod
+    def _start_prefix_written(step: PlanStep, after: ActualState) -> bool:
+        """A restart lost the write result: any start key that now differs from its baseline is a partial write."""
+        for key in step.logical_keys:
+            observed = after.values[key]
+            if not observed.known:
+                continue
+            if key in step.before:
+                changed = not observed.present or not values_equal(step.before[key], observed.value)
+            else:
+                changed = observed.present
+            if changed:
+                return True
+        return False
 
     def _emergency(self, change_set_id: int, run: _Run, message: str) -> ApplyOutcome:
         """A protocol write failed after a side effect: record the Apply as interrupted without audit (43.22)."""
@@ -1182,7 +1282,7 @@ class ApplyEngine:
         """Read under the Apply lock: a target no longer holding what the step wrote now belongs to another writer."""
         current = self._reader.read(step.logical_keys)
         return all(
-            current.values[key].known and values_equal(step.expected.get(key), current.values[key].value)
+            current.values[key].known and matches_expected(step.expected.get(key), current.values[key])
             for key in step.logical_keys
         )
 

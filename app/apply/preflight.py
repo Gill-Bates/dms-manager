@@ -185,6 +185,9 @@ def _translatable(
     item: Record, definition: SettingDefinition, context: PreflightContext, findings: list[Finding]
 ) -> bool:
     key = item["logical_key"]
+    if item["kind"] == ChangeItemKind.RESET:
+        # A reset carries no value; the adapter's write planner decides whether the file can be removed.
+        return True
     try:
         checked = definition.validate_value(item["new_value"])
         if definition.key not in MANAGER_INTERNAL_KEYS:

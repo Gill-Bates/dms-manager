@@ -103,18 +103,26 @@ def _start_step(expected: object) -> PlanStep:
     )
 
 
+PRESENT_TRUE = {"present": True, "value": True}
+PRESENT_FALSE = {"present": True, "value": False}
+ABSENT = {"present": False}
+
+
 @pytest.mark.parametrize(
     ("stored", "expected", "verdict"),
     [
-        (True, True, "verified"),
-        (True, False, "mismatch"),
-        (None, None, "verified"),
-        (None, True, "mismatch"),
-        (True, None, "mismatch"),
+        (True, PRESENT_TRUE, "verified"),
+        (True, PRESENT_FALSE, "mismatch"),
+        (False, PRESENT_FALSE, "verified"),
+        (None, ABSENT, "verified"),
+        (None, PRESENT_TRUE, "mismatch"),
+        (True, ABSENT, "mismatch"),
+        (True, True, "mismatch"),
+        (True, {"present": True}, "mismatch"),
     ],
 )
 def test_a_start_value_is_verified_through_the_written_channel_and_a_reset_expects_a_missing_file(
-    stored: bool | None, expected: bool | None, verdict: str
+    stored: bool | None, expected: object, verdict: str
 ) -> None:
     adapter = SimulatedDmsAdapter()
     variable = START_VARIABLE_BY_KEY["spam.greylisting.enabled"]
