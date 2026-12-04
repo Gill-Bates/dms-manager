@@ -11,8 +11,11 @@ from __future__ import annotations
 import threading
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
+from app.services.dkim_keygen import dns_record
+from app.services.dkim_overview import DkimState, DkimTarget, build_dkim_overview, describe_key
 from app.services.dns_status import (
     DnsRefresher,
     DnsStatusCache,
@@ -199,3 +202,84 @@ def test_multiple_spf_records_are_a_mismatch_warning_and_correct_records_warn_no
     assert "multiple SPF records" in dns_warnings(status)[0].text
     assert dns_warnings(_status(spf=(CheckStatus.CORRECT, "v=spf1 mx -all", ""))) == []
     assert dns_warnings(None) == []
+
+
+def _dkim_status(status: CheckStatus, actual: str | None = None, detail: str = "", selector: str = "mail"):
+    item = DnsCheckItem("DKIM", f"{selector}._domainkey.example.org", status, None, actual, detail)
+    cache = DnsStatusCache()
+    cache.store(DnsReport("example.org", (item,)))
+    return cache.get("example.org")
+
+
+@pytest.fixture(scope="module")
+def staged_record() -> str:
+    return dns_record(rsa.generate_private_key(65537, 2048), "example.org", "mail").record_value
+
+
+def test_a_published_key_is_read_and_judged_correct_without_using_itself_as_expectation(staged_record: str) -> None:
+    status = _dkim_status(CheckStatus.CORRECT, staged_record)
+    overview = build_dkim_overview(DkimTarget("example.org", "mail", "default"), status)
+    assert overview.state is DkimState.CORRECT
+    assert (overview.key_type, overview.key_bits) == ("rsa", 2048)
+    assert overview.expected is None
+    assert "was not compared" in overview.reason
+    assert not overview.generator_open
+    assert not overview.generator_offered
+
+
+def test_a_staged_key_is_the_only_expected_record_and_a_stale_cached_pass_is_compared_again(
+    staged_record: str,
+) -> None:
+    other = dns_record(rsa.generate_private_key(65537, 2048), "example.org", "mail").record_value
+    same = build_dkim_overview(
+        DkimTarget("example.org", "mail", "staged", staged_record), _dkim_status(CheckStatus.CORRECT, staged_record)
+    )
+    differs = build_dkim_overview(
+        DkimTarget("example.org", "mail", "staged", staged_record), _dkim_status(CheckStatus.CORRECT, other)
+    )
+    assert (same.state, differs.state) == (DkimState.CORRECT, DkimState.MISMATCH)
+    assert "matches the staged key" in same.reason
+    assert "differs from the staged key" in differs.reason
+    assert differs.expected == staged_record
+
+
+def test_an_unusable_published_record_is_a_mismatch_with_the_reason() -> None:
+    status = _dkim_status(CheckStatus.DIVERGENT, "v=DKIM1; k=rsa; p=", "key empty (revoked)")
+    overview = build_dkim_overview(DkimTarget("example.org", "mail", "active"), status)
+    assert overview.state is DkimState.MISMATCH
+    assert "key empty (revoked)" in overview.reason
+    assert overview.key_bits is None
+
+
+def test_a_missing_key_opens_the_generator_unless_one_is_staged(staged_record: str) -> None:
+    status = _dkim_status(CheckStatus.MISSING)
+    bare = build_dkim_overview(DkimTarget("example.org", "mail", "default"), status)
+    staged = build_dkim_overview(DkimTarget("example.org", "mail", "staged", staged_record), status)
+    assert bare.state is DkimState.MISSING
+    assert (bare.generator_open, bare.generator_offered) == (True, False)
+    assert (staged.generator_open, staged.generator_offered) == (False, True)
+
+
+@pytest.mark.parametrize("status", [CheckStatus.TIMEOUT, CheckStatus.UNAVAILABLE])
+def test_a_failed_lookup_is_unknown_and_never_opens_the_generator(status: CheckStatus, staged_record: str) -> None:
+    cached = _dkim_status(status)
+    bare = build_dkim_overview(DkimTarget("example.org", "mail", "default"), cached)
+    staged = build_dkim_overview(DkimTarget("example.org", "mail", "staged", staged_record), cached)
+    assert bare.state is staged.state is DkimState.UNKNOWN
+    assert (bare.generator_open, bare.generator_offered) == (False, True)
+    assert (staged.generator_open, staged.generator_offered) == (False, False)
+
+
+def test_without_a_lookup_of_this_selector_the_state_is_checking_or_unknown_but_never_missing() -> None:
+    target = DkimTarget("example.org", "mail", "default")
+    other_selector = _dkim_status(CheckStatus.MISSING, selector="s2026")
+    for cached in (None, other_selector):
+        assert build_dkim_overview(target, cached, waiting=True).state is DkimState.CHECKING
+        assert build_dkim_overview(target, cached).state is DkimState.UNKNOWN
+
+
+def test_describe_key_reads_rsa_and_ed25519_and_refuses_garbage(staged_record: str) -> None:
+    assert describe_key(staged_record) == ("rsa", 2048)
+    assert describe_key("v=DKIM1; k=ed25519; p=" + "A" * 43 + "=") == ("ed25519", 256)
+    assert describe_key("v=DKIM1; p=not base64!") == ("rsa", None)
+    assert describe_key("v=DKIM1; p=AAAA") == ("rsa", None)

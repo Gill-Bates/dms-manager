@@ -630,7 +630,7 @@ test.describe("Edit dashboard", () => {
 		await page.locator("#visible-open-issues").click();
 		await expect(page.locator("#card-open-issues")).toBeVisible();
 		for (const id of CARDS) {
-			await page.locator(`#visible-${id}`).evaluate((button) => button.getAttribute("aria-pressed") === "true" && button.click());
+			await page.locator(`#visible-${id}`).click();
 		}
 		await expect(page.locator(".overview-card:visible")).toHaveCount(0);
 		await expect(page.locator("#overview-cards")).toBeHidden();

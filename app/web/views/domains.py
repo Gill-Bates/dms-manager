@@ -57,8 +57,8 @@ from app.web.support import (
     open_items,
     page,
     raw_value,
-    render,
     read_view,
+    render,
     stage_value,
 )
 from app.web.views.mailboxes import NEW_ASSETS, stage_creation
@@ -139,12 +139,16 @@ def _mail_host(ctx: Ctx) -> str:
         return ""
 
 
+def _options(names: list[str]) -> list[tuple[str, str]]:
+    return [(name, name) for name in names]
+
+
 def _chosen_domain(rows: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
     """The managed domain asked for, else the one the request names, else the first."""
     return next((row for row in rows if row["name"] == wanted.strip().lower()), rows[0])
 
 
-def _dkim_target(ctx: Ctx, name: str, dms_selector: str | None, hint: str) -> DkimTarget:
+def _dkim_subject(ctx: Ctx, name: str, dms_selector: str | None, hint: str) -> DkimTarget:
     """The selector to look up: a staged key wins, then the selector DMS reports, then the default.
 
     The expected record comes from a staged key alone: a published record never validates itself.
@@ -189,14 +193,14 @@ def _dkim_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) -> 
 
 
 def _prefill(ctx: Ctx, rows: list[dict[str, Any]], domain: str, hint: str, *, lookup: bool) -> dict[str, Any]:
-    """Form defaults, warnings and the DKIM overview from the cache and local files only; user input is never replaced."""
+    """Form defaults, warnings and the DKIM overview from the cache and local files; user input is never replaced."""
     if not rows:
         return {"prefill": {}, "dns_warnings": [], "dkim_overview": None, "dkim_domains": [], "dkim_wait": 0}
     row = _chosen_domain(rows, domain or ctx.request.query_params.get("domain", ""))
     name = row["name"]
     cached = DNS_CACHE.get(name)
     host = _mail_host(ctx)
-    target = _dkim_target(ctx, name, row.get("selector"), hint)
+    target = _dkim_subject(ctx, name, row.get("selector"), hint)
     published_spf = None if cached is None or cached.spf is None else cached.spf.actual
     spf = parse_spf(published_spf) if published_spf else None
     default_spf = {"use_mx": True, "includes": [], "addresses": [], "policy": "~all"}
@@ -214,7 +218,7 @@ def _prefill(ctx: Ctx, rows: list[dict[str, Any]], domain: str, hint: str, *, lo
         "prefill": prefill,
         "dns_warnings": dns_warnings(cached, mail_host=host, staged_dkim=target.staged_record),
         "dkim_overview": _dkim_overview(ctx, target, 0, lookup=lookup),
-        "dkim_domains": [item["name"] for item in rows],
+        "dkim_domains": _options([item["name"] for item in rows]),
         "dkim_wait": 0,
     }
 
@@ -393,7 +397,7 @@ def dkim_recheck(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     def work() -> str:
         name, dms_selector, _ = _dkim_domain(ctx, first(values, "domain"))
-        target = _dkim_target(ctx, name, dms_selector, "")
+        target = _dkim_subject(ctx, name, dms_selector, "")
         expectations = DnsExpectations(dkim_selector=target.selector, dkim_record=target.staged_record)
         result = ctx.services.diagnostics.check_dns(ctx.actor, name, expectations)
         DNS_CACHE.store(result)
@@ -404,9 +408,7 @@ def dkim_recheck(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
 
 @router.get("/domains/dkim-state")
-def dkim_state(
-    ctx: Ctx, domain: str = "", wait: Annotated[int, Query(ge=0, le=MAX_DKIM_WAIT)] = 0
-) -> HTMLResponse:
+def dkim_state(ctx: Ctx, domain: str = "", wait: Annotated[int, Query(ge=0, le=MAX_DKIM_WAIT)] = 0) -> HTMLResponse:
     """The DKIM panel alone, polled while the background lookup of the published key is pending."""
     if not ctx.access.operate:
         raise HTTPException(HTTPStatus.FORBIDDEN, "You do not have permission to check DNS.")
@@ -414,10 +416,10 @@ def dkim_state(
         name, dms_selector, names = _dkim_domain(ctx, domain)
     except ValueError:
         raise HTTPException(HTTPStatus.NOT_FOUND, "Unknown domain.") from None
-    target = _dkim_target(ctx, name, dms_selector, "")
+    target = _dkim_subject(ctx, name, dms_selector, "")
     context = {
         "dkim_overview": _dkim_overview(ctx, target, wait, lookup=True),
-        "dkim_domains": names,
+        "dkim_domains": _options(names),
         "dkim_wait": wait,
     }
     return render(ctx, DKIM_PANEL, context)

@@ -110,7 +110,7 @@ def describe_key(record: str) -> tuple[str | None, int | None]:
     key_type = tags.get("k", "rsa").lower()
     try:
         raw = base64.b64decode("".join(tags.get("p", "").split()), validate=True)
-    except (binascii.Error, ValueError):
+    except binascii.Error, ValueError:
         return key_type, None
     if key_type == "ed25519":
         return key_type, _ED25519_KEY_BYTES * 8 if len(raw) == _ED25519_KEY_BYTES else None
@@ -160,6 +160,4 @@ def _judge(item: DnsCheckItem, name: str, base: dict[str, object]) -> DkimOvervi
         case _:
             state = DkimState.MISSING if item.status is CheckStatus.MISSING else DkimState.UNKNOWN
             return DkimOverview(state=state, reason=_STATE_REASON[item.status].format(name=name), **base)
-    return DkimOverview(
-        state=state, reason=reason, published=item.actual, key_type=key_type, key_bits=bits, **base
-    )
+    return DkimOverview(state=state, reason=reason, published=item.actual, key_type=key_type, key_bits=bits, **base)

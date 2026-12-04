@@ -644,7 +644,7 @@
 				shiftHero(shift.closest("[data-arrange-row]").dataset.arrangeRow, shift.dataset.heroShift);
 			}
 		});
-		doc.body.addEventListener("htmx:afterSwap", renderHeroes);
+		doc.addEventListener("htmx:afterSwap", renderHeroes);
 		doc.addEventListener("keydown", (event) => {
 			if (!editing || event.key !== "Escape" || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || widgetDialog.open || event.target.closest?.("input, select, textarea, [contenteditable]")) {
 				return;
@@ -748,7 +748,7 @@
 				}
 			}
 		});
-		doc.body.addEventListener("htmx:afterSwap", renderHeroes);
+		doc.addEventListener("htmx:afterSwap", renderHeroes);
 	}
 
 	if (root.GridStack) {
