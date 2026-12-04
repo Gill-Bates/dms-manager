@@ -213,7 +213,7 @@ def test_private_package_access_is_defined_only_in_the_setup_action() -> None:
             assert "RELEASE_TOKEN" not in step.get("run", ""), step["name"]
 
 
-def test_private_package_credentials_are_scoped_to_the_locked_repository() -> None:
+def test_private_package_credentials_are_scoped_to_the_locked_repository(tmp_path: Path) -> None:
     action = _workflow_action("setup-python-env")
     sync = next(step for step in action["runs"]["steps"] if step.get("name") == "Sync locked dependencies")
     action_env = sync["env"]
@@ -223,8 +223,32 @@ def test_private_package_credentials_are_scoped_to_the_locked_repository() -> No
     assert action_env["GIT_CONFIG_KEY_1"] == "credential.https://github.com/Gill-Bates/python-libraries.git.helper"
     assert action_env["GIT_CONFIG_KEY_2"] == "credential.useHttpPath"
     assert action_env["GIT_CONFIG_VALUE_2"] == "true"
-    assert action_env["GIT_CONFIG_COUNT"] == "3"
     assert "password=${RELEASE_TOKEN}" in action_env["GIT_CONFIG_VALUE_1"]
+
+    credential = "synthetic-action-token"
+    environment = {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "RELEASE_TOKEN": credential,
+        **{key: value for key, value in action_env.items() if key.startswith("GIT_CONFIG_")},
+    }
+    for host, repository, allowed in (
+        ("github.com", "Gill-Bates/python-libraries.git", True),
+        ("github.com", "another-owner/another-repository.git", False),
+        ("example.invalid", "Gill-Bates/python-libraries.git", False),
+    ):
+        result = subprocess.run(
+            ["/usr/bin/git", "credential", "fill"],
+            input=f"protocol=https\nhost={host}\npath={repository}\n\n",
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (f"password={credential}" in result.stdout.splitlines()) is allowed
+        assert (result.returncode == 0) is allowed
 
 
 def test_every_job_with_private_dependencies_uses_the_setup_action() -> None:

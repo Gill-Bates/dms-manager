@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -161,7 +163,7 @@ def test_the_dockerfile_pins_python_314_and_upgrades_apt_in_both_stages() -> Non
     assert len(re.findall(r"RUN apt-get update\s*&&\s*apt-get upgrade -y", dockerfile)) == len(stages)
 
 
-def test_build_credentials_are_limited_to_the_private_git_repository() -> None:
+def test_build_credentials_are_limited_to_the_private_git_repository(tmp_path: Path) -> None:
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
 
     def config_value(name: str) -> str:
@@ -176,6 +178,39 @@ def test_build_credentials_are_limited_to_the_private_git_repository() -> None:
     assert path_key == "credential.useHttpPath"
     assert use_path == "true"
     assert config_value("GIT_CONFIG_COUNT") == "2"
+
+    credential = "synthetic-build-token"
+    secret = tmp_path / "release-token"
+    secret.write_text(credential, encoding="utf-8")
+    match = re.search(r"GIT_CONFIG_VALUE_0='([^']+)'", dockerfile)
+    assert match is not None
+    helper = match.group(1).replace("/run/secrets/release_token", shlex.quote(str(secret)))
+    environment = {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": helper_key,
+        "GIT_CONFIG_VALUE_0": helper,
+        "GIT_CONFIG_KEY_1": path_key,
+        "GIT_CONFIG_VALUE_1": use_path,
+    }
+    for host, repository, allowed in (
+        ("github.com", "Gill-Bates/python-libraries.git", True),
+        ("github.com", "another-owner/another-repository.git", False),
+        ("example.invalid", "Gill-Bates/python-libraries.git", False),
+    ):
+        result = subprocess.run(
+            ["/usr/bin/git", "credential", "fill"],
+            input=f"protocol=https\nhost={host}\npath={repository}\n\n",
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (f"password={credential}" in result.stdout.splitlines()) is allowed
+        assert (result.returncode == 0) is allowed
 
 
 def test_hostname_domain_tls_and_dms_release_are_not_compose_settings() -> None:
