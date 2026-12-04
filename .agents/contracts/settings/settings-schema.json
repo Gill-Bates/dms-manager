@@ -2,7 +2,7 @@
   "schema_version": 1,
   "settings": [
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -10,15 +10,18 @@
       "default": true,
       "dependencies": [],
       "description": "Desired state of the Rspamd spam filter service.",
+      "group": "services",
       "key": "services.rspamd.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "profile_fixed",
+      "restriction_reason": "The setup fixes this service; the function profile of the mail server does not change here.",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -26,15 +29,18 @@
       "default": false,
       "dependencies": [],
       "description": "Desired state of the OpenDKIM signing service.",
+      "group": "services",
       "key": "services.opendkim.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "unsupported",
+      "restriction_reason": "DKIM signing by OpenDKIM needs OpenDKIM keys, which the manager does not manage.",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -42,15 +48,18 @@
       "default": false,
       "dependencies": [],
       "description": "Desired state of the OpenDMARC verification service.",
+      "group": "services",
       "key": "services.opendmarc.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "profile_fixed",
+      "restriction_reason": "The setup fixes this service; the function profile of the mail server does not change here.",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -58,15 +67,18 @@
       "default": false,
       "dependencies": [],
       "description": "Desired state of the SPF policy service.",
+      "group": "services",
       "key": "services.policyd_spf.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "profile_fixed",
+      "restriction_reason": "The setup fixes this service; the function profile of the mail server does not change here.",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -74,15 +86,18 @@
       "default": false,
       "dependencies": [],
       "description": "Desired state of the Amavis content filter service.",
+      "group": "services",
       "key": "services.amavis.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "profile_fixed",
+      "restriction_reason": "The setup fixes this service; the function profile of the mail server does not change here.",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -90,22 +105,26 @@
       "default": false,
       "dependencies": [],
       "description": "Desired state of the SpamAssassin service.",
+      "group": "services",
       "key": "services.spamassassin.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "profile_fixed",
+      "restriction_reason": "The setup fixes this service; the function profile of the mail server does not change here.",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "mail_server_recreate",
       "capabilities": [
-        "service_profile"
+        "start_settings"
       ],
       "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the Postgrey greylisting service.",
+      "group": "services",
       "key": "services.postgrey.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
@@ -114,14 +133,15 @@
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "mail_server_recreate",
       "capabilities": [
-        "service_profile"
+        "start_settings"
       ],
       "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the ClamAV virus scanner service.",
+      "group": "services",
       "key": "services.clamav.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
@@ -130,7 +150,7 @@
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -138,15 +158,18 @@
       "default": false,
       "dependencies": [],
       "description": "Desired state of the Fail2ban service.",
+      "group": "services",
       "key": "services.fail2ban.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "unsupported",
+      "restriction_reason": "Compose does not grant the container right this service needs (decision E3).",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -154,15 +177,18 @@
       "default": true,
       "dependencies": [],
       "description": "Desired state of the IMAP access service.",
+      "group": "services",
       "key": "services.imap.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "profile_fixed",
+      "restriction_reason": "IMAP stays active: the quota query and the health check use it.",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -170,15 +196,18 @@
       "default": false,
       "dependencies": [],
       "description": "Desired state of the POP3 access service.",
+      "group": "services",
       "key": "services.pop3.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "unsupported",
+      "restriction_reason": "Compose does not publish the ports of this service (decision E3).",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -186,15 +215,18 @@
       "default": false,
       "dependencies": [],
       "description": "Desired state of the ManageSieve service.",
+      "group": "services",
       "key": "services.managesieve.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "unsupported",
+      "restriction_reason": "Compose does not publish the ports of this service (decision E3).",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -202,15 +234,18 @@
       "default": false,
       "dependencies": [],
       "description": "Desired state of the Fetchmail service.",
+      "group": "services",
       "key": "services.fetchmail.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "unsupported",
+      "restriction_reason": "The manager does not manage the configuration files of this service.",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -218,10 +253,13 @@
       "default": false,
       "dependencies": [],
       "description": "Desired state of the Getmail service.",
+      "group": "services",
       "key": "services.getmail.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "unsupported",
+      "restriction_reason": "The manager does not manage the configuration files of this service.",
       "sensitive": false,
       "type": "boolean"
     },
@@ -230,7 +268,7 @@
         "opendkim",
         "rspamd"
       ],
-      "apply_class": "container_recreate",
+      "apply_class": "unsupported",
       "capabilities": [
         "service_profile"
       ],
@@ -265,6 +303,8 @@
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
+      "restriction": "unsupported",
+      "restriction_reason": "DKIM signing by OpenDKIM needs OpenDKIM keys, which the manager does not manage.",
       "sensitive": false,
       "type": "enum"
     },

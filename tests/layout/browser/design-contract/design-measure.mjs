@@ -66,12 +66,14 @@ export function resolveTokens(tokens) {
 	for (const [name, kind] of Object.entries(tokens)) {
 		probe.removeAttribute("style");
 		probe.style.cssText = "position:absolute;visibility:hidden;pointer-events:none";
-		if (kind === "length") probe.style.width = `var(${name})`;
+		// A font size resolves through font-size: a width snaps to layout units, so 0.7rem would read 11.19px.
+		if (kind === "length" && name.startsWith("--font-size")) probe.style.fontSize = `var(${name})`;
+		else if (kind === "length") probe.style.width = `var(${name})`;
 		else if (kind === "color") probe.style.color = `var(${name})`;
 		else if (kind === "shadow") probe.style.boxShadow = `var(${name})`;
 		else if (kind === "radius") probe.style.borderTopLeftRadius = `var(${name})`;
 		const style = getComputedStyle(probe);
-		if (kind === "length") resolved[name] = Math.round(Number.parseFloat(style.width) * 100) / 100;
+		if (kind === "length") resolved[name] = Math.round(Number.parseFloat(name.startsWith("--font-size") ? style.fontSize : style.width) * 100) / 100;
 		else if (kind === "color") resolved[name] = style.color;
 		else if (kind === "shadow") resolved[name] = style.boxShadow;
 		else if (kind === "radius") resolved[name] = style.borderTopLeftRadius;

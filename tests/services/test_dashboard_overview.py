@@ -584,3 +584,11 @@ def test_core_cards_carry_plain_wording_and_an_issue_total_that_never_hides_unkn
         "unknown",
         "Storage usage is not read.",
     )
+
+
+def test_open_issues_never_shows_a_clean_zero_while_the_checks_are_not_read():
+    overview = build_overview(tiles_of(), None, simulated=False, times=CheckTimes(CHECKED_AT))
+    issues = card(overview, "open-issues")
+    assert "Failed checks not read" in issues.facts
+    assert issues.summary == "No issues found so far"
+    assert issues.status == "unknown"

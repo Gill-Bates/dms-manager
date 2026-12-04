@@ -1090,3 +1090,22 @@ def test_restoring_start_settings_puts_back_what_the_apply_wrote_and_leaves_a_fo
     assert not (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists()
     assert (root / "start/RSPAMD_GREYLISTING").read_text() == "0"
     assert call("restore-start-settings", keys=["services.rspamd.enabled"]).functional_error == "setting_not_managed"
+
+
+def test_a_fixed_service_switch_reads_from_the_value_file_the_wizard_wrote_and_cannot_be_written(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(root, database, keyring, sources=V17Sources(profile=StartProfile(root)))
+    rspamd, pop3 = "services.rspamd.enabled", "services.pop3.enabled"
+    assert [(r.state, r.error) for r in _ok(adapter, "read-start-settings", keys=[rspamd, pop3])] == [
+        ("unknown", "value_file_unavailable"),
+        ("unknown", "value_file_unavailable"),
+    ]
+    _put_start_file(root, "ENABLE_RSPAMD", "1")
+    _put_start_file(root, "ENABLE_POP3", "yes")
+    first, second = _ok(adapter, "read-start-settings", keys=[rspamd, pop3])
+    assert (first.state, first.value, first.value_source) == ("known", True, "profile_fixed")
+    assert (second.state, second.error) == ("unknown", "value_file_unavailable")
+    refused = _write(adapter, database, {rspamd: False}, {rspamd: "1"})
+    assert refused.functional_error == "setting_not_managed"
+    assert (root / "start/ENABLE_RSPAMD").read_text() == "1"

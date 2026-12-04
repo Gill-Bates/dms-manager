@@ -12,6 +12,7 @@ detection, an Apply) calls ``refresh``, which reads the source now.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -21,6 +22,7 @@ from app.adapters.base import TechnicalError
 from app.adapters.contract import SpamStatistics
 
 DEFAULT_TTL_SECONDS = 10.0
+logger = logging.getLogger(__name__)
 
 
 class StaleCache[T]:
@@ -30,7 +32,7 @@ class StaleCache[T]:
         self,
         load: Callable[[], T],
         *,
-        ttl: float = DEFAULT_TTL_SECONDS,
+        ttl: float | Callable[[], float] = DEFAULT_TTL_SECONDS,
         pending: Callable[[], T],
         monotonic: Callable[[], float] = time.monotonic,
         errors: tuple[type[Exception], ...] = (TechnicalError,),
@@ -56,7 +58,8 @@ class StaleCache[T]:
         """The last result without waiting; before the first read ``pending`` is answered."""
         with self._guard:
             stored_at = self._stored_at
-            stale = stored_at is None or self._monotonic() - stored_at >= self._ttl
+            ttl = self._ttl() if callable(self._ttl) else self._ttl
+            stale = stored_at is None or self._monotonic() - stored_at >= ttl
             start = stale and not self._running
             if start:
                 self._running = True
@@ -103,10 +106,49 @@ class StaleCache[T]:
 
 
 class CachedServiceProbe:
-    """A service probe answered from the cache; an unread probe reports nothing, which stays unknown."""
+    """A service probe answered from the cache; an unread probe reports nothing, which stays unknown.
 
-    def __init__(self, probe: Callable[[], Mapping[str, Any]], *, ttl: float = DEFAULT_TTL_SECONDS) -> None:
-        self._cache: StaleCache[Mapping[str, Any]] = StaleCache(probe, ttl=ttl, pending=dict, errors=(Exception,))
+    After a round with a failing check the next read comes after ``retry_steps`` (one step per consecutive failed
+    round) and then after ``ttl``, so a down service is probed no more often than a healthy one is after a pause.
+    """
+
+    def __init__(
+        self,
+        probe: Callable[[], Mapping[str, Any]],
+        *,
+        ttl: float = DEFAULT_TTL_SECONDS,
+        retry_steps: tuple[float, ...] = (),
+        is_failed: Callable[[Mapping[str, Any]], bool] = lambda _checks: False,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._steady = ttl
+        self._steps = retry_steps
+        self._is_failed = is_failed
+        self._probe = probe
+        self._failed_rounds = 0
+        self._cache: StaleCache[Mapping[str, Any]] = StaleCache(
+            self._load, ttl=self._current_ttl, pending=dict, monotonic=monotonic, errors=(Exception,)
+        )
+
+    def _current_ttl(self) -> float:
+        rounds = self._failed_rounds
+        return self._steady if rounds == 0 or rounds > len(self._steps) else min(self._steady, self._steps[rounds - 1])
+
+    def _load(self) -> Mapping[str, Any]:
+        try:
+            checks = self._probe()
+        except Exception:
+            self._failed_rounds += 1
+            raise
+        failed = self._is_failed(checks)
+        self._failed_rounds = self._failed_rounds + 1 if failed else 0
+        logger.debug(
+            "service probe round failed=%s failed_rounds=%d next_in_s=%.0f",
+            failed,
+            self._failed_rounds,
+            self._current_ttl(),
+        )
+        return checks
 
     def __call__(self) -> Mapping[str, Any]:
         return self._cache.get()

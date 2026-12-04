@@ -140,3 +140,25 @@ def test_the_service_probe_and_the_rspamd_wrapper_call_the_source_only_in_the_ba
     assert rspamd.statistics().scanned == THREE
     assert rspamd.refresh().scanned == THREE
     assert len(stat_calls) == TWO
+
+
+def test_a_failing_service_probe_is_read_again_after_ten_then_twenty_then_thirty_seconds() -> None:
+    clock, results = _Clock(), []
+    states = iter(["down", "down", "down", "up", "up"])
+
+    def probe() -> dict[str, str]:
+        results.append(clock.now)
+        return {"smtp": next(states)}
+
+    cache = CachedServiceProbe(
+        probe,
+        ttl=30.0,
+        retry_steps=(10.0, 20.0),
+        is_failed=lambda checks: checks["smtp"] != "up",
+        monotonic=clock,
+    )
+    for moment in (0.0, 5.0, 10.0, 25.0, 30.0, 59.0, 60.0, 89.0, 90.0):
+        clock.now = moment
+        cache()
+        _wait(lambda: not any(t.name == "stale-cache-refresh" for t in threading.enumerate()))
+    assert results == [0.0, 10.0, 30.0, 60.0, 90.0]

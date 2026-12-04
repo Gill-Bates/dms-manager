@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -29,10 +30,12 @@ from app.adapters.base import (
 )
 from app.adapters.contract import OperationStatus, Role, VersionResult
 from app.db.sqlite.repositories import utc_now
+from app.logging_throttle import EscalatingLog
 from app.schemas.domain import ObservationState, SettingValue
 from app.services.actual_state import ActualState
 
 logger = logging.getLogger(__name__)
+flaky_log = EscalatingLog(logger)
 
 LOADING_TEXT = "Loading actual state…"
 MAX_DKIM_DOMAINS = 100
@@ -89,6 +92,7 @@ class ActualSnapshotStore:
 
     def refresh(self, adapter: DmsAdapter, state: ActualState, clock: Callable[[], datetime] = utc_now) -> Snapshot:
         """Read the listings and capabilities from ``adapter`` and publish them together with ``state``."""
+        started = time.monotonic()
         previous = self.current()
         results = {} if previous is None else dict(previous.results)
         reads = {} if previous is None else dict(previous.reads)
@@ -110,6 +114,18 @@ class ActualSnapshotStore:
         snapshot = Snapshot(attempted_at, state, results, capabilities, reads)
         with self._lock:
             self._snapshot = snapshot
+        if logger.isEnabledFor(logging.DEBUG):
+            failed = sorted(
+                f"{name}:{arg}" if arg else name for (name, arg), read in reads.items() if not read.latest_ok
+            )
+            logger.debug(
+                "snapshot replaced results=%d failed_reads=%s complete=%s previous=%s duration_ms=%d",
+                len(results),
+                ",".join(failed) or "none",
+                state.complete,
+                "none" if previous is None else "kept",
+                (time.monotonic() - started) * 1000,
+            )
         return snapshot
 
     @staticmethod
@@ -128,24 +144,36 @@ class ActualSnapshotStore:
             return
         if succeeded or old is None or old.status is not OperationStatus.SUCCEEDED:
             results[key] = new
+        else:
+            logger.debug(
+                "snapshot kept the previous reading operation=%s last_success_at=%s",
+                key[0],
+                reads[key].last_success_at,
+            )
 
 
 def _call(adapter: DmsAdapter, name: str, parameters: dict[str, Any]) -> OperationResult | None:
     try:
-        return adapter.run_operation(OperationCall(operation=name, parameters=parameters, role=Role.READ_ONLY))
+        result = adapter.run_operation(OperationCall(operation=name, parameters=parameters, role=Role.READ_ONLY))
     except Exception:
-        logger.warning("background reading of %s failed", name, exc_info=True)
+        verdict = flaky_log.verdict(f"snapshot-read:{name}")
+        logger.log(verdict.level, "background reading of %s failed%s", name, verdict.suffix, exc_info=True)
         return None
+    flaky_log.success(f"snapshot-read:{name}", "background reading of %s", name)
+    return result
 
 
 def _capabilities(
     adapter: DmsAdapter, previous: tuple[CapabilityObservation, ...] | None
 ) -> tuple[CapabilityObservation, ...] | None:
     try:
-        return tuple(adapter.detect_capabilities())
+        observed = tuple(adapter.detect_capabilities())
     except Exception:
-        logger.warning("background reading of the capabilities failed", exc_info=True)
+        verdict = flaky_log.verdict("snapshot-read:capabilities")
+        logger.log(verdict.level, "background reading of the capabilities failed%s", verdict.suffix, exc_info=True)
         return previous
+    flaky_log.success("snapshot-read:capabilities", "background reading of the capabilities")
+    return observed
 
 
 class SnapshotAdapter:
@@ -158,6 +186,7 @@ class SnapshotAdapter:
     def __init__(self, real: DmsAdapter, store: ActualSnapshotStore) -> None:
         self._real = real
         self._store = store
+        self._served_read_at: datetime | None = None
         self.simulated = bool(real.simulated)
         if hasattr(real, "read_live_counters"):
             self.read_live_counters = real.read_live_counters
@@ -207,6 +236,15 @@ class SnapshotAdapter:
         snapshot = self._store.current()
         found = None if snapshot is None else snapshot.results.get(key)
         if found is not None:
+            # Once per snapshot: every page render would otherwise repeat the line.
+            if snapshot.read_at != self._served_read_at and logger.isEnabledFor(logging.DEBUG):
+                self._served_read_at = snapshot.read_at
+                logger.debug(
+                    "snapshot served operation=%s status=%s age_s=%.1f",
+                    call.operation,
+                    found.status.value,
+                    (utc_now() - snapshot.read_at).total_seconds(),
+                )
             return found
         return OperationResult(
             operation=call.operation,

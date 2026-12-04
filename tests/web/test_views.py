@@ -582,10 +582,78 @@ def test_brand_link_leads_to_the_start_page_it_names(world: ApiWorld) -> None:
     assert brand is not None and brand.group(1) == "/ui/dashboard"
 
 
-def test_services_subview_is_a_concept_preview(world: ApiWorld) -> None:
+def _service_row(page: str, name: str) -> str:
+    match = re.search(rf'<tr>\s*<th scope="row">{name}\b.*?</tr>', page, re.DOTALL)
+    assert match is not None, name
+    return re.sub(r"\s+", " ", match.group(0))
+
+
+def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_text(world: ApiWorld) -> None:
     page = Browser(world).get("/ui/system/services").text
-    assert "Preview" in page
-    assert "not connected to a real DMS container" in page
+    assert "not connected to a real DMS container" not in page
+    assert ">Preview<" not in page
+    assert "Fixed by the setup" in _service_row(page, "rspamd")
+    assert "Not supported" in _service_row(page, "pop3")
+    assert "Compose does not publish the ports" in _service_row(page, "pop3")
+    assert "Changeable" in _service_row(page, "clamav")
+    assert "IMAP stays active" in _service_row(page, "imap")
+
+
+def test_services_page_reports_the_written_state_and_its_source_without_assuming_defaults(world: ApiWorld) -> None:
+    world.adapter.state.start_values["ENABLE_CLAMAV"] = "1"
+    world.adapter.state.wizard_files.pop("ENABLE_RSPAMD", None)
+    page = Browser(world).get("/ui/system/services").text
+    clamav = _service_row(page, "clamav")
+    assert "Enabled" in clamav and "Changed from the default" in clamav
+    rspamd = _service_row(page, "rspamd")
+    assert "Fixed by the setup" in rspamd and "Unknown" in rspamd
+    postgrey = _service_row(page, "postgrey")
+    assert "Not set (default applies)" in postgrey
+
+
+def test_services_page_offers_staging_only_for_changeable_switches(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/system/services").text
+    keys = set(
+        re.findall(r'<form[^>]*hx-post="/ui/system/services/stage".*?name="key" value="([^"]+)"', page, re.DOTALL)
+    )
+    assert keys == {"services.clamav.enabled", "services.postgrey.enabled"}
+    viewer = Browser(world, "viewer").get("/ui/system/services").text
+    assert "/ui/system/services/stage" not in viewer
+    assert "Changeable" in _service_row(viewer, "clamav")
+
+
+def test_services_page_stages_a_changeable_switch_and_marks_it(world: ApiWorld) -> None:
+    browser = Browser(world)
+    answer = browser.post("/ui/system/services/stage", key="services.clamav.enabled", value="true")
+    assert answer.status_code == HTTPStatus.OK
+    assert "clamav" in json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"]
+    assert "Staged" in _service_row(browser.get("/ui/system/services").text, "clamav")
+    items = world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor)[0].items
+    assert [(i.logical_key, i.new_value) for i in items] == [("services.clamav.enabled", True)]
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("services.rspamd.enabled", "false"),
+        ("services.imap.enabled", "false"),
+        ("services.pop3.enabled", "true"),
+        ("services.fail2ban.enabled", "true"),
+        ("services.clamav.enabled", "maybe"),
+        ("spam.greylisting.enabled", "true"),
+        ("nonsense", "true"),
+    ],
+)
+def test_services_page_refuses_fixed_unsupported_and_malformed_switches(world: ApiWorld, key: str, value: str) -> None:
+    refused = Browser(world).post("/ui/system/services/stage", key=key, value=value)
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor) == []
+
+
+def test_services_page_refuses_staging_for_a_read_only_user(world: ApiWorld) -> None:
+    refused = Browser(world, "viewer").post("/ui/system/services/stage", key="services.clamav.enabled", value="true")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor) == []
 
 
 def test_administration_creates_a_user_with_reauthentication(world: ApiWorld) -> None:

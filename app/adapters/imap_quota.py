@@ -19,6 +19,7 @@ import logging
 import re
 import ssl
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,7 @@ from app.adapters.contract import OperationStatus, Role
 from app.adapters.imap_login import DEFAULT_PORT
 from app.adapters.net_connect import create_connection
 from app.adapters.version_declaration import HOST_ENV
+from app.logging_throttle import EscalatingLog
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
 from app.startup import parse_port
 
@@ -59,6 +61,7 @@ _SAFE_ADDRESS = re.compile(r"^[^\x00-\x20\x7f\"\\*%]+$")
 _STORAGE = re.compile(rb"\bSTORAGE\s+(\d+)(?:\s+(\d+))?", re.IGNORECASE)
 _RESOURCE_LIST = re.compile(rb"\((?:\s*[A-Za-z]+\s+\d+\s+\d+)*\s*\)\s*$")
 log = logging.getLogger("dms-manager.quota")
+flaky_log = EscalatingLog(log)
 
 
 class ImapCommandNotAllowedError(RuntimeError):
@@ -230,7 +233,18 @@ class ImapQuotaUsageReader:
             if isinstance(credential, str):
                 self._cached = _unavailable(now, credential)
                 return self._cached
+            started = time.monotonic()
+            log.debug("quota read start host=%s port=%d", self._config.host, self._config.port)
             snapshot = self._collect(now, credential)
+            log.debug(
+                "quota read done host=%s port=%d available=%s mailboxes=%d reason=%s duration_ms=%d",
+                self._config.host,
+                self._config.port,
+                snapshot.available,
+                len(snapshot.mailboxes),
+                snapshot.reason or "none",
+                (time.monotonic() - started) * 1000,
+            )
             self._cached = snapshot
             return snapshot
 
@@ -320,15 +334,19 @@ class ImapQuotaUsageReader:
         finally:
             _logout(client)
 
+    def _connect_failed(self, what: str, error: BaseException) -> None:
+        flaky_log.failure(f"quota-connect:{self._config.host}", "quota read: %s (%s)", what, type(error).__name__)
+
     def _connect(self, context: ssl.SSLContext, hostname: str) -> _GuardedImap:
         try:
             client = _GuardedImap(self._config.host, self._config.port, context, hostname, self._config.timeout)
         except ssl.SSLError as error:
-            log.warning("quota read: TLS to the IMAP endpoint failed (%s)", type(error).__name__)
+            self._connect_failed("TLS to the IMAP endpoint failed", error)
             raise _ConnectionFailureError(REASON_TLS) from error
         except (OSError, imaplib.IMAP4.error, imaplib.IMAP4.abort) as error:
-            log.warning("quota read: IMAP endpoint unreachable (%s)", type(error).__name__)
+            self._connect_failed("IMAP endpoint unreachable", error)
             raise _ConnectionFailureError(REASON_UNREACHABLE) from error
+        flaky_log.success(f"quota-connect:{self._config.host}", "quota read: IMAP endpoint reachable")
         if client.state != "NONAUTH":
             # A server that claims to be authenticated already must never receive the master password.
             _logout(client)

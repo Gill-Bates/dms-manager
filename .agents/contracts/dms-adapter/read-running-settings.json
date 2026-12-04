@@ -169,6 +169,14 @@
       "covers": "The largest single message the SMTP service accepts, as announced in its greeting; not a quota",
       "observation": "ehlo_size"
     },
+    "services.clamav.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "services.postgrey.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
     "spam.greylisting.enabled": {
       "covers": null,
       "observation": "none"

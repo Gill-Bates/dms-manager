@@ -36,6 +36,11 @@ QUEUE_OVERFLOW_SLACK = 0.1
 _BLACK_HOLE = ("2001:db8::1", 1, 0, 0)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_log_state() -> None:
+    net_connect.flaky_log.clear()
+
+
 class _Unanswered:
     """A connect that never completes: the read end of a pipe never becomes writable."""
 
@@ -299,3 +304,43 @@ def test_the_quota_reader_skips_a_black_holed_address(black_holed_ipv6: list[_Un
     assert connected.is_set()
     assert elapsed < TIMEOUT / 4
     assert len(black_holed_ipv6) == 1
+
+
+def test_the_probe_and_the_connect_log_their_steps_without_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with _serve(_Imap) as imap_port, _serve(_Greeting) as smtp_port:
+        monkeypatch.setattr(version_declaration, "IMAP_PORT", imap_port)
+        monkeypatch.setattr(version_declaration, "SMTP_PORT", smtp_port)
+        with caplog.at_level("DEBUG", logger="app.adapters"):
+            NetworkBehaviourProbe("localhost", timeout=TIMEOUT)()
+    text = caplog.text
+    assert "version probe start protocol=imap host=localhost" in text
+    assert "net_connect resolved host=localhost" in text
+    assert "net_connect connected host=localhost" in text
+    assert "version probe ok protocol=smtp" in text
+    assert "connect_ms=" in text
+    assert "WARNING" not in text
+
+
+def test_a_refused_connect_is_debug_first_and_one_warning_on_the_third_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    port = _closed_port()
+    with caplog.at_level("DEBUG", logger="app.adapters.net_connect"):
+        for _ in range(3):
+            with pytest.raises(ConnectionRefusedError):
+                net_connect.create_connection(("127.0.0.1", port), TIMEOUT)
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "net_connect failed host=127.0.0.1" in warnings[0]
+    assert "repeated=3" in warnings[0]
+
+
+def test_end_conversation_sends_the_goodbye_and_survives_a_silent_peer() -> None:
+    client, server = socket.socketpair()
+    with client, server:
+        server.sendall(b"221 bye\r\n")
+        net_connect.end_conversation(client, b"QUIT\r\n", wait=0.2)
+        assert server.recv(16) == b"QUIT\r\n"
+        net_connect.end_conversation(client, b"QUIT\r\n", wait=0.05)

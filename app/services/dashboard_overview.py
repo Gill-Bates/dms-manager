@@ -454,14 +454,20 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
     failed = _failed_checks(readiness, simulated=simulated)
     if failed:
         lines.append(Line("Failed checks", str(len(failed)), tone="danger"))
-    partial = pending is None or drift is None or not drift.get("checked") or not drift.get("complete", True)
+    partial = (
+        pending is None
+        or readiness is None
+        or drift is None
+        or not drift.get("checked")
+        or not drift.get("complete", True)
+    )
     quality = DataQuality.PARTIAL if partial else DataQuality.VERIFIED
     rspamd = _rspamd_failed(tiles)
     facts, total = _issue_facts(tiles, readiness, len(failed), near or 0)
     if total:
         summary = "Issue needs attention" if total == 1 else "Issues need attention"
     else:
-        summary = "Nothing found so far" if partial else "Nothing needs attention"
+        summary = "No issues found so far" if partial else "No open issues"
     status = "failed" if failed or rspamd else "action_required" if total else "unknown" if partial else ""
     return Card(
         "open-issues",

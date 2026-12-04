@@ -83,6 +83,7 @@ class Subscription:
         if self._closed:
             return
         if len(self._items) >= QUEUE_LIMIT:
+            _log.debug("event queue full; replaced by a resync hint dropped=%d", len(self._items))
             self._items.clear()
             event = LiveEvent("system.resync")
         self._items.append(event)
@@ -125,7 +126,9 @@ class EventBus:
                 return None
             subscription = Subscription(self, loop)
             self._subscriptions.add(subscription)
-            return subscription
+            count = len(self._subscriptions)
+        _log.debug("event stream subscribed subscribers=%d", count)
+        return subscription
 
     def __len__(self) -> int:
         with self._lock:
@@ -133,11 +136,16 @@ class EventBus:
 
     def discard(self, subscription: Subscription) -> None:
         with self._lock:
+            present = subscription in self._subscriptions
             self._subscriptions.discard(subscription)
+            count = len(self._subscriptions)
+        if present:
+            _log.debug("event stream unsubscribed subscribers=%d", count)
 
     def publish(self, event: LiveEvent) -> None:
         with self._lock:
             subscriptions = tuple(self._subscriptions)
+        _log.debug("event published type=%s subscribers=%d", event.type, len(subscriptions))
         for subscription in subscriptions:
             subscription.deliver(event)
 
@@ -147,6 +155,7 @@ class EventBus:
             self._closed = True
             subscriptions = tuple(self._subscriptions)
             self._subscriptions.clear()
+        _log.info("event channel closed; ending %d open streams", len(subscriptions))
         for subscription in subscriptions:
             subscription.end()
 
@@ -193,6 +202,8 @@ async def stream_frames(
                 allowed[event_type] = False
         return allowed
 
+    reason = "client left"
+    _log.debug("event stream started")
     try:
         yield f"retry: {RECONNECT_HINT_MS}\n\n" + heartbeat()
         last_sent = last_check = clock()
@@ -202,6 +213,7 @@ async def stream_frames(
             try:
                 event = await subscription.next(max(wait, 0.0))
             except StopAsyncIteration:
+                reason = "event channel closed"
                 return
             now = clock()
             if now - last_check >= recheck_seconds:
@@ -212,6 +224,7 @@ async def stream_frames(
                     _log.warning("SSE session re-check failed; closing stream", exc_info=True)
                     valid = False
                 if not valid:
+                    reason = "session no longer valid"
                     yield format_frame("system.auth-lost", {})
                     return
                 restricted = await restricted_allowed()
@@ -224,6 +237,7 @@ async def stream_frames(
                 last_sent = now
                 yield heartbeat()
     finally:
+        _log.debug("event stream ended reason=%s", reason)
         subscription.close()
 
 
@@ -274,10 +288,12 @@ async def events(request: Request) -> StreamingResponse | JSONResponse:
     """Open the event stream for the signed-in session."""
     identity = await run_in_threadpool(_identity, request)
     if identity is None:
+        _log.debug("event stream refused reason=not authenticated")
         return _answer(HTTPStatus.UNAUTHORIZED, NOT_AUTHENTICATED)
     bus: EventBus | None = getattr(request.app.state, "event_bus", None)
     subscription = bus.subscribe() if bus is not None else None
     if subscription is None:
+        _log.debug("event stream refused reason=event channel unavailable")
         response = _answer(HTTPStatus.SERVICE_UNAVAILABLE, "The event channel is unavailable.")
         response.headers["Retry-After"] = "10"
         return response

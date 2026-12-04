@@ -16,6 +16,7 @@ until the version provider confirms the declaration for the supported release.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from collections.abc import Callable, Mapping
@@ -92,7 +93,7 @@ from app.adapters.v17.start_operations import (
     START_VARIABLE_BY_KEY,
     StartSettingsOperations,
 )
-from app.adapters.v17.start_set import StartValueError, StartVariable
+from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES, StartValueError, StartVariable
 from app.adapters.version_declaration import LockState
 from app.config.manager import ConfigManagerError
 from app.config.volume import ExternalChange, LockTimeoutError, ManagedVolume
@@ -105,6 +106,7 @@ from app.schemas.domain import (
     Quota,
     SettingScalar,
     SettingValue,
+    ValueSource,
     alias_kind_of,
     known_setting,
     unknown_setting,
@@ -424,14 +426,22 @@ class DmsAdapterV17:
             state = self.version_lock_state() or LockState.UNCONFIRMED
             raise TechnicalError("version_unconfirmed", reason, detail=str(state))
 
+    def _read_logged(self, name: str) -> str:
+        """Read one managed file; the log gets its size and a hash prefix, never content."""
+        text = self._volume.read(name)
+        if log.isEnabledFor(logging.DEBUG):
+            digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+            log.debug("adapter read config file=%s bytes=%d sha256=%s", name, len(text.encode()), digest)
+        return text
+
     def _load(self) -> _Files:
         self._require_confirmed()
         try:
             return _Files(
-                ACCOUNTS_FORMAT.parse(self._volume.read(ACCOUNTS_FORMAT.file_name)),
-                VIRTUAL_FORMAT.parse(self._volume.read(VIRTUAL_FORMAT.file_name)),
-                REGEXP_FORMAT.parse(self._volume.read(REGEXP_FORMAT.file_name)),
-                QUOTAS_FORMAT.parse(self._volume.read(QUOTAS_FORMAT.file_name)),
+                ACCOUNTS_FORMAT.parse(self._read_logged(ACCOUNTS_FORMAT.file_name)),
+                VIRTUAL_FORMAT.parse(self._read_logged(VIRTUAL_FORMAT.file_name)),
+                REGEXP_FORMAT.parse(self._read_logged(REGEXP_FORMAT.file_name)),
+                QUOTAS_FORMAT.parse(self._read_logged(QUOTAS_FORMAT.file_name)),
             )
         except ConfigFormatError as error:
             raise TechnicalError("unexpected_response", str(error)) from error
@@ -506,7 +516,19 @@ class DmsAdapterV17:
 
     def _read_start_settings(self, params: StartKeysParams) -> list[StartSettingReading]:
         self._require_confirmed()
-        return self._start.read(params.keys)
+        managed = {r.key: r for r in self._start.read([k for k in params.keys if k not in FIXED_SERVICE_VARIABLES])}
+        return [managed[key] if key in managed else self._read_fixed_service(key) for key in params.keys]
+
+    def _read_fixed_service(self, key: str) -> StartSettingReading:
+        """A service switch the setup fixes, from the read-only profile reader: no file, no default."""
+        variable = FIXED_SERVICE_VARIABLES.get(key)
+        if variable is None or self._profile is None:
+            error = "setting_not_managed" if variable is None else "unreadable"
+            return StartSettingReading(key=key, state="unknown", error=error)
+        enabled = self._profile.enabled(variable.name)
+        if enabled is None:
+            return StartSettingReading(key=key, state="unknown", error="value_file_unavailable")
+        return StartSettingReading(key=key, state="known", value=enabled, value_source=ValueSource.PROFILE_FIXED)
 
     def _read_running_settings(self, params: StartKeysParams) -> list[RunningSettingReading]:
         self._require_confirmed()

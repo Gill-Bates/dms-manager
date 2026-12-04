@@ -313,7 +313,7 @@ class StartSettingsOperations:
         )
 
     def _read_one(self, key: str) -> StartSettingReading:
-        variable = START_VARIABLE_BY_KEY.get(key) or FIXED_SERVICE_VARIABLES.get(key)
+        variable = START_VARIABLE_BY_KEY.get(key)
         if variable is None:
             return _unknown(key, "setting_not_managed")
         try:

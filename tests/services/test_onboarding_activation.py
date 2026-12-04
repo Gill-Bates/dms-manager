@@ -424,8 +424,8 @@ def test_with_an_existing_snapshot_initial_provisioning_is_not_allowed(rig: Rig)
 
 def test_a_start_parameter_change_is_staged_as_a_change_set_and_applies_nothing(rig: Rig) -> None:
     seed_snapshot(rig)
-    view = rig.activation.stage_start_change(rig.admin, {"services.spamassassin.enabled": False})
-    assert [item.logical_key for item in view.items] == ["services.spamassassin.enabled"]
+    view = rig.activation.stage_start_change(rig.admin, {"services.clamav.enabled": True})
+    assert [item.logical_key for item in view.items] == ["services.clamav.enabled"]
     assert view.status == STATUS_STAGED
     assert not values_dir(rig).exists()
     assert audit_results(rig, "onboarding.activation.stage") == ["success"]
@@ -434,7 +434,7 @@ def test_a_start_parameter_change_is_staged_as_a_change_set_and_applies_nothing(
 def test_staging_a_start_change_needs_the_rights(rig: Rig) -> None:
     rig.world.add_user("viewer", Role.READ_ONLY.value)
     with pytest.raises(PermissionDeniedError):
-        rig.activation.stage_start_change(rig.world.login("viewer"), {"services.spamassassin.enabled": False})
+        rig.activation.stage_start_change(rig.world.login("viewer"), {"services.clamav.enabled": True})
 
 
 # --- deployment verification and recovery -------------------------------------------------------------------------

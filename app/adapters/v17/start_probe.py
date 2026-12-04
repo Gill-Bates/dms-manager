@@ -11,9 +11,10 @@ an Unknown observation. No login, no STARTTLS and no mail transaction: the conne
 
 from __future__ import annotations
 
-import contextlib
+import logging
 import re
 import socket
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,12 +23,17 @@ from typing import Literal
 
 from app.adapters import net_connect
 from app.adapters.version_declaration import HELO_NAME
+from app.logging_throttle import EscalatingLog
 from app.schemas.domain import SettingScalar
 
 # Gate SS-02 (17.0.0): port 25 and port 587 both answer `250-SIZE <n>`; port 25 is the observation port.
 EHLO_PORT = 25
 EHLO_TIMEOUT = 15.0  # postscreen delays the greeting of a new client
 EHLO_LIMIT = 4096
+# One conversation serves every consumer of port 25 within this window; a failure is shared for less than the
+# shortest failed-probe retry (2 s), so a retry is never held back.
+REUSE_SECONDS = 5.0
+FAILURE_SHARE_SECONDS = 1.0
 MESSAGE_SIZE_KEY = "mail.message_size_limit"
 SOURCE = "ehlo_size"
 _SIZE_VALUE = re.compile(r"(?:0|[1-9][0-9]*)")
@@ -104,6 +110,10 @@ def _receive(raw: socket.socket, data: bytes, deadline: float, done: Callable[[b
     return data
 
 
+logger = logging.getLogger(__name__)
+flaky_log = EscalatingLog(logger)
+
+
 def _converse(host: str, port: int, timeout: float) -> bytes:
     deadline = time.monotonic() + timeout
     with net_connect.create_connection((host, port), timeout) as raw:
@@ -113,9 +123,67 @@ def _converse(host: str, port: int, timeout: float) -> bytes:
         raw.sendall(b"EHLO " + HELO_NAME.encode("ascii") + b"\r\n")
         boundary = len(data)
         data += _receive(raw, b"", deadline, _reply_done)[: EHLO_LIMIT - boundary]
-        with contextlib.suppress(OSError):
-            raw.sendall(b"QUIT\r\n")
+        net_connect.end_conversation(raw, b"QUIT\r\n")
         return data
+
+
+def ehlo_verdict(data: bytes) -> str | None:
+    """None when the conversation shows a final 220 greeting and a complete 250 EHLO reply, else why not."""
+    if _reply_texts(data) is not None:
+        return None
+    final = next((line for line in _lines(data) if not line.startswith(b"220-")), None)
+    if final is None:
+        return "No final greeting"
+    if not final.startswith(b"220 "):
+        return f"Greeting {final[:3].decode('ascii', 'replace')}"
+    return "EHLO not answered with 250"
+
+
+class EhloConversation:
+    """The port 25 greeting and EHLO reply, read once for every consumer within a short window.
+
+    The start probe and the SMTP liveness check need the same conversation. A failure is shared only for a
+    moment, so it never delays the retry of a failed probe; callers are served one at a time.
+    """
+
+    def __init__(
+        self,
+        host: str,
+        *,
+        port: int = EHLO_PORT,
+        timeout: float = EHLO_TIMEOUT,
+        clock: Callable[[], float] = time.monotonic,
+        converse: Callable[[str, int, float], bytes] | None = None,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self._clock = clock
+        self._converse = _converse if converse is None else converse
+        self._lock = threading.Lock()
+        self._data: bytes | None = None
+        self._error: OSError | ValueError | None = None
+        self._at = 0.0
+
+    def read(self) -> bytes:
+        """The conversation bytes; raises the OSError or ValueError of the connection that produced them."""
+        with self._lock:
+            age = self._clock() - self._at
+            if self._data is not None and age <= REUSE_SECONDS:
+                logger.debug("ehlo conversation reused host=%s port=%s age_ms=%d", self.host, self.port, age * 1000)
+                return self._data
+            if self._error is not None and age <= FAILURE_SHARE_SECONDS:
+                logger.debug("ehlo conversation failure shared host=%s port=%s", self.host, self.port)
+                raise self._error
+            self._data, self._error = None, None
+            try:
+                self._data = self._converse(self.host, self.port, self.timeout)
+            except (OSError, ValueError) as error:
+                self._error = error
+                raise
+            finally:
+                self._at = self._clock()
+            return self._data
 
 
 def observe_message_size_limit(
@@ -124,13 +192,27 @@ def observe_message_size_limit(
     port: int = EHLO_PORT,
     timeout: float = EHLO_TIMEOUT,
     clock: Clock = lambda: datetime.now(UTC),
+    conversation: EhloConversation | None = None,
 ) -> RunningObservation:
     """Measure the running message size limit; a failed or ambiguous measurement is Unknown, never a guess."""
     started_at = clock()
+    began = time.monotonic()
+    key = f"start-probe:{host}:{port}"
+    logger.debug("start probe start protocol=smtp host=%s port=%s timeout_s=%.1f", host, port, timeout)
     try:
-        value = parse_ehlo_size(_converse(host, port, timeout))
+        data = _converse(host, port, timeout) if conversation is None else conversation.read()
+        value = parse_ehlo_size(data)
     except OSError, ValueError:
         value = None
+    duration_ms = (time.monotonic() - began) * 1000
+    if value is None:
+        flaky_log.failure(
+            key, "start probe failed protocol=smtp host=%s port=%s duration_ms=%d", host, port, duration_ms
+        )
+    elif not flaky_log.success(key, "start probe protocol=smtp host=%s port=%s", host, port):
+        logger.debug(
+            "start probe done protocol=smtp host=%s port=%s size_known=yes duration_ms=%d", host, port, duration_ms
+        )
     return RunningObservation(
         key=MESSAGE_SIZE_KEY,
         state="unknown" if value is None else "known",

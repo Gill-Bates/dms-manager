@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 from http import HTTPStatus
 from types import SimpleNamespace
@@ -503,3 +504,37 @@ def test_a_client_that_leaves_before_the_first_frame_releases_the_subscription()
     finally:
         api.client.close()
         world.services.shutdown()
+
+
+def test_stream_lifecycle_and_published_events_are_logged_without_payload(caplog: pytest.LogCaptureFixture) -> None:
+    fake_session_id = "SESSION-ID-0123456789"
+
+    async def scenario() -> None:
+        bus = EventBus()
+        subscription = bus.subscribe()
+        assert subscription is not None
+        stream = stream_frames(subscription, _always_valid, version=VERSION)
+        await _next_frame(stream)
+        bus.publish(LiveEvent("dashboard.changed", {"session": fake_session_id}))
+        await _next_frame(stream)
+        await stream.aclose()
+        bus.close()
+
+    with caplog.at_level(logging.DEBUG, logger="app.api.events"):
+        asyncio.run(scenario())
+    lines = [record.getMessage() for record in caplog.records]
+    assert "event stream subscribed subscribers=1" in lines
+    assert "event stream started" in lines
+    assert "event published type=dashboard.changed subscribers=1" in lines
+    assert "event stream ended reason=client left" in lines
+    assert "event stream unsubscribed subscribers=0" in lines
+    assert "event channel closed; ending 0 open streams" in lines
+    assert fake_session_id not in "\n".join(lines)
+
+
+def test_a_refused_stream_is_logged_with_its_reason(caplog: pytest.LogCaptureFixture) -> None:
+    client = build_world().client().client
+    with caplog.at_level(logging.DEBUG, logger="app.api.events"):
+        answer = client.get("/ui/events")
+    assert answer.status_code == HTTPStatus.UNAUTHORIZED
+    assert "event stream refused reason=not authenticated" in [r.getMessage() for r in caplog.records]

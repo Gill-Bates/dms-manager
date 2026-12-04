@@ -25,6 +25,7 @@ from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
 from app.adapters.v17 import IN_PLACE_FILES, MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile
 from app.adapters.v17.queue import queue_from_environment
+from app.adapters.v17.service_probe import has_failure
 from app.adapters.v17.sources import (
     RspamdController,
     V17Sources,
@@ -32,10 +33,11 @@ from app.adapters.v17.sources import (
     rspamd_endpoint,
     rspamd_from_environment,
 )
-from app.adapters.v17.start_probe import observe_message_size_limit
+from app.adapters.v17.start_probe import EhloConversation, observe_message_size_limit
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR, v17_start_settings
 from app.adapters.version_declaration import (
     HOST_ENV,
+    REFRESH_REUSE_SECONDS,
     REVIEWED_RELEASES,
     NetworkBehaviourProbe,
     VersionAttestation,
@@ -49,6 +51,9 @@ from app.security.crypto import KeyRing
 
 log = logging.getLogger(__name__)
 MANAGED_DIR_ENV = "DMS_MANAGER_DMS_MANAGED_DIR"
+# Service liveness is re-probed every 30 s; after a failing round at 10 s, 20 s, then 30 s again.
+SERVICE_PROBE_SECONDS = 30.0
+SERVICE_RETRY_SECONDS = (10.0, 20.0)
 ADAPTER_FACTORIES: dict[str, Callable[[], DmsAdapter]] = {
     "simulated": SimulatedDmsAdapter,
 }
@@ -124,6 +129,7 @@ def build_real_adapter(
         return IncompatibleDmsAdapter(reason)
     host = environ.get(HOST_ENV, "").strip()
     attestation = VersionAttestation(declaration, NetworkBehaviourProbe(host) if host else None, background=True)
+    attestation.reuse_seconds = REFRESH_REUSE_SECONDS
     journal = ConfigSnapshotJournal(snapshots, secret_files=spec.secret_files, keyring=keyring)
     volume = ManagedVolume(
         Path(root),
@@ -137,17 +143,20 @@ def build_real_adapter(
     else:
         volume.recover_in_place()
     profile = StartProfile(Path(root))
-    probe = MailServiceProbe(host, profile, rspamd=rspamd_endpoint(environ, host)) if host else None
+    ehlo = EhloConversation(host) if host else None
+    probe = MailServiceProbe(host, profile, rspamd=rspamd_endpoint(environ, host), conversation=ehlo) if host else None
     return spec.create(
         volume,
         attestation,
-        CachedServiceProbe(probe) if probe else None,
+        CachedServiceProbe(probe, ttl=SERVICE_PROBE_SECONDS, retry_steps=SERVICE_RETRY_SECONDS, is_failed=has_failure)
+        if probe
+        else None,
         sources=V17Sources(
             _cached(rspamd_from_environment(environ, host or "mailserver")),
             logs_from_environment(environ),
             queue_from_environment(environ),
             profile,
-            partial(observe_message_size_limit, host) if host else None,
+            partial(observe_message_size_limit, host, conversation=ehlo) if host else None,
         ),
     )
 

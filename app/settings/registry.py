@@ -354,7 +354,7 @@ _FIXED_BY_PROFILE = "The setup fixes this service; the function profile of the m
 _NOT_MANAGED_DKIM = "DKIM signing by OpenDKIM needs OpenDKIM keys, which the manager does not manage."
 _NOT_MANAGED_FETCH = "The manager does not manage the configuration files of this service."
 _NO_PORTS = "Compose does not publish the ports of this service (decision E3)."
-_NO_CAPABILITY = "Compose does not grant the NET_ADMIN capability this service needs (decision E3)."
+_NO_CAPABILITY = "Compose does not grant the container right this service needs (decision E3)."
 
 
 def _service(

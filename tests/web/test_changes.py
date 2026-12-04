@@ -149,12 +149,12 @@ def test_one_change_is_one_operation_however_many_values_it_stores() -> None:
 def test_settings_are_named_readably_and_an_unknown_key_only_appears_as_technical_detail() -> None:
     items = [
         _item("services.rspamd.enabled", True, old=False, item_id=1),
-        _item("services.clamav.enabled", False, old=True, item_id=2),
+        _item("services.opendmarc.enabled", False, old=True, item_id=2),
         _item("dkim.signing.engine", "opendkim", old="rspamd", item_id=3),
         _item("experimental.knob", 5, old=4, item_id=4),
     ]
-    rspamd, clamav, dkim, unknown = group_changes(items)
-    assert (rspamd.title, clamav.title) == ("Enable Rspamd", "Disable ClamAV")
+    rspamd, opendmarc, dkim, unknown = group_changes(items)
+    assert (rspamd.title, opendmarc.title) == ("Enable Rspamd", "Disable OpenDMARC")
     assert dkim.title == "Change DKIM signing engine"
     assert (dkim.lines[0].before, dkim.lines[0].after) == ("rspamd", "opendkim")
     assert unknown.title == "Change an advanced setting"
@@ -170,6 +170,7 @@ def test_a_postmaster_without_its_domain_stays_a_mailbox_operation() -> None:
     ]
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_the_cart_collects_changes_from_every_area_in_one_view(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
@@ -538,11 +539,12 @@ def test_a_changed_cart_voids_the_shown_confirmation(world: ApiWorld) -> None:
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == 5 * MIB
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_mixed_apply_classes_are_explained_and_offered_as_two_visible_steps(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     browser.stage_quota()
-    world.services.staging.stage_change(_root(world), 1, "services.clamav.enabled", True)
+    world.services.staging.stage_change(_root(world), 1, "services.opendmarc.enabled", True)
     answer = browser.post("/ui/changes/1/prepare")
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "Apply in two steps" in answer.text
@@ -552,13 +554,14 @@ def test_mixed_apply_classes_are_explained_and_offered_as_two_visible_steps(worl
     assert "Step 1 of 2" in moved.text and "Step 2 of 2" in moved.text
     assert "two steps" in _toast(moved)["text"]
     assert [item.logical_key for item in world.services.staging.get_change_set(_root(world), 2).items] == [
-        "services.clamav.enabled"
+        "services.opendmarc.enabled"
     ]
     assert [item.logical_key for item in world.services.staging.get_change_set(_root(world), 1).items] == [QUOTA_KEY]
     assert browser.post("/ui/changes/1/prepare").status_code == HTTPStatus.OK
     assert "Recreate" not in moved.text or "DMS container" in moved.text
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_split_rolls_back_when_removing_an_original_change_fails(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -567,7 +570,7 @@ def test_split_rolls_back_when_removing_an_original_change_fails(
     browser.stage_quota()
     actor = _root(world)
     staging = world.services.staging
-    for key in ("services.clamav.enabled", "services.rspamd.enabled"):
+    for key in ("services.opendmarc.enabled", "services.rspamd.enabled"):
         staging.stage_change(actor, 1, key, True)
     original = staging.get_change_set(actor, 1)
     discard = staging.discard_change
@@ -588,6 +591,7 @@ def test_split_rolls_back_when_removing_an_original_change_fails(
 
 
 @pytest.mark.parametrize(("denied", "result"), [(False, "rejected: item_not_found"), (True, "denied")])
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_split_records_refusal_after_rollback(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch, denied: bool, result: str
 ) -> None:
@@ -596,7 +600,7 @@ def test_split_records_refusal_after_rollback(
     browser.stage_quota()
     actor = _root(world)
     staging = world.services.staging
-    for key in ("services.clamav.enabled", "services.rspamd.enabled"):
+    for key in ("services.opendmarc.enabled", "services.rspamd.enabled"):
         staging.stage_change(actor, 1, key, True)
     original = staging.get_change_set(actor, 1)
     before = world.rows("SELECT * FROM audit_log")
@@ -642,6 +646,7 @@ def _backup_stack(tmp_path: Path) -> tuple[Database, BackupService]:
     return database, BackupService(database, config)
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -653,7 +658,7 @@ def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(
     browser.take_over()
     actor = _root(world)
     world.services.staging.create_change_set(actor)
-    world.services.staging.stage_change(actor, 1, "services.clamav.enabled", True)
+    world.services.staging.stage_change(actor, 1, "services.opendmarc.enabled", True)
     review = browser.post("/ui/changes/1/prepare")
     assert "not effective until the container is recreated" in review.text
     assert 'name="risk_acknowledged"' in review.text
@@ -848,13 +853,14 @@ def test_results_follow_the_permission_to_view(world: ApiWorld) -> None:
     assert "/reverify" not in viewer and "verify-external" not in viewer
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_the_cart_names_effects_notes_and_dependencies_without_changing_dms(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     assert browser.post("/ui/mailboxes/remove", address=ANNA, confirm_address=ANNA).status_code == HTTPStatus.OK
     actor = _root(world)
     world.services.staging.stage_change(actor, 1, "spam.learning.auto.enabled", True)
-    world.services.staging.stage_change(actor, 1, "services.clamav.enabled", True)
+    world.services.staging.stage_change(actor, 1, "services.opendmarc.enabled", True)
     page = browser.get("/ui/changes").text
     assert "mail data" in page
     assert "shared global learning database" in page

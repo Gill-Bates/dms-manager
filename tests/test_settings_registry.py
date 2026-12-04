@@ -20,6 +20,7 @@ from app.settings.registry import (
     KEY_MAILBOX_SIZE_LIMIT,
     KEY_MESSAGE_SIZE_LIMIT,
     ApplyClass,
+    Restriction,
     SettingDefinition,
     SettingsRegistry,
     SettingType,
@@ -207,3 +208,38 @@ def test_stored_schema_carries_apply_class_group_bounds_and_constraint_of_the_si
         )
         assert stored[key]["group"] == "delivery"
     assert [c["kind"] for c in stored[KEY_MAILBOX_SIZE_LIMIT]["constraints"]] == ["mailbox_zero_or_at_least_message"]
+
+
+def test_service_switches_are_changeable_profile_fixed_or_unsupported_with_a_reason() -> None:
+    services = {d.key: d for d in REGISTRY.definitions if d.key.startswith("services.")}
+    changeable = {k for k, d in services.items() if d.restriction is None}
+    assert changeable == {"services.clamav.enabled", "services.postgrey.enabled"}
+    assert all(services[k].apply_class is ApplyClass.MAIL_SERVER_RECREATE for k in changeable)
+    fixed = {k for k, d in services.items() if d.restriction is Restriction.PROFILE_FIXED}
+    assert fixed == {
+        f"services.{n}.enabled" for n in ("rspamd", "opendmarc", "policyd_spf", "amavis", "spamassassin", "imap")
+    }
+    unsupported = {k for k, d in services.items() if d.restriction is Restriction.UNSUPPORTED}
+    assert unsupported == {
+        f"services.{n}.enabled" for n in ("opendkim", "fail2ban", "pop3", "managesieve", "fetchmail", "getmail")
+    }
+    for key in fixed | unsupported:
+        assert services[key].apply_class is ApplyClass.UNSUPPORTED
+        assert services[key].restriction_reason
+    dkim = REGISTRY.lookup("dkim.signing.engine")[0]
+    assert (dkim.restriction, dkim.apply_class) == (Restriction.UNSUPPORTED, ApplyClass.UNSUPPORTED)
+
+
+def test_a_restriction_needs_a_reason_and_the_unsupported_class_needs_a_restriction() -> None:
+    base = {"key": "services.x.enabled", "type": "boolean", "description": "x", "readable_actual": False}
+    with pytest.raises(ValueError, match="belong together"):
+        SettingDefinition(**base, apply_class=ApplyClass.UNSUPPORTED, restriction=Restriction.UNSUPPORTED)
+    with pytest.raises(ValueError, match="only a restricted setting"):
+        SettingDefinition(**base, apply_class=ApplyClass.UNSUPPORTED)
+    with pytest.raises(ValueError, match="only a restricted setting"):
+        SettingDefinition(
+            **base,
+            apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+            restriction=Restriction.PROFILE_FIXED,
+            restriction_reason="r",
+        )

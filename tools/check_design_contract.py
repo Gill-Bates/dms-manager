@@ -601,7 +601,7 @@ def _literal_problems(decl: Decl, caption: float | None) -> list[tuple[str, str]
     elif name == "z-index" and not tokenized and lowered != "auto":
         problems.append(("DMS-ELEV-002", f"literal z-index {where}, use a --z-* token"))
     elif name == "box-shadow" and lowered not in {"none", *_FONT_KEYWORDS} and not _ALLOWED_SHADOW.match(lowered):
-        problems.append(("DMS-ELEV-001", f"box-shadow {where} must be none or a --shadow-panel/--shadow-overlay/--shadow-control/--shadow-badge token"))
+        problems.append(("DMS-ELEV-001", f"box-shadow {where} must be none or a --shadow-* elevation token"))
     return problems
 
 

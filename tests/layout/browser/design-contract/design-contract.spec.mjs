@@ -32,7 +32,7 @@ const PAGES = [...VIEWS.map(([, href]) => href), "/ui/mailboxes/new"];
 // The literal values of DESIGN.md sections 3.2 to 3.4 (px, unitless ratios, weights); the resolved tokens have to equal them.
 const CONTRACT = {
 	"--font-size-page-title": 28, "--font-size-section-title": 20, "--font-size-card-title": 16, "--font-size-body": 16,
-	"--font-size-label": 14, "--font-size-meta": 14, "--font-size-caption": 13, "--font-size-kpi": 32,
+	"--font-size-label": 14, "--font-size-meta": 14, "--font-size-caption": 13, "--font-size-badge": 11.2, "--font-size-kpi": 32,
 	"--space-1": 4, "--space-2": 8, "--space-3": 12, "--space-4": 16, "--space-5": 24, "--space-6": 32, "--space-7": 48,
 	"--control-height-compact": 36, "--control-height": 44, "--control-height-large": 48, "--target-min": 44,
 };
@@ -46,7 +46,7 @@ const TOKEN_KINDS = {
 	...Object.fromEntries(Object.keys(RADII).map((name) => [name, "radius"])),
 	...Object.fromEntries(Object.keys(RAW).map((name) => [name, "raw"])),
 	"--card-padding": "length", "--card-padding-compact": "length", "--grid-gap": "length",
-	"--shadow-panel": "shadow", "--shadow-overlay": "shadow",
+	"--shadow-panel": "shadow", "--shadow-overlay": "shadow", "--shadow-control": "shadow", "--shadow-badge": "shadow",
 };
 // Typography roles of DESIGN.md 3.2: size px, weight, line-height ratio. KPI line height 1.1 is the table value.
 const ROLES = [
@@ -362,7 +362,7 @@ test("DMS-SPACE-001, DMS-SIZE-003, DMS-TYPE-001, DMS-ELEV-001: no element uses a
 			radii: Object.keys(RADII).map((name) => tokens[name]),
 			fontSizes: Object.keys(CONTRACT).filter((name) => name.startsWith("--font-size")).map((name) => tokens[name]),
 			weights: Object.keys(RAW).filter((name) => name.includes("weight")).map((name) => tokens[name]),
-			shadows: ["none", tokens["--shadow-panel"], tokens["--shadow-overlay"]],
+			shadows: ["none", tokens["--shadow-panel"], tokens["--shadow-overlay"], tokens["--shadow-control"], tokens["--shadow-badge"]],
 		};
 		for (const finding of await page.evaluate(auditScales, scales)) log.add("DMS-SPACE-001", `${finding.element} ${finding.property}`, finding.value, href);
 	}
@@ -459,7 +459,7 @@ for (const { theme, os } of THEME_CASES) {
 		const names = Object.fromEntries(
 			["--color-canvas", "--color-text", "--color-surface", "--color-surface-muted", "--color-surface-pressed", "--color-divider", "--color-border", "--color-action-primary-bg", "--color-action-primary-fg",
 				"--color-action-primary-hover-bg", "--color-danger-bg", "--color-danger-fg", "--color-disabled-bg", "--color-disabled-fg", "--color-disabled-border", "--color-text-muted",
-				...TONES.flatMap((tone) => [`--color-${tone}-bg`, `--color-${tone}-fg`])].map((name) => [name, "color"]));
+				...TONES.flatMap((tone) => [`--color-${tone}-bg`, `--color-${tone}-fg`, `--color-badge-${tone}-bg`, `--color-badge-${tone}-fg`])].map((name) => [name, "color"]));
 		for (const href of ["/ui/dashboard", "/ui/domains", "/ui/queue", "/ui/mailboxes/new"]) {
 			await test.step(href, async () => {
 				if (href === "/ui/dashboard") await showOptionalTiles(page);
@@ -482,11 +482,11 @@ for (const { theme, os } of THEME_CASES) {
 				for (const row of measured.status) {
 					const tone = TONES.find((name) => cssClasses(row).includes(`ui-status-${name}`));
 					if (!tone) continue;
-					if (row.background !== token[`--color-${tone}-bg`]) log.add("DMS-STATUS-001", `status ${tone} background`, `${row.background}, expected ${token[`--color-${tone}-bg`]}`, href);
-					if (row.color !== token[`--color-${tone}-fg`]) log.add("DMS-STATUS-001", `status ${tone} text`, `${row.color}, expected ${token[`--color-${tone}-fg`]}`, href);
+					if (row.background !== token[`--color-badge-${tone}-bg`]) log.add("DMS-STATUS-001", `status ${tone} background`, `${row.background}, expected ${token[`--color-badge-${tone}-bg`]}`, href);
+					if (row.color !== token[`--color-badge-${tone}-fg`]) log.add("DMS-STATUS-001", `status ${tone} text`, `${row.color}, expected ${token[`--color-badge-${tone}-fg`]}`, href);
 				}
 				for (const row of measured.button) {
-					if (row.background !== token["--color-surface"]) log.add("DMS-STATE-001", "default button background", `${row.background}, expected --color-surface ${token["--color-surface"]}`, href);
+					if (row.background !== "rgba(0, 0, 0, 0)") log.add("DMS-STATE-001", "default button background", `${row.background}, expected transparent (outlined)`, href);
 					if (row.color !== token["--color-text"]) log.add("DMS-STATE-001", "default button text", `${row.color}, expected --color-text ${token["--color-text"]}`, href);
 					if (row.borderColor[0] !== token["--color-border"]) log.add("DMS-STATE-001", "default button border", `${row.borderColor[0]}, expected --color-border ${token["--color-border"]}`, href);
 				}

@@ -58,6 +58,10 @@ class TlsTimeoutError(TlsProbeError):
     """The endpoint did not answer within the deadline."""
 
 
+# The orderly end of a certificate read, so the server logs a finished session and not a lost connection.
+_FAREWELL = {TlsMode.SMTP_STARTTLS: b"QUIT\r\n", TlsMode.IMPLICIT: b"a2 LOGOUT\r\n"}
+
+
 class TlsProbe(Protocol):
     def fetch(self, host: str, port: int, mode: TlsMode, timeout: float) -> CertificateInfo:
         """Raises TlsTimeoutError after ``timeout`` seconds in total, TlsProbeError for other failures."""
@@ -161,6 +165,9 @@ class SocketTlsProbe:
             raw.settimeout(_remaining(deadline))
             with context.wrap_socket(raw, server_hostname=host) as wrapped:
                 der = wrapped.getpeercert(binary_form=True)
+                farewell = _FAREWELL.get(mode)
+                if farewell is not None:
+                    net_connect.end_conversation(wrapped, farewell)
         if not der:
             message = "no certificate presented"
             raise TlsProbeError(message)

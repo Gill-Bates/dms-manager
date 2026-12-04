@@ -6,15 +6,15 @@
 
 # Start_Settings proof against the pinned DMS image (.kiro/specs/dms-parameter, gate SS-xx). Uses valid values
 # only; the gate may use Docker, the manager never does. Prints PASS/FAIL/NOT_RUN lines and writes a result file.
-# SS-01, SS-02 and SS-09 run against a plain DMS container. SS-03 to SS-08 and SS-10 run against a throwaway
+# SS-01, SS-02 and SS-09 run against a plain DMS container. SS-03 to SS-08, SS-10 and SS-16 run against a throwaway
 # compose stack (copy of docker/docker-compose.yml) and drive the manager's Management_API; the gate tool, never
 # the manager, recreates the mail server. Needs the local manager image (GATE_MANAGER_IMAGE overrides its tag).
-# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-10); unselected checks are recorded not_run and the result file is rewritten, so the evidence run is the full set
+# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-10, SS-16); unselected checks are recorded not_run and the result file is rewritten, so the evidence run is the full set
 
 DEPENDENCIES=(docker uv timeout)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-KNOWN_CHECKS=(SS-01 SS-02 SS-03 SS-04 SS-05 SS-06 SS-07 SS-08 SS-09 SS-10)
+KNOWN_CHECKS=(SS-01 SS-02 SS-03 SS-04 SS-05 SS-06 SS-07 SS-08 SS-09 SS-10 SS-16)
 START="/tmp/docker-mailserver/managed/start"
 WORK="" ; NET="start-settings-gate-$$" ; NAME="start-settings-gate-$$" ; IMAGE="" ; OUTPUT=""
 RESULTS=()
@@ -28,7 +28,7 @@ MESSAGE_KEY="mail.message_size_limit" ; MAILBOX_KEY="mail.mailbox_size_limit"
 function usage() {
     printf 'Usage: %s <dms-version> [check ...]\n' "${0##*/}"
     printf 'Runs the Start_Settings gate checks (default: all of %s) against the image pinned in\n' "${KNOWN_CHECKS[*]}"
-    printf 'app/adapters/dms_release.json. SS-03 to SS-08 and SS-10 need the local manager image and build a throwaway\n'
+    printf 'app/adapters/dms_release.json. SS-03 to SS-08, SS-10 and SS-16 need the local manager image and build a throwaway\n'
     printf 'compose stack. Set START_SETTINGS_GATE_OUTPUT to override the result file.\n'
 }
 function cleanup() {
@@ -432,6 +432,54 @@ function check_ss08() {
     else
         record SS-08 failed "the registry description or the observed quota facts do not match; $detail"
     fi
+}
+# wait_program <supervisor program> <status> [seconds]: polls the mail server's supervisor until the program shows the status.
+function wait_program() {
+    local deadline=$((SECONDS + ${3:-180}))
+    while ((SECONDS < deadline)); do
+        mc exec -T mailserver supervisorctl status "$1" 2>/dev/null | grep -Eq "^$1 +$2( |$)" && return 0
+        sleep 5
+    done
+    return 1
+}
+# service_probe <switch> <key> <program> <process pattern>: one switched service after the recreate; the details are left in SERVICE_DETAIL.
+SERVICE_DETAIL=""
+function service_probe() {
+    local switch="$1" key="$2" program="$3" states running processes
+    SERVICE_DETAIL=""
+    wait_adoption "$key" applied_unverified
+    states="$(api states "$key")"
+    running=0; wait_program "$program" RUNNING && running=1
+    processes="$(mc exec -T mailserver pgrep -c -f "$4" 2>/dev/null || true)"
+    SERVICE_DETAIL="$switch=true: start value $(start_value "$5"), written $(field written "$states"), adoption $(field adoption "$states"), supervisor $program $(mc exec -T mailserver supervisorctl status "$program" 2>/dev/null | awk '{print $2}'), processes ${processes:-0}"
+    [[ "$(start_value "$5")" == 1 && "$(field written "$states")" == known:True && "$(field adoption "$states")" == applied_unverified &&
+        "$running" == 1 && "${processes:-0}" -ge 1 ]]
+}
+# SS-16: each released service switch is written, the mail server is recreated, the service runs and its dependencies hold;
+# a switch without a sound path stays refused. The switches are reset afterwards.
+function check_ss16() {
+    need_stack SS-16 || return
+    local detail="" ok=1 refused postgrey_policy
+    set_limits services.clamav.enabled=true services.postgrey.enabled=true ||
+        { record SS-16 failed "apply failed: $(brief "$APPLY_OUT")"; return; }
+    dms_recreate || { record SS-16 failed "mail server did not return after the recreate"; return; }
+    service_probe services.clamav.enabled services.clamav.enabled clamav clamd ENABLE_CLAMAV || ok=0
+    detail+="$SERVICE_DETAIL; "
+    service_probe services.postgrey.enabled services.postgrey.enabled postgrey postgrey ENABLE_POSTGREY || ok=0
+    detail+="$SERVICE_DETAIL; "
+    # Dependencies: Postgrey is wired into Postfix's policy service chain; Rspamd, which the wizard started, still runs.
+    postgrey_policy="$(mc exec -T mailserver postconf -h smtpd_recipient_restrictions 2>/dev/null | grep -c 'check_policy_service inet:127.0.0.1:10023')"
+    wait_program rspamd RUNNING 30 || ok=0
+    [[ "$postgrey_policy" -ge 1 ]] || ok=0
+    detail+="postgrey policy service in the Postfix restrictions: ${postgrey_policy:-0}, rspamd $(mc exec -T mailserver supervisorctl status rspamd 2>/dev/null | awk '{print $2}'); "
+    # A switch without a sound path is refused and writes nothing.
+    refused="$(api apply services.fail2ban.enabled=true; true)"
+    if [[ "$(field ready "$refused")" == true || "$(field status "$refused")" == succeeded || -e "$STACK/mailserver/managed/start/ENABLE_FAIL2BAN" ]]; then
+        ok=0
+    fi
+    detail+="services.fail2ban.enabled refused: $(brief "$refused")"
+    if [[ "$ok" == 1 ]]; then record SS-16 passed "$detail"; else record SS-16 failed "$detail"; fi
+    set_limits services.clamav.enabled=@reset services.postgrey.enabled=@reset >/dev/null || true
 }
 # SS-10: a host-side sampler reads both value files while coupled batches are written in both directions.
 function check_ss10() {

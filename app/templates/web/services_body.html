@@ -1,15 +1,52 @@
 {% import "components/ui.html" as ui %}
+{% set source_labels = {"never_set": "Not set", "explicit_default": "Set to the default", "user_override": "Changed from the default", "profile_fixed": "Fixed by the setup"} %}
+{% set access_labels = {"changeable": "Changeable", "fixed": "Fixed by the setup", "unsupported": "Not supported"} %}
+{% set adoption_labels = {"recreate_pending": "Waiting for the mail server to be recreated", "applied_unverified": "Applied, not verifiable", "effective": "Running"} %}
 <div id="view-body" class="view-body">
-  {% call ui.page_heading("System → Services", "Service profile for the DMS container.") %}{{ ui.status_badge("concept-preview") }}{% endcall %}
-  <p class="text-muted">Preview: this view is not connected to a real DMS container. It cannot start, stop or toggle services. Service-profile changes require change sets and remain unverified until the gate passes.</p>
-  {% call ui.grid(["Service", "Description", "Default", "State"], "Service profile") %}
-    {% for item in definitions %}
+  {{ ui.page_heading("System → Services", "Service switches of the mail server.") }}
+  <p class="text-muted">Written is the value in the start files of the mail server. Running is the check of the service in the running container. A changed value takes effect when the mail server is recreated, which this page does not do. Unknown means the state could not be read.</p>
+  {% if profile_problem %}
+  {{ ui.problem_panel("Service switches", profile_problem) }}
+  {% elif not entries %}
+  <div class="empty-state">No service switches can be shown for your role.</div>
+  {% else %}
+  {% call ui.grid(["Service", "Description", "Default", "Written", "Running", "Value source", "Access"], "Service switches") %}
+    {% for item in entries %}
     <tr>
-      <th scope="row">{{ item.name|e }}</th>
+      <th scope="row">{{ item.name|e }}{% if item.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</th>
       <td>{{ item.description|e }}</td>
       <td>{{ "Enabled" if item.default else "Disabled" }}</td>
+      <td>
+        {% if item.written.state.value == "known" %}{{ "Enabled" if item.written.value else "Disabled" }}
+        {% elif item.written.state.value == "not_set" %}Not set (default applies){% else %}{{ ui.status_badge("unknown") }}{% endif %}
+        {% if item.adoption %}<br><small class="text-muted">{{ adoption_labels.get(item.adoption.value, "")|e }}</small>{% endif %}
+      </td>
       <td>{{ ui.service_state(service_states.get(item.name)) }}</td>
+      <td>{% if item.value_source %}{{ source_labels.get(item.value_source.value, "")|e }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</td>
+      <td>
+        {{ access_labels.get(item.access.value, "")|e }}
+        {% if item.reason %}<br><small class="text-muted">{{ item.reason|e }}</small>{% endif %}
+      </td>
     </tr>
     {% endfor %}
   {% endcall %}
+  {% set changeable = entries|selectattr("access.value", "equalto", "changeable")|list %}
+  {% if changeable and access.stage %}
+  <section class="panel" aria-labelledby="service-stage-title">
+    <h2 id="service-stage-title">Change a service switch</h2>
+    <p class="text-muted">The change is staged and reviewed first. The mail server stays unchanged until you apply it.</p>
+    {% for item in changeable %}
+    {% set item_id = "service-" ~ item.name %}
+    {% set status = availability.get(item.key) %}
+    {% set blocked = status is not none and status.status.value == "unsupported" %}
+    <form class="form-panel" hx-post="/ui/system/services/stage" hx-target="#view-body" hx-swap="outerHTML" aria-label="{{ item.name|e }} switch">
+      <input type="hidden" name="key" value="{{ item.key|e }}">
+      {{ ui.binary_switch("Enable " ~ item.name, "value", checked=(item.control_value == true), id_prefix=item_id, hint=item.description, disabled=blocked) }}
+      {% if blocked %}<p>{{ ui.status_badge("unsupported") }} {{ status.reason|e }}</p>{% endif %}
+      <div class="button-row">{{ ui.stage_button(kind="default", disabled=blocked) }}</div>
+    </form>
+    {% endfor %}
+  </section>
+  {% endif %}
+  {% endif %}
 </div>

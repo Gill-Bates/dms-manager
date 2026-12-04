@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from http import HTTPStatus
@@ -380,6 +381,7 @@ def test_a_stale_base_revision_is_a_conflict_until_the_change_set_is_rebased(
     assert service.create_change_set(ADMIN).base_revision == SECOND_REVISION
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_parallel_change_sets_conflict_over_overlapping_keys_and_shared_dependencies(service: StagingService) -> None:
     first = service.create_change_set(ADMIN)
     second = service.create_change_set(ADMIN)
@@ -417,6 +419,7 @@ def test_an_alias_target_and_the_removal_of_that_mailbox_conflict(service: Stagi
         )
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_dependencies_report_a_violated_service_dependency(service: StagingService) -> None:
     change_set = service.create_change_set(ADMIN)
     service.stage_change(ADMIN, change_set.id, "dkim.signing.engine", "opendkim")
@@ -921,3 +924,47 @@ def test_a_recorded_override_keeps_a_reset_of_a_missing_file_staged(db: Database
     item = service.stage_reset(ADMIN, change_set.id, SIZE_KEY)
 
     assert (item.kind, item.old_value) == (staging_module.ChangeItemKind.RESET, None)
+
+
+@pytest.mark.parametrize(
+    ("key", "code"),
+    [
+        ("services.rspamd.enabled", "profile_fixed_setting"),
+        ("services.imap.enabled", "profile_fixed_setting"),
+        ("services.pop3.enabled", "unsupported_setting"),
+        ("services.fail2ban.enabled", "unsupported_setting"),
+        ("services.opendkim.enabled", "unsupported_setting"),
+        ("dkim.signing.engine", "unsupported_setting"),
+    ],
+)
+def test_a_fixed_or_unsupported_setting_is_refused_with_its_reason_and_nothing_is_staged(
+    service: StagingService, key: str, code: str
+) -> None:
+    change_set = service.create_change_set(ADMIN)
+    value = "opendkim" if key == "dkim.signing.engine" else True
+    with pytest.raises(StagingError) as caught:
+        service.stage_change(ADMIN, change_set.id, key, value)
+    assert caught.value.code == code
+    assert key in caught.value.message
+    with pytest.raises(StagingError) as reset:
+        service.stage_reset(ADMIN, change_set.id, key)
+    assert reset.value.code == code
+    assert service.get_change_set(ADMIN, change_set.id).items == []
+
+
+def test_a_changeable_service_switch_is_staged_like_any_start_setting(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    item = service.stage_change(ADMIN, change_set.id, "services.clamav.enabled", True)
+    assert (item.logical_key, item.apply_class) == ("services.clamav.enabled", "mail_server_recreate")
+
+
+def test_change_set_state_changes_are_logged_at_info_without_values(
+    service: StagingService, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="app.services.staging"):
+        change_set = service.create_change_set(ADMIN)
+        service.stage_change(ADMIN, change_set.id, "mailbox.carl@example.org.exists", True)
+        service.discard_change_set(ADMIN, change_set.id)
+    lines = [record.getMessage() for record in caplog.records]
+    assert lines == [f"staging create change_set_id={change_set.id}", f"staging discard change_set_id={change_set.id}"]
+    assert all("carl@example.org" not in line for line in lines)

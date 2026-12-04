@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""System view and "System → Services" as a concept preview (Requirement 32.8, 33.4, 40)."""
+"""System view and "System → Services": the service switches, their states and their staging (Requirement 11, 32.8)."""
 
 from __future__ import annotations
 
@@ -13,10 +13,23 @@ from typing import Any
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
+from app.api.v1.deps import get_mail_server
 from app.container import APP_VERSION
 from app.services.dms_backup import coverage as backup_coverage
-from app.settings.registry import SERVICE_DEFINITIONS
-from app.web.support import Ctx, FormValues, Notice, as_toast, attempt, first, fragment, page, raw_value, read_view
+from app.services.service_profile import ServiceAccess
+from app.web.support import (
+    Ctx,
+    FormValues,
+    Notice,
+    as_toast,
+    attempt,
+    first,
+    fragment,
+    page,
+    raw_value,
+    read_view,
+    stage_value,
+)
 
 router = APIRouter()
 BODY = "web/system_body.html"
@@ -47,15 +60,52 @@ def show(ctx: Ctx) -> HTMLResponse:
     return page(ctx, BODY, title="System", active="system", **_context(ctx))
 
 
+def _services_context(ctx: Ctx) -> dict[str, Any]:
+    """The service profile with the running state of the probe; every part that cannot be read stays unknown."""
+    context = _context(ctx)
+    profile = None
+    profile_problem = None
+    if ctx.access.view:
+        mail_server = get_mail_server(ctx.request, ctx.services)
+        profile, profile_problem = read_view(lambda: mail_server.service_profile.profile(ctx.actor))
+    availability = {s.key: s for s in ctx.services.setting_statuses(ctx.actor)} if ctx.access.view else {}
+    return {
+        **context,
+        "entries": [] if profile is None else profile.entries,
+        "profile_problem": profile_problem,
+        "availability": availability,
+    }
+
+
 @router.get("/system/services")
-def services_preview(ctx: Ctx) -> HTMLResponse:
-    """The service profile as shown by the concept; it is not connected to a real DMS_Container."""
-    definitions = [
-        {"name": item.key.split(".")[1], "description": item.description, "default": item.default}
-        for item in SERVICE_DEFINITIONS
-    ]
-    return page(
-        ctx, SERVICES_BODY, title="System → Services", active="services", definitions=definitions, **_context(ctx)
+def show_services(ctx: Ctx) -> HTMLResponse:
+    return page(ctx, SERVICES_BODY, title="System → Services", active="services", **_services_context(ctx))
+
+
+@router.post("/system/services/stage")
+def stage_service(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Stage the switch of one changeable service; DMS stays unchanged until the change set is applied."""
+    key = first(values, "key")
+    value = first(values, "value")
+
+    def work() -> str:
+        known = get_mail_server(ctx.request, ctx.services).service_profile.access(key)
+        if known is None:
+            message = "Unknown service."
+            raise ValueError(message)
+        name, access, reason = known
+        if value not in {"true", "false"}:
+            message = "The value must be true or false."
+            raise ValueError(message)
+        if access is not ServiceAccess.CHANGEABLE:
+            message = f"{name} cannot be changed here: {reason}"
+            raise ValueError(message)
+        stage_value(ctx, key, value == "true")
+        return f"Service {name} is staged; DMS remains unchanged until apply."
+
+    notice = attempt(work, "Staged")
+    return fragment(
+        ctx, SERVICES_BODY, notice, stage_changed=notice.kind == "success", toast=True, **_services_context(ctx)
     )
 
 

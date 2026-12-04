@@ -32,8 +32,14 @@ from app.adapters.version_declaration import (
 )
 
 SLOW_PROBE_LIMIT = 0.5
+TWO_PROBES = 2
 REVIEWED = Declaration("17.0.0", REVIEWED_RELEASES["17.0.0"])
 GOOD = ProbeReadings("IMAP4rev1 STARTTLS", "8bitmime,size,starttls")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_log_state() -> None:
+    version_declaration.flaky_log.clear()
 
 
 def _probe(readings: ProbeReadings) -> Callable[[], ProbeReadings]:
@@ -320,3 +326,113 @@ def test_a_probe_that_could_not_reach_dms_is_repeated_before_the_cache_time_and_
     now[0] = 12.0
     assert attestation().confirmed
     assert calls == [1, 1]
+
+
+def _messages(caplog: pytest.LogCaptureFixture, level: str | None = None) -> list[str]:
+    return [r.getMessage() for r in caplog.records if level is None or r.levelname == level]
+
+
+def test_lock_transitions_are_logged_at_debug_and_a_flaky_probe_never_warns_on_its_first_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    now = [0.0]
+    readings: list[ProbeReadings | None] = [None, GOOD]
+
+    def probe() -> ProbeReadings:
+        value = readings.pop(0)
+        if value is None:
+            raise ProbeError("secret-token-123")
+        return value
+
+    attestation = VersionAttestation(REVIEWED, probe, cache_seconds=10, monotonic=lambda: now[0])
+    with caplog.at_level("DEBUG", logger="app.adapters.version_declaration"):
+        assert not attestation().confirmed
+        now[0] += 3
+        assert attestation().confirmed
+    messages = _messages(caplog)
+    assert any("version lock unchecked -> unreachable" in m for m in messages)
+    assert any("version lock unreachable -> confirmed after 1 failed probes" in m for m in messages)
+    assert any("version cache expired" in m for m in messages)
+    assert not _messages(caplog, "WARNING")
+    assert "secret-token-123" not in caplog.text
+
+
+def test_a_behaviour_mismatch_keeps_its_warning_level(caplog: pytest.LogCaptureFixture) -> None:
+    attestation = VersionAttestation(REVIEWED, _probe(ProbeReadings("IMAP4rev1", "size")), cache_seconds=10)
+    with caplog.at_level("DEBUG", logger="app.adapters.version_declaration"):
+        attestation()
+    assert any("-> behavior_mismatch" in m for m in _messages(caplog, "WARNING"))
+
+
+def _recording(
+    base: type[socketserver.StreamRequestHandler], seen: list[bytes]
+) -> type[socketserver.StreamRequestHandler]:
+    class Recording(base):
+        def handle(self) -> None:
+            self.rfile = _Tap(self.rfile, seen)
+            super().handle()
+
+    return Recording
+
+
+class _Tap:
+    def __init__(self, inner: object, seen: list[bytes]) -> None:
+        self._inner, self._seen = inner, seen
+
+    def __iter__(self) -> Iterator[bytes]:
+        for line in self._inner:
+            self._seen.append(line.strip().upper())
+            yield line
+
+
+def test_the_version_probe_ends_both_conversations_with_logout_and_quit(monkeypatch: pytest.MonkeyPatch) -> None:
+    imap_seen: list[bytes] = []
+    smtp_seen: list[bytes] = []
+    with _serve(_recording(_Imap, imap_seen)) as imap_port, _serve(_recording(_Smtp, smtp_seen)) as smtp_port:
+        monkeypatch.setattr(version_declaration, "IMAP_PORT", imap_port)
+        monkeypatch.setattr(version_declaration, "SMTP_PORT", smtp_port)
+        NetworkBehaviourProbe("127.0.0.1", timeout=SLOW_PROBE_LIMIT * 10)()
+    assert imap_seen[-1].endswith(b"LOGOUT")
+    assert smtp_seen[-1] == b"QUIT"
+
+
+def test_a_forced_refresh_reuses_a_result_younger_than_the_reuse_window() -> None:
+    now = [0.0]
+    calls: list[int] = []
+
+    def probe() -> ProbeReadings:
+        calls.append(1)
+        return GOOD
+
+    attestation = VersionAttestation(REVIEWED, probe, cache_seconds=60, monotonic=lambda: now[0])
+    attestation.reuse_seconds = 2.0
+    attestation.refresh()
+    now[0] = 1.0
+    attestation.refresh()
+    assert len(calls) == 1
+    now[0] = 2.5
+    attestation.refresh()
+    assert len(calls) == TWO_PROBES
+
+
+def test_without_a_reuse_window_every_forced_refresh_probes() -> None:
+    calls: list[int] = []
+    attestation = VersionAttestation(REVIEWED, lambda: calls.append(1) or GOOD, cache_seconds=60)
+    attestation.refresh()
+    attestation.refresh()
+    assert len(calls) == TWO_PROBES
+
+
+def test_a_failed_probe_still_expires_after_two_five_and_ten_seconds() -> None:
+    now = [0.0]
+    calls: list[float] = []
+
+    def probe() -> ProbeReadings:
+        calls.append(now[0])
+        return _failing()
+
+    attestation = VersionAttestation(REVIEWED, probe, monotonic=lambda: now[0])
+    for moment in (0.0, 1.9, 2.0, 6.9, 7.0, 16.9, 17.0, 26.9, 27.0):
+        now[0] = moment
+        attestation()
+    assert calls == [0.0, 2.0, 7.0, 17.0, 27.0]

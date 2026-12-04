@@ -17,8 +17,10 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from app.adapters.v17 import start_probe
+from app.adapters.v17.service_probe import ACTIVE, INACTIVE, UNKNOWN, check_smtp
 from app.adapters.v17.start_probe import RunningObservation, observe_message_size_limit, parse_ehlo_size
 
+SECOND_CONVERSATION = 2
 GREETING = b"220 mail.example.test ESMTP\r\n"
 ADVERTISED_SIZE = 52428800
 REPLY = b"250-mail.example.test\r\n250-PIPELINING\r\n250-SIZE 52428800\r\n250 8BITMIME\r\n"
@@ -164,3 +166,77 @@ def test_reader_without_a_final_greeting_is_unknown_and_sends_nothing(monkeypatc
     observation, received = _observe(monkeypatch, b"220-postscreen\r\n", REPLY, timeout=0.3)
     assert (observation.state, observation.value) == ("unknown", None)
     assert not any(received)
+
+
+def test_reader_reads_the_goodbye_answer_before_it_closes(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    client, server = socket.socketpair()
+    monkeypatch.setattr(start_probe.net_connect, "create_connection", lambda *_args, **_kwargs: client)
+
+    def run() -> None:
+        with server, contextlib.suppress(OSError):
+            server.sendall(GREETING)
+            server.recv(256)
+            server.sendall(REPLY)
+            server.recv(256)
+            server.sendall(b"221 bye\r\n")
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    with caplog.at_level("DEBUG", logger="app.adapters.net_connect"):
+        observation = observe_message_size_limit("mail.example.test")
+    thread.join(5)
+    assert observation.value == ADVERTISED_SIZE
+    assert "net_connect goodbye answered bytes=" in caplog.text
+
+
+class _Counter:
+    def __init__(self, answers: list[bytes | OSError]) -> None:
+        self.answers = answers
+        self.calls = 0
+
+    def __call__(self, _host: str, _port: int, _timeout: float) -> bytes:
+        answer = self.answers[min(self.calls, len(self.answers) - 1)]
+        self.calls += 1
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+
+
+def test_the_start_probe_and_the_smtp_check_share_one_conversation() -> None:
+    now = [0.0]
+    converse = _Counter([GREETING + REPLY])
+    shared = start_probe.EhloConversation("mail.example.test", clock=lambda: now[0], converse=converse)
+    observation = observe_message_size_limit("mail.example.test", conversation=shared)
+    state, _detail = check_smtp("mail.example.test", conversation=shared)
+    assert (observation.value, state, converse.calls) == (ADVERTISED_SIZE, ACTIVE, 1)
+    now[0] = start_probe.REUSE_SECONDS + 0.1
+    shared.read()
+    assert converse.calls == SECOND_CONVERSATION
+
+
+def test_a_failed_conversation_is_shared_only_for_less_than_the_shortest_retry() -> None:
+    now = [0.0]
+    converse = _Counter([ConnectionRefusedError(), GREETING + REPLY])
+    shared = start_probe.EhloConversation("mail.example.test", clock=lambda: now[0], converse=converse)
+    assert observe_message_size_limit("mail.example.test", conversation=shared).state == "unknown"
+    now[0] = 0.5
+    assert check_smtp("mail.example.test", conversation=shared)[0] == INACTIVE
+    assert converse.calls == 1
+    now[0] = 2.0
+    assert observe_message_size_limit("mail.example.test", conversation=shared).value == ADVERTISED_SIZE
+    assert converse.calls == SECOND_CONVERSATION
+
+
+@pytest.mark.parametrize(
+    ("data", "detail"),
+    [
+        (b"554 no\r\n", "Greeting 554"),
+        (b"220-postscreen\r\n", "No final greeting"),
+        (GREETING + b"500 no\r\n", "EHLO not answered with 250"),
+    ],
+)
+def test_the_smtp_check_names_why_the_shared_conversation_is_no_proof(data: bytes, detail: str) -> None:
+    shared = start_probe.EhloConversation("mail.example.test", converse=_Counter([data]))
+    assert check_smtp("mail.example.test", conversation=shared) == (UNKNOWN, detail)

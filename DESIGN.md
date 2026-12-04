@@ -80,11 +80,12 @@ All sizes are `rem` tokens on a 16 px root. Font families: `--font-sans` (IBM Pl
 | Label | `--font-size-label` | 0.875rem (14 px) | 600 | 1.4 | Field labels, table headers, KPI labels |
 | Meta | `--font-size-meta` | 0.875rem (14 px) | 400 | 1.4 | Secondary facts, help text, timestamps |
 | Caption | `--font-size-caption` | 0.8125rem (13 px) | 400 | 1.4 | Subordinate detail only: footers, chart axes. Never status words or badge text |
+| Badge | `--font-size-badge` | 0.7rem (11.2 px) | 500 | 1 (`--line-height-badge`) | The word inside a status badge or tag chip only (DMS-STATUS-001) |
 | KPI value | `--font-size-kpi` | 2rem (32 px) | 600 | 1.1 | Metric values (5.6) |
 | Switch size | `--font-size-switch` | 1.5rem (24 px) | n/a | n/a | Scales the binary switch (`em` based control); never text |
 
-- **DMS-TYPE-001** Every `font-size`, `font-weight` and `line-height` in a component or page rule reads a token of this table (weights: `--font-weight-regular` 400, `--font-weight-medium` 500, `--font-weight-semibold` 600, `--font-weight-bold` 700; line heights: `--line-height-body`, `--line-height-heading`, `--line-height-tight`, `--line-height-display` 1.1 for the KPI value only). `inherit` and `1em` relative to the parent are allowed. The sizes are binding.
-- **DMS-TYPE-002** Text smaller than the caption size MUST NOT be used. Caption size is used only for information that is subordinate to a neighbouring element; content a user must read to act (status words, form help, error text, table data) uses meta size or larger.
+- **DMS-TYPE-001** Every `font-size`, `font-weight` and `line-height` in a component or page rule reads a token of this table (weights: `--font-weight-regular` 400, `--font-weight-medium` 500, `--font-weight-semibold` 600, `--font-weight-bold` 700; line heights: `--line-height-body`, `--line-height-heading`, `--line-height-tight`, `--line-height-display` 1.1 for the KPI value only, `--line-height-badge` 1 for the badge only). `inherit` and `1em` relative to the parent are allowed. The sizes are binding.
+- **DMS-TYPE-002** Text smaller than the caption size MUST NOT be used. Caption size is used only for information that is subordinate to a neighbouring element; content a user must read to act (status words, form help, error text, table data) uses meta size or larger. The one exception is the word inside a status badge: it uses the badge size on a solid tone fill that reaches 4.5:1 (DMS-STATUS-001).
 - **DMS-TYPE-003** Monospace (`--font-mono`, utility `u-mono`, `.log-lines`) is used only for technical data: log lines, file paths, hashes, identifiers, mail addresses in technical lists, configuration values and code. Labels, headings and prose never use it.
 - **DMS-TYPE-004** Numbers that are compared in columns or KPIs use `font-variant-numeric: tabular-nums`.
 - **DMS-TYPE-005** Headings use letter spacing only through the heading rule of the Base section; a page MUST NOT set its own heading letter spacing or text transform. Upper-case eyebrow text is a named variant (`ui-eyebrow`), not a page rule.
@@ -119,7 +120,7 @@ The spacing scale is `--space-1` 4 px, `--space-2` 8 px, `--space-3` 12 px, `--s
 | `--radius-sm` | 0.375rem (6 px) | Badges, small inline elements |
 | `--radius-md` | 0.5rem (8 px) | Controls, notifications, segmented controls |
 | `--radius-lg` | 0.75rem (12 px) | Cards, tiles, dialogs, popovers |
-| `--radius-pill` | 999px | Pills and status badges |
+| `--radius-pill` | 999px | Pills |
 
 - **DMS-SIZE-001** Control height comes from the component variant only. A container (table, dialog, form, page) MUST NOT change the height, padding or font size of a control inside it.
 - **DMS-SIZE-002** Under `(pointer: coarse)` every interactive control has at least `--target-min` in both dimensions, compact variants included. The shared component rule implements this once.
@@ -142,6 +143,8 @@ The spacing scale is `--space-1` 4 px, `--space-2` 8 px, `--space-3` 12 px, `--s
 | Control boundary (inputs, checkboxes, segmented controls) | `--color-border` | value that meets 3:1 | `#7F8DA6` | Identifies an operable control |
 | Primary action, links, focus | `--color-action-primary-bg`, `--color-focus` | `#1D4ED8` | `#A4BFF9` | |
 | Status (success, warning, danger, info, neutral, pending, disabled) | `--color-<status>-bg`, `--color-<status>-fg` | per token | Status only (DMS-PRIN-003) |
+| Status badge fill (success, warning, danger, info, neutral) | `--color-badge-<tone>-bg`, `--color-badge-<tone>-fg` | `#198754`/`#FFFFFF`, `#FFC107`/`#212529`, `#DC3545`/`#FFFFFF`, `#0DCAF0`/`#000000`, `#6C757D`/`#FFFFFF` | same as light | Solid badge fill and its word only (DMS-STATUS-001) |
+| Destructive action | `--color-action-danger-bg`, `-fg`, `-hover-bg`, `-active-bg` | `#DC3545`, `#FFFFFF`, `#BB2D3B`, `#B02A37` | same as light | Filled `ui-button-danger` only |
 | Chart series (categorical) | `--color-chart-series-1` … `--color-chart-series-4` | `#1D4ED8`, `#7E22CE`, `#0E7490`, `#A21CAF` | `#A4BFF9`, `#D8B4FE`, `#67E8F9`, `#F0ABFC` | Data series only; blue, violet, cyan, fuchsia, no status hue, each at least 3:1 on `--color-surface` |
 
 The categorical palette has four entries; a chart with more series repeats them in order, and marker shape and dash pattern keep the series apart (DMS-CHART-004). A status token is never a series colour; it colours a series only where the value itself is a status level, as the quota chart's ok, warning and critical bars.
@@ -152,7 +155,7 @@ The categorical palette has four entries; a chart with more series repeats them 
 
 ### 3.6 Elevation and layering
 
-- **DMS-ELEV-001** Two elevation levels exist: `--shadow-panel` (cards, tiles, tables) and `--shadow-overlay` (dialogs, popovers, menus). A third level needs a change of this rule. A component MUST NOT write its own shadow.
+- **DMS-ELEV-001** Two elevation levels exist: `--shadow-panel` (cards, tiles, tables) and `--shadow-overlay` (dialogs, popovers, menus). Two component shadows sit below them: `--shadow-control` (every `ui-button` except ghost and disabled) and `--shadow-badge` (status badges: drop shadow plus a light inner top edge). A further level needs a change of this rule. A component MUST NOT write its own shadow.
 - **DMS-ELEV-002** Stacking uses the z-index tokens `--z-raised` (in-content handles above siblings), `--z-dropdown` (listboxes and popovers anchored in content), `--z-sticky` (sticky topbar), `--z-toast` (the toast region) and `--z-skip-link` (the focused skip link). A literal `z-index` MUST NOT appear outside `tokens.css`. Native modal dialogs use the browser top layer and set no z-index.
 - **DMS-ELEV-003** Overlays (`dialog`, popover, listbox) keep within the viewport: `max-inline-size` and `max-block-size` derived from the viewport, internal scrolling of the body, header and actions reachable.
 - **DMS-ELEV-004** The z-index tokens form one ordered scale: `--z-raised` < `--z-dropdown` < `--z-sticky` < `--z-toast` < `--z-skip-link`. A new layer is a new token placed in that scale in the same change, never a literal number. The skip link, when focused, is above every other layer. Check: token-order assertion in `tests/layout/test_templates.py` (token checks, DMS-GATE-001).
@@ -253,8 +256,8 @@ The shell is defined in `base.html` (head, stylesheet order, sidebar, topbar, ma
 
 ### 5.3 Buttons
 
-- **DMS-BTN-001** Height: default `--control-height`, `ui-button-compact` `--control-height-compact`, `ui-button-large` `--control-height-large`. Padding, radius (`--radius-md`), font (body size, medium weight) and icon gap are identical for every emphasis variant of one size.
-- **DMS-BTN-002** Emphasis: default (neutral surface, control boundary), `-primary` (primary action tokens), `-secondary` (muted surface), `-danger` (danger tokens, destructive actions only), `-ghost` (transparent, toolbar and quiet actions). A view SHOULD show at most one primary button per action group.
+- **DMS-BTN-001** Height: default `--control-height`, `ui-button-compact` `--control-height-compact`, `ui-button-large` `--control-height-large`. Padding, radius (`--radius-md`), font (label size, medium weight), `--shadow-control` and icon gap are identical for every emphasis variant of one size.
+- **DMS-BTN-002** Emphasis: default (outlined: transparent background, control boundary, muted surface on hover), `-primary` (filled with the primary action tokens), `-secondary` (muted surface), `-danger` (filled with the destructive action tokens, destructive actions only), `-ghost` (transparent, no boundary and no shadow, toolbar and quiet actions). An icon-only button (`ui-button-icon`) is square at its size's height with no inline padding. Background, border and shadow changes transition only under `prefers-reduced-motion: no-preference`. A view SHOULD show at most one primary button per action group.
 - **DMS-BTN-003** Buttons in table rows use `ui-button-compact`. The selector `.ui-table td .ui-button` MUST NOT set dimensions.
 - **DMS-BTN-004** A request button (`ui-request-button`) keeps its label and pending label pair; the pending state is announced through its `role="status"` part and the button is disabled by HTMX `hx-disabled-elt` during the request.
 - **DMS-BTN-005** Primary page-level actions (create, add and similar calls to action above a list) are passed to the `page_heading` macro and stand at the right end of the header row, top-aligned with the title, never on a row of their own. With tabs the macro takes them as `tabs=`: the tabs keep their own row below the title, the action stays in the title row, and the DOM order is title, tabs, actions. At 48rem and narrower the row becomes title, tabs, actions; the actions stay right-aligned and keep the 44 px target. A page MUST NOT place such a button elsewhere. Owner: `page_heading` macro, `layout.css`. Check: `tests/layout/browser/responsive.spec.mjs`.
@@ -290,7 +293,7 @@ The shell is defined in `base.html` (head, stylesheet order, sidebar, topbar, ma
 
 ### 5.8 Status badges and notifications
 
-- **DMS-STATUS-001** A status badge (`ui-status-<tone>`) shows a word on the tone's `-bg` with its `-fg`, at least 14 px (meta size, `--font-size-meta`), semibold, `--radius-pill`. Its word is always visible. In `forced-colors` it keeps a system-colour border.
+- **DMS-STATUS-001** A status badge (`ui-status-<tone>`) shows a word on the solid `--color-badge-<tone>-bg` fill with its `--color-badge-<tone>-fg`; the pair is the same in both themes and reaches 4.5:1. Type: badge size (`--font-size-badge`), medium weight, `--line-height-badge`, no wrap; padding `--space-1` `--space-2`, `--radius-sm`, `--shadow-badge`. Its word is always visible. In `forced-colors` it keeps a system-colour border.
 - **DMS-STATUS-002** One status vocabulary. `STATUS_VOCABULARY` in `app/templates/components/ui.html` is the only place that maps a status key to a tone and a word; `status_badge(status)` takes a key and nothing else, so one meaning has one word, written in sentence case, with no prefix and no lower-case variant. A context phrase (SPF, DKIM, DNS, Removal) stands next to the badge as separate text, in a column header or in a `title`, never inside the badge. An unknown key renders *Unknown*. A category or kind chip that is no state (log category, hint kind) uses the `tag` macro. Python and scripts that name a state produce the key, or the same word. The words:
 
   | Word | Keys | Meaning |

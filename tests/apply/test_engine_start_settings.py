@@ -11,6 +11,7 @@ All of it runs against the simulated adapter: it proves the engine's logic, not 
 
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import replace
 from datetime import timedelta
@@ -264,3 +265,32 @@ def test_a_recreate_between_two_files_sees_a_prefix_and_no_observation_of_the_wr
     assert seen[-1] == (NEW_SIZE, True)
     stamps = {generation["written_at"] for generation in generations(prepared, change_set)}
     assert stamps == {prepared.clock.now.isoformat()}
+
+
+def _rspamd_file_absent() -> tuple[World, FaultyAdapter]:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    adapter.state.wizard_files.pop("ENABLE_RSPAMD")
+    prepared = build_world(adapter, WorldOptions())
+    prepared.initialize()
+    return prepared, adapter
+
+
+def test_the_baseline_holds_the_service_switch_the_wizard_wrote_so_a_dependent_setting_is_ready() -> None:
+    prepared, _ = start_world()
+    values = json.loads(prepared.snapshots()[-1]["payload"])["values"]
+    assert values["services.rspamd.enabled"] is True
+    package = prepared.engine.prepare(ADMIN, prepared.stage({GREYLIST: True}))
+    assert package.preflight.ok, package.preflight.findings
+
+
+def test_a_dependency_missing_in_the_baseline_is_met_by_the_written_value_not_by_the_default() -> None:
+    prepared, adapter = _rspamd_file_absent()
+    assert "services.rspamd.enabled" not in json.loads(prepared.snapshots()[-1]["payload"])["values"]
+    unreadable = prepared.engine.prepare(ADMIN, prepared.stage({GREYLIST: True}))
+    assert [f.code for f in unreadable.preflight.findings] == ["dependency_violated"]
+    adapter.state.wizard_files["ENABLE_RSPAMD"] = "1"
+    met = prepared.engine.prepare(ADMIN, prepared.stage({"spam.learning.auto.enabled": True}))
+    assert met.preflight.ok, met.preflight.findings
+    adapter.state.wizard_files["ENABLE_RSPAMD"] = "0"
+    off = prepared.engine.prepare(ADMIN, prepared.stage({GREYLIST: True}))
+    assert [f.code for f in off.preflight.findings] == ["dependency_violated"]

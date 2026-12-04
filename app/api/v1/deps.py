@@ -25,6 +25,7 @@ from app.auth.cookies import SESSION_COOKIE
 from app.auth.service import Principal
 from app.container import Services
 from app.services.ports import Actor
+from app.services.service_profile import ServiceProfileDependencies, ServiceProfileService
 from app.services.start_adoption import (
     AdoptionDependencies,
     MailServerDependencies,
@@ -41,6 +42,7 @@ NOT_AUTHENTICATED = "Authentication required."
 class MailServer:
     adoption: StartAdoptionService
     settings: MailServerSettingsService
+    service_profile: ServiceProfileService
 
 
 def get_services(request: Request) -> Services:
@@ -72,7 +74,10 @@ def get_mail_server(request: Request, services: ServicesDep) -> MailServer:
             settings = MailServerSettingsService(
                 MailServerDependencies(registry, services.staging, adoption, services.auth)
             )
-            existing = request.app.state.mail_server = MailServer(adoption, settings)
+            profile = ServiceProfileService(
+                ServiceProfileDependencies(registry, services.staging, adoption, services.auth)
+            )
+            existing = request.app.state.mail_server = MailServer(adoption, settings, profile)
         return existing
 
 

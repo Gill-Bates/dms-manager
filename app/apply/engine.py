@@ -441,6 +441,8 @@ class ApplyEngine:
             change_set_id = int(run["change_set_id"])
             self._conclude_interrupted(run, "the management app was stopped during the apply")
             recovered.append(change_set_id)
+        if recovered:
+            logger.info("interrupted applies concluded count=%d", len(recovered))
         return recovered
 
     def request_stop(self) -> None:
@@ -1485,6 +1487,7 @@ class ApplyEngine:
         if new_status not in TRANSITIONS.get(current, frozenset()):
             raise ApplyError("invalid_transition", f"transition from {current} to {new_status} is not allowed")
         self._change_sets.set_status(change_set_id, new_status, result=result, journal_id=journal_id)
+        logger.info("change set status change_set_id=%d from=%s to=%s", change_set_id, current, new_status)
 
     def _require(self, actor: Actor, permission: str, action: str, change_set_id: int | None = None) -> None:
         try:
@@ -1623,6 +1626,7 @@ class ApplyEngine:
         except ApplyRunBusyError:
             self._audit.record(self._event(actor, "apply.lock", "rejected: apply_busy", change_set_id))
             raise ApplyBusyError from None
+        logger.info("apply lock acquired change_set_id=%d kind=%s run_id=%d", change_set_id, kind, run_id)
         return run_id
 
     def _release(self, run_id: int, state: str, note: str | None) -> None:

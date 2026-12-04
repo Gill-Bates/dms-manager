@@ -82,6 +82,8 @@ from app.settings.registry import (
 )
 
 logger = logging.getLogger(__name__)
+# Change set state changes worth one INFO line; staging a single value stays in the audit trail only.
+_LOGGED_ACTIONS = frozenset({"changeset.create", "changeset.discard", "changeset.rebase", "changeset.transition"})
 
 PERMISSION_STAGE = STAGE_PERMISSION
 POSTMASTER = "postmaster"
@@ -743,6 +745,8 @@ class StagingService:
             self._audit_refusal(actor, action, result)
             error.staging_refusal = (actor, action, result)
             raise
+        if action.name in _LOGGED_ACTIONS:
+            logger.info("staging %s change_set_id=%s", action.name.removeprefix("changeset."), action.change_set_id)
         self._after_commit(self._changed)
         return outcome
 

@@ -18,6 +18,7 @@ from app.adapters.registry import start_settings_for
 from app.adapters.simulated import STARTING_PROPOSAL_ENV
 from app.adapters.v17.start_set import (
     ALLOWED_VARIABLES,
+    FIXED_SERVICE_VARIABLES,
     MANAGED_START_VARIABLES,
     PROFILE_FIXED_VARIABLES,
     RESET,
@@ -116,7 +117,7 @@ def test_managed_values_render_to_file_text_and_resets_remove_the_file() -> None
 
 
 def test_managed_values_refuse_fixed_unknown_and_invalid_input_without_any_entry() -> None:
-    for key in ("OVERRIDE_HOSTNAME", "ENABLE_RSPAMD", "mail.unknown"):
+    for key in ("OVERRIDE_HOSTNAME", "ENABLE_RSPAMD", "mail.unknown", *FIXED_SERVICE_VARIABLES):
         with pytest.raises(StartValueError):
             render_managed_values({KEY_MESSAGE_SIZE_LIMIT: 1, key: 1})
     for value in (-1, 9223372036854775808, True, "1", 1.5, None):
@@ -304,3 +305,14 @@ def test_property_write_order_keeps_every_forward_and_restoring_state_valid(
             files.pop(key, None)
         assert _size_state_is_valid(files)
     assert files == before
+
+
+def test_only_clamav_and_postgrey_are_managed_service_switches_and_the_rest_is_read_only() -> None:
+    managed = {v.logical_key for v in MANAGED_START_VARIABLES.values() if v.logical_key.startswith("services.")}
+    assert managed == {"services.clamav.enabled", "services.postgrey.enabled"}
+    assert managed.isdisjoint(FIXED_SERVICE_VARIABLES)
+    assert {v.name for v in FIXED_SERVICE_VARIABLES.values()} <= PROFILE_FIXED_VARIABLES
+    assert render_managed_values({"services.clamav.enabled": True}) == [("start/ENABLE_CLAMAV", "1")]
+    assert render_managed_values({"services.postgrey.enabled": RESET}) == [("start/ENABLE_POSTGREY", None)]
+    with pytest.raises(StartValueError, match="fixed by the setup"):
+        render_managed_values({"services.rspamd.enabled": True})

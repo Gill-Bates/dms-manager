@@ -384,3 +384,22 @@ def test_an_error_while_deriving_the_lock_reason_counts_as_locked_with_a_reason(
     result = CapabilityDetector(Broken(VersionResult(version=TESTED_VERSION, confirmed=True)), MATRIX).detect()
     assert result.writes_enabled is False
     assert result.reason
+
+
+def test_detect_and_poll_log_their_summary_and_a_failing_adapter_stays_debug_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = FakeAdapter(version=RuntimeError("secret-token-123"))
+    detector = CapabilityDetector(adapter, MATRIX)
+    with caplog.at_level("DEBUG", logger="app.adapters.capability_detector"):
+        detector.detect()
+        detector.poll()
+    assert "detector detect start" in caplog.text
+    assert "detector detect done version=None confirmed=False" in caplog.text
+    assert "detector poll tick changed=False" in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_log_state() -> None:
+    detector_module.flaky_log.clear()

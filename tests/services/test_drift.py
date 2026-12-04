@@ -24,6 +24,7 @@ from app.apply.model import ApplyConfirmation, ApplyError
 from app.auth.roles import Role
 from app.db.sqlite.repositories import MetricSample, MetricSampleRepository
 from app.schemas.domain import AliasKind
+from app.services import drift as drift_module
 from app.services.drift import (
     CAUSE_UNMANAGED,
     DEFAULT_POLL_EVERY,
@@ -119,6 +120,7 @@ def test_the_initial_takeover_creates_a_bootstrap_snapshot_without_touching_dms(
     assert world.drift.is_initialized()
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_values_that_cannot_be_observed_stay_marked_unknown_in_the_baseline(world: World) -> None:
     world.initialize()
 
@@ -955,3 +957,29 @@ def test_restore_refuses_a_foreign_or_closed_change_set_and_stages_nothing() -> 
         initialized.drift.restore_desired_state(ADMIN, change_set_id=own.id)
     assert closed.value.code == "status_conflict"
     assert initialized.database.query_all("SELECT id FROM change_items") == []
+
+
+def test_an_incomplete_reading_logs_debug_first_then_one_warning_and_a_recovery_without_secrets(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    drift_module.flaky_log.clear()
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.fail.add("list-mailboxes")
+    adapter.version = VersionResult(version=None, confirmed=False)
+    with caplog.at_level("DEBUG", logger="app.services.drift"):
+        prepared.drift.check("start")
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        for _ in range(2):
+            prepared.drift.check("start")
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        adapter.fail.clear()
+        adapter.version = None
+        prepared.drift.check("start")
+    assert len(warnings) == 1
+    assert "drift read incomplete" in warnings[0]
+    assert "repeated=3" in warnings[0]
+    assert "drift check start trigger=start" in caplog.text
+    assert any(r.levelname == "INFO" and "recovered after 3 failures" in r.getMessage() for r in caplog.records)
+    assert "password" not in caplog.text.lower()

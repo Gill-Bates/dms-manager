@@ -41,6 +41,7 @@ from app.db.sqlite.repositories import (
     Record,
     utc_now,
 )
+from app.logging_throttle import EscalatingLog
 from app.services.actual_snapshot import ActualSnapshotStore
 from app.services.actual_state import (
     SOURCE_INVENTORY,
@@ -68,6 +69,7 @@ from app.settings.registry import (
 )
 
 logger = logging.getLogger(__name__)
+flaky_log = EscalatingLog(logger)
 
 PERMISSION_DECIDE = "reconciliation.decide"
 TRIGGER_START = "start"
@@ -308,13 +310,21 @@ class DriftService:
         trigger: str | None = TRIGGER_START
         while True:
             await asyncio.to_thread(self._round, trigger, restart_detected)
+            wait = self.next_wait()
+            logger.debug(
+                "drift next round in_s=%.0f incomplete_reads=%d backoff=%s",
+                wait,
+                self._incomplete_reads,
+                "yes" if self._incomplete_reads else "no",
+            )
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=self.next_wait())
+                await asyncio.wait_for(stop.wait(), timeout=wait)
             if stop.is_set():
                 return
             trigger = None
 
     def _round(self, trigger: str | None, restart_detected: Callable[[], bool]) -> None:
+        logger.debug("drift round start trigger=%s incomplete_reads=%d", trigger or "poll", self._incomplete_reads)
         try:
             if trigger is not None:
                 self.run_trigger(trigger)
@@ -518,9 +528,11 @@ class DriftService:
     def _check(self, trigger: str) -> DriftReport:
         latest = self._desired.latest()
         previous = self._drift.latest_check(complete_only=True)
+        logger.debug("drift check start trigger=%s initialized=%s", trigger, latest is not None)
         actual = self._read(latest)
         self._remember(actual)
         self._incomplete_reads = 0 if actual.complete else self._incomplete_reads + 1
+        self._log_read(trigger, actual)
         checked_at = actual.read_at.isoformat()
         report = DriftReport(
             checked_at=checked_at,
@@ -550,6 +562,26 @@ class DriftService:
         )
         self._publish(report, len(configuration) + len(operational))
         return report
+
+    def _log_read(self, trigger: str, actual: ActualState) -> None:
+        """Log what one reading found; an incomplete reading is flaky and escalates only on repetition."""
+        if actual.complete:
+            logger.debug("drift read complete trigger=%s values=%d", trigger, len(actual.values))
+            flaky_log.success("drift-read", "drift read trigger=%s", trigger)
+            return
+        verdict = flaky_log.verdict("drift-read")
+        if not logger.isEnabledFor(verdict.level):
+            return
+        unknown = actual.unknown_keys()
+        logger.log(
+            verdict.level,
+            "drift read incomplete trigger=%s unknown=%d keys=%s attempt=%d%s",
+            trigger,
+            len(unknown),
+            ",".join(sorted({key.split("[", 1)[0] for key in unknown})[:5]),
+            self._incomplete_reads,
+            verdict.suffix,
+        )
 
     def _publish(self, report: DriftReport, count: int) -> None:
         self._drift.record_check(report.trigger, report.revision, complete=report.complete, drift_count=count)

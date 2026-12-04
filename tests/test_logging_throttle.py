@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Rate-limited logging: first line at once, then one line per interval with a repetition count."""
+"""Escalating log: DEBUG first, one WARNING on repetition, one WARNING per minute, INFO on recovery."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ import logging
 
 import pytest
 
-from app.logging_throttle import MAX_KEYS, RateLimitedLog
+from app.logging_throttle import MAX_KEYS, EscalatingLog
 
 LOGGER = logging.getLogger("tests.logging_throttle")
+SECOND_WARNING = 2
 
 
 class Clock:
@@ -30,61 +31,92 @@ def clock() -> Clock:
     return Clock()
 
 
-def messages(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [record.getMessage() for record in caplog.records if record.name == LOGGER.name]
-
-
-def test_first_occurrence_is_logged_and_repeats_within_the_interval_are_held_back(
-    caplog: pytest.LogCaptureFixture, clock: Clock
-) -> None:
+@pytest.fixture
+def escalating(caplog: pytest.LogCaptureFixture, clock: Clock) -> EscalatingLog:
     caplog.set_level(logging.DEBUG, logger=LOGGER.name)
-    limited = RateLimitedLog(LOGGER, clock=clock)
-    written = []
-    for _ in range(4):
-        written.append(limited.log(logging.WARNING, "probe", "probe failed host=%s", "dms"))
-        clock.now += 10
-    assert written == [True, False, False, False]
-    assert messages(caplog) == ["probe failed host=dms"]
+    return EscalatingLog(LOGGER, clock=clock)
 
 
-def test_next_line_after_the_interval_carries_the_repetition_count(
-    caplog: pytest.LogCaptureFixture, clock: Clock
+def levels(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.levelname for record in caplog.records if record.name == LOGGER.name]
+
+
+def test_first_and_second_failure_log_only_debug(escalating: EscalatingLog, caplog: pytest.LogCaptureFixture) -> None:
+    escalating.failure("probe", "probe failed host=%s", "dms")
+    escalating.failure("probe", "probe failed host=%s", "dms")
+    assert levels(caplog) == ["DEBUG", "DEBUG"]
+
+
+def test_consecutive_failures_log_exactly_one_warning_with_count(
+    escalating: EscalatingLog, caplog: pytest.LogCaptureFixture, clock: Clock
 ) -> None:
-    caplog.set_level(logging.DEBUG, logger=LOGGER.name)
-    limited = RateLimitedLog(LOGGER, clock=clock)
     for _ in range(3):
-        limited.log(logging.WARNING, "probe", "probe failed host=%s", "dms")
-        clock.now += 20
-    clock.now += 1
-    assert limited.log(logging.WARNING, "probe", "probe failed host=%s", "dms")
-    assert messages(caplog) == ["probe failed host=dms", "probe failed host=dms repeats=3"]
-    assert not limited.log(logging.WARNING, "probe", "probe failed host=%s", "dms")
+        escalating.failure("probe", "probe failed host=%s", "dms")
+        clock.now += 10
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == ["probe failed host=dms repeated=3 first_seen_ago=20s"]
 
 
-def test_keys_are_limited_independently_and_reset_logs_at_once(caplog: pytest.LogCaptureFixture, clock: Clock) -> None:
-    caplog.set_level(logging.DEBUG, logger=LOGGER.name)
-    limited = RateLimitedLog(LOGGER, clock=clock)
-    limited.log(logging.INFO, "imap", "imap down")
-    limited.log(logging.INFO, "smtp", "smtp down")
-    assert not limited.log(logging.INFO, "imap", "imap down")
-    limited.reset("imap")
-    assert limited.log(logging.INFO, "imap", "imap down")
-    assert messages(caplog) == ["imap down", "smtp down", "imap down"]
+def test_further_failures_within_the_minute_stay_debug_then_one_warning_per_minute(
+    escalating: EscalatingLog, caplog: pytest.LogCaptureFixture, clock: Clock
+) -> None:
+    for _ in range(3):
+        escalating.failure("probe", "probe failed")
+    for _ in range(5):
+        clock.now += 10
+        escalating.failure("probe", "probe failed")
+    assert levels(caplog).count("WARNING") == 1
+    clock.now += 20
+    escalating.failure("probe", "probe failed")
+    assert levels(caplog).count("WARNING") == SECOND_WARNING
+    assert caplog.records[-1].getMessage().startswith("probe failed repeated=9 ")
 
 
-def test_disabled_level_neither_logs_nor_counts(caplog: pytest.LogCaptureFixture, clock: Clock) -> None:
-    caplog.set_level(logging.WARNING, logger=LOGGER.name)
-    limited = RateLimitedLog(LOGGER, clock=clock)
-    assert not limited.log(logging.DEBUG, "probe", "probe failed")
-    caplog.set_level(logging.DEBUG, logger=LOGGER.name)
-    assert limited.log(logging.DEBUG, "probe", "probe failed")
-    assert messages(caplog) == ["probe failed"]
+def test_success_resets_the_counter(escalating: EscalatingLog, caplog: pytest.LogCaptureFixture, clock: Clock) -> None:
+    escalating.failure("probe", "probe failed")
+    escalating.failure("probe", "probe failed")
+    assert not escalating.success("probe", "probe ok")
+    clock.now += 600
+    escalating.failure("probe", "probe failed")
+    escalating.failure("probe", "probe failed")
+    assert "WARNING" not in levels(caplog)
+    assert "INFO" not in levels(caplog)
 
 
-def test_key_table_stays_bounded_and_forgets_the_oldest_key(caplog: pytest.LogCaptureFixture, clock: Clock) -> None:
-    caplog.set_level(logging.DEBUG, logger=LOGGER.name)
-    limited = RateLimitedLog(LOGGER, clock=clock)
-    for number in range(MAX_KEYS + 1):
-        limited.log(logging.DEBUG, f"key-{number}", "x")
-    assert limited.log(logging.DEBUG, "key-0", "x")
-    assert not limited.log(logging.DEBUG, f"key-{MAX_KEYS}", "x")
+def test_recovery_after_escalation_logs_one_info(
+    escalating: EscalatingLog, caplog: pytest.LogCaptureFixture, clock: Clock
+) -> None:
+    for _ in range(3):
+        escalating.failure("probe", "probe failed host=%s", "dms")
+        clock.now += 5
+    assert escalating.success("probe", "probe ok host=%s", "dms")
+    assert not escalating.success("probe", "probe ok host=%s", "dms")
+    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert infos == ["probe ok host=dms recovered after 3 failures in 15s"]
+
+
+def test_failure_right_after_a_recovery_escalates_as_flapping(
+    escalating: EscalatingLog, caplog: pytest.LogCaptureFixture, clock: Clock
+) -> None:
+    for _ in range(3):
+        escalating.failure("probe", "probe failed")
+    escalating.success("probe", "probe ok")
+    clock.now += 30
+    escalating.failure("probe", "probe failed")
+    assert levels(caplog)[-1] == "WARNING"
+
+
+def test_keys_are_independent(escalating: EscalatingLog, caplog: pytest.LogCaptureFixture) -> None:
+    for key in ("imap", "smtp", "imap", "smtp"):
+        escalating.failure(key, "failed")
+    assert "WARNING" not in levels(caplog)
+
+
+def test_key_table_stays_bounded_and_forgets_the_oldest_key(escalating: EscalatingLog) -> None:
+    escalating.failure("key-0", "failed")
+    escalating.failure("key-0", "failed")
+    for number in range(1, MAX_KEYS + 1):
+        escalating.failure(f"key-{number}", "failed")
+    assert escalating.failure("key-0", "failed") == logging.DEBUG
+    assert escalating.failure("key-0", "failed") == logging.DEBUG
+    assert escalating.failure("key-0", "failed") == logging.WARNING

@@ -77,12 +77,37 @@ test("every view shows one DMS offline indicator in the top bar and no other sim
 	}
 });
 
-test("the services view identifies as a preview and the queue page renders", async ({ page }) => {
+function serviceRow(page, name) {
+	return page.locator("main tr", { has: page.locator("th", { hasText: name }) });
+}
+
+test("the services view lists every switch with its access and the queue page renders", async ({ page }) => {
 	await page.goto("/ui/system/services");
-	await expect(page.locator("main")).toContainText(TEXT.conceptPreview);
+	await expect(page.locator("main h1")).toHaveText("System → Services");
+	await expect(page.locator("main")).not.toContainText(/Preview|not connected to a real DMS/);
+	await expect(serviceRow(page, "clamav")).toContainText("Changeable");
+	await expect(serviceRow(page, "imap")).toContainText("Fixed by the setup");
+	await expect(serviceRow(page, "pop3")).toContainText("Not supported");
+	// Only the changeable switches carry a staging control.
+	await expect(page.locator('main form[hx-post="/ui/system/services/stage"]')).toHaveCount(2);
+	await expect(page.getByRole("switch", { name: "Enable imap" })).toHaveCount(0);
 	await page.goto("/ui/queue");
 	await expect(page.locator("main h1")).toHaveText("Mail queue");
 	await expect(page.locator("[data-queue-page]")).toBeVisible();
+});
+
+test.describe("staging a service switch", () => {
+	test.use({ pristine: true });
+
+	test("a changeable switch is staged from the services view and marked there", async ({ page }) => {
+		await page.goto("/ui/system/services");
+		const form = page.locator('main form[aria-label="clamav switch"]');
+		await form.getByRole("switch", { name: "Enable clamav" }).check();
+		await form.getByRole("button", { name: "Stage changes" }).click();
+		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "Service clamav is staged" }).last()).toBeVisible();
+		await expect(serviceRow(page, "clamav")).toContainText("Staged");
+		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
+	});
 });
 
 test("a request without a session is sent to the login page", async ({ newContext }) => {

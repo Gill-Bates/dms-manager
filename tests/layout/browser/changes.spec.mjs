@@ -156,9 +156,13 @@ test("antispam switches submit staged values by keyboard and mobile touch", asyn
 			await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 			await expect(toggle).toBeVisible();
 			if (width === 375) {
-				const bounds = await toggle.boundingBox();
-				expect(bounds?.width).toBeGreaterThanOrEqual(24);
-				expect(bounds?.height).toBeGreaterThanOrEqual(24);
+				// boundingBox() rounds absolute quad corners to float32 in Firefox, so an exact 24 px control can read 23.99997 at a fractional offset.
+				const bounds = await toggle.evaluate((el) => {
+					const { width, height } = el.getBoundingClientRect();
+					return { width, height };
+				});
+				expect(bounds.width).toBeGreaterThanOrEqual(24);
+				expect(bounds.height).toBeGreaterThanOrEqual(24);
 			}
 			await stageAntispamValue(page, toggle, form, true);
 			await stageAntispamValue(page, toggle, form, false);

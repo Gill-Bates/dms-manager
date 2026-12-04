@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -1080,3 +1081,17 @@ def test_an_unreadable_mail_inventory_blocks_only_change_sets_with_mail_objects(
 
     assert "inventory_unavailable" not in codes(settings_only)
     assert "inventory_unavailable" in codes(mail_objects)
+
+
+def test_apply_state_changes_are_logged_at_info_without_values(caplog: pytest.LogCaptureFixture) -> None:
+    prepared, _ = faulty_world()
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = prepared.review(change_set)
+    with caplog.at_level(logging.INFO, logger="app.apply.engine"):
+        assert prepared.engine.apply(ADMIN, change_set, confirmation).status == "succeeded"
+    lines = [record.getMessage() for record in caplog.records]
+    assert any(line.startswith(f"apply lock acquired change_set_id={change_set} ") for line in lines)
+    assert any(line.endswith("to=succeeded") for line in lines)
+    assert all(
+        "anna@example.org" not in line and str(NEW_QUOTA) not in line.split("change_set_id=")[-1] for line in lines
+    )

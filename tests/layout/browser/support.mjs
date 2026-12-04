@@ -92,7 +92,6 @@ export const TEXT = {
 	simulationMark: /Simulated/i,
 	offline: "DMS offline",
 	unavailable: /Not available|Unavailable/i,
-	conceptPreview: /Concept preview|Preview/i,
 	unsupported: /not supported|not available|unavailable/i,
 	pending: /awaiting review and apply|waiting for review and apply/i,
 	required: /required/i,
