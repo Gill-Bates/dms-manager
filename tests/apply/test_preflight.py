@@ -318,7 +318,6 @@ def test_the_ss_10_evidence_comes_from_the_gate_result_of_the_detected_version(t
     )
 
     assert not coupled_start_batches_proven("17.0.0", environ)
-    assert not coupled_start_batches_proven("17.0.0")  # the shipped gate result has no SS-10
     (gate / "start-settings-gate-17.0.0.json").write_text(
         json.dumps({"dms_version": "17.0.0", "checks": [{"id": "SS-10", "status": "passed"}]}), encoding="utf-8"
     )

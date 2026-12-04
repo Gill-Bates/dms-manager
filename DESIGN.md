@@ -468,7 +468,7 @@ The separation of responsibilities is binding; the number of stylesheets is not.
 | App shell, sidebar, topbar, footer, page frame, auth layout, pending-changes link | `layout.css` | Section 4 |
 | Shared components | `components.css`, one section per component of 5.2 | Section 5 |
 | Shared HTML structure | `base.html`, `layout/*.html`, `components/ui.html`, `components/tile.html`, `components/quota_usage.html`, `components/password.html` | DMS-SAFE-001 |
-| Page composition | `tiles.css` (dashboard, GridStack), `queue.css`, `onboarding.css`, `login.css`, `change-password.css`, `mailbox-create.css`, `logs.css`, `ip-enrichment.css` (IP enrichment settings) | 8.2 |
+| Page composition | `tiles.css` (dashboard, GridStack), `queue.css`, `onboarding.css`, `login.css`, `change-password.css`, `mailbox-create.css`, `alias-create.css`, `logs.css`, `ip-enrichment.css` (IP enrichment settings) | 8.2 |
 | Page stylesheet wiring | `page_styles` and `page_scripts` in `app/web/views/*.py`, rendered by `web/page.html`; auth pages in their own `styles` block | 8.3 |
 | Theme switching | `app/static/js/theme.js` | Section 6 |
 | Shared UI behaviour (dialogs, notices, tabs) | `ui.js`, `ui-tabs.js`, `live.js`, `locale-format.js` | DMS-SAFE-001 |

@@ -1,4 +1,10 @@
-<h2 align="center">DMS Manager</h2>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="app/static/img/dms-logo-white.svg">
+    <img src="app/static/img/dms-logo.svg" width="260 " alt="DMS Manager logo">
+  </picture>
+</p>
+<h1 align="center">Docker Mail Server Manager (DMSM)</h1>
 
 <p align="center">
   <b>Manage Docker Mailserver without touching its config files.</b> A lightweight web GUI and

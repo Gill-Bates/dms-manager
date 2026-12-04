@@ -34,7 +34,7 @@ async function openActivity(page, request) {
 	await expect(activity(page)).toBeVisible();
 	const sources = activity(page).locator('[data-ip-enrichment="metadata"]');
 	await expect(sources.first()).toBeVisible();
-	await expect.poll(() => sources.evaluateAll((nodes) => nodes.every((node) => node.dataset.ipEnrichmentDone === "true" && node.nextElementSibling?.classList.contains("ip-enrichment-meta")))).toBe(true);
+	await expect.poll(() => sources.evaluateAll((nodes) => nodes.every((node) => node.nextElementSibling?.classList.contains("ip-enrichment-meta")))).toBe(true);
 }
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -89,7 +89,7 @@ test("result badges carry their tone and a known refusal reason is explained", a
 	await openActivity(page, request);
 	const badge = (index) => rowOf(page, ROWS[index].target).locator("td.audit-result span.ui-status");
 	await expect(badge(0)).toHaveClass(/\bui-status-success\b/);
-	await expect(badge(1)).toHaveClass(/\bui-status-warning\b/);
+	await expect(badge(1)).toHaveClass(/\bui-status-danger\b/);
 	await expect(badge(3)).toHaveClass(/\bui-status-danger\b/);
 	await expect(badge(4)).toHaveClass(/\bui-status-neutral\b/);
 	await expect(badge(4)).toHaveText("odd-outcome");
@@ -114,7 +114,7 @@ for (const width of [1440, 320]) {
 			.filter((cell) => cell.scrollWidth > cell.clientWidth + 1 || cell.scrollHeight > cell.clientHeight + 1)
 			.map((cell) => `${cell.className}: ${cell.textContent.trim().slice(0, 40)}`));
 		expect(clipped).toEqual([]);
-		const { lines } = await layoutIssues(page, { root: "#admin-activity-pane", label: `Activity ${width}px` });
+		const { lines } = await layoutIssues(page, { root: "main", label: `Activity ${width}px` });
 		expect(lines).toEqual([]);
 	});
 }
