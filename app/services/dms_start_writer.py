@@ -30,11 +30,12 @@ from cryptography.hazmat.primitives import serialization
 from app.adapters.formats import ACCOUNTS_FORMAT, AccountEntry, ConfigFormatError
 from app.adapters.v17 import MANAGED_FILES
 from app.adapters.v17.start_set import START_VALUE_DIR, render_value_files
+from app.config.volume import LockTimeoutError, ManagedVolume
 from app.provisioning.master import CREDENTIAL_FILE, MASTER_USER, MASTERS_FILE, build_master, verify_masters_file
 from app.provisioning.tls import CERT_FILE, KEY_FILE, CertificateError, generate_self_signed, validate_pair
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
 ACCOUNTS_FILE = "postfix-accounts.cf"
 LINK_DIR = "managed"
@@ -73,11 +74,48 @@ class StartPlan:
 
 
 class DmsStartWriter:
-    def __init__(self, directories: WriterDirectories) -> None:
+    """The wizard's writer; it shares the volume lock with the apply path and only works during the setup phase."""
+
+    def __init__(
+        self,
+        directories: WriterDirectories,
+        *,
+        volume: ManagedVolume | None = None,
+        setup_completed: Callable[[], bool] | None = None,
+    ) -> None:
+        """``volume`` supplies the lock (default: the lock file of the managed directory, which apply uses too).
+
+        ``setup_completed`` is asked under the lock; once it is true, no start value file is written or removed here.
+        """
         self._dirs = directories
+        self._volume = volume if volume is not None else ManagedVolume(directories.managed, ())
+        self._setup_completed = setup_completed
 
     def write(self, plan: StartPlan) -> None:
         """Write every file of the plan; safe to repeat, never overwrites a different postmaster password."""
+        with self._exclusive():
+            self._write(plan)
+
+    def remove_value_files(self) -> None:
+        """Remove the start values again; DMS keeps running with the values it already read."""
+        with self._exclusive():
+            self._remove_value_files()
+
+    @contextlib.contextmanager
+    def _exclusive(self) -> Iterator[None]:
+        stack = contextlib.ExitStack()
+        try:
+            stack.enter_context(self._volume.lock())
+        except (LockTimeoutError, OSError) as error:
+            message = f"the managed directory {self._dirs.managed} could not be locked: {error}; retry in a moment"
+            raise StartWriteError(message) from error
+        with stack:
+            if self._setup_completed is not None and self._setup_completed():
+                message = "the setup is completed; start settings change through a change set and the apply path"
+                raise StartWriteError(message)
+            yield
+
+    def _write(self, plan: StartPlan) -> None:
         try:
             values = render_value_files(plan.variables)
         except ValueError as error:
@@ -98,8 +136,7 @@ class DmsStartWriter:
         for name, value in values.items():
             _write_file(managed, name, value.encode(), _PUBLIC_FILE)
 
-    def remove_value_files(self) -> None:
-        """Remove the start values again; DMS keeps running with the values it already read."""
+    def _remove_value_files(self) -> None:
         directory = self._dirs.managed / START_VALUE_DIR
         if _lstat(directory) is None:
             return

@@ -30,6 +30,7 @@ from app.adapters.v17.start_set import (
     value_file_pointers,
 )
 from app.adapters.version_declaration import REVIEWED_RELEASES, SHIPPED_RELEASE, load_shipped_release
+from app.config.volume import LockTimeoutError, ManagedVolume
 from app.provisioning.master import (
     CREDENTIAL_FILE,
     MASTER_USER,
@@ -84,6 +85,54 @@ def test_the_wizard_password_works_for_the_written_account(dirs: WriterDirectori
     (entry,) = ACCOUNTS_FORMAT.parse((dirs.managed / "postfix-accounts.cf").read_text()).entries
     assert entry.address == ADDRESS
     assert sha512_crypt.verify(CREDENTIAL, entry.password_hash.removeprefix(PREFIX))
+
+
+def test_write_and_remove_wait_for_the_volume_lock_and_fail_cleanly_when_it_stays_taken(
+    dirs: WriterDirectories,
+) -> None:
+    plan = make_plan()
+    DmsStartWriter(dirs).write(plan)
+    other = ManagedVolume(dirs.managed, ())
+    writer = DmsStartWriter(dirs, volume=ManagedVolume(dirs.managed, (), lock_timeout=0.1))
+    value_dir = dirs.managed / START_VALUE_DIR
+    before = {path.name: path.read_text() for path in value_dir.iterdir()}
+    with other.lock():
+        with pytest.raises(StartWriteError, match="could not be locked"):
+            writer.write(plan)
+        with pytest.raises(StartWriteError, match="could not be locked"):
+            writer.remove_value_files()
+    assert {path.name: path.read_text() for path in value_dir.iterdir()} == before
+    writer.remove_value_files()
+    assert list(value_dir.iterdir()) == []
+
+
+def test_the_writer_holds_the_volume_lock_while_it_writes(dirs: WriterDirectories) -> None:
+    probe = ManagedVolume(dirs.managed, (), lock_timeout=0.05)
+    seen: list[bool] = []
+
+    def completed() -> bool:
+        try:
+            with probe.lock():
+                seen.append(False)
+        except LockTimeoutError:
+            seen.append(True)
+        return False
+
+    DmsStartWriter(dirs, setup_completed=completed).write(make_plan())
+    assert seen == [True]
+
+
+def test_after_the_setup_is_completed_no_start_value_file_is_written_or_removed(dirs: WriterDirectories) -> None:
+    plan = make_plan()
+    DmsStartWriter(dirs).write(plan)
+    value_dir = dirs.managed / START_VALUE_DIR
+    before = {path.name: path.read_text() for path in value_dir.iterdir()}
+    done = DmsStartWriter(dirs, setup_completed=lambda: True)
+    with pytest.raises(StartWriteError, match="setup is completed"):
+        done.write(make_plan())
+    with pytest.raises(StartWriteError, match="setup is completed"):
+        done.remove_value_files()
+    assert {path.name: path.read_text() for path in value_dir.iterdir()} == before
 
 
 def test_one_value_file_per_variable_matches_the_compose_pointers(dirs: WriterDirectories) -> None:

@@ -583,6 +583,17 @@ def test_restoring_removes_the_written_start_values(rig: Rig) -> None:
     assert status.state is ActivationState.RESTORED
 
 
+def test_after_the_setup_is_completed_the_start_values_are_no_longer_removed(rig: Rig) -> None:
+    confirm(rig)
+    rig.activation.generate(rig.admin)
+    before = {path.name: path.read_text() for path in values_dir(rig).iterdir()}
+    seed_snapshot(rig)
+    with pytest.raises(ActivationError) as caught:
+        rig.activation.restore_previous(rig.admin)
+    assert caught.value.code is ActivationErrorCode.USE_CHANGE_SET
+    assert {path.name: path.read_text() for path in values_dir(rig).iterdir()} == before
+
+
 def test_restoring_needs_the_rights_and_a_generation(rig: Rig) -> None:
     confirm(rig)
     with pytest.raises(ActivationError) as caught:

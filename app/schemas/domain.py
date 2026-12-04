@@ -160,6 +160,23 @@ class DkimState(StrEnum):
     UNKNOWN = "unknown"
 
 
+class ValueSource(StrEnum):
+    """Where the value of a Start_Setting comes from, derived from its value file."""
+
+    NEVER_SET = "never_set"
+    EXPLICIT_DEFAULT = "explicit_default"
+    USER_OVERRIDE = "user_override"
+    PROFILE_FIXED = "profile_fixed"
+
+
+class Adoption(StrEnum):
+    """How far a written Start_Setting is adopted by the running mail server."""
+
+    RECREATE_PENDING = "recreate_pending"
+    APPLIED_UNVERIFIED = "applied_unverified"
+    EFFECTIVE = "effective"
+
+
 class DkimStatus(CanonicalModelBase):
     """DKIM state of a domain; only the public fingerprint is part of the model, never private key material."""
 

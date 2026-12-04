@@ -95,6 +95,8 @@ services:
       ENABLE_RSPAMD_VALKEY__FILE: /tmp/docker-mailserver/managed/start/ENABLE_RSPAMD_VALKEY
       ENABLE_SPAMASSASSIN__FILE: /tmp/docker-mailserver/managed/start/ENABLE_SPAMASSASSIN
       OVERRIDE_HOSTNAME__FILE: /tmp/docker-mailserver/managed/start/OVERRIDE_HOSTNAME
+      POSTFIX_MAILBOX_SIZE_LIMIT__FILE: /tmp/docker-mailserver/managed/start/POSTFIX_MAILBOX_SIZE_LIMIT
+      POSTFIX_MESSAGE_SIZE_LIMIT__FILE: /tmp/docker-mailserver/managed/start/POSTFIX_MESSAGE_SIZE_LIMIT
       POSTMASTER_ADDRESS__FILE: /tmp/docker-mailserver/managed/start/POSTMASTER_ADDRESS
       RSPAMD_GREYLISTING__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_GREYLISTING
       RSPAMD_LEARN__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_LEARN

@@ -8,13 +8,52 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
+from hypothesis import assume, given, settings
+from hypothesis import strategies as st
 
 from app.adapters.registry import start_settings_for
 from app.adapters.simulated import STARTING_PROPOSAL_ENV
-from app.adapters.v17.start_set import parse_start_set, render_start_set, render_value_files, v17_start_settings
+from app.adapters.v17.start_set import (
+    ALLOWED_VARIABLES,
+    MANAGED_START_VARIABLES,
+    PROFILE_FIXED_VARIABLES,
+    RESET,
+    WIZARD_FIXED_VARIABLES,
+    Reset,
+    StartValueError,
+    classify_value_source,
+    parse_start_set,
+    render_managed_values,
+    render_start_set,
+    render_value_files,
+    v17_start_settings,
+    value_file_pointers,
+    write_order,
+)
+from app.schemas.domain import ValueSource
+from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT, default_registry
 
 DOMAIN = "mail-test.org"
+LONG_MAX = 9223372036854775807
+SIZE_KEYS = (KEY_MESSAGE_SIZE_LIMIT, KEY_MAILBOX_SIZE_LIMIT)
+SWITCH_KEYS = ("spam.greylisting.enabled", "spam.learning.auto.enabled")
+EXAMPLES = settings(max_examples=200, deadline=None)
+
+# Plain numbers, boundary numbers and junk text, so the generators reach both sides of every validator.
+CANDIDATE_TEXT = st.one_of(
+    st.text(max_size=300),
+    st.text(alphabet="0123456789'&\\|/ \n$`;+_-", max_size=22),
+    st.integers(-5, 2**64).map(str),
+    st.sampled_from([str(LONG_MAX), str(LONG_MAX + 1), "0", "00", "01", "1", "-0"]),
+)
+SIZE_VALUE = st.one_of(st.integers(0, 6), st.sampled_from([10240000, 10240001, LONG_MAX]))
+SCALAR_BY_KEY = {
+    **dict.fromkeys(SIZE_KEYS, SIZE_VALUE),
+    **dict.fromkeys(SWITCH_KEYS, st.booleans()),
+}
 
 
 def _settings() -> dict[str, str]:
@@ -51,3 +90,217 @@ def test_render_and_parse_round_trip_and_reject_unsafe_input() -> None:
     without_timezone = {key: value for key, value in _settings().items() if key != "TZ"}
     with pytest.raises(ValueError, match="TZ"):
         render_value_files(without_timezone)
+
+
+def test_the_variable_sets_are_disjoint_and_their_union_is_the_allowlist() -> None:
+    sets = (WIZARD_FIXED_VARIABLES, PROFILE_FIXED_VARIABLES, frozenset(MANAGED_START_VARIABLES))
+    assert sum(len(item) for item in sets) == len(frozenset().union(*sets))
+    assert frozenset().union(*sets) == ALLOWED_VARIABLES
+    assert set(value_file_pointers()) == {f"{name}__FILE" for name in ALLOWED_VARIABLES}
+    assert {name for name, item in MANAGED_START_VARIABLES.items() if item.observation == "ehlo_size"} == {
+        "POSTFIX_MESSAGE_SIZE_LIMIT"
+    }
+
+
+def test_each_dms_default_equals_the_registry_default() -> None:
+    registry = default_registry()
+    for variable in MANAGED_START_VARIABLES.values():
+        assert variable.parse(variable.dms_default) == registry.lookup(variable.logical_key)[0].default
+
+
+def test_managed_values_render_to_file_text_and_resets_remove_the_file() -> None:
+    entries = render_managed_values({KEY_MESSAGE_SIZE_LIMIT: 52428800, "spam.greylisting.enabled": True})
+    assert entries == [("start/POSTFIX_MESSAGE_SIZE_LIMIT", "52428800"), ("start/RSPAMD_GREYLISTING", "1")]
+    assert render_managed_values({KEY_MAILBOX_SIZE_LIMIT: RESET}) == [("start/POSTFIX_MAILBOX_SIZE_LIMIT", None)]
+    assert render_managed_values({KEY_MESSAGE_SIZE_LIMIT: 9223372036854775807})[0][1] == "9223372036854775807"
+
+
+def test_managed_values_refuse_fixed_unknown_and_invalid_input_without_any_entry() -> None:
+    for key in ("OVERRIDE_HOSTNAME", "ENABLE_RSPAMD", "mail.unknown"):
+        with pytest.raises(StartValueError):
+            render_managed_values({KEY_MESSAGE_SIZE_LIMIT: 1, key: 1})
+    for value in (-1, 9223372036854775808, True, "1", 1.5, None):
+        with pytest.raises(StartValueError):
+            render_managed_values({KEY_MESSAGE_SIZE_LIMIT: value})
+
+
+def test_validator_and_parser_refuse_text_that_a_shell_or_bash_arithmetic_would_act_on() -> None:
+    size = MANAGED_START_VARIABLES["POSTFIX_MESSAGE_SIZE_LIMIT"]
+    for text in ("", "010", "1'", "1\n2", "$(id)", "`id`", "1;2", "a[$(id)]", " 1", "+1", "1_0", "١٢", "9" * 20):
+        with pytest.raises(StartValueError):
+            size.parse(text)
+        with pytest.raises(StartValueError):
+            classify_value_source("POSTFIX_MESSAGE_SIZE_LIMIT", text)
+        with pytest.raises(ValueError, match="value"):
+            render_start_set({"POSTFIX_MESSAGE_SIZE_LIMIT": text})
+    for text in ("", "2", "true", "01"):
+        with pytest.raises(StartValueError):
+            MANAGED_START_VARIABLES["RSPAMD_LEARN"].parse(text)
+    for text in ("a b", "a'b", "a\nb", ""):
+        with pytest.raises(ValueError, match="value"):
+            render_start_set({"SSL_TYPE": text})
+
+
+def test_the_value_source_follows_the_file() -> None:
+    assert classify_value_source("POSTFIX_MESSAGE_SIZE_LIMIT", None) is ValueSource.NEVER_SET
+    assert classify_value_source("POSTFIX_MESSAGE_SIZE_LIMIT", "10240000") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("POSTFIX_MESSAGE_SIZE_LIMIT", "1") is ValueSource.USER_OVERRIDE
+    assert classify_value_source("RSPAMD_LEARN", "0") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("OVERRIDE_HOSTNAME", None) is ValueSource.PROFILE_FIXED
+    assert classify_value_source("ENABLE_RSPAMD", "1") is ValueSource.PROFILE_FIXED
+    with pytest.raises(StartValueError):
+        classify_value_source("SOMETHING_ELSE", None)
+
+
+def test_write_order_keeps_every_intermediate_state_valid_or_returns_no_plan() -> None:
+    raise_both = {KEY_MESSAGE_SIZE_LIMIT: 20, KEY_MAILBOX_SIZE_LIMIT: 30}
+    assert write_order({KEY_MESSAGE_SIZE_LIMIT: 10, KEY_MAILBOX_SIZE_LIMIT: 10}, raise_both) == [
+        KEY_MAILBOX_SIZE_LIMIT,
+        KEY_MESSAGE_SIZE_LIMIT,
+    ]
+    lower_both = {KEY_MESSAGE_SIZE_LIMIT: 5, KEY_MAILBOX_SIZE_LIMIT: 6}
+    assert write_order({KEY_MESSAGE_SIZE_LIMIT: 20, KEY_MAILBOX_SIZE_LIMIT: 30}, lower_both) == [
+        KEY_MESSAGE_SIZE_LIMIT,
+        KEY_MAILBOX_SIZE_LIMIT,
+    ]
+    assert write_order({}, {}) == []
+    assert write_order({}, {KEY_MAILBOX_SIZE_LIMIT: RESET}) == [KEY_MAILBOX_SIZE_LIMIT]
+    assert write_order({KEY_MESSAGE_SIZE_LIMIT: 20, KEY_MAILBOX_SIZE_LIMIT: 20}, {KEY_MAILBOX_SIZE_LIMIT: 5}) is None
+
+
+def _is_valid_text(variable_name: str, text: str) -> bool:
+    """Independent oracle for a valid managed value file text."""
+    if variable_name.startswith("POSTFIX_"):
+        return re.fullmatch(r"0|[1-9][0-9]*", text) is not None and int(text) <= LONG_MAX
+    return text in {"0", "1"}
+
+
+@EXAMPLES
+@given(text=CANDIDATE_TEXT, name=st.sampled_from(sorted(MANAGED_START_VARIABLES)))
+def test_property_every_accepted_managed_text_is_shell_safe_and_canonical(name: str, text: str) -> None:
+    variable = MANAGED_START_VARIABLES[name]
+    if not _is_valid_text(name, text):
+        with pytest.raises(StartValueError):
+            variable.parse(text)
+        return
+    value = variable.parse(text)
+    assert re.fullmatch(r"[\x21-\x26\x28-\x7e]{1,256}", text)
+    assert not set(text) & set("&\\|/'")
+    assert variable.render(value) == text
+
+
+@EXAMPLES
+@given(text=CANDIDATE_TEXT, name=st.sampled_from(sorted(ALLOWED_VARIABLES)))
+def test_property_the_start_set_accepts_only_shell_safe_values_when_writing_and_reading(name: str, text: str) -> None:
+    try:
+        rendered = render_start_set({name: text})
+    except StartValueError:
+        # A newline in the text is a line break for the parser, not a value.
+        if "\n" not in text:
+            with pytest.raises(StartValueError):
+                parse_start_set(f"{name}={text}\n")
+        return
+    assert parse_start_set(rendered) == {name: text}
+    assert re.fullmatch(r"[\x21-\x26\x28-\x7e]{1,256}", text)
+    assert not set(text) & set("&\\|")
+    if name in MANAGED_START_VARIABLES:
+        assert _is_valid_text(name, text)
+        assert "/" not in text
+
+
+@EXAMPLES
+@given(text=st.none() | CANDIDATE_TEXT, name=st.sampled_from(sorted(MANAGED_START_VARIABLES)))
+def test_property_the_value_source_is_decided_by_the_file_text_alone(name: str, text: str | None) -> None:
+    variable = MANAGED_START_VARIABLES[name]
+    if text is None:
+        assert classify_value_source(name, text) is ValueSource.NEVER_SET
+    elif not _is_valid_text(name, text):
+        with pytest.raises(StartValueError):
+            classify_value_source(name, text)
+    elif text == variable.dms_default:
+        assert classify_value_source(name, text) is ValueSource.EXPLICIT_DEFAULT
+    else:
+        assert classify_value_source(name, text) is ValueSource.USER_OVERRIDE
+
+
+@EXAMPLES
+@given(
+    text=st.none() | CANDIDATE_TEXT,
+    name=st.sampled_from(sorted(WIZARD_FIXED_VARIABLES | PROFILE_FIXED_VARIABLES)),
+)
+def test_property_a_fixed_variable_is_always_profile_fixed(name: str, text: str | None) -> None:
+    assert classify_value_source(name, text) is ValueSource.PROFILE_FIXED
+
+
+@EXAMPLES
+@given(
+    changes=st.dictionaries(
+        st.sampled_from([*SCALAR_BY_KEY, "OVERRIDE_HOSTNAME", "ENABLE_RSPAMD", "TZ", "mail.unknown"]),
+        st.just(RESET),
+        max_size=6,
+    ),
+    data=st.data(),
+)
+def test_property_no_mapping_writes_a_fixed_variable_and_every_entry_is_a_managed_value_file(
+    changes: dict[str, object], data: st.DataObject
+) -> None:
+    for key in changes:
+        if key in SCALAR_BY_KEY and data.draw(st.booleans()):
+            changes[key] = data.draw(SCALAR_BY_KEY[key])
+    if set(changes) <= SCALAR_BY_KEY.keys():
+        entries = render_managed_values(changes)
+        names = [path.removeprefix("start/") for path, _ in entries]
+        assert len(names) == len(set(names)) == len(changes)
+        assert set(names) <= MANAGED_START_VARIABLES.keys()
+        assert all(text is None or _is_valid_text(name, text) for name, (_, text) in zip(names, entries, strict=True))
+    else:
+        with pytest.raises(StartValueError):
+            render_managed_values(changes)
+
+
+def _size_state_is_valid(files: dict[str, int]) -> bool:
+    message = files.get(KEY_MESSAGE_SIZE_LIMIT, default_registry().lookup(KEY_MESSAGE_SIZE_LIMIT)[0].default)
+    mailbox = files.get(KEY_MAILBOX_SIZE_LIMIT, default_registry().lookup(KEY_MAILBOX_SIZE_LIMIT)[0].default)
+    return mailbox == 0 or (message > 0 and mailbox >= message)
+
+
+@st.composite
+def _valid_transition(draw: st.DrawFn) -> tuple[dict[str, int], dict[str, int | Reset]]:
+    registry = default_registry()
+    before = {key: draw(SIZE_VALUE) for key in SIZE_KEYS if draw(st.booleans())}
+    target: dict[str, int | Reset] = {
+        key: draw(SIZE_VALUE | st.just(RESET)) for key in SIZE_KEYS if draw(st.booleans())
+    }
+    after = {
+        **before,
+        **{k: registry.lookup(k)[0].default if isinstance(v, Reset) else v for k, v in target.items()},
+    }
+    assume(_size_state_is_valid(before) and _size_state_is_valid(after))
+    return before, target
+
+
+@EXAMPLES
+@given(transition=_valid_transition())
+def test_property_write_order_keeps_every_forward_and_restoring_state_valid(
+    transition: tuple[dict[str, int], dict[str, int | Reset]],
+) -> None:
+    before, target = transition
+    order = write_order(before, target)
+    # Two size keys with a valid start and a valid end always have a safe order (S1).
+    assert order is not None
+    assert sorted(order) == sorted(target)
+    files = dict(before)
+    for key in order:
+        value = target[key]
+        if isinstance(value, Reset):
+            files.pop(key, None)
+        else:
+            files[key] = value
+        assert _size_state_is_valid(files)
+    for key in reversed(order):
+        if key in before:
+            files[key] = before[key]
+        else:
+            files.pop(key, None)
+        assert _size_state_is_valid(files)
+    assert files == before

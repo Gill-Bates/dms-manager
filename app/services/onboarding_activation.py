@@ -231,14 +231,15 @@ class ActivationService:
         self._auth = auth
         self._audit = audit
         self._onboarding = onboarding
+        self._snapshots = DesiredStateRepository(database, options.clock)
         self._writer = DmsStartWriter(
-            WriterDirectories(options.artifact_dir, options.tls_dir, options.manager_secrets_dir, options.config_dir)
+            WriterDirectories(options.artifact_dir, options.tls_dir, options.manager_secrets_dir, options.config_dir),
+            setup_completed=lambda: self._snapshots.latest() is not None,
         )
         self._staging = options.staging
         self._probe = options.probe
         self._options = options
         self._settings = SettingsRepository(database, options.clock)
-        self._snapshots = DesiredStateRepository(database, options.clock)
         self._login: tuple[str, str | None] | None = None
         self._measuring = threading.Lock()
 
@@ -622,6 +623,8 @@ class ActivationService:
         record = self._load()
         if record is None or record.get("state") in (None, ActivationState.NOT_ACTIVATED.value):
             self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
+        if self._snapshots.latest() is not None:
+            self._deny(principal, action, ActivationErrorCode.USE_CHANGE_SET)
         try:
             self._writer.remove_value_files()
         except (StartWriteError, OSError) as error:

@@ -76,7 +76,7 @@ REAL_ADAPTERS: dict[str, RealAdapterSpec] = {
         lambda volume, version, probe, **sources: DmsAdapterV17(volume, version=version, probe=probe, **sources),
         v17_start_settings,
         IN_PLACE_FILES,
-        MANAGED_START_VARIABLES,
+        frozenset(MANAGED_START_VARIABLES),
     ),
 }
 
