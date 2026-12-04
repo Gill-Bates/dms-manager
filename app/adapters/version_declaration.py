@@ -45,6 +45,8 @@ DEFAULT_PROBE_TIMEOUT = 15.0
 # One attestation reads IMAP and SMTP in turn; the whole run stays within this limit.
 DEFAULT_PROBE_DEADLINE = 25.0
 DEFAULT_CACHE_SECONDS = 15.0
+# A probe that could not reach DMS is repeated sooner than a confirmed result expires; the last step repeats.
+FAILURE_RETRY_SECONDS = (2.0, 5.0, 10.0)
 PENDING_REASON = "the DMS version is still being checked"
 _UNREACHABLE = "the behavior probes could not reach DMS"
 _CHECK_FAILED = "the DMS version check failed unexpectedly"
@@ -63,6 +65,9 @@ class LockState(StrEnum):
     UNVERIFIED_PAIR = "unverified_pair"
     BEHAVIOR_MISMATCH = "behavior_mismatch"
     UNCONFIRMED = "unconfirmed"
+
+
+_TRANSIENT = frozenset({LockState.UNREACHABLE, LockState.CHECK_FAILED})
 
 
 @dataclass(frozen=True)
@@ -217,6 +222,7 @@ class VersionAttestation:
         self._probe_lock = threading.Lock()
         self._refreshing = False
         self._checked_at: float | None = None
+        self._failures = 0
         self._lock: Lock | None = Lock(LockState.CHECKING, PENDING_REASON) if background else None
 
     @property
@@ -263,6 +269,8 @@ class VersionAttestation:
                 lock = Lock(LockState.CHECK_FAILED, _CHECK_FAILED)
             with self._guard:
                 self._lock = lock
+                transient = lock is not None and lock.state in _TRANSIENT
+                self._failures = self._failures + 1 if transient else 0
                 # Stamped after the probe: a slow or failing probe must not expire its own result.
                 self._checked_at = self._monotonic()
                 self._refreshing = False
@@ -275,7 +283,12 @@ class VersionAttestation:
         return lock
 
     def _cache_fresh(self) -> bool:
-        return self._checked_at is not None and self._monotonic() - self._checked_at < self._cache_seconds
+        if self._checked_at is None:
+            return False
+        ttl = self._cache_seconds
+        if self._failures:
+            ttl = min(ttl, FAILURE_RETRY_SECONDS[min(self._failures, len(FAILURE_RETRY_SECONDS)) - 1])
+        return self._monotonic() - self._checked_at < ttl
 
     def _read(self) -> ProbeReadings | None:
         if self._declaration is None or self._probe is None:

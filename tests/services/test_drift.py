@@ -17,14 +17,22 @@ from typing import Any
 
 import pytest
 
-from app.adapters.contract import OPERATIONS
+from app.adapters.contract import OPERATIONS, VersionResult
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
 from app.apply.model import ApplyConfirmation, ApplyError
 from app.auth.roles import Role
 from app.db.sqlite.repositories import MetricSample, MetricSampleRepository
 from app.schemas.domain import AliasKind
-from app.services.drift import CAUSE_UNMANAGED, DriftDependencies, DriftError, DriftOptions, DriftService
+from app.services.drift import (
+    CAUSE_UNMANAGED,
+    DEFAULT_POLL_EVERY,
+    MAX_UNLOCKED_RETRIES,
+    DriftDependencies,
+    DriftError,
+    DriftOptions,
+    DriftService,
+)
 from app.services.onboarding_activation import MONITOR_ACTOR
 from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
 from app.services.staging import StagingError
@@ -37,6 +45,7 @@ GREYLISTING = "spam.greylisting.enabled"
 EXTERNAL_QUOTA = 321
 INTERVAL_ROUND = 2  # the round in which the interval has passed
 RESTART_ROUND = 3  # the round that reports a restart and ends the loop
+RETRY_ROUNDS = 2  # the failed start check and its retry
 CONFIGURATION_OPERATIONS = {op.name for op in OPERATIONS if op.classification.value == "configuration"}
 
 
@@ -740,6 +749,62 @@ def test_a_failing_round_is_logged_and_the_loop_continues(initialized: World, ca
         asyncio.run(scenario())
     assert "drift check round failed" in caplog.text
     assert recorded_triggers(initialized) == ["start", "restart_or_version_change"]
+
+
+def test_an_incomplete_check_is_retried_with_a_short_backoff_until_it_is_complete() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.fail.add("list-mailboxes")
+    adapter.version = VersionResult(version=None, confirmed=False)
+    waits = []
+    for _ in range(8):
+        assert prepared.drift.check("start") is not None
+        waits.append(prepared.drift.next_wait())
+    assert waits == [3.0, 5.0, 10.0, 30.0, 30.0, 30.0, 30.0, 30.0]
+    adapter.fail.clear()
+    adapter.version = None
+    assert prepared.drift.check("start") is not None
+    assert prepared.drift.next_wait() == DEFAULT_POLL_EVERY.total_seconds()
+
+
+def test_retries_with_a_clear_version_lock_are_bounded() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.fail.add("list-mailboxes")
+    adapter.version = VersionResult(version="17.0.0", confirmed=True)
+    for _ in range(MAX_UNLOCKED_RETRIES + 1):
+        prepared.drift.check("start")
+    assert prepared.drift.next_wait() == DEFAULT_POLL_EVERY.total_seconds()
+
+
+def test_the_loop_checks_again_without_waiting_for_the_interval_once_a_failed_start_check_can_recover() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.fail.add("list-mailboxes")
+    counted: list[int] = []
+
+    async def scenario() -> None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def changed() -> None:
+            counted.append(1)
+            adapter.fail.clear()
+            if len(counted) == RETRY_ROUNDS:
+                loop.call_soon_threadsafe(stop.set)
+
+        deps = prepared.dependencies
+        service = DriftService(
+            DriftDependencies(deps.database, deps.registry, deps.adapter, deps.staging, deps.permissions, deps.audit),
+            DriftOptions(clock=prepared.clock, poll_every=timedelta(0), changed=changed),
+        )
+        await asyncio.wait_for(service.run(stop, lambda: False), timeout=10)
+
+    asyncio.run(scenario())
+    assert recorded_triggers(prepared)[:RETRY_ROUNDS] == ["start", "restart_or_version_change"]
 
 
 class ExternalVolumeAdapter:

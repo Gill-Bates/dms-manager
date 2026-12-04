@@ -152,7 +152,7 @@ test("antispam switches submit staged values by keyboard and mobile touch", asyn
 			await visit(page, "/ui/antispam");
 			await page.getByRole("tab", { name: "Filtering" }).click();
 			const form = page.getByRole("form", { name: "Greylisting stage" });
-			const toggle = form.getByRole("switch", { name: "New value for Greylisting" });
+			const toggle = form.getByRole("switch", { name: "Enable Greylisting" });
 			await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 			await expect(toggle).toBeVisible();
 			if (width === 375) {
@@ -170,7 +170,7 @@ test("antispam switches submit staged values by keyboard and mobile touch", asyn
 		await visit(mobilePage, "/ui/antispam");
 		await mobilePage.getByRole("tab", { name: "Filtering" }).click();
 		const form = mobilePage.getByRole("form", { name: "Greylisting stage" });
-		const toggle = form.getByRole("switch", { name: "New value for Greylisting" });
+		const toggle = form.getByRole("switch", { name: "Enable Greylisting" });
 		const submitted = mobilePage.waitForRequest((request) => request.url().endsWith("/ui/antispam/settings") && request.method() === "POST");
 		await toggle.tap();
 		await expect(toggle).toBeChecked({ checked: true });

@@ -62,14 +62,14 @@ DISPLAY_TEXT = {
 }
 
 _VERSION_LOCK_PREFIX = "The mail server configuration is not read because "
-_VERSION_LOCK_RECHECK = " The version is checked again automatically; reload the page in a minute."
+_VERSION_LOCK_RECHECK = " The version is checked again automatically and this page updates once it is confirmed."
 _VERSION_LOCK_SYSTEM = " Check the mail server status on the System page."
 _VERSION_LOCK_NEUTRAL = "the mail server version is not confirmed." + _VERSION_LOCK_SYSTEM
 VERSION_UNCONFIRMED = "version_unconfirmed"
 # Keys are the LockState values of app/adapters/version_declaration.py.
 VERSION_LOCK_TEXT = {
-    "checking": "the mail server version is still being checked." + _VERSION_LOCK_RECHECK,
-    "unreachable": "the mail server could not be reached to confirm its version."
+    "checking": "the first check of the mail server version is running." + _VERSION_LOCK_RECHECK,
+    "unreachable": "the mail server is starting or not reachable, so its version cannot be confirmed."
     + _VERSION_LOCK_SYSTEM
     + _VERSION_LOCK_RECHECK,
     "check_failed": "the version check of the mail server failed unexpectedly." + _VERSION_LOCK_RECHECK,

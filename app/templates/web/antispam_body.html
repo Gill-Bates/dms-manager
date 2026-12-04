@@ -2,7 +2,7 @@
 {% macro setting_card(ui, setting, access, rspamd_state) %}
 {% set setting_id = setting.key|replace(".", "-") %}
 <section class="panel" aria-labelledby="{{ setting_id }}-title">
-  <h2 id="{{ setting_id }}-title">{{ setting.label|e }}</h2>
+  <h2 id="{{ setting_id }}-title">{{ setting.label|e }}{% if setting.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</h2>
   <p class="text-muted">{{ setting.hint|e }}</p>
   {% set availability = setting.availability %}
   {% set blocked = availability is not none and availability.status.value == "unsupported" %}
@@ -10,13 +10,11 @@
   <p id="{{ setting_id }}-availability">{{ ui.status_badge("unsupported") }}
     {{ availability.reason|e }}</p>
   {% endif %}
-  <p>Last approved: {{ ("Yes" if setting.approved else "No") if setting.approved is not none else "Default" }}
-    {% if setting.staged is not none %}· Staged value: {{ "Yes" if setting.staged else "No" }} {{ ui.status_badge("staged") }}{% endif %}</p>
   {% if access.stage and rspamd_state != "inactive" %}
   <form class="form-panel" hx-post="/ui/antispam/settings" hx-target="#view-body" hx-swap="outerHTML" aria-label="{{ setting.label|e }} stage">
     <input type="hidden" name="key" value="{{ setting.key|e }}">
     {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
-    {{ ui.binary_switch("New value for " ~ setting.label, "value", checked=(selected_value == true), id_prefix=setting_id, disabled=blocked) }}
+    {{ ui.binary_switch("Enable " ~ setting.label, "value", checked=(selected_value == true), id_prefix=setting_id, disabled=blocked) }}
     <div class="button-row">{{ ui.stage_button(kind="default", disabled=blocked, aria_describedby=(setting_id ~ "-availability") if blocked else none) }}</div>
   </form>
   {% endif %}

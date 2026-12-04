@@ -297,3 +297,26 @@ def test_a_background_probe_that_fails_unexpectedly_locks_with_a_reason_and_allo
     while not attestation().confirmed and time.monotonic() < deadline:
         time.sleep(0.005)
     assert attestation().confirmed
+
+
+def test_a_probe_that_could_not_reach_dms_is_repeated_before_the_cache_time_and_a_good_one_is_not() -> None:
+    now = [0.0]
+    calls: list[int] = []
+
+    def probe() -> ProbeReadings:
+        calls.append(1)
+        if len(calls) == 1:
+            return _failing()
+        return GOOD
+
+    attestation = VersionAttestation(REVIEWED, probe, cache_seconds=15, monotonic=lambda: now[0])
+    assert not attestation().confirmed
+    now[0] = 1.0
+    assert not attestation().confirmed
+    assert calls == [1]
+    now[0] = 2.5
+    assert attestation().confirmed
+    assert calls == [1, 1]
+    now[0] = 12.0
+    assert attestation().confirmed
+    assert calls == [1, 1]

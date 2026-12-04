@@ -261,7 +261,7 @@ def test_the_alias_and_mailbox_lists_explain_the_version_lock(
 ) -> None:
     monkeypatch.setattr(world.services.views, view, _locked("unreachable"))
     page = Browser(world).get(path).text
-    assert "could not be reached to confirm its version" in page
+    assert "starting or not reachable" in page
     assert "Unavailable" in page
 
 

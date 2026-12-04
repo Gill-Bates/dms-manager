@@ -101,6 +101,10 @@ UNOBSERVABLE_RECREATION = "dms-container.recreation"
 DEFAULT_INTERVAL = timedelta(minutes=15)
 DEFAULT_MIN_VIEW_AGE = timedelta(minutes=1)
 DEFAULT_POLL_EVERY = timedelta(minutes=1)
+# Pause before the next attempt after an incomplete reading, in seconds; the last step repeats.
+RETRY_DELAYS = (3.0, 5.0, 10.0, 30.0)
+# Attempts while the version lock is clear; a locked mail server is retried until the lock clears.
+MAX_UNLOCKED_RETRIES = 6
 
 
 @runtime_checkable
@@ -266,6 +270,7 @@ class DriftService:
         self._latest_report: DriftReport | None = None
         self._snapshot = self._options.snapshot
         self._seen_external: frozenset[str] | None = None
+        self._incomplete_reads = 0
 
     def is_initialized(self) -> bool:
         """Without a Desired_State_Snapshot the state is "not initialized" and DMS writes stay locked (41.14)."""
@@ -304,7 +309,7 @@ class DriftService:
         while True:
             await asyncio.to_thread(self._round, trigger, restart_detected)
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=self._options.poll_every.total_seconds())
+                await asyncio.wait_for(stop.wait(), timeout=self.next_wait())
             if stop.is_set():
                 return
             trigger = None
@@ -313,7 +318,7 @@ class DriftService:
         try:
             if trigger is not None:
                 self.run_trigger(trigger)
-            elif restart_detected():
+            elif self._retry_delay() is not None or restart_detected():
                 self.run_trigger(TRIGGER_RESTART)
             elif self._external_changed():
                 self.run_trigger(TRIGGER_EXTERNAL)
@@ -321,6 +326,32 @@ class DriftService:
                 self.background_tick()
         except Exception:
             logger.exception("drift check round failed")
+
+    def next_wait(self) -> float:
+        """Seconds until the next round: a short backoff while the last reading was incomplete, else ``poll_every``."""
+        poll = self._options.poll_every.total_seconds()
+        delay = self._retry_delay()
+        return poll if delay is None else min(poll, delay)
+
+    def _retry_delay(self) -> float | None:
+        """The backoff step after an incomplete reading; None once it is complete or retrying would be futile.
+
+        A reading made while the version lock is set fails at once and is retried until the lock clears, so
+        recovery never waits for the 15 minute interval; with a clear lock the attempts are bounded.
+        """
+        attempts = self._incomplete_reads
+        if attempts == 0:
+            return None
+        if attempts > MAX_UNLOCKED_RETRIES and not self._version_locked():
+            return None
+        return RETRY_DELAYS[min(attempts, len(RETRY_DELAYS)) - 1]
+
+    def _version_locked(self) -> bool:
+        try:
+            return not self._adapter.detect_version().confirmed
+        except Exception:
+            logger.warning("reading the version lock failed", exc_info=True)
+            return True
 
     def _external_changed(self) -> bool:
         """True when the managed files that differ from the last manager write changed since the last check."""
@@ -489,6 +520,7 @@ class DriftService:
         previous = self._drift.latest_check(complete_only=True)
         actual = self._read(latest)
         self._remember(actual)
+        self._incomplete_reads = 0 if actual.complete else self._incomplete_reads + 1
         checked_at = actual.read_at.isoformat()
         report = DriftReport(
             checked_at=checked_at,

@@ -469,7 +469,10 @@ def test_antispam_setting_is_staged_with_the_learning_warning(world: ApiWorld) -
     assert "shared learning database" in browser.get("/ui/antispam").text
     answer = browser.post("/ui/antispam/settings", key="spam.greylisting.enabled", value="true")
     assert answer.status_code == HTTPStatus.OK
-    assert "Staged value: Yes" in answer.text
+    title = re.search(r'<h2 id="spam-greylisting-enabled-title">(.*?)</h2>', answer.text, re.DOTALL)
+    assert title is not None and "<span>Staged</span>" in title.group(1)
+    assert re.search(r'id="spam-greylisting-enabled-value"[^>]* checked', answer.text)
+    assert "Staged value" not in answer.text and "Last approved" not in answer.text
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
     assert toast["kind"] == "success"
     assert "spam.greylisting.enabled is staged; DMS remains unchanged until apply" in toast["text"]
@@ -698,7 +701,7 @@ def test_antispam_shows_the_availability_of_each_setting_and_disables_an_unsuppo
     page = Browser(world).get("/ui/antispam").text
     assert 'id="spam-greylisting-enabled-availability"' not in page
 
-    world.adapter.set_capability(Capability.RSPAMD, Availability.UNAVAILABLE)
+    world.adapter.set_capability(Capability.START_SETTINGS, Availability.UNAVAILABLE)
     world.services.detector.detect()
     world.refresh()
     blocked = Browser(world).get("/ui/antispam").text
