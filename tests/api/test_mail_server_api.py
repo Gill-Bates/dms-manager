@@ -5,6 +5,7 @@
 #
 
 """Mail server settings routes: separate states, staging of a reset, adoption and the operator report."""
+
 from __future__ import annotations
 
 from http import HTTPStatus
@@ -47,7 +48,9 @@ def test_a_reset_is_its_own_alternative_and_not_a_null_value(admin: Api) -> None
     assert admin.post(path, json={"key": SIZE}).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     both = {"key": SIZE, "value": 1, "reset_to_default": True}
     assert admin.post(path, json=both).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert admin.post(path, json={"key": SIZE, "reset_to_default": False}).status_code == 422
+    assert (
+        admin.post(path, json={"key": SIZE, "reset_to_default": False}).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    )
 
 
 def test_the_mail_server_settings_are_grouped_with_decimal_string_limits(admin: Api) -> None:
@@ -81,6 +84,25 @@ def test_a_viewer_cannot_report_a_recreation(world: ApiWorld) -> None:
     viewer = world.signed_in("viewer")
     assert viewer.post("/mail-server/adoption/report-recreated").status_code == HTTPStatus.FORBIDDEN
     assert viewer.get("/mail-server/adoption").status_code == HTTPStatus.OK
+    assert viewer.get("/mail-server/adoption").json()["reported_recreate"] is None
+
+
+def test_a_viewer_cannot_stage_a_change_and_nothing_is_staged(world: ApiWorld) -> None:
+    admin = world.signed_in("root")
+    change_set = admin.post("/change-sets").json()["id"]
+    viewer = world.signed_in("viewer")
+    answer = viewer.post(f"/change-sets/{change_set}/changes", json={"key": SIZE, "reset_to_default": True})
+    assert answer.status_code == HTTPStatus.FORBIDDEN
+    assert admin.get(f"/settings/{SIZE}/states").json()["staged"] == []
+
+
+def test_a_message_size_limit_of_zero_is_never_reported_as_effective(admin: Api) -> None:
+    initialize(admin)
+    change_set, _ = stage(admin, {"key": SIZE, "value": "0"})
+    review_and_apply(admin, change_set)
+    states = admin.get(f"/settings/{SIZE}/states").json()
+    assert states["written"]["value"] == "0"
+    assert states["adoption"]["state"] == "applied_unverified"
 
 
 def review_and_apply(api: Api, change_set: int) -> dict[str, object]:
