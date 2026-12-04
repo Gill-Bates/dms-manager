@@ -725,7 +725,10 @@ test.describe("interrupted first start", () => {
 		});
 		await expect(page.locator(".ui-toast-stack .ui-notification-warning", { hasText: "Mail server not reachable" })).toBeVisible();
 		await expect(done(page)).toBeHidden();
-		await expect(page.locator("main")).not.toContainText("Verified");
+		// The row label "Verified" of the written configuration stays on the page, so the claim is made on the items that must not pass.
+		await expect(item(page, "mail_server_reachable")).not.toHaveAttribute("data-state", "passed");
+		await expect(item(page, "postmaster_authentication")).not.toHaveAttribute("data-state", "passed");
+		await expect(page.locator("main")).not.toContainText("The mail server is verified");
 		await reloadsSettled(reloads);
 	});
 	test("two tabs follow one activation and a login check in one tab updates the other without a reload", async ({ page, context }) => {

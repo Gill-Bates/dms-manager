@@ -18,6 +18,7 @@ const SCENARIO_TIMEOUT_MS = 90_000;
 const NEW_ADDRESS = "new@example.org";
 const NEW_DOMAIN = "cart.example.net";
 const GREYLISTING = "Greylisting";
+const FAIL2BAN = "Fail2ban";
 const NEW_LOGIN = "a-sufficiently-long-password-1";
 const DRIFT_ADDRESS = "anna@example.org";
 const KEPT_ADDRESS = "bert@example.org";
@@ -114,6 +115,16 @@ async function stageAntispamToggle(page) {
 	await expect(toggle).toBeChecked({ checked: !current });
 	await form.getByRole("button", { name: "Stage changes" }).click();
 	await expectStagedToast(page);
+}
+
+/** Stages one service switch through the API; the web views offer no control for a container recreate setting. */
+async function stageServiceEnabled(page, key) {
+	const headers = await unsafeHeaders(page.context());
+	const created = await page.request.post("/api/v1/change-sets", { headers });
+	expect(created.ok(), `opening a change set: ${created.status()}`).toBe(true);
+	const { id } = await created.json();
+	const staged = await page.request.post(`/api/v1/change-sets/${id}/changes`, { headers, data: { key, value: true } });
+	expect(staged.ok(), `staging ${key}: ${staged.status()} ${await staged.text()}`).toBe(true);
 }
 
 /** Stages alias changes through the form endpoint of the Aliases view; each is one operation of the cart. */
@@ -309,10 +320,11 @@ test("a change that recreates the container is refused in the review while no ba
 	test.setTimeout(SCENARIO_TIMEOUT_MS);
 	// The refused preparation answers 422 by design; the review renders that answer.
 	allow.status(422, "/ui/changes/1/prepare");
-	await stageAntispamToggle(page);
-	await expect(page.locator(BADGE)).toHaveText("1");
+	// Only a service profile change recreates the container; start settings such as Greylisting restart the mail server and need no backup.
+	await stageServiceEnabled(page, "services.fail2ban.enabled");
 	await visit(page, "/ui/changes");
-	await expect(rowOf(page, GREYLISTING)).toContainText(/Turn (on|off) Greylisting/);
+	await expect(page.locator(BADGE)).toHaveText("1");
+	await expect(rowOf(page, FAIL2BAN)).toContainText("Enable Fail2ban");
 	await page.getByRole("button", { name: "Review and apply" }).click();
 	const review = page.locator("#changes-review");
 	await expect(review.locator("#review-title")).toHaveText("These changes cannot be applied yet");

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "dms_version": "17.0.0",
   "image": "ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2",
-  "finished_at": "2026-12-04T15:54:42+00:00",
+  "finished_at": "2026-12-04T16:12:40+00:00",
   "checks": [
     {
       "id": "SS-01",
@@ -32,7 +32,7 @@
     {
       "id": "SS-06",
       "status": "failed",
-      "detail": "apply failed: ready=false;preflight={\"apply_classes\": [\"mail_server_recreate\"], \"findings\": [{\"code\": \"capability_unavailable\", \"detail\": {\"capability\": \"rspamd\", \"state\": \"unavailable\"}, \"keys\": [\"spam.greylisting.enabled\"], \"message\": \"spam.greylisting.enabled: capability rspamd is unavailable\"}, {\"code\": \"capability_unavailable\", \"detail\": {\"capability\": \"rspamd\", \"state\": \"unavailable\"}, \"keys\": [\"spam.lear"
+      "detail": "apply failed: ready=false;preflight={\"apply_classes\": [\"mail_server_recreate\"], \"findings\": [{\"code\": \"dependency_violated\", \"detail\": {}, \"keys\": [\"spam.greylisting.enabled\", \"services.rspamd.enabled\"], \"message\": \"spam.greylisting.enabled requires services.rspamd.enabled: greylisting is a function of Rspamd\"}, {\"code\": \"dependency_violated\", \"detail\": {}, \"keys\": [\"spam.learning.auto.enabled\", \"services.rspam"
     },
     {
       "id": "SS-07",
@@ -52,7 +52,7 @@
     {
       "id": "SS-10",
       "status": "passed",
-      "detail": "6 coupled batches, 1656 stable samples, no invalid pair seen [10240000/20480000 x1393|10240000/104857600 x3|52428800/104857600 x260]; DMS reads 10240000/20480000 (sampling, not exhaustive)"
+      "detail": "6 coupled batches, 2070 stable samples, no invalid pair seen [10240000/20480000 x1701|10240000/104857600 x3|52428800/104857600 x366]; DMS reads 10240000/20480000 (sampling, not exhaustive)"
     }
   ]
 }

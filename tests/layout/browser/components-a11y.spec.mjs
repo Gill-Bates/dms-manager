@@ -96,11 +96,12 @@ test("the DKIM tab evaluates the key itself, fills the domain and keeps the gene
 	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
 	const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
 	// The server preselects a managed domain; changing it reloads the tab for the chosen domain.
+	// Firefox crashes the page when an option locator is evaluated, so the options are read from the select itself.
 	const domain = panel.getByRole("combobox", { name: "Domain" });
 	const first = await domain.inputValue();
 	expect(first).not.toBe("");
 	await expect(panel.getByText(`mail._domainkey.${first}`, { exact: true })).toBeVisible();
-	const other = (await domain.locator("option").evaluateAll((options) => options.map((option) => option.value))).find((value) => value !== first);
+	const other = (await domain.evaluate((select) => [...select.options].map((option) => option.value))).find((value) => value !== first);
 	await domain.selectOption(other);
 	await expect(panel.getByText(`mail._domainkey.${other}`, { exact: true })).toBeVisible();
 	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveValue(other);
@@ -127,10 +128,11 @@ test("the SPF tab evaluates the record itself, fills the domain and keeps the bu
 	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "SPF", exact: true }).click();
 	const panel = page.getByRole("tabpanel", { name: "SPF", exact: true });
 	// The server preselects a managed domain; changing it reloads the tab for the chosen domain.
+	// Firefox crashes the page when an option locator is evaluated, so the options are read from the select itself.
 	const domain = panel.getByRole("combobox", { name: "Domain" });
 	const first = await domain.inputValue();
 	expect(first).not.toBe("");
-	const other = (await domain.locator("option").evaluateAll((options) => options.map((option) => option.value))).find((value) => value !== first);
+	const other = (await domain.evaluate((select) => [...select.options].map((option) => option.value))).find((value) => value !== first);
 	await domain.selectOption(other);
 	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveValue(other);
 	// The test server runs simulated, so DNS is never queried on load: the state is stated as unknown, not as a missing record.

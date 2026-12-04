@@ -1063,7 +1063,7 @@ for (const spec of RANGE_LOCALES) {
 			expect(chart.data[GAP_INDEX]).toBeNull();
 			expect(chart.data[MIXED_INDEX]).toBeNull();
 			expect(chart.spanGaps).toBe(false);
-			expect(chart.styles[PARTIAL_INDEX]).toBe("rectRot");
+			expect(chart.styles[PARTIAL_INDEX]).toBe("rectRounded");
 			expect(chart.styles[0]).toBe("circle");
 			await expect(page.locator("#tile-traffic-24h [data-chart-summary]")).toContainText("incomplete measurements");
 			await expect(page.locator("#tile-traffic-24h [data-chart-summary]")).toContainText("several sources");
