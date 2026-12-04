@@ -220,13 +220,6 @@ test.describe("first start with an empty data directory", () => {
 		await expectStep(page, "identity");
 		await expect(page.locator(".wizard-status")).toContainText("Not production ready");
 	});
-	test("links the setup requirement on the dashboard to the setup page", async ({ page }) => {
-		await signInAsNewAdministrator(page);
-		await page.goto("/ui/dashboard");
-		await page.getByRole("link", { name: "Review readiness" }).click();
-		await expect(page).toHaveURL(/\/ui\/setup$/);
-		await expectStep(page, "identity");
-	});
 });
 
 test.describe("first-start dialog", () => {
@@ -349,7 +342,7 @@ test.describe("guided setup page", () => {
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
 		const reachable = item(page, "mail_server_reachable");
 		await expect(reachable).toHaveAttribute("data-state", "checking");
-		await expect(reachable).toContainText("The mail server is starting. This is expected.", POLL);
+		await expect(reachable).toContainText("Starting Mail Server! Please wait ...", POLL);
 		// The spinner marks the running check only, and the phase line names it.
 		await expect(reachable.locator("[data-activation-spinner]")).toBeVisible();
 		await expect(page.locator("[data-activation-current]")).toHaveText("Now checking: Mail server reachable (2 of 4).");
@@ -375,16 +368,10 @@ test.describe("guided setup page", () => {
 		expect(finished.violations).toEqual([]);
 		expect(finished.live.at(-1)).toBe("Setup complete. Setup checks passed.");
 		expect(new Set(finished.live).size).toBe(finished.live.length);
-		// Running and ready for public production are distinct: a self-signed certificate is running but not production.
-		await expect(page.locator("[data-state-running]")).toHaveText("Yes, measured");
-		await expect(page.locator("[data-state-production]")).toContainText("Not yet");
 		// Passed setup checks never read as proof of production; the dashboard names the open readiness items.
 		await expect(page.locator("main")).not.toContainText("All checks passed");
 		await page.getByRole("link", { name: "Go to the dashboard" }).click();
 		await expect(page).toHaveURL(/\/ui\/dashboard$/);
-		await expect(page.locator("[data-production-warning]")).toContainText(
-			/Not yet production ready: \d+ checks? open \(.+\)\./,
-		);
 	});
 	test("keeps the summary and names the problem when the step answer after the activation is unusable", async ({ page }) => {
 		await reachSummary(page);
@@ -401,7 +388,7 @@ test.describe("guided setup page", () => {
 		scriptServer("unreachable");
 		await startSetup(page);
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
-		await expect(item(page, "mail_server_reachable")).toContainText("The mail server is starting", POLL);
+		await expect(item(page, "mail_server_reachable")).toContainText("Starting Mail Server! Please wait ...", POLL);
 		await page.reload();
 		await watchActivation(page);
 		await expect(panel(page)).toBeVisible();
@@ -492,7 +479,7 @@ test.describe("guided setup page", () => {
 		await startSetup(page);
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
 		// The measurement that words the item as "starting" sends one more hint; only after it is no hint left on its way to the route.
-		await expect(item(page, "mail_server_reachable")).toContainText("The mail server is starting. This is expected.", POLL);
+		await expect(item(page, "mail_server_reachable")).toContainText("Starting Mail Server! Please wait ...", POLL);
 		const progress = "**/ui/setup/activation/progress";
 		const refused = { requests: 0 };
 		await page.route(progress, (route) => {
@@ -617,7 +604,7 @@ test.describe("interrupted first start", () => {
 		await startSetup(page);
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
 		// Leaving the page cancels a reload in flight; the "starting" wording is the last change that sends a hint during the long window.
-		await expect(item(page, "mail_server_reachable")).toContainText("The mail server is starting. This is expected.", POLL);
+		await expect(item(page, "mail_server_reachable")).toContainText("Starting Mail Server! Please wait ...", POLL);
 		await reloadsSettled(reloads);
 		expectNotStored(IDENTITY.postmaster_password);
 		await restartAndResumeSetup(page);
@@ -830,7 +817,7 @@ test.describe("page layout", () => {
 		scriptServer("unreachable");
 		await startSetup(page);
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
-		await expect(item(page, "mail_server_reachable")).toContainText("The mail server is starting", POLL);
+		await expect(item(page, "mail_server_reachable")).toContainText("Starting Mail Server! Please wait ...", POLL);
 		for (const [name, size] of VIEWPORTS) {
 			await page.setViewportSize(size);
 			expect(await overflows(page), name).toBe(false);

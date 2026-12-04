@@ -50,6 +50,7 @@ from app.services.staging import (
     ChangeSetView,
     StagingError,
 )
+from app.settings.registry import KEY_DOMAIN_EXISTS, template_value
 from app.web.change_text import group_changes
 from app.web.locale_format import local_number, local_time
 from app.web.text import ERROR_TEXT, audit_action, audit_result, display_text, error_text, version_lock_text
@@ -426,3 +427,19 @@ def stage_value(ctx: WebContext, key: str, value: object) -> ChangeItemView:
 
 def stage_secret(ctx: WebContext, address: str, password: str) -> ChangeItemView:
     return ctx.services.staging.stage_password(ctx.actor, draft(ctx).id, address, password)
+
+
+def domain_options(ctx: WebContext) -> tuple[list[str], str | None]:
+    """The managed and newly staged domains without those staged for removal, or why none can be read."""
+    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor))
+    if view is None:
+        return [], None if problem is None else problem.reason
+    names = {item.name for item in view.data}
+    for key, item in open_items(ctx).items():
+        name = template_value(KEY_DOMAIN_EXISTS, key)
+        if name is not None:
+            if item.new_value is True:
+                names.add(name)
+            else:
+                names.discard(name)
+    return sorted(names), None

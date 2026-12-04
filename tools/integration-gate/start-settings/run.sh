@@ -6,23 +6,33 @@
 
 # Start_Settings proof against the pinned DMS image (.kiro/specs/dms-parameter, gate SS-xx). Uses valid values
 # only; the gate may use Docker, the manager never does. Prints PASS/FAIL/NOT_RUN lines and writes a result file.
-# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 SS-02 SS-09)
+# SS-01, SS-02 and SS-09 run against a plain DMS container. SS-03 to SS-08 and SS-10 run against a throwaway
+# compose stack (copy of docker/docker-compose.yml) and drive the manager's Management_API; the gate tool, never
+# the manager, recreates the mail server. Needs the local manager image (GATE_MANAGER_IMAGE overrides its tag).
+# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-10)
 
 DEPENDENCIES=(docker uv timeout)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-KNOWN_CHECKS=(SS-01 SS-02 SS-09)
+KNOWN_CHECKS=(SS-01 SS-02 SS-03 SS-04 SS-05 SS-06 SS-07 SS-08 SS-09 SS-10)
 START="/tmp/docker-mailserver/managed/start"
 WORK="" ; NET="start-settings-gate-$$" ; NAME="start-settings-gate-$$" ; IMAGE="" ; OUTPUT=""
 RESULTS=()
 FAILED=0
+FIRST_START="$REPO/tools/integration-gate/first-start"
+GATE_HOSTNAME="mail.gate-check.org" ; GATE_DOMAIN="gate-check.org"
+STACK="" ; PROJECT="" ; STACK_STATE="" ; STACK_REASON="" ; ADMIN_USER="" ; ADMIN_PASSWORD="" ; SECOND_USER=""
+GATE_VERSION="" ; MESSAGE_FILE="POSTFIX_MESSAGE_SIZE_LIMIT" ; MAILBOX_FILE="POSTFIX_MAILBOX_SIZE_LIMIT"
+MESSAGE_KEY="mail.message_size_limit" ; MAILBOX_KEY="mail.mailbox_size_limit"
 
 function usage() {
     printf 'Usage: %s <dms-version> [check ...]\n' "${0##*/}"
     printf 'Runs the Start_Settings gate checks (default: all of %s) against the image pinned in\n' "${KNOWN_CHECKS[*]}"
-    printf 'app/adapters/dms_release.json. Set START_SETTINGS_GATE_OUTPUT to override the result file.\n'
+    printf 'app/adapters/dms_release.json. SS-03 to SS-08 and SS-10 need the local manager image and build a throwaway\n'
+    printf 'compose stack. Set START_SETTINGS_GATE_OUTPUT to override the result file.\n'
 }
 function cleanup() {
+    [[ -n "$PROJECT" ]] && mc down --volumes --remove-orphans >/dev/null 2>&1
     docker rm -f "$NAME" >/dev/null 2>&1
     docker network rm "$NET" >/dev/null 2>&1
     [[ -n "$WORK" ]] && rm -rf "$WORK"
@@ -114,6 +124,334 @@ function check_ss09() {
     reply="$(ehlo 587)"
     record SS-09 passed "started; $postconf; EHLO 587 SIZE lines [$(size_lines "$reply" | paste -sd'|')]"
 }
+# field <name> <text>: the value of the first "name=value" line of an api.py answer.
+function field() { sed -n "s/^$1=//p" <<<"$2" | head -n1; }
+function brief() { tr '\n' ';' <<<"$1" | cut -c1-400; }
+function mc() {
+    docker compose --project-name "$PROJECT" --file "$STACK/docker-compose.yml" --file "$STACK/compose.override.yaml" \
+        --file "$STACK/compose.measure.yaml" "$@"
+}
+function wait_healthy() {
+    local service="$1" deadline container status
+    deadline=$((SECONDS + $2))
+    while ((SECONDS < deadline)); do
+        container="$(mc ps --all --quiet "$service" 2>/dev/null | head -n1)"
+        if [[ -n "$container" ]]; then
+            status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container" 2>/dev/null)"
+            [[ "$status" == healthy ]] && return 0
+        fi
+        sleep 3
+    done
+    return 1
+}
+# measurement_contracts: a copy of the contract artifacts for the throwaway manager only. It lets the manager
+# stage start settings and coupled batches so that the gate can observe them; the repository files stay as they are.
+function measurement_contracts() {
+    local target="$STACK/contracts"
+    cp -r "$REPO/.agents/contracts" "$target" && chmod -R a+rX "$target" || return 1
+    uv run --no-sync python - "$target" "$GATE_VERSION" <<'PY'
+import json, pathlib, sys
+root, version = pathlib.Path(sys.argv[1]), sys.argv[2]
+matrix_path = root / "integration" / "capability-matrix.json"
+matrix = json.loads(matrix_path.read_text(encoding="utf-8"))
+for entry in matrix["functions"]:
+    if entry["id"] == "start_settings":
+        entry["evidence"], entry["tested_versions"] = "proven", [version]
+matrix_path.write_text(json.dumps(matrix, indent=2) + "\n", encoding="utf-8")
+scaffold = {"schema_version": 1, "dms_version": version, "image": "gate-measurement-scaffold", "finished_at": "n/a",
+            "checks": [{"id": "SS-10", "status": "passed", "detail": "scaffold of the throwaway manager, not evidence"}]}
+(root / "integration" / f"start-settings-gate-{version}.json").write_text(json.dumps(scaffold) + "\n", encoding="utf-8")
+PY
+    cat >"$STACK/compose.measure.yaml" <<'MEASURE'
+services:
+  manager:
+    environment:
+      DMS_MANAGER_CONTRACTS_DIR: /gate-contracts
+    volumes:
+      - ./contracts:/gate-contracts:ro
+MEASURE
+}
+function build_stack() {
+    PROJECT="start-settings-gate-stack-$$" ; STACK="$WORK/docker"
+    mkdir -p "$STACK/mailserver/managed" && chmod 0755 "$STACK/mailserver/managed" || return 1
+    cp "$REPO/docker/docker-compose.yml" "$STACK/docker-compose.yml" &&
+        cp "$FIRST_START/compose.override.yaml" "$STACK/compose.override.yaml" || return 1
+    if [[ -n "${GATE_MANAGER_IMAGE:-}" ]]; then
+        [[ "$GATE_MANAGER_IMAGE" =~ ^[A-Za-z0-9._/:@-]+$ ]] || return 1
+        sed -i -E "s#^( *image: |x-manager-image: &manager-image )([^ ]*/)?dms-manager:[^ ]+\$#\\1$GATE_MANAGER_IMAGE#" "$STACK/docker-compose.yml" || return 1
+    fi
+    measurement_contracts
+}
+# ensure_stack: bring the stack up once (compose up, setup wizard, running mail server); later calls reuse it.
+function ensure_stack() {
+    [[ "$STACK_STATE" == ready ]] && return 0
+    [[ -z "$STACK_STATE" ]] || return 1
+    STACK_STATE=failed
+    build_stack || { STACK_REASON="the compose stack could not be prepared"; return 1; }
+    local image out
+    while read -r image; do
+        [[ -z "$image" ]] || docker image inspect "$image" >/dev/null 2>&1 || { STACK_REASON="image $image is not available locally"; return 1; }
+    done < <(mc config --images 2>/dev/null)
+    if ! { mc up --detach --no-build >&2 && wait_healthy manager 180; }; then
+        STACK_REASON="the manager did not become healthy"; return 1
+    fi
+    ADMIN_USER="$(mc run --rm --no-deps -T manager python -c 'import json; print(json.load(open("/var/lib/dms-manager/.bootstrap-admin-credentials"))["username"])' 2>/dev/null)"
+    [[ -n "$ADMIN_USER" ]] || { STACK_REASON="no bootstrap administrator found"; return 1; }
+    ADMIN_PASSWORD="Admin-$(cat /proc/sys/kernel/random/uuid)-Bb2"
+    out="$WORK/wizard.out"
+    WIZARD_PASSWORD="Gate-$(cat /proc/sys/kernel/random/uuid)-Aa1" WIZARD_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+        mc run --rm --no-deps -T -e WIZARD_BASE=http://manager:8000 -e "WIZARD_HOSTNAME=$GATE_HOSTNAME" \
+        -e "WIZARD_DOMAIN=$GATE_DOMAIN" -e WIZARD_TIMEOUT=420 -e WIZARD_PASSWORD -e WIZARD_ADMIN_PASSWORD \
+        manager python - <"$FIRST_START/wizard.py" >"$out" 2>"$out.err"
+    if ! { grep -q "^wizard-finished"$'\t'"pass" "$out" && grep -q "^wizard-mail-server-running"$'\t'"pass" "$out"; }; then
+        STACK_REASON="the setup wizard did not finish with a running mail server"; return 1
+    fi
+    wait_healthy mailserver 420 || { STACK_REASON="the mail server did not become healthy after the wizard"; return 1; }
+    STACK_STATE=ready
+}
+# need_stack <check>: records the check as failed when the stack is unavailable; the check was selected but could not run.
+function need_stack() {
+    ensure_stack && return 0
+    record "$1" failed "compose stack unavailable: $STACK_REASON"
+    return 1
+}
+function api() {
+    API_PASSWORD="$ADMIN_PASSWORD" mc run --rm --no-deps -T -e API_BASE=http://manager:8000 -e "API_USER=$ADMIN_USER" \
+        -e API_PASSWORD manager python - "$@" <"$SCRIPT_DIR/api.py" 2>>"$WORK/api.err"
+}
+# The mail server recreation the operator would run in the docker/ directory of the project; never the manager.
+function dms_recreate() {
+    (cd "$STACK" && mc up --detach --no-build --no-deps --force-recreate mailserver >&2) && wait_healthy mailserver 300
+}
+function stack_size_text() {
+    mc run --rm --no-deps -T manager python - 2>>"$WORK/api.err" <<'PY'
+import smtplib, time
+for _ in range(5):
+    for port in (25, 587):
+        try:
+            with smtplib.SMTP("mailserver", port, timeout=30) as client:
+                client.ehlo("gate.example.test")
+                lines = [x.strip() for x in client.ehlo_resp.decode().splitlines() if x.split(" ")[0].upper() == "SIZE"]
+        except (OSError, smtplib.SMTPException):
+            continue
+        if len(lines) == 1:
+            print(lines[0])
+            raise SystemExit(0)
+    time.sleep(3)
+print("none")
+PY
+}
+function start_value() { cat "$STACK/mailserver/managed/start/$1" 2>/dev/null || printf '<absent>'; }
+# wait_adoption <key> <state>: polls the manager until the adoption state of the key is the given one.
+function wait_adoption() {
+    local deadline=$((SECONDS + 90)) states
+    while ((SECONDS < deadline)); do
+        states="$(api states "$1")"
+        [[ "$(field adoption "$states")" == "$2" ]] && return 0
+        sleep 5
+    done
+    return 1
+}
+# set_limits <spec>...: one Change_Set through the Management_API; the answer is left in APPLY_OUT.
+APPLY_OUT=""
+function set_limits() {
+    APPLY_OUT="$(api apply "$@")"
+    [[ "$(field status "$APPLY_OUT")" == succeeded ]]
+}
+# baseline: no message or mailbox size limit written, mail server recreated, DMS default in the EHLO reply.
+function baseline() {
+    local entry dirty=0
+    for entry in "$MESSAGE_FILE:$MESSAGE_KEY" "$MAILBOX_FILE:$MAILBOX_KEY"; do
+        [[ -e "$STACK/mailserver/managed/start/${entry%%:*}" ]] || continue
+        set_limits "${entry##*:}=@reset" || return 1
+        dirty=1
+    done
+    [[ "$dirty" == 0 ]] || dms_recreate || return 1
+    [[ "$(stack_size_text)" == "SIZE 10240000" ]]
+}
+function check_ss03() {
+    need_stack SS-03 || return
+    baseline || { record SS-03 failed "baseline (default SIZE 10240000) not reached"; return; }
+    set_limits "$MESSAGE_KEY=52428800" || { record SS-03 failed "apply failed: $(brief "$APPLY_OUT")"; return; }
+    if ! { mc restart mailserver >&2 && wait_healthy mailserver 300; }; then
+        record SS-03 failed "mail server did not return after restart"; return
+    fi
+    local size states adoption summary file
+    size="$(stack_size_text)"; file="$(start_value "$MESSAGE_FILE")"
+    states="$(api states "$MESSAGE_KEY")"; adoption="$(field adoption "$states")"
+    summary="$(api adoption)"
+    if [[ "$size" == "SIZE 10240000" && "$file" == 52428800 && "$adoption" == recreate_pending && "$(field operator_step "$summary")" == shown ]]; then
+        record SS-03 passed "after restart: $size, value file $file, adoption $adoption, operator step shown"
+    else
+        record SS-03 failed "after restart: $size, value file $file, adoption $adoption, operator step $(field operator_step "$summary")"
+    fi
+}
+function check_ss04() {
+    need_stack SS-04 || return
+    baseline || { record SS-04 failed "baseline (default SIZE 10240000) not reached"; return; }
+    set_limits "$MESSAGE_KEY=52428800" || { record SS-04 failed "apply failed: $(brief "$APPLY_OUT")"; return; }
+    dms_recreate || { record SS-04 failed "mail server did not return after docker compose up -d --force-recreate mailserver"; return; }
+    local size summary
+    size="$(stack_size_text)"
+    wait_adoption "$MESSAGE_KEY" effective; summary="$(api adoption)"
+    if [[ "$size" == "SIZE 52428800" && "$(field "adoption.$MESSAGE_KEY" "$summary")" == effective &&
+        "$(field recreate_evidence "$summary")" == None && "$(field reported_recreate "$summary")" == none ]]; then
+        record SS-04 passed "after recreate: $size, adoption effective, recreate_evidence None, no recreation reported by the manager"
+    else
+        record SS-04 failed "after recreate: $size, adoption $(field "adoption.$MESSAGE_KEY" "$summary"), recreate_evidence $(field recreate_evidence "$summary"), reported $(field reported_recreate "$summary")"
+    fi
+}
+function check_ss05() {
+    need_stack SS-05 || return
+    baseline || { record SS-05 failed "baseline (default SIZE 10240000) not reached"; return; }
+    if ! { set_limits "$MESSAGE_KEY=52428800" && dms_recreate && [[ "$(stack_size_text)" == "SIZE 52428800" ]]; }; then
+        record SS-05 failed "the value to reset was not in effect first: $(brief "$APPLY_OUT")"; return
+    fi
+    set_limits "$MESSAGE_KEY=@reset" || { record SS-05 failed "reset failed: $(brief "$APPLY_OUT")"; return; }
+    dms_recreate || { record SS-05 failed "mail server did not return after the reset"; return; }
+    local size states file
+    size="$(stack_size_text)"; file="$(start_value "$MESSAGE_FILE")"
+    wait_adoption "$MESSAGE_KEY" effective; states="$(api states "$MESSAGE_KEY")"
+    if [[ "$file" == "<absent>" && "$(field value_source "$states")" == never_set && "$size" == "SIZE 10240000" &&
+        "$(field adoption "$states")" == effective ]]; then
+        record SS-05 passed "after reset and recreate: value file absent, value_source never_set, $size, adoption effective"
+    else
+        record SS-05 failed "after reset and recreate: value file $file, value_source $(field value_source "$states"), $size, adoption $(field adoption "$states")"
+    fi
+}
+function check_ss06() {
+    need_stack SS-06 || return
+    set_limits spam.greylisting.enabled=true spam.learning.auto.enabled=true ||
+        { record SS-06 failed "apply failed: $(brief "$APPLY_OUT")"; return; }
+    dms_recreate || { record SS-06 failed "mail server did not return after the recreate"; return; }
+    local detail="" ok=1 key states
+    for key in spam.greylisting.enabled spam.learning.auto.enabled; do
+        states="$(api states "$key")"
+        detail+="$key: written $(field written "$states"), adoption $(field adoption "$states"), note [$(field adoption_note "$states")]; "
+        [[ "$(field written "$states")" == known:True && "$(field adoption "$states")" == applied_unverified &&
+            "$(field adoption_note "$states")" != none && -n "$(field adoption_note "$states")" ]] || ok=0
+    done
+    if [[ "$ok" == 1 ]]; then record SS-06 passed "$detail"; else record SS-06 failed "$detail"; fi
+    set_limits spam.greylisting.enabled=@reset spam.learning.auto.enabled=@reset >/dev/null || true
+}
+# SS-07: only the pointer set of the mailserver service changes; the manager (and its schema) stays untouched.
+function check_ss07() {
+    need_stack SS-07 || return
+    baseline || { record SS-07 failed "baseline (default SIZE 10240000) not reached"; return; }
+    if ! { set_limits "$MESSAGE_KEY=52428800" && dms_recreate; }; then
+        record SS-07 failed "value file could not be written first"; return
+    fi
+    local original="$WORK/docker-compose.original" manager_before manager_after dms_before dms_after size logs ok=0
+    cp "$STACK/docker-compose.yml" "$original"
+    if [[ "$(grep -c "${MAILBOX_FILE}__FILE" "$original")" != 1 ]]; then
+        record SS-07 failed "the compose file does not carry exactly one ${MAILBOX_FILE}__FILE pointer"; return
+    fi
+    sed -i "/${MAILBOX_FILE}__FILE/d" "$STACK/docker-compose.yml"
+    manager_before="$(mc ps --quiet manager)"
+    (cd "$STACK" && mc up --detach --no-build >&2) && wait_healthy mailserver 300 || ok=2
+    dms_before="$(mc ps --quiet mailserver)"
+    cp "$original" "$STACK/docker-compose.yml"
+    if [[ "$ok" == 0 ]] && (cd "$STACK" && mc up --detach --no-build >&2) && wait_healthy mailserver 300; then
+        dms_after="$(mc ps --quiet mailserver)"; manager_after="$(mc ps --quiet manager)"
+        size="$(stack_size_text)"; logs="$(docker logs "$(mc ps --quiet mailserver)" 2>&1)"
+        if [[ "$dms_before" != "$dms_after" && "$manager_before" == "$manager_after" && "$size" == "SIZE 52428800" ]] &&
+            grep -F "start/$MAILBOX_FILE" <<<"$logs" | grep -qi 'does not exist'; then
+            ok=1
+        fi
+    fi
+    if [[ "$ok" == 1 ]]; then
+        record SS-07 passed "pointer set changed with an unchanged manager: mail server recreated, started with the existing value file ($size) and a warning for the new pointer without a file"
+    else
+        record SS-07 failed "mail server recreate with changed pointers did not hold (state $ok, size ${size:-unknown})"
+    fi
+    cp "$original" "$STACK/docker-compose.yml"
+}
+function add_second_mailbox() {
+    [[ -n "$SECOND_USER" ]] && return 0
+    local user="second@$GATE_DOMAIN" hash
+    hash="$(mc exec -T mailserver doveadm pw -s SHA512-CRYPT -p "$(cat /proc/sys/kernel/random/uuid)" 2>/dev/null)"
+    [[ "$hash" == "{SHA512-CRYPT}"* ]] || return 1
+    # nocreat: with fs.protected_regular=2 a root O_CREAT open of the manager's file in the sticky managed/ is refused.
+    printf '%s|%s\n' "$user" "$hash" |
+        dd of="$STACK/mailserver/managed/postfix-accounts.cf" oflag=append conv=notrunc,nocreat status=none || return 1
+    SECOND_USER="$user"
+}
+function quota_limit() {
+    mc exec -T mailserver doveadm quota get -u "$1" 2>/dev/null |
+        awk '{for (i = 1; i <= NF; i++) if ($i == "STORAGE") { print $(i + 2); exit }}'
+}
+function check_ss08() {
+    need_stack SS-08 || return
+    baseline || { record SS-08 failed "baseline (default SIZE 10240000) not reached"; return; }
+    add_second_mailbox || { record SS-08 failed "the second mailbox could not be added"; return; }
+    local plain="postmaster@$GATE_DOMAIN" own="$SECOND_USER" plain_kb own_kb states adoption detail
+    set_limits "$MAILBOX_KEY=104857600" || { record SS-08 failed "mailbox limit apply failed: $(brief "$APPLY_OUT")"; return; }
+    set_limits "mailbox.$own.quota=20971520" || { record SS-08 failed "quota apply failed: $(brief "$APPLY_OUT")"; return; }
+    dms_recreate || { record SS-08 failed "mail server did not return after the recreate"; return; }
+    plain_kb="$(quota_limit "$plain")"; own_kb="$(quota_limit "$own")"
+    states="$(api states "$MAILBOX_KEY")"; adoption="$(field adoption "$states")"
+    detail="mailbox without own entry $plain: limit ${plain_kb:-none} kB; mailbox with own entry $own: limit ${own_kb:-none} kB; $MAILBOX_KEY adoption $adoption, running $(field running "$states")"
+    # 104857600 B rounded down to 1000000 B steps is 101562 kB at 1024 B; both readings are accepted within rounding.
+    if [[ "$own_kb" == 20480 && "${plain_kb:-0}" -ge 101000 && "${plain_kb:-0}" -le 102400 && "$adoption" == applied_unverified ]]; then
+        record SS-08 passed "default quota applies to the mailbox without own entry, own entry wins; $detail"
+    else
+        record SS-08 failed "description after 7.6 not confirmed (task 16.3 decides the wording); $detail"
+    fi
+}
+# SS-10: a host-side sampler reads both value files while coupled batches are written in both directions.
+function check_ss10() {
+    need_stack SS-10 || return
+    baseline || { record SS-10 failed "baseline (default SIZE 10240000) not reached"; return; }
+    local low=("$MESSAGE_KEY=10240000" "$MAILBOX_KEY=20480000") high=("$MESSAGE_KEY=52428800" "$MAILBOX_KEY=104857600")
+    set_limits "${low[@]}" || { record SS-10 failed "initial pair could not be staged: $(brief "$APPLY_OUT")"; return; }
+    local stop="$WORK/sampler.stop" samples="$WORK/sampler.out" round pid
+    rm -f "$stop"
+    sampler >"$samples" &
+    pid=$!
+    for round in 1 2 3; do
+        if ! { set_limits "${high[@]}" && set_limits "${low[@]}"; }; then
+            touch "$stop"; wait "$pid"
+            record SS-10 failed "round $round: $(brief "$APPLY_OUT")"; return
+        fi
+    done
+    touch "$stop"; wait "$pid"
+    local total invalid pairs
+    total="$(awk '{n += $3} END {print n + 0}' "$samples")"
+    invalid="$(awk '!($1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/) || !($2 == 0 || ($1 > 0 && $2 >= $1)) {print $1 "/" $2 " x" $3}' "$samples" | paste -sd'|')"
+    pairs="$(awk '{print $1 "/" $2 " x" $3}' "$samples" | paste -sd'|')"
+    if ! dms_recreate; then record SS-10 failed "mail server did not return with the final pair"; return; fi
+    local effective
+    effective="$(mc exec -T mailserver postconf -h message_size_limit mailbox_size_limit 2>/dev/null | paste -sd'/')"
+    if [[ -z "$invalid" && "$total" -ge 100 && "$effective" == "10240000/20480000" ]] &&
+        grep -q '^10240000 20480000 ' "$samples" && grep -q '^52428800 104857600 ' "$samples"; then
+        record SS-10 passed "6 coupled batches, $total stable samples, no invalid pair seen [$pairs]; DMS reads $effective (sampling, not exhaustive)"
+    else
+        record SS-10 failed "invalid pairs [${invalid:-none}], $total samples, pairs [$pairs], DMS reads ${effective:-unknown}"
+    fi
+}
+# sampler: prints "<message> <mailbox> <count>" per distinct stable pair until the stop file exists.
+function sampler() {
+    uv run --no-sync python - "$STACK/mailserver/managed/start" "$WORK/sampler.stop" "$MESSAGE_FILE" "$MAILBOX_FILE" <<'PY'
+import pathlib, sys, time
+start, stop = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+message_name, mailbox_name = sys.argv[3:5]
+def read(name, default):
+    try:
+        text = (start / name).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return default
+    return int(text) if text.isascii() and text.isdecimal() else text
+seen = {}
+while not stop.exists():
+    # b1 m1 b2 m2: a pair counts only when each value held across its two reads, so both held at one moment.
+    b1, m1, b2, m2 = (read(mailbox_name, 0), read(message_name, 10240000), read(mailbox_name, 0), read(message_name, 10240000))
+    if b1 == b2 and m1 == m2:
+        seen[(m1, b1)] = seen.get((m1, b1), 0) + 1
+    time.sleep(0.0005)
+for (message, mailbox), count in seen.items():
+    print(message, mailbox, count)
+PY
+}
 function write_results() {
     uv run --no-sync python - "$OUTPUT" "$1" "$IMAGE" "${RESULTS[@]}" <<'PY'
 import datetime, json, pathlib, sys
@@ -128,6 +466,7 @@ function main() {
     [[ "${1:-}" == -h || "${1:-}" == --help ]] && { usage; return 0; }
     [[ $# -ge 1 ]] || { usage >&2; return 2; }
     local version="$1" tool check selected=(); shift
+    GATE_VERSION="$version"
     for tool in "${DEPENDENCIES[@]}"; do command -v "$tool" >/dev/null || { printf 'missing: %s\n' "$tool" >&2; return 2; }; done
     for check in "${@:-${KNOWN_CHECKS[@]}}"; do
         [[ " ${KNOWN_CHECKS[*]} " == *" $check "* ]] || { printf 'unknown check: %s\n' "$check" >&2; return 2; }

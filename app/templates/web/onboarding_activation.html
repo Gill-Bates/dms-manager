@@ -55,14 +55,7 @@
     </details>
     <div class="button-row" data-activation-retry-row hidden>{{ ui.button("Try again", kind="primary", type="button", data_activation_retry=true) }}</div>
   </div>
-  <p class="text-muted activation-footer" data-activation-footer{% if not activation_started %} hidden{% endif %}>The mail server may restart during setup. Checks will continue automatically.</p>
   <div class="activation-done" data-activation-done hidden>
-    <h3 class="ui-card-title">Setup complete</h3>
-    <dl class="activation-states">
-      <dt>Mail server running</dt><dd data-state-running>Not yet measured</dd>
-      <dt>Ready for public production</dt><dd data-state-production>Not yet measured</dd>
-    </dl>
-    <ul class="wizard-warning-list" data-activation-notes></ul>
     <div class="button-row">{{ ui.link_button("Go to the dashboard", "/ui/dashboard", kind="primary", data_activation_dashboard=true) }}</div>
   </div>
 </section>

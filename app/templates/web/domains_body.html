@@ -40,6 +40,7 @@
       <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}DNS {{ ui.status_badge(row.spf_dns) }}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
       <td>{% if row.removal_staged %}Removal {{ ui.status_badge("staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
       <td>
+        <div class="button-row">
         {% if access.stage and not row.removal_staged %}
         <form hx-post="/ui/domains/remove" hx-target="#view-body" hx-swap="outerHTML">
           <input type="hidden" name="domain" value="{{ row.name|e }}">
@@ -52,6 +53,7 @@
           {{ ui.button("Check DNS", type="submit", size="compact", icon="sticky_note_2", icon_only=True, aria_label="Check DNS records (SPF and DKIM) of " ~ row.name) }}
         </form>
         {% endif %}
+        </div>
       </td>
     </tr>
     {% endfor %}

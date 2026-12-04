@@ -1,11 +1,6 @@
 {% macro view(overview, checked_at) -%}
   {% autoescape true %}
   <div id="dashboard-overview" hx-get="/ui/dashboard/overview" hx-trigger="dms-dashboard-changed from:body, dms-live-sync from:body" hx-swap="outerHTML">
-  {% if not overview.production_ready %}
-  <aside class="ui-notification ui-notification-warning" aria-label="Production readiness" data-production-warning>
-    <p>{{ overview.production }} <a href="/ui/setup">Review readiness</a></p>
-  </aside>
-  {% endif %}
   <section class="overview-cards" aria-label="Core status">
     {% for card in overview.cards %}
     {% set primary = card.lines[0] %}

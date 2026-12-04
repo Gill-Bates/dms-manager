@@ -18,7 +18,6 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from app.services.mail_objects import PasswordPolicy
 from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
 from app.settings.registry import (
-    KEY_DOMAIN_EXISTS,
     KEY_MAILBOX_CREDENTIAL,
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
@@ -31,6 +30,7 @@ from app.web.support import (
     FormValues,
     as_toast,
     attempt,
+    domain_options,
     first,
     fragment,
     open_items,
@@ -114,24 +114,8 @@ def _answer(ctx: Ctx, work: Callable[[], str], title: str, field: str = "") -> H
     return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=as_toast(notice), **_context(ctx))
 
 
-def _domain_options(ctx: Ctx) -> tuple[list[str], str | None]:
-    """The managed and newly staged domains without those staged for removal, or why none can be read."""
-    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor))
-    if view is None:
-        return [], None if problem is None else problem.reason
-    names = {item.name for item in view.data}
-    for key, item in open_items(ctx).items():
-        name = template_value(KEY_DOMAIN_EXISTS, key)
-        if name is not None:
-            if item.new_value is True:
-                names.add(name)
-            else:
-                names.discard(name)
-    return sorted(names), None
-
-
 def _new_context(ctx: Ctx) -> dict[str, Any]:
-    domains, domain_problem = _domain_options(ctx)
+    domains, domain_problem = domain_options(ctx)
     return {"domains": domains, "domain_problem": domain_problem, "min_password": PasswordPolicy.min_length}
 
 

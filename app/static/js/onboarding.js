@@ -199,21 +199,6 @@
 		box.querySelector("[data-activation-retry-row]").hidden = !(error.retry_sensible && progress.retryable);
 	}
 
-	function fillDone(panel, progress) {
-		setText(panel, "[data-state-running]", progress.mail_server_running ? "Yes, measured" : "No");
-		setText(
-			panel,
-			"[data-state-production]",
-			progress.production_ready ? "Yes" : `Not yet: ${progress.production_blockers.join(" ") || "not measured"}`,
-		);
-		const notes = panel.querySelector("[data-activation-notes]");
-		notes.replaceChildren(...[...progress.advisories, ...progress.not_measured.map((name) => `Not measured: ${name}`)].map((text) => {
-			const item = doc.createElement("li");
-			item.textContent = text;
-			return item;
-		}));
-	}
-
 	// Screen readers hear one sentence per real change of the server's state marker, never an unchanged reload.
 	function announce(panel, progress, current) {
 		const passed = progress.items.filter((item) => item.state === "passed").length;
@@ -304,10 +289,6 @@
 		setText(panel, "[data-activation-title]", progress.timed_out || progress.error ? "The setup stopped" : title);
 		setText(panel, "[data-activation-summary]", progress.login_needed ? progress.message : progress.error ? "The setup could not finish." : summary);
 		panel.querySelector("[data-activation-done]").hidden = !progress.finished;
-		panel.querySelector("[data-activation-footer]").hidden = progress.phase !== "checking";
-		if (progress.finished) {
-			fillDone(panel, progress);
-		}
 		announce(panel, progress, showRunning(panel, progress));
 	}
 

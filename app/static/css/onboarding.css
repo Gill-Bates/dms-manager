@@ -106,9 +106,6 @@
 .activation-item[data-state="failed"] { color: var(--color-text); }
 .activation-item[data-state="failed"] .activation-marker { color: var(--color-danger-fg); }
 .activation-error:not([hidden]) { display: grid; gap: var(--space-2); overflow-wrap: anywhere; }
-.activation-footer { margin: 0; }
-.activation-states { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-4); margin: 0; }
-.activation-states dd { margin: 0; overflow-wrap: anywhere; }
 .activation-done:not([hidden]) { display: grid; gap: var(--space-3); }
 .wizard textarea { font-family: var(--font-mono); max-width: 100%; }
 
@@ -126,7 +123,7 @@
   .wizard-step:not([data-state="current"]) .wizard-step-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .wizard-step[data-state="current"] { flex: 1 1 12rem; }
   .wizard-actions .ui-button { flex: 1 1 8rem; }
-  .wizard-overview, .activation-states { grid-template-columns: minmax(0, 1fr); }
+  .wizard-overview { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (forced-colors: active) {

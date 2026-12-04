@@ -288,7 +288,7 @@ def _reachable(context: _Context) -> ProgressItem:
         )
         return _item(name, ItemState.FAILED, "", problem)
     if group:
-        return _item(name, ItemState.WAITING, "The mail server is starting. This is expected.")
+        return _item(name, ItemState.WAITING, "Starting Mail Server! Please wait ...")
     return _item(name, ItemState.CHECKING, "Checking SMTP and IMAP.")
 
 
