@@ -292,10 +292,10 @@ test("DMS-STATUS-001, DMS-NOTE-001, DMS-DESIGN-001: a status badge and a notific
 	for (const row of rows.status) {
 		const subject = `status badge ${toneOf(row)}`;
 		if (toneOf(row) === "none") log.add("DMS-STATUS-001", subject, "a .ui-status without a tone variant", row.page);
-		if (!near(row.size, tokens["--font-size-meta"])) log.add("DMS-STATUS-001", subject, `font-size ${row.size}px, expected meta ${tokens["--font-size-meta"]}px`, row.page);
-		if (row.weight !== tokens["--font-weight-semibold"]) log.add("DMS-STATUS-001", subject, `font-weight ${row.weight}, expected ${tokens["--font-weight-semibold"]}`, row.page);
-		if (row.radius.some((corner) => corner !== tokens["--radius-pill"])) log.add("DMS-STATUS-001", subject, `radius ${row.radius.join(" ")}, expected pill ${tokens["--radius-pill"]}`, row.page);
-		if (row.lineHeight === null || !near(row.lineHeight, row.size * Number(tokens["--line-height-tight"]))) log.add("DMS-STATUS-001", subject, `line-height ${row.lineHeight}px, expected --line-height-tight`, row.page);
+		if (!near(row.size, tokens["--font-size-badge"])) log.add("DMS-STATUS-001", subject, `font-size ${row.size}px, expected badge ${tokens["--font-size-badge"]}px`, row.page);
+		if (row.weight !== tokens["--font-weight-medium"]) log.add("DMS-STATUS-001", subject, `font-weight ${row.weight}, expected ${tokens["--font-weight-medium"]}`, row.page);
+		if (row.radius.some((corner) => corner !== tokens["--radius-sm"])) log.add("DMS-STATUS-001", subject, `radius ${row.radius.join(" ")}, expected ${tokens["--radius-sm"]}`, row.page);
+		if (row.lineHeight === null || !near(row.lineHeight, row.size)) log.add("DMS-STATUS-001", subject, `line-height ${row.lineHeight}px, expected 1`, row.page);
 	}
 	// One signature of all non-colour properties across tones and pages: the colour is the only thing a tone changes.
 	for (const property of ["family", "size", "weight", "lineHeight", "padding", "borderWidth", "borderStyle", "radius", "letterSpacing", "textTransform"]) {
@@ -379,8 +379,8 @@ const BINDINGS = [
 	{ rule: "DMS-TYPE-001", selector: ".ui-metric-label", property: "fontSize", token: "--font-size-label", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-KPI-001", selector: ".ui-metric-value:not(.ui-metric-state .ui-metric-value)", property: "fontSize", token: "--font-size-kpi", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-KPI-002", selector: ".ui-metric-state .ui-metric-value", property: "fontSize", token: "--font-size-section-title", sentinel: "37px", expected: "37px" },
-	{ rule: "DMS-STATUS-001", selector: ".ui-status", property: "fontSize", token: "--font-size-meta", sentinel: "37px", expected: "37px" },
-	{ rule: "DMS-STATUS-001", selector: ".ui-status", property: "borderTopLeftRadius", token: "--radius-pill", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-STATUS-001", selector: ".ui-status", property: "fontSize", token: "--font-size-badge", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-STATUS-001", selector: ".ui-status", property: "borderTopLeftRadius", token: "--radius-sm", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-CARD-002", selector: "[data-design-probe].ui-card:not(.ui-card-compact)", probe: { tag: "div", className: "ui-card" }, property: "paddingTop", token: "--card-padding", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-CARD-002", selector: ".ui-card-compact", property: "paddingTop", token: "--card-padding-compact", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-CARD-001", selector: ".ui-card", property: "borderTopLeftRadius", token: "--radius-lg", sentinel: "37px", expected: "37px" },
@@ -393,8 +393,8 @@ const BINDINGS = [
 	{ rule: "DMS-FORM-002", selector: ".ui-input:not(.ui-input-compact, .ui-input-large, [type=hidden])", property: "minHeight", token: "--control-height", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-FORM-002", selector: ".ui-input", property: "borderTopColor", token: "--color-border", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
 	{ rule: "DMS-TABLE-001", selector: ".ui-table td", property: "paddingLeft", token: "--space-3", sentinel: "37px", expected: "37px" },
-	{ rule: "DMS-STATUS-001", selector: ".ui-status-success", property: "backgroundColor", token: "--color-success-bg", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
-	{ rule: "DMS-STATUS-001", selector: ".ui-status-success", property: "color", token: "--color-success-fg", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
+	{ rule: "DMS-STATUS-001", selector: ".ui-status-success", property: "backgroundColor", token: "--color-badge-success-bg", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
+	{ rule: "DMS-STATUS-001", selector: ".ui-status-success", property: "color", token: "--color-badge-success-fg", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
 ];
 
 test("DMS-TOK-003, DMS-DESIGN-001: a component resolves its value from the documented custom property, not from a copied literal", async ({ page }) => {

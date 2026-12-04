@@ -49,11 +49,13 @@ from app.adapters.contract import (
     VersionResult,
 )
 from app.adapters.registry import ADAPTER_FACTORIES
+from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.v17 import MANAGED_FILES, DmsAdapterV17
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
 from app.config.volume import ManagedVolume
 from app.schemas.domain import ObservationState
 from app.settings.registry import ApplyClass, default_registry
+from tests.legacy_registry import legacy_registry
 from tests.strategies import addresses, domains, keys_for, values_for
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -92,7 +94,7 @@ VALID_PARAMETERS: dict[str, st.SearchStrategy[dict[str, Any]]] = {
     "delete-alias": st.fixed_dictionaries({"source": addresses}),
     "set-quota-target": st.fixed_dictionaries({"address": addresses, "limit_bytes": LIMITS}),
     "export-deployment": st.fixed_dictionaries(
-        {"settings": st.fixed_dictionaries({"services.clamav.enabled": st.booleans()})}
+        {"settings": st.fixed_dictionaries({"services.opendmarc.enabled": st.booleans()})}
     ),
     "write-start-settings": st.just(
         {
@@ -495,7 +497,13 @@ def test_property_2_values_written_by_operations_read_back_through_read_state(
         ("set-alias", {"source": source, "targets": targets}),
     ]
     if name != V17:
-        calls.append(("export-deployment", {"settings": {"services.clamav.enabled": flag}}))
+        # No default-registry setting is a Container_Recreate setting any more; the export path needs the legacy one.
+        exporter = SimulatedDmsAdapter(registry=legacy_registry())
+        call = call_for(
+            next(op for op in OPERATIONS if op.name == "export-deployment"),
+            {"settings": {"services.opendmarc.enabled": flag}},
+        )
+        assert exporter.run_operation(call).status is OperationStatus.SUCCEEDED
     for operation_name, parameters in calls:
         answer = adapter.run_operation(call_for(next(op for op in OPERATIONS if op.name == operation_name), parameters))
         assert answer.status is OperationStatus.SUCCEEDED

@@ -76,7 +76,7 @@ _SPACING_PROPERTY = re.compile(
 _RADIUS_PROPERTY = re.compile(r"^border(?:-(?:top|bottom|start|end)-(?:left|right|start|end))?-radius$")
 _KEYWORDS = frozenset({"inherit", "initial", "unset", "revert", "auto", "none", "normal"})
 _FONT_KEYWORDS = frozenset({"inherit", "initial", "unset"})
-_ALLOWED_SHADOW = re.compile(r"^var\(--shadow-(?:panel|overlay)\)$")
+_ALLOWED_SHADOW = re.compile(r"^var\(--shadow-(?:panel|overlay|control|badge)\)$")
 _SHARED_CLASS = re.compile(
     r"^(?:ui-[\w-]+|ju-tabs|nav-link|nav-pills|nav-item|panel|table-wrap|chart-panel|form-panel"
     r"|empty-state|key-value|page-heading|tile)$"
@@ -601,7 +601,7 @@ def _literal_problems(decl: Decl, caption: float | None) -> list[tuple[str, str]
     elif name == "z-index" and not tokenized and lowered != "auto":
         problems.append(("DMS-ELEV-002", f"literal z-index {where}, use a --z-* token"))
     elif name == "box-shadow" and lowered not in {"none", *_FONT_KEYWORDS} and not _ALLOWED_SHADOW.match(lowered):
-        problems.append(("DMS-ELEV-001", f"box-shadow {where} must be none or a --shadow-panel/--shadow-overlay token"))
+        problems.append(("DMS-ELEV-001", f"box-shadow {where} must be none or a --shadow-panel/--shadow-overlay/--shadow-control/--shadow-badge token"))
     return problems
 
 

@@ -237,7 +237,7 @@ test.describe("Mail server status", () => {
 		await expect(header).toHaveAttribute("data-overview-state", "partially_verified");
 		await expect(header.locator("[data-overview-label]")).toHaveText("Partially verified");
 		await expect(page.locator("#card-system")).toContainText("Core checks: 2 of 3 confirmed");
-		await expect(page.locator("#card-open-issues")).not.toContainText("Rspamd down");
+		await expect(page.locator("#card-open-issues")).not.toContainText("Rspamd is down");
 		expect(await greenElements(page)).toEqual([]);
 	});
 	test("a proven failed core check is degraded", async ({ page, request }) => {
@@ -250,7 +250,7 @@ test.describe("Mail server status", () => {
 	test("a failed Rspamd is reported separately and does not turn healthy core checks into an outage", async ({ page, request }) => {
 		const header = await open(page, request, "rspamd-failed");
 		await expect(header).toHaveAttribute("data-overview-state", "healthy");
-		await expect(page.locator("#card-open-issues")).toContainText("Rspamd down");
+		await expect(page.locator("#card-open-issues")).toContainText("Rspamd is down");
 		await expect(page.locator("#card-system")).toContainText("Core checks: 3 of 3 confirmed");
 	});
 	test("an outdated successful check no longer counts as a current proof", async ({ page, request }) => {
@@ -285,8 +285,8 @@ test.describe("overview and tile fragments", () => {
 	});
 	test("the overview refreshes over HTMX and shows a new pending change", async ({ page }) => {
 		await page.goto("/ui/dashboard");
-		const value = page.locator('#card-open-issues .overview-line:has(dt:text-is("Pending changes")) dd');
-		await expect(value).toHaveText("0");
+		const value = page.locator("#card-open-issues .overview-facts li").first();
+		await expect(value).toHaveText("0 pending changes");
 		const headers = await unsafeHeaders(page.context());
 		const created = await (await page.request.post("/api/v1/change-sets", { headers })).json();
 		try {
@@ -298,12 +298,12 @@ test.describe("overview and tile fragments", () => {
 			const fragment = page.waitForRequest((request) => request.url().endsWith("/ui/dashboard/overview"));
 			await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed")));
 			expect((await fragment).headers()["hx-request"]).toBe("true");
-			await expect(value).toContainText("1");
+			await expect(value).toHaveText("1 pending change");
 		} finally {
 			await page.request.delete(`/api/v1/change-sets/${created.id}`, { headers });
 		}
 		await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed")));
-		await expect(value).toHaveText("0");
+		await expect(value).toHaveText("0 pending changes");
 	});
 	test("the overview and the optional tiles refresh on the live events and run no timer of their own", async ({ page }) => {
 		await showOptional(page, ["spam-rate"]);

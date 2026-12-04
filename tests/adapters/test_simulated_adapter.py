@@ -167,18 +167,19 @@ def test_values_without_a_proven_back_translation_are_unknown() -> None:
     )
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_a_deployment_export_changes_the_declared_environment_but_not_the_running_one() -> None:
     adapter = SimulatedDmsAdapter()
-    result = change(adapter, "export-deployment", settings={"services.clamav.enabled": True})
+    result = change(adapter, "export-deployment", settings={"services.opendmarc.enabled": True})
     assert result.status is OperationStatus.SUCCEEDED
     assert result.data.reference.startswith("simulated-export-")
-    assert adapter.state.env["ENABLE_CLAMAV"] == "1"
-    assert adapter.state.running_env["ENABLE_CLAMAV"] == "0"
+    assert adapter.state.env["ENABLE_OPENDMARC"] == "1"
+    assert adapter.state.running_env["ENABLE_OPENDMARC"] == "0"
     running = {v.key: v for v in read(adapter, "read-deployment-state").data}
-    assert running["services.clamav.enabled"].value is False
+    assert running["services.opendmarc.enabled"].value is False
     adapter.simulate_recreate()
     running = {v.key: v for v in read(adapter, "read-deployment-state").data}
-    assert running["services.clamav.enabled"].value is True
+    assert running["services.opendmarc.enabled"].value is True
     status = {s.service: s for s in read(adapter, "read-service-status").data}
     assert status["rspamd"].state == "active"
     assert status["rspamd"].role.value == "monitored"

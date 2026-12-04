@@ -87,7 +87,7 @@ from app.adapters.v17.definitions import (
     STARTING_PROPOSAL_ENV,
 )
 from app.adapters.v17.start_operations import START_TARGET, START_VARIABLE_BY_KEY
-from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES, MANAGED_START_VARIABLES, StartValueError, StartVariable
+from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES, StartValueError, StartVariable
 from app.schemas.capabilities import Capability
 from app.schemas.domain import (
     Alias,
@@ -121,14 +121,8 @@ TARGET_ACCOUNTS = "file:postfix-accounts.cf"
 TARGET_QUOTAS = "file:dovecot-quotas.cf"
 TARGET_VIRTUAL = "file:postfix-virtual.cf"
 TARGET_REGEXP = "file:postfix-regexp.cf"
-# The service switches the wizard writes at setup; the fixed ones and the two changeable ones.
-_WIZARD_SERVICE_FILES = {
-    name: STARTING_PROPOSAL_ENV[name]
-    for name in (
-        *(v.name for v in FIXED_SERVICE_VARIABLES.values()),
-        *(n for n, v in MANAGED_START_VARIABLES.items() if v.logical_key.startswith("services.")),
-    )
-}
+# The service switch files the wizard writes at setup; the manager never writes them.
+_WIZARD_SERVICE_FILES = {v.name: STARTING_PROPOSAL_ENV[v.name] for v in FIXED_SERVICE_VARIABLES.values()}
 _PRESENT = "present"
 _ABSENT = "absent"
 _SERVICE_KEY = re.compile(r"^services\.([a-z0-9_]+)\.enabled$")
@@ -182,7 +176,8 @@ class SimulatedState:
     running_env: dict[str, str] = field(default_factory=lambda: dict(STARTING_PROPOSAL_ENV))
     operational: dict[str, str] = field(default_factory=dict)
     # One value file text per start variable name, as the manager stored it; a missing name has no file.
-    start_values: dict[str, str] = field(default_factory=lambda: dict(_WIZARD_SERVICE_FILES))
+    start_values: dict[str, str] = field(default_factory=dict)
+    wizard_files: dict[str, str] = field(default_factory=lambda: dict(_WIZARD_SERVICE_FILES))
     # What the running mail server reports per start setting, and since when it runs.
     running: dict[str, SettingScalar] = field(default_factory=default_running_values)
     running_started_at: datetime = field(default_factory=lambda: datetime.now(UTC))

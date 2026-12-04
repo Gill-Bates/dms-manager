@@ -3,6 +3,7 @@
 # tests/legacy_registry.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """The unsupported service switches as Container_Recreate settings, for the Deployment_Export path (decision E4)."""
 
 from __future__ import annotations

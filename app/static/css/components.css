@@ -21,8 +21,14 @@
   text-decoration: none;
   overflow-wrap: anywhere;
   cursor: pointer;
-  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ui-button {
+    transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+}
+
 .ui-button:disabled {
   border-color: var(--color-disabled-border);
   background: var(--color-disabled-bg);
@@ -34,7 +40,6 @@
 @media (hover: hover) {
   .ui-button:hover:not(:disabled) {
     background: var(--color-surface-muted);
-    box-shadow: var(--shadow-control-hover);
   }
 }
 
@@ -75,12 +80,14 @@
   background: var(--color-action-danger-bg);
   color: var(--color-action-danger-fg);
 }
+
 @media (hover: hover) {
   .ui-button-danger:hover:not(:disabled) {
     border-color: var(--color-action-danger-hover-bg);
     background: var(--color-action-danger-hover-bg);
   }
 }
+
 .ui-button-danger:active:not(:disabled) {
   border-color: var(--color-action-danger-active-bg);
   background: var(--color-action-danger-active-bg);
@@ -701,17 +708,16 @@
 }
 
 /* Status */
-/* Badge padding is relative to the badge's own type size, so it scales with it. */
 .ui-status {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding: 0.35em 0.6em;
+  padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-badge);
   font-size: var(--font-size-badge);
   font-weight: var(--font-weight-medium);
-  line-height: 1;
+  line-height: var(--line-height-badge);
   letter-spacing: normal;
   text-align: center;
   white-space: nowrap;

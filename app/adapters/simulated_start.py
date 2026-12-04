@@ -212,4 +212,5 @@ class SimulatedStartSettings:
         variable = START_VARIABLE_BY_KEY.get(key) or FIXED_SERVICE_VARIABLES.get(key)
         if variable is None:
             return StartSettingReading(key=key, state="unknown", error="setting_not_managed")
-        return read_start_text(key, variable, self._state.start_values.get(variable.name))
+        files = {**self._state.wizard_files, **self._state.start_values}
+        return read_start_text(key, variable, files.get(variable.name))

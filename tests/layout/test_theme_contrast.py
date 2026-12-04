@@ -35,6 +35,14 @@ _TEXT_PAIRS = (
     ("--color-info-fg", "--color-info-bg"),
     ("--color-neutral-fg", "--color-neutral-bg"),
     ("--color-pending-fg", "--color-pending-bg"),
+    ("--color-badge-success-fg", "--color-badge-success-bg"),
+    ("--color-badge-warning-fg", "--color-badge-warning-bg"),
+    ("--color-badge-danger-fg", "--color-badge-danger-bg"),
+    ("--color-badge-info-fg", "--color-badge-info-bg"),
+    ("--color-badge-neutral-fg", "--color-badge-neutral-bg"),
+    ("--color-action-danger-fg", "--color-action-danger-bg"),
+    ("--color-action-danger-fg", "--color-action-danger-hover-bg"),
+    ("--color-action-danger-fg", "--color-action-danger-active-bg"),
     ("--color-notification-fg", "--color-notification-bg"),
 )
 # Functional control boundaries against every surface a control sits on (non-text 3:1).

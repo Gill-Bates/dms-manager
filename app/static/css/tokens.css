@@ -24,6 +24,7 @@
     --line-height-heading: 1.25;
     --line-height-tight: 1.4;
     --line-height-display: 1.1;
+    --line-height-badge: 1;
     --space-1: 0.25rem;
     --space-2: 0.5rem;
     --space-3: 0.75rem;
@@ -58,7 +59,6 @@
       0 1px 2px light-dark(color-mix(in srgb, #0f172a 18%, transparent), color-mix(in srgb, #000 42%, transparent)),
       inset 0 1px 0 light-dark(color-mix(in srgb, #fff 24%, transparent), color-mix(in srgb, #fff 16%, transparent));
     --shadow-control: 0 1px 3px light-dark(color-mix(in srgb, #000 8%, transparent), color-mix(in srgb, #000 25%, transparent));
-    --shadow-control-hover: 0 2px 6px light-dark(color-mix(in srgb, #000 12%, transparent), color-mix(in srgb, #000 30%, transparent));
     --shadow-overlay: 0 0.5rem 1rem color-mix(in srgb, #000 25%, transparent);
     --color-backdrop: color-mix(in srgb, #020617 72%, transparent);
     --z-raised: 2;
@@ -103,6 +103,7 @@
     --color-info-fg: light-dark(#20558e, #a9cffa);
     --color-neutral-bg: light-dark(#e8ebf0, #2a2f39);
     --color-neutral-fg: light-dark(#3f4958, #e0e5ed);
+
     /* Badges are solid status fills with the same pair in both themes, so each pair is checked once for AA. */
     --color-badge-success-bg: #198754;
     --color-badge-success-fg: #fff;

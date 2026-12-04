@@ -919,7 +919,7 @@ def test_a_start_write_refuses_a_changed_base_and_invalid_input_without_writing(
     assert changed.data.state is StartWriteState.UNCHANGED
     invalid = _write(adapter, database, {MESSAGE: -1}, {MESSAGE: None})
     assert invalid.functional_error == "invalid_value"
-    unmanaged = _write(adapter, database, {"services.clamav.enabled": True}, {"services.clamav.enabled": None})
+    unmanaged = _write(adapter, database, {"services.rspamd.enabled": True}, {"services.rspamd.enabled": None})
     assert unmanaged.functional_error == "setting_not_managed"
     assert not (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists()
     assert (root / "start/RSPAMD_GREYLISTING").read_text() == "1"
@@ -1089,4 +1089,4 @@ def test_restoring_start_settings_puts_back_what_the_apply_wrote_and_leaves_a_fo
     )
     assert not (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists()
     assert (root / "start/RSPAMD_GREYLISTING").read_text() == "0"
-    assert call("restore-start-settings", keys=["services.clamav.enabled"]).functional_error == "setting_not_managed"
+    assert call("restore-start-settings", keys=["services.rspamd.enabled"]).functional_error == "setting_not_managed"

@@ -8,7 +8,7 @@
 // baseline of the server.
 import AxeBuilder from "@axe-core/playwright";
 import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, layoutIssues, overviewValue, resetTheme, settled, unsafeHeaders, visit } from "./support.mjs";
+import { CONTROL_URL, layoutIssues, resetTheme, settled, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 test.use({ pristine: true });
@@ -208,7 +208,7 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 			await expect(page.locator(BADGE)).toHaveText("3");
 		}
 		// The dashboard tile counts change sets, the badge counts operations.
-		await expect(overviewValue(page, "open-issues", "Pending changes")).toHaveText(/^1\b/);
+		await expect(page.locator("#card-open-issues .overview-facts li").first()).toHaveText("1 pending change");
 	});
 	await test.step("the cart shows one row per change and never the password", async () => {
 		await settled(page);
