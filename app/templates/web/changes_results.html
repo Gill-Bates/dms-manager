@@ -98,12 +98,12 @@
   {% if results.history %}
   <section class="panel" aria-labelledby="changes-history-title" id="changes-history">
     <h2 id="changes-history-title">Recent changes</h2>
-    {% call ui.grid(["Finished", "Staged by", "Changes", "Result"], "Finished changes, newest first") %}
+    {% call ui.grid(["Finished", "Staged by", "Changes", "Result"], "Finished changes, newest first", compact=True, fill="Changes") %}
       {% for row in results.history %}
       <tr>
         <td>{{ row.change_set.updated_at|local_time }}</td>
         <td>{{ row.change_set.creator }}</td>
-        <td><details class="ui-disclosure"><summary>{{ row.titles|length }} change{{ "" if row.titles|length == 1 else "s" }}</summary><ul class="list-unstyled">{% for title in row.titles %}<li>{{ title }}</li>{% endfor %}</ul></details></td>
+        <td class="ui-cell-fill"><details class="ui-disclosure"><summary>{{ row.titles|length }} change{{ "" if row.titles|length == 1 else "s" }}</summary><ul class="list-unstyled">{% for title in row.titles %}<li>{{ title }}</li>{% endfor %}</ul></details></td>
         <td>{{ ui.status_badge(row.change_set.status) }}</td>
       </tr>
       {% endfor %}

@@ -209,7 +209,7 @@ def test_filter_matches_kind_text_and_time_range() -> None:
         ("100%", "load 1000 ok", False),
         ("a_c", "a_c", True),
         ("a_c", "abc", False),
-        ("it's", "say it's \"x\"", True),
+        ("it's", 'say it\'s "x"', True),
         ("\\d", "digit 1 and \\d", True),
         ("ÄÖ", "größe äö", True),
         ("two  spaces", "has two  spaces", True),

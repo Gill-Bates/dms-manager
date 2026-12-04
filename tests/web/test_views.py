@@ -722,7 +722,11 @@ def test_the_filtering_area_stages_only_the_changed_settings_in_one_submit(world
     browser = Browser(world)
     answer = browser.post(
         "/ui/antispam/filtering",
-        **{"spam.greylisting.enabled": "false", "services.clamav.enabled": "true", "services.postgrey.enabled": "false"},
+        **{
+            "spam.greylisting.enabled": "false",
+            "services.clamav.enabled": "true",
+            "services.postgrey.enabled": "false",
+        },
     )
     assert answer.status_code == HTTPStatus.OK
     assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == "1 change staged."
@@ -736,7 +740,11 @@ def test_the_filtering_area_stages_several_changes_with_one_notice(world: ApiWor
     world.adapter.state.operational["rspamd"] = "active"
     answer = Browser(world).post(
         "/ui/antispam/filtering",
-        **{"spam.greylisting.enabled": "true", "services.clamav.enabled": "true", "services.postgrey.enabled": "true"},
+        **{
+            "spam.greylisting.enabled": "true",
+            "services.clamav.enabled": "true",
+            "services.postgrey.enabled": "true",
+        },
     )
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
     assert toast["text"] == "3 changes staged."

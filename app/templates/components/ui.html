@@ -264,12 +264,13 @@
   </div>
   {% endautoescape %}{%- endmacro %}
 {#- hidden_headers stay in the table for screen readers but are not shown, e.g. above a column of icon buttons. #}
-{% macro grid(headers, caption, empty=False, empty_message="No entries.", hidden_headers=()) -%}
+{#- `compact` renders a one-line record table (DMS-TABLE-006); `fill` names the one header whose column takes the remaining width. -#}
+{% macro grid(headers, caption, empty=False, empty_message="No entries.", hidden_headers=(), compact=False, fill=None) -%}
   {% autoescape true %}
   <div class="table-wrap" role="region" aria-label="{{ caption|e }}" tabindex="0">
-    <table class="ui-table">
+    <table class="ui-table{% if compact %} ui-table-compact{% endif %}">
       <caption>{{ caption|e }}</caption>
-      <thead><tr>{% for header in headers %}<th scope="col">{% if header in hidden_headers %}<span class="u-visually-hidden">{{ header|e }}</span>{% else %}{{ header|e }}{% endif %}</th>{% endfor %}</tr></thead>
+      <thead><tr>{% for header in headers %}<th scope="col"{% if header == fill %} class="ui-cell-fill"{% endif %}>{% if header in hidden_headers %}<span class="u-visually-hidden">{{ header|e }}</span>{% else %}{{ header|e }}{% endif %}</th>{% endfor %}</tr></thead>
       <tbody>
         {% if empty %}
         <tr><td colspan="{{ headers|length }}"><div class="empty-state">{{ empty_message|e }}</div></td></tr>

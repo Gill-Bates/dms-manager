@@ -1,6 +1,8 @@
 # Anti-Spam and logs
 ## Anti-Spam
 The *Anti-Spam* page shows the Rspamd statistics and stages the spam settings and two service switches.
+
+On the *Filtering* and *Learning* tabs the settings are tiles in two columns (one column on a narrow screen). Switch the tiles you want to change and select *Stage changes* once at the end of the tab: all changed settings are staged together, and settings you did not touch are left alone. If nothing changed, nothing is staged.
 | Setting | Meaning |
 | --- | --- |
 | `spam.greylisting.enabled` | Greylisting of unknown senders by the spam filter. |

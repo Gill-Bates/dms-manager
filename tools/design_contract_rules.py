@@ -81,6 +81,7 @@ RULES: dict[str, tuple[str, str]] = {
     "FORM-001": ("B", "field anatomy: macro tests"),
     "FORM-002": ("A", "page selectors must not size controls"),
     "FORM-003": ("M", "form notice region"),
+    "FORM-004": ("B", "password field anatomy: macro and view tests, forms.spec.mjs"),
     "CARD-001": (
         "P",
         "reported as DMS-PAGE-002: page stylesheets must not define card frames; the shared frame is review",

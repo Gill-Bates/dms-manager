@@ -132,6 +132,10 @@
   min-height: var(--tile-chart-min-height, 12rem);
 }
 
+/* The Anti-Spam statistics page has room for a plot twice the default frame height; short viewports cap it. */
+.tile-chart[data-chart-tile="antispam-statistics"] {
+  --tile-chart-min-height: min(24rem, 60dvh);
+}
 .tile-chart[data-chart-empty] .tile-chart-frame {
   display: none;
 }

@@ -139,7 +139,8 @@ def test_a_results_request_returns_the_filtered_region_only(world: ApiWorld) -> 
     world.adapter.state.logs["smtp"] = ["connect from a", "reject from b", "Connect from C"]
     headers = {"HX-Request": "true", "HX-Target": "log-results"}
     fragment = Browser(world).get("/ui/logs?category=smtp&q=%20CONNECT%20&event=all&range=all", **headers).text
-    assert fragment.lstrip().startswith('<div id="log-results"') and "<form" not in fragment and 'id="view-body"' not in fragment
+    assert fragment.lstrip().startswith('<div id="log-results"')
+    assert "<form" not in fragment and 'id="view-body"' not in fragment
     assert "connect from a" in fragment and "Connect from C" in fragment and "reject from b" not in fragment
     assert "2 lines" in fragment and "search CONNECT, 2 lines" in fragment
 

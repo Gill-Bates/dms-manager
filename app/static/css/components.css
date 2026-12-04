@@ -274,26 +274,29 @@
   min-width: 0;
   align-items: stretch;
 }
+
 .ui-input-group > .ui-input {
   flex: 1 1 0;
   width: auto;
 }
-.ui-input-group > .ui-button {
-  flex: none;
-}
+
+
 .ui-input-group > :not(:first-child) {
   border-inline-start-width: 0;
   border-start-start-radius: 0;
   border-end-start-radius: 0;
 }
+
 .ui-input-group > :not(:last-child) {
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
+
 .ui-input-group > :focus-visible {
   position: relative;
   z-index: var(--z-raised);
 }
+
 .ui-check {
   display: flex;
   flex-wrap: wrap;
@@ -747,6 +750,21 @@
   overflow-wrap: anywhere;
 }
 
+/* Compact record table: one line per row. Cells keep their content width and the fill column takes the rest. */
+.ui-table.ui-table-compact th,
+.ui-table.ui-table-compact td {
+  padding-block: var(--space-2);
+  white-space: nowrap;
+}
+.ui-table.ui-table-compact tr > * {
+  vertical-align: middle;
+}
+.ui-table.ui-table-compact :is(th, td):not(.ui-cell-fill) {
+  width: 1%;
+}
+.ui-table-compact .ui-disclosure ul {
+  white-space: normal;
+}
 /* A heading directly above already names the table; the clipped caption stays its accessible name. */
 :is(h2, h3) + .table-wrap:not(:has(+ .table-wrap)) caption {
   position: absolute;
