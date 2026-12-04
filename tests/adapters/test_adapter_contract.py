@@ -91,7 +91,7 @@ VALID_PARAMETERS: dict[str, st.SearchStrategy[dict[str, Any]]] = {
     "delete-alias": st.fixed_dictionaries({"source": addresses}),
     "set-quota-target": st.fixed_dictionaries({"address": addresses, "limit_bytes": LIMITS}),
     "export-deployment": st.fixed_dictionaries(
-        {"settings": st.fixed_dictionaries({"spam.greylisting.enabled": st.booleans()})}
+        {"settings": st.fixed_dictionaries({"services.fail2ban.enabled": st.booleans()})}
     ),
     "read-quota-usage": st.fixed_dictionaries({"address": addresses}),
     "list-queue": st.just({}),
@@ -484,20 +484,20 @@ def test_property_2_values_written_by_operations_read_back_through_read_state(
         ("set-alias", {"source": source, "targets": targets}),
     ]
     if name != V17:
-        calls.append(("export-deployment", {"settings": {"spam.greylisting.enabled": flag}}))
+        calls.append(("export-deployment", {"settings": {"services.fail2ban.enabled": flag}}))
     for operation_name, parameters in calls:
         answer = adapter.run_operation(call_for(next(op for op in OPERATIONS if op.name == operation_name), parameters))
         assert answer.status is OperationStatus.SUCCEEDED
     alias_key = f"alias.{source}.targets"
     keys = [f"mailbox.{address}.quota", f"mailbox.{address}.exists", alias_key]
     if name != V17:
-        keys.append("spam.greylisting.enabled")
+        keys.append("services.fail2ban.enabled")
     values = adapter.read_state(keys)
     assert values[alias_key].value == targets
     assert values[f"mailbox.{address}.quota"].value == limit
     assert values[f"mailbox.{address}.exists"].value is True
     if name != V17:
-        assert values["spam.greylisting.enabled"].value is flag
+        assert values["services.fail2ban.enabled"].value is flag
 
 
 @pytest.mark.parametrize("name", ADAPTER_NAMES)

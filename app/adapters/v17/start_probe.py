@@ -3,6 +3,7 @@
 # app/adapters/v17/start_probe.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """Reads the running `mail.message_size_limit` of DMS 17 from the `SIZE` extension of the SMTP EHLO answer.
 The value counts only when the whole conversation is unambiguous (see `parse_ehlo_size`); anything else is
 an Unknown observation. No login, no STARTTLS and no mail transaction: the connection ends with QUIT.
@@ -61,8 +62,16 @@ def parse_ehlo_size(data: bytes) -> int | None:
     Exactly one `SIZE <decimal without sign or leading zero>` line must exist. A bare `SIZE` (RFC 1870: no fixed
     limit), several SIZE lines, a cut or oversized answer or an unfinished greeting give no number.
     """
-    if len(data) > EHLO_LIMIT:
+    reply = _reply_texts(data) if len(data) <= EHLO_LIMIT else None
+    sizes = [text for text in reply or () if text == "SIZE" or text.startswith("SIZE ")]
+    if len(sizes) != 1:
         return None
+    number = sizes[0][5:]
+    return int(number) if _SIZE_VALUE.fullmatch(number) else None
+
+
+def _reply_texts(data: bytes) -> list[str] | None:
+    """The texts of the complete 250 reply that follows the final 220 greeting, else None."""
     lines = _lines(data)
     final_greeting = next((index for index, line in enumerate(lines) if not line.startswith(b"220-")), None)
     if final_greeting is None or not lines[final_greeting].startswith(b"220 "):
@@ -77,14 +86,8 @@ def parse_ehlo_size(data: bytes) -> int | None:
             return None
         reply.append(line[4:])
         if line[3] == " ":
-            break
-    else:
-        return None
-    sizes = [text for text in reply if text == "SIZE" or text.startswith("SIZE ")]
-    if len(sizes) != 1:
-        return None
-    number = sizes[0][5:]
-    return int(number) if _SIZE_VALUE.fullmatch(number) else None
+            return reply
+    return None
 
 
 def _receive(raw: socket.socket, data: bytes, deadline: float, done: Callable[[bytes], bool]) -> bytes:

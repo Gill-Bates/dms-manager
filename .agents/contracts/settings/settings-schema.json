@@ -6,6 +6,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": true,
       "dependencies": [],
       "description": "Desired state of the Rspamd spam filter service.",
@@ -21,6 +22,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the OpenDKIM signing service.",
@@ -36,6 +38,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the OpenDMARC verification service.",
@@ -51,6 +54,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the SPF policy service.",
@@ -66,6 +70,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the Amavis content filter service.",
@@ -81,6 +86,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the SpamAssassin service.",
@@ -96,6 +102,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the Postgrey greylisting service.",
@@ -111,6 +118,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the ClamAV virus scanner service.",
@@ -126,6 +134,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the Fail2ban service.",
@@ -141,6 +150,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": true,
       "dependencies": [],
       "description": "Desired state of the IMAP access service.",
@@ -156,6 +166,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the POP3 access service.",
@@ -171,6 +182,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the ManageSieve service.",
@@ -186,6 +198,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the Fetchmail service.",
@@ -201,6 +214,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Desired state of the Getmail service.",
@@ -220,6 +234,7 @@
       "capabilities": [
         "service_profile"
       ],
+      "constraints": [],
       "default": "rspamd",
       "dependencies": [
         {
@@ -254,10 +269,12 @@
       "type": "enum"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "mail_server_recreate",
       "capabilities": [
-        "rspamd"
+        "rspamd",
+        "start_settings"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [
         {
@@ -273,18 +290,21 @@
         }
       ],
       "description": "Greylisting of unknown senders by the spam filter.",
+      "group": "spam",
       "key": "spam.greylisting.enabled",
       "min_dms_version": "17",
-      "readable_actual": true,
+      "readable_actual": false,
       "required_permission": "config.stage",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "container_recreate",
+      "apply_class": "mail_server_recreate",
       "capabilities": [
-        "rspamd"
+        "rspamd",
+        "start_settings"
       ],
+      "constraints": [],
       "default": false,
       "dependencies": [
         {
@@ -300,6 +320,7 @@
         }
       ],
       "description": "Automatic spam learning. Off initially: the mail server learns into one database shared by all mailboxes.",
+      "group": "spam",
       "key": "spam.learning.auto.enabled",
       "min_dms_version": "17",
       "readable_actual": false,
@@ -308,10 +329,58 @@
       "type": "boolean"
     },
     {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": 10240000,
+      "dependencies": [],
+      "description": "Maximum size of one message in bytes; 0 means no limit. The IMAP server applies the same value as its quota message size, rounded down to whole 1000000 bytes; values below 1000000 give 0 there. Too small a value loses bounce messages. The mail server accepts no mail while the free queue space is below 1.5 times this limit.",
+      "group": "delivery",
+      "key": "mail.message_size_limit",
+      "maximum": 9223372036854775807,
+      "min_dms_version": "17",
+      "minimum": 0,
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "integer"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [
+        {
+          "keys": [
+            "mail.mailbox_size_limit",
+            "mail.message_size_limit"
+          ],
+          "kind": "mailbox_zero_or_at_least_message",
+          "reason": "the mailbox size limit must be 0 or at least the message size limit, which must then be above 0"
+        }
+      ],
+      "default": 0,
+      "dependencies": [],
+      "description": "Default mailbox size in bytes; 0 means unlimited. With the IMAP server active it is the default quota of every mailbox without its own quota entry, rounded down to whole 1000000 bytes. It must be 0 or at least the message size limit. How it interacts with quotas the Manager sets per mailbox is not verified.",
+      "group": "delivery",
+      "key": "mail.mailbox_size_limit",
+      "maximum": 9223372036854775807,
+      "min_dms_version": "17",
+      "minimum": 0,
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "integer"
+    },
+    {
       "apply_class": "runtime_change",
       "capabilities": [
         "domain_listing"
       ],
+      "constraints": [],
       "dependencies": [],
       "description": "Whether a domain is managed; true creates it, false removes it.",
       "key": "domain.<domain>.exists",
@@ -326,6 +395,7 @@
       "capabilities": [
         "mailbox_management"
       ],
+      "constraints": [],
       "dependencies": [],
       "description": "Whether a mailbox exists; true creates it, false removes it.",
       "key": "mailbox.<address>.exists",
@@ -340,6 +410,7 @@
       "capabilities": [
         "credential_change"
       ],
+      "constraints": [],
       "dependencies": [],
       "description": "Target password hash of a mailbox; write-only, never shown in a diff or response.",
       "key": "mailbox.<address>.password_hash",
@@ -355,6 +426,7 @@
       "capabilities": [
         "quota_target"
       ],
+      "constraints": [],
       "default": 0,
       "dependencies": [],
       "description": "Target quota of a mailbox in bytes; 0 means no limit.",
@@ -371,6 +443,7 @@
       "capabilities": [
         "alias_management"
       ],
+      "constraints": [],
       "dependencies": [],
       "description": "Target addresses of an alias, forwarding or catch-all (@domain); an empty list removes it.",
       "key": "alias.<alias>.targets",
@@ -385,6 +458,7 @@
       "capabilities": [
         "alias_management"
       ],
+      "constraints": [],
       "dependencies": [],
       "description": "Target addresses of a regular-expression alias; an empty list removes it.",
       "key": "regex-alias.<pattern>.targets",
@@ -397,6 +471,7 @@
     {
       "apply_class": "runtime_change",
       "capabilities": [],
+      "constraints": [],
       "default": 30,
       "dependencies": [],
       "description": "Days the Manager keeps raw dashboard samples (30 d range reads them); applied at the next hourly maintenance.",
@@ -412,6 +487,7 @@
     {
       "apply_class": "runtime_change",
       "capabilities": [],
+      "constraints": [],
       "default": 366,
       "dependencies": [],
       "description": "Days the Manager keeps hourly and daily aggregates (1 y range); applied at the next hourly maintenance.",

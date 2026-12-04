@@ -64,7 +64,7 @@ def test_invalid_stored_desired_value_becomes_an_export_error_without_the_value(
 
 # Container_Recreate in v1: the export, AwaitingExternalApply and the verification (Requirement 42.13 to 42.16, 45)
 
-GREYLISTING = "spam.greylisting.enabled"
+FAIL2BAN = "services.fail2ban.enabled"
 CLAMAV = "services.clamav.enabled"
 WAIT_EXCEEDED = timedelta(hours=25)
 EXPECTED_SERVICES = 14
@@ -77,7 +77,7 @@ def exported(backup_service: BackupService, database: Database) -> tuple[World, 
         options=WorldOptions(database=database, management_backup=backup_service.create_management_backup)
     )
     prepared.initialize()
-    outcome = prepared.apply({GREYLISTING: True, CLAMAV: True}, risk=True)
+    outcome = prepared.apply({FAIL2BAN: True, CLAMAV: True}, risk=True)
     return prepared, outcome
 
 
@@ -87,7 +87,7 @@ def test_the_export_creates_no_snapshot_and_the_change_set_waits(exported: tuple
     assert outcome.status == "awaiting_external_apply"
     assert len(world.snapshots()) == 1
     assert world.status(outcome.change_set_id) == "awaiting_external_apply"
-    assert world.adapter.state.running_env["RSPAMD_GREYLISTING"] == "0"  # the running container is not touched
+    assert world.adapter.state.running_env["ENABLE_FAIL2BAN"] == "0"  # the running container is not touched
 
 
 def test_the_export_sets_every_profile_service_explicitly_and_changes_nothing_else(
@@ -100,11 +100,11 @@ def test_the_export_sets_every_profile_service_explicitly_and_changes_nothing_el
     names = {variable.key: variable for variable in export.variables}
     services = [key for key in names if key.startswith("services.")]
     assert len(services) == EXPECTED_SERVICES
-    assert set(names) == {*services, GREYLISTING}
-    assert "RSPAMD_GREYLISTING=1" in export.env_text
+    assert set(names) == set(services)
+    assert "ENABLE_FAIL2BAN=1" in export.env_text
     assert "ENABLE_CLAMAV=1" in export.env_text
-    assert 'RSPAMD_GREYLISTING: "1"' in export.compose_text
-    assert names[GREYLISTING].source == "staged_in_change_set"
+    assert 'ENABLE_FAIL2BAN: "1"' in export.compose_text
+    assert names[FAIL2BAN].source == "staged_in_change_set"
     assert names["services.rspamd.enabled"].source == "last_approved"
     assert any("backup" in line for line in export.instructions)
     assert any("Rollback" in line for line in export.instructions)
@@ -114,7 +114,7 @@ def test_the_plan_names_the_recreation_and_the_missing_dms_backup_and_needs_a_ri
     exported: tuple[World, ApplyOutcome],
 ) -> None:
     world, _ = exported
-    second = world.stage({GREYLISTING: False})
+    second = world.stage({FAIL2BAN: False})
 
     package = world.engine.prepare(ADMIN, second)
 
@@ -132,7 +132,7 @@ def test_without_the_risk_confirmation_nothing_is_exported_and_no_backup_is_made
         options=WorldOptions(database=database, management_backup=backup_service.create_management_backup)
     )
     world.initialize()
-    change_set = world.stage({GREYLISTING: True})
+    change_set = world.stage({FAIL2BAN: True})
     _, confirmation = world.review(change_set, risk=False)
     before = world.adapter.state.snapshot()
 
@@ -163,7 +163,7 @@ def test_a_failing_management_backup_stops_the_apply_before_the_export(database:
 
     world = build_world(options=WorldOptions(database=database, management_backup=broken))
     world.initialize()
-    change_set = world.stage({GREYLISTING: True})
+    change_set = world.stage({FAIL2BAN: True})
     _, confirmation = world.review(change_set, risk=True)
     before = world.adapter.state.snapshot()
 
@@ -199,7 +199,7 @@ def test_a_discard_needs_the_apply_permission_and_ends_in_discarded(
         )
     )
     world.initialize()
-    outcome = world.apply({GREYLISTING: True}, risk=True)
+    outcome = world.apply({FAIL2BAN: True}, risk=True)
 
     with pytest.raises(PermissionDeniedError):
         world.staging.discard_change_set(Actor("operator"), outcome.change_set_id)
@@ -229,7 +229,7 @@ def test_a_verified_external_application_completes_the_change_set_with_exactly_o
     assert [row["origin"] for row in snapshots] == ["bootstrap", "apply"]
     assert snapshots[-1]["change_set_id"] == outcome.change_set_id
     values = json.loads(snapshots[-1]["payload"])["values"]
-    assert values[GREYLISTING] is True
+    assert values[FAIL2BAN] is True
     assert values[CLAMAV] is True
 
 
@@ -263,7 +263,7 @@ def test_an_unobservable_running_configuration_keeps_the_change_set_waiting_even
         adapter, WorldOptions(database=database, management_backup=backup_service.create_management_backup)
     )
     world.initialize()
-    outcome = world.apply({GREYLISTING: True, CLAMAV: True}, risk=True)
+    outcome = world.apply({FAIL2BAN: True, CLAMAV: True}, risk=True)
     assert outcome.status == "awaiting_external_apply"
     adapter.unsupported.add("read-deployment-state")
     reported = world.engine.verify_external_apply(outcome.change_set_id, actor=ADMIN, reported_applied=True)
@@ -298,7 +298,6 @@ def test_drift_and_an_exceeded_wait_are_shown_without_a_status_change(exported: 
     assert view.running_matches_export is False
     assert report is not None
     causes = {item.key: item.cause for item in report.configuration_drift}
-    assert causes[GREYLISTING] == "Deployment export awaits external apply"
     assert causes["mailbox.anna@example.org.quota"] is None
     assert world.status(outcome.change_set_id) == "awaiting_external_apply"
     assert len(world.snapshots()) == 1
@@ -313,14 +312,14 @@ def test_an_environment_variable_is_not_active_before_the_running_configuration_
     world.adapter.simulate_recreate()
     after = {status.key: status for status in world.engine.environment_status(outcome.change_set_id)}
 
-    assert before[GREYLISTING].exported_value == "1"
-    assert before[GREYLISTING].in_container == "mismatch"
-    assert not before[GREYLISTING].active
+    assert before[FAIL2BAN].exported_value == "1"
+    assert before[FAIL2BAN].in_container == "mismatch"
+    assert not before[FAIL2BAN].active
     assert before[CLAMAV].adopted_by_service in {"not adopted", "unknown"}
-    assert after[GREYLISTING].in_container == "confirmed"
-    assert after[GREYLISTING].active
+    assert after[FAIL2BAN].in_container == "confirmed"
+    assert after[FAIL2BAN].active
     assert after[CLAMAV].adopted_by_service == "adopted"
-    assert after[GREYLISTING].adopted_by_service == "not observable"
+    assert after[FAIL2BAN].adopted_by_service == "adopted"
 
 
 def test_the_export_can_be_rebuilt_from_the_stored_manifest(exported: tuple[World, ApplyOutcome]) -> None:
@@ -345,7 +344,7 @@ def test_the_export_validation_rejects_keys_outside_the_registry_and_secrets() -
     with pytest.raises(DeploymentExportError):
         build_variables(adapter, {"mailbox.anna@example.org.quota": 5}, {}, registry)
     with pytest.raises(DeploymentExportError):
-        build_variables(adapter, {GREYLISTING: True}, {}, registry)  # the services are not all set explicitly
+        build_variables(adapter, {FAIL2BAN: True}, {}, registry)  # the services are not all set explicitly
 
 
 def test_a_concurrent_completion_is_rejected_in_a_controlled_way(

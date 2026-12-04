@@ -114,7 +114,7 @@ def test_property_4_a_change_set_with_one_class_is_not_rejected_as_mixed(single:
 def test_the_rejection_of_a_mixed_change_set_leaves_the_simulated_dms_unchanged() -> None:
     world = build_world()
     world.initialize()
-    change_set = world.stage({"spam.greylisting.enabled": False, "mailbox.anna@example.org.quota": 100})
+    change_set = world.stage({"services.fail2ban.enabled": False, "mailbox.anna@example.org.quota": 100})
     before = world.adapter.state.snapshot()
     executed_before = list(world.adapter.executed)
 
@@ -229,6 +229,13 @@ def test_a_dependency_is_not_satisfied_by_a_registry_default() -> None:
     assert CODE_DEPENDENCY in result.codes()
 
 
+def test_a_mail_server_recreate_change_is_rejected_until_the_plan_can_execute_it() -> None:
+    result = run_preflight(
+        [item("mail.message_size_limit", 5242880)], context(desired_values={"services.rspamd.enabled": True})
+    )
+    assert CODE_UNSUPPORTED in result.codes()
+
+
 def test_a_baseline_value_marked_unknown_blocks_the_change() -> None:
     result = run_preflight(
         [item("services.clamav.enabled", True)],
@@ -254,7 +261,7 @@ def test_an_actual_state_that_cannot_be_read_blocks_the_apply() -> None:
 
 def test_a_container_recreate_change_needs_a_possible_management_backup() -> None:
     result = run_preflight(
-        [item("spam.greylisting.enabled", False)],
+        [item("services.fail2ban.enabled", False)],
         context(desired_values={"services.rspamd.enabled": True}, management_backup_available=False),
     )
 

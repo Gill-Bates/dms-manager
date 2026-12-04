@@ -539,6 +539,22 @@
       "gate_operations": [
         "channels"
       ]
+    },
+    {
+      "id": "start_settings",
+      "function": "Start settings of the DMS container (value files read at container start)",
+      "operations": [],
+      "backend_interface": "managed value files below managed/start, applied by a container recreate",
+      "apply_class": "mail_server_recreate",
+      "variables": [],
+      "tested_versions": [],
+      "evidence": "unverified",
+      "scope": null,
+      "unverified_parts": [
+        "adoption after a container recreate (SS-03 to SS-05) is not yet proven by the integration gate"
+      ],
+      "restrictions": [],
+      "gate_operations": []
     }
   ]
 }

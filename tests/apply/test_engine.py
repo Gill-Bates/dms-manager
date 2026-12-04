@@ -177,7 +177,7 @@ def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_ve
             world.drift.adopt_actual_state(ADMIN, preview.digest)
             expected_origins.append("adopt")
         else:
-            outcome = world.apply({"spam.greylisting.enabled": bool(number % 2)}, risk=True)
+            outcome = world.apply({"services.fail2ban.enabled": bool(number % 2)}, risk=True)
             assert outcome.status == "awaiting_external_apply"
         after = world.snapshots()
         assert after[: len(before)] == before
@@ -1069,7 +1069,7 @@ def test_an_audit_failure_while_finalizing_leaves_no_snapshot_and_an_interrupted
 
 def test_an_unreadable_mail_inventory_blocks_only_change_sets_with_mail_objects() -> None:
     prepared, adapter = faulty_world()
-    settings_only = prepared.stage({"spam.greylisting.enabled": False})
+    settings_only = prepared.stage({"services.fail2ban.enabled": False})
     mail_objects = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
     adapter.fail.add("list-mailboxes")
 

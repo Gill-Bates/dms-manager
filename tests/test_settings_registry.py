@@ -34,7 +34,7 @@ def test_automatic_learning_is_off_initially_and_greylisting_is_managed() -> Non
     learning, _ = REGISTRY.lookup("spam.learning.auto.enabled")
     assert learning.default is False
     greylisting, _ = REGISTRY.lookup("spam.greylisting.enabled")
-    assert greylisting.apply_class is ApplyClass.CONTAINER_RECREATE
+    assert greylisting.apply_class is ApplyClass.MAIL_SERVER_RECREATE
 
 
 def test_service_profile_keys_exist_for_every_managed_service() -> None:

@@ -420,9 +420,9 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         key=KEY_MESSAGE_SIZE_LIMIT,
         type=SettingType.INTEGER,
         description=(
-            "Maximum size of one message in bytes; 0 means no limit. Dovecot applies the same value to its mailbox "
-            "quota (quota_mail_size), rounded down to whole 1000000 bytes; values below 1000000 give 0 there. Too "
-            "small a value loses bounce messages. Postfix accepts no mail while the free queue space is below 1.5 "
+            "Maximum size of one message in bytes; 0 means no limit. The IMAP server applies the same value as its "
+            "quota message size, rounded down to whole 1000000 bytes; values below 1000000 give 0 there. Too small "
+            "a value loses bounce messages. The mail server accepts no mail while the free queue space is below 1.5 "
             "times this limit."
         ),
         default=10240000,
@@ -437,9 +437,9 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         key=KEY_MAILBOX_SIZE_LIMIT,
         type=SettingType.INTEGER,
         description=(
-            "Default mailbox size in bytes; 0 means unlimited. With Dovecot active it is the default quota of every "
-            "mailbox without its own quota entry, rounded down to whole 1000000 bytes. It must be 0 or at least the "
-            "message size limit. How it interacts with quotas the Manager sets per mailbox is not verified."
+            "Default mailbox size in bytes; 0 means unlimited. With the IMAP server active it is the default quota "
+            "of every mailbox without its own quota entry, rounded down to whole 1000000 bytes. It must be 0 or at "
+            "least the message size limit. How it interacts with quotas the Manager sets per mailbox is not verified."
         ),
         default=0,
         minimum=0,

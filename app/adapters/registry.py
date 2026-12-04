@@ -31,7 +31,7 @@ from app.adapters.v17.sources import (
     rspamd_endpoint,
     rspamd_from_environment,
 )
-from app.adapters.v17.start_set import v17_start_settings
+from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR, v17_start_settings
 from app.adapters.version_declaration import (
     HOST_ENV,
     REVIEWED_RELEASES,
@@ -61,6 +61,12 @@ class RealAdapterSpec:
     create: Callable[..., DmsAdapter]
     start_settings: Callable[..., dict[str, str]]
     in_place: Mapping[str, Callable[[str], None]] = field(default_factory=dict)
+    start_variables: frozenset[str] = frozenset()
+
+    @property
+    def start_files(self) -> tuple[str, ...]:
+        """The value files below the managed directory the manager may change after setup."""
+        return tuple(f"{START_VALUE_DIR}/{name}" for name in sorted(self.start_variables))
 
 
 REAL_ADAPTERS: dict[str, RealAdapterSpec] = {
@@ -70,6 +76,7 @@ REAL_ADAPTERS: dict[str, RealAdapterSpec] = {
         lambda volume, version, probe, **sources: DmsAdapterV17(volume, version=version, probe=probe, **sources),
         v17_start_settings,
         IN_PLACE_FILES,
+        MANAGED_START_VARIABLES,
     ),
 }
 
@@ -116,7 +123,12 @@ def build_real_adapter(
     host = environ.get(HOST_ENV, "").strip()
     attestation = VersionAttestation(declaration, NetworkBehaviourProbe(host) if host else None, background=True)
     journal = ConfigSnapshotJournal(snapshots, secret_files=spec.secret_files, keyring=keyring)
-    volume = ManagedVolume(Path(root), spec.managed_files, journal=journal, in_place=protected_files(environ, spec))
+    volume = ManagedVolume(
+        Path(root),
+        (*spec.managed_files, *spec.start_files),
+        journal=journal,
+        in_place=protected_files(environ, spec),
+    )
     problem = volume.layout_problem()
     if problem is not None:
         log.error("%s; quota writes are refused: run the dms-prepare job", problem)

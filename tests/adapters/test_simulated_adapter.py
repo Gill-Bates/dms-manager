@@ -169,16 +169,16 @@ def test_values_without_a_proven_back_translation_are_unknown() -> None:
 
 def test_a_deployment_export_changes_the_declared_environment_but_not_the_running_one() -> None:
     adapter = SimulatedDmsAdapter()
-    result = change(adapter, "export-deployment", settings={"spam.greylisting.enabled": True})
+    result = change(adapter, "export-deployment", settings={"services.fail2ban.enabled": True})
     assert result.status is OperationStatus.SUCCEEDED
     assert result.data.reference.startswith("simulated-export-")
-    assert adapter.state.env["RSPAMD_GREYLISTING"] == "1"
-    assert adapter.state.running_env["RSPAMD_GREYLISTING"] == "0"
+    assert adapter.state.env["ENABLE_FAIL2BAN"] == "1"
+    assert adapter.state.running_env["ENABLE_FAIL2BAN"] == "0"
     running = {v.key: v for v in read(adapter, "read-deployment-state").data}
-    assert running["spam.greylisting.enabled"].value is False
+    assert running["services.fail2ban.enabled"].value is False
     adapter.simulate_recreate()
     running = {v.key: v for v in read(adapter, "read-deployment-state").data}
-    assert running["spam.greylisting.enabled"].value is True
+    assert running["services.fail2ban.enabled"].value is True
     status = {s.service: s for s in read(adapter, "read-service-status").data}
     assert status["rspamd"].state == "active"
     assert status["rspamd"].role.value == "monitored"
@@ -197,10 +197,12 @@ def test_a_deployment_export_rejects_unmanaged_and_wrongly_classified_settings_a
     unmanaged = change(adapter, "export-deployment", settings={"unknown.key": True})
     runtime = change(adapter, "export-deployment", settings={"mailbox.a@example.org.quota": 5})
     broken = change(
-        adapter, "export-deployment", settings={"services.rspamd.enabled": False, "spam.greylisting.enabled": True}
+        adapter, "export-deployment", settings={"services.rspamd.enabled": False, "dkim.signing.engine": "rspamd"}
     )
+    start_setting = change(adapter, "export-deployment", settings={"spam.greylisting.enabled": True})
     assert unmanaged.functional_error == "setting_not_managed"
     assert runtime.functional_error == "setting_not_managed"
+    assert start_setting.functional_error == "setting_not_managed"
     assert broken.functional_error == "dependency_violated"
     assert adapter.state.snapshot() == before
 

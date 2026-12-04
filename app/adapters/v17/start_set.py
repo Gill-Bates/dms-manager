@@ -37,6 +37,10 @@ ALLOWED_VARIABLES = frozenset(STARTING_PROPOSAL_ENV) | {
     _HOSTNAME_VARIABLE,
     *_TLS_VARIABLES,
 }
+# The variables the manager changes after setup, one value file each; the wizard-fixed ones are not listed.
+MANAGED_START_VARIABLES = frozenset(
+    {"POSTFIX_MESSAGE_SIZE_LIMIT", "POSTFIX_MAILBOX_SIZE_LIMIT", "RSPAMD_GREYLISTING", "RSPAMD_LEARN"}
+)
 _NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 _VALUE = re.compile(r"^[A-Za-z0-9_.:@/\-]{0,256}$")
 

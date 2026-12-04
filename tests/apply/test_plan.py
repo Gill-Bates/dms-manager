@@ -158,7 +158,7 @@ def test_a_plan_never_carries_a_secret() -> None:
 
 
 def test_a_container_recreate_plan_names_the_recreation_the_interruption_and_the_risk() -> None:
-    plan = build_plan(inputs([record("spam.greylisting.enabled", False)]))
+    plan = build_plan(inputs([record("services.fail2ban.enabled", False)]))
 
     assert plan.recreations == ["DMS container (recreation)"]
     assert plan.interruption_expected
@@ -168,12 +168,12 @@ def test_a_container_recreate_plan_names_the_recreation_the_interruption_and_the
     assert any("DMS backup" in reason for reason in plan.risk_reasons)
     (step,) = plan.steps
     assert step.operation == "export-deployment"
-    assert step.parameters["settings"]["spam.greylisting.enabled"] is False
+    assert step.parameters["settings"]["services.fail2ban.enabled"] is False
     assert "services.rspamd.enabled" in step.parameters["settings"]  # every service of the profile is explicit
 
 
 def test_the_plan_id_covers_the_backup_and_risks_the_confirmation_shows() -> None:
-    items = [record("spam.greylisting.enabled", False)]
+    items = [record("services.fail2ban.enabled", False)]
     without = build_plan(inputs(items))
     older = build_plan(replace(inputs(items), last_verified_dms_backup="2026-01-01T00:00:00+00:00"))
     newer = build_plan(replace(inputs(items), last_verified_dms_backup="2026-02-01T00:00:00+00:00"))

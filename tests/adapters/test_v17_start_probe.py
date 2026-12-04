@@ -3,6 +3,7 @@
 # tests/adapters/test_v17_start_probe.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """EHLO SIZE reader of DmsAdapterV17: parser basics and the conversation over a local socket pair."""
 
 from __future__ import annotations
@@ -42,16 +43,16 @@ def test_parse_ehlo_size(data: bytes, expected: int | None) -> None:
     assert parse_ehlo_size(data) == expected
 
 
-def _serve(server: socket.socket, script: list[bytes], received: list[bytes]) -> threading.Thread:
+def _serve(server: socket.socket, greeting: bytes, reply: bytes, received: list[bytes]) -> threading.Thread:
+    """Send the greeting at once, answer the first client line with ``reply`` and record what the client sends."""
+
     def run() -> None:
         with server:
-            for chunk in script:
-                server.sendall(chunk)
-                if chunk is script[-1]:
-                    break
-                received.append(server.recv(256))
-            server.settimeout(1)
+            server.settimeout(2)
             with contextlib.suppress(OSError):
+                server.sendall(greeting)
+                received.append(server.recv(256))
+                server.sendall(reply)
                 received.append(server.recv(256))
 
     thread = threading.Thread(target=run, daemon=True)
@@ -60,26 +61,26 @@ def _serve(server: socket.socket, script: list[bytes], received: list[bytes]) ->
 
 
 def _observe(
-    monkeypatch: pytest.MonkeyPatch, script: list[bytes], **kwargs: float
+    monkeypatch: pytest.MonkeyPatch, greeting: bytes, reply: bytes, **kwargs: float
 ) -> tuple[RunningObservation, list[bytes]]:
     client, server = socket.socketpair()
     monkeypatch.setattr(start_probe.net_connect, "create_connection", lambda *_args, **_kwargs: client)
     received: list[bytes] = []
-    thread = _serve(server, script, received)
+    thread = _serve(server, greeting, reply, received)
     observation = observe_message_size_limit("mail.example.test", **kwargs)
     thread.join(5)
     return observation, received
 
 
 def test_reader_sends_ehlo_then_quit_and_reports_the_size(monkeypatch: pytest.MonkeyPatch) -> None:
-    observation, received = _observe(monkeypatch, [b"220-postscreen\r\n", GREETING, REPLY])
+    observation, received = _observe(monkeypatch, b"220-postscreen\r\n" + GREETING, REPLY)
     assert (observation.state, observation.value, observation.source) == ("known", 52428800, "ehlo_size")
     assert observation.key == "mail.message_size_limit"
     assert observation.started_at <= observation.observed_at
-    assert b"".join(received) == b"EHLO dms-manager.invalid\r\nQUIT\r\n"
+    assert received == [b"EHLO dms-manager.invalid\r\n", b"QUIT\r\n"]
 
 
-def test_reader_without_a_final_greeting_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
-    observation, received = _observe(monkeypatch, [b"220-postscreen\r\n"], timeout=0.3)
+def test_reader_without_a_final_greeting_is_unknown_and_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    observation, received = _observe(monkeypatch, b"220-postscreen\r\n", REPLY, timeout=0.3)
     assert (observation.state, observation.value) == ("unknown", None)
-    assert received == [b""] or all(not chunk for chunk in received)
+    assert not any(received)

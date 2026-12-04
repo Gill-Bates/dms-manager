@@ -102,6 +102,17 @@ def run_preflight(items: list[Record], context: PreflightContext) -> PreflightRe
     return PreflightResult(ok=not findings, findings=findings, apply_classes=classes, split_offer=split)
 
 
+# The plan has no branch for the mail-server classes yet (task 10.1), so a change set must not carry them.
+_NOT_EXECUTABLE = frozenset(
+    {
+        ApplyClass.OPERATIONAL_ACTION,
+        ApplyClass.UNSUPPORTED,
+        ApplyClass.MAIL_SERVER_RECREATE,
+        ApplyClass.MAIL_SERVER_RESTART,
+    }
+)
+
+
 def _touches_dms(items: list[Record], registry: SettingsRegistry) -> bool:
     """True when a staged key is not a Manager-owned one; those need no DMS compatibility."""
     for item in items:
@@ -128,7 +139,7 @@ def _resolve(
             message = f"{key} is not tracked in the settings registry"
             findings.append(Finding(code=CODE_UNMANAGED, message=message, keys=[key]))
             continue
-        if definition.apply_class in {ApplyClass.OPERATIONAL_ACTION, ApplyClass.UNSUPPORTED}:
+        if definition.apply_class in _NOT_EXECUTABLE:
             message = f"{key}: apply class {definition.apply_class.value} cannot be executed in a change set"
             findings.append(Finding(code=CODE_UNSUPPORTED, message=message, keys=[key]))
             continue
