@@ -205,6 +205,18 @@
     {{ caller() }}
   </form>
   {% endautoescape %}{%- endmacro %}
+{#- Option areas (DMS-AREA-001): the tiles of one area sit in one form with one Stage changes button at its end. A viewer or an area without a changeable tile gets the grid alone. -#}
+{% macro settings_area_form(url, label, id, stageable=True, disabled=False, describedby=None, target="#view-body", swap="outerHTML") -%}
+  {% autoescape true %}
+  {% if stageable %}
+  <form class="form-panel settings-area" id="{{ id|e }}" hx-post="{{ url|e }}" hx-target="{{ target|e }}" hx-swap="{{ swap|e }}" hx-disabled-elt="find button[type='submit']" aria-label="{{ label|e }}">
+    <div class="tile-grid">{{ caller() }}</div>
+    <div class="button-row settings-area-footer">{{ stage_button(disabled=disabled, aria_describedby=describedby) }}</div>
+  </form>
+  {% else %}
+  <div class="tile-grid" role="group" aria-label="{{ label|e }}">{{ caller() }}</div>
+  {% endif %}
+  {% endautoescape %}{%- endmacro %}
 {% macro select_field(label, name, options, value="", hint=None, id_prefix=None) -%}
   {% autoescape true %}
   {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ name %}
@@ -238,9 +250,9 @@
     {% if hint %}<small id="{{ control_id|e }}-hint" class="text-muted">{{ hint|e }}</small>{% endif %}
   </div>
   {% endautoescape %}{%- endmacro %}
-{% macro binary_switch(label, name, checked=False, id_prefix=None, hint=None, disabled=False) -%}
+{% macro binary_switch(label, name, checked=False, id_prefix=None, hint=None, disabled=False, field_id=None) -%}
   {% autoescape true %}
-  {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ name %}
+  {% set control_id = field_id or ((id_prefix ~ "-" if id_prefix else "") ~ name) %}
   {% set hint_id = control_id ~ "-hint" %}
   <div class="ui-field">
     <label class="form-check form-switch" for="{{ control_id|e }}">

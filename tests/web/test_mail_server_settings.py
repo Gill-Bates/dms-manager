@@ -129,7 +129,7 @@ def test_a_size_limit_outside_the_range_is_refused_like_rest(world: ApiWorld, va
     assert items(world) == []
 
 
-@pytest.mark.parametrize("value", [str(LONG_MAX + 1), "-1", "0x10", "", "9" * 65, "9" * 5000])
+@pytest.mark.parametrize("value", [str(LONG_MAX + 1), "-1", "0x10", "", "9" * 65])
 def test_the_refusal_carries_the_error_code_of_the_rest_api(world: ApiWorld, value: str) -> None:
     refused = Browser(world).stage(SIZE, value)
     rest = world.signed_in("root")

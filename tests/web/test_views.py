@@ -649,11 +649,18 @@ def test_services_page_has_no_staging_controls_and_points_changeable_rows_to_ant
 def test_antispam_filtering_tab_offers_the_changeable_service_switches(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "active"
     page = Browser(world).get("/ui/antispam").text
-    keys = set(re.findall(r'<form[^>]*hx-post="/ui/antispam/settings".*?name="key" value="([^"]+)"', page, re.DOTALL))
-    assert {"services.postgrey.enabled", "services.clamav.enabled", "spam.greylisting.enabled"} <= keys
+    forms = re.findall(r"<form\b[^>]*>.*?</form>", page, re.DOTALL)
+    assert [re.search(r'aria-label="([^"]+)"', form).group(1) for form in forms if "/ui/antispam/" in form] == [
+        "Filtering settings",
+        "Learning settings",
+    ]
+    filtering = next(form for form in forms if 'aria-label="Filtering settings"' in form)
+    assert 'hx-post="/ui/antispam/filtering"' in filtering
+    assert filtering.count("Stage changes") == 1
+    for key in ("services.postgrey.enabled", "services.clamav.enabled", "spam.greylisting.enabled"):
+        assert f'name="{key}" value="true"' in filtering
     assert 'for="services-postgrey-enabled-value"' in page and "Enable Postgrey greylisting" in page
     assert 'for="services-clamav-enabled-value"' in page and "Enable ClamAV virus scanning" in page
-    assert 'aria-label="Virus scanning stage"' in page
     viewer = Browser(world, "viewer").get("/ui/antispam").text
     assert "Enable ClamAV virus scanning" not in viewer and "Enable Postgrey greylisting" not in viewer
     assert "Virus scanning" in viewer
@@ -703,6 +710,83 @@ def test_antispam_refuses_staging_a_service_switch_for_a_read_only_user(world: A
     refused = Browser(world, "viewer").post("/ui/antispam/settings", key="services.clamav.enabled", value="true")
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor) == []
+
+
+def _staged_items(world: ApiWorld) -> list[tuple[str, object]]:
+    sets = world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor)
+    return [(item.logical_key, item.new_value) for change_set in sets for item in change_set.items]
+
+
+def test_the_filtering_area_stages_only_the_changed_settings_in_one_submit(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    browser = Browser(world)
+    answer = browser.post(
+        "/ui/antispam/filtering",
+        **{"spam.greylisting.enabled": "false", "services.clamav.enabled": "true", "services.postgrey.enabled": "false"},
+    )
+    assert answer.status_code == HTTPStatus.OK
+    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == "1 change staged."
+    assert _staged_items(world) == [("services.clamav.enabled", True)]
+    repeated = browser.post("/ui/antispam/filtering", **{"services.clamav.enabled": "true"})
+    assert json.loads(repeated.headers["HX-Trigger"])["dms-toast"]["text"] == "No changes to stage."
+    assert _staged_items(world) == [("services.clamav.enabled", True)]
+
+
+def test_the_filtering_area_stages_several_changes_with_one_notice(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    answer = Browser(world).post(
+        "/ui/antispam/filtering",
+        **{"spam.greylisting.enabled": "true", "services.clamav.enabled": "true", "services.postgrey.enabled": "true"},
+    )
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert toast["text"] == "3 changes staged."
+    assert sorted(key for key, _ in _staged_items(world)) == [
+        "services.clamav.enabled",
+        "services.postgrey.enabled",
+        "spam.greylisting.enabled",
+    ]
+
+
+def test_an_unchanged_area_form_stages_nothing(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    answer = Browser(world).post("/ui/antispam/learning", **{"spam.learning.auto.enabled": "false"})
+    assert answer.status_code == HTTPStatus.OK
+    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == "No changes to stage."
+    assert _staged_items(world) == []
+
+
+def test_a_refused_key_does_not_hide_the_keys_staged_in_the_same_submit(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    answer = Browser(world).post(
+        "/ui/antispam/filtering", **{"services.clamav.enabled": "true", "spam.greylisting.enabled": "maybe"}
+    )
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert answer.status_code == HTTPStatus.OK
+    assert toast["text"].startswith("1 change staged. Greylisting")
+    assert _staged_items(world) == [("services.clamav.enabled", True)]
+    refused = Browser(world).post("/ui/antispam/filtering", **{"spam.greylisting.enabled": "maybe"})
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+def test_a_blocked_tile_is_disabled_and_not_staged_by_the_area_form(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    world.adapter.set_capability(Capability.START_SETTINGS, Availability.UNAVAILABLE)
+    world.services.detector.detect()
+    world.refresh()
+    browser = Browser(world)
+    page = browser.get("/ui/antispam").text
+    assert re.search(r'<input[^>]*id="spam-greylisting-enabled-value"[^>]* disabled', page)
+    answer = browser.post("/ui/antispam/filtering", **{"spam.greylisting.enabled": "true"})
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "spam.greylisting.enabled" not in [key for key, _ in _staged_items(world)]
+
+
+def test_the_area_form_refuses_a_read_only_user_and_an_unknown_area(world: ApiWorld) -> None:
+    viewer = Browser(world, "viewer")
+    refused = viewer.post("/ui/antispam/filtering", **{"services.clamav.enabled": "true"})
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _staged_items(world) == []
+    assert Browser(world).post("/ui/antispam/nonsense", key="x").status_code == HTTPStatus.NOT_FOUND
 
 
 def test_administration_creates_a_user_with_reauthentication(world: ApiWorld) -> None:

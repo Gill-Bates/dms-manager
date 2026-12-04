@@ -8,7 +8,7 @@
 // baseline of the server.
 import AxeBuilder from "@axe-core/playwright";
 import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, layoutIssues, resetTheme, settled, unsafeHeaders, visit } from "./support.mjs";
+import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, settled, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 test.use({ pristine: true });
@@ -124,10 +124,10 @@ async function stageAntispamValue(page, toggle, form, enabled) {
 		await page.keyboard.press("Space");
 	}
 	await expect(toggle).toBeChecked({ checked: enabled });
-	const submitted = page.waitForRequest((request) => request.url().endsWith("/ui/antispam/settings") && request.method() === "POST");
+	const submitted = page.waitForRequest((request) => request.url().endsWith("/ui/antispam/filtering") && request.method() === "POST");
 	await form.getByRole("button", { name: "Stage changes" }).click();
 	const request = await submitted;
-	const values = new URLSearchParams(request.postData() ?? "").getAll("value");
+	const values = new URLSearchParams(request.postData() ?? "").getAll("spam.greylisting.enabled");
 	expect(values).toEqual(enabled ? ["false", "true"] : ["false"]);
 	await expectStagedToast(page);
 }
@@ -140,7 +140,7 @@ test("antispam switches submit staged values by keyboard and mobile touch", asyn
 			await saveTheme(page, theme);
 			await visit(page, "/ui/antispam");
 			await page.getByRole("tab", { name: "Filtering" }).click();
-			const form = page.getByRole("form", { name: "Greylisting stage" });
+			const form = page.getByRole("form", { name: "Filtering settings", exact: true });
 			const toggle = form.getByRole("switch", { name: "Enable Greylisting" });
 			await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 			await expect(toggle).toBeVisible();
@@ -162,18 +162,47 @@ test("antispam switches submit staged values by keyboard and mobile touch", asyn
 		const mobilePage = await context.newPage();
 		await visit(mobilePage, "/ui/antispam");
 		await mobilePage.getByRole("tab", { name: "Filtering" }).click();
-		const form = mobilePage.getByRole("form", { name: "Greylisting stage" });
+		const form = mobilePage.getByRole("form", { name: "Filtering settings", exact: true });
 		const toggle = form.getByRole("switch", { name: "Enable Greylisting" });
-		const submitted = mobilePage.waitForRequest((request) => request.url().endsWith("/ui/antispam/settings") && request.method() === "POST");
+		const submitted = mobilePage.waitForRequest((request) => request.url().endsWith("/ui/antispam/filtering") && request.method() === "POST");
 		await toggle.tap();
 		await expect(toggle).toBeChecked({ checked: true });
 		const stageRequest = submitted;
 		await form.getByRole("button", { name: "Stage changes" }).tap();
-		const values = new URLSearchParams((await stageRequest).postData() ?? "").getAll("value");
+		const values = new URLSearchParams((await stageRequest).postData() ?? "").getAll("spam.greylisting.enabled");
 		expect(values).toEqual(["false", "true"]);
 		await expectStagedToast(mobilePage);
 	}
 });
+
+// DMS-AREA-001: the tiles of an option area form a two-column grid above the shell breakpoint and one column below it, with one Stage changes button at the end.
+const boxOf = (locator) => locator.evaluate((el) => {
+	const { left, right, top, width } = el.getBoundingClientRect();
+	return { left, right, top, width };
+});
+
+for (const [width, columns] of [[1280, 2], [375, 1]]) {
+	test(`the Anti-Spam filtering area is ${columns} column(s) with one Stage changes button at ${width} px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		await visit(page, "/ui/antispam");
+		await page.getByRole("tab", { name: "Filtering" }).click();
+		const form = page.getByRole("form", { name: "Filtering settings", exact: true });
+		await expect(form.getByRole("button", { name: "Stage changes" })).toHaveCount(1);
+		await expect(page.getByRole("button", { name: "Stage changes" }).locator("visible=true")).toHaveCount(1);
+		const tiles = form.locator(".tile-grid > section");
+		expect(await tiles.count()).toBeGreaterThanOrEqual(3);
+		const boxes = await Promise.all((await tiles.all()).map(boxOf));
+		const lefts = new Set(boxes.map((box) => Math.round(box.left)));
+		expect(lefts.size, `columns of ${JSON.stringify(boxes)}`).toBe(columns);
+		expect(Math.abs(boxes[0].top - boxes[1].top) <= 1).toBe(columns === 2);
+		for (const box of boxes) expect(Math.abs(box.width - boxes[0].width)).toBeLessThanOrEqual(1);
+		const button = await boxOf(form.getByRole("button", { name: "Stage changes" }));
+		const area = await boxOf(form);
+		expect(Math.abs(button.right - area.right)).toBeLessThanOrEqual(1);
+		if (columns === 1) expect(Math.abs(button.width - area.width)).toBeLessThanOrEqual(1);
+		expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+	});
+}
 
 async function tabTo(page, target, limit = 60) {
 	for (let step = 0; step < limit; step += 1) {
@@ -249,6 +278,25 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 		await expect(history).toHaveCount(1);
 		await expect(history).toContainText(`Create domain ${NEW_DOMAIN}`);
 	});
+	await test.step("the history table is compact: one-line rows and a timestamp that never wraps", async () => {
+		const ROW_MAX_PX = 44;
+		const TOLERANCE_PX = 1;
+		const rows = page.locator("#changes-history tbody tr");
+		await expect(rows.first()).toBeVisible();
+		const measured = await rows.evaluateAll((list) => list.map((row) => {
+			const cell = row.cells[0];
+			const range = document.createRange();
+			range.selectNodeContents(cell);
+			return { rowHeight: row.getBoundingClientRect().height, lines: range.getClientRects().length, overflow: cell.scrollWidth - cell.clientWidth };
+		}));
+		console.log(`history row heights at 1280 px: ${measured.map((entry) => entry.rowHeight).join(", ")}`);
+		expect(measured.length).toBeGreaterThan(0);
+		for (const { rowHeight, lines, overflow } of measured) {
+			expect(lines).toBe(1);
+			expect(overflow).toBeLessThanOrEqual(TOLERANCE_PX);
+			expect(rowHeight).toBeLessThanOrEqual(ROW_MAX_PX + TOLERANCE_PX);
+		}
+	});
 	await test.step("the result and the history stay readable on a narrow viewport in both themes", async () => {
 		await page.setViewportSize({ width: 375, height: 812 });
 		try {
@@ -259,6 +307,10 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 				await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 				await expect(page.locator("#changes-results")).toContainText("Changes applied");
 				await expect(page.locator("#changes-results .ui-status").first()).toBeVisible();
+				expect(await overflowsHorizontally(page), `Changes view overflows the page (375 px, ${theme})`).toBe(false);
+				const historyPanel = await page.locator("#changes-history").evaluate((panel) => ({ overflow: panel.scrollWidth - panel.clientWidth, times: [...panel.querySelectorAll("tbody td:first-child")].every((cell) => { const range = document.createRange(); range.selectNodeContents(cell); return range.getClientRects().length === 1; }) }));
+				expect(historyPanel.overflow).toBeLessThanOrEqual(1);
+				expect(historyPanel.times).toBe(true);
 				const issues = await layoutIssues(page, { label: `Changes result (375 px, ${theme})` });
 				expect(issues.lines, issues.lines.join("\n")).toEqual([]);
 			}

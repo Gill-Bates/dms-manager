@@ -8,19 +8,25 @@
 
 from __future__ import annotations
 
+from http import HTTPStatus
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
 from app.api.v1.deps import get_mail_server
 from app.services.service_profile import ServiceAccess
 from app.web.setting_labels import ANTISPAM_SERVICE_SWITCHES, ANTISPAM_SETTINGS, service_name
+from app.web.settings_area import AreaTile, stage_area
 from app.web.support import Ctx, FormValues, attempt, first, fragment, open_items, page, read_view, stage_value
 
 router = APIRouter()
 BODY = "web/antispam_body.html"
 RSPAMD = "rspamd"
+AREAS = {
+    "filtering": ("spam.greylisting.enabled", "services.postgrey.enabled", "services.clamav.enabled"),
+    "learning": ("spam.learning.auto.enabled",),
+}
 PAGE_STYLES = ("/static/css/tiles.css",)
 PAGE_SCRIPTS = ("/static/vendor/chartjs/chart.umd.js", "/static/js/dashboard-charts.js")
 
@@ -72,8 +78,7 @@ def _require_changeable_service(ctx: Ctx, key: str) -> str:
     return name
 
 
-def _context(ctx: Ctx) -> dict[str, Any]:
-    state = _rspamd_state(ctx)
+def _tiles(ctx: Ctx, state: str) -> list[dict[str, Any]]:
     staged = open_items(ctx)
     availability = {s.key: s for s in ctx.services.setting_statuses(ctx.actor)} if ctx.access.view else {}
     settings = []
@@ -92,9 +97,19 @@ def _context(ctx: Ctx) -> dict[str, Any]:
             }
         )
     settings.extend(_service_tiles(ctx, availability))
+    for tile in settings:
+        status = tile["availability"]
+        tile["blocked"] = status is not None and status.status.value == "unsupported"
+    return settings
+
+
+def _context(ctx: Ctx) -> dict[str, Any]:
+    state = _rspamd_state(ctx)
+    settings = _tiles(ctx, state)
+    areas = {area: [tile for tile in settings if tile["key"] in keys] for area, keys in AREAS.items()}
     # Without the metric store the time-series API serves only 24 h, so the chart asks for no longer range.
     history = "30d" if ctx.services.metric_store is not None else "24h"
-    context: dict[str, Any] = {"rspamd_state": state, "settings": settings, "history_range": history}
+    context: dict[str, Any] = {"rspamd_state": state, "areas": areas, "history_range": history}
     if state == "inactive":
         return context
     context["filter_problem"] = read_view(lambda: ctx.services.views.filter_rules(ctx.actor))[1]
@@ -137,3 +152,32 @@ def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     notice = attempt(work, "Staged")
     return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=True, **_context(ctx))
+
+
+def _area_tiles(ctx: Ctx, area: str) -> list[AreaTile]:
+    keys = AREAS[area]
+    tiles = []
+    for tile in _tiles(ctx, _rspamd_state(ctx)):
+        key = tile["key"]
+        if key not in keys:
+            continue
+        selected = tile["staged"] if tile["staged"] is not None else tile["approved"]
+        is_service = key in {item[0] for item in ANTISPAM_SERVICE_SWITCHES}
+        tiles.append(
+            AreaTile(
+                key=key,
+                label=tile["label"],
+                current=selected is True,
+                stageable=tile["editable"] and not tile["blocked"],
+                check=(lambda key=key: _require_changeable_service(ctx, key)) if is_service else None,
+            )
+        )
+    return tiles
+
+
+@router.post("/antispam/{area}")
+def stage_area_settings(area: str, ctx: Ctx, values: FormValues) -> HTMLResponse:
+    if area not in AREAS:
+        raise HTTPException(HTTPStatus.NOT_FOUND)
+    result = stage_area(ctx, values, _area_tiles(ctx, area))
+    return fragment(ctx, BODY, result.notice, stage_changed=result.staged > 0, toast=True, **_context(ctx))

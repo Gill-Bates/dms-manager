@@ -1,11 +1,11 @@
 {% import "components/ui.html" as ui %}
-{% macro setting_card(ui, setting, access, rspamd_state) %}
+{% macro setting_tile(ui, setting, access) %}
 {% set setting_id = setting.key|replace(".", "-") %}
 <section class="panel" aria-labelledby="{{ setting_id }}-title">
   <h2 id="{{ setting_id }}-title">{{ setting.label|e }}{% if setting.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</h2>
   <p class="text-muted">{{ setting.hint|e }}</p>
   {% set availability = setting.availability %}
-  {% set blocked = availability is not none and availability.status.value == "unsupported" %}
+  {% set blocked = setting.blocked %}
   {% if blocked %}
   <p id="{{ setting_id }}-availability">{{ ui.status_badge("unsupported") }}
     {{ availability.reason|e }}</p>
@@ -14,14 +14,21 @@
   <p>{{ ui.status_badge(setting.problem.state) }} {{ setting.problem.reason|e }}</p>
   {% endif %}
   {% if access.stage and setting.editable %}
-  <form class="form-panel" hx-post="/ui/antispam/settings" hx-target="#view-body" hx-swap="outerHTML" aria-label="{{ setting.label|e }} stage">
-    <input type="hidden" name="key" value="{{ setting.key|e }}">
-    {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
-    {{ ui.binary_switch(setting.switch_label or ("Enable " ~ setting.label), "value", checked=(selected_value == true), id_prefix=setting_id, disabled=blocked) }}
-    <div class="button-row">{{ ui.stage_button(kind="default", disabled=blocked, aria_describedby=(setting_id ~ "-availability") if blocked else none) }}</div>
-  </form>
+  {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
+  {{ ui.binary_switch(setting.switch_label or ("Enable " ~ setting.label), setting.key, checked=(selected_value == true), field_id=setting_id ~ "-value", disabled=blocked) }}
   {% endif %}
 </section>
+{% endmacro %}
+{#- One form and one Stage changes button per area; a disabled button points at the first blocked tile. -#}
+{% macro setting_area(ui, area, label, tiles, access) %}
+{% set stageable = access.stage and tiles|selectattr("editable")|list|length > 0 %}
+{% set open_tiles = tiles|selectattr("editable")|rejectattr("blocked")|list %}
+{% set blocked_tile = tiles|selectattr("editable")|selectattr("blocked")|first %}
+{% call ui.settings_area_form("/ui/antispam/" ~ area, label, "antispam-" ~ area ~ "-form", stageable=stageable, disabled=(open_tiles|length == 0), describedby=((blocked_tile.key|replace(".", "-") ~ "-availability") if blocked_tile and open_tiles|length == 0 else none)) %}
+  {% for setting in tiles %}
+    {{ setting_tile(ui, setting, access) }}
+  {% endfor %}
+{% endcall %}
 {% endmacro %}
 <div id="view-body" class="view-body">
   {{ ui.page_heading("Anti-Spam", "Rspamd statistics, filtering and training.") }}
@@ -54,9 +61,7 @@
   {% endif %}
 
   {% call ui.tab_panel("antispam-filtering", active=(rspamd_state == "inactive")) %}
-  {% for setting in settings if setting.key in ("spam.greylisting.enabled", "services.postgrey.enabled", "services.clamav.enabled") %}
-    {{ setting_card(ui, setting, access, rspamd_state) }}
-  {% endfor %}
+  {{ setting_area(ui, "filtering", "Filtering settings", areas.filtering, access) }}
   {% if rspamd_state != "inactive" %}
     {{ ui.unsupported("Allow lists, block lists and scores", "Not supported by the current DMS Manager adapter.", "unsupported") }}
     {% if filter_problem %}{{ ui.unsupported("Filter rules", filter_problem.reason, filter_problem.state) }}{% endif %}
@@ -64,9 +69,7 @@
   {% endcall %}
 
   {% call ui.tab_panel("antispam-learning") %}
-  {% for setting in settings if setting.key == "spam.learning.auto.enabled" %}
-    {{ setting_card(ui, setting, access, rspamd_state) }}
-  {% endfor %}
+  {{ setting_area(ui, "learning", "Learning settings", areas.learning, access) }}
   {% if rspamd_state != "inactive" %}
     <p class="text-muted">Manual Bayes training is not available in DMS Manager.</p>
   {% endif %}

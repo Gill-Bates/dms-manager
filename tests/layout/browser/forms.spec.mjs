@@ -188,3 +188,70 @@ test("a value that cannot be shown carries its state and no number", async ({ pa
 	}
 });
 
+
+async function openDomainDialog(page) {
+	await page.goto("/ui/domains");
+	await page.getByRole("tab", { name: "Domains", exact: true }).click();
+	await page.locator("#domain-add-open").click();
+	return page.locator("#domain-add");
+}
+test("a new-password field is one joined row: input, Copy, Show/Hide, Generate", async ({ page }) => {
+	const form = await openDomainDialog(page);
+	const input = form.locator("#domain-postmaster-password");
+	const buttons = ["Copy to clipboard", "Show password", "Generate password"].map((name) => form.getByRole("button", { name }));
+	const VERTICAL_TOLERANCE_PX = 2;
+	const OVERLAP_TOLERANCE_PX = 1.5;
+	for (const width of [1280, 375]) {
+		await page.setViewportSize({ width, height: 900 });
+		const field = await input.boundingBox();
+		let previousEnd = field.x + field.width;
+		for (const button of buttons) {
+			await expect(button).toBeVisible();
+			const box = await button.boundingBox();
+			expect(Math.abs((box.y + box.height / 2) - (field.y + field.height / 2)), `${width}px: same row`).toBeLessThanOrEqual(VERTICAL_TOLERANCE_PX);
+			expect(Math.abs(box.height - field.height), `${width}px: same height`).toBeLessThanOrEqual(VERTICAL_TOLERANCE_PX);
+			expect(box.x, `${width}px: in order, joined`).toBeGreaterThanOrEqual(previousEnd - OVERLAP_TOLERANCE_PX);
+			expect(box.x, `${width}px: no gap`).toBeLessThanOrEqual(previousEnd + OVERLAP_TOLERANCE_PX);
+			previousEnd = box.x + box.width;
+		}
+		expect(previousEnd, `${width}px: inside the viewport`).toBeLessThanOrEqual(width);
+	}
+	await input.focus();
+	for (const button of buttons) {
+		await page.keyboard.press("Tab");
+		await expect(button).toBeFocused();
+	}
+	await form.getByRole("button", { name: "Show password" }).click();
+	await expect(form.getByRole("button", { name: "Hide password" })).toHaveAttribute("aria-pressed", "true");
+	await expect(input).toHaveAttribute("type", "text");
+});
+test("the copy button copies the password while it is hidden, announces it and refuses an empty field", async ({ page, context, browserName }) => {
+	if (browserName === "chromium") {
+		await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	}
+	const form = await openDomainDialog(page);
+	const input = form.locator("#domain-postmaster-password");
+	const status = form.locator("[data-password-status]");
+	const copy = form.getByRole("button", { name: "Copy to clipboard" });
+	await copy.click();
+	await expect(status).toHaveText("Nothing to copy.");
+	await form.getByRole("button", { name: "Generate password" }).click();
+	const secret = await input.inputValue();
+	await copy.click();
+	await expect(status).toHaveText("Password copied.");
+	await expect(input).toHaveAttribute("type", "password");
+	if (browserName === "chromium") {
+		expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(secret);
+	} else {
+		// Only Chromium can grant clipboard-read; the other engines assert the announcement of a successful write.
+		test.info().annotations.push({ type: "clipboard", description: `${browserName}: clipboard content not read back` });
+	}
+});
+test("fields for a current or confirming password get no copy and no generate button", async ({ page }) => {
+	await page.goto("/ui/administration");
+	await expect(page.locator("#user-password")).toHaveCount(1);
+	await expect(page.locator("#user-password").locator("xpath=..").locator("[data-password-copy]")).toHaveCount(1);
+	const current = page.locator('input[autocomplete="current-password"]');
+	expect(await current.count()).toBeGreaterThan(0);
+	await expect(page.locator('.ui-input-group:has(input[autocomplete="current-password"])')).toHaveCount(0);
+});

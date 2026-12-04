@@ -268,6 +268,7 @@ The shell is defined in `base.html` (head, stylesheet order, sidebar, topbar, ma
 - **DMS-FORM-001** Field anatomy: visible `<label for>` (label size), control, optional help text (meta size, linked with `aria-describedby`), optional error text below the control (danger foreground, linked, `aria-invalid="true"` on the control). A placeholder never replaces a label. The `field` family of macros produces this anatomy.
 - **DMS-FORM-002** Control heights follow DMS-SIZE-001. The auth forms use `ui-input-large` and `ui-button-large`; a page selector such as `.login-form .ui-input` MUST NOT set control dimensions.
 - **DMS-FORM-003** A form's notice region (`#<form-id>-notice`, `[data-form-error]`) uses the notification component.
+- **DMS-FORM-004** Password fields. Every field that sets a NEW password (create domain postmaster, create mailbox, change mailbox password, create user, setup wizard postmaster) uses the `password_field` macro: one joined `ui-input-group` row of the input followed by icon buttons in this order and keyboard order: Copy (`content_copy`, name "Copy to clipboard"), Show/Hide (`visibility`/`visibility_off`, name "Show password"/"Hide password", `aria-pressed`, `aria-controls`), Generate (`autorenew`, name "Generate password"). The buttons use the `ui-button-icon` size of the input (default 44 px, `size="compact"` 36 px), overlap the neighbour border by 1 px and keep the outer radius only; the group stays one row at 320 px. The field stays `type="password"` until toggled, copying works while hidden and writes only through `navigator.clipboard.writeText`, and the result is announced in the field's `role="status"` ("Password copied.", "Nothing to copy.", "Copy failed."). Current-password, login, re-authentication and confirmation fields use `field` and get no Copy or Generate button, because a typed secret is not offered for copying. Owner: `ui.html`, `components.css` (Fields), `password-field.js`.
 
 ### 5.5 Cards
 
@@ -656,6 +657,7 @@ Owner abbreviations: "all CSS" is every own stylesheet in `app/static/css`; "pag
 | DMS-FORM-001 | ui.html field macro | B | T-MAC | present |
 | DMS-FORM-002 | components.css (Fields) | A | GATE; PW design-contract (input and select variants on every page) | present |
 | DMS-FORM-003 | ui.html notice region | M | T-MAC (notice region) as a partial check; MP-1 | partial |
+| DMS-FORM-004 | ui.html password_field macro, components.css (Fields), password-field.js | B | `tests/web/test_views.py` (markup order); PW forms (one row at 1280 and 375 px, copy, empty copy, no copy on current-password fields) | present |
 | DMS-CARD-001 | components.css (Cards) | P | GATE (via DMS-PAGE-002); PW design-contract (one frame across the card family); shared structure: MP-1 | present |
 | DMS-CARD-002 | components.css (Cards) | M | PW design-contract (one padding per card variant); MP-1 | partial |
 | DMS-CARD-003 | components.css (Cards) | M | MP-1 | manual |

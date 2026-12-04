@@ -104,10 +104,13 @@ test.describe("staging a service switch", () => {
 		await page.goto("/ui/antispam");
 		await page.getByRole("tab", { name: "Filtering" }).click();
 		await expect(page.getByRole("switch", { name: "Enable Postgrey greylisting" })).toBeVisible();
-		const form = page.getByRole("form", { name: "Virus scanning stage" });
+		const form = page.getByRole("form", { name: "Filtering settings", exact: true });
+		await form.getByRole("button", { name: "Stage changes" }).click();
+		await expect(page.locator("[data-toast-status] .ui-notification", { hasText: "No changes to stage." }).last()).toBeVisible();
+		await expect(page.locator("#pending-changes .notification-badge")).toHaveCount(0);
 		await form.getByRole("switch", { name: "Enable ClamAV virus scanning" }).check();
 		await form.getByRole("button", { name: "Stage changes" }).click();
-		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "Service ClamAV change staged." }).last()).toBeVisible();
+		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "1 change staged." }).last()).toBeVisible();
 		await expect(page.locator("#services-clamav-enabled-title")).toContainText("Staged");
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
 		await page.goto("/ui/system/services");
