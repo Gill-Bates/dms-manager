@@ -176,7 +176,7 @@ class SnapshotAdapter:
         answers: dict[str, SettingValue] = {}
         for key in keys:
             observed = None if snapshot is None else snapshot.state.values.get(key)
-            if observed is not None and observed.known:
+            if observed is not None and observed.known and observed.present:
                 answers[key] = SettingValue(key=key, value=observed.value)
             else:
                 answers[key] = SettingValue(key=key, state=ObservationState.UNKNOWN)

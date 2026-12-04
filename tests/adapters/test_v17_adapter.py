@@ -50,6 +50,7 @@ from app.adapters.version_declaration import (
     ProbeReadings,
     VersionAttestation,
 )
+from app.config.manager import UnsafeTargetError
 from app.config.volume import ManagedVolume
 from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.connection import Database
@@ -814,16 +815,31 @@ START_FILES = tuple(f"{START_VALUE_DIR}/{name}" for name in MANAGED_START_VARIAB
 
 
 class _FailingVolume(ManagedVolume):
-    """Fails the update of one file; ``restore_fails`` also keeps the compensation from working."""
+    """Fails the update of one file, with ``error`` and after leaving ``foreign`` text behind if given.
 
-    def __init__(self, *args: Any, fail_on: str, restore_fails: bool = False, **kwargs: Any) -> None:
+    ``restore_fails`` also keeps the compensation from working.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        fail_on: str,
+        restore_fails: bool = False,
+        error: Exception | None = None,
+        foreign: str | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._fail_on = fail_on
         self._restore_fails = restore_fails
+        self._error = error or OSError(5, "disk error")
+        self._foreign = foreign
 
     def update(self, name: str, change: Callable[[str], str]) -> None:
         if name == self._fail_on:
-            raise OSError(5, "disk error")
+            if self._foreign is not None:
+                super().update(name, lambda _current: self._foreign or "")
+            raise self._error
         super().update(name, change)
 
     def restore(self, change_set_id: int, names: Any) -> list[str]:
@@ -837,7 +853,9 @@ def _start_adapter(
 ) -> DmsAdapterV17:
     (root / START_VALUE_DIR).mkdir(mode=0o755)
     journal = ConfigSnapshotJournal(ConfigSnapshotRepository(database), secret_files=SECRET_FILES, keyring=keyring)
-    volume_options = {key: options.pop(key) for key in ("fail_on", "restore_fails") if key in options}
+    volume_options = {
+        key: options.pop(key) for key in ("fail_on", "restore_fails", "error", "foreign") if key in options
+    }
     volume = volume_class(root, (*MANAGED_FILES, *START_FILES), journal=journal, **volume_options)
     return DmsAdapterV17(volume, version=lambda: CONFIRMED, **options)
 
@@ -972,3 +990,103 @@ def test_start_settings_translate_to_a_value_file_and_back_and_stay_locked_witho
     params = {"settings": {GREYLIST: True}, "expected_before": {GREYLIST: None}, "order": [GREYLIST]}
     assert _call(locked, "write-start-settings", **params).status is OperationStatus.UNSUPPORTED
     assert _call(locked, "read-start-settings", keys=[GREYLIST]).technical_error == "version_unconfirmed"
+
+
+def test_a_failed_start_write_puts_a_stored_value_back_and_removes_a_value_that_was_missing(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(root, database, keyring, _FailingVolume, fail_on="start/RSPAMD_GREYLISTING")
+    _put_start_file(root, "POSTFIX_MAILBOX_SIZE_LIMIT", "1000000")
+    settings = {MESSAGE: 5_000_000, MAILBOX: 6_000_000, GREYLIST: True}
+    result = _write(adapter, database, settings, {MESSAGE: None, MAILBOX: "1000000", GREYLIST: None})
+    assert result.technical_error == "unexpected_response"
+    assert (result.data.state, result.data.rolled_back, result.data.residual) == (
+        StartWriteState.ROLLED_BACK,
+        [MESSAGE, MAILBOX],
+        [],
+    )
+    assert not (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists()
+    assert (root / "start/POSTFIX_MAILBOX_SIZE_LIMIT").read_text() == "1000000"
+
+
+def test_a_failed_start_write_that_leaves_foreign_text_is_unclear_when_it_cannot_be_restored(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(
+        root, database, keyring, _FailingVolume, fail_on="start/RSPAMD_GREYLISTING", restore_fails=True, foreign="7"
+    )
+    result = _write(adapter, database, {MESSAGE: 5_000_000, GREYLIST: True}, {MESSAGE: None, GREYLIST: None})
+    assert (result.status, result.technical_error) == (OperationStatus.FAILED, "unexpected_response")
+    assert (result.data.state, result.data.residual, result.data.unclear) == (
+        StartWriteState.UNCLEAR,
+        [MESSAGE],
+        [GREYLIST],
+    )
+    assert (root / "start/RSPAMD_GREYLISTING").read_text() == "7"
+
+
+def test_a_start_target_that_becomes_unsafe_during_the_write_is_reported_with_the_state_read_back(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(
+        root,
+        database,
+        keyring,
+        _FailingVolume,
+        fail_on="start/RSPAMD_GREYLISTING",
+        error=UnsafeTargetError("start/RSPAMD_GREYLISTING is a symlink"),
+    )
+    result = _write(adapter, database, {MESSAGE: 5_000_000, GREYLIST: True}, {MESSAGE: None, GREYLIST: None})
+    assert (result.status, result.functional_error) == (OperationStatus.FAILED, "unsafe_target")
+    assert (result.data.state, result.data.rolled_back) == (StartWriteState.ROLLED_BACK, [MESSAGE])
+    assert not (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists()
+
+
+def test_an_unsafe_or_unreadable_start_file_is_unknown_and_refuses_a_write_before_any_change(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(root, database, keyring)
+    (root / "outside").write_text("1")
+    (root / "start/RSPAMD_GREYLISTING").symlink_to(root / "outside")
+    _put_start_file(root, "RSPAMD_LEARN", "")
+    (root / "start/POSTFIX_MAILBOX_SIZE_LIMIT").write_bytes(b"\xff\xfe")
+    (root / "start/POSTFIX_MAILBOX_SIZE_LIMIT").chmod(0o644)
+    _put_start_file(root, "POSTFIX_MESSAGE_SIZE_LIMIT", "007")
+    readings = _ok(adapter, "read-start-settings", keys=[GREYLIST, "spam.learning.auto.enabled", MAILBOX, MESSAGE])
+    assert [(r.state, r.value, r.error) for r in readings] == [
+        ("unknown", None, "unsafe_target"),
+        ("unknown", None, "invalid_value_file"),
+        ("unknown", None, "invalid_value_file"),
+        ("unknown", None, "invalid_value_file"),
+    ]
+    refused = _write(adapter, database, {GREYLIST: True}, {GREYLIST: None})
+    assert (refused.functional_error, refused.data.state) == ("unsafe_target", StartWriteState.UNCHANGED)
+
+
+def test_restoring_start_settings_puts_back_what_the_apply_wrote_and_leaves_a_foreign_change(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(root, database, keyring)
+    grant = ApplyGrant(change_set_id=ChangeSetRepository(database).create("op", None), plan_id="plan-1")
+
+    def call(name: str, **parameters: Any) -> Any:
+        return adapter.run_operation(
+            OperationCall(operation=name, parameters=parameters, role=Role.ADMINISTRATOR, grant=grant)
+        )
+
+    settings = {MESSAGE: 5_000_000, GREYLIST: True}
+    written = call(
+        "write-start-settings", settings=settings, expected_before={MESSAGE: None, GREYLIST: None}, order=list(settings)
+    )
+    assert written.status is OperationStatus.SUCCEEDED
+    (root / "start/RSPAMD_GREYLISTING").write_text("0")
+    restored = call("restore-start-settings", keys=[MESSAGE, GREYLIST])
+    assert (restored.status, restored.functional_error) == (OperationStatus.FAILED, "external_change")
+    assert (restored.data.state, restored.data.rolled_back, restored.data.unclear) == (
+        StartWriteState.UNCLEAR,
+        [MESSAGE],
+        [GREYLIST],
+    )
+    assert not (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists()
+    assert (root / "start/RSPAMD_GREYLISTING").read_text() == "0"
+    assert call("restore-start-settings", keys=["services.clamav.enabled"]).functional_error == "setting_not_managed"

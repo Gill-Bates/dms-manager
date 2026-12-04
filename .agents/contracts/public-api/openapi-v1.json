@@ -2195,6 +2195,13 @@
             "title": "Notes",
             "type": "array"
           },
+          "operator_steps": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorStep"
+            },
+            "title": "Operator Steps",
+            "type": "array"
+          },
           "plan_id": {
             "title": "Plan Id",
             "type": "string"
@@ -3067,6 +3074,36 @@
         ],
         "title": "OperationStatus",
         "type": "string"
+      },
+      "OperatorStep": {
+        "additionalProperties": false,
+        "description": "A step the operator runs after the apply; the manager never executes it (Requirement 3.2).",
+        "properties": {
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "working_directory": {
+            "title": "Working Directory",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "working_directory",
+          "command",
+          "note"
+        ],
+        "title": "OperatorStep",
+        "type": "object"
       },
       "PasswordChange": {
         "additionalProperties": false,

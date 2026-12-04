@@ -52,6 +52,7 @@ from app.adapters.contract import (
     ReadLogsParams,
     ReadLogTailParams,
     ReadStateParams,
+    ResetMarker,
     RestoreStartSettingsParams,
     RunningSettingReading,
     ServiceObservation,
@@ -102,6 +103,7 @@ from app.schemas.domain import (
     Domain,
     Mailbox,
     Quota,
+    SettingScalar,
     SettingValue,
     alias_kind_of,
     known_setting,
@@ -488,6 +490,11 @@ class DmsAdapterV17:
             queue = self._queue
             handlers["list-queue"] = bind(NoParams, lambda _p: queue.reading())
         return handlers
+
+    def prepare_start_write(self, target: Mapping[str, SettingScalar | ResetMarker]) -> WriteStartSettingsParams:
+        """Plan the ``write-start-settings`` batch from the stored value files; reads only, writes nothing."""
+        self._require_confirmed()
+        return self._start.prepare_write(target)
 
     def _write_start_settings(self, params: WriteStartSettingsParams) -> StartWriteResult:
         self._require_confirmed()

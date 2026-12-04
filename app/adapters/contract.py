@@ -47,6 +47,7 @@ from app.settings.registry import ApplyClass, SettingsRegistry, UnknownSettingEr
 SCHEMA_VERSION = 1
 MIN_DMS_VERSION = "17"
 OPERATION_EXPORT_DEPLOYMENT = "export-deployment"
+OPERATION_WRITE_START_SETTINGS = "write-start-settings"
 
 TECHNICAL_ERRORS = (
     "interface_unreachable",
@@ -693,7 +694,7 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         idempotent=True,
     ),
     _change(
-        name="write-start-settings",
+        name=OPERATION_WRITE_START_SETTINGS,
         semantics="Store or remove the value files of start settings in the given order, compared with the state "
         "observed before. A failed write restores the files it changed where their state proves them to be its own "
         "and reports the state read back.",

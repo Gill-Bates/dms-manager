@@ -16,16 +16,24 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.adapters.contract import OPERATION_EXPORT_DEPLOYMENT, operation
+from app.adapters.base import FunctionalError
+from app.adapters.contract import (
+    OPERATION_EXPORT_DEPLOYMENT,
+    OPERATION_WRITE_START_SETTINGS,
+    ResetMarker,
+    WriteStartSettingsParams,
+    operation,
+)
 from app.apply.deployment_export import export_settings
-from app.apply.model import ApplyError, ExecutionPlan, PlanStep
+from app.apply.model import ApplyError, ExecutionPlan, OperatorStep, PlanStep
 from app.db.sqlite.repositories import Record
-from app.schemas.domain import AliasKind, alias_kind_of
+from app.schemas.domain import AliasKind, SettingScalar, alias_kind_of
 from app.services.actual_state import ActualState
+from app.services.staging import ChangeItemKind
 from app.settings.registry import (
     KEY_ALIAS_TARGETS,
     KEY_DOMAIN_EXISTS,
@@ -39,6 +47,14 @@ from app.settings.registry import (
 )
 
 RECREATE_COMPONENT = "DMS container (recreation)"
+START_SETTINGS_COMPONENT = "Start settings"
+OPERATOR_RECREATE_KIND = "recreate_mail_server"
+OPERATOR_RECREATE_DIRECTORY = "docker/"
+OPERATOR_RECREATE_COMMAND = "docker compose up -d --force-recreate mailserver"
+OPERATOR_RECREATE_NOTE = (
+    "Run it in the docker/ directory of the installation after the apply has finished. "
+    "A restart (docker compose restart) does not apply start settings."
+)
 NOTE_NO_ROLLBACK = "An apply is not a transactional apply and offers no guaranteed rollback."
 NOTE_SIMULATED = "Simulation: the apply changes only the simulated DMS adapter, no real DMS."
 RISK_NO_DMS_BACKUP = "no verified DMS backup available"
@@ -50,8 +66,13 @@ _RANK_MAILBOX_CREATE = 2
 _RANK_PASSWORD = 3
 _RANK_QUOTA = 4
 _RANK_ALIAS_SET = 5
-_RANK_EXPORT = 6
+_RANK_START = 6
+_RANK_EXPORT = 7
 _PLAN_ID_LENGTH = 32
+
+
+# The adapter's planner of the start-settings batch: target values or resets in, write parameters out.
+type StartBatchPreparer = Callable[[Mapping[str, SettingScalar | ResetMarker]], WriteStartSettingsParams]
 
 
 @dataclass(frozen=True)
@@ -68,6 +89,7 @@ class PlanInputs:
     adapter_state: Mapping[str, Any]
     simulated: bool
     last_verified_dms_backup: str | None = None
+    prepare_start_write: StartBatchPreparer | None = None
 
 
 @dataclass
@@ -106,7 +128,21 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
         )
         for index, draft in enumerate(drafts)
     ]
-    recreate = any(step.operation == OPERATION_EXPORT_DEPLOYMENT for step in steps)
+    export = any(step.operation == OPERATION_EXPORT_DEPLOYMENT for step in steps)
+    start = any(step.operation == OPERATION_WRITE_START_SETTINGS for step in steps)
+    recreate = export or start
+    operator_steps = (
+        [
+            OperatorStep(
+                kind=OPERATOR_RECREATE_KIND,
+                working_directory=OPERATOR_RECREATE_DIRECTORY,
+                command=OPERATOR_RECREATE_COMMAND,
+                note=OPERATOR_RECREATE_NOTE,
+            )
+        ]
+        if start
+        else []
+    )
     classes = sorted({step.apply_class for step in steps})
     risk: list[str] = []
     if recreate:
@@ -117,6 +153,7 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
         "content_digest": inputs.content_digest,
         "base_revision": inputs.base_revision,
         "steps": [step.model_dump(mode="json") for step in steps],
+        "operator_steps": [step.model_dump(mode="json") for step in operator_steps],
         "adapter_state": dict(inputs.adapter_state),
         # The confirmation covers the backup and risks shown with the plan; a change must invalidate it.
         "last_verified_dms_backup": inputs.last_verified_dms_backup,
@@ -132,8 +169,9 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
         apply_classes=classes,
         affected_components=sorted({component for step in steps for component in step.components}),
         recreations=[RECREATE_COMPONENT] if recreate else [],
+        operator_steps=operator_steps,
         interruption_expected=recreate,
-        requires_management_backup=recreate,
+        requires_management_backup=export,
         last_verified_dms_backup=inputs.last_verified_dms_backup,
         requires_risk_confirmation=bool(risk),
         risk_reasons=risk,
@@ -148,6 +186,7 @@ def _drafts(inputs: PlanInputs) -> list[_Draft]:
     mailboxes: dict[str, dict[str, Record]] = defaultdict(dict)
     drafts: list[_Draft] = []
     recreate_items: list[Record] = []
+    start_items: list[Record] = []
     for item in inputs.items:
         definition, placeholders = registry.lookup(item["logical_key"])
         template = definition.key
@@ -161,6 +200,8 @@ def _drafts(inputs: PlanInputs) -> list[_Draft]:
             continue
         elif template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
             drafts.append(_alias_draft(item, placeholders, regex=template == KEY_REGEX_ALIAS_TARGETS))
+        elif definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE:
+            start_items.append(item)
         elif definition.apply_class is ApplyClass.CONTAINER_RECREATE:
             recreate_items.append(item)
         else:
@@ -168,6 +209,8 @@ def _drafts(inputs: PlanInputs) -> list[_Draft]:
             raise ApplyError("unplannable_key", message)
     for address, parts in mailboxes.items():
         drafts.extend(_mailbox_drafts(address, parts))
+    if start_items:
+        drafts.append(_start_draft(start_items, inputs))
     if recreate_items:
         drafts.append(_export_draft(recreate_items, inputs))
     return drafts
@@ -275,6 +318,40 @@ def _mailbox_drafts(address: str, parts: Mapping[str, Record]) -> list[_Draft]:
             )
         )
     return drafts
+
+
+def _start_draft(items: list[Record], inputs: PlanInputs) -> _Draft:
+    """One batch for all start settings; the adapter plans files, observed texts and write order (Requirement 3.2)."""
+    prepare = inputs.prepare_start_write
+    if prepare is None:
+        message = "start settings cannot be planned without the adapter's write planner"
+        raise ApplyError("unplannable_key", message)
+    ordered = sorted(items, key=lambda item: item["logical_key"])
+    resets = {item["logical_key"] for item in ordered if item["kind"] == ChangeItemKind.RESET}
+    target: dict[str, SettingScalar | ResetMarker] = {
+        item["logical_key"]: ResetMarker(reset=True) if item["logical_key"] in resets else item["new_value"]
+        for item in ordered
+    }
+    try:
+        batch = prepare(target)
+    except FunctionalError as error:
+        raise ApplyError(error.code, error.message) from error
+    # The expected Written_State is the stored file, never the Registry_Default a reset leads to (Requirement 3.3).
+    expected = {
+        key: {"present": False} if key in resets else {"present": True, "value": value} for key, value in target.items()
+    }
+    safe = _safe_compensation(OPERATION_WRITE_START_SETTINGS)
+    return _Draft(
+        _RANK_START,
+        "start",
+        OPERATION_WRITE_START_SETTINGS,
+        list(target),
+        batch.model_dump(mode="json"),
+        expected=expected,
+        components=[START_SETTINGS_COMPONENT],
+        compensation=None if safe is None else {**safe, "parameters": {"keys": batch.order}},
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+    )
 
 
 def _export_draft(items: list[Record], inputs: PlanInputs) -> _Draft:

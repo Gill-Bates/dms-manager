@@ -21,6 +21,7 @@ from app.adapters.contract import (
     export_operations,
     operation,
 )
+from app.schemas.capabilities import Capability
 from app.schemas.domain import Alias, AliasKind
 from app.settings.registry import ApplyClass
 
@@ -60,6 +61,33 @@ def test_compensating_actions_refer_to_existing_operations_and_are_marked() -> N
         for action in op.compensating_actions:
             assert action["operation"] in names
             assert isinstance(action["safe"], bool)
+
+
+def test_the_start_operations_form_one_recreate_class_capability_with_a_safe_restore() -> None:
+    start = {op.name: op for op in OPERATIONS if Capability.START_SETTINGS in op.capabilities}
+    assert set(start) == {
+        "write-start-settings",
+        "restore-start-settings",
+        "read-start-settings",
+        "read-running-settings",
+    }
+    for name in ("write-start-settings", "restore-start-settings"):
+        assert start[name].classification is Classification.CONFIGURATION, name
+        assert start[name].apply_class is ApplyClass.MAIL_SERVER_RECREATE, name
+        assert start[name].required_role is Role.ADMINISTRATOR, name
+        assert "unsafe_target" in start[name].functional_errors, name
+    for name in ("read-start-settings", "read-running-settings"):
+        assert start[name].classification is Classification.READ, name
+    assert not start["write-start-settings"].idempotent
+    assert start["restore-start-settings"].idempotent
+    assert start["write-start-settings"].compensating_actions == [
+        {
+            "operation": "restore-start-settings",
+            "safe": True,
+            "condition": "a write failed after it changed at least one stored value",
+        }
+    ]
+    assert not start["restore-start-settings"].compensating_actions
 
 
 def test_parameter_error_names_the_parameter() -> None:

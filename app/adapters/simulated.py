@@ -64,6 +64,7 @@ from app.adapters.contract import (
     ReadLogsParams,
     ReadLogTailParams,
     ReadStateParams,
+    ResetMarker,
     RestoreStartSettingsParams,
     ServiceObservation,
     ServiceRole,
@@ -420,6 +421,10 @@ class SimulatedDmsAdapter:
                 for name, variable in SERVICE_ENV.items()
                 if variable in self.state.running_env
             }
+
+    def prepare_start_write(self, target: Mapping[str, SettingScalar | ResetMarker]) -> WriteStartSettingsParams:
+        """Plan the ``write-start-settings`` batch from the stored value files; reads only, writes nothing."""
+        return self.start.prepare_write(target)
 
     def recreate(self) -> None:
         """The mail server container was recreated: the stored start values become the running ones."""

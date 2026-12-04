@@ -107,6 +107,7 @@ from app.db.sqlite.repositories import (
 )
 from app.services.actual_state import (
     SOURCE_STATE,
+    SOURCE_WRITTEN,
     ActualState,
     ActualStateReader,
     overlay_applied,
@@ -673,7 +674,7 @@ class ApplyEngine:
             definition, _ = self._registry.lookup(key)
             if definition.sensitive or observed is None or item["old_value"] is None:
                 continue
-            if observed.source == SOURCE_STATE and not observed.known:
+            if observed.source in {SOURCE_STATE, SOURCE_WRITTEN} and not observed.known:
                 detail = f"{key} is currently unknown in the actual state; a previously known value is not overwritten"
                 found.append(Conflict(key=key, kind=CONFLICT_UNKNOWN_ACTUAL, detail=detail, expected=item["old_value"]))
                 continue

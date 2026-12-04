@@ -97,6 +97,15 @@ class PlanStep(ModelBase):
     compensation: dict[str, Any] | None = None
 
 
+class OperatorStep(ModelBase):
+    """A step the operator runs after the apply; the manager never executes it (Requirement 3.2)."""
+
+    kind: str
+    working_directory: str
+    command: str
+    note: str
+
+
 class ExecutionPlan(ModelBase):
     """The deterministic plan an Apply confirmation is bound to (Requirement 43.6, 43.7, 43.21)."""
 
@@ -108,6 +117,7 @@ class ExecutionPlan(ModelBase):
     apply_classes: list[str]
     affected_components: list[str]
     recreations: list[str]
+    operator_steps: list[OperatorStep] = Field(default_factory=list)
     interruption_expected: bool
     requires_management_backup: bool
     last_verified_dms_backup: str | None = None

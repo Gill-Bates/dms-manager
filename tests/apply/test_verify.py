@@ -12,9 +12,13 @@ import time
 
 import pytest
 
+from app.adapters.simulated import SimulatedDmsAdapter
+from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
 from app.apply.model import PlanStep
 from app.apply.verify import LoginVerification, values_equal, verify_step
+from app.services.actual_state import ActualStateReader
 from app.services.pending_passwords import PendingPasswords
+from app.settings.registry import default_registry
 
 
 @pytest.mark.parametrize(("expected", "actual"), [(True, 1), (1, True), (False, 0), (0, False), ([True], [1])])
@@ -84,3 +88,40 @@ def test_an_unread_pending_password_is_removed_without_any_access() -> None:
     while "entries=0" not in repr(pending) and time.monotonic() < deadline:
         time.sleep(0.02)
     assert repr(pending) == "PendingPasswords(entries=0)"
+
+
+def _start_step(expected: object) -> PlanStep:
+    return PlanStep(
+        index=0,
+        operation="write-start-settings",
+        logical_keys=["spam.greylisting.enabled"],
+        apply_class="mail_server_recreate",
+        parameters={},
+        secret_parameters=[],
+        credential_address=None,
+        expected={"spam.greylisting.enabled": expected},
+    )
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected", "verdict"),
+    [
+        (True, True, "verified"),
+        (True, False, "mismatch"),
+        (None, None, "verified"),
+        (None, True, "mismatch"),
+        (True, None, "mismatch"),
+    ],
+)
+def test_a_start_value_is_verified_through_the_written_channel_and_a_reset_expects_a_missing_file(
+    stored: bool | None, expected: bool | None, verdict: str
+) -> None:
+    adapter = SimulatedDmsAdapter()
+    variable = START_VARIABLE_BY_KEY["spam.greylisting.enabled"]
+    if stored is not None:
+        adapter.state.start_values[variable.name] = variable.render(stored)
+    reader = ActualStateReader(adapter, default_registry())
+
+    result, _ = verify_step(_start_step(expected), reader, credential_check=None, secret_for=lambda _a: None)
+
+    assert result.value == verdict

@@ -854,6 +854,54 @@ def test_a_reset_is_unchanged_only_with_confirmed_absence_and_nothing_else_stage
     assert staging_module.CONFLICT_OVERLAP in {conflict.kind for conflict in service.conflicts(ADMIN, first.id)}
 
 
+DMS_DEFAULT_SIZE = 10_240_000
+READ_ONLY_OPERATIONS = {"list-mailboxes", "list-aliases", "read-start-settings"}
+
+
+@settings(max_examples=50, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(steps=st.lists(st.sampled_from(["set", "default", "reset"]), max_size=8), data=st.data())
+def test_property_3_set_default_and_reset_follow_the_value_file(steps: list[str], data: st.DataObject) -> None:
+    adapter = SimulatedDmsAdapter()
+    database = fresh_database()
+    service = build_staging(database, adapter)
+    stored: int | None = None
+    try:
+        for step in ["start", *steps]:
+            if step == "set":
+                stored = data.draw(st.integers(1, 10**8).filter(lambda size: size != DMS_DEFAULT_SIZE))
+            elif step == "default":
+                stored = DMS_DEFAULT_SIZE
+            elif step == "reset":
+                before = adapter.state.snapshot()
+                adapter.executed.clear()
+                change_set = service.create_change_set(ADMIN)
+                if stored is None:
+                    with pytest.raises(StagingError) as unchanged:
+                        service.stage_reset(ADMIN, change_set.id, SIZE_KEY)
+                    assert unchanged.value.code == "unchanged"
+                    assert adapter.state.snapshot() == before
+                    assert set(adapter.executed) <= READ_ONLY_OPERATIONS
+                else:
+                    item = service.stage_reset(ADMIN, change_set.id, SIZE_KEY)
+                    assert item.old_value == stored
+                    assert adapter.state.snapshot() == before
+                service.discard_change_set(ADMIN, change_set.id)
+                stored = None
+            if step != "start":
+                target = ResetMarker(reset=True) if stored is None else stored
+                adapter.start.write(adapter.start.prepare_write({SIZE_KEY: target}))
+            [reading] = adapter.start.read([SIZE_KEY])
+            expected = (
+                (None, ValueSource.NEVER_SET)
+                if stored is None
+                else (stored, ValueSource.EXPLICIT_DEFAULT if stored == DMS_DEFAULT_SIZE else ValueSource.USER_OVERRIDE)
+            )
+            assert (reading.state, reading.value, reading.value_source) == ("known", *expected)
+            assert (stored is None) == ("POSTFIX_MESSAGE_SIZE_LIMIT" not in adapter.state.start_values)
+    finally:
+        database.close()
+
+
 def test_a_recorded_override_keeps_a_reset_of_a_missing_file_staged(db: Database) -> None:
     DesiredStateRepository(db).append("bootstrap", "admin", {"values": {SIZE_KEY: SIZE_VALUE}})
     service = build_staging(db, StartFileAdapter())

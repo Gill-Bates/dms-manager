@@ -22,7 +22,7 @@ from app.adapters.base import (
     OperationCall,
     OperationResult,
 )
-from app.adapters.contract import OperationStatus, Role
+from app.adapters.contract import OperationStatus, Role, StartWriteState
 from app.adapters.registry import registered_adapters
 from app.adapters.simulated import (
     STARTING_PROPOSAL_ENV,
@@ -276,6 +276,7 @@ def test_log_tail_needs_the_operator_role() -> None:
 SIZE_KEY = "mail.message_size_limit"
 GREYLIST_KEY = "spam.greylisting.enabled"
 SIZE_FILE = "POSTFIX_MESSAGE_SIZE_LIMIT"
+GREYLIST_FILE = "RSPAMD_GREYLISTING"
 NEW_SIZE = 52428800
 
 
@@ -348,3 +349,59 @@ def test_a_recreate_between_two_files_shows_only_the_first_one_and_a_failed_writ
     restored = change(adapter, "restore-start-settings", keys=[SIZE_KEY, GREYLIST_KEY])
     assert restored.status is OperationStatus.SUCCEEDED
     assert adapter.state.start_values == {}
+
+
+def test_a_failed_write_puts_a_stored_value_back_and_removes_a_missing_one_and_reports_foreign_text_as_unclear() -> (
+    None
+):
+    adapter = SimulatedDmsAdapter()
+    adapter.state.start_values[GREYLIST_FILE] = "0"
+
+    def fail_after_second(key: str) -> None:
+        if key == GREYLIST_KEY:
+            message = "simulated failure"
+            raise RuntimeError(message)
+
+    adapter.start.after_file_written = fail_after_second
+    failed = write_start(adapter, {SIZE_KEY: NEW_SIZE, GREYLIST_KEY: True}, **{GREYLIST_KEY: "0"})
+    assert (failed.status, failed.technical_error) == (OperationStatus.FAILED, "unexpected_response")
+    assert (failed.data.state, failed.data.rolled_back, failed.data.unclear) == (
+        StartWriteState.ROLLED_BACK,
+        [SIZE_KEY, GREYLIST_KEY],
+        [],
+    )
+    assert adapter.state.start_values == {GREYLIST_FILE: "0"}
+
+    def foreign_then_fail(key: str) -> None:
+        adapter.state.start_values[SIZE_FILE] = "7"
+        raise RuntimeError(key)
+
+    adapter.start.after_file_written = foreign_then_fail
+    unclear = write_start(adapter, {SIZE_KEY: NEW_SIZE})
+    assert (unclear.data.state, unclear.data.unclear, unclear.data.rolled_back) == (
+        StartWriteState.UNCLEAR,
+        [SIZE_KEY],
+        [],
+    )
+    assert adapter.state.start_values[SIZE_FILE] == "7"
+
+
+def test_an_invalid_value_file_reads_as_unknown_and_a_restore_leaves_a_foreign_change_in_place() -> None:
+    adapter = SimulatedDmsAdapter()
+    adapter.state.start_values.update({SIZE_FILE: "007", GREYLIST_FILE: ""})
+    readings = read(adapter, "read-start-settings", keys=[SIZE_KEY, GREYLIST_KEY, "mailbox.a@example.org.quota"]).data
+    assert [(r.state, r.value, r.error) for r in readings] == [
+        ("unknown", None, "invalid_value_file"),
+        ("unknown", None, "invalid_value_file"),
+        ("unknown", None, "setting_not_managed"),
+    ]
+    adapter.state.start_values.clear()
+    assert write_start(adapter, {SIZE_KEY: NEW_SIZE, GREYLIST_KEY: True}).status is OperationStatus.SUCCEEDED
+    adapter.state.start_values[GREYLIST_FILE] = "0"
+    restored = change(adapter, "restore-start-settings", keys=[SIZE_KEY, GREYLIST_KEY])
+    assert (restored.functional_error, restored.data.rolled_back, restored.data.unclear) == (
+        "external_change",
+        [SIZE_KEY],
+        [GREYLIST_KEY],
+    )
+    assert adapter.state.start_values == {GREYLIST_FILE: "0"}

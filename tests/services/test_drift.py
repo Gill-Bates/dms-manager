@@ -19,6 +19,7 @@ import pytest
 
 from app.adapters.contract import OPERATIONS
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
 from app.apply.model import ApplyConfirmation, ApplyError
 from app.auth.roles import Role
 from app.db.sqlite.repositories import MetricSample, MetricSampleRepository
@@ -305,6 +306,30 @@ def test_an_external_change_creates_configuration_drift_with_desired_actual_time
     assert report.operational_drift == []
     assert initialized.adapter.state.snapshot() == before  # reported, not changed
     assert len(initialized.snapshots()) == 1
+
+
+def test_a_start_value_is_compared_through_the_written_channel_and_a_missing_file_is_a_known_absence() -> None:
+    prepared = build_world()
+    variable = START_VARIABLE_BY_KEY[GREYLISTING]
+    prepared.adapter.state.start_values[variable.name] = variable.render(True)
+    prepared.initialize()
+    assert checked(prepared, "start").has_drift is False
+
+    del prepared.adapter.state.start_values[variable.name]
+    report = checked(prepared, "view")
+
+    assert (drift_of(report)[GREYLISTING].desired, drift_of(report)[GREYLISTING].actual) == (True, None)
+    assert GREYLISTING not in report.unknown
+
+
+def test_a_start_value_that_was_never_set_is_neither_drift_nor_unknown_nor_part_of_the_baseline(
+    initialized: World,
+) -> None:
+    report = checked(initialized, "start")
+
+    assert GREYLISTING not in drift_of(report)
+    assert GREYLISTING not in report.unknown
+    assert GREYLISTING not in json.loads(initialized.snapshots()[0]["payload"])["values"]
 
 
 def test_a_mailbox_created_outside_the_management_is_an_addition(initialized: World) -> None:

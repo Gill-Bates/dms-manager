@@ -13,7 +13,7 @@ evidence of DMS behaviour. ``recreate`` adopts the stored values into the runnin
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -28,7 +28,7 @@ from app.adapters.contract import (
     StartWriteState,
     WriteStartSettingsParams,
 )
-from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
+from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY, plan_start_write
 from app.adapters.v17.start_set import (
     MANAGED_START_VARIABLES,
     RESET,
@@ -89,6 +89,10 @@ class SimulatedStartSettings:
                 written=[t.key for t in done if t.text is not None],
                 removed=[t.key for t in done if t.text is None],
             )
+
+    def prepare_write(self, target: Mapping[str, SettingScalar | ResetMarker]) -> WriteStartSettingsParams:
+        with self._lock:
+            return plan_start_write(dict(self._state.start_values), target)
 
     def restore(self, params: RestoreStartSettingsParams) -> StartWriteResult:
         """Put back what the last write changed, but only where a value still holds what that write stored."""
@@ -187,20 +191,19 @@ class SimulatedStartSettings:
 
     def _abort(self, targets: list[_Target], done: list[_Target], failing: _Target, error: Exception) -> TechnicalError:
         touched = [*done] if failing in done else [*done, failing]
-        residual = []
+        unclear = []
         for target in reversed(touched):
             if self._state.start_values.get(target.name) == target.text:
                 self._set(target.name, target.before)
             if self._state.start_values.get(target.name) != target.before:
-                residual.append(target.key)
-        rolled_back = [t.key for t in touched if t.key not in residual and t in done]
-        state = StartWriteState.RESIDUAL if residual else StartWriteState.ROLLED_BACK
+                unclear.append(target.key)
+        rolled_back = [t.key for t in touched if t.key not in unclear and t in done]
         result = StartWriteResult(
-            state=state,
+            state=StartWriteState.UNCLEAR if unclear else StartWriteState.ROLLED_BACK,
             written=[t.key for t in done if t.text is not None],
             removed=[t.key for t in done if t.text is None],
             rolled_back=rolled_back,
-            residual=residual,
+            unclear=unclear,
         )
         message = f"{len(done)} of {len(targets)} start values were written, then the write failed: {error}"
         return TechnicalError("unexpected_response", message, data=result)

@@ -14,7 +14,7 @@ journal proves this run wrote; the state it reports is read back from the volume
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -37,9 +37,11 @@ from app.adapters.v17.start_set import (
     StartVariable,
     classify_value_source,
     render_managed_values,
+    write_order,
 )
 from app.config.manager import ConflictError, UnsafeTargetError
 from app.config.volume import LockTimeoutError, ManagedVolume
+from app.schemas.domain import SettingScalar
 
 log = logging.getLogger(__name__)
 START_TARGET = "file:start"
@@ -65,6 +67,44 @@ def _unknown(key: str, error: str) -> StartSettingReading:
     return StartSettingReading(key=key, state="unknown", error=error)
 
 
+def plan_start_write(
+    stored: Mapping[str, str], target: Mapping[str, SettingScalar | ResetMarker]
+) -> WriteStartSettingsParams:
+    """The batch for ``write-start-settings`` from the stored value files (variable name to text, missing = absent).
+
+    Raises FunctionalError ``setting_not_managed``, ``invalid_value``, ``baseline_unknown`` (a stored file
+    is not a valid value) or ``no_safe_write_order``; nothing is written.
+    """
+    for key, value in target.items():
+        if key not in START_VARIABLE_BY_KEY:
+            message = f"{key} is not a managed start setting"
+            raise FunctionalError("setting_not_managed", message)
+        try:
+            render_managed_values({key: RESET if isinstance(value, ResetMarker) else value})
+        except StartValueError as error:
+            raise FunctionalError("invalid_value", str(error)) from error
+    before: dict[str, SettingScalar] = {}
+    for key, variable in START_VARIABLE_BY_KEY.items():
+        if variable.name not in stored:
+            continue
+        try:
+            before[key] = variable.parse(stored[variable.name])
+        except StartValueError as error:
+            message = f"{variable.name} holds no valid value; the basis of the write is unknown"
+            raise FunctionalError("baseline_unknown", message) from error
+    order = write_order(
+        before, {key: RESET if isinstance(value, ResetMarker) else value for key, value in target.items()}
+    )
+    if order is None:
+        message = "no write order keeps every intermediate state valid"
+        raise FunctionalError("no_safe_write_order", message)
+    return WriteStartSettingsParams(
+        settings=dict(target),
+        expected_before={key: stored.get(START_VARIABLE_BY_KEY[key].name) for key in order},
+        order=order,
+    )
+
+
 class StartSettingsOperations:
     """``write-start-settings``, ``read-start-settings`` and ``read-running-settings``."""
 
@@ -79,6 +119,19 @@ class StartSettingsOperations:
                 return self._write_locked(targets)
         except LockTimeoutError as error:
             raise TechnicalError("timeout", str(error)) from error
+
+    def prepare_write(self, target: Mapping[str, SettingScalar | ResetMarker]) -> WriteStartSettingsParams:
+        """The batch for the target values, planned from the value files as they are stored now."""
+        stored: dict[str, str] = {}
+        for variable in START_VARIABLE_BY_KEY.values():
+            try:
+                text = self._volume.read_optional(start_file(variable))
+            except (UnsafeTargetError, OSError, ValueError) as error:
+                message = f"{variable.name} could not be read; the basis of the write is unknown"
+                raise FunctionalError("baseline_unknown", message) from error
+            if text is not None:
+                stored[variable.name] = text
+        return plan_start_write(stored, target)
 
     def restore(self, params: RestoreStartSettingsParams) -> StartWriteResult:
         """Put the files of an Apply's earlier write back; a file the volume does not prove to be that write stays."""

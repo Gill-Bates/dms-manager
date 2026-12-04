@@ -15,6 +15,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from app.adapters.simulated import SimulatedDmsAdapter
 from app.apply.model import ApplyError
 from app.apply.plan import PlanInputs, build_plan
 from app.db.sqlite.repositories import Record
@@ -170,6 +171,60 @@ def test_a_container_recreate_plan_names_the_recreation_the_interruption_and_the
     assert step.operation == "export-deployment"
     assert step.parameters["settings"]["services.fail2ban.enabled"] is False
     assert "services.rspamd.enabled" in step.parameters["settings"]  # every service of the profile is explicit
+
+
+MESSAGE_LIMIT = "mail.message_size_limit"
+MAILBOX_LIMIT = "mail.mailbox_size_limit"
+
+
+def start_inputs(items: list[Record], stored: dict[str, str]) -> PlanInputs:
+    adapter = SimulatedDmsAdapter()
+    adapter.state.start_values.update(stored)
+    return replace(inputs(items), prepare_start_write=adapter.prepare_start_write)
+
+
+def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_over_the_recreate() -> None:
+    items = [record(MESSAGE_LIMIT, 20_000_000), {**record(MAILBOX_LIMIT, None), "kind": "reset"}]
+    plan = build_plan(start_inputs(items, {"POSTFIX_MAILBOX_SIZE_LIMIT": "30000000"}))
+
+    (step,) = plan.steps
+    assert step.operation == "write-start-settings"
+    assert step.apply_class == "mail_server_recreate"
+    assert step.parameters["settings"] == {MESSAGE_LIMIT: 20_000_000, MAILBOX_LIMIT: {"reset": True}}
+    assert step.parameters["expected_before"] == {MESSAGE_LIMIT: None, MAILBOX_LIMIT: "30000000"}
+    assert step.parameters["order"] == [MAILBOX_LIMIT, MESSAGE_LIMIT]
+    # The expected Written_State of a reset is a missing file, not the Registry_Default.
+    assert step.expected == {MESSAGE_LIMIT: {"present": True, "value": 20_000_000}, MAILBOX_LIMIT: {"present": False}}
+    assert step.compensation is not None
+    assert step.compensation["operation"] == "restore-start-settings"
+    assert plan.interruption_expected
+    assert plan.recreations == ["DMS container (recreation)"]
+    (operator,) = plan.operator_steps
+    assert operator.working_directory == "docker/"
+    assert operator.command == "docker compose up -d --force-recreate mailserver"
+    assert "docker compose restart" in operator.note
+
+
+def test_the_plan_id_follows_the_observed_start_files() -> None:
+    items = [record(MESSAGE_LIMIT, 20_000_000)]
+    wizard = build_plan(start_inputs(items, {}))
+    changed = build_plan(start_inputs(items, {"POSTFIX_MESSAGE_SIZE_LIMIT": "15000000"}))
+
+    assert wizard.plan_id != changed.plan_id
+    assert changed.steps[0].parameters["expected_before"] == {MESSAGE_LIMIT: "15000000"}
+
+
+def test_start_settings_without_a_safe_order_or_a_planner_are_not_planned() -> None:
+    items = [record(MAILBOX_LIMIT, 5_000_000)]
+    stored = {"POSTFIX_MESSAGE_SIZE_LIMIT": "20000000", "POSTFIX_MAILBOX_SIZE_LIMIT": "20000000"}
+
+    with pytest.raises(ApplyError) as unsafe:
+        build_plan(start_inputs(items, stored))
+    with pytest.raises(ApplyError) as unplanned:
+        build_plan(inputs(items))
+
+    assert unsafe.value.code == "no_safe_write_order"
+    assert unplanned.value.code == "unplannable_key"
 
 
 def test_the_plan_id_covers_the_backup_and_risks_the_confirmation_shows() -> None:
