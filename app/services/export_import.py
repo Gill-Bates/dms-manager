@@ -4,10 +4,6 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-# app/services/export_import.py  # noqa: ERA001 - path header, not code; "import" in the file name trips the heuristic
-# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
-#
-
 """Export and import of the management data (Requirements 28.5, 28.6).
 
 The export document keeps DMS objects (domains, mailboxes without passwords, aliases) apart from the

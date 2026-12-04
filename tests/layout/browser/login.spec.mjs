@@ -116,6 +116,18 @@ for (const theme of ["light", "dark"]) {
 	});
 }
 
+test("Generate on the required password change fills both fields and keeps one row", async ({ page, request }) => {
+	await signInPending(page, request);
+	const input = await page.locator("#new_password").boundingBox();
+	const generate = await page.getByRole("button", { name: "Generate password" }).boundingBox();
+	expect(Math.abs(input.y + input.height / 2 - (generate.y + generate.height / 2))).toBeLessThanOrEqual(2);
+	await page.getByRole("button", { name: "Generate password" }).click();
+	const generated = await page.locator("#new_password").inputValue();
+	expect(generated).not.toBe("");
+	await expect(page.locator("#confirm_password")).toHaveValue(generated);
+	await expect(page.locator("#confirm_password-error")).toBeHidden();
+	await expect(page.locator("#confirm_password").locator("xpath=ancestor::form").getByRole("button", { name: "Copy to clipboard" })).toHaveCount(1);
+});
 test("a mismatching confirmation is flagged at once and blocks the submit", async ({ page, request }) => {
 	await signInPending(page, request);
 	await page.locator("#new_password").fill(NEW_PASSWORD);

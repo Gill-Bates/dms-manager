@@ -74,7 +74,7 @@ def test_grid_has_caption_column_headers_and_its_own_empty_state() -> None:
 
 
 def test_compact_grid_adds_the_density_class_and_marks_the_fill_column() -> None:
-    document = parse('{% call ui.grid(["A", "B"], "Title", compact=True, fill="B") %}<tr><td>1</td><td class="ui-cell-fill">2</td></tr>{% endcall %}')
+    document = parse('{% call ui.grid(["A", "B"], "Title", compact=True, fill="B") %}{% endcall %}')
     assert "ui-table-compact" in document.one("table").classes
     headers = document.find_all("th")
     assert ["ui-cell-fill" in header.classes for header in headers] == [False, True]
