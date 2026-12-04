@@ -174,7 +174,11 @@ test("the caret and the focus stay in the search field while the results are rep
 	await expect(field).toBeFocused();
 	expect(await field.evaluate((input) => [input.value, input.selectionStart])).toEqual(["usXer2", 3]);
 });
-test("a newer filter request replaces a slower older one", async ({ page, request }) => {
+test("a newer filter request replaces a slower older one", async ({ page, request, allow }) => {
+	// htmx reports the replaced request as an abort; that is the behaviour under test.
+	allow.requestFailure("q=user1");
+	allow.console(/htmx:sendAbort/, "htmx:sendAbort");
+	allow.console(/htmx:afterRequest/, "htmx:afterRequest");
 	await openLive(page, request, "imap", 30);
 	let release = () => {};
 	const held = new Promise((resolve) => (release = resolve));
@@ -184,7 +188,8 @@ test("a newer filter request replaces a slower older one", async ({ page, reques
 			first = false;
 			await held;
 		}
-		await route.continue();
+		// The held request was aborted by the newer one, so it is already handled.
+		await route.continue().catch(() => {});
 	});
 	const older = page.waitForRequest((item) => item.url().includes("q=user1"));
 	await page.locator(SEARCH()).fill("user1");

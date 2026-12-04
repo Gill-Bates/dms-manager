@@ -311,7 +311,7 @@ def test_each_administrator_has_a_cart_and_the_other_ones_are_read_only(world: A
     assert len(world.rows("SELECT id FROM change_sets")) == STEPS
     own = root.get("/ui/changes").text
     assert "Your changes" in own and "Staged by second" in own
-    assert f"Quota of {ANNA} is also staged by second" in own
+    assert "Overlapping change" in own and f"Change Set #2, also staged by second. Setting: Quota of {ANNA}" in own
     assert own.count('hx-post="/ui/changes/1/discard-items"') == 1
     assert 'hx-post="/ui/changes/2/discard-items"' not in own
     assert 'data-dialog-open="discard-change-set-2-dialog"' not in own
@@ -626,6 +626,18 @@ def test_split_records_refusal_after_rollback(
     assert after[-1]["change_set_id"] == 1
 
 
+def test_an_overlapping_change_blocks_review_with_a_clear_message(world: ApiWorld) -> None:
+    root, second = Browser(world), Browser(world, "second")
+    root.take_over()
+    root.stage_quota(3)
+    second.stage_quota(7)
+    page = root.get("/ui/changes").text
+    assert "Review and apply stay blocked" in page and "wait until the other change set is completed" in page
+    refused = root.post("/ui/changes/1/prepare")
+    assert "cannot be reviewed or applied yet" in refused.text
+    assert "unresolved_conflicts" not in refused.text
+
+
 def test_a_stale_base_revision_is_explained_and_offers_the_update(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
@@ -633,10 +645,10 @@ def test_a_stale_base_revision_is_explained_and_offers_the_update(world: ApiWorl
     actor = _root(world)
     world.services.drift.adopt_actual_state(actor, world.services.drift.preview_baseline(actor).digest)
     page = browser.get("/ui/changes").text
-    assert "Out of date" in page and "Update to the latest state" in page
+    assert "Outdated revision" in page and "Update to the latest state" in page
     assert 'hx-post="/ui/changes/1/rebase"' in page
     assert browser.post("/ui/changes/1/rebase").status_code == HTTPStatus.OK
-    assert "Out of date" not in browser.get("/ui/changes").text
+    assert "Outdated revision" not in browser.get("/ui/changes").text
 
 
 def _backup_stack(tmp_path: Path) -> tuple[Database, BackupService]:

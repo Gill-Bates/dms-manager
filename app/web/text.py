@@ -117,6 +117,10 @@ ERROR_TEXT = {
     "alias_not_found": "The alias does not exist.",
     "alias_loop": "The alias would create a forwarding loop.",
     "regex_invalid": "The alias pattern is not a valid supported regular expression.",
+    "unresolved_conflicts": (
+        "These changes conflict with another change set or an outdated configuration, so they cannot be reviewed or "
+        "applied yet. Resolve the conflicts shown on the Changes page first."
+    ),
     "status_conflict": "The change set cannot be edited in its current state.",
     "change_set_not_found": "The change set does not exist.",
     "item_not_found": "The staged change does not exist in this change set.",

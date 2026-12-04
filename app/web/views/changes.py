@@ -29,6 +29,9 @@ from app.services.drift import TRIGGER_VIEW, DriftError, DriftItem
 from app.services.onboarding_activation import ActivationError
 from app.services.ports import PermissionDeniedError
 from app.services.staging import (
+    CONFLICT_DEPENDENCY,
+    CONFLICT_OVERLAP,
+    CONFLICT_STALE,
     STATUS_APPLYING,
     STATUS_AWAITING_EXTERNAL,
     STATUS_CONFLICTED,
@@ -165,14 +168,29 @@ def _descriptions(ctx: Ctx, sets: list[ChangeSetView]) -> dict[str, str]:
     return described
 
 
-def _conflict_text(conflict: ConflictView, creators: dict[int, str]) -> str:
-    other = creators.get(conflict.other_change_set_id or 0, "another administrator")
-    subject = subject_title(conflict.key) if conflict.key else "These changes"
-    if conflict.other_change_set_id is None:
-        return "The saved configuration changed after you staged these changes. Update them before applying."
-    if conflict.kind == "overlapping_key":
-        return f"{subject} is also staged by {other}."
-    return f"{subject} is related to a change staged by {other}."
+CONFLICT_KIND_LABEL = {
+    CONFLICT_OVERLAP: "Overlapping change",
+    CONFLICT_DEPENDENCY: "Shared dependency",
+    CONFLICT_STALE: "Outdated revision",
+}
+CONFLICT_BLOCKS = "This change cannot be applied until the conflict is resolved."
+CONFLICT_RESOLUTION = "Edit or remove the conflicting change, or wait until the other change set is completed."
+STALE_TEXT = "The saved configuration changed after you staged these changes. Update them before applying."
+
+
+def _conflict_text(conflict: ConflictView) -> str:
+    """The conflict in words: the other change set, the setting and how to resolve it; never a setting value."""
+    if conflict.other_change_set_id is None or conflict.key is None:
+        return STALE_TEXT
+    other = f"Change Set #{conflict.other_change_set_id}"
+    if conflict.other_creator:
+        other += f", also staged by {conflict.other_creator}"
+    if conflict.kind == CONFLICT_OVERLAP:
+        what = f"Both change sets modify the same setting. {CONFLICT_BLOCKS} {CONFLICT_RESOLUTION}"
+        return f"{other}. Setting: {subject_title(conflict.key)}. {what}"
+    related = subject_title(conflict.related_key) if conflict.related_key else "another setting"
+    what = f"It depends on {related}, which the other change set changes. {CONFLICT_BLOCKS} {CONFLICT_RESOLUTION}"
+    return f"{other}. Setting: {subject_title(conflict.key)}. {what}"
 
 
 def _hints(operation: Operation, keyed: dict[str, list[Hint]]) -> list[Hint]:
@@ -189,15 +207,14 @@ def _hints(operation: Operation, keyed: dict[str, list[Hint]]) -> list[Hint]:
     return [Hint(*CLASS_HINTS[name]) for name in classes] + hints
 
 
-def _cart_block(
-    ctx: Ctx, change_set: ChangeSetView, creators: dict[int, str], descriptions: dict[str, str]
-) -> dict[str, Any]:
+def _cart_block(ctx: Ctx, change_set: ChangeSetView, descriptions: dict[str, str]) -> dict[str, Any]:
     staging = ctx.services.staging
     conflicts = staging.conflicts(ctx.actor, change_set.id)
     keyed: dict[str, list[Hint]] = {}
     for conflict in conflicts:
         if conflict.key:
-            keyed.setdefault(conflict.key, []).append(Hint("failed", "Conflict", _conflict_text(conflict, creators)))
+            label = CONFLICT_KIND_LABEL.get(conflict.kind, "Conflict")
+            keyed.setdefault(conflict.key, []).append(Hint("failed", label, _conflict_text(conflict)))
     for dependency in staging.dependencies(ctx.actor, change_set.id):
         if not dependency.satisfied:
             keyed.setdefault(dependency.key, []).append(Hint("failed", "Dependency", dependency.reason))
@@ -210,8 +227,9 @@ def _cart_block(
         "change_set": change_set,
         "own": own,
         "rows": rows,
-        "conflicts": [_conflict_text(item, creators) for item in conflicts if not item.key],
-        "stale": any(item.kind == "stale_base_revision" for item in conflicts),
+        "conflicts": [_conflict_text(item) for item in conflicts if not item.key],
+        "blocked": bool(conflicts),
+        "stale": any(item.kind == CONFLICT_STALE for item in conflicts),
         "can_edit": own and ctx.access.stage and change_set.status in OPEN_STATUSES,
         "can_review": ctx.access.apply,
     }
@@ -262,12 +280,11 @@ def _cart_context(ctx: Ctx) -> dict[str, Any]:
     if not ctx.access.view:
         return {"blocks": [], "own_count": 0, "other_count": 0, "starting_point": None}
     everything = staging.list_change_sets(ctx.actor, (*OPEN_STATUSES, STATUS_AWAITING_EXTERNAL))
-    creators = {change_set.id: change_set.creator for change_set in everything}
     editable = sorted((c for c in everything if c.status in OPEN_STATUSES and c.items), key=lambda c: c.id)
     own = [c for c in editable if c.creator == ctx.actor.name]
     descriptions = _descriptions(ctx, editable)
     blocks = [
-        _cart_block(ctx, change_set, creators, descriptions)
+        _cart_block(ctx, change_set, descriptions)
         for change_set in (*own, *(c for c in editable if c.creator != ctx.actor.name))
     ]
     for index, block in enumerate(item for item in blocks if item["own"]):

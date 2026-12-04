@@ -412,7 +412,9 @@ def open_items(ctx: WebContext) -> dict[str, ChangeItemView]:
     if not ctx.access.view:
         return {}
     found: dict[str, ChangeItemView] = {}
-    for change_set in ctx.services.staging.list_change_sets(ctx.actor, OPEN_STATUSES):
+    # Conflicting changes are shown on the Changes page; here the viewer's own change wins, else the oldest set.
+    sets = ctx.services.staging.list_change_sets(ctx.actor, OPEN_STATUSES)
+    for change_set in sorted(sets, key=lambda c: (c.creator == ctx.actor.name, -c.id)):
         for item in change_set.items:
             found[item.logical_key] = item
     return found

@@ -57,7 +57,10 @@
       {% endfor %}
     {% endcall %}
     {% if block.conflicts %}
-    {{ ui.notice({"kind": "warning", "title": "Out of date", "text": block.conflicts|join(" ")}) }}
+    {{ ui.notice({"kind": "warning", "title": "Outdated revision", "text": block.conflicts|join(" ")}) }}
+    {% endif %}
+    {% if block.blocked and block.can_review %}
+    <p class="text-muted">Review and apply stay blocked while this change set has conflicts.</p>
     {% endif %}
     <div class="button-row">
       {% if block.can_review %}

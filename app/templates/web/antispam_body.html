@@ -24,7 +24,7 @@
 </section>
 {% endmacro %}
 <div id="view-body" class="view-body">
-  {{ ui.page_heading("Anti-Spam", "Rspamd statistics, settings, training and filter rules.") }}
+  {{ ui.page_heading("Anti-Spam", "Rspamd statistics, filtering and training.") }}
   {% if rspamd_state == "inactive" %}
   <section class="panel unsupported-panel" aria-labelledby="rspamd-off-title">
     <h2 id="rspamd-off-title">Anti-Spam {{ ui.status_badge("unavailable") }}</h2>
