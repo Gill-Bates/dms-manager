@@ -1,3 +1,9 @@
+#!/usr/bin/env python3
+#
+# tests/services/test_ip_enrichment.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 from __future__ import annotations
 
 import threading
@@ -7,6 +13,15 @@ import pytest
 from app.services.ip_enrichment import IpEnrichment
 
 
+class _UpdaterStartError(RuntimeError):
+    pass
+
+
+class _Updater:
+    def stop(self) -> None:
+        pass
+
+
 class _Databases:
     def __init__(self, *, start_fails: bool) -> None:
         self.start_fails = start_fails
@@ -14,10 +29,10 @@ class _Databases:
 
     def start_auto_update(self, **_: object) -> object:
         if self.start_fails:
-            raise RuntimeError("updater start failed")
-        return type("Updater", (), {"stop": lambda self: None})()
+            raise _UpdaterStartError
+        return _Updater()
 
-    def lookup(self, address: str) -> dict[str, object]:
+    def lookup(self, _address: str) -> dict[str, object]:
         return {"city": None, "country": None, "asn": None, "provider": None}
 
     def close(self) -> None:
@@ -38,7 +53,7 @@ def _service(databases: _Databases) -> IpEnrichment:
 def test_failing_updater_start_does_not_block_close() -> None:
     databases = _Databases(start_fails=True)
     service = _service(databases)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(_UpdaterStartError):
         service.lookup_many(["8.8.8.8"])
     closer = threading.Thread(target=service.close, daemon=True)
     closer.start()

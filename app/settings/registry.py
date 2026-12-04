@@ -422,23 +422,6 @@ SERVICE_DEFINITIONS: tuple[SettingDefinition, ...] = (
 )
 
 DEFINITIONS: tuple[SettingDefinition, ...] = (
-    _service("rspamd", "Rspamd spam filter", default=True),
-    _service("opendkim", "OpenDKIM signing", default=False),
-    _service("opendmarc", "OpenDMARC verification", default=False),
-    _service("policyd_spf", "SPF policy", default=False),
-    _service("amavis", "Amavis content filter", default=False),
-    _service("spamassassin", "SpamAssassin", default=False),
-    _service("postgrey", "Postgrey greylisting", default=False),
-    _service("clamav", "ClamAV virus scanner", default=False),
-    _service("fail2ban", "Fail2ban", default=False),
-    _service("imap", "IMAP access", default=True),
-    _service("pop3", "POP3 access", default=False),
-    _service("managesieve", "ManageSieve", default=False),
-    _service("fetchmail", "Fetchmail", default=False),
-    _service("getmail", "Getmail", default=False),
-)
-
-DEFINITIONS: tuple[SettingDefinition, ...] = (
     *SERVICE_DEFINITIONS,
     SettingDefinition(
         key="dkim.signing.engine",

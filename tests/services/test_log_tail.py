@@ -103,6 +103,20 @@ def test_secrets_are_masked_before_a_line_reaches_the_buffer(rig: Rig, line: str
     assert event.raw == mask_secrets(line)
 
 
+@pytest.mark.parametrize(
+    ("line", "masked"),
+    [
+        ("password='top secret' next", "password='[masked]' next"),
+        ('password="top secret" next', 'password="[masked]" next'),
+        (r"password='it\'s a secret' next", "password='[masked]' next"),
+        (r'password="say \"hi\" now" next', 'password="[masked]" next'),
+        ("password=hunter2 next", "password=[masked] next"),
+    ],
+)
+def test_quoted_secret_values_are_masked_completely(line: str, masked: str) -> None:
+    assert mask_secrets(line) == masked
+
+
 def test_filters_pass_over_other_events_without_refetching_them(rig: Rig) -> None:
     cursor = rig.service.cursor(rig.admin, "imap")
     rig.append(f"{STAMP} Login: user=<a@example.org>, method=PLAIN", "plain info line")

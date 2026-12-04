@@ -8,7 +8,7 @@
 # only; the gate may use Docker, the manager never does. Prints PASS/FAIL/NOT_RUN lines and writes a result file.
 # SS-01, SS-02 and SS-09 run against a plain DMS container. SS-03 to SS-08, SS-10 and SS-16 run against a throwaway
 # compose stack (copy of docker/docker-compose.yml) and drive the manager's Management_API; the gate tool, never
-# the manager, recreates the mail server. Needs the local manager image (GATE_MANAGER_IMAGE overrides its tag).
+# the manager, recreates the mail server. Needs the local manager image (GATE_MANAGER_IMAGE overrides its tag; GATE_EVIDENCE_CLASS labels the result files).
 # Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-10, SS-16); unselected checks are recorded not_run and the result file is rewritten, so the evidence run is the full set
 
 DEPENDENCIES=(docker uv timeout)
@@ -474,8 +474,10 @@ function check_ss16() {
     [[ "$postgrey_policy" -ge 1 ]] || ok=0
     detail+="postgrey policy service in the Postfix restrictions: ${postgrey_policy:-0}, rspamd $(mc exec -T mailserver supervisorctl status rspamd 2>/dev/null | awk '{print $2}'); "
     # A switch without a sound path is refused and writes nothing.
-    refused="$(api apply services.fail2ban.enabled=true; true)"
-    if [[ "$(field ready "$refused")" == true || "$(field status "$refused")" == succeeded || -e "$STACK/mailserver/managed/start/ENABLE_FAIL2BAN" ]]; then
+    # Only the manager's own refusal counts: a login failure, timeout or server error must not pass as a refusal.
+    refused="$(api apply services.fail2ban.enabled=true 2>&1; true)"
+    if [[ "$refused" != *unsupported_setting* || "$(field ready "$refused")" == true || "$(field status "$refused")" == succeeded ||
+        -e "$STACK/mailserver/managed/start/ENABLE_FAIL2BAN" ]]; then
         ok=0
     fi
     detail+="services.fail2ban.enabled refused: $(brief "$refused")"
@@ -536,11 +538,14 @@ for (message, mailbox), count in seen.items():
 PY
 }
 function write_results() {
-    uv run --no-sync python - "$OUTPUT" "$1" "$IMAGE" "${START_SETTINGS_GATE_OUTPUT:+custom}" "${RESULTS[@]}" <<'PY'
+    local manager="${GATE_MANAGER_IMAGE:-the release image of the Compose file}" class="${GATE_EVIDENCE_CLASS:-}"
+    [[ -n "$class" ]] || class="real DMS $1; manager: $manager"
+    uv run --no-sync python - "$OUTPUT" "$1" "$IMAGE" "${START_SETTINGS_GATE_OUTPUT:+custom}" "$manager" "$class" "${RESULTS[@]}" <<'PY'
 import datetime, json, pathlib, sys
-target, version, image, custom, *flat = sys.argv[1:]
+target, version, image, custom, manager, evidence, *flat = sys.argv[1:]
 checks = [{"id": flat[i], "status": flat[i + 1], "detail": flat[i + 2]} for i in range(0, len(flat), 3)]
 document = {"schema_version": 1, "dms_version": version, "image": image,
+            "manager_image": manager, "evidence_class": evidence,
             "finished_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"), "checks": checks}
 pathlib.Path(target).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 # The evaluated gate result carries the same document as its start_settings section (evaluate.py rewrites that file).

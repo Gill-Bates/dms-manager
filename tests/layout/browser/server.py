@@ -104,6 +104,8 @@ def apply_service_mode(adapter: SimulatedDmsAdapter, mode: str) -> None:
 PORT_ENV = "DMS_MANAGER_PORT"
 INVENTORY_READS = {"list-mailboxes", "list-aliases"}
 CONTROL_PORT_ENV = "DMS_MANAGER_E2E_CONTROL_PORT"
+GATED_OPERATION = "write-start-settings"
+GATE_TIMEOUT_SECONDS = 30
 
 
 def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
@@ -129,6 +131,15 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
             simulated=True,
         )
 
+    write_gate = threading.Event()
+    write_gate.set()
+
+    def gated_run_operation(call: OperationCall) -> OperationResult:
+        # The timeout frees the apply thread if a test dies before it releases the gate.
+        if call.operation == GATED_OPERATION:
+            write_gate.wait(GATE_TIMEOUT_SECONDS)
+        return readable_run_operation(call)
+
     def take_baseline() -> None:
         """Remember database and simulated adapter as they are now; the next reset returns to this state."""
         target = Path(snapshot_dir.name) / f"baseline-{next(snapshots)}.db"
@@ -141,6 +152,7 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
         baseline["capabilities"] = {item.capability: item.state for item in adapter.detect_capabilities()}
 
     def restore_baseline() -> None:
+        write_gate.set()
         prototype.services.database.replace_contents(baseline["database"])  # type: ignore[arg-type]
         adapter.state.__dict__.update(copy.deepcopy(baseline["state"]))  # type: ignore[arg-type]
         for capability, availability in baseline["capabilities"].items():  # type: ignore[attr-defined]
@@ -213,6 +225,14 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                     prototype.services.snapshot.reset()
                 prototype.services.drift.refresh_snapshot()
                 self._answer(HTTPStatus.OK, {"inventory": query["mode"]})
+            elif url.path == "/external/start-write" and query.get("mode") in {"hold", "release"}:
+                if query["mode"] == "hold":
+                    write_gate.clear()
+                    vars(adapter)["run_operation"] = gated_run_operation
+                else:
+                    write_gate.set()
+                    vars(adapter).pop("run_operation", None)
+                self._answer(HTTPStatus.OK, {"start_write": query["mode"]})
             elif url.path == "/external/audit" and {"actor", "action", "result", "at"} <= query.keys():
                 at = datetime.fromisoformat(query["at"])
                 AuditLog(prototype.services.database, clock=lambda: at).record(

@@ -89,6 +89,7 @@ class Row:
     can_reset: bool = False
     control_value: Any = ""
     range_hint: str = ""
+    options: list[tuple[str, str]] = field(default_factory=list)
 
 
 def display_label(key: str) -> str:
@@ -169,6 +170,7 @@ def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> R
         and (source in {"explicit_default", "user_override"} or states.desired.state is StateKind.KNOWN),
         control_value=_control_value(setting),
         range_hint=_range_hint(setting),
+        options=[(value, value) for value in setting.allowed_values or []],
     )
 
 

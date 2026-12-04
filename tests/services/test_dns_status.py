@@ -379,3 +379,31 @@ def test_a_published_spf_text_is_bounded_before_it_is_shown() -> None:
     overview = build_spf_overview("example.org", _spf_status(CheckStatus.DIVERGENT, long, "record too long"))
     assert overview.published is not None
     assert len(overview.published) == MAX_SHOWN_LENGTH + 1
+
+
+def test_the_refresher_never_exceeds_its_global_limit_of_concurrent_checks() -> None:
+    refresher = DnsRefresher(DnsStatusCache(), max_domains=16, max_running=2)
+    release = threading.Event()
+    started = threading.Semaphore(0)
+
+    def check() -> DnsReport:
+        started.release()
+        release.wait(5)
+        return _report()
+
+    try:
+        results = [refresher.request(f"d{i}.example.org", check) for i in range(5)]
+        assert results == [True, True, False, False, False]
+        assert started.acquire(timeout=5)
+        assert started.acquire(timeout=5)
+    finally:
+        release.set()
+
+
+def test_an_older_check_never_overwrites_a_newer_result() -> None:
+    cache = DnsStatusCache()
+    older = _report(spf=CheckStatus.MISSING)
+    newer = _report(spf=CheckStatus.CORRECT)
+    cache.store(newer, started_at=20.0)
+    cache.store(older, started_at=10.0)
+    assert cache.get("example.org").spf.status is CheckStatus.CORRECT

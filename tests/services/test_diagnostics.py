@@ -17,6 +17,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import base64
+
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -51,7 +53,12 @@ NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
 DOMAIN = "example.org"
 SPF = "v=spf1 mx -all"
 DMARC = "v=DMARC1; p=reject"
-KEY = "MIIBIjANBgkq" + "A" * 20
+KEY = (
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyUxYVVJUTZdnLKPPfpp6M0BdYs+/jLfNiuXqVGEaOszJdUjl5CTxnr0xKzsq"
+    "uOvXtw9mfxRmKh9tpt/Qf+F0sV+YuyBMFcYnxA5AZNxiEkIkxInWbK0Puh6sXcFTKmSjvHQNFpu1eOtAtAzlyQx5kbqNtKoxrdpErpKm"
+    "48rxK0ovN/Ilne6Wv7EgLydxj3IM7ljrXa3SmZSbjNUBZPUYo34ldO9qEbjHTh8vYsM6QTo8zsCEgbo8PsJWwQdR0n6jGqoca5w3+X3w"
+    "UPG5ZJRE4AwmPJ+bV8JXg+UyqypHuS0KzhMXfcx4vo+yUZCE16Bvg9yzvHBO45bBIoBHAdFB0QIDAQAB"
+)
 
 
 class StubResolver:
@@ -222,6 +229,21 @@ def test_split_dkim_key_with_whitespace_matches_the_expected_key():
     resolver = full_dns()
     resolver.txt_records[f"mail._domainkey.{DOMAIN}"] = [f"v=DKIM1; p={KEY[:10]} {KEY[10:]}"]
     assert by_record(check_dns(build(resolver)[0], EXPECTED))["DKIM"].status is CheckStatus.CORRECT
+
+
+@pytest.mark.parametrize(
+    "record",
+    ["v=DKIM1; p=AAAA", "v=DKIM1; k=ed25519; p=AAAA", "v=DKIM1; k=rsa; p=" + KEY[:-8] + "AAAA", "v=DKIM1; k=other; p=" + KEY],
+)
+def test_unusable_dkim_key_is_never_correct(record):
+    status, _, _, detail = evaluate_dkim(None, [record])
+    assert status is CheckStatus.DIVERGENT
+    assert detail == "malformed entry"
+
+
+def test_ed25519_dkim_key_is_correct():
+    key = base64.b64encode(bytes(range(32))).decode()
+    assert evaluate_dkim(None, [f"v=DKIM1; k=ed25519; p={key}"])[0] is CheckStatus.CORRECT
 
 
 def test_dkim_without_selector_cannot_be_queried():

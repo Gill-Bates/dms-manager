@@ -454,6 +454,7 @@ class StagingService:
             item = self._item_of(change_set_id, item_id)
             action.target = item["logical_key"]
             definition = self._definition(item["logical_key"], actor)
+            self._reject_restricted(definition)
             self._reject_direct_secret(definition)
             if item["kind"] == ChangeItemKind.RESET:
                 raise StagingError("reset_not_editable", "a reset has no value; discard it and stage a value instead")

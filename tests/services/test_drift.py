@@ -694,6 +694,38 @@ def test_a_blocked_dms_read_of_keep_drift_does_not_hold_the_write_transaction() 
     assert not keep.is_alive()
 
 
+def test_an_apply_that_ran_during_the_dms_read_makes_adopt_refuse_with_state_changed() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    digest = prepared.drift.preview_baseline(ADMIN).digest
+    adapter.gate = "list-mailboxes"
+    outcome: dict[str, str] = {}
+
+    def adopt() -> None:
+        try:
+            prepared.drift.adopt_actual_state(ADMIN, digest)
+        except DriftError as error:
+            outcome["code"] = error.code
+
+    thread = threading.Thread(target=adopt, daemon=True)
+    thread.start()
+    assert adapter.entered.wait(10)
+    change_set_id = prepared.database.execute(
+        "INSERT INTO change_sets (creator, created_at, updated_at, base_revision, status) "
+        "VALUES ('admin', 'x', 'x', NULL, 'failed')"
+    ).lastrowid
+    prepared.database.execute(
+        "INSERT INTO apply_runs (instance, change_set_id, kind, plan_id, confirmer, state, started_at, finished_at) "
+        "VALUES ('default', ?, 'apply', 'p', 'admin', 'finished', 'x', 'x')",
+        (change_set_id,),
+    )
+    adapter.release.set()
+    thread.join(10)
+
+    assert outcome == {"code": "state_changed"}
+
+
 def test_an_apply_through_the_engine_refuses_when_nothing_is_initialized_even_with_a_forged_confirmation(
     world: World,
 ) -> None:

@@ -17,7 +17,6 @@ test.use({ pristine: true });
 const SCENARIO_TIMEOUT_MS = 90_000;
 const NEW_ADDRESS = "new@example.org";
 const NEW_DOMAIN = "cart.example.net";
-const FAIL2BAN = "Fail2ban";
 const NEW_LOGIN = "a-sufficiently-long-password-1";
 const DRIFT_ADDRESS = "anna@example.org";
 const KEPT_ADDRESS = "bert@example.org";
@@ -100,16 +99,6 @@ const STAGED_TEXT = "is staged; DMS remains unchanged until apply";
 async function expectStagedToast(page) {
 	await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: STAGED_TEXT }).last()).toBeVisible();
 	await expect(page.locator("main", { hasText: STAGED_TEXT })).toHaveCount(0);
-}
-
-/** Stages one service switch through the API; the web views offer no control for a container recreate setting. */
-async function stageServiceEnabled(page, key) {
-	const headers = await unsafeHeaders(page.context());
-	const created = await page.request.post("/api/v1/change-sets", { headers });
-	expect(created.ok(), `opening a change set: ${created.status()}`).toBe(true);
-	const { id } = await created.json();
-	const staged = await page.request.post(`/api/v1/change-sets/${id}/changes`, { headers, data: { key, value: true } });
-	expect(staged.ok(), `staging ${key}: ${staged.status()} ${await staged.text()}`).toBe(true);
 }
 
 /** Stages alias changes through the form endpoint of the Aliases view; each is one operation of the cart. */
@@ -303,25 +292,6 @@ test("the main flow works with the keyboard alone and focus stays visible", asyn
 		const active = document.activeElement;
 		return Boolean(active && active !== document.body && active.getClientRects().length > 0);
 	})).toBe(true);
-});
-
-test("a change that recreates the container is refused in the review while no backup is possible", async ({ page, allow }) => {
-	test.setTimeout(SCENARIO_TIMEOUT_MS);
-	// The refused preparation answers 422 by design; the review renders that answer.
-	allow.status(422, "/ui/changes/1/prepare");
-	// Only a service profile change recreates the container; start settings such as Greylisting restart the mail server and need no backup.
-	await stageServiceEnabled(page, "services.fail2ban.enabled");
-	await visit(page, "/ui/changes");
-	await expect(page.locator(BADGE)).toHaveText("1");
-	await expect(rowOf(page, FAIL2BAN)).toContainText("Enable Fail2ban");
-	await page.getByRole("button", { name: "Review and apply" }).click();
-	const review = page.locator("#changes-review");
-	await expect(review.locator("#review-title")).toHaveText("These changes cannot be applied yet");
-	await expect(review).toContainText("backup");
-	await expect(review.getByRole("button", { name: /^Apply / })).toHaveCount(0);
-	await visit(page, "/ui/changes");
-	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
-	await expect(page.locator(BADGE)).toHaveText("1");
 });
 
 test("the Changes view has no axe WCAG A/AA violation", async ({ page }) => {

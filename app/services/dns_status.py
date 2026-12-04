@@ -47,6 +47,7 @@ class DnsDomainStatus:
     checked_at: float
     mx: DnsCheckItem | None = None
     dmarc: DnsCheckItem | None = None
+    started_at: float = 0.0
 
 
 def display_status(item: DnsCheckItem | None) -> str:
@@ -73,12 +74,18 @@ class DnsStatusCache:
         self._entries: OrderedDict[str, DnsDomainStatus] = OrderedDict()
         self._lock = threading.Lock()
 
-    def store(self, report: DnsReport) -> None:
+    def store(self, report: DnsReport, *, started_at: float | None = None) -> None:
+        """Keep the report unless a check that started later already stored its result for the domain."""
         by_record = {item.record: item for item in report.items}
+        now = time.monotonic()
+        started = now if started_at is None else started_at
         status = DnsDomainStatus(
-            by_record.get("SPF"), by_record.get("DKIM"), time.monotonic(), by_record.get("MX"), by_record.get("DMARC")
+            by_record.get("SPF"), by_record.get("DKIM"), now, by_record.get("MX"), by_record.get("DMARC"), started
         )
         with self._lock:
+            current = self._entries.get(report.domain)
+            if current is not None and current.started_at > started:
+                return
             self._entries[report.domain] = status
             self._entries.move_to_end(report.domain)
             while len(self._entries) > self._max:
@@ -128,22 +135,36 @@ def dns_verdict(status: DnsDomainStatus | None, mx_host: str = "") -> tuple[bool
 
 
 class DnsRefresher:
-    """Runs at most one lookup per domain in a daemon thread; a failed start is retried only after RETRY_SECONDS."""
+    """Runs one lookup per domain and at most ``max_running`` overall in daemon threads.
 
-    def __init__(self, cache: DnsStatusCache, *, retry_seconds: float = RETRY_SECONDS, max_domains: int = 16) -> None:
+    A failed start is retried only after RETRY_SECONDS.
+    """
+
+    def __init__(
+        self,
+        cache: DnsStatusCache,
+        *,
+        retry_seconds: float = RETRY_SECONDS,
+        max_domains: int = 16,
+        max_running: int = 4,
+    ) -> None:
         self._cache = cache
         self._retry = retry_seconds
         self._max = max_domains
         self._attempts: OrderedDict[str, float] = OrderedDict()
         self._running: set[str] = set()
+        self._slots = threading.BoundedSemaphore(max_running)
         self._lock = threading.Lock()
 
     def request(self, domain: str, check: Callable[[], DnsReport]) -> bool:
         """Start the lookup when none runs and none was tried lately; returns whether a thread was started."""
         now = time.monotonic()
+        if not self._slots.acquire(blocking=False):
+            return False
         with self._lock:
             tried = self._attempts.get(domain)
             if domain in self._running or (tried is not None and now - tried < self._retry):
+                self._slots.release()
                 return False
             self._running.add(domain)
             self._attempts[domain] = now
@@ -154,18 +175,21 @@ class DnsRefresher:
         except RuntimeError:
             with self._lock:
                 self._running.discard(domain)
+            self._slots.release()
             logger.warning("DNS refresh for %s could not start", domain, exc_info=True)
             return False
         return True
 
     def _run(self, domain: str, check: Callable[[], DnsReport]) -> None:
+        started = time.monotonic()
         try:
-            self._cache.store(check())
+            self._cache.store(check(), started_at=started)
         except Exception:
             logger.warning("DNS refresh for %s failed", domain, exc_info=True)
         finally:
             with self._lock:
                 self._running.discard(domain)
+            self._slots.release()
 
 
 DNS_REFRESHER = DnsRefresher(DNS_CACHE)

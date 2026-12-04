@@ -358,38 +358,43 @@ class OnboardingService:
         if assessment.problems:
             self._record(principal, "onboarding.tls", "rejected: invalid_input")
             raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the input is invalid", assessment.problems)
-        if data.mode is TlsMode.EXISTING:
-            self._take_over_certificate(principal, data)
+        install_error: StartWriteError | None = None
         with self._db.transaction():
             record = self._owned(principal, "onboarding.tls")
             self._require_between(record, principal, "onboarding.tls", OnboardingStep.TLS)
-            record = self._touch(
-                {
-                    **record,
-                    "step": OnboardingStep.PROFILE.value,
-                    "tls": {
-                        "mode": assessment.mode.value,
-                        "trust": assessment.trust.value,
-                        "production_ready": assessment.production_ready,
-                        "warnings": list(assessment.warnings),
-                        "fingerprint": assessment.fingerprint,
-                        "not_after": assessment.not_after.isoformat() if assessment.not_after else None,
-                    },
-                    "profile": None,
-                    "recovery": None,
-                }
-            )
-            self._record(principal, "onboarding.tls", "success")
-            return _progress(record)
+            if data.mode is TlsMode.EXISTING:
+                # The write transaction serializes the ownership check and the certificate write.
+                install_error = self._take_over_certificate(data)
+            if install_error is None:
+                record = self._touch(
+                    {
+                        **record,
+                        "step": OnboardingStep.PROFILE.value,
+                        "tls": {
+                            "mode": assessment.mode.value,
+                            "trust": assessment.trust.value,
+                            "production_ready": assessment.production_ready,
+                            "warnings": list(assessment.warnings),
+                            "fingerprint": assessment.fingerprint,
+                            "not_after": assessment.not_after.isoformat() if assessment.not_after else None,
+                        },
+                        "profile": None,
+                        "recovery": None,
+                    }
+                )
+                self._record(principal, "onboarding.tls", "success")
+                return _progress(record)
+        self._record(principal, "onboarding.tls", "rejected: install_failed")
+        problems = {"mode": f"the certificate could not be installed: {install_error}"}
+        raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the input is invalid", problems) from install_error
 
-    def _take_over_certificate(self, principal: Principal, data: TlsInput) -> None:
+    def _take_over_certificate(self, data: TlsInput) -> StartWriteError | None:
         """Write the validated pair into the TLS directory now; the database never holds the key."""
         try:
             install_certificate(self._tls_dir, data.certificate_pem, data.private_key_pem.get_secret_value())
         except StartWriteError as error:
-            self._record(principal, "onboarding.tls", "rejected: install_failed")
-            problems = {"mode": f"the certificate could not be installed: {error}"}
-            raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the input is invalid", problems) from error
+            return error
+        return None
 
     def submit_profile(self, principal: Principal) -> Progress:
         """Step 3: take over the secure minimal baseline; only a value the matrix proves unsupported refuses it."""

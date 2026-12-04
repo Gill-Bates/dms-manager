@@ -124,6 +124,7 @@ class _Observation:
 
     revision: int | None
     actual: ActualState
+    applies: tuple[int, tuple[int, ...]]
 
 
 class DriftError(Exception):
@@ -543,13 +544,18 @@ class DriftService:
     def _observe(self) -> _Observation:
         """Read DMS and refresh the snapshot; runs outside every write transaction."""
         latest = self._desired.latest()
+        applies = self._apply_marker()
         actual = self._read(latest)
         self._remember(actual)
-        return _Observation(_revision(latest), actual)
+        return _Observation(_revision(latest), actual, applies)
 
-    @staticmethod
-    def _require_current(observed: _Observation, latest: Record | None) -> None:
-        if observed.revision != _revision(latest):
+    def _apply_marker(self) -> tuple[int, tuple[int, ...]]:
+        """Newest apply run id and the running ones: a failed apply changes DMS without a new revision."""
+        row = self._db.query_one("SELECT COALESCE(MAX(id), 0) AS newest FROM apply_runs")
+        return int(row["newest"]) if row else 0, tuple(int(run["id"]) for run in self._runs.running())
+
+    def _require_current(self, observed: _Observation, latest: Record | None) -> None:
+        if observed.revision != _revision(latest) or observed.applies != self._apply_marker():
             raise DriftError("state_changed", "the desired state changed while DMS was read; check again")
 
     def _check(self, trigger: str, observed: _Observation | None = None) -> DriftReport:

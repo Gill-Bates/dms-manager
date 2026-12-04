@@ -12,19 +12,14 @@ validates itself: an expected record exists only when a staged key supplies it.
 
 from __future__ import annotations
 
-import base64
-import binascii
 from dataclasses import dataclass
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-
 from app.services.diagnostics import CheckStatus, DnsCheckItem
+from app.services.dkim_record import describe_key, public_key
 from app.services.dns_record_state import RecordState, bounded, lookup_failure, pending
 from app.services.dns_status import DnsDomainStatus
 
 DEFAULT_SELECTOR = "mail"
-_ED25519_KEY_BYTES = 32
 _CORRECT_WITHOUT_EXPECTED = (
     "A well-formed DKIM key is published. No independent expected record is known, so the key was not compared."
 )
@@ -77,36 +72,6 @@ def record_name(domain: str, selector: str) -> str:
     return f"{selector}._domainkey.{domain}"
 
 
-def _tags(record: str) -> dict[str, str]:
-    tags: dict[str, str] = {}
-    for part in record.split(";"):
-        key, separator, value = part.partition("=")
-        if separator:
-            tags.setdefault(key.strip().lower(), value.strip())
-    return tags
-
-
-def _public_key(record: str) -> str:
-    return "".join(_tags(record).get("p", "").split())
-
-
-def describe_key(record: str) -> tuple[str | None, int | None]:
-    """Key type and size of a published record; None where the key cannot be read."""
-    tags = _tags(record)
-    key_type = tags.get("k", "rsa").lower()
-    try:
-        raw = base64.b64decode("".join(tags.get("p", "").split()), validate=True)
-    except binascii.Error, ValueError:
-        return key_type, None
-    if key_type == "ed25519":
-        return key_type, _ED25519_KEY_BYTES * 8 if len(raw) == _ED25519_KEY_BYTES else None
-    try:
-        key = serialization.load_der_public_key(raw)
-    except ValueError:
-        return key_type, None
-    return key_type, key.key_size if isinstance(key, rsa.RSAPublicKey) else None
-
-
 def build_dkim_overview(target: DkimTarget, status: DnsDomainStatus | None, *, waiting: bool = False) -> DkimOverview:
     """Judge the cached DKIM lookup of the target selector; ``waiting`` says a lookup is still expected to arrive."""
     name = record_name(target.domain, target.selector)
@@ -133,7 +98,7 @@ def _judge(item: DnsCheckItem, name: str, base: dict[str, object]) -> DkimOvervi
             state = DkimState.CORRECT
             reason = _CORRECT_WITH_EXPECTED if expected else _CORRECT_WITHOUT_EXPECTED
             # The cached lookup may predate the staged key, so a staged key is compared here as well.
-            if expected and _public_key(item.actual or "") != _public_key(str(base["expected"])):
+            if expected and public_key(item.actual or "") != public_key(str(base["expected"])):
                 state, reason = DkimState.MISMATCH, _MISMATCH_WITH_EXPECTED
         case CheckStatus.DIVERGENT:
             key_type, bits = describe_key(item.actual or "")

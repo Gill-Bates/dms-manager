@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -26,7 +27,7 @@ from app.adapters.contract import (
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.v17.definitions import SERVICE_ENV
 from app.schemas.capabilities import Capability
-from app.services.dms_views import QUEUE_STALE_AFTER_SECONDS, DmsViewService
+from app.services.dms_views import QUEUE_STALE_AFTER_SECONDS, DmsViewService, QueueStatus
 from app.services.ports import Actor, PermissionDeniedError
 from tests.services.doubles import ADMIN, ScriptedPermissions
 
@@ -154,6 +155,41 @@ def test_the_adapter_is_asked_at_most_every_few_seconds(adapter: SimulatedDmsAda
     clock.advance(30)
     service.queue_status(ADMIN)
     assert adapter.executed.count("list-queue") == SECOND_READ
+
+
+class _BlockingQueueAdapter(SimulatedDmsAdapter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.block = False
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def _list_queue(self, params: NoParams) -> QueueReading:
+        if self.block:
+            self.entered.set()
+            self.release.wait(timeout=10)
+        return super()._list_queue(params)
+
+
+def test_a_slow_adapter_read_does_not_block_serving_the_stored_reading(clock: Clock) -> None:
+    adapter = _BlockingQueueAdapter()
+    service = _service(adapter, clock)
+    stored = service.queue_status(ADMIN)
+    clock.advance(30)
+    adapter.block = True
+    refresher = threading.Thread(target=service.queue_status, args=(ADMIN,))
+    refresher.start()
+    try:
+        assert adapter.entered.wait(timeout=10)
+        served: list[QueueStatus] = []
+        reader = threading.Thread(target=lambda: served.append(service.queue_status(ADMIN)))
+        reader.start()
+        reader.join(timeout=5)
+        assert not reader.is_alive()
+        assert served[0].state == stored.state
+    finally:
+        adapter.release.set()
+        refresher.join(timeout=10)
 
 
 def test_reading_needs_the_view_permission(adapter: SimulatedDmsAdapter, clock: Clock) -> None:

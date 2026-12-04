@@ -333,18 +333,19 @@ class ExportImportService:
     def _stage_unit(
         self, actor: Actor, change_set_id: int, unit: _Unit, changes: list[PlannedChange], rejected: dict[str, str]
     ) -> None:
-        """Stage the keys of one object together; one refusal takes back the keys already staged for it."""
-        staged: list[tuple[int, PlannedChange]] = []
-        for key, value, kind in unit.keys:
-            try:
-                item = self._staging.stage_change(actor, change_set_id, key, value)
-            except StagingError as error:
-                for item_id, _ in staged:
-                    self._staging.discard_change(actor, change_set_id, item_id)
-                rejected[key] = error.message
-                return
-            staged.append((item.id, PlannedChange(key=key, change=kind, value=value)))
-        changes.extend(change for _, change in staged)
+        """Stage the keys of one object in one transaction; a refusal takes back all of its keys."""
+        staged: list[PlannedChange] = []
+        failed_key = ""
+        try:
+            with self._staging.atomic_changes():
+                for key, value, kind in unit.keys:
+                    failed_key = key
+                    self._staging.stage_change(actor, change_set_id, key, value)
+                    staged.append(PlannedChange(key=key, change=kind, value=value))
+        except StagingError as error:
+            rejected[failed_key] = error.message
+            return
+        changes.extend(staged)
 
     def _staged_values(self, actor: Actor, change_set_id: int | None) -> dict[str, Any]:
         if change_set_id is None:

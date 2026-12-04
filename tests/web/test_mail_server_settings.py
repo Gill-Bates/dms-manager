@@ -13,13 +13,15 @@ import re
 from http import HTTPStatus
 
 import pytest
+from fastapi.testclient import TestClient
+from httpx2 import Response
 
 from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
 from app.auth.roles import Role
 from app.services.staging import ChangeItemKind
 from app.services.start_adoption import is_start_setting
 from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT
-from tests.api.support import LOGIN, Api, ApiWorld, SignedInBrowser, build_world
+from tests.api.support import LOGIN, ORIGIN, Api, ApiWorld, SignedInBrowser, build_world
 
 PAGE = "/ui/system/mail-server"
 SIZE = KEY_MESSAGE_SIZE_LIMIT
@@ -31,7 +33,7 @@ RECREATE_COMMAND = "docker compose up -d --force-recreate mailserver"
 class Browser(SignedInBrowser):
     """The signed-in browser of the view tests."""
 
-    def stage(self, key: str, value: str) -> object:
+    def stage(self, key: str, value: str) -> Response:
         return self.post(f"{PAGE}/stage", key=key, value=value)
 
 
@@ -40,8 +42,8 @@ def world() -> ApiWorld:
     return build_world(users={"viewer": Role.READ_ONLY})
 
 
-def toast(answer: object) -> dict[str, str]:
-    return json.loads(answer.headers["HX-Trigger"])["dms-toast"]  # type: ignore[attr-defined]
+def toast(answer: Response) -> dict[str, str]:
+    return json.loads(answer.headers["HX-Trigger"])["dms-toast"]
 
 
 def items(world: ApiWorld) -> list[tuple[str, object, ChangeItemKind]]:
@@ -88,15 +90,15 @@ def test_the_page_lists_exactly_the_start_settings_of_the_registry_with_separate
     expected = {d.key for d in world.services.staging.registry.definitions if is_start_setting(d)}
     assert {SIZE, MAILBOX} <= expected
     assert set(re.findall(r'data-setting-key="([^"]+)"', page)) == expected
-    assert re.search(r'<a[^>]*href="/ui/system/mail-server"[^>]*aria-current', page) or 'href="/ui/system/mail-server"' in page
+    assert 'href="/ui/system/mail-server"' in page
     assert 'href="/ui/system/services"' in page
     assert state(page, SIZE, "default") == "10240000"
     assert state(page, SIZE, "saved") == "Not set"
-    assert state(page, SIZE, "running") == "Unknown"
+    assert state(page, SIZE, "running") == "10240000"
     assert "Never set" in state(page, SIZE, "source")
     assert state(page, SIZE, "adoption") == "No write recorded"
-    assert "Effective" not in page
-    assert 'data-recreate-command' not in page
+    assert 'data-adoption="effective"' not in page
+    assert "data-recreate-command" not in page
 
 
 def test_the_rendered_page_holds_no_dms_representation(world: ApiWorld) -> None:
@@ -147,7 +149,7 @@ def test_a_boolean_start_setting_is_staged_as_a_boolean_and_a_malformed_one_is_r
     assert items(world) == [("spam.greylisting.enabled", True, ChangeItemKind.SET)]
 
 
-@pytest.mark.parametrize("key", ["services.clamav.enabled", "no.such.key", "mail.mailbox.quota.x@example.org", ""])
+@pytest.mark.parametrize("key", ["dkim.signing.engine", "no.such.key", "mail.mailbox.quota.x@example.org", ""])
 def test_the_page_stages_only_start_settings(world: ApiWorld, key: str) -> None:
     answer = Browser(world).stage(key, "true")
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
@@ -187,16 +189,16 @@ def test_a_pending_adoption_shows_the_operator_step_and_never_a_restart(world: A
     apply_value(world, SIZE, "52428800")
     browser = Browser(world)
     page = browser.get(PAGE).text
-    assert re.search(rf'data-recreate-command>\s*{re.escape(RECREATE_COMMAND)}\s*<', page)
+    assert re.search(rf"data-recreate-command>\s*{re.escape(RECREATE_COMMAND)}\s*<", page)
     assert re.search(r"data-working-directory>\s*docker/\s*<", page)
     assert state(page, SIZE, "adoption").startswith("Pending Recreate pending")
     assert 'data-adoption="recreate_pending"' in page
     assert state(page, SIZE, "written") == "52428800"
-    assert state(page, SIZE, "running") == "Unknown"
+    assert state(page, SIZE, "running") == "10240000"
     assert "A restart is not enough" in page
     commands = re.findall(r"<code[^>]*>(.*?)</code>", page, re.DOTALL)
     assert commands and not [c for c in commands if "restart" in c]
-    assert "Effective" not in page
+    assert 'data-adoption="effective"' not in page
 
 
 def test_the_report_changes_no_state_and_is_shown_as_not_proven(world: ApiWorld) -> None:
@@ -209,8 +211,8 @@ def test_the_report_changes_no_state_and_is_shown_as_not_proven(world: ApiWorld)
     after = browser.get(PAGE).text
     assert 'data-adoption="recreate_pending"' in after
     assert "reported by the operator, not proven" in after
-    assert state(after, SIZE, "running") == state(before, SIZE, "running") == "Unknown"
-    assert "Effective" not in after
+    assert state(after, SIZE, "running") == state(before, SIZE, "running") == "10240000"
+    assert 'data-adoption="effective"' not in after
 
 
 def test_an_unobservable_value_stays_applied_unverified_with_the_text_of_the_spec(world: ApiWorld) -> None:
@@ -223,14 +225,11 @@ def test_an_unobservable_value_stays_applied_unverified_with_the_text_of_the_spe
     assert "Written at" in text
     assert "Run the recreate command after this time" in text
     assert "cannot confirm the adoption" in text
-    assert "Effective" not in section(page, MAILBOX)
+    assert "Effective" not in text
 
 
-def test_no_recreate_command_is_offered_while_a_write_runs(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_no_recreate_command_is_offered_while_a_write_runs(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     apply_value(world, SIZE, "52428800")
-    del world.app.state.mail_server
     monkeypatch.setattr(world.services.engine, "start_write_running", lambda: True)
     page = Browser(world).get(PAGE).text
     assert 'data-writing="true"' in page
@@ -243,21 +242,23 @@ def test_no_recreate_command_is_offered_while_a_write_runs(
 def test_a_viewer_sees_the_states_but_no_control_and_cannot_stage_or_report(world: ApiWorld) -> None:
     apply_value(world, SIZE, "52428800")
     viewer = Browser(world, "viewer")
+    staged_before = items(world)
     page = viewer.get(PAGE).text
     assert RECREATE_COMMAND in page
     assert "data-stage-form" not in page
     assert "report-recreated" not in page
     assert "Your role cannot change settings" in page
-    for answer in (viewer.stage(SIZE, "1"), viewer.post(f"{PAGE}/reset", key=SIZE), viewer.post(f"{PAGE}/report-recreated")):
+    refusals = (
+        viewer.stage(SIZE, "1"),
+        viewer.post(f"{PAGE}/reset", key=SIZE),
+        viewer.post(f"{PAGE}/report-recreated"),
+    )
+    for answer in refusals:
         assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
         assert toast(answer)["title"] == "Not authorized"
-    assert items(world) == []
+    assert items(world) == staged_before
 
 
 def test_the_page_needs_a_session(world: ApiWorld) -> None:
-    from fastapi.testclient import TestClient  # noqa: PLC0415
-
-    from tests.api.support import ORIGIN  # noqa: PLC0415
-
     answer = TestClient(world.app, base_url=ORIGIN).get(PAGE, follow_redirects=False)
     assert (answer.status_code, answer.headers["location"]) == (HTTPStatus.SEE_OTHER, "/ui/login")

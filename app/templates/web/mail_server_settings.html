@@ -83,7 +83,7 @@
         {% if type == "boolean" %}
         {{ ui.binary_switch("Enable " ~ row.label, "value", checked=(row.control_value == true), id_prefix=dom, hint=row.range_hint or none) }}
         {% elif type == "enum" %}
-        {{ ui.select_field(row.label, "value", [(v, v) for v in row.setting.allowed_values], value=row.control_value, id_prefix=dom) }}
+        {{ ui.select_field(row.label, "value", row.options, value=row.control_value, id_prefix=dom) }}
         {% else %}
         {{ ui.field(row.label, "value", value=row.control_value, hint=row.range_hint or none, required=True, id_prefix=dom, autocomplete="off", spellcheck="false", **({"inputmode": "numeric", "pattern": "[0-9]+", "enterkeyhint": "done"} if type == "integer" else {})) }}
         {% endif %}
