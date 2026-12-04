@@ -148,7 +148,7 @@ def _check_target(name: str, info: os.stat_result) -> None:
         message = f"{name} is not a regular file"
         raise UnsafeTargetError(message)
     if "/" in name and info.st_mode & _FOREIGN_WRITE:
-        message = f"{name} is writable by group or others; set its mode to 0644"
+        message = f"{name} is writable by group or others; drop that write permission (e.g. mode 0644 or 0600)"
         raise UnsafeTargetError(message)
 
 
@@ -535,7 +535,7 @@ class ManagedVolume:
 
     def _swap_in(self, name: str, slot: _Slot, data: bytes, expected: str) -> None:
         """Write ``data`` through a temporary file in the target directory, compare-and-swap against ``expected``."""
-        temporary = self._write_temporary(slot, data)
+        temporary = self._write_temporary(slot, data, self._replacement_mode(slot, expected))
         try:
             self._commit(name, slot, temporary, expected)
         except BaseException:
@@ -591,13 +591,24 @@ class ManagedVolume:
             return False
         return True
 
-    def _write_temporary(self, slot: _Slot, content: bytes) -> str:
+    @staticmethod
+    def _replacement_mode(slot: _Slot, expected: str) -> int:
+        """New files get ``FILE_MODE``; a replaced file keeps its permission bits, never more than ``FILE_MODE``."""
+        if expected == ABSENT_HASH:
+            return FILE_MODE
+        try:
+            info = os.stat(slot.leaf, dir_fd=slot.directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return FILE_MODE
+        return stat.S_IMODE(info.st_mode) & FILE_MODE
+
+    def _write_temporary(self, slot: _Slot, content: bytes, mode: int) -> str:
         temporary = f".mgr-{secrets.token_hex(8)}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-        descriptor = os.open(temporary, flags, FILE_MODE, dir_fd=slot.directory)
+        descriptor = os.open(temporary, flags, mode, dir_fd=slot.directory)
         try:
             with os.fdopen(descriptor, "wb") as handle:
-                os.fchmod(handle.fileno(), FILE_MODE)
+                os.fchmod(handle.fileno(), mode)
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())

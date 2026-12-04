@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -130,3 +131,55 @@ def test_dkim_snapshot_tracks_only_the_current_first_hundred_domains() -> None:
     snapshot = store.current()
     assert ("read-dkim-status", "d000.org") not in snapshot.results
     assert ("read-dkim-status", "d100.org") in snapshot.results
+
+
+def test_failed_capability_reading_keeps_old_values_but_reports_them_stale() -> None:
+    adapter, store = FlakyAdapter(), ActualSnapshotStore()
+    snapshot_adapter = SnapshotAdapter(adapter, store)
+    call = OperationCall(operation="detect-capabilities", parameters={}, role=Role.READ_ONLY)
+    _refresh(store, adapter, START)
+    assert snapshot_adapter.stale_since(call) is None
+    adapter.detect_capabilities = lambda: (_ for _ in ()).throw(TimeoutError())  # type: ignore[method-assign]
+    _refresh(store, adapter, START + timedelta(minutes=1))
+    assert store.current().capabilities == ()
+    assert snapshot_adapter.stale_since(call) == START
+    adapter.detect_capabilities = lambda: []  # type: ignore[method-assign]
+    _refresh(store, adapter, START + timedelta(minutes=2))
+    assert snapshot_adapter.stale_since(call) is None
+
+
+class GatedAdapter(DomainAdapter):
+    def __init__(self) -> None:
+        super().__init__([])
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def run_operation(self, call: OperationCall) -> OperationResult:
+        self.entered.set()
+        assert self.release.wait(5)
+        return super().run_operation(call)
+
+
+def _slow_refresh(store: ActualSnapshotStore, adapter: GatedAdapter, at: datetime) -> threading.Thread:
+    thread = threading.Thread(target=_refresh, args=(store, adapter, at))
+    thread.start()
+    assert adapter.entered.wait(5)
+    return thread
+
+
+def test_an_older_refresh_finishing_later_does_not_overwrite_a_newer_one() -> None:
+    store, slow = ActualSnapshotStore(), GatedAdapter()
+    thread = _slow_refresh(store, slow, START)
+    _refresh(store, DomainAdapter([]), START + timedelta(minutes=1))
+    slow.release.set()
+    thread.join(5)
+    assert store.current().read_at == START + timedelta(minutes=1)
+
+
+def test_reset_invalidates_a_running_refresh() -> None:
+    store, slow = ActualSnapshotStore(), GatedAdapter()
+    thread = _slow_refresh(store, slow, START)
+    store.reset()
+    slow.release.set()
+    thread.join(5)
+    assert not store.ready

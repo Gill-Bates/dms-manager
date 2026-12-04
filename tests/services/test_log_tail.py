@@ -111,6 +111,12 @@ def test_secrets_are_masked_before_a_line_reaches_the_buffer(rig: Rig, line: str
         (r"password='it\'s a secret' next", "password='[masked]' next"),
         (r'password="say \"hi\" now" next', 'password="[masked]" next'),
         ("password=hunter2 next", "password=[masked] next"),
+        ("password='abc def", "password=[masked]"),
+        ('password="abc def', "password=[masked]"),
+        ("password='a b\" c", "password=[masked]"),
+        ("password=`a b` next", "password=`[masked]` next"),
+        ("password=`a b", "password=[masked]"),
+        ("dsn smtp://user:secret@host/x", "dsn smtp://user:[masked]@host/x"),
     ],
 )
 def test_quoted_secret_values_are_masked_completely(line: str, masked: str) -> None:

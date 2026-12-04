@@ -186,7 +186,7 @@ def test_a_slow_adapter_read_does_not_block_serving_the_stored_reading(clock: Cl
         reader.start()
         reader.join(timeout=5)
         assert not reader.is_alive()
-        assert served[0].state == stored.state
+        assert served[0] == stored
     finally:
         adapter.release.set()
         refresher.join(timeout=10)

@@ -21,9 +21,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from cryptography import x509
-
 from app.adapters.net_connect import IMAP4TLS
+from app.adapters.tls_trust import self_signed_anchor
 from app.startup import parse_port
 
 HOST_ENV = "DMS_MANAGER_DMS_HOST"
@@ -68,8 +67,8 @@ class ImapLoginConfig:
         """
         if self.ca_file is not None:
             return self.ca_file, self.tls_hostname or self.host
-        installed = None if self.tls_dir is None else self.tls_dir / CERTIFICATE_FILE
-        if installed is None or not _is_self_signed(installed):
+        installed = self_signed_anchor(None if self.tls_dir is None else self.tls_dir / CERTIFICATE_FILE)
+        if installed is None:
             return None, self.tls_hostname or self.host
         name = self.tls_hostname or self._wizard_hostname()
         return (installed, name) if name else None
@@ -82,14 +81,6 @@ class ImapLoginConfig:
         except OSError, ValueError:
             return ""
         return value if value.isascii() and not any(char.isspace() for char in value) else ""
-
-
-def _is_self_signed(path: Path) -> bool:
-    try:
-        leaf = x509.load_pem_x509_certificate(path.read_bytes())
-    except OSError, ValueError:
-        return False
-    return leaf.issuer == leaf.subject
 
 
 def config_from_environment(environ: Mapping[str, str]) -> ImapLoginConfig | None:

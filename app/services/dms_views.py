@@ -54,7 +54,11 @@ _SENSITIVE_KEY = (
     r"[\w.-]{0,40}"
     r"|pass|pwd"
 )
-_SECRET_PAIR = re.compile(rf"""(?i)\b({_SENSITIVE_KEY})(["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)""")
+_SECRET_PAIR = re.compile(
+    rf"""(?i)\b({_SENSITIVE_KEY})(["'`]?\s*[=:]\s*)"""
+    r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`|["'`].*|\S+)"""
+)
+_URL_CREDENTIALS = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{0,20}://[^\s/:@]{1,64}:)[^\s/@]{1,256}@")
 _CRYPT_HASH = re.compile(r"\$[0-9A-Za-z_-]+\$[^\s]+")
 _AUTH_PAYLOAD = re.compile(
     r"(?i)\b(AUTH\s+(?:PLAIN|LOGIN)\s+|Authorization:\s*(?:Bearer|Basic|Token|Digest|Negotiate|NTLM)\s+)\S+"
@@ -140,12 +144,14 @@ class LogPage:
 def mask_secrets(line: str) -> str:
     """Remove passwords, hashes and authentication payloads from a log line (Requirement 21.5)."""
     masked = _SECRET_PAIR.sub(lambda match: f"{match.group(1)}{match.group(2)}{_masked_value(match.group(3))}", line)
+    masked = _URL_CREDENTIALS.sub(lambda match: f"{match.group(1)}{_MASK}@", masked)
     masked = _AUTH_PAYLOAD.sub(lambda match: f"{match.group(1)}{_MASK}", masked)
     return _CRYPT_HASH.sub(_MASK, masked)
 
 
 def _masked_value(value: str) -> str:
-    quote = value[0] if len(value) > 1 and value[0] in "\"'" and value[-1] == value[0] else ""
+    # A closed quote keeps its quotes; an unterminated one hides everything to the end of the line.
+    quote = value[0] if len(value) > 1 and value[0] in "\"'`" and value[-1] == value[0] else ""
     return f"{quote}{_MASK}{quote}"
 
 
@@ -254,7 +260,7 @@ class DmsViewService:
             fresh = known and self._queue_is_fresh(now)
         if not fresh:
             # Without any stored reading the caller has to wait; otherwise it serves the stored one.
-            self._refresh_queue(self._adapter_role(actor), now, wait=not known)
+            self._refresh_queue(self._adapter_role(actor), wait=not known)
         with self._queue_lock:
             reading, last_good = self._queue_reading, self._queue_last_good
         return self._queue_status(reading or _queue_reading(QueueReadingState.UNKNOWN), last_good, now)
@@ -262,7 +268,7 @@ class DmsViewService:
     def _queue_is_fresh(self, now: datetime) -> bool:
         return self._queue_read_at is not None and (now - self._queue_read_at).total_seconds() < _QUEUE_CACHE_SECONDS
 
-    def _refresh_queue(self, role: Role, now: datetime, *, wait: bool, force: bool = False) -> tuple[Any, ...] | None:
+    def _refresh_queue(self, role: Role, *, wait: bool, force: bool = False) -> tuple[Any, ...] | None:
         """Read the adapter outside the cache lock; refreshes are serialized so an older read cannot win.
 
         Returns the fingerprint served before this refresh.
@@ -270,6 +276,7 @@ class DmsViewService:
         if not self._queue_refresh_lock.acquire(blocking=wait):
             return None
         try:
+            now = self._clock()
             if not force:
                 with self._queue_lock:
                     if self._queue_reading is not None and self._queue_is_fresh(now):
@@ -298,8 +305,7 @@ class DmsViewService:
         The first call only takes the baseline. It refreshes the cached queue reading, so the request path
         reuses it instead of asking DMS again.
         """
-        now = self._clock()
-        previous_queue = self._refresh_queue(Role.READ_ONLY, now, wait=True, force=True)
+        previous_queue = self._refresh_queue(Role.READ_ONLY, wait=True, force=True)
         with self._queue_lock:
             queue = self._queue_seen
         services = self._service_fingerprint()

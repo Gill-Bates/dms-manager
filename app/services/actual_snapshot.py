@@ -42,6 +42,7 @@ MAX_DKIM_DOMAINS = 100
 # read-service-status is not held here: the snapshot ages up to a drift round, a probe result must stay current.
 _LISTS = ("list-domains", "list-mailboxes", "list-aliases")
 _DKIM = "read-dkim-status"
+_CAPABILITIES = "detect-capabilities"
 
 type ResultKey = tuple[str, str]
 
@@ -71,6 +72,10 @@ class ActualSnapshotStore:
 
     _snapshot: Snapshot | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    # Refreshes run unlocked; a start ticket and a reset generation keep a slow, older one from overwriting newer data.
+    _tickets: int = 0
+    _published_ticket: int = 0
+    _generation: int = 0
 
     def current(self) -> Snapshot | None:
         with self._lock:
@@ -80,6 +85,7 @@ class ActualSnapshotStore:
         """Forget the snapshot, as after a restart: lists show the loading state until the next reading."""
         with self._lock:
             self._snapshot = None
+            self._generation += 1
 
     @property
     def ready(self) -> bool:
@@ -93,7 +99,10 @@ class ActualSnapshotStore:
     def refresh(self, adapter: DmsAdapter, state: ActualState, clock: Callable[[], datetime] = utc_now) -> Snapshot:
         """Read the listings and capabilities from ``adapter`` and publish them together with ``state``."""
         started = time.monotonic()
-        previous = self.current()
+        with self._lock:
+            previous = self._snapshot
+            self._tickets += 1
+            ticket, generation = self._tickets, self._generation
         results = {} if previous is None else dict(previous.results)
         reads = {} if previous is None else dict(previous.reads)
         attempted_at = clock()
@@ -110,10 +119,18 @@ class ActualSnapshotStore:
                     reads.pop(key, None)
         for name in names:
             self._keep_good(results, reads, (_DKIM, name), _call(adapter, _DKIM, {"domain": name}), attempted_at)
-        capabilities = _capabilities(adapter, None if previous is None else previous.capabilities)
+        capabilities, capabilities_ok = _capabilities(adapter, None if previous is None else previous.capabilities)
+        capability_key = (_CAPABILITIES, "")
+        last_ok = reads[capability_key].last_success_at if capability_key in reads else None
+        reads[capability_key] = ReadState(attempted_at if capabilities_ok else last_ok, capabilities_ok)
         snapshot = Snapshot(attempted_at, state, results, capabilities, reads)
         with self._lock:
-            self._snapshot = snapshot
+            publish = generation == self._generation and ticket > self._published_ticket
+            if publish:
+                self._snapshot = snapshot
+                self._published_ticket = ticket
+        if not publish:
+            logger.debug("snapshot refresh discarded: a newer refresh or a reset came first")
         if logger.isEnabledFor(logging.DEBUG):
             failed = sorted(
                 f"{name}:{arg}" if arg else name for (name, arg), read in reads.items() if not read.latest_ok
@@ -165,22 +182,24 @@ def _call(adapter: DmsAdapter, name: str, parameters: dict[str, Any]) -> Operati
 
 def _capabilities(
     adapter: DmsAdapter, previous: tuple[CapabilityObservation, ...] | None
-) -> tuple[CapabilityObservation, ...] | None:
+) -> tuple[tuple[CapabilityObservation, ...] | None, bool]:
+    """The observations and whether this reading succeeded; after a failure the previous ones are returned."""
     try:
         observed = tuple(adapter.detect_capabilities())
     except Exception:
         verdict = flaky_log.verdict("snapshot-read:capabilities")
         logger.log(verdict.level, "background reading of the capabilities failed%s", verdict.suffix, exc_info=True)
-        return previous
+        return previous, False
     flaky_log.success("snapshot-read:capabilities", "background reading of the capabilities")
-    return observed
+    return observed, True
 
 
 class SnapshotAdapter:
-    """The adapter of the request path: answers reads from the snapshot, never from DMS.
+    """The adapter of the request path: serves selected read operations from the background snapshot.
 
-    Operations the snapshot does not hold (queue, logs, spam statistics, operational actions) go to the real
-    adapter, so only the pages that show them still depend on DMS.
+    Other operations (queue, logs, spam statistics, operational actions) and version detection are delegated to
+    the real adapter. After a failed reading the capabilities are the last good ones; ``stale_since`` of the
+    ``detect-capabilities`` operation tells when they were last read.
     """
 
     def __init__(self, real: DmsAdapter, store: ActualSnapshotStore) -> None:
@@ -222,7 +241,7 @@ class SnapshotAdapter:
 
     def stale_since(self, call: OperationCall) -> datetime | None:
         """Time of the last good reading when the latest attempt failed and old data is served; else None."""
-        key = self._key(call)
+        key = (_CAPABILITIES, "") if call.operation == _CAPABILITIES else self._key(call)
         snapshot = self._store.current()
         state = None if key is None or snapshot is None else snapshot.reads.get(key)
         if state is None or state.latest_ok or state.last_success_at is None:

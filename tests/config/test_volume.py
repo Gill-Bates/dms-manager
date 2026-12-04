@@ -11,6 +11,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -291,6 +292,22 @@ def test_a_start_file_is_written_below_an_existing_directory_and_the_directory_i
     assert volume.read_optional(START) == "1"
     assert [p.name for p in directory.iterdir()] == ["RSPAMD_LEARN"]
     assert START not in volume.files
+
+
+@pytest.mark.parametrize(("before", "after"), [(0o600, 0o600), (0o640, 0o640), (0o644, 0o644), (0o400, 0o400)])
+def test_an_atomic_replace_keeps_a_restrictive_mode_and_a_new_file_is_0644(
+    tmp_path: Path, before: int, after: int
+) -> None:
+    _start_dir(tmp_path)
+    target = tmp_path / START
+    target.write_text("old")
+    target.chmod(before)
+    volume = _start_volume(tmp_path)
+    volume.update(START, lambda _text: "new")
+    assert target.read_text() == "new"
+    assert stat.S_IMODE(target.stat().st_mode) == after
+    volume.update(NAME, lambda _text: "x\n")
+    assert stat.S_IMODE((tmp_path / NAME).stat().st_mode) == volume_module.FILE_MODE
 
 
 @pytest.mark.parametrize(

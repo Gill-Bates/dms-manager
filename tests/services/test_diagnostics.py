@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import base64
 import socket
 import ssl
 import threading
@@ -16,8 +17,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
-import base64
 
 import pytest
 from cryptography import x509
@@ -233,7 +232,12 @@ def test_split_dkim_key_with_whitespace_matches_the_expected_key():
 
 @pytest.mark.parametrize(
     "record",
-    ["v=DKIM1; p=AAAA", "v=DKIM1; k=ed25519; p=AAAA", "v=DKIM1; k=rsa; p=" + KEY[:-8] + "AAAA", "v=DKIM1; k=other; p=" + KEY],
+    [
+        "v=DKIM1; p=AAAA",
+        "v=DKIM1; k=ed25519; p=AAAA",
+        "v=DKIM1; k=rsa; p=" + KEY[:-8] + "AAAA",
+        "v=DKIM1; k=other; p=" + KEY,
+    ],
 )
 def test_unusable_dkim_key_is_never_correct(record):
     status, _, _, detail = evaluate_dkim(None, [record])

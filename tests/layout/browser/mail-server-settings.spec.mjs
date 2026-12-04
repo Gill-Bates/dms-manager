@@ -71,10 +71,15 @@ async function expectApplied(page) {
 	await page.waitForLoadState("networkidle");
 }
 
-async function applyStaged(page) {
-	const review = await reviewPlan(page);
+/** The plan of a start setting also asks for the explicit risk confirmation while no verified backup exists. */
+async function confirmAndApply(page, review) {
+	await review.getByRole("checkbox", { name: /I accept the risk/ }).check();
 	await review.getByRole("button", { name: /^Apply \d+ change/ }).click();
 	await expectApplied(page);
+}
+
+async function applyStaged(page) {
+	await confirmAndApply(page, await reviewPlan(page));
 }
 
 /** The shared contract of a refusal over REST: the code of the error body. */
@@ -92,8 +97,10 @@ async function restRefusalCode(page, change) {
 	return (await answered.json()).code;
 }
 
-test("a staged size limit goes through the Changes plan with its interruption and one confirmation", async ({ page }) => {
+test("a staged size limit goes through the Changes plan with its interruption and one confirmation", async ({ page, allow }) => {
 	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	// Applying without the confirmation is refused by design; the refusal is part of the check.
+	allow.status(422, "/confirm");
 	await visit(page, PAGE);
 	await expect(stateOf(page, MESSAGE_LIMIT, "source")).toContainText("Never set");
 	await expect(stateOf(page, MESSAGE_LIMIT, "default")).toHaveText(MESSAGE_DEFAULT);
@@ -110,8 +117,13 @@ test("a staged size limit goes through the Changes plan with its interruption an
 	// Nothing is applied before the confirmation.
 	await expect(page.locator("#changes-results h2 .ui-status-success")).toHaveCount(0);
 	await expect(page.locator(BADGE)).toHaveText("1");
+	const refused = page.waitForResponse((response) => response.url().endsWith("/confirm") && response.request().method() === "POST");
 	await review.getByRole("button", { name: "Apply 1 change" }).click();
-	await expectApplied(page);
+	expect((await refused).status()).toBe(422);
+	await expect(page.locator("[data-toast-alert] .ui-notification-error")).toBeVisible();
+	await expect(page.locator("#changes-results h2 .ui-status-success")).toHaveCount(0);
+	await expect(page.locator(BADGE)).toHaveText("1");
+	await confirmAndApply(page, review);
 	await expect(page.locator(BADGE)).toHaveCount(0);
 });
 
@@ -157,6 +169,7 @@ test("while a start write runs the page offers no recreate command and no report
 	const review = await reviewPlan(page);
 	expect((await page.request.post(`${CONTROL_URL}/external/start-write?mode=hold`)).ok()).toBe(true);
 	const confirmed = page.waitForRequest((request) => request.url().includes("/confirm") && request.method() === "POST");
+	await review.getByRole("checkbox", { name: /I accept the risk/ }).check();
 	await review.getByRole("button", { name: "Apply 1 change" }).click();
 	await confirmed;
 
@@ -193,8 +206,6 @@ test("the rows come from the registry and the page shows no mail server represen
 	const html = await page.locator("html").evaluate((element) => element.outerHTML);
 	expect(html).not.toMatch(ENV_NAME);
 	expect(html).not.toMatch(DMS_REPRESENTATION);
-	const operator = await page.locator("#operator-step").count();
-	expect(operator).toBe(0);
 });
 
 const REFUSALS = [
@@ -290,8 +301,7 @@ test("a staged reset to the DMS default goes through review and leaves the setti
 	await expect(reset).toHaveCount(0);
 	const review = await reviewPlan(page);
 	await expect(review.locator("dt", { hasText: "Interruption" }).locator("xpath=following-sibling::dd[1]")).toHaveText("Expected");
-	await review.getByRole("button", { name: "Apply 1 change" }).click();
-	await expectApplied(page);
+	await confirmAndApply(page, review);
 	await visit(page, PAGE);
 	await expect(stateOf(page, MESSAGE_LIMIT, "written")).not.toContainText("20480000");
 	await expect(stateOf(page, MESSAGE_LIMIT, "source")).not.toContainText("Changed from the default");

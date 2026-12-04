@@ -19,6 +19,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from app.adapters import imap_quota
 from app.adapters.imap_quota import (
@@ -539,6 +543,40 @@ def test_an_unreadable_trust_anchor_fails_closed(tmp_path: Path, server_factory)
     snapshot = make_reader(server, master_file, list(server.quotas)).read()
     assert (snapshot.available, snapshot.reason) == (False, imap_quota.REASON_TLS)
     assert "LOGIN" not in server.verbs
+
+
+def test_only_a_self_signed_installed_certificate_replaces_the_system_trust_store(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cafiles: list[object] = []
+    create = ssl.create_default_context
+
+    def record(*args: object, **kwargs: object) -> ssl.SSLContext:
+        cafiles.append(kwargs.get("cafile"))
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(imap_quota.ssl, "create_default_context", record)
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    ca_issued = tmp_path / "ca-issued"
+    make_reader(server, write_credential(tmp_path / "s", pki[0]), list(server.quotas)).read()
+    make_reader(server, write_credential(ca_issued, _ca_issued_chain()), list(server.quotas)).read()
+    assert cafiles == [str(tmp_path / "s" / "fullchain.pem"), None]
+
+
+def _ca_issued_chain() -> bytes:
+    ca_key, leaf_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    now = datetime.now(UTC)
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, HOSTNAME)]))
+        .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")]))
+        .public_key(leaf_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=1))
+        .sign(ca_key, hashes.SHA256())
+    )
+    return leaf.public_bytes(serialization.Encoding.PEM)
 
 
 def test_certificate_and_hostname_verification_are_mandatory(

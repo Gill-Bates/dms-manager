@@ -29,6 +29,7 @@ from app.adapters.base import DmsAdapter, OperationCall
 from app.adapters.contract import OperationStatus, Role
 from app.adapters.imap_login import DEFAULT_PORT
 from app.adapters.net_connect import create_connection
+from app.adapters.tls_trust import self_signed_anchor
 from app.adapters.version_declaration import HOST_ENV
 from app.logging_throttle import EscalatingLog
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
@@ -95,7 +96,7 @@ class ImapQuotaConfig:
 
     @property
     def ca_file(self) -> Path | None:
-        """The certificate chain the wizard installed in the TLS mount; the only trust anchor besides public CAs."""
+        """The certificate file the wizard installed in the TLS mount; a trust anchor only when self-signed."""
         return None if self.tls_dir is None else self.tls_dir / TRUST_ANCHOR_FILE
 
     def certificate_hostname(self) -> str:
@@ -310,9 +311,9 @@ class ImapQuotaUsageReader:
             return _unavailable(now, REASON_TLS)
 
     def _tls_context(self) -> ssl.SSLContext:
-        """Certificate and host name verification stay on; the installed chain replaces the public CAs when present."""
-        anchor = self._config.ca_file
-        context = ssl.create_default_context(cafile=str(anchor) if anchor is not None and anchor.is_file() else None)
+        """Verification and host name checks stay on; only a self-signed installed certificate replaces system CAs."""
+        anchor = self_signed_anchor(self._config.ca_file)
+        context = ssl.create_default_context(cafile=None if anchor is None else str(anchor))
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         return context
 
