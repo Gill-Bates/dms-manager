@@ -19,10 +19,11 @@ from fastapi.testclient import TestClient
 from app.adapters.base import Availability
 from app.auth.roles import Role
 from app.db.sqlite.repositories import DriftRepository
+from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
 from app.schemas.capabilities import Capability
 from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
 from app.services.readiness import assess
-from app.services.tiles import LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILES, Placement, TileKind
+from app.services.tiles import HERO_IDS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILES, Placement, TileKind, default_layout
 from app.web import arrangement
 from app.web.support import MAX_FORM_FIELDS, TEMPLATES
 from tests.api.support import ORIGIN, ApiWorld, build_world
@@ -151,14 +152,84 @@ def test_widget_editor_is_integrated_and_offers_only_add_and_remove(world: ApiWo
     form = html[html.index('id="arrange-form"') :]
     assert '<dialog class="ui-modal dashboard-widgets ui-modal-compact" id="dashboard-widgets"' in html
     assert "data-dashboard-pointer-hint hidden" in html
-    assert 'id="visible-mailboxes"' not in form
-    for tile_id in OPTIONAL_TILE_IDS:
+    for tile_id in (*HERO_IDS, *OPTIONAL_TILE_IDS):
         assert f'id="visible-{tile_id}"' in form
     for removed in ("Layout controls", "data-arrange-width", "data-arrange-height", "data-arrange-move"):
         assert removed not in form
     assert "Done" in html
     assert "Reset layout" in html
     assert f'data-layout-version="{LAYOUT_VERSION}"' in form
+
+
+def _save_layout(browser: Browser, layout: list[dict]) -> None:
+    answer = browser.client.put(
+        "/api/v1/me/dashboard-layout",
+        json={"version": LAYOUT_VERSION, "layout": layout},
+        headers={"Origin": ORIGIN, CSRF_HEADER: browser.client.cookies.get(CSRF_COOKIE, "")},
+    )
+    assert answer.status_code == HTTPStatus.OK
+
+
+def _hero_layout(**changes: dict) -> list[dict]:
+    layout = [dataclasses.asdict(item) for item in default_layout()]
+    for entry in layout:
+        entry.update(changes.get(entry["id"], {}))
+    return layout
+
+
+def test_the_hero_cards_are_listed_first_in_the_widget_editor_with_their_titles(world: ApiWorld) -> None:
+    html = Browser(world).get("/ui/dashboard").text
+    form = html[html.index('id="arrange-form"') :]
+    rows = re.findall(r'data-arrange-row="([^"]+)"', form)
+    assert rows[:4] == list(HERO_IDS)
+    assert re.findall(r'aria-label="Remove widget: ([^"]+)"', form)[:4] == [
+        "System status",
+        "Mail flow",
+        "Open issues",
+        "Mailboxes",
+    ]
+    assert 'aria-label="Move earlier: Mail flow"' in form
+    assert 'aria-label="Move later: Mail flow"' in form
+
+
+def test_a_saved_hero_order_and_visibility_shape_the_overview_and_its_fragment(world: ApiWorld) -> None:
+    browser = Browser(world)
+    _save_layout(
+        browser,
+        _hero_layout(
+            **{"mailboxes": {"x": 0}, "system": {"x": 3}, "mail-flow": {"x": 9, "hidden": True}},
+        ),
+    )
+    for html in (
+        _overview_html(browser.get("/ui/dashboard").text),
+        browser.get("/ui/dashboard/overview", **{"HX-Request": "true"}).text,
+    ):
+        assert re.findall(r'data-card="([^"]+)"', html) == ["mailboxes", "system", "open-issues", "mail-flow"]
+        assert not re.search(r'<section class="overview-cards"[^>]*\shidden', html)
+        assert re.findall(r'<article[^>]*data-card="([^"]+)"[^>]*\shidden', html) == ["mail-flow"]
+
+
+def test_hiding_all_hero_cards_leaves_a_hidden_row_and_a_working_page(world: ApiWorld) -> None:
+    browser = Browser(world)
+    _save_layout(browser, _hero_layout(**{hero_id: {"hidden": True} for hero_id in HERO_IDS}))
+    answer = browser.get("/ui/dashboard")
+    assert answer.status_code == HTTPStatus.OK
+    assert re.search(r'<section class="overview-cards"[^>]*\shidden>', answer.text)
+    assert answer.text.count('id="visible-system"') == 1
+    assert "Add widget: System status" in answer.text
+    assert browser.get("/ui/dashboard/overview", **{"HX-Request": "true"}).status_code == HTTPStatus.OK
+
+
+def test_an_unknown_hero_id_is_refused_by_the_layout_api(world: ApiWorld) -> None:
+    browser = Browser(world)
+    layout = _hero_layout()
+    layout[0]["id"] = "hero-x"
+    answer = browser.client.put(
+        "/api/v1/me/dashboard-layout",
+        json={"version": LAYOUT_VERSION, "layout": layout},
+        headers={"Origin": ORIGIN, CSRF_HEADER: browser.client.cookies.get(CSRF_COOKIE, "")},
+    )
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
 
 def test_ordered_keeps_a_hidden_tile_before_the_tile_that_took_its_slot() -> None:

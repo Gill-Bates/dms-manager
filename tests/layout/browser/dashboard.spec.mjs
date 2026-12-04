@@ -572,7 +572,7 @@ test.describe("Edit dashboard", () => {
 		await page.locator("[data-dashboard-widgets]").click();
 		await expect(page.locator("#dashboard-widgets")).toBeVisible();
 	}
-	test("keeps header and core cards fixed and offers the three optional tiles, hidden by default", async ({ page }) => {
+	test("offers the four hero cards, shown, and the three optional tiles, hidden by default", async ({ page }) => {
 		await resetLayout(page);
 		await page.goto("/ui/dashboard");
 		await page.locator("[data-dashboard-edit]").click();
@@ -580,7 +580,10 @@ test.describe("Edit dashboard", () => {
 		await expect(page.locator("#dashboard-overview [data-dashboard-drag-handle], #dashboard-overview .ui-resizable-se")).toHaveCount(0);
 		await expect(page.locator("[data-tile-slot]:visible")).toHaveCount(0);
 		await page.locator("[data-dashboard-widgets]").click();
-		await expect(page.locator("[data-arrange-row]")).toHaveCount(OPTIONAL.length);
+		await expect(page.locator("[data-arrange-row]")).toHaveCount(CARDS.length + OPTIONAL.length);
+		for (const id of CARDS) {
+			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("aria-pressed", "true");
+		}
 		for (const id of OPTIONAL) {
 			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("aria-pressed", "false");
 		}
@@ -600,13 +603,40 @@ test.describe("Edit dashboard", () => {
 		await expect.poll(async () => (await storedLayout(page)).is_default).toBe(false);
 		const stored = (await storedLayout(page)).layout;
 		expect(stored.find((entry) => entry.id === "traffic-24h").hidden).toBe(false);
-		for (const id of ["mailboxes", "queue", "dms-status", "pending-changes", "drift"]) {
+		for (const id of ["queue", "dms-status", "pending-changes", "drift"]) {
 			expect(stored.find((entry) => entry.id === id).hidden, id).toBe(true);
 		}
 		await page.reload();
 		await expect(page.locator('[data-tile-slot="traffic-24h"]')).toBeVisible();
 		await expect(page.locator('[data-tile-slot="spam-rate"]')).toBeHidden();
 		await chartReady(page);
+	});
+	test("hides, shows and reorders a hero card, saves with Done and keeps the choice after a reload", async ({ page }) => {
+		const shownCards = () => page.locator(".overview-card:visible").evaluateAll((cards) => cards.map((card) => card.dataset.card));
+		await resetLayout(page);
+		await openWidgets(page);
+		await page.getByRole("button", { name: "Move later: System status" }).click();
+		await page.locator("#visible-open-issues").click();
+		await expect(page.locator("#card-open-issues")).toBeHidden();
+		expect(await shownCards()).toEqual(["mail-flow", "system", "mailboxes"]);
+		await page.keyboard.press("Escape");
+		await page.locator("[data-dashboard-done]").click();
+		await expect.poll(async () => (await storedLayout(page)).is_default).toBe(false);
+		await page.reload();
+		expect(await shownCards()).toEqual(["mail-flow", "system", "mailboxes"]);
+		await page.locator("[data-dashboard-edit]").click();
+		await page.locator("[data-dashboard-widgets]").click();
+		await expect(page.locator("#visible-open-issues")).toHaveAttribute("aria-pressed", "false");
+		await page.locator("#visible-open-issues").click();
+		await expect(page.locator("#card-open-issues")).toBeVisible();
+		for (const id of CARDS) {
+			await page.locator(`#visible-${id}`).evaluate((button) => button.getAttribute("aria-pressed") === "true" && button.click());
+		}
+		await expect(page.locator(".overview-card:visible")).toHaveCount(0);
+		await expect(page.locator("#overview-cards")).toBeHidden();
+		await page.keyboard.press("Escape");
+		await page.locator("[data-dashboard-cancel]").click();
+		expect(await shownCards()).toEqual(["mail-flow", "system", "mailboxes"]);
 	});
 	test("pointer drag and resize persist after Done", async ({ page }) => {
 		const reports = [];

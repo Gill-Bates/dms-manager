@@ -953,5 +953,63 @@
   "run_notes": [
     "M2b nosymfollow host mount; RENAME_EXCHANGE CAS; 2026-11-28",
     "S6b 2026-11-28: Operation 7 mit GATE_ENABLE_RSPAMD=1 erneut ausgeführt (erfolgreich); log-access um die Fälle after-restart und after-rotation erweitert (ein Lauf, beide Fälle nacheinander): mail.log ist nach Neustart und Rotation root:root 0640 und für den Manager nicht lesbar. Die übrigen Operationen wurden nicht neu bewertet; der Verdikt-Block gilt unverändert aus dem früheren Lauf."
-  ]
+  ],
+  "start_settings": {
+    "schema_version": 1,
+    "dms_version": "17.0.0",
+    "image": "ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2",
+    "finished_at": "2026-12-04T14:48:12+00:00",
+    "checks": [
+      {
+        "id": "SS-01",
+        "status": "passed",
+        "detail": "started; one missing-file warning per pointer; EHLO 587 SIZE 10240000 (DMS default)"
+      },
+      {
+        "id": "SS-02",
+        "status": "passed",
+        "detail": "observation port 25; port 25: 1 SIZE line(s) [250-SIZE 52428800]; port 587: 1 SIZE line(s) [250-SIZE 52428800]; LONG_BIT 64, x86_64"
+      },
+      {
+        "id": "SS-03",
+        "status": "failed",
+        "detail": "compose stack unavailable: the manager did not become healthy"
+      },
+      {
+        "id": "SS-04",
+        "status": "failed",
+        "detail": "compose stack unavailable: the manager did not become healthy"
+      },
+      {
+        "id": "SS-05",
+        "status": "failed",
+        "detail": "compose stack unavailable: the manager did not become healthy"
+      },
+      {
+        "id": "SS-06",
+        "status": "failed",
+        "detail": "compose stack unavailable: the manager did not become healthy"
+      },
+      {
+        "id": "SS-07",
+        "status": "failed",
+        "detail": "compose stack unavailable: the manager did not become healthy"
+      },
+      {
+        "id": "SS-08",
+        "status": "failed",
+        "detail": "compose stack unavailable: the manager did not become healthy"
+      },
+      {
+        "id": "SS-09",
+        "status": "passed",
+        "detail": "started; message_size_limit = 0;mailbox_size_limit = 0;virtual_mailbox_limit = 0; EHLO 587 SIZE lines [250-SIZE]"
+      },
+      {
+        "id": "SS-10",
+        "status": "failed",
+        "detail": "compose stack unavailable: the manager did not become healthy"
+      }
+    ]
+  }
 }

@@ -97,25 +97,26 @@ def _overlap(first: Placement, second: Placement) -> bool:
     )
 
 
-def _validate_body(layout: object, known_ids: tuple[str, ...] = LAYOUT_IDS) -> tuple[Placement, ...]:
+def _validate_body(layout: object, *, version_1: bool = False) -> tuple[Placement, ...]:
     if not isinstance(layout, list):
         message = "layout is not a list"
         raise LayoutInvalidError(message)
     placements = tuple(_placement(entry) for entry in layout)
     ids = [placement.id for placement in placements]
-    if len(set(ids)) != len(ids) or set(ids) != set(known_ids):
+    if len(set(ids)) != len(ids) or set(ids) != set(TILE_IDS if version_1 else LAYOUT_IDS):
         message = "tile ids are unknown, duplicated or missing"
         raise LayoutInvalidError(message)
-    for hero in HERO_WIDGETS:
-        placement = next((item for item in placements if item.id == hero.id), None)
-        if placement is not None and (placement.w, placement.h) != (hero.default.w, hero.default.h):
-            message = f"{hero.id}: a hero card has a fixed size"
-            raise LayoutInvalidError(message)
+    shown = [item for item in placements if not item.hidden]
     # The hero row and the tile grid are separate areas, so only tiles of the same area can overlap.
-    for group in (
-        [item for item in placements if not item.hidden and item.id in HERO_IDS],
-        [item for item in placements if not item.hidden and item.id not in HERO_IDS],
-    ):
+    groups = [shown]
+    if not version_1:
+        for hero in HERO_WIDGETS:
+            placement = next(item for item in placements if item.id == hero.id)
+            if (placement.w, placement.h) != (hero.default.w, hero.default.h):
+                message = f"{hero.id}: a hero card has a fixed size"
+                raise LayoutInvalidError(message)
+        groups = [[item for item in shown if item.id in HERO_IDS], [item for item in shown if item.id not in HERO_IDS]]
+    for group in groups:
         for index, first in enumerate(group):
             if any(_overlap(first, second) for second in group[index + 1 :]):
                 message = f"{first.id}: tiles overlap"
@@ -141,7 +142,7 @@ def migrate_v1_layout(layout: object) -> list[dict[str, object]]:
     A version 1 layout is validated first. One that still holds the version 1 positions of the optional tiles was
     never arranged by the user and becomes the version 2 standard layout, where those tiles are hidden.
     """
-    by_id = {placement.id: placement for placement in _validate_body(layout, TILE_IDS)}
+    by_id = {placement.id: placement for placement in _validate_body(layout, version_1=True)}
     arranged = any(
         (by_id[tile_id].x, by_id[tile_id].y, by_id[tile_id].w, by_id[tile_id].h, by_id[tile_id].hidden) != original
         for tile_id, original in _V1_OPTIONAL_PLACEMENTS.items()

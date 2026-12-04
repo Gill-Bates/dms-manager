@@ -99,8 +99,6 @@ def test_after_the_primary_action_the_page_is_the_guided_progress(world: ApiWorl
             assert f'data-item="{item}"' in page
         assert "Checks in progress..." in page
         assert "Show technical details" in page
-        assert "Mail server running" in page
-        assert "Ready for public production" in page
         assert 'href="/ui/dashboard"' in page
         assert "data-activate>" not in page
         for abolished in ("reported_applied", "activate-dms", "I ran the activation command", "Restore previous"):

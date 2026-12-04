@@ -156,7 +156,7 @@ matrix_path = root / "integration" / "capability-matrix.json"
 matrix = json.loads(matrix_path.read_text(encoding="utf-8"))
 for entry in matrix["functions"]:
     if entry["id"] == "start_settings":
-        entry["evidence"], entry["tested_versions"] = "proven", [version]
+        entry["evidence"], entry["tested_versions"], entry["unverified_parts"] = "verified", [version], []
 matrix_path.write_text(json.dumps(matrix, indent=2) + "\n", encoding="utf-8")
 scaffold = {"schema_version": 1, "dms_version": version, "image": "gate-measurement-scaffold", "finished_at": "n/a",
             "checks": [{"id": "SS-10", "status": "passed", "detail": "scaffold of the throwaway manager, not evidence"}]}

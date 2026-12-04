@@ -61,7 +61,7 @@ def test_registry_has_the_tiles_and_a_non_overlapping_default_layout_on_the_grid
         "drift",
         "quota-usage",
     )
-    assert LAYOUT_IDS == ("system", "mail-flow", "open-issues", "mailboxes", *(i for i in TILE_IDS if i != "mailboxes"))
+    assert ("system", "mail-flow", "open-issues", "mailboxes", *(i for i in TILE_IDS if i != "mailboxes")) == LAYOUT_IDS
     placements = validate_layout(LAYOUT_VERSION, DEFAULT_JSON)
     assert placements == default_layout()
     assert all(placement.x + placement.w <= GRID_COLUMNS for placement in placements)
@@ -83,11 +83,11 @@ def test_the_hero_cards_are_shown_in_order_and_every_other_tile_is_hidden_in_the
 
 def test_a_valid_custom_layout_is_kept_and_hidden_tiles_take_no_space():
     layout = copy.deepcopy(DEFAULT_JSON)
-    layout[1]["hidden"] = True
-    layout[0].update(w=6)
+    layout[4]["hidden"] = True
+    layout[5].update(w=6)
     resolved = resolve_layout(LAYOUT_VERSION, layout)
     assert not resolved.is_default
-    assert resolved.placements[1].hidden
+    assert resolved.placements[4].hidden
 
 
 def mutations():
@@ -347,7 +347,8 @@ def test_a_version_1_layout_keeps_the_arranged_optional_tiles_and_hides_the_core
     migrated = {entry["id"]: entry for entry in migrate_v1_layout(arranged)}
     assert migrated["traffic-24h"] == {"id": "traffic-24h", "x": 0, "y": 1, "w": 6, "h": 2, "hidden": False}
     assert migrated["spam-rate"]["hidden"] is True
-    assert all(migrated[tile_id]["hidden"] for tile_id in TILE_IDS if tile_id not in OPTIONAL_TILE_IDS)
+    assert all(migrated[tile_id]["hidden"] for tile_id in TILE_IDS if tile_id not in OPTIONAL_TILE_IDS + HERO_IDS)
+    assert not any(migrated[tile_id]["hidden"] for tile_id in HERO_IDS)
     assert validate_layout(LAYOUT_VERSION, list(migrated.values()))
 
 
