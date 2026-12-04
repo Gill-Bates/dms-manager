@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
@@ -42,6 +42,10 @@ KEY_ALIAS_TARGETS = "alias.<alias>.targets"
 KEY_REGEX_ALIAS_TARGETS = "regex-alias.<pattern>.targets"
 KEY_METRICS_RAW_DAYS = "metrics.retention.raw_days"
 KEY_METRICS_AGGREGATE_DAYS = "metrics.retention.aggregate_days"
+KEY_MESSAGE_SIZE_LIMIT = "mail.message_size_limit"
+KEY_MAILBOX_SIZE_LIMIT = "mail.mailbox_size_limit"
+# LONG_MAX on a 64-bit platform, the upper bound postconf(5) documents for both size limits.
+_LONG_MAX = 9223372036854775807
 # Read by the Manager itself; an apply stores them without a DMS step.
 MANAGER_INTERNAL_KEYS = frozenset({KEY_METRICS_RAW_DAYS, KEY_METRICS_AGGREGATE_DAYS})
 _TEMPLATE_PLACEHOLDER = re.compile(r"<([a-z]+)>")
@@ -74,6 +78,9 @@ class ApplyClass(StrEnum):
     RUNTIME_CHANGE = "runtime_change"
     SERVICE_RELOAD = "service_reload"
     CONTAINER_RECREATE = "container_recreate"
+    MAIL_SERVER_RECREATE = "mail_server_recreate"
+    # Assigned to no key: a restart that applies a start setting needs integration proof first.
+    MAIL_SERVER_RESTART = "mail_server_restart"
     OPERATIONAL_ACTION = "operational_action"
     UNSUPPORTED = "unsupported"
 
@@ -120,6 +127,24 @@ class DependencyViolation(BaseModel):
     reason: str
 
 
+class Constraint(BaseModel):
+    """A relation between the values of several settings; ``keys`` is (mailbox limit, message limit)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["mailbox_zero_or_at_least_message"]
+    keys: tuple[str, str]
+    reason: str
+
+
+class ConstraintViolation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: str
+    keys: tuple[str, ...]
+    reason: str
+
+
 class SettingDefinition(BaseModel):
     """One managed setting; ``key`` is a Logical_Key or a template with ``<placeholder>`` segments."""
 
@@ -134,6 +159,8 @@ class SettingDefinition(BaseModel):
     maximum: int | None = None
     max_length: int | None = None
     dependencies: list[Dependency] = Field(default_factory=list)
+    constraints: list[Constraint] = Field(default_factory=list)
+    group: str | None = None
     required_permission: str = STAGE_PERMISSION
     sensitive: bool = False
     capabilities: list[Capability] = Field(default_factory=list)
@@ -200,6 +227,10 @@ def _accepts(validators: tuple[TypeAdapter[str], ...], item: object) -> bool:
     return False
 
 
+def _is_number(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _expect[T](key: str, value: object, expected: type[T], description: str) -> T:
     # bool is a subclass of int: an integer setting must not accept True.
     if not isinstance(value, expected) or (expected is int and isinstance(value, bool)):
@@ -231,6 +262,10 @@ class SettingsRegistry:
             for definition in definitions
             if _TEMPLATE_PLACEHOLDER.search(definition.key)
         ]
+        self._constraints = tuple(c for definition in definitions for c in definition.constraints)
+        for constraint in self._constraints:
+            if any(key not in self._definitions or self._definitions[key].default is None for key in constraint.keys):
+                raise ValueError(_CONSTRAINT_KEYS)
 
     @property
     def definitions(self) -> tuple[SettingDefinition, ...]:
@@ -265,6 +300,22 @@ class SettingsRegistry:
                     )
         return violations
 
+    def check_constraints(self, values: Mapping[str, SettingScalar]) -> list[ConstraintViolation]:
+        """Report violated relations between the given values; a key without a value counts as its default."""
+        violations: list[ConstraintViolation] = []
+        for constraint in self._constraints:
+            if not any(key in values for key in constraint.keys):
+                continue
+            mailbox, message = (values.get(key, self._definitions[key].default) for key in constraint.keys)
+            # A value of another type is a validation error, reported by validate(), not a constraint.
+            if not (_is_number(mailbox) and _is_number(message)):
+                continue
+            if mailbox != 0 and not (message > 0 and mailbox >= message):
+                violations.append(
+                    ConstraintViolation(kind=constraint.kind, keys=constraint.keys, reason=constraint.reason)
+                )
+        return violations
+
     def export_schema(self) -> dict[str, Any]:
         """Machine-readable form for ``settings/settings-schema.json`` (Requirement 10.5)."""
         return {
@@ -275,6 +326,7 @@ class SettingsRegistry:
 
 
 _DUPLICATE_KEYS = "duplicate setting keys"
+_CONSTRAINT_KEYS = "a constraint names only defined settings that have a default"
 _MISSING = object()
 
 
@@ -346,9 +398,10 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         description="Greylisting of unknown senders by the spam filter.",
         default=False,
         dependencies=[_requires_rspamd("spam.greylisting.enabled", "greylisting is a function of Rspamd")],
-        capabilities=[Capability.RSPAMD],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
-        readable_actual=True,
+        capabilities=[Capability.RSPAMD, Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="spam",
     ),
     SettingDefinition(
         key="spam.learning.auto.enabled",
@@ -358,9 +411,50 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         ),
         default=False,
         dependencies=[_requires_rspamd("spam.learning.auto.enabled", "automatic learning is a function of Rspamd")],
-        capabilities=[Capability.RSPAMD],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
+        capabilities=[Capability.RSPAMD, Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
         readable_actual=False,
+        group="spam",
+    ),
+    SettingDefinition(
+        key=KEY_MESSAGE_SIZE_LIMIT,
+        type=SettingType.INTEGER,
+        description=(
+            "Maximum size of one message in bytes; 0 means no limit. Dovecot applies the same value to its mailbox "
+            "quota (quota_mail_size), rounded down to whole 1000000 bytes; values below 1000000 give 0 there. Too "
+            "small a value loses bounce messages. Postfix accepts no mail while the free queue space is below 1.5 "
+            "times this limit."
+        ),
+        default=10240000,
+        minimum=0,
+        maximum=_LONG_MAX,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="delivery",
+    ),
+    SettingDefinition(
+        key=KEY_MAILBOX_SIZE_LIMIT,
+        type=SettingType.INTEGER,
+        description=(
+            "Default mailbox size in bytes; 0 means unlimited. With Dovecot active it is the default quota of every "
+            "mailbox without its own quota entry, rounded down to whole 1000000 bytes. It must be 0 or at least the "
+            "message size limit. How it interacts with quotas the Manager sets per mailbox is not verified."
+        ),
+        default=0,
+        minimum=0,
+        maximum=_LONG_MAX,
+        constraints=[
+            Constraint(
+                kind="mailbox_zero_or_at_least_message",
+                keys=(KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT),
+                reason="the mailbox size limit must be 0 or at least the message size limit, which must then be above 0",
+            )
+        ],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="delivery",
     ),
     SettingDefinition(
         key=KEY_DOMAIN_EXISTS,

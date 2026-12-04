@@ -34,3 +34,4 @@ class Capability(StrEnum):
     CONFIG_CHANGE_DETECTION = "config_change_detection"
     DEPLOYMENT_EXPORT = "deployment_export"
     DEPLOYMENT_STATE_READ = "deployment_state_read"
+    START_SETTINGS = "start_settings"

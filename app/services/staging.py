@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -148,6 +149,13 @@ class StagingError(Exception):
         self.detail = dict(detail or {})
 
 
+class ChangeItemKind(StrEnum):
+    """Whether an item sets a value or resets the setting to the DMS default (Requirement 4.7)."""
+
+    SET = "set"
+    RESET = "reset"
+
+
 class ChangeItemView(BaseModel):
     """A staged change as shown to users; a sensitive value is never part of it."""
 
@@ -156,6 +164,7 @@ class ChangeItemView(BaseModel):
     id: int
     logical_key: str
     apply_class: str
+    kind: ChangeItemKind = ChangeItemKind.SET
     old_value: Any = None
     new_value: Any = None
     sensitive: bool = False
@@ -252,7 +261,7 @@ class _Action:
 
 def content_digest(base_revision: int | None, items: Iterable[Record]) -> str:
     """Digest of the Change_Set content; an Apply confirmation is bound to it (Requirement 43.21)."""
-    material = [base_revision, sorted((item["logical_key"], item["new_value"]) for item in items)]
+    material = [base_revision, sorted((item["logical_key"], item["kind"], item["new_value"]) for item in items)]
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -825,6 +834,7 @@ class StagingService:
             id=int(item["id"]),
             logical_key=item["logical_key"],
             apply_class=item["apply_class"],
+            kind=ChangeItemKind(item["kind"]),
             old_value=None if sensitive else item["old_value"],
             new_value=None if sensitive else item["new_value"],
             sensitive=sensitive,

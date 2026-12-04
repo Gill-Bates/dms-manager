@@ -231,10 +231,21 @@ class ChangeSetRepository(Repository):
         )
 
     def add_item(self, change_set_id: int, logical_key: str, old_value: Any, new_value: Any, apply_class: str) -> int:
+        """Add a ``set`` item."""
+        return self._insert_item(change_set_id, logical_key, "set", (old_value, new_value), apply_class)
+
+    def add_reset_item(self, change_set_id: int, logical_key: str, old_value: Any, apply_class: str) -> int:
+        """Add a ``reset`` item: it carries no new value and removes the setting's override."""
+        return self._insert_item(change_set_id, logical_key, "reset", (old_value, None), apply_class)
+
+    def _insert_item(
+        self, change_set_id: int, logical_key: str, kind: str, values: tuple[Any, Any], apply_class: str
+    ) -> int:
+        old_value, new_value = values
         cursor = self._db.execute(
-            "INSERT INTO change_items (change_set_id, logical_key, old_value, new_value, apply_class) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (change_set_id, logical_key, json.dumps(old_value), json.dumps(new_value), apply_class),
+            "INSERT INTO change_items (change_set_id, logical_key, old_value, new_value, apply_class, kind) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (change_set_id, logical_key, json.dumps(old_value), json.dumps(new_value), apply_class, kind),
         )
         return int(cursor.lastrowid or 0)
 
@@ -273,6 +284,52 @@ class ChangeSetRepository(Repository):
     @staticmethod
     def _item(row: sqlite3.Row) -> Record:
         return {**dict(row), "old_value": json.loads(row["old_value"]), "new_value": json.loads(row["new_value"])}
+
+
+@dataclass(frozen=True)
+class GenerationTarget:
+    """The validated, non-sensitive state a Start_Setting was written to; ``value`` is ``None`` when absent."""
+
+    present: bool
+    value: Any
+    value_source: str
+
+
+class StartGenerationRepository(Repository):
+    """Target state of each Start_Setting per applied Change_Set; the row id orders the generations of one key."""
+
+    def add(self, change_set_id: int, logical_key: str, written_at: datetime, target: GenerationTarget) -> int:
+        cursor = self._db.execute(
+            "INSERT INTO start_setting_generations "
+            "(change_set_id, logical_key, written_at, present, value, value_source) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                change_set_id,
+                logical_key,
+                _iso(written_at),
+                int(target.present),
+                None if target.value is None else json.dumps(target.value),
+                target.value_source,
+            ),
+        )
+        return int(cursor.lastrowid or 0)
+
+    def for_change_set(self, change_set_id: int) -> list[Record]:
+        rows = self._db.query_all(
+            "SELECT * FROM start_setting_generations WHERE change_set_id = ? ORDER BY id", (change_set_id,)
+        )
+        return [self._generation(row) for row in rows]
+
+    def latest_per_key(self) -> dict[str, Record]:
+        rows = self._db.query_all(
+            "SELECT * FROM start_setting_generations "
+            "WHERE id IN (SELECT MAX(id) FROM start_setting_generations GROUP BY logical_key) ORDER BY logical_key"
+        )
+        return {row["logical_key"]: self._generation(row) for row in rows}
+
+    @staticmethod
+    def _generation(row: sqlite3.Row) -> Record:
+        value = None if row["value"] is None else json.loads(row["value"])
+        return {**dict(row), "present": bool(row["present"]), "value": value}
 
 
 class DesiredStateRepository(Repository):

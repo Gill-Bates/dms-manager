@@ -39,7 +39,7 @@ PLANNABLE = [
 
 
 def record(key: str, value: object) -> Record:
-    return {"id": 0, "logical_key": key, "new_value": value, "old_value": None, "apply_class": ""}
+    return {"id": 0, "logical_key": key, "new_value": value, "old_value": None, "apply_class": "", "kind": "set"}
 
 
 def inputs(items: list[Record], actual: ActualState | None = None) -> PlanInputs:

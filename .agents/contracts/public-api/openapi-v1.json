@@ -933,6 +933,15 @@
         "title": "CapabilityStatus",
         "type": "object"
       },
+      "ChangeItemKind": {
+        "description": "Whether an item sets a value or resets the setting to the DMS default (Requirement 4.7).",
+        "enum": [
+          "set",
+          "reset"
+        ],
+        "title": "ChangeItemKind",
+        "type": "string"
+      },
       "ChangeItemView": {
         "additionalProperties": false,
         "description": "A staged change as shown to users; a sensitive value is never part of it.",
@@ -944,6 +953,10 @@
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChangeItemKind",
+            "default": "set"
           },
           "logical_key": {
             "title": "Logical Key",

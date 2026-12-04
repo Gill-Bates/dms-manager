@@ -56,7 +56,7 @@ RECREATE_DEFINITIONS = [
 
 
 def item(key: str, value: object) -> dict[str, Any]:
-    return {"logical_key": key, "new_value": value, "old_value": None, "apply_class": ""}
+    return {"logical_key": key, "new_value": value, "old_value": None, "apply_class": "", "kind": "set"}
 
 
 def context(adapter: SimulatedDmsAdapter | FaultyAdapter | None = None, **overrides: Any) -> PreflightContext:

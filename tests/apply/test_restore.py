@@ -48,6 +48,17 @@ def test_foreign_or_malformed_snapshot_is_refused_with_a_controlled_error(file: 
     assert raised.value.code == code
 
 
+@pytest.mark.parametrize("file", ["postfix-accounts.cf", "configuration-state.json"])
+def test_a_snapshot_of_a_file_that_did_not_exist_is_not_restorable_and_not_damaged(file: str) -> None:
+    world = build_world()
+    world.initialize()
+    change_set = world.stage({"mailbox.anna@example.org.quota": 100})
+    snapshot = ConfigSnapshotRepository(world.database).add(change_set, file, b"", "absent", encrypted=False)
+    with pytest.raises(ApplyError) as raised:
+        world.engine.restore_snapshot(ADMIN, snapshot)
+    assert raised.value.code == "snapshot_not_restorable"
+
+
 def test_regular_snapshot_of_an_apply_can_be_restored() -> None:
     world = build_world()
     world.initialize()

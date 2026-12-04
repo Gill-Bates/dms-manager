@@ -24,7 +24,7 @@ from app.audit.service import AuditLog
 from app.auth.roles import Role
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import AuditLogRepository, DesiredStateRepository
-from app.db.sqlite.schema import CHANGE_SET_STATUSES, initialize_schema
+from app.db.sqlite.schema import CHANGE_ITEM_KINDS, CHANGE_SET_STATUSES, initialize_schema
 from app.services import staging as staging_module
 from app.services.notifications import ChangeNotifications
 from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
@@ -440,6 +440,24 @@ def test_editing_a_reviewed_change_set_voids_the_review_and_changes_the_digest(s
     assert edited.status == "staged"
     assert edited.content_digest != reviewed.content_digest
     assert edited.items[0].new_value == NEW_QUOTA
+
+
+def test_the_item_kinds_match_the_schema_constraint() -> None:
+    assert {kind.value for kind in staging_module.ChangeItemKind} == set(CHANGE_ITEM_KINDS)
+
+
+def test_the_item_kind_reaches_the_view_and_the_confirmation_digest(service: StagingService, db: Database) -> None:
+    change_set = service.create_change_set(ADMIN)
+    item = service.stage_change(ADMIN, change_set.id, "mailbox.anna@example.org.quota", 100)
+    staged = service.get_change_set(ADMIN, change_set.id)
+    assert item.kind == staging_module.ChangeItemKind.SET
+    assert staged.items[0].kind == "set"
+
+    db.execute("UPDATE change_items SET kind = 'reset' WHERE id = ?", (item.id,))
+
+    reset = service.get_change_set(ADMIN, change_set.id)
+    assert reset.items[0].kind == "reset"
+    assert reset.content_digest != staged.content_digest
 
 
 def test_discarding_one_change_or_the_whole_set_touches_only_the_staging_area(

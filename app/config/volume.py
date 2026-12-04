@@ -253,7 +253,7 @@ class ManagedVolume:
                 digest = change.found
                 if self._journal is not None:
                     owner = self._journal.last_change_set(change.name)
-                    if owner is None or digest == ABSENT_HASH:
+                    if owner is None:
                         continue
                     self._journal.record_after(owner, change.name, digest)
                 self._ledger[change.name] = digest

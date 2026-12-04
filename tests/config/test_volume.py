@@ -9,12 +9,14 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 from pathlib import Path
 
 import pytest
 
 from app.config.manager import ConflictError, UnsafeTargetError
 from app.config.volume import (
+    ABSENT_HASH,
     LOCK_NAME,
     ExternalChangeError,
     LockTimeoutError,
@@ -203,3 +205,56 @@ def test_a_file_changed_after_the_last_manager_write_is_listed_until_the_decisio
     with restarted.change_set(change_set):
         restarted.update(NAME, lambda text: text + "b\n")
     assert (root / NAME).read_text() == "a\nforeign\nb\n"
+
+
+def test_a_missing_file_is_journaled_as_absent_and_an_empty_file_is_not(
+    journaled: tuple[Path, ConfigSnapshotRepository, int], keyring: KeyRing
+) -> None:
+    root, snapshots, change_set = journaled
+    (root / "dovecot-quotas.cf").write_bytes(b"")
+    volume = _journaled_volume(root, snapshots, keyring)
+    with volume.change_set(change_set):
+        volume.update(NAME, lambda text: text + "a\n")
+        volume.update("dovecot-quotas.cf", lambda text: text + "q\n")
+    before = {row["file"]: row for row in snapshots.for_change_set(change_set)}
+    assert before[NAME]["content_sha256"] == ABSENT_HASH
+    assert before["dovecot-quotas.cf"]["content_sha256"] == hashlib.sha256(b"").hexdigest()
+
+
+def test_a_failed_creation_leaves_its_before_row_but_no_baseline(
+    journaled: tuple[Path, ConfigSnapshotRepository, int], keyring: KeyRing
+) -> None:
+    root, snapshots, change_set = journaled
+    volume = _journaled_volume(root, snapshots, keyring)
+
+    def racing(_text: str) -> str:
+        (root / NAME).write_text("foreign\n")
+        return "mine\n"
+
+    with volume.change_set(change_set), pytest.raises(ConflictError):
+        volume.update(NAME, racing)
+    assert snapshots.latest_for_file(NAME) is not None
+    assert snapshots.latest_for_file(NAME + "@after") is None
+    assert _journaled_volume(root, snapshots, keyring).external_changes() == []
+
+
+def test_a_removed_file_is_a_recorded_baseline_that_an_operator_can_adopt(
+    journaled: tuple[Path, ConfigSnapshotRepository, int], keyring: KeyRing
+) -> None:
+    root, snapshots, change_set = journaled
+    first = _journaled_volume(root, snapshots, keyring)
+    with first.change_set(change_set):
+        first.update(NAME, lambda text: text + "a\n")
+    (root / NAME).unlink()
+    restarted = _journaled_volume(root, snapshots, keyring)
+    assert [(change.name, change.found) for change in restarted.external_changes()] == [(NAME, ABSENT_HASH)]
+    assert restarted.accept_external_changes([NAME]) == [NAME]
+    latest = snapshots.latest_for_file(NAME + "@after")
+    assert latest is not None
+    assert latest["content_sha256"] == ABSENT_HASH
+    again = _journaled_volume(root, snapshots, keyring)
+    assert again.external_changes() == []
+    (root / NAME).write_text("foreign\n")
+    assert [change.recorded for change in again.external_changes()] == [ABSENT_HASH]
+    with again.change_set(change_set), pytest.raises(ExternalChangeError):
+        again.update(NAME, lambda text: text + "b\n")

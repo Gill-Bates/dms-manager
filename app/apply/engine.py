@@ -89,6 +89,7 @@ from app.apply.model import (
 from app.apply.plan import PlanInputs, build_plan
 from app.apply.preflight import PreflightContext, required_capabilities, run_preflight
 from app.apply.verify import CredentialCheck, LoginVerification, values_equal, verify_step
+from app.config.volume import ABSENT_HASH
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import (
     ApplyRunBusyError,
@@ -529,6 +530,8 @@ class ApplyEngine:
         snapshot = self._snapshots.get(snapshot_id)
         if snapshot is None:
             raise ApplyError("snapshot_not_found", f"configuration snapshot {snapshot_id} does not exist")
+        if snapshot["content_sha256"] == ABSENT_HASH:
+            raise ApplyError("snapshot_not_restorable", f"{snapshot['file']} did not exist before this change")
         content = bytes(snapshot["content_before"])
         if snapshot["encrypted"]:
             raise ApplyError("snapshot_encrypted", "an encrypted snapshot cannot be read here")
