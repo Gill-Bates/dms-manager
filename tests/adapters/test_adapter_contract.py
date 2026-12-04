@@ -93,6 +93,15 @@ VALID_PARAMETERS: dict[str, st.SearchStrategy[dict[str, Any]]] = {
     "export-deployment": st.fixed_dictionaries(
         {"settings": st.fixed_dictionaries({"services.clamav.enabled": st.booleans()})}
     ),
+    "write-start-settings": st.just(
+        {
+            "settings": {"mail.message_size_limit": 5_000_000, "spam.greylisting.enabled": {"reset": True}},
+            "expected_before": {"mail.message_size_limit": None, "spam.greylisting.enabled": "1"},
+            "order": ["mail.message_size_limit", "spam.greylisting.enabled"],
+        }
+    ),
+    "read-start-settings": st.just({"keys": ["mail.message_size_limit"]}),
+    "read-running-settings": st.just({"keys": ["mail.message_size_limit"]}),
     "read-quota-usage": st.fixed_dictionaries({"address": addresses}),
     "list-queue": st.just({}),
     "train-spam": st.fixed_dictionaries({"address": addresses, "verdict": st.sampled_from(["spam", "ham"])}),

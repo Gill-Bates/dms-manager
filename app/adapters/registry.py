@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from app.adapters.base import DmsAdapter
@@ -31,6 +32,7 @@ from app.adapters.v17.sources import (
     rspamd_endpoint,
     rspamd_from_environment,
 )
+from app.adapters.v17.start_probe import observe_message_size_limit
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR, v17_start_settings
 from app.adapters.version_declaration import (
     HOST_ENV,
@@ -145,6 +147,7 @@ def build_real_adapter(
             logs_from_environment(environ),
             queue_from_environment(environ),
             profile,
+            partial(observe_message_size_limit, host) if host else None,
         ),
     )
 

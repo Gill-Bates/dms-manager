@@ -18,7 +18,7 @@ import json
 import os
 import re
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +29,7 @@ from app.adapters.stale_cache import CachedRspamd
 from app.adapters.v17.logcursor import CursorState, CursorStore, IncrementalLogCounter
 from app.adapters.v17.queue import QueueSource
 from app.adapters.v17.service_probe import StartProfile
+from app.adapters.v17.start_probe import RunningObservation
 from app.startup import parse_port
 
 PASSWORD_FILE_ENV = "DMS_MANAGER_RSPAMD_PASSWORD_FILE"  # noqa: S105 - the name of the variable, not a secret
@@ -55,6 +56,7 @@ class V17Sources:
     logs: MailLogs | None = None
     queue: QueueSource | None = None
     profile: StartProfile | None = None
+    running: Callable[[], RunningObservation] | None = None
 
 
 class RspamdController:

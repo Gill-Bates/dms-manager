@@ -52,6 +52,7 @@ from app.adapters.contract import (
     ReadLogsParams,
     ReadLogTailParams,
     ReadStateParams,
+    RunningSettingReading,
     ServiceObservation,
     ServiceRole,
     ServiceState,
@@ -59,7 +60,11 @@ from app.adapters.contract import (
     SetPasswordParams,
     SetQuotaParams,
     SpamStatistics,
+    StartKeysParams,
+    StartSettingReading,
+    StartWriteResult,
     VersionResult,
+    WriteStartSettingsParams,
     action_counter,
 )
 from app.adapters.formats import (
@@ -79,6 +84,13 @@ from app.adapters.v17.definitions import CORE_SERVICES, MONITORED_SERVICES, SERV
 from app.adapters.v17.logcursor import CursorStore
 from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources, junk_count
+from app.adapters.v17.start_operations import (
+    APPLY_CHANGE_SET,
+    START_TARGET,
+    START_VARIABLE_BY_KEY,
+    StartSettingsOperations,
+)
+from app.adapters.v17.start_set import StartValueError, StartVariable
 from app.adapters.version_declaration import LockState
 from app.config.manager import ConfigManagerError
 from app.config.volume import ExternalChange, LockTimeoutError, ManagedVolume
@@ -101,6 +113,7 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
+    SettingValueError,
     default_registry,
 )
 
@@ -133,6 +146,7 @@ _FILE_CAPABILITIES = (
     Capability.DOMAIN_LISTING,
     Capability.CONFIG_STATE_READ,
     Capability.CONFIG_CHANGE_DETECTION,
+    Capability.START_SETTINGS,
 )
 # Gate result 17.0.0: no proven way, so the capability is reported unavailable. Reading the queue is set separately.
 _UNPROVEN_CAPABILITIES = (
@@ -228,6 +242,7 @@ class DmsAdapterV17:
         self._logs = sources.logs
         self._queue = sources.queue
         self._volume = volume
+        self._start = StartSettingsOperations(volume, running=sources.running)
         self._version = version
         self._probe = probe
         self._profile = sources.profile
@@ -258,8 +273,12 @@ class DmsAdapterV17:
     def run_operation(self, call: OperationCall) -> OperationResult:
         if call.grant is None:
             return self._executor.run(call)
-        with self._volume.change_set(call.grant.change_set_id):
-            return self._executor.run(call)
+        token = APPLY_CHANGE_SET.set(call.grant.change_set_id)
+        try:
+            with self._volume.change_set(call.grant.change_set_id):
+                return self._executor.run(call)
+        finally:
+            APPLY_CHANGE_SET.reset(token)
 
     def wait_for_writers(self, timeout: float) -> bool:
         return self._executor.wait_for_writers(timeout)
@@ -312,6 +331,13 @@ class DmsAdapterV17:
         definition, placeholders = self._registry.lookup(key)
         checked = definition.validate_value(value)
         template = definition.key
+        start = START_VARIABLE_BY_KEY.get(template)
+        if start is not None:
+            try:
+                text = start.render(checked)
+            except StartValueError as error:
+                raise SettingValueError(key, str(error)) from error
+            return DmsRepr(target=START_TARGET, name=start.name, value=text)
         if template == KEY_MAILBOX_EXISTS:
             text = _PRESENT if checked else _ABSENT
             return DmsRepr(target=_FILE[ACCOUNTS_FORMAT], name=placeholders["address"], value=text)
@@ -334,6 +360,8 @@ class DmsAdapterV17:
     def from_dms(self, key: str, representation: DmsRepr) -> SettingValue:
         definition, placeholders = self._registry.lookup(key)
         template, text = definition.key, representation.value
+        if template in START_VARIABLE_BY_KEY:
+            return self._from_start_file(key, START_VARIABLE_BY_KEY[template], representation)
         expected = self._location(template, placeholders)
         if expected is None or (representation.target, representation.name) != expected:
             return unknown_setting(key)
@@ -345,6 +373,14 @@ class DmsAdapterV17:
         if template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
             return known_setting(key, list(split_targets(text)))
         return unknown_setting(key)
+
+    def _from_start_file(self, key: str, start: StartVariable, representation: DmsRepr) -> SettingValue:
+        if (representation.target, representation.name) != (START_TARGET, start.name):
+            return unknown_setting(key)
+        try:
+            return known_setting(key, start.parse(representation.value))
+        except StartValueError:
+            return unknown_setting(key)
 
     def _location(self, template: str, placeholders: Mapping[str, str]) -> tuple[str, str] | None:
         slots = {
@@ -378,12 +414,15 @@ class DmsAdapterV17:
         version = self._version()
         return version.confirmed and version.version == SUPPORTED_VERSION
 
-    def _load(self) -> _Files:
+    def _require_confirmed(self) -> None:
         # The file formats are those of the reviewed release; parsing them under another one proves nothing.
         if not self._version_confirmed():
             reason = self.version_lock_reason() or "DMS version not confirmed; the configuration is not read"
             state = self.version_lock_state() or LockState.UNCONFIRMED
             raise TechnicalError("version_unconfirmed", reason, detail=str(state))
+
+    def _load(self) -> _Files:
+        self._require_confirmed()
         try:
             return _Files(
                 ACCOUNTS_FORMAT.parse(self._volume.read(ACCOUNTS_FORMAT.file_name)),
@@ -430,6 +469,9 @@ class DmsAdapterV17:
             "set-alias": bind(SetAliasParams, self._set_alias),
             "delete-alias": bind(DeleteAliasParams, self._delete_alias),
             "set-quota-target": bind(SetQuotaParams, self._set_quota),
+            "write-start-settings": bind(WriteStartSettingsParams, self._write_start_settings),
+            "read-start-settings": bind(StartKeysParams, self._read_start_settings),
+            "read-running-settings": bind(StartKeysParams, self._read_running_settings),
             **self._source_handlers(),
         }
 
@@ -444,6 +486,18 @@ class DmsAdapterV17:
             queue = self._queue
             handlers["list-queue"] = bind(NoParams, lambda _p: queue.reading())
         return handlers
+
+    def _write_start_settings(self, params: WriteStartSettingsParams) -> StartWriteResult:
+        self._require_confirmed()
+        return self._start.write(params)
+
+    def _read_start_settings(self, params: StartKeysParams) -> list[StartSettingReading]:
+        self._require_confirmed()
+        return self._start.read(params.keys)
+
+    def _read_running_settings(self, params: StartKeysParams) -> list[RunningSettingReading]:
+        self._require_confirmed()
+        return self._start.running(params.keys)
 
     def _read_logs(self, params: ReadLogsParams) -> LogLines:
         if self._logs is None:

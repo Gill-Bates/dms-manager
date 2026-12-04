@@ -45,7 +45,8 @@ def test_configuration_operations_need_the_administrator_and_a_runtime_or_recrea
     for op in OPERATIONS:
         if op.classification is Classification.CONFIGURATION:
             assert op.required_role is Role.ADMINISTRATOR, op.name
-            assert op.apply_class in {ApplyClass.RUNTIME_CHANGE, ApplyClass.CONTAINER_RECREATE}, op.name
+            allowed = {ApplyClass.RUNTIME_CHANGE, ApplyClass.CONTAINER_RECREATE, ApplyClass.MAIL_SERVER_RECREATE}
+            assert op.apply_class in allowed, op.name
 
 
 def test_channels_without_proof_are_unsupported() -> None:

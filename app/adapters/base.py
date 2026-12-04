@@ -174,22 +174,24 @@ _FAILED_WITHOUT_CODE = "a failed result carries an error code"
 
 
 class FunctionalError(Exception):
-    """A business error of the operation, for example ``mailbox_exists``."""
+    """A business error of the operation, for example ``mailbox_exists``; ``data`` is a typed state of the failure."""
 
-    def __init__(self, code: str, message: str = "") -> None:
+    def __init__(self, code: str, message: str = "", data: Any = None) -> None:
         super().__init__(message or code)
         self.code = code
         self.message = message or code
+        self.data = data
 
 
 class TechnicalError(Exception):
     """A technical error, for example ``interface_unreachable``; ``detail`` is a stable sub-state of the code."""
 
-    def __init__(self, code: str, message: str = "", detail: str | None = None) -> None:
+    def __init__(self, code: str, message: str = "", detail: str | None = None, data: Any = None) -> None:
         super().__init__(message or code)
         self.code = code
         self.message = message or code
         self.detail = detail
+        self.data = data
 
 
 class ExecutionNotPermittedError(PermissionError):
@@ -390,13 +392,15 @@ class OperationExecutor:
         if isinstance(error, FunctionalError):
             if error.code not in definition.functional_errors:
                 return self._unexpected(definition, elapsed, "unknown functional error code")
-            outcome = _Outcome(elapsed, sanitize_message(error.message, secrets), functional=error.code)
+            message = sanitize_message(error.message, secrets)
+            outcome = _Outcome(elapsed, message, functional=error.code, data=error.data)
             return self._answer(definition.name, OperationStatus.FAILED, outcome)
         if isinstance(error, TechnicalError):
             known = error.code in TECHNICAL_ERRORS
             code = error.code if known else TECHNICAL_UNEXPECTED
             detail = error.detail if known else None
-            outcome = _Outcome(elapsed, sanitize_message(error.message, secrets), technical=code, detail=detail)
+            message = sanitize_message(error.message, secrets)
+            outcome = _Outcome(elapsed, message, technical=code, detail=detail, data=error.data)
             return self._answer(definition.name, OperationStatus.FAILED, outcome)
         # Details of an implementation error stay out of the result.
         return self._unexpected(definition, elapsed, "unexpected error in the adapter implementation")

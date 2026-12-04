@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import cache, partial
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AwareDatetime,
@@ -37,7 +37,9 @@ from app.schemas.domain import (
     Domain,
     DomainName,
     Mailbox,
+    SettingScalar,
     SettingValue,
+    ValueSource,
     check_alias_source,
 )
 from app.settings.registry import ApplyClass, SettingsRegistry, UnknownSettingError, default_registry
@@ -192,6 +194,98 @@ class TrainParams(Params):
 
 class ExportDeploymentParams(Params):
     settings: dict[str, bool | int | str | list[str]] = Field(min_length=1, max_length=200, description="Logical_Keys")
+
+
+class ResetMarker(Params):
+    """A start setting value of ``{"reset": true}``: remove the value so the mail server applies its own default."""
+
+    reset: Literal[True]
+
+
+class WriteStartSettingsParams(Params):
+    settings: dict[str, bool | int | str | ResetMarker] = Field(
+        min_length=1, max_length=50, description="Logical_Key to target value or reset"
+    )
+    expected_before: dict[str, str | None] = Field(
+        description="Logical_Key to the stored text the Apply observed before; null for a missing value",
+    )
+    order: list[str] = Field(min_length=1, max_length=50, description="Logical_Keys in write order")
+
+    @model_validator(mode="after")
+    def _same_keys(self) -> WriteStartSettingsParams:
+        keys = set(self.settings)
+        if set(self.expected_before) != keys:
+            message = "expected_before names exactly the keys of settings"
+            raise ValueError(message)
+        if len(self.order) != len(keys) or set(self.order) != keys:
+            message = "order names every key of settings once"
+            raise ValueError(message)
+        return self
+
+
+class StartKeysParams(ReadStateParams):
+    """Logical_Keys of start settings."""
+
+
+class StartWriteState(StrEnum):
+    """State of the start values after ``write-start-settings``, read back from the volume."""
+
+    APPLIED = "applied"
+    UNCHANGED = "unchanged"
+    ROLLED_BACK = "rolled_back"
+    RESIDUAL = "residual"
+    UNCLEAR = "unclear"
+
+
+class StartWriteResult(BaseModel):
+    """Keys by what happened to their stored value; a failed write carries it as the typed state of the failure."""
+
+    state: StartWriteState
+    written: list[str] = Field(default_factory=list, description="a value was stored")
+    removed: list[str] = Field(default_factory=list, description="a stored value was removed (reset)")
+    rolled_back: list[str] = Field(default_factory=list, description="written, then confirmed back at the old state")
+    residual: list[str] = Field(default_factory=list, description="still hold the change of this run")
+    unclear: list[str] = Field(default_factory=list, description="neither the old nor the new state was found")
+
+
+class StartSettingReading(BaseModel):
+    """The stored value of one start setting; ``value`` is null while nothing is stored (never set)."""
+
+    key: str
+    state: Literal["known", "unknown"]
+    value: SettingScalar | None = None
+    value_source: ValueSource | None = None
+    error: str | None = Field(default=None, description="Why the stored value is unknown")
+
+    @model_validator(mode="after")
+    def _consistent(self) -> StartSettingReading:
+        known = self.state == "known"
+        if known != (self.value_source is not None) or known == (self.error is not None):
+            message = "a known reading has a value source and no error; an unknown one has an error and no source"
+            raise ValueError(message)
+        if not known and self.value is not None:
+            message = "an unknown reading carries no value"
+            raise ValueError(message)
+        return self
+
+
+class RunningSettingReading(BaseModel):
+    """The value a running mail server reports for one start setting."""
+
+    key: str
+    state: Literal["known", "unknown", "not_observable"]
+    value: SettingScalar | None = None
+    started_at: AwareDatetime | None = None
+    observed_at: AwareDatetime | None = None
+    source: str | None = None
+    covers: str | None = Field(default=None, description="What the observation proves and what it does not")
+
+    @model_validator(mode="after")
+    def _consistent(self) -> RunningSettingReading:
+        if (self.state == "known") != (self.value is not None):
+            message = "a running value is set exactly when the state is known"
+            raise ValueError(message)
+        return self
 
 
 class VersionResult(BaseModel):
@@ -591,6 +685,40 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         security=[*_WRITE_SECURITY, "changes only settings listed in the Settings_Registry"],
         apply_class=ApplyClass.CONTAINER_RECREATE,
         idempotent=True,
+    ),
+    _change(
+        name="write-start-settings",
+        semantics="Store or remove the value files of start settings in the given order, compared with the state "
+        "observed before. A failed write restores the files it changed where their state proves them to be its own "
+        "and reports the state read back.",
+        parameters=WriteStartSettingsParams,
+        result=StartWriteResult,
+        capabilities=[Capability.START_SETTINGS],
+        functional_errors=["setting_not_managed", "invalid_value", "external_change", "unsafe_target"],
+        security=[
+            *_WRITE_SECURITY,
+            "changes only the managed start settings of the Settings_Registry",
+            "values are validated against the registry and the shell-safe character set before any write",
+        ],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        idempotent=False,
+    ),
+    _read(
+        name="read-start-settings",
+        semantics="Read the stored value and its source of start settings; an invalid stored value is unknown.",
+        parameters=StartKeysParams,
+        result=list[StartSettingReading],
+        capabilities=[Capability.START_SETTINGS],
+        timeout_seconds=30,
+    ),
+    _read(
+        name="read-running-settings",
+        semantics="Read the value the running mail server reports for start settings; a setting without a proven "
+        "observation is not observable.",
+        parameters=StartKeysParams,
+        result=list[RunningSettingReading],
+        capabilities=[Capability.START_SETTINGS],
+        timeout_seconds=30,
     ),
     _unsupported_read(
         name="read-quota-usage",
