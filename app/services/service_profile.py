@@ -26,7 +26,13 @@ from app.services.start_adoption import (
     StateKind,
     StateValue,
 )
-from app.settings.registry import SERVICE_DEFINITIONS, Restriction, SettingDefinition, SettingsRegistry
+from app.settings.registry import (
+    FIXED_BY_PROFILE_REASON,
+    SERVICE_DEFINITIONS,
+    Restriction,
+    SettingDefinition,
+    SettingsRegistry,
+)
 
 
 class ServiceAccess(StrEnum):
@@ -77,6 +83,11 @@ def _access(definition: SettingDefinition) -> ServiceAccess:
     return ServiceAccess.FIXED if definition.restriction is Restriction.PROFILE_FIXED else ServiceAccess.UNSUPPORTED
 
 
+def _page_reason(definition: SettingDefinition) -> str | None:
+    """The reason the Services page shows; the generic profile reason repeats the value source and is left out."""
+    return None if definition.restriction_reason == FIXED_BY_PROFILE_REASON else definition.restriction_reason
+
+
 class ServiceProfileService:
     """The read case behind the Services page; it changes nothing."""
 
@@ -113,7 +124,7 @@ class ServiceProfileService:
                     description=definition.description,
                     default=bool(definition.default),
                     access=_access(definition),
-                    reason=definition.restriction_reason,
+                    reason=_page_reason(definition),
                     written=written,
                     value_source=source,
                     adoption=self._adoption(adoption.get(key)),

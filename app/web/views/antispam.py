@@ -13,7 +13,9 @@ from typing import Any
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
-from app.web.setting_labels import ANTISPAM_SETTINGS
+from app.api.v1.deps import get_mail_server
+from app.services.service_profile import ServiceAccess
+from app.web.setting_labels import ANTISPAM_SERVICE_SWITCHES, ANTISPAM_SETTINGS, service_name
 from app.web.support import Ctx, FormValues, attempt, first, fragment, open_items, page, read_view, stage_value
 
 router = APIRouter()
@@ -30,6 +32,42 @@ def _rspamd_state(ctx: Ctx) -> str:
     return next((item.state for item in services.data if item.service == RSPAMD), "unknown")
 
 
+def _service_tiles(ctx: Ctx, availability: dict[str, Any]) -> list[dict[str, Any]]:
+    """The switch tiles of the changeable services; a profile that cannot be read stays visible as a problem."""
+    profile, problem = (None, None)
+    if ctx.access.view:
+        mail_server = get_mail_server(ctx.request, ctx.services)
+        profile, problem = read_view(lambda: mail_server.service_profile.profile(ctx.actor))
+    entries = {} if profile is None else {entry.key: entry for entry in profile.entries}
+    tiles = []
+    for key, label, switch_label, hint in ANTISPAM_SERVICE_SWITCHES:
+        entry = entries.get(key)
+        tiles.append(
+            {
+                "key": key,
+                "label": label,
+                "switch_label": switch_label,
+                "hint": hint,
+                "approved": None if entry is None else entry.control_value,
+                "staged": None if entry is None else entry.staged,
+                "availability": availability.get(key),
+                "editable": entry is not None and entry.access is ServiceAccess.CHANGEABLE,
+                "problem": problem,
+            }
+        )
+    return tiles
+def _require_changeable_service(ctx: Ctx, key: str) -> str:
+    """The display name of a service switch that may be staged here; any other key is refused."""
+    known = get_mail_server(ctx.request, ctx.services).service_profile.access(key)
+    if known is None:
+        message = "Unknown service."
+        raise ValueError(message)
+    _, access, reason = known
+    name = service_name(key) or key
+    if access is not ServiceAccess.CHANGEABLE:
+        message = f"{name} cannot be changed here: {reason}"
+        raise ValueError(message)
+    return name
 def _context(ctx: Ctx) -> dict[str, Any]:
     state = _rspamd_state(ctx)
     staged = open_items(ctx)
@@ -46,8 +84,10 @@ def _context(ctx: Ctx) -> dict[str, Any]:
                 "approved": next((s.value for s in states if s.change_set_id is None), None),
                 "staged": None if item is None else item.new_value,
                 "availability": availability.get(key),
+                "editable": state != "inactive",
             }
         )
+    settings.extend(_service_tiles(ctx, availability))
     # Without the metric store the time-series API serves only 24 h, so the chart asks for no longer range.
     history = "30d" if ctx.services.metric_store is not None else "24h"
     context: dict[str, Any] = {"rspamd_state": state, "settings": settings, "history_range": history}
@@ -74,12 +114,21 @@ def show(ctx: Ctx) -> HTMLResponse:
 def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
     key = first(values, "key")
     allowed = {item[0] for item in ANTISPAM_SETTINGS}
+    services = {item[0] for item in ANTISPAM_SERVICE_SWITCHES}
+    value = first(values, "value")
 
     def work() -> str:
-        if key not in allowed:
+        if key not in allowed | services:
             message = "Unknown setting."
             raise ValueError(message)
-        stage_value(ctx, key, first(values, "value") == "true")
+        if key in services:
+            if value not in {"true", "false"}:
+                message = "The value must be true or false."
+                raise ValueError(message)
+            name = _require_changeable_service(ctx, key)
+            stage_value(ctx, key, value == "true")
+            return f"Service {name} change staged."
+        stage_value(ctx, key, value == "true")
         return f"Setting {key} change staged."
 
     notice = attempt(work, "Staged")

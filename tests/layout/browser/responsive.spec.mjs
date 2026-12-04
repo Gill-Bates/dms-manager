@@ -409,3 +409,26 @@ for (const width of [320, 375, 1280]) {
 		});
 	}
 }
+// The first tab button's own box starts on the content edge shared by the page title, not inset by the strip's scroll padding.
+const TAB_PAGES = ["/ui/domains", "/ui/mailboxes", "/ui/mailboxes/new", "/ui/aliases/new", "/ui/antispam", "/ui/administration"];
+for (const width of [375, 1280]) {
+	for (const href of TAB_PAGES) {
+		test(`the first tab button starts on the content edge of ${href} at ${width} px`, async ({ page }) => {
+			await page.setViewportSize({ width, height: HEIGHT });
+			await page.goto(href);
+			await expect(page.locator("[data-ui-tabs] .nav-link").first()).toBeVisible();
+			const found = await page.evaluate(() => {
+				const content = document.querySelector(".page-content");
+				const style = getComputedStyle(content);
+				const edge = content.getBoundingClientRect().left + parseFloat(style.paddingLeft);
+				const title = document.querySelector("main h1, .page-heading h1").getBoundingClientRect().left;
+				return [...document.querySelectorAll("[data-ui-tabs]")].filter((list) => list.getClientRects().length).map((list) => ({ id: list.id, first: list.querySelector(".nav-link").getBoundingClientRect().left, edge, title }));
+			});
+			expect(found.length).toBeGreaterThan(0);
+			for (const list of found) {
+				expect(Math.abs(list.first - list.title), `${list.id} against the page title`).toBeLessThanOrEqual(1);
+				expect(Math.abs(list.first - list.edge), `${list.id} against the content edge`).toBeLessThanOrEqual(1);
+			}
+		});
+	}
+}

@@ -1263,9 +1263,7 @@ class ApplyEngine:
         plan = ExecutionPlan.model_validate(run["plan"]) if run["plan"] else None
         if run["kind"] != KIND_APPLY or plan is None or record["status"] not in _RUNNING_STATES:
             journal = self._run_entries(change_set_id, record["journal_id"] or "")
-            if run["kind"] == KIND_COMPENSATION and any(
-                entry["result"] == "compensation_outcome_open" for entry in journal
-            ):
+            if run["kind"] == KIND_COMPENSATION and self._compensation_outcome_open(journal):
                 reason = f"{reason}; a compensation timed out and its outcome was never re-read"
             with self._db.transaction():
                 self._runs.finish(int(run["id"]), RUN_INTERRUPTED, reason)
@@ -1279,9 +1277,21 @@ class ApplyEngine:
                 (self._journaled_outcome(step, entries) for step in plan.steps),
             )
         )
-        if any(entry["step"] == "hold" for entry in entries):
+        if any(entry["step"] == "hold" and entry["result"] == "operation_still_running" for entry in entries):
             reason = f"{reason}; an operation was still running after its timeout and may have written"
         self._conclude_failure(SYSTEM_ACTOR, record, _Run(int(run["id"]), journal_id, plan, outcomes, reason))
+
+    @staticmethod
+    def _compensation_outcome_open(entries: list[Record]) -> bool:
+        """Whether the latest compensation of the journal timed out and no later re-verification closed it."""
+        start = max(
+            (i for i, e in enumerate(entries) if e["step"] == "compensate" and e["result"] == STEP_PLANNED), default=-1
+        )
+        latest = entries[start + 1 :]
+        opened = [e for e in latest if e["step"] == "hold" and e["result"] == "compensation_outcome_open"]
+        return bool(opened) and not any(
+            e["step"] == "reverify" and e["operation"] == opened[-1]["operation"] for e in latest
+        )
 
     def _run_entries(self, change_set_id: int, journal_id: str) -> list[Record]:
         return [entry for entry in self._journal.entries(change_set_id) if entry["journal_id"] == journal_id]
@@ -1384,7 +1394,18 @@ class ApplyEngine:
         outcome = outcome.model_copy(
             update={"message": f"{outcome.message}; the outcome stays undetermined until the state was re-read"}
         )
-        return outcome, lambda: self._reverified_compensation(ref, label, step, outcome)
+
+        def deferred() -> StepOutcome:
+            try:
+                return self._reverified_compensation(ref, label, step, outcome)
+            except Exception:
+                try:
+                    self._log_raw(ref, "reverify", label, Verification.NOT_OBSERVABLE.value, "re-verification failed")
+                except _STORE_ERRORS:
+                    logger.warning("the failed re-verification could not be journaled", exc_info=True)
+                raise
+
+        return outcome, deferred
 
     def _reverified_compensation(self, ref: _Ref, label: str, step: PlanStep, outcome: StepOutcome) -> StepOutcome:
         """Re-read the compensated keys after a timed-out handler ended and journal the result separately."""
@@ -1708,7 +1729,8 @@ class ApplyEngine:
                     result = before_release()
             except Exception:
                 logger.exception("the deferred re-verification failed; the lock is released")
-            self._release(run_id, state, note)
+            finally:
+                self._release(run_id, state, note)
             return result
         threading.Thread(
             target=self._release_when_idle,
@@ -1725,12 +1747,13 @@ class ApplyEngine:
             if self._stop.is_set():
                 return
         with self._counted():
-            if before_release is not None:
-                try:
+            try:
+                if before_release is not None:
                     before_release()
-                except Exception:
-                    logger.exception("the deferred re-verification failed; the lock is released")
-            self._release(run_id, state, note)
+            except Exception:
+                logger.exception("the deferred re-verification failed; the lock is released")
+            finally:
+                self._release(run_id, state, note)
 
     @contextmanager
     def _counted(self) -> Iterator[None]:

@@ -1,10 +1,10 @@
 {% import "components/ui.html" as ui %}
 {% set source_labels = {"never_set": "Not set", "explicit_default": "Set to the default", "user_override": "Changed from the default", "profile_fixed": "Fixed by the setup"} %}
-{% set access_labels = {"changeable": "Changeable", "fixed": "Fixed by the setup", "unsupported": "Not supported"} %}
+{% set access_labels = {"changeable": "Changeable", "fixed": "Fixed", "unsupported": "Not supported"} %}
 {% set adoption_labels = {"recreate_pending": "Waiting for the mail server to be recreated", "applied_unverified": "Applied, not verifiable", "effective": "Running"} %}
 <div id="view-body" class="view-body">
   {{ ui.page_heading("System → Services", "Service switches of the mail server.") }}
-  <p class="text-muted">Written is the value in the start files of the mail server. Running is the check of the service in the running container. A changed value takes effect when the mail server is recreated, which this page does not do. Unknown means the state could not be read.</p>
+  <p class="text-muted">Written is the value in the start files, Running the check of the service in the running container. A changed value takes effect when the mail server is recreated; Unknown means the state could not be read.</p>
   {% if profile_problem %}
   {{ ui.problem_panel("Service switches", profile_problem) }}
   {% elif not entries %}
@@ -13,17 +13,17 @@
   {% call ui.grid(["Service", "Description", "Default", "Written", "Running", "Value source", "Access"], "Service switches") %}
     {% for item in entries %}
     <tr>
-      <th scope="row">{{ item.name|e }}{% if item.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</th>
-      <td>{{ item.description|e }}</td>
-      <td>{{ "Enabled" if item.default else "Disabled" }}</td>
-      <td>
+      <th scope="row" class="u-nowrap">{{ item.name|e }}{% if item.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</th>
+      <td class="u-keep-words">{{ item.description|e }}</td>
+      <td class="u-nowrap">{{ "Enabled" if item.default else "Disabled" }}</td>
+      <td class="u-keep-words">
         {% if item.written.state.value == "known" %}{{ "Enabled" if item.written.value else "Disabled" }}
         {% elif item.written.state.value == "not_set" %}Not set (default applies){% else %}{{ ui.status_badge("unknown") }}{% endif %}
         {% if item.adoption %}<br><small class="text-muted">{{ adoption_labels.get(item.adoption.value, "")|e }}</small>{% endif %}
       </td>
-      <td>{{ ui.service_state(service_states.get(item.name)) }}</td>
-      <td>{% if item.value_source %}{{ source_labels.get(item.value_source.value, "")|e }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</td>
-      <td>
+      <td class="u-nowrap">{{ ui.service_state(service_states.get(item.name)) }}</td>
+      <td class="u-keep-words">{% if item.value_source %}{{ source_labels.get(item.value_source.value, "")|e }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</td>
+      <td class="u-keep-words">
         {{ access_labels.get(item.access.value, "")|e }}
         {% if item.reason %}<br><small class="text-muted">{{ item.reason|e }}</small>{% endif %}
       </td>

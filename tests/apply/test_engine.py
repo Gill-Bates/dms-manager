@@ -42,7 +42,7 @@ from app.db.sqlite.schema import initialize_schema
 from app.schemas.capabilities import Capability
 from app.schemas.domain import AliasKind, ObservationState, SettingValue
 from app.services.ports import Actor, PermissionChecker, PermissionDeniedError
-from app.services.staging import PERMISSION_APPLY
+from app.services.staging import PERMISSION_APPLY, StagingError
 from app.settings.registry import KEY_METRICS_AGGREGATE_DAYS, KEY_METRICS_RAW_DAYS
 from tests.apply.support import (
     PHRASE,
@@ -191,6 +191,16 @@ def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_ve
         assert [row["origin"] for row in after] == expected_origins
         assert [row["revision"] for row in after] == list(range(1, len(after) + 1))
     world.database.close()
+
+
+def test_apply_is_refused_while_another_open_change_set_stages_the_same_setting(world: World) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    world.stage({QUOTA_ANNA: NEW_QUOTA + 1})
+    with pytest.raises(StagingError) as refused:
+        world.engine.apply(ADMIN, change_set, confirmation)
+    assert refused.value.code == "unresolved_conflicts"
+    assert world.status(change_set) == "in_review"
 
 
 def test_a_confirmed_apply_executes_verifies_journals_and_creates_exactly_one_snapshot(world: World) -> None:
@@ -690,6 +700,57 @@ def test_a_compensation_whose_handler_outlives_its_timeout_keeps_the_lock_until_
     ]
     assert [r["result"] for r in reverified] == ["verified"]
     assert prepared.engine.apply(ADMIN, other, confirmation_for(prepared.engine, other)).status == "succeeded"
+
+
+def test_a_compensation_whose_handler_ended_before_the_release_returns_the_reverified_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inner = _BlockingAliasAdapter()
+    adapter = FaultyAdapter(inner)
+    prepared = build_world(adapter)
+    prepared.initialize()
+    change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
+
+    def handler_ended(timeout: float) -> bool:
+        inner.release.set()
+        return inner.wait_for_writers(5.0)
+
+    monkeypatch.setattr(adapter, "wait_for_writers", handler_ended)
+    outcome = prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+
+    assert outcome.verification == "verified"
+    assert outcome.status == STEP_DONE
+
+
+def test_recovery_reports_a_compensation_whose_timed_out_outcome_was_never_re_read() -> None:
+    inner = _BlockingAliasAdapter()
+    adapter = FaultyAdapter(inner)
+    prepared = build_world(adapter)
+    prepared.initialize()
+    change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
+    prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+
+    assert ApplyEngine._compensation_outcome_open(prepared.journal(change_set))
+    prepared.new_engine().recover_interrupted()
+    run = prepared.database.query_one(
+        "SELECT note FROM apply_runs WHERE change_set_id = ? AND kind = 'compensation'", (change_set,)
+    )
+    inner.release.set()
+
+    assert "never re-read" in run["note"]
+
+
+def test_a_later_reverification_closes_the_open_compensation_outcome() -> None:
+    inner = _BlockingAliasAdapter()
+    adapter = FaultyAdapter(inner)
+    prepared = build_world(adapter)
+    prepared.initialize()
+    change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
+    prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+    inner.release.set()
+    assert _wait_until(lambda: not _running_rows(prepared))
+
+    assert not ApplyEngine._compensation_outcome_open(prepared.journal(change_set))
 
 
 def test_a_failing_compensation_reverification_still_releases_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:

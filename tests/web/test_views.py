@@ -583,7 +583,7 @@ def test_brand_link_leads_to_the_start_page_it_names(world: ApiWorld) -> None:
 
 
 def _service_row(page: str, name: str) -> str:
-    match = re.search(rf'<tr>\s*<th scope="row">{name}\b.*?</tr>', page, re.DOTALL)
+    match = re.search(rf'<tr>\s*<th scope="row"[^>]*>{name}\b.*?</tr>', page, re.DOTALL)
     assert match is not None, name
     return re.sub(r"\s+", " ", match.group(0))
 
@@ -592,7 +592,9 @@ def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_
     page = Browser(world).get("/ui/system/services").text
     assert "not connected to a real DMS container" not in page
     assert ">Preview<" not in page
-    assert "Fixed by the setup" in _service_row(page, "rspamd")
+    rspamd = _service_row(page, "rspamd")
+    assert "Spam filter" in rspamd and "Desired state" not in rspamd
+    assert rspamd.count("Fixed by the setup") == 1 and "The setup fixes this service" not in rspamd
     assert "Not supported" in _service_row(page, "pop3")
     assert "Compose does not publish the ports" in _service_row(page, "pop3")
     assert "Changeable" in _service_row(page, "clamav")

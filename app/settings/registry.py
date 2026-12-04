@@ -350,26 +350,26 @@ _CONSTRAINT_KEYS = "a constraint names only defined settings that have a default
 _MISSING = object()
 
 
-_FIXED_BY_PROFILE = "The setup fixes this service; the function profile of the mail server does not change here."
-_NOT_MANAGED_DKIM = "DKIM signing by OpenDKIM needs OpenDKIM keys, which the manager does not manage."
-_NOT_MANAGED_FETCH = "The manager does not manage the configuration files of this service."
-_NO_PORTS = "Compose does not publish the ports of this service (decision E3)."
-_NO_CAPABILITY = "Compose does not grant the container right this service needs (decision E3)."
+FIXED_BY_PROFILE_REASON = "The setup fixes this service."
+_NOT_MANAGED_DKIM = "Needs OpenDKIM keys, which the manager does not manage."
+_NOT_MANAGED_FETCH = "The manager does not manage its configuration files."
+_NO_PORTS = "Compose does not publish its ports (decision E3)."
+_NO_CAPABILITY = "Compose does not grant the container the right it needs (decision E3)."
 
 
 def _service(
     name: str,
-    purpose: str,
+    description: str,
     *,
     default: bool,
     changeable: bool = False,
-    restricted: tuple[Restriction, str] = (Restriction.PROFILE_FIXED, _FIXED_BY_PROFILE),
+    restricted: tuple[Restriction, str] = (Restriction.PROFILE_FIXED, FIXED_BY_PROFILE_REASON),
 ) -> SettingDefinition:
     if changeable:
         return SettingDefinition(
             key=f"services.{name}.enabled",
             type=SettingType.BOOLEAN,
-            description=f"Desired state of the {purpose} service.",
+            description=description,
             default=default,
             capabilities=[Capability.START_SETTINGS],
             apply_class=ApplyClass.MAIL_SERVER_RECREATE,
@@ -379,7 +379,7 @@ def _service(
     return SettingDefinition(
         key=f"services.{name}.enabled",
         type=SettingType.BOOLEAN,
-        description=f"Desired state of the {purpose} service.",
+        description=description,
         default=default,
         capabilities=[Capability.SERVICE_PROFILE],
         apply_class=ApplyClass.UNSUPPORTED,
@@ -400,10 +400,10 @@ def _requires_rspamd(key: str, reason: str) -> Dependency:
 
 _UNSUPPORTED = Restriction.UNSUPPORTED
 SERVICE_DEFINITIONS: tuple[SettingDefinition, ...] = (
-    _service("rspamd", "Rspamd spam filter", default=True),
-    _service("opendkim", "OpenDKIM signing", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_DKIM)),
-    _service("opendmarc", "OpenDMARC verification", default=False),
-    _service("policyd_spf", "SPF policy", default=False),
+    _service("rspamd", "Spam filter", default=True),
+    _service("opendkim", "DKIM signing", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_DKIM)),
+    _service("opendmarc", "DMARC verification", default=False),
+    _service("policyd_spf", "SPF policy checks", default=False),
     _service("amavis", "Amavis content filter", default=False),
     _service("spamassassin", "SpamAssassin", default=False),
     _service("postgrey", "Postgrey greylisting", default=False, changeable=True),
@@ -416,9 +416,9 @@ SERVICE_DEFINITIONS: tuple[SettingDefinition, ...] = (
         restricted=(Restriction.PROFILE_FIXED, "IMAP stays active: the quota query and the health check use it."),
     ),
     _service("pop3", "POP3 access", default=False, restricted=(_UNSUPPORTED, _NO_PORTS)),
-    _service("managesieve", "ManageSieve", default=False, restricted=(_UNSUPPORTED, _NO_PORTS)),
-    _service("fetchmail", "Fetchmail", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_FETCH)),
-    _service("getmail", "Getmail", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_FETCH)),
+    _service("managesieve", "Sieve filter management", default=False, restricted=(_UNSUPPORTED, _NO_PORTS)),
+    _service("fetchmail", "Remote mail fetching", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_FETCH)),
+    _service("getmail", "Remote mail fetching", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_FETCH)),
 )
 
 DEFINITIONS: tuple[SettingDefinition, ...] = (

@@ -17,6 +17,21 @@ ANTISPAM_SETTINGS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
+# Changeable service switches shown as tiles on the Anti-Spam page: key, tile title, switch label, hint.
+ANTISPAM_SERVICE_SWITCHES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "services.postgrey.enabled",
+        "Postgrey greylisting",
+        "Enable Postgrey greylisting",
+        "The separate Postgrey service, independent of the Rspamd greylisting.",
+    ),
+    (
+        "services.clamav.enabled",
+        "Virus scanning",
+        "Enable ClamAV virus scanning",
+        "ClamAV scans mail for viruses.",
+    ),
+)
 SERVICE_NAMES: dict[str, str] = {
     "rspamd": "Rspamd",
     "opendkim": "OpenDKIM",

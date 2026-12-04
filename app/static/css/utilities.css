@@ -6,6 +6,8 @@
 :is(.u-mono, code, kbd, samp, pre),
 .ui-table th.u-mono { font-weight: var(--font-weight-regular); }
 .u-nowrap { white-space: nowrap; }
+/* Wrap between words only: the content area breaks inside words, which a data table column must not do. */
+.u-keep-words { overflow-wrap: normal; }
 
 .u-visually-hidden {
   position: absolute;
