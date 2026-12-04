@@ -152,18 +152,24 @@ class PasswordPolicy:
 def address_collisions(addresses: Iterable[str]) -> set[tuple[str, str]]:
     """Pairs (inner, outer) of distinct addresses where one is a substring of the other."""
     known = set(addresses)
-    return {pair for address in known for pair in _collisions_of(address, known)}
+    sizes = {len(address) for address in known}
+    return {pair for address in known for pair in _inner_collisions(address, known, sizes)}
 
 
-def _collisions_of(address: str, known: set[str]) -> set[tuple[str, str]]:
-    """Collision pairs of `address` against `known`: its substrings in `known`, and the entries containing it."""
-    size = len(address)
-    inner = {
+def _inner_collisions(address: str, known: set[str], sizes: set[int]) -> set[tuple[str, str]]:
+    """Pairs (inner, address) for the entries of `known` that are substrings of `address`."""
+    return {
         (part, address)
-        for start in range(size)
-        for end in range(start + 1, size + 1)
-        if (part := address[start:end]) != address and part in known
+        for size in sizes
+        if size < len(address)
+        for start in range(len(address) - size + 1)
+        if (part := address[start : start + size]) in known
     }
+
+
+def _collisions_of(address: str, known: set[str], sizes: set[int]) -> set[tuple[str, str]]:
+    """All collision pairs of `address` against `known`, in both directions."""
+    inner = _inner_collisions(address, known, sizes)
     return inner | {(address, other) for other in known if other != address and address in other}
 
 
@@ -393,8 +399,9 @@ class MailObjectValidator:
         base, before = self._inventory_collisions(inventory)
         # Collisions among unchanged addresses carry over; only added addresses are compared again.
         now = {pair for pair in before if known.issuperset(pair)}
+        sizes = {len(address) for address in known}
         for address in known - base:
-            now |= _collisions_of(address, known)
+            now |= _collisions_of(address, known, sizes)
         keys = {address: logical_key(KEY_MAILBOX_EXISTS, address) for address in candidate.created_mailboxes}
         keys |= {
             source: logical_key(KEY_ALIAS_TARGETS, source)

@@ -97,6 +97,9 @@ def test_dashboard_heroes_keep_unknown_states_critical_counts_and_raw_numbers() 
     assert "<details" not in html and "<table" not in html
     assert html.count("<a ") == len(cards)
     assert "Not supported" in html and "Failed" in html and "Storage usage is not read." in html
+    assert len(re.findall(r'class="ui-status ', html)) == len(cards) - 1
+    assert 'aria-describedby="card-system-detail"' not in html
+    assert re.search(r'id="card-open-issues-detail" hidden>\s*<li>0 pending changes</li>', html)
     assert '<span class="overview-unknown">Unknown</span>' in html
 
 

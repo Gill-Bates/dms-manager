@@ -153,7 +153,7 @@ def create(ctx: Ctx, values: FormValues) -> HTMLResponse:
         address = _submitted_address(values)
         quota = _quota_bytes(first(values, "quota_mib"))
         stage_creation(ctx, address, raw_value(values, "password"), quota)
-        return f"Creation of mailbox {address} is staged; DMS remains unchanged until apply."
+        return f"Creation of mailbox {address} staged."
 
     notice = attempt(work, "Staged", "local_part")
     staged = notice.kind == "success"
@@ -171,7 +171,7 @@ def quota(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         limit = _quota_bytes(first(values, "quota_mib"))
         stage_value(ctx, logical_key(KEY_MAILBOX_QUOTA, address), 0 if limit is None else limit)
-        return f"The quota for {address} is staged."
+        return f"Quota change for {address} staged."
 
     return _answer(ctx, work, "Staged", "quota_mib")
 
@@ -182,7 +182,7 @@ def password(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     def work() -> str:
         stage_secret(ctx, address, raw_value(values, "password"))
-        return f"The password change for {address} is staged; the password is never displayed."
+        return f"Password change for {address} staged."
 
     return _answer(ctx, work, "Staged", "password")
 
@@ -197,6 +197,6 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
             message = "Enter the mailbox address to confirm."
             raise ValueError(message)
         stage_value(ctx, logical_key(KEY_MAILBOX_EXISTS, address), False)
-        return f"Removal of mailbox {address} is staged; review and apply determine what happens to its mail data."
+        return f"Removal of mailbox {address} staged. Mail data is handled in the review."
 
     return _answer(ctx, work, "Staged", "confirm_address")

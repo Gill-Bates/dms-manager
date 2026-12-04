@@ -101,7 +101,7 @@ def stage_service(ctx: Ctx, values: FormValues) -> HTMLResponse:
             message = f"{name} cannot be changed here: {reason}"
             raise ValueError(message)
         stage_value(ctx, key, value == "true")
-        return f"Service {name} is staged; DMS remains unchanged until apply."
+        return f"Service {name} change staged."
 
     notice = attempt(work, "Staged")
     return fragment(

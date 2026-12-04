@@ -22,7 +22,7 @@ const INT64_MAX = "9223372036854775807";
 const INT64_OVER = "9223372036854775808";
 const RECREATE_COMMAND = "docker compose up -d --force-recreate mailserver";
 const BADGE = "#pending-changes .notification-badge";
-const STAGED_TEXT = "is staged";
+const STAGED_TEXT = "change staged.";
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 // An environment variable name of the mail server is an upper-case word with an underscore; the page never shows one.
 const ENV_NAME = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;

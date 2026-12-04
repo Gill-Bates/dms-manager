@@ -381,7 +381,8 @@ def test_default_dashboard_states_data_gaps_in_plain_words_without_a_second_link
     overview = _overview_html(html)
     gaps = re.findall(r"<p [^>]*data-gap=\"[^\"]+\"[^>]*>.*?</p>", overview, re.DOTALL)
     assert gaps
-    assert all("ui-status" in gap and "overview-foot-text" in gap for gap in gaps)
+    assert all("ui-status" in gap for gap in gaps)
+    assert "statistics are not available from this mail server" in overview
     assert not re.search(r"<a [^>]*>(?:(?!</a>).)*<a ", overview, re.DOTALL)
     assert overview.count("<a ") == len(re.findall(r'data-card="', overview))
     assert not re.search(r"Quota: |Traffic: |Spam: |Unreadable", overview)

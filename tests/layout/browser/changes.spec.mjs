@@ -93,7 +93,7 @@ async function stageDomain(page) {
 	await expect(page.locator("[data-toast-status] .ui-notification-success")).toContainText(`postmaster@${NEW_DOMAIN}`);
 }
 
-const STAGED_TEXT = "is staged; DMS remains unchanged until apply";
+const STAGED_TEXT = "change staged.";
 
 /** A staged setting is a one-time answer: a success toast only, never also inline in the page. */
 async function expectStagedToast(page) {
@@ -201,7 +201,7 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 			await expect(page.locator(BADGE)).toHaveText("3");
 		}
 		// The dashboard tile counts change sets, the badge counts operations.
-		await expect(page.locator("#card-open-issues .overview-facts li").first()).toHaveText("1 pending change");
+		await expect(page.locator("#card-open-issues-detail li").first()).toHaveText("1 pending change");
 	});
 	await test.step("the cart shows one row per change and never the password", async () => {
 		await settled(page);
@@ -459,7 +459,7 @@ test("removing a domain asks for its name and stages it with its mailboxes and a
 	await expect(dialog).toContainText("cannot be undone after apply");
 	await dialog.getByLabel("Enter the domain name to confirm").fill("example.org");
 	await dialog.getByRole("button", { name: "Stage removal" }).click();
-	await expect(page.locator("[data-toast-status] .ui-notification-success")).toContainText(/Removal of domain example\.org is staged with \d+ mailbox/);
+	await expect(page.locator("[data-toast-status] .ui-notification-success")).toContainText(/Removal of example\.org staged: \d+ mailbox/);
 	await expect(page.locator("dialog[open]")).toHaveCount(0);
 	await visit(page, "/ui/changes");
 	await expect(page.locator("#changes-cart")).not.toContainText("Nothing staged");

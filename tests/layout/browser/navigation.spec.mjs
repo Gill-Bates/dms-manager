@@ -104,7 +104,7 @@ test.describe("staging a service switch", () => {
 		const form = page.locator('main form[aria-label="clamav switch"]');
 		await form.getByRole("switch", { name: "Enable clamav" }).check();
 		await form.getByRole("button", { name: "Stage changes" }).click();
-		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "Service clamav is staged" }).last()).toBeVisible();
+		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "Service clamav change staged." }).last()).toBeVisible();
 		await expect(serviceRow(page, "clamav")).toContainText("Staged");
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
 	});

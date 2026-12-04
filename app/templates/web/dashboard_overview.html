@@ -1,5 +1,5 @@
 {% import "components/ui.html" as ui %}
-{# One anatomy for every core card: icon and title, main value, one summary line, facts, status badge with its reason. #}
+{# One anatomy for every core card: icon and title, main value, one summary line with at most one badge; facts and reasons stay in a hidden description. #}
 {% macro view(overview, checked_at, heroes=none) -%}
   {% autoescape true %}
   {% set icons = {"system": "dns", "mail-flow": "mail", "open-issues": "rule", "mailboxes": "inbox"} %}
@@ -13,7 +13,7 @@
     {% set headline = card.headline if card.headline is not none or card.id == "open-issues" else primary.value %}
     {% set destination = overview.action.href if card.id == "system" and overview.action else (card.link.href if card.link else "/ui/changes") %}
     <article class="ui-card ui-card-compact ui-card-hero overview-card" id="card-{{ card.id }}" data-card="{{ card.id }}"{% if hero_hidden %} hidden{% endif %} data-quality="{{ card.quality.value }}"{% if card.id == "system" %} data-overview-state="{{ overview.state.value }}"{% endif %} aria-labelledby="card-{{ card.id }}-title">
-      <a class="ui-card-hero-link" href="{{ destination }}">
+      <a class="ui-card-hero-link" href="{{ destination }}"{% if card.facts or card.status_text %} aria-describedby="card-{{ card.id }}-detail"{% endif %}>
         <div class="ui-card-hero-head">
           <span class="material-icons ui-card-hero-icon" aria-hidden="true">{{ icons[card.id] }}</span>
           <h2 class="ui-metric-label" id="card-{{ card.id }}-title">{{ card.title }}</h2>
@@ -25,19 +25,18 @@
             <dd class="ui-metric-value"{% if card.id != "system" and headline|float(default=none) is not none %} data-number="{{ headline }}"{% endif %}>{% if card.id == "system" %}<span class="material-icons ui-card-hero-state" aria-hidden="true">{{ state_icons.get(overview.state.value, "warning") }}</span><span data-overview-label>{% endif %}{% if headline is none %}<span class="overview-unknown">Unknown</span>{% else %}{{ headline }}{% endif %}{% if card.id == "system" %}</span>{% endif %}</dd>
           </div>
         </dl>
-        <p class="ui-metric-note">{{ card.summary }}</p>
-        {% if card.facts %}
-        <ul class="overview-facts">
-          {% for fact in card.facts %}<li>{{ fact }}</li>{% endfor %}
-        </ul>
-        {% endif %}
-        {% if card.status or card.status_text %}
-        <p class="overview-foot"{% if card.id in ["mail-flow", "mailboxes"] and card.status %} data-overview-gaps data-gap="{{ "quota" if card.id == "mailboxes" else "statistics" }}"{% endif %}>
-          {% if card.status %}{{ ui.status_badge(card.status) }}{% endif %}
-          {% if card.status_text %}<span class="overview-foot-text">{{ card.status_text }}</span>{% endif %}
+        {% set badge = card.status not in ["", "verified", "action_required"] %}
+        <p class="ui-metric-note overview-sub"{% if card.id in ["mail-flow", "mailboxes"] and badge %} data-overview-gaps data-gap="{{ "quota" if card.id == "mailboxes" else "statistics" }}"{% endif %}>
+          <span>{{ card.summary }}</span>
+          {% if badge %}<span class="overview-sub-badge"{% if card.status_text %} title="{{ card.status_text }}"{% endif %}>{{ ui.status_badge(card.status) }}</span>{% endif %}
         </p>
-        {% endif %}
       </a>
+      {% if card.facts or card.status_text %}
+      <ul class="overview-detail" id="card-{{ card.id }}-detail" hidden>
+        {% for fact in card.facts %}<li>{{ fact }}</li>{% endfor %}
+        {% if card.status_text %}<li>{{ card.status_text }}</li>{% endif %}
+      </ul>
+      {% endif %}
     </article>
     {% endfor %}
   </section>

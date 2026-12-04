@@ -80,7 +80,7 @@ def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
             message = "Unknown setting."
             raise ValueError(message)
         stage_value(ctx, key, first(values, "value") == "true")
-        return f"Setting {key} is staged; DMS remains unchanged until apply."
+        return f"Setting {key} change staged."
 
     notice = attempt(work, "Staged")
     return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=True, **_context(ctx))

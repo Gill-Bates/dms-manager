@@ -475,7 +475,7 @@ def test_antispam_setting_is_staged_with_the_learning_warning(world: ApiWorld) -
     assert "Staged value" not in answer.text and "Last approved" not in answer.text
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
     assert toast["kind"] == "success"
-    assert "spam.greylisting.enabled is staged; DMS remains unchanged until apply" in toast["text"]
+    assert toast["text"] == "Setting spam.greylisting.enabled change staged."
     assert "remains unchanged until apply" not in answer.text
 
 

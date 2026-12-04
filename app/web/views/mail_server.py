@@ -254,7 +254,7 @@ def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
         except StagingError as error:
             refused.append(error.code)
             raise
-        return f"{display_label(key)} is staged; the mail server stays unchanged until you apply it."
+        return f"{display_label(key)} change staged."
 
     return _answer(ctx, attempt(work, "Staged"), refused)
 
@@ -271,7 +271,7 @@ def stage_reset(ctx: Ctx, values: FormValues) -> HTMLResponse:
         except StagingError as error:
             refused.append(error.code)
             raise
-        return f"{display_label(key)} is staged for a reset to the DMS default; the mail server stays unchanged."
+        return f"Reset of {display_label(key)} to the DMS default staged."
 
     return _answer(ctx, attempt(work, "Staged"), refused)
 

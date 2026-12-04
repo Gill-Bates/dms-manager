@@ -139,7 +139,7 @@ def set_alias(ctx: Ctx, values: FormValues) -> HTMLResponse:
             message = "At least one recipient is required. Use Remove alias to remove it."
             raise FieldError(message, "targets")
         stage_value(ctx, _key(kind, source), targets)
-        return f"Alias {source} is staged; DMS remains unchanged until apply."
+        return f"Alias {source} change staged."
 
     notice = attempt(work, "Staged", _SOURCE_FIELD.get(kind, "source"))
     staged = notice.kind == "success"
@@ -156,6 +156,6 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     def work() -> str:
         stage_value(ctx, _key(first(values, "kind"), source), [])
-        return f"Removal of alias {source} is staged."
+        return f"Removal of alias {source} staged."
 
     return _answer(ctx, work)

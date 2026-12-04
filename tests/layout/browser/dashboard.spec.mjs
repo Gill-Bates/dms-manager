@@ -161,7 +161,8 @@ test.describe("Operator overview", () => {
 		await expect(page.locator("#card-system")).toContainText("Core checks: Unknown");
 		await expect(page.locator("#card-mail-flow [data-overview-gaps]")).toBeVisible();
 		await expect(page.locator("#card-mail-flow [data-overview-gaps] .ui-status")).toBeVisible();
-		await expect(page.locator("#card-mail-flow [data-overview-gaps]")).toContainText("statistics are not available from this mail server");
+		await expect(page.locator("#card-mail-flow-detail")).toContainText("statistics are not available from this mail server");
+		await expect(page.locator("#card-mail-flow-detail")).toBeHidden();
 		await expect(page.locator("#dashboard-overview .overview-card a")).toHaveCount(CARDS.length);
 		expect(await greenElements(page)).toEqual([]);
 		await expect(page.locator("#dashboard-overview canvas, #dashboard-overview table, article[data-tile]:visible, .tile-placeholder:visible")).toHaveCount(0);
@@ -285,7 +286,7 @@ test.describe("overview and tile fragments", () => {
 	});
 	test("the overview refreshes over HTMX and shows a new pending change", async ({ page }) => {
 		await page.goto("/ui/dashboard");
-		const value = page.locator("#card-open-issues .overview-facts li").first();
+		const value = page.locator("#card-open-issues-detail li").first();
 		await expect(value).toHaveText("0 pending changes");
 		const headers = await unsafeHeaders(page.context());
 		const created = await (await page.request.post("/api/v1/change-sets", { headers })).json();

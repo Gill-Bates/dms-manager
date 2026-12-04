@@ -90,16 +90,16 @@ def named(items: tuple[str, ...]) -> str:
 
 
 def _removal_notice(plan: DomainRemovalPlan) -> str:
-    text = (
-        f"Removal of domain {plan.domain} is staged with {_count(len(plan.mailboxes), 'mailbox', 'mailboxes')} and "
-        f"{_count(len(plan.aliases), 'alias', 'aliases')}. DMS remains unchanged until apply; "
-        "mailbox data is removed when the changes are applied and cannot be undone afterwards."
-    )
+    kept = []
     if plan.regex_aliases:
-        text += f" Regular-expression aliases are not removed; review them: {named(plan.regex_aliases)}."
+        kept.append(f"regex aliases to review: {named(plan.regex_aliases)}")
     if plan.forwarders:
-        text += f" Aliases of other domains that forward to removed addresses stay: {named(plan.forwarders)}."
-    return text
+        kept.append(f"forwarders that stay: {named(plan.forwarders)}")
+    tail = f"; {'; '.join(kept)}" if kept else ""
+    return (
+        f"Removal of {plan.domain} staged: {_count(len(plan.mailboxes), 'mailbox', 'mailboxes')}, "
+        f"{_count(len(plan.aliases), 'alias', 'aliases')}. Mailbox data is deleted on apply{tail}."
+    )
 
 
 def _removal_plans(ctx: Ctx, names: list[str]) -> dict[str, DomainRemovalPlan]:
@@ -306,14 +306,14 @@ def _stage_creation(ctx: Ctx, domain: str, password: str) -> str:
     item = stage_value(ctx, key, True)
     address = f"{POSTMASTER}@{domain}"
     if _postmaster_known(ctx, address):
-        return f"Creation of domain {domain} is staged; DMS remains unchanged until apply."
+        return f"Creation of domain {domain} staged."
     try:
         stage_creation(ctx, address, password, None)
     except StagingError, ValueError:
         if not was_staged:
             ctx.services.staging.discard_change(ctx.actor, draft(ctx).id, item.id)
         raise
-    return f"Creation of domain {domain} with mailbox {address} is staged; DMS remains unchanged until apply."
+    return f"Creation of domain {domain} with mailbox {address} staged."
 
 
 def _respond(ctx: Ctx, work: Callable[[], str], field: str = "domain") -> HTMLResponse:

@@ -1050,7 +1050,7 @@ def test_removing_a_domain_stages_it_with_all_its_mailboxes_and_aliases_in_one_s
     assert {value for key, value in values.items() if key.startswith(("mailbox.", "domain."))} == {"false"}
     assert {values["alias.info@example.org.targets"], values["alias.@example.org.targets"]} == {"[]"}
     text = json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"]
-    assert "2 mailboxes and 2 aliases" in text and "cannot be undone" in text
+    assert text.startswith("Removal of example.org staged: 2 mailboxes, 2 aliases. Mailbox data is deleted on apply")
     assert REGEX_ALIAS in text and "fwd@beta.org" in text
     [event] = world.rows("SELECT action, result, target FROM audit_log WHERE action = 'changeset.stage_domain_removal'")
     assert (event["result"], event["target"]) == ("success", "example.org")
