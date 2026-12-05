@@ -5,7 +5,7 @@
 
 // Navigation, landmarks and the DMS offline indicator of the Web_GUI (Requirements 31.1, 31.2, 49.1, 33.4, 50.11).
 import { expect, test } from "./fixtures.mjs";
-import { TEXT, VIEWS, WIDTHS } from "./support.mjs";
+import { TEXT, VIEWS, WIDTHS, signIn, unsafeHeaders } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -119,6 +119,38 @@ test.describe("staging a service switch", () => {
 		await expect(serviceRow(page, "clamav")).toContainText("Staged");
 	});
 });
+/** Stages the ClamAV switch on the Anti-Spam filtering tab as the signed-in actor of the page. */
+async function stageClamav(page) {
+	await page.goto("/ui/antispam");
+	await page.getByRole("tab", { name: "Filtering" }).click();
+	const form = page.getByRole("form", { name: "Filtering settings", exact: true });
+	await form.getByRole("switch", { name: "Enable ClamAV virus scanning" }).check();
+	await form.getByRole("button", { name: "Stage changes" }).click();
+	await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "1 change staged." }).last()).toBeVisible();
+}
+
+test.describe("conflicting service switches", () => {
+	test.use({ pristine: true });
+	test("a switch staged in two open change sets shows the conflict hint without values and links to the changes", async ({ page, newContext }) => {
+		const hint = serviceRow(page, "clamav").getByRole("link", { name: /Overlapping change: open changes disagree/ });
+		await stageClamav(page);
+		await page.goto("/ui/system/services");
+		await expect(serviceRow(page, "clamav")).toContainText("Staged");
+		await expect(hint).toHaveCount(0);
+		const context = await newContext({ storageState: { cookies: [], origins: [] } });
+		const operator = await context.newPage();
+		await signIn(operator, "operator");
+		// The form of the second actor already shows the staged "on"; the opposite value is posted as the setting form does.
+		const answer = await operator.request.post("/ui/antispam/settings", { headers: await unsafeHeaders(context), form: { key: "services.clamav.enabled", value: "false" } });
+		expect(answer.ok(), `operator staging: ${answer.status()}`).toBe(true);
+		await page.goto("/ui/system/services");
+		await expect(hint).toHaveCount(1);
+		await expect(hint).toHaveAttribute("href", "/ui/changes");
+		await expect(serviceRow(page, "clamav").locator("th")).not.toContainText(/enabled|disabled|true|false/i);
+		await expect(serviceRow(page, "rspamd").getByRole("link", { name: /open changes disagree/ })).toHaveCount(0);
+	});
+});
+
 test("a request without a session is sent to the login page", async ({ newContext }) => {
 	const context = await newContext({ storageState: { cookies: [], origins: [] } });
 	const page = await context.newPage();

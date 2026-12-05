@@ -63,8 +63,10 @@ the result of every change as a labelled badge.
 | Saved, not effective yet | Waits for the external apply of an export, see [Settings that need a restart](#settings-that-need-a-restart). |
 
 An apply is not transactional: nothing is repeated or undone automatically. *Check again* only reads the mail
-server and compares it with the changes; it executes nothing. *Recent changes* lists the finished change sets,
-newest first.
+server and compares it with the changes; it executes nothing. An apply in which every change was applied and
+verified against the mail server shows only a short confirmation and no result box. Every other outcome keeps the box
+with the result of each change. *Recent changes* lists the finished change sets, newest first; open a row to see the
+journal, the run times and the execution plan of a succeeded run.
 
 ### Settings that need a restart
 

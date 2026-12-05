@@ -598,6 +598,7 @@ def test_logs_are_masked_filtered_and_limited_to_500_per_page(world: ApiWorld, a
         ("Proxy-Authorization: Basic DEMO_VALUE", "DEMO_VALUE", "Basic [masked]"),
         ("Authorization: Token DEMO_VALUE", "DEMO_VALUE", "Token [masked]"),
         ("bypass=1 compass=north", "never-present", "bypass=1 compass=north"),
+        ("dsn smtp://anna:pa ss word@relay/x", "ss word", "smtp://anna:[masked]@relay/x"),
     ],
 )
 def test_log_masking_removes_secrets_in_json_bearer_and_sasl_forms(line: str, secret: str, kept: str) -> None:

@@ -191,6 +191,7 @@ test("the pending hourglass turns only when motion is allowed and never shows fo
 	} finally {
 		await holdQuotaRead(request, "ready");
 	}
-	await page.goto("/ui/mailboxes#quota");
+	await page.reload();
+	await expect(page.locator("[data-quota-row]")).toHaveCount(6);
 	await expect(page.locator("[data-quota-section] .material-icons")).toHaveCount(0);
 });

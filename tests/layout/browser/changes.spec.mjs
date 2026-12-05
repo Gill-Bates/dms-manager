@@ -59,11 +59,10 @@ async function stageRemoval(page, address) {
 	await expect(page.locator("dialog#remove-mailbox-dialog")).toBeHidden();
 }
 
-/** The result stays in Changes: the outcome of each change in words, and the cart is empty. */
+/** A fully verified apply answers with a toast only: no result box, and the cart is empty. */
 async function expectApplied(page) {
-	const result = page.locator("#changes-results");
-	await expect(result.locator("h2 .ui-status-success")).toContainText("Applied");
-	await expect(result.locator("tbody .ui-status-success").first()).toContainText("Verified");
+	await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: /applied and verified/ }).last()).toBeVisible();
+	await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
 	// The answer's live refreshes (bell, progress) finish before the next page load would abort them.
 	await page.waitForLoadState("networkidle");

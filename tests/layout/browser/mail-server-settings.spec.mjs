@@ -69,7 +69,8 @@ async function reviewPlan(page) {
 }
 
 async function expectApplied(page) {
-	await expect(page.locator("#changes-results h2 .ui-status-success")).toContainText("Applied");
+	await expect(successToast(page).filter({ hasText: /applied and verified/ }).last()).toBeVisible();
+	await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
 	await page.waitForLoadState("networkidle");
 }
@@ -118,13 +119,13 @@ test("a staged size limit goes through the Changes plan with its interruption an
 	await expect(review.locator("dt", { hasText: "Interruption" }).locator("xpath=following-sibling::dd[1]")).toHaveText("Expected");
 	await expect(review.locator("form#apply-confirm")).toBeVisible();
 	// Nothing is applied before the confirmation.
-	await expect(page.locator("#changes-results h2 .ui-status-success")).toHaveCount(0);
+	await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
 	await expect(page.locator(BADGE)).toHaveText("1");
 	const refused = page.waitForResponse((response) => response.url().endsWith("/confirm") && response.request().method() === "POST");
 	await review.getByRole("button", { name: "Apply 1 change" }).click();
 	expect((await refused).status()).toBe(422);
 	await expect(page.locator("[data-toast-alert] .ui-notification-error")).toBeVisible();
-	await expect(page.locator("#changes-results h2 .ui-status-success")).toHaveCount(0);
+	await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
 	await expect(page.locator(BADGE)).toHaveText("1");
 	await confirmAndApply(page, review);
 	await expect(page.locator(BADGE)).toHaveCount(0);

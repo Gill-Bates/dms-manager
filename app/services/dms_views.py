@@ -58,7 +58,7 @@ _SECRET_PAIR = re.compile(
     rf"""(?i)\b({_SENSITIVE_KEY})(["'`]?\s*[=:]\s*)"""
     r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`|["'`].*|\S+)"""
 )
-_URL_CREDENTIALS = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{0,20}://[^\s/:@]{1,64}:)[^\s/@]{1,256}@")
+_URL_CREDENTIALS = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{0,20}://[^\s/:@]{1,64}:)[^/@\r\n]{1,256}@")
 _CRYPT_HASH = re.compile(r"\$[0-9A-Za-z_-]+\$[^\s]+")
 _AUTH_PAYLOAD = re.compile(
     r"(?i)\b(AUTH\s+(?:PLAIN|LOGIN)\s+|Authorization:\s*(?:Bearer|Basic|Token|Digest|Negotiate|NTLM)\s+)\S+"
