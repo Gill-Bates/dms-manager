@@ -357,6 +357,20 @@ _NO_PORTS = "Compose does not publish its ports (decision E3)."
 _NO_CAPABILITY = "Compose does not grant the container the right it needs (decision E3)."
 
 
+_SERVICE_KEY = re.compile(r"services\.([a-z0-9_]+)\.enabled")
+
+
+def service_key(name: str) -> str:
+    """Logical key of the switch of the service ``name``."""
+    return f"services.{name}.enabled"
+
+
+def service_name(key: str) -> str | None:
+    """The service name when ``key`` is a service switch, else None."""
+    match = _SERVICE_KEY.fullmatch(key)
+    return match.group(1) if match else None
+
+
 def _service(
     name: str,
     description: str,
@@ -367,7 +381,7 @@ def _service(
 ) -> SettingDefinition:
     if changeable:
         return SettingDefinition(
-            key=f"services.{name}.enabled",
+            key=service_key(name),
             type=SettingType.BOOLEAN,
             description=description,
             default=default,
@@ -377,7 +391,7 @@ def _service(
             group="services",
         )
     return SettingDefinition(
-        key=f"services.{name}.enabled",
+        key=service_key(name),
         type=SettingType.BOOLEAN,
         description=description,
         default=default,

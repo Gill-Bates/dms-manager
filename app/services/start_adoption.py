@@ -28,7 +28,13 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from app.adapters.base import DmsAdapter, OperationCall
-from app.adapters.contract import OperationStatus, Role, RunningSettingReading, StartSettingReading
+from app.adapters.contract import (
+    OPERATION_READ_START_SETTINGS,
+    OperationStatus,
+    Role,
+    RunningSettingReading,
+    StartSettingReading,
+)
 from app.apply.model import OperatorStep
 from app.apply.plan import (
     OPERATOR_RECREATE_COMMAND,
@@ -416,7 +422,9 @@ class StartAdoptionService:
 
     def read_stored(self, keys: Sequence[str]) -> dict[str, StartSettingReading] | None:
         """The stored (written) values of start settings; None when no reading exists."""
-        call = OperationCall(operation="read-start-settings", parameters={"keys": list(keys)}, role=Role.READ_ONLY)
+        call = OperationCall(
+            operation=OPERATION_READ_START_SETTINGS, parameters={"keys": list(keys)}, role=Role.READ_ONLY
+        )
         try:
             result = self._deps.adapter.run_operation(call)
         except Exception:

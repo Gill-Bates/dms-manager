@@ -12,7 +12,7 @@
   {% call ui.grid(["Service", "Description", "Default", "Written", "Running", "Access"], "Service switches") %}
     {% for item in entries %}
     <tr>
-      <th scope="row" class="u-nowrap">{{ item.name|e }}{% if item.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</th>
+      <th scope="row" class="u-nowrap">{{ item.name|e }}{% if item.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}{% if item.conflicting %}<br><small><a href="/ui/changes">{{ conflict_label|e }}: open changes disagree</a></small>{% endif %}</th>
       <td class="u-keep-words">{{ item.description|e }}</td>
       <td class="u-nowrap">{{ ui.status_badge("enabled" if item.default else "disabled") }}</td>
       <td class="u-keep-words">

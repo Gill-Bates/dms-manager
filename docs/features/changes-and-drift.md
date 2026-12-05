@@ -56,7 +56,7 @@ the result of every change as a labelled badge.
 | Result | Meaning and next step |
 | --- | --- |
 | Applying changes | The apply runs; the page shows how many steps are done. |
-| Changes applied | Every change was applied. A change marked as not verified cannot be read back from the mail server. |
+| Changes applied | Shown only when the apply is not fully verified: every change was applied, but a change marked as unknown cannot be read back from the mail server. |
 | Changes partly applied | Some changes reached the mail server, others did not. Use *Check again*, review the differences and stage the missing changes again. |
 | Changes not applied | No change could be confirmed on the mail server. Use *Check again* and stage the changes again. |
 | Changes not applied, with *Update to the latest state* | The saved configuration changed after the review, so the changes were not confirmed. *Update to the latest state* moves your changes onto it; then review and apply again. |

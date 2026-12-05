@@ -22,7 +22,7 @@ from hypothesis import strategies as st
 from passlib.hash import sha512_crypt
 
 from app.adapters.base import OperationCall, OperationResult
-from app.adapters.contract import OperationStatus, ResetMarker, StartSettingReading
+from app.adapters.contract import OPERATION_READ_START_SETTINGS, OperationStatus, ResetMarker, StartSettingReading
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.api.v1.errors import status_for_code
 from app.audit.service import AuditLog
@@ -189,7 +189,7 @@ def test_staging_reads_dms_only_through_read_operations(service: StagingService,
     adapter.executed.clear()
     service.stage_change(ADMIN, change_set.id, "mailbox.carl@example.org.exists", True)
     service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
-    assert set(adapter.executed) <= {"list-mailboxes", "list-aliases", "read-start-settings"}
+    assert set(adapter.executed) <= {"list-mailboxes", "list-aliases", OPERATION_READ_START_SETTINGS}
 
 
 # Registry validation, Operational_Actions, secrets
@@ -816,7 +816,7 @@ class StartFileAdapter(SimulatedDmsAdapter):
         self.files: dict[str, tuple[int | None, ValueSource] | None] = {}
 
     def run_operation(self, call: OperationCall) -> OperationResult:
-        if call.operation != "read-start-settings":
+        if call.operation != OPERATION_READ_START_SETTINGS:
             return super().run_operation(call)
         readings = []
         for key in call.parameters["keys"]:
@@ -905,7 +905,7 @@ def test_a_reset_is_unchanged_only_with_confirmed_absence_and_nothing_else_stage
 
 
 DMS_DEFAULT_SIZE = 10_240_000
-READ_ONLY_OPERATIONS = {"list-mailboxes", "list-aliases", "read-start-settings"}
+READ_ONLY_OPERATIONS = {"list-mailboxes", "list-aliases", OPERATION_READ_START_SETTINGS}
 
 
 @EXAMPLES

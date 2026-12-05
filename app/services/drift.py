@@ -66,6 +66,8 @@ from app.settings.registry import (
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
     SettingsRegistry,
+    service_key,
+    service_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -701,17 +703,17 @@ class DriftService:
 
     def _operational_drift(self, desired: dict[str, Any], check: _Check) -> list[DriftItem]:
         """A service wanted active but reported not operational, whatever its variable says (Requirement 44.2)."""
-        wanted = {key.split(".")[1] for key, value in desired.items() if key.startswith("services.") and value is True}
+        wanted = {name for key, value in desired.items() if (name := service_name(key)) and value is True}
         if not wanted:
             return []
         result = self._adapter.run_operation(OperationCall(operation="read-service-status", role=Role.READ_ONLY))
         if result.status is not OperationStatus.SUCCEEDED:
-            check.unknown.extend(f"services.{name}.enabled" for name in sorted(wanted))
+            check.unknown.extend(service_key(name) for name in sorted(wanted))
             return []
         states = {entry.service: entry.state for entry in result.data}
         items = []
         for name in sorted(wanted):
-            key = f"services.{name}.enabled"
+            key = service_key(name)
             state = states.get(name, "unknown")
             if state == "unknown":
                 check.unknown.append(key)

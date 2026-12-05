@@ -23,7 +23,7 @@ from datetime import datetime
 from typing import Any
 
 from app.adapters.base import DmsAdapter, OperationCall
-from app.adapters.contract import OperationStatus, Role, StartSettingReading
+from app.adapters.contract import OPERATION_READ_START_SETTINGS, OperationStatus, Role, StartSettingReading
 from app.db.sqlite.repositories import Record, utc_now
 from app.schemas.domain import AliasKind, ObservationState, ValueSource
 from app.services.staging import ChangeItemKind
@@ -218,7 +218,7 @@ class ActualStateReader:
         """The stored start values; a missing value file is a known absence, an invalid one stays Unknown."""
         if not keys:
             return True
-        call = OperationCall(operation="read-start-settings", parameters={"keys": keys}, role=Role.READ_ONLY)
+        call = OperationCall(operation=OPERATION_READ_START_SETTINGS, parameters={"keys": keys}, role=Role.READ_ONLY)
         try:
             result = self._adapter.run_operation(call)
         except Exception:

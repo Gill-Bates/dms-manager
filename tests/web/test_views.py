@@ -716,6 +716,25 @@ def test_antispam_stages_a_service_switch_and_marks_it_on_both_pages(world: ApiW
     assert [(i.logical_key, i.new_value) for i in items] == [("services.clamav.enabled", True)]
 
 
+def test_services_page_marks_a_switch_staged_in_several_open_change_sets_and_prefers_the_own_value(
+    world: ApiWorld,
+) -> None:
+    operator, root = Browser(world, "operator"), Browser(world)
+    assert (
+        operator.post("/ui/antispam/settings", key="services.clamav.enabled", value="true").status_code == HTTPStatus.OK
+    )
+    assert root.post("/ui/antispam/settings", key="services.clamav.enabled", value="false").status_code == HTTPStatus.OK
+    for browser in (operator, root):
+        row = _service_row(browser.get("/ui/system/services").text, "clamav")
+        assert 'href="/ui/changes">Overlapping change' in row
+    assert "Overlapping change" not in _service_row(root.get("/ui/system/services").text, "postgrey")
+    profile = world.app.state.mail_server.service_profile
+    for name, expected in (("operator", True), ("root", False)):
+        actor = world.services.auth.login(name, LOGIN).principal.actor
+        entry = next(e for e in profile.profile(actor).entries if e.key == "services.clamav.enabled")
+        assert (entry.conflicting, entry.staged) == (True, expected)
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [

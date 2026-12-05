@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.adapters.base import DmsAdapter, OperationCall
 from app.adapters.contract import (
+    OPERATION_READ_START_SETTINGS,
     Classification,
     OperationStatus,
     Role,
@@ -148,8 +149,6 @@ RESET_TEXT = "Reset to DMS default"
 CONFLICT_STALE = "stale_base_revision"
 CONFLICT_OVERLAP = "overlapping_key"
 CONFLICT_DEPENDENCY = "shared_dependency"
-
-OPERATION_READ_START_SETTINGS = "read-start-settings"
 
 _EXISTENCE_KEYS = frozenset({KEY_MAILBOX_EXISTS, KEY_DOMAIN_EXISTS})
 _ALIAS_KEYS = frozenset({KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS})
@@ -743,6 +742,22 @@ class StagingService:
     @property
     def registry(self) -> SettingsRegistry:
         return self._registry
+
+    def approved_values(self, actor: Actor, keys: Iterable[str]) -> dict[str, Any]:
+        """The last approved value of each given key that has one; sensitive settings are left out."""
+        self._permissions.require(actor, PERMISSION_VIEW)
+        approved = self._desired_values()
+        return {key: approved[key] for key in keys if key in approved and not self._registry.lookup(key)[0].sensitive}
+
+    def keys_with_overlapping_changes(self, actor: Actor) -> set[str]:
+        """The keys that more than one open change set stages; the same facts as the overlap conflicts."""
+        self._permissions.require(actor, PERMISSION_VIEW)
+        return {
+            conflict.key
+            for record in self._change_sets.list_filtered(OPEN_STATUSES)
+            for conflict in self._conflicts_of(int(record["id"]))
+            if conflict.kind == CONFLICT_OVERLAP and conflict.key is not None
+        }
 
     def setting_states(self, actor: Actor, key: str) -> list[SettingState]:
         """The states of one setting that staging knows: last approved and staged in a Change_Set (Requirement 42.8).

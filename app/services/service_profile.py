@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict
 from app.adapters.contract import StartSettingReading
 from app.schemas.domain import Adoption, ValueSource
 from app.services.ports import Actor, PermissionChecker
-from app.services.staging import LABEL_LAST_APPROVED, OPEN_STATUSES, PERMISSION_VIEW, ChangeItemKind, StagingService
+from app.services.staging import OPEN_STATUSES, PERMISSION_VIEW, ChangeItemKind, StagingService
 from app.services.start_adoption import (
     StartAdoptionService,
     StateKind,
@@ -32,6 +32,7 @@ from app.settings.registry import (
     Restriction,
     SettingDefinition,
     SettingsRegistry,
+    service_name,
 )
 
 
@@ -54,6 +55,7 @@ class ServiceEntry(BaseModel):
     value_source: ValueSource | None
     adoption: Adoption | None
     staged: bool | None
+    conflicting: bool
     approved: bool | None
     control_value: bool | None
 
@@ -74,7 +76,7 @@ class ServiceProfileDependencies:
 
 def service_names() -> dict[str, str]:
     """Logical key of every service switch by the service name the status probe uses."""
-    return {item.key.split(".")[1]: item.key for item in SERVICE_DEFINITIONS}
+    return {str(service_name(item.key)): item.key for item in SERVICE_DEFINITIONS}
 
 
 def _access(definition: SettingDefinition) -> ServiceAccess:
@@ -99,7 +101,7 @@ class ServiceProfileService:
         if key not in service_names().values():
             return None
         definition = self._deps.registry.lookup(key)[0]
-        return key.split(".")[1], _access(definition), definition.restriction_reason
+        return str(service_name(key)), _access(definition), definition.restriction_reason
 
     def profile(self, actor: Actor) -> ServiceProfile:
         self._deps.permissions.require(actor, PERMISSION_VIEW)
@@ -107,6 +109,9 @@ class ServiceProfileService:
         stored = self._deps.adoption.read_stored([d.key for d in definitions])
         adoption = self._deps.adoption.summary(actor).settings
         staged = self._staged(actor)
+        keys = [d.key for d in definitions]
+        approved_values = self._deps.staging.approved_values(actor, keys)
+        conflicting = self._deps.staging.keys_with_overlapping_changes(actor)
         entries = []
         for definition in definitions:
             key = definition.key
@@ -114,13 +119,11 @@ class ServiceProfileService:
             source = None
             if stored is not None and key in stored and stored[key].state == "known":
                 source = stored[key].value_source
-            approved = next(
-                (s.value for s in self._deps.staging.setting_states(actor, key) if s.label == LABEL_LAST_APPROVED), None
-            )
+            approved = approved_values.get(key)
             entries.append(
                 ServiceEntry(
                     key=key,
-                    name=key.split(".")[1],
+                    name=str(service_name(key)),
                     description=definition.description,
                     default=bool(definition.default),
                     access=_access(definition),
@@ -129,6 +132,7 @@ class ServiceProfileService:
                     value_source=source,
                     adoption=self._adoption(adoption.get(key)),
                     staged=staged.get(key),
+                    conflicting=key in conflicting,
                     approved=approved if isinstance(approved, bool) else None,
                     control_value=self._control_value(definition, written, staged.get(key), approved),
                 )
@@ -140,8 +144,10 @@ class ServiceProfileService:
         return getattr(view, "state", None)
 
     def _staged(self, actor: Actor) -> dict[str, bool]:
+        """The staged switch values; of several open changes the actor's own wins, else the oldest change set."""
         found: dict[str, bool] = {}
-        for change_set in self._deps.staging.list_change_sets(actor, OPEN_STATUSES):
+        sets = self._deps.staging.list_change_sets(actor, OPEN_STATUSES)
+        for change_set in sorted(sets, key=lambda c: (c.creator == actor.name, -c.id)):
             for item in change_set.items:
                 if item.kind is not ChangeItemKind.RESET and isinstance(item.new_value, bool):
                     found[item.logical_key] = item.new_value

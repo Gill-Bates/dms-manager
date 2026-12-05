@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse
 from app.api.v1.deps import get_mail_server
 from app.container import APP_VERSION
 from app.services.dms_backup import coverage as backup_coverage
+from app.services.staging import CONFLICT_OVERLAP
 from app.web.support import (
     Ctx,
     FormValues,
@@ -28,6 +29,7 @@ from app.web.support import (
     raw_value,
     read_view,
 )
+from app.web.views.changes import CONFLICT_KIND_LABEL
 
 router = APIRouter()
 BODY = "web/system_body.html"
@@ -66,7 +68,12 @@ def _services_context(ctx: Ctx) -> dict[str, Any]:
     if ctx.access.view:
         mail_server = get_mail_server(ctx.request, ctx.services)
         profile, profile_problem = read_view(lambda: mail_server.service_profile.profile(ctx.actor))
-    return {**context, "entries": [] if profile is None else profile.entries, "profile_problem": profile_problem}
+    return {
+        **context,
+        "entries": [] if profile is None else profile.entries,
+        "profile_problem": profile_problem,
+        "conflict_label": CONFLICT_KIND_LABEL[CONFLICT_OVERLAP],
+    }
 
 
 @router.get("/system/services")

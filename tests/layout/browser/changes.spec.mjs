@@ -8,7 +8,7 @@
 // baseline of the server.
 import AxeBuilder from "@axe-core/playwright";
 import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, settled, unsafeHeaders, visit } from "./support.mjs";
+import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 test.use({ pristine: true });
@@ -258,25 +258,26 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 		await expectApplied(page);
 		await expect(page.getByRole("button", { name: /^Apply / })).toHaveCount(0);
 	});
-	await test.step("the apply is verified in the results part with its changes and the cart is empty", async () => {
+	await test.step("a fully verified apply shows no result box; the run is in the history with its details", async () => {
 		await expect(page.locator(BADGE)).toHaveCount(0);
-		// The latest apply is the result entry; the history below lists only older applies.
-		const result = page.locator("#changes-results");
-		await expect(result).toContainText(`Create mailbox ${NEW_ADDRESS}`);
-		await expect(result).toContainText(`Create domain ${NEW_DOMAIN}`);
-		await expect(result).not.toContainText(CART_ALIAS);
+		await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
+		await expect(page.locator("#changes-results")).not.toContainText("Result of the changes by");
+		const history = page.locator("#changes-history tbody tr", { hasText: `Create mailbox ${NEW_ADDRESS}` });
+		await expect(history).toHaveCount(1);
+		await expect(history).toContainText(`Create domain ${NEW_DOMAIN}`);
+		await expect(history).not.toContainText(CART_ALIAS);
+		await history.locator("summary").first().click();
+		await expect(history).toContainText("Journal");
+		await expect(history).toContainText("Execution plan");
 	});
-	await test.step("after a second apply the first one is in the history and not repeated in the result", async () => {
+	await test.step("after a second apply both runs are in the history and no result box appears", async () => {
 		await visit(page, "/ui/aliases");
 		await stageAliases(page, [SECOND_ALIAS]);
 		await visit(page, "/ui/changes");
 		await reviewAndApply(page);
-		const entries = page.locator("#changes-results section[id^='changes-result-']");
-		await expect(entries).toContainText([`Create alias ${SECOND_ALIAS}`]);
-		await expect(entries).not.toContainText([`Create mailbox ${NEW_ADDRESS}`]);
-		const history = page.locator("#changes-history tbody tr", { hasText: `Create mailbox ${NEW_ADDRESS}` });
-		await expect(history).toHaveCount(1);
-		await expect(history).toContainText(`Create domain ${NEW_DOMAIN}`);
+		await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
+		await expect(page.locator("#changes-history tbody tr", { hasText: `Create alias ${SECOND_ALIAS}` })).toHaveCount(1);
+		await expect(page.locator("#changes-history tbody tr", { hasText: `Create mailbox ${NEW_ADDRESS}` })).toHaveCount(1);
 	});
 	await test.step("the history table is compact: one-line rows and a timestamp that never wraps", async () => {
 		const ROW_MAX_PX = 44;
@@ -295,7 +296,7 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 			expect(rowHeight).toBeLessThanOrEqual(ROW_MAX_PX + TOLERANCE_PX);
 		}
 	});
-	await test.step("the result and the history stay readable on a narrow viewport in both themes", async () => {
+	await test.step("the history stays readable on a narrow viewport in both themes", async () => {
 		await page.setViewportSize({ width: 375, height: 812 });
 		try {
 			for (const theme of ["light", "dark"]) {
@@ -303,8 +304,7 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 				expect(saved.ok()).toBe(true);
 				await visit(page, "/ui/changes");
 				await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-				await expect(page.locator("#changes-results")).toContainText("Changes applied");
-				await expect(page.locator("#changes-results .ui-status").first()).toBeVisible();
+				await expect(page.locator("#changes-history .ui-status").first()).toBeVisible();
 				expect(await overflowsHorizontally(page), `Changes view overflows the page (375 px, ${theme})`).toBe(false);
 				const historyPanel = await page.locator("#changes-history").evaluate((panel) => ({ overflow: panel.scrollWidth - panel.clientWidth, times: [...panel.querySelectorAll("tbody td:first-child time")].every((time) => time.getClientRects().length === 1) }));
 				expect(historyPanel.overflow).toBeLessThanOrEqual(1);
@@ -435,7 +435,8 @@ for (const { label, viewport } of [{ label: "375 px", viewport: { width: 375, he
 			expect(review.lines, review.lines.join("\n")).toEqual([]);
 			await page.locator("#changes-review").getByRole("button", { name: `Apply ${ALIAS_COUNT} changes` }).click();
 			await expectApplied(page);
-			await expect(page.locator("#changes-results")).toContainText("Changes applied");
+			await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
+			await expect(page.locator("#changes-history .ui-status").first()).toBeVisible();
 		} finally {
 			await resetTheme(page);
 		}
@@ -513,4 +514,107 @@ test("removing a domain asks for its name and stages it with its mailboxes and a
 	await expect(page.locator("dialog[open]")).toHaveCount(0);
 	await visit(page, "/ui/changes");
 	await expect(page.locator("#changes-cart")).not.toContainText("Nothing staged");
+});
+
+// Conflicts between open change sets: the operator stages in a second change set, the administrator sees the conflict at the affected change.
+const CONFLICT_NOTE = "Review and apply stay blocked while this change set has conflicts.";
+const CONFLICT_TOAST = "cannot be reviewed or applied yet";
+
+/** Signs in a second actor in its own context and stages one form post as that actor; returns the actor's page. */
+async function stageAs(newContext, name, path, form) {
+	const context = await newContext({ storageState: { cookies: [], origins: [] } });
+	const page = await context.newPage();
+	await signIn(page, name);
+	const answer = await page.request.post(path, { headers: await unsafeHeaders(context), form });
+	expect(answer.ok(), `${name} staging ${path}: ${answer.status()} ${await answer.text()}`).toBe(true);
+	return page;
+}
+
+async function stageQuotaAsAdmin(page, address, mebibytes) {
+	const answer = await page.request.post("/ui/mailboxes/quota", { headers: await unsafeHeaders(page.context()), form: { address, quota_mib: String(mebibytes) } });
+	expect(answer.ok(), `quota staging: ${answer.status()} ${await answer.text()}`).toBe(true);
+}
+
+async function stageMailboxRemovalAsAdmin(page, address) {
+	const answer = await page.request.post("/ui/mailboxes/remove", { headers: await unsafeHeaders(page.context()), form: { address, confirm_address: address } });
+	expect(answer.ok(), `removal staging: ${answer.status()} ${await answer.text()}`).toBe(true);
+}
+
+const ownBlock = (page) => page.locator("#changes-cart section", { has: page.getByRole("heading", { name: /^Your changes/ }) });
+/** The row of the signed-in administrator's own change set; the other editor's block lists its rows too. */
+const conflictRow = (page, text) => ownBlock(page).locator("tbody tr", { hasText: text });
+
+test("overlapping and shared-dependency conflicts show at the affected change, block review and resolve by removing the entry", async ({ page, newContext, allow }) => {
+	allow.status(422, "/prepare");
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	const quotaTitle = `Quota of ${DRIFT_ADDRESS}`;
+	await stageQuotaAsAdmin(page, DRIFT_ADDRESS, 3);
+	await stageAs(newContext, "operator", "/ui/mailboxes/quota", { address: DRIFT_ADDRESS, quota_mib: "7" });
+	await test.step("the overlap is named at the entry without any value", async () => {
+		await visit(page, "/ui/changes");
+		const row = conflictRow(page, quotaTitle);
+		await expect(row).toContainText("Overlapping change");
+		await expect(row).toContainText(/Change Set #\d+/);
+		await expect(row).toContainText("also staged by operator");
+		await expect(row).toContainText(`Setting: ${quotaTitle}`);
+		await expect(row).not.toContainText("7 MiB");
+		await expect(page.locator("#changes-cart")).toContainText(CONFLICT_NOTE);
+	});
+	await test.step("Review and apply is refused with a plain toast and changes nothing", async () => {
+		const answered = page.waitForResponse((response) => response.url().endsWith("/prepare") && response.request().method() === "POST");
+		await ownBlock(page).getByRole("button", { name: "Review and apply" }).click();
+		expect((await answered).status()).toBe(422);
+		const toast = page.locator("[data-toast-alert] .ui-notification-error");
+		await expect(toast).toContainText(CONFLICT_TOAST);
+		await expect(toast).not.toContainText("unresolved_conflicts");
+		await expect(page.locator("#changes-results")).not.toContainText("Changes applied");
+		await expect(page.locator("#changes-cart")).toContainText(CONFLICT_NOTE);
+		await expect(conflictRow(page, quotaTitle)).toHaveCount(1);
+		await expect(conflictRow(page, quotaTitle)).toHaveCount(1);
+	});
+	await test.step("removing the conflicting entry resolves the conflict and review is possible", async () => {
+		await settled(page);
+		await conflictRow(page, quotaTitle).getByRole("button", { name: /^Remove/ }).click();
+		await expect(conflictRow(page, quotaTitle)).toHaveCount(0);
+		await expect(page.locator("#changes-cart")).not.toContainText(CONFLICT_NOTE);
+		await settled(page);
+		await stageQuotaAsAdmin(page, KEPT_ADDRESS, 4);
+		await visit(page, "/ui/changes");
+		await expect(ownBlock(page)).not.toContainText(CONFLICT_NOTE);
+		await expect(ownBlock(page)).not.toContainText("Overlapping change");
+		await ownBlock(page).getByRole("button", { name: "Review and apply" }).click();
+		await expect(ownBlock(page)).toHaveCount(0);
+		await expect(page.locator("#changes-history")).toContainText(`Set quota of ${KEPT_ADDRESS}`);
+		await page.waitForLoadState("networkidle");
+	});
+});
+
+test("a mailbox removal that another change set depends on shows the shared dependency", async ({ page, newContext }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	await stageAs(newContext, "operator", "/ui/mailboxes/quota", { address: DRIFT_ADDRESS, quota_mib: "7" });
+	await stageMailboxRemovalAsAdmin(page, DRIFT_ADDRESS);
+	await visit(page, "/ui/changes");
+	const row = conflictRow(page, DRIFT_ADDRESS);
+	await expect(row).toContainText("Shared dependency");
+	await expect(row).toContainText(/Change Set #\d+/);
+	await expect(row).toContainText(`Quota of ${DRIFT_ADDRESS}`);
+	await expect(page.locator("#changes-cart")).toContainText(CONFLICT_NOTE);
+});
+
+test("an outdated revision offers the update and the hint is gone after it", async ({ page, request }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	await stageQuotaAsAdmin(page, DRIFT_ADDRESS, 3);
+	await externalQuota(request, KEPT_ADDRESS);
+	await visit(page, "/ui/changes");
+	// Adopting the mail server's values moves the configuration revision past the staged base.
+	await page.locator("form#deviations-adopt").getByRole("button", { name: "Use the mail server's values" }).click();
+	await expect(page.locator("form#deviations-adopt")).toHaveCount(0);
+	await settled(page);
+	await visit(page, "/ui/changes");
+	await expect(page.locator("#changes-cart")).toContainText("Outdated revision");
+	const update = page.getByRole("button", { name: "Update to the latest state" });
+	await expect(update).toBeVisible();
+	await update.click();
+	await expect(page.locator("#changes-cart")).not.toContainText("Outdated revision");
+	await expect(page.getByRole("button", { name: "Update to the latest state" })).toHaveCount(0);
 });

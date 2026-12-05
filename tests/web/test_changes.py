@@ -712,7 +712,7 @@ def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(
     done = browser.post("/ui/changes/1/verify-external", reported_applied="true")
     assert "running configuration matches the export" in _toast(done)["text"]
     assert world.services.staging.get_change_set(actor, 1).status == "succeeded"
-    assert "changes-result-1" not in browser.get("/ui/changes/results").text
+    assert "Changes applied" in browser.get("/ui/changes/results").text
 
 
 def _faulty_world() -> tuple[ApiWorld, FaultyAdapter]:

@@ -48,6 +48,7 @@ SCHEMA_VERSION = 1
 MIN_DMS_VERSION = "17"
 OPERATION_EXPORT_DEPLOYMENT = "export-deployment"
 OPERATION_WRITE_START_SETTINGS = "write-start-settings"
+OPERATION_READ_START_SETTINGS = "read-start-settings"
 
 TECHNICAL_ERRORS = (
     "interface_unreachable",
@@ -735,7 +736,7 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         idempotent=True,
     ),
     _read(
-        name="read-start-settings",
+        name=OPERATION_READ_START_SETTINGS,
         semantics="Read the stored value and its source of start settings; an invalid stored value is unknown.",
         parameters=StartKeysParams,
         result=list[StartSettingReading],
