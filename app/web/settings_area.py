@@ -74,29 +74,28 @@ def _count_text(count: int) -> str:
 def stage_area(ctx: Ctx, values: dict[str, list[str]], tiles: Sequence[AreaTile]) -> AreaResult:
     """Stage every posted tile whose value differs from the rendered one, key by key through the staging use case.
 
-    A key that is not posted (a disabled control) is skipped. A refusal of one key never hides the others: the
-    one short notice names the staged count and the first refused key.
+    A key that is not posted (a disabled control) is skipped. A refusal of one key does not hide the others: the
+    one short notice names the staged count and the first refused key. An authorization refusal stops at once.
     """
     if not ctx.access.stage:
         return AreaResult(Notice("error", _NOT_AUTHORIZED, ERROR_TEXT["permission_denied"]), 0)
     staged = 0
-    codes: list[str] = []
-    failed: list[tuple[AreaTile, Notice]] = []
+    failed: list[tuple[AreaTile, Notice, str]] = []
     for tile in tiles:
         if tile.key not in values:
             continue
-        outcome = attempt(lambda tile=tile: _apply(ctx, tile, values, codes), "Staged")
+        codes: list[str] = []
+        outcome = attempt(lambda tile=tile, codes=codes: _apply(ctx, tile, values, codes), "Staged")
         if outcome.kind != "success":
             if outcome.title == _NOT_AUTHORIZED:
                 return AreaResult(outcome, staged)
-            failed.append((tile, outcome))
+            failed.append((tile, outcome, codes[0] if codes else ""))
         elif outcome.text == _STAGED:
             staged += 1
     if not failed:
         text = _count_text(staged) if staged else "No changes to stage."
         return AreaResult(Notice("success" if staged else "info", "Staged" if staged else "No changes", text), staged)
-    tile, outcome = failed[0]
-    code = codes[0] if codes else ""
+    tile, outcome, code = failed[0]
     more = f" (+{len(failed) - 1} more)" if len(failed) > 1 else ""
     reason = f"{tile.label}{more}: {outcome.text}"
     if not staged:

@@ -392,6 +392,50 @@ def test_a_poll_at_an_unchanged_version_notices_a_capability_going_unavailable()
     assert detector.poll() is None
 
 
+def test_a_poll_follows_a_changed_lock_reason_at_otherwise_stable_observations() -> None:
+    class Lockable(FakeAdapter):
+        lock: str | None = None
+
+        def version_lock_reason(self) -> str | None:
+            return self.lock
+
+    adapter = Lockable(VersionResult(version=TESTED_VERSION, confirmed=True))
+    detector = CapabilityDetector(adapter, MATRIX)
+    assert detector.detect().writes_enabled is True
+    assert detector.poll() is None
+    adapter.lock = "locked by the adapter"
+    locked = detector.poll()
+    assert locked is not None
+    assert (locked.writes_enabled, locked.reason) == (False, "locked by the adapter")
+    assert detector.poll() is None
+    adapter.lock = None
+    released = detector.poll()
+    assert released is not None
+    assert released.writes_enabled is True
+    assert detector.poll() is None
+
+
+def test_a_failed_record_is_retried_by_the_next_poll(database: Database) -> None:
+    class FailingOnce(CapabilityRepository):
+        failures = 1
+
+        def record(self, version: str, compat_status: str, capabilities: object) -> int:
+            if self.failures:
+                self.failures -= 1
+                message = "database is locked"
+                raise RuntimeError(message)
+            return super().record(version, compat_status, capabilities)
+
+    repository = FailingOnce(database)
+    detector = CapabilityDetector(SimulatedDmsAdapter(), MATRIX, repository)
+    with pytest.raises(RuntimeError, match="database is locked"):
+        detector.detect()
+    assert repository.latest() is None
+    assert detector.poll() is not None
+    assert repository.latest() is not None
+    assert detector.poll() is None
+
+
 def test_an_error_while_deriving_the_lock_reason_counts_as_locked_with_a_reason() -> None:
     class Broken(FakeAdapter):
         def version_lock_reason(self) -> str | None:

@@ -310,6 +310,17 @@ def test_an_atomic_replace_keeps_a_restrictive_mode_and_a_new_hash_file_is_0600(
     assert stat.S_IMODE((tmp_path / NAME).stat().st_mode) == volume_module.PRIVATE_FILE_MODE
 
 
+@pytest.mark.parametrize(("before", "after"), [(0o644, 0o600), (0o600, 0o600), (0o400, 0o400)])
+def test_replacing_a_private_file_never_widens_it_beyond_0600(tmp_path: Path, before: int, after: int) -> None:
+    target = tmp_path / NAME
+    target.write_text("old\n")
+    target.chmod(before)
+    volume = _start_volume(tmp_path)
+    volume.update(NAME, lambda _text: "new\n")
+    assert target.read_text() == "new\n"
+    assert stat.S_IMODE(target.stat().st_mode) == after
+
+
 @pytest.mark.parametrize(
     "case", ["linked-directory", "file-as-directory", "group-writable-directory", "fifo", "writable-file", "directory"]
 )

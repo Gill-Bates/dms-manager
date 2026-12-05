@@ -596,7 +596,7 @@ class ManagedVolume:
 
     @staticmethod
     def _replacement_mode(slot: _Slot, expected: str) -> int:
-        """New files get 0644 (0600 for ``PRIVATE_FILES``); a replaced file keeps its bits, at most 0644."""
+        """New files get 0644 (0600 for ``PRIVATE_FILES``); a replaced file keeps its bits, capped at that default."""
         default = PRIVATE_FILE_MODE if slot.leaf in PRIVATE_FILES else FILE_MODE
         if expected == ABSENT_HASH:
             return default
@@ -604,7 +604,7 @@ class ManagedVolume:
             info = os.stat(slot.leaf, dir_fd=slot.directory, follow_symlinks=False)
         except FileNotFoundError:
             return default
-        return stat.S_IMODE(info.st_mode) & FILE_MODE
+        return stat.S_IMODE(info.st_mode) & default
 
     def _write_temporary(self, slot: _Slot, content: bytes, mode: int) -> str:
         temporary = f".mgr-{secrets.token_hex(8)}.tmp"

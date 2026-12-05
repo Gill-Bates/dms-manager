@@ -64,6 +64,7 @@ async function expectApplied(page) {
 	await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: /applied and verified/ }).last()).toBeVisible();
 	await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
+	await expect(page.locator("main section.panel")).toHaveCount(1);
 	// The answer's live refreshes (bell, progress) finish before the next page load would abort them.
 	await page.waitForLoadState("networkidle");
 }
@@ -281,7 +282,7 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 	await test.step("the history table is compact: one-line rows and a timestamp that never wraps", async () => {
 		const ROW_MAX_PX = 44;
 		const TOLERANCE_PX = 1;
-		const rows = page.locator("#changes-history tbody tr");
+		const rows = page.locator("#changes-history table.ui-table-compact > tbody > tr");
 		await expect(rows.first()).toBeVisible();
 		const measured = await rows.evaluateAll((list) => list.map((row) => {
 			const cell = row.cells[0];
@@ -396,6 +397,7 @@ test("Keep needs a reason and marks the difference as known", async ({ page, req
 test("an empty cart explains itself, offers no review and has no axe violation", async ({ page }) => {
 	await visit(page, "/ui/changes");
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
+	await expect(page.locator("main section.panel")).toHaveCount(0);
 	await expect(page.getByRole("button", { name: "Review and apply" })).toHaveCount(0);
 	await expect(page.locator(BADGE)).toHaveCount(0);
 	const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();

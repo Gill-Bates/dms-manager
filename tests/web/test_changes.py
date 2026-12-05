@@ -505,7 +505,9 @@ def test_the_confirmation_applies_the_reviewed_plan_to_the_simulation_only(world
     history = answer.text[answer.text.index("Recent changes") :]
     for expected in (f"Set quota of {ANNA} to 3 MiB", "Applied", "Journal", "Execution plan"):
         assert expected in history
-    assert "Nothing staged" in browser.get("/ui/changes").text
+    page = browser.get("/ui/changes").text
+    assert "Nothing staged" in page and "changes-empty-title" not in page
+    assert page.count('class="panel"') == 1 and 'id="changes-history"' in page
     assert "changes-result-1" not in browser.get("/ui/changes/results").text
     audit = [row["action"] for row in world.rows("SELECT action FROM audit_log")]
     assert "apply.confirm" in audit or "apply.finalize" in audit

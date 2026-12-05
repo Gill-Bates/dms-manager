@@ -95,7 +95,10 @@ class SimulatedStartSettings:
             return plan_start_write(dict(self._state.start_values), target)
 
     def restore(self, params: RestoreStartSettingsParams) -> StartWriteResult:
-        """Put back what the last write changed, but only where a value still holds what that write stored."""
+        """Put back what the last write changed where a value still holds what that write stored or its original.
+
+        A value that already holds the original counts as rolled back; any other value is reported as unclear.
+        """
         rolled_back, unclear = [], []
         with self._lock:
             for key in reversed(params.keys):

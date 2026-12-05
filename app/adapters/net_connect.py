@@ -292,7 +292,10 @@ def create_connection(
     timeout: float | None = None,
     source_address: tuple[str, int] | None = None,
 ) -> socket.socket:
-    """Drop-in for ``socket.create_connection``; ``timeout`` bounds resolution and all address attempts.
+    """Replacement for the project's ``socket.create_connection`` calls; ``timeout`` bounds resolution and all attempts.
+
+    Only ``address``, ``timeout`` and ``source_address`` are supported; there is no ``all_errors``, and an omitted
+    ``timeout`` means no deadline rather than the global default timeout.
 
     Raises:
         TimeoutError: no address connected before the deadline.

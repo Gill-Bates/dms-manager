@@ -111,6 +111,8 @@ class CapabilityDetector:
         self._guard = threading.RLock()
         self._last: DetectionResult | None = None
         self._last_marker: str | None = None
+        self._last_lock: str | None = None
+        self._record_pending = False
 
     @property
     def last(self) -> DetectionResult | None:
@@ -188,7 +190,8 @@ class CapabilityDetector:
         if observations is None:
             observations = self._observe_capabilities()
         compatibility = evaluate(self._matrix, version if confirmed else None)
-        lock = refresh_failure or self._version_lock()
+        adapter_lock = self._version_lock()
+        lock = refresh_failure or adapter_lock
         outcomes = {
             capability: self._outcome(observations.get(capability), compatibility.functions[capability])
             for capability in Capability
@@ -206,6 +209,7 @@ class CapabilityDetector:
         )
         self._last = result
         self._last_marker = self._probe()
+        self._last_lock = adapter_lock
         if logger.isEnabledFor(logging.DEBUG):
             states = [outcome.state.value for outcome in outcomes.values()]
             logger.debug(
@@ -222,7 +226,10 @@ class CapabilityDetector:
                 (datetime.now(UTC) - started).total_seconds() * 1000,
             )
         if self._repository is not None:
+            # Stays set when record raises, so the next poll re-detects and persists again.
+            self._record_pending = True
             self._repository.record(result.version or VERSION_UNKNOWN_TEXT, result.status.value, result.storable())
+            self._record_pending = False
         return result
 
     def poll(self) -> DetectionResult | None:
@@ -242,17 +249,23 @@ class CapabilityDetector:
         marker = self._probe()
         refresh_failure = self._refresh_adapter()
         version, confirmed = self._observe_version()
+        lock_changed = self._version_lock() != self._last_lock
         changed = (
             refresh_failure is not None
+            or self._record_pending
+            or lock_changed
             or marker != self._last_marker
             or (version if confirmed else None) != previous.version
         )
         logger.debug(
-            "detector poll tick changed=%s marker_changed=%s version_changed=%s refresh_failed=%s",
+            "detector poll tick changed=%s marker_changed=%s version_changed=%s refresh_failed=%s "
+            "lock_changed=%s record_pending=%s",
             changed,
             marker != self._last_marker,
             (version if confirmed else None) != previous.version,
             refresh_failure is not None,
+            lock_changed,
+            self._record_pending,
         )
         if changed:
             return self._detect(refreshed=True, refresh_failure=refresh_failure)
