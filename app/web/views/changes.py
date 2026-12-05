@@ -67,7 +67,6 @@ from app.web.support import (
     first,
     fragment,
     page,
-    read_view,
     render,
 )
 from app.web.text import ERROR_TEXT, display_text, error_text
@@ -424,7 +423,7 @@ def _apply_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
     return Notice(kind, "Apply", text)
 
 
-def _external_notice(ctx: Ctx, change_set_id: int, outcome: ApplyOutcome) -> Notice:
+def _external_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
     """The answer of the check against the export; an unfinished check names what is not effective yet."""
     if outcome.status == STATUS_SUCCEEDED:
         return Notice(
@@ -432,25 +431,11 @@ def _external_notice(ctx: Ctx, change_set_id: int, outcome: ApplyOutcome) -> Not
         )
     if outcome.status != STATUS_AWAITING_EXTERNAL:
         return _apply_notice(ctx, outcome)
-    parts = ["Not effective yet."]
-    if outcome.message:
-        parts.append(outcome.message[:1].upper() + outcome.message[1:] + ".")
-    engine = ctx.services.engine
-    try:
-        environment, _ = read_view(lambda: engine.environment_status(change_set_id))
-        awaiting, _ = read_view(lambda: engine.awaiting_view(change_set_id))
-    except ApplyError:
-        environment = awaiting = None
-    waiting = [entry.variable for entry in environment or [] if not entry.active]
-    if waiting:
-        parts.append(f"Not active in the running container: {', '.join(waiting)}.")
-    if awaiting is not None and awaiting.wait_exceeded:
-        parts.append(
-            "The expected wait time has passed. Check that the export was applied and the container recreated."
-        )
-    if awaiting is not None and awaiting.drift_outside_export:
-        parts.append("Other settings differ from the saved configuration; see the differences below.")
-    return Notice("warning", "Verification", " ".join(parts))
+    return Notice(
+        "warning",
+        "Verification",
+        "The changes are not effective yet. Apply the export and recreate the mailserver using the instructions below.",
+    )
 
 
 def _body_checked(ctx: Ctx, notice: Notice) -> HTMLResponse:
@@ -706,7 +691,7 @@ def verify_external(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLRes
 
     notice = _run(work, "Verification")
     if "outcome" in result:
-        notice = _external_notice(ctx, change_set_id, result["outcome"])
+        notice = _external_notice(ctx, result["outcome"])
     return _body(ctx, notice)
 
 

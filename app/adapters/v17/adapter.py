@@ -791,10 +791,8 @@ class _Files:
 
     def domains(self) -> set[str]:
         found = {_domain_of(address) for address in self.addresses()}
-        found |= {
-            e.source.removeprefix("@") if e.source.startswith("@") else _domain_of(_managed_source(e.source))
-            for e in self.virtual.entries
-        }
+        # A bare local alias name applies to every local domain and names none of its own.
+        found |= {_domain_of(e.source) for e in self.virtual.entries if "@" in e.source}
         return found
 
     def regex_flags(self, pattern: str) -> str | None:

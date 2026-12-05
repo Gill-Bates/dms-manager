@@ -115,11 +115,7 @@ def restore_backup(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         protocol = ctx.services.backup.restore(ctx.principal, file, confirmed=True, reauth_password=reauth_password)
         if protocol.result != "restored":
-            message = (
-                f"Management backup {protocol.backup} restored only in part (result {protocol.result}, "
-                f"safety backup {protocol.safety_backup}): {'; '.join(protocol.notes)}. "
-                "All sessions ended, sign in again."
-            )
+            message = "Management data was restored, but the metrics data was not. All sessions ended; sign in again."
             partial_result.append(message)
             return message
         return (

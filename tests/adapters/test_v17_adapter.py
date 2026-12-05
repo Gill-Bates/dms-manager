@@ -180,14 +180,14 @@ def test_alias_kinds_are_written_listed_read_back_and_deleted(root: Path) -> Non
     assert (root / "postfix-regexp.cf").read_text() == ""
 
 
-def test_a_local_alias_name_without_domain_is_a_controlled_error_for_domains_and_aliases(root: Path) -> None:
-    (root / "postfix-virtual.cf").write_text("sales destination@example.test\n")
+def test_a_local_alias_name_without_domain_adds_no_domain_and_is_a_controlled_error_for_aliases(root: Path) -> None:
+    (root / "postfix-virtual.cf").write_text("sales destination@example.test\n@other.test catch@example.test\n")
     adapter = _adapter(root)
 
-    for operation in ("list-domains", "list-aliases"):
-        result = _call(adapter, operation)
-        assert result.status is OperationStatus.FAILED
-        assert result.technical_error == "unexpected_response"
+    assert [d.name for d in _ok(adapter, "list-domains")] == ["other.test"]
+    result = _call(adapter, "list-aliases")
+    assert result.status is OperationStatus.FAILED
+    assert result.technical_error == "unexpected_response"
 
 
 def test_a_regex_alias_with_back_references_is_listed_unchanged(root: Path) -> None:

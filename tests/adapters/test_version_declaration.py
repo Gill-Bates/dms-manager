@@ -208,6 +208,10 @@ def test_the_capability_and_feature_names_match_whole_tokens_in_any_case() -> No
     assert declaration_lock(REVIEWED, ProbeReadings("imap4REV1 starttls", "STARTTLS,Size,8BITMIME")) is None
 
 
+# The 0.9 s deadline plus a margin; a full per-phase timeout would end only after the 1.5 s stall.
+SLOW_PHASE_LIMIT = 1.3
+
+
 class _SlowImap(_Imap):
     def handle(self) -> None:
         time.sleep(0.6)
@@ -227,7 +231,7 @@ def test_a_later_protocol_phase_only_gets_the_time_left_of_the_overall_deadline(
         with pytest.raises(ProbeError):
             NetworkBehaviourProbe("127.0.0.1", timeout=5, deadline=0.9)()
         elapsed = time.monotonic() - started
-    assert elapsed < 1.3
+    assert elapsed < SLOW_PHASE_LIMIT
 
 
 class _Silent(socketserver.StreamRequestHandler):

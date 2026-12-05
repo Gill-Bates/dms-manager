@@ -195,12 +195,16 @@ def _next(outcomes: list[object]) -> str:
     return str(outcome)
 
 
+class ProbeDownError(Exception):
+    pass
+
+
 def test_the_service_probe_is_pending_until_its_first_read_finished_even_when_that_read_fails() -> None:
     release = threading.Event()
 
     def failing() -> dict[str, str]:
         release.wait(2)
-        raise RuntimeError("probe down")
+        raise ProbeDownError
 
     probe = CachedServiceProbe(failing)
     assert probe.pending
@@ -208,7 +212,7 @@ def test_the_service_probe_is_pending_until_its_first_read_finished_even_when_th
     assert probe.pending
     release.set()
     _wait(lambda: not probe.pending)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ProbeDownError):
         probe()
     ok = CachedServiceProbe(lambda: {"imap": "active"})
     ok()

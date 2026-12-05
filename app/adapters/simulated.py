@@ -199,6 +199,7 @@ class SimulatedState:
             "env": dict(sorted(self.env.items())),
             "mailboxes": {address: dict(entry) for address, entry in sorted(self.mailboxes.items())},
             "aliases": {f"{kind}|{source}": list(targets) for (kind, source), targets in sorted(self.aliases.items())},
+            "start_values": dict(sorted(self.start_values.items())),
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -407,9 +408,9 @@ class SimulatedDmsAdapter:
             return self.state.fingerprint()
 
     def credential_matches(self, address: str, target_hash: str) -> bool | None:
-        """Simulation only: whether the stored hash equals the target; None for an unknown mailbox.
+        """Whether the stored hash equals the target; None for an unknown mailbox.
 
-        Real adapters have no such read (a password hash is write-only); they prove a credential by behaviour.
+        The real adapter compares the hash in its account file; an IMAP login proves a credential by behaviour.
         """
         with self._lock:
             entry = self.state.mailboxes.get(address)

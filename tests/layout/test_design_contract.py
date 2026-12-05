@@ -118,6 +118,13 @@ def test_every_gate_rule_of_the_classes_is_classified_by_the_gate() -> None:
     assert not unknown, f"rule IDs of the architecture checks without a gate classification: {sorted(unknown)}"
 
 
+def test_rule_map_reports_an_invalid_suffix_in_a_rule_id() -> None:
+    text = (ROOT / "DESIGN.md").read_text(encoding="utf-8")
+    malformed = text.replace("DMS-FORM-005", "DMS-FORM-002a")
+    problems = map_problems(malformed)
+    assert any("FORM-002a" in problem and "not defined" in problem for problem in problems), problems
+
+
 QUEUE = "app/static/css/queue.css"
 TILES = "app/static/css/tiles.css"
 BASE = "app/templates/base.html"

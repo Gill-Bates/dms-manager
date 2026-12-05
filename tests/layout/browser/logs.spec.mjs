@@ -174,11 +174,8 @@ test("the caret and the focus stay in the search field while the results are rep
 	await expect(field).toBeFocused();
 	expect(await field.evaluate((input) => [input.value, input.selectionStart])).toEqual(["usXer2", 3]);
 });
-test("a newer filter request replaces a slower older one", async ({ page, request, allow }) => {
+test("a newer filter request replaces a slower older one", async ({ page, request, diagnostics }) => {
 	// htmx reports the replaced request as an abort; that is the behaviour under test.
-	allow.requestFailure("q=user1");
-	allow.console(/htmx:sendAbort/, "htmx:sendAbort");
-	allow.console(/htmx:afterRequest/, "htmx:afterRequest");
 	await openLive(page, request, "imap", 30);
 	let release = () => {};
 	const held = new Promise((resolve) => (release = resolve));
@@ -198,6 +195,10 @@ test("a newer filter request replaces a slower older one", async ({ page, reques
 	await expect(rows(page)).toHaveCount(1);
 	release();
 	await page.unroute("**/ui/logs?*");
+	const problems = diagnostics.drain();
+	const expectedFailure = `request failed: GET ${older.url()}`;
+	expect(problems).toContainEqual(expect.stringContaining(expectedFailure));
+	expect(problems.every((problem) => problem.startsWith(expectedFailure))).toBe(true);
 	await expect(row(page, 22)).toBeVisible();
 	await expect(rows(page)).toHaveCount(1);
 	await expect(page).toHaveURL(/q=user22%40/);
@@ -332,8 +333,7 @@ test("Show hands the keyboard focus to the live toggle instead of dropping it", 
 	await expect(toggle).toBeFocused();
 	await expect(page.locator(STATE)).toHaveText("Live");
 });
-test("a failed tail fetch shows Update failed as text and the next success returns to Live", async ({ page, request, allow }) => {
-	allow.status(500, TAIL_PATH);
+test("a failed tail fetch shows Update failed as text and the next success returns to Live", async ({ page, request, diagnostics }) => {
 	await openLive(page, request, "smtp", 12);
 	await settle(page, request, "smtp", 13);
 	await page.route(`**${TAIL_PATH}**`, (route) => route.fulfill({ status: 500, body: "" }));
@@ -344,9 +344,11 @@ test("a failed tail fetch shows Update failed as text and the next success retur
 	await seedEvents(request, "smtp", 15);
 	await expect(page.locator(STATE)).toHaveText("Live");
 	await expect(rows(page)).toHaveCount(15);
+	const problems = diagnostics.drain();
+	expect(problems).toContainEqual(expect.stringMatching(/^http 500: GET \S+\/ui\/logs\/tail\?/));
+	expect(problems.every((problem) => /^http 500: GET \S+\/ui\/logs\/tail\?/.test(problem))).toBe(true);
 });
-test("a lost stream shows Reconnecting, requests nothing meanwhile and catches up without duplicates", async ({ page, request, allow, diagnostics }) => {
-	allow.requestFailure("/ui/events");
+test("a lost stream shows Reconnecting, requests nothing meanwhile and catches up without duplicates", async ({ page, request, diagnostics }) => {
 	const tails = tailRequests(page);
 	await openLive(page, request, "smtp", 21);
 	await settle(page, request, "smtp", 22);
@@ -354,7 +356,7 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	let attempts = 0;
 	await page.route("**/ui/events", (route) => {
 		attempts += 1;
-		return route.abort();
+		return route.fulfill({ status: 503, body: "unavailable" });
 	});
 	// A persisted pagehide closes the stream as a cache entry does; the lines below arrive while no stream is open.
 	await transition(page, "pagehide", true);
@@ -369,8 +371,9 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	await expect(row(page, 24)).toBeVisible();
 	await expect(rows(page)).toHaveCount(25);
 	for (const added of [22, 23, 24]) await expect(row(page, added)).toHaveCount(1);
-	// The refused stream is the provoked fault: Firefox also logs it to the console, and nothing else may be reported.
-	for (const problem of diagnostics.drain()) expect(problem).toMatch(/\/ui\/events/);
+	const problems = diagnostics.drain();
+	expect(problems.length).toBeGreaterThan(0);
+	expect(problems.every((problem) => /^http 503: GET \S+\/ui\/events$/.test(problem))).toBe(true);
 });
 
 test("a connected page sends no request of its own while timers run", async ({ page, request }) => {

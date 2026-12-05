@@ -212,6 +212,15 @@ def test_a_configuration_change_by_an_external_writer_changes_the_fingerprint() 
     assert read(adapter, "detect-config-change", baseline_fingerprint=baseline).data.changed is True
 
 
+def test_a_start_value_file_change_changes_the_fingerprint_and_runtime_state_does_not() -> None:
+    adapter = SimulatedDmsAdapter()
+    baseline = adapter.fingerprint()
+    adapter.state.running_started_at = datetime(2026, 1, 1, tzinfo=UTC)
+    assert read(adapter, "detect-config-change", baseline_fingerprint=baseline).data.changed is False
+    adapter.state.start_values["POSTMASTER_ADDRESS"] = "postmaster@example.test"
+    assert read(adapter, "detect-config-change", baseline_fingerprint=baseline).data.changed is True
+
+
 def test_counters_support_reset_and_query_failures_with_source_simulated() -> None:
     adapter = SimulatedDmsAdapter()
     adapter.advance_counters(scanned=10, spam=3, inbound=7, outbound=2)

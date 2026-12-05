@@ -19,7 +19,6 @@ const REPORT = "__dmsReportCsp";
 const RESOURCE_LOG = /^(Failed to load resource:|Response Status Error Code \d{3}\b)/;
 
 // Firefox reports this exact abort when the live-update stream is closed.
-const LIVE_STREAM_ABORT = "NS_ERROR_ABORT";
 // DMS-EX-003: a live-tail fetch that is still in flight when the page navigates is aborted by the browser.
 const NAVIGATION_ABORTABLE_PATHS = new Set(["/ui/logs/tail"]);
 // DMS-EX-004: Firefox's own console error for a refused EventSource connection to the live stream.
@@ -72,7 +71,7 @@ function attachPage(page, state, scope) {
 		const url = request.url();
 		const errorText = request.failure()?.errorText ?? "unknown";
 		// DMS-EX-002 covers only Firefox's stream-close abort.
-		if (errorText === LIVE_STREAM_ABORT && new URL(url).pathname === "/ui/events") return;
+		if (errorText === "NS_ERROR_ABORT" && new URL(url).pathname === "/ui/events") return;
 		// Only an abort caused by a main-frame navigation is tolerated (DMS-EX-003); every other failure at this path is reported.
 		if (ABORT_TEXTS.has(errorText) && startedAt.has(request)) {
 			if (navigation.count <= startedAt.get(request)) {

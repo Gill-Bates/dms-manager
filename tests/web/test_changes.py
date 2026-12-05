@@ -707,8 +707,12 @@ def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(
     assert "Check running configuration" not in viewer
     waiting = browser.post("/ui/changes/1/verify-external", reported_applied="false")
     assert waiting.status_code == HTTPStatus.OK
-    assert _toast(waiting)["kind"] == "warning" and "Not effective yet." in _toast(waiting)["text"]
-    assert "keeps waiting" in _toast(waiting)["text"]
+    toast = _toast(waiting)
+    assert toast["kind"] == "warning"
+    assert toast["text"] == (
+        "The changes are not effective yet. Apply the export and recreate the mailserver using the instructions below."
+    )
+    assert "POSTFIX_" not in toast["text"]
     assert world.services.staging.get_change_set(actor, 1).status == "awaiting_external_apply"
     world.adapter.simulate_recreate()
     done = browser.post("/ui/changes/1/verify-external", reported_applied="true")
@@ -1102,10 +1106,11 @@ def test_a_restore_with_a_failed_metric_part_is_shown_as_partial_not_as_restored
     toast = _toast(response)
     assert toast["kind"] == "warning"
     assert "ui-notification-warning" not in response.text
-    assert "restored only in part" in toast["text"]
-    assert "metrics:" in toast["text"]
-    assert "(result partial" in toast["text"]
-    assert "restored (result restored" not in toast["text"]
+    assert toast["text"] == (
+        "Management data was restored, but the metrics data was not. All sessions ended; sign in again."
+    )
+    assert "metrics:" not in toast["text"]
+    assert "safety backup" not in toast["text"]
 
 
 SEVERAL_HUNDRED = 400
