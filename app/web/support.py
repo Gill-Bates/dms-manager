@@ -39,6 +39,7 @@ from app.services.diagnostics import DiagnosticsError
 from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSupportedError
 from app.services.drift import PERMISSION_DECIDE
 from app.services.ports import Actor, PermissionDeniedError
+from app.services.read_state import ReadState
 from app.services.staging import (
     PERMISSION_APPLY,
     PERMISSION_STAGE,
@@ -350,7 +351,8 @@ def read_view[T](call: Callable[[], T]) -> tuple[T | None, Problem | None]:
         return None, Problem("unsupported", str(display_text(error.reason)), error.status)
     except DmsUnavailableError as error:
         locked = version_lock_text(error.code, error.detail)
-        return None, Problem("unavailable", locked or error.message or error.code, None)
+        state = ReadState.PENDING.badge_key if error.pending else "unavailable"
+        return None, Problem(state, locked or error.message or error.code, None)
     except PermissionDeniedError:
         return None, Problem("unavailable", _REASON_NO_PERMISSION, None)
 

@@ -8,10 +8,12 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 from types import SimpleNamespace
 
 from html_structure import template_environment
+from jinja2 import nodes
 from layout_css import TEMPLATES
 
 from app.services.staging import (
@@ -193,3 +195,16 @@ def test_footer_writes_the_build_hash_with_a_leading_hash_sign_on_one_line() -> 
     shell = (TEMPLATES / "base.html").read_text(encoding="utf-8")
     assert '<span class="app-footer-build">#{{ build_hash }}</span>' in shell
     assert re.search(r'<span class="app-footer-line">.*?class="app-footer-link"', shell, re.DOTALL)
+
+
+def test_every_filter_and_test_a_template_uses_is_registered_in_the_production_environment() -> None:
+    importlib.import_module("app.web.views")
+    env = importlib.import_module("app.web.support").TEMPLATES.env
+    missing: set[str] = set()
+    for name in env.list_templates(extensions=["html"]):
+        tree = env.parse(env.loader.get_source(env, name)[0])
+        missing |= {
+            f"{name}: filter {node.name}" for node in tree.find_all(nodes.Filter) if node.name not in env.filters
+        }
+        missing |= {f"{name}: test {node.name}" for node in tree.find_all(nodes.Test) if node.name not in env.tests}
+    assert not missing

@@ -66,10 +66,15 @@ test("a failed request is recorded", async ({ page, diagnostics }) => {
 	await expectRecorded(diagnostics, [[/^request failed: GET \S+\/provoked-failure \(/]]);
 });
 
-test("an aborted event-stream request is recorded outside the Firefox close case", async ({ page, diagnostics }) => {
+test("an aborted event-stream request follows only the Firefox close exception", async ({ page, diagnostics, browserName }) => {
 	await page.route("**/ui/events?probe=abort", (route) => route.abort("aborted"));
 	await page.evaluate(() => fetch("/ui/events?probe=abort").catch(() => undefined));
-	await expectRecorded(diagnostics, [[/^request failed: GET \S+\/ui\/events\?probe=abort \(/]]);
+	if (browserName === "firefox") {
+		expect(diagnostics.problems).toEqual([]);
+		diagnostics.drain();
+	} else {
+		await expectRecorded(diagnostics, [[/^request failed: GET \S+\/ui\/events\?probe=abort \(/]]);
+	}
 });
 
 test("an aborted favicon request is recorded", async ({ page, diagnostics }) => {

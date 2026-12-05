@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from app.adapters.base import (
+    DETAIL_LOADING,
     Availability,
     CapabilityObservation,
     DmsAdapter,
@@ -280,6 +281,7 @@ class SnapshotAdapter:
             duration_ms=0,
             message=LOADING_TEXT,
             technical_error="interface_unreachable",
+            technical_detail=DETAIL_LOADING,
             simulated=self.simulated,
         )
 

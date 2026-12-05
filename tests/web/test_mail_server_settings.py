@@ -39,6 +39,8 @@ class Browser(SignedInBrowser):
             group = self.world.services.staging.registry.lookup(key)[0].group
         except UnknownSettingError:
             group = "delivery"
+        if group not in {"delivery", "security", "forwarding", "spam", "reports"}:
+            group = "delivery"
         return self.post(f"{PAGE}/groups/{group}", **{key: value})
 
 
@@ -165,12 +167,12 @@ def test_set_to_default_stages_the_default_value_without_resetting_the_setting(w
 
 def test_services_and_mail_server_pages_share_adoption_labels(world: ApiWorld) -> None:
     apply_value(world, "services.clamav.enabled", True)
+    world.adapter.simulate_recreate()
+    world.refresh()
     services = Browser(world).get("/ui/system/services").text
     settings = Browser(world).get(PAGE).text
-    assert "Effective" in services
-    assert "Effective" in settings
-    assert "Applied, not verified" in services
-    assert "Applied, not verified" in settings
+    assert "Recreate pending" in services
+    assert "Recreate pending" in settings
 
 
 @pytest.mark.parametrize("key", ["dkim.signing.engine", "no.such.key", "mail.mailbox.quota.x@example.org", ""])
@@ -189,8 +191,9 @@ def test_a_staged_value_is_shown_and_hides_the_controls(world: ApiWorld) -> None
     assert "data-already-staged" in page
     assert f'name="{SIZE}"' not in page
     again = browser.stage(SIZE, "1")
-    assert again.status_code == HTTPStatus.OK  # the same draft edits the item, as in the other views
-    assert items(world) == [(SIZE, 1, ChangeItemKind.SET)]
+    assert again.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert toast(again)["title"] == "Already staged"
+    assert items(world) == [(SIZE, 5242880, ChangeItemKind.SET)]
 
 
 def test_every_group_is_one_option_area_with_one_stage_button_and_no_nested_form(world: ApiWorld) -> None:

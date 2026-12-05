@@ -35,7 +35,7 @@
     {% for row in rows %}
     <tr>
       <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} <span class="text-muted">Not yet effective in DMS</span> {{ ui.status_badge("pending") }}{% endif %}</th>
-      <td>Key {% if row.dkim_not_queried %}<span title="The DKIM key of this domain was not read; the list reads a limited number of domains." data-dkim-not-read>{{ ui.status_badge("unknown") }}</span>{% elif row.dkim %}{{ ui.status_badge({"present": "correct", "absent": "missing"}.get(row.dkim, "unknown")) }}{% else %}{{ ui.status_badge(row.dkim_problem or "unknown") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}{% if not row.not_in_dms %}<br>DNS {{ ui.status_badge(row.dkim_dns) }}{% endif %}</td>
+      <td>Key {% if row.dkim_not_queried %}<span title="The DKIM key of this domain was not read; the list reads a limited number of domains." data-dkim-not-read>{{ ui.status_badge("unknown") }}</span>{% elif row.dkim %}{{ ui.status_badge({"present": "correct", "absent": "missing"}.get(row.dkim, "unknown")) }}{% elif row.dkim_problem == "analyzing" %}{{ ui.pending_slot() }}{% else %}{{ ui.status_badge(row.dkim_problem or "unknown") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}{% if not row.not_in_dms %}<br>DNS {{ ui.status_badge(row.dkim_dns) }}{% endif %}</td>
       <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}DNS {{ ui.status_badge(row.spf_dns) }}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
       <td>{% if row.removal_staged %}Removal {{ ui.status_badge("staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
       <td>

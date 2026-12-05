@@ -33,7 +33,7 @@ from app.services.start_adoption import (
 from app.settings.registry import SettingType, UnknownSettingError
 from app.web.setting_labels import setting_label
 from app.web.settings_area import AreaTile, stage_area
-from app.web.support import Ctx, FormValues, attempt, first, fragment, page, raw_value, read_view
+from app.web.support import Ctx, FormValues, attempt, first, fragment, page, read_view
 from app.web.support import draft as open_draft
 
 router = APIRouter()

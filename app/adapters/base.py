@@ -135,6 +135,10 @@ class OperationCall(BaseModel):
     grant: ApplyGrant | None = None
 
 
+# technical_detail of a read that has not had its first attempt yet; the typed signal for a pending (not failed) read.
+DETAIL_LOADING = "loading"
+
+
 class OperationResult(BaseModel):
     """Result of one operation (Requirement 11.5); ``simulated`` marks every simulated result (47.8)."""
 

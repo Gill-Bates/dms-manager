@@ -634,9 +634,18 @@ class DmsAdapterV17:
 
     def _list_aliases(self, _params: NoParams) -> list[Alias]:
         files = self._load()
+        local = [e.source for e in files.virtual.entries if "@" not in e.source]
+        if local:
+            log.warning(
+                "%s: %d local alias name(s) without a domain are not managed and not listed: %s",
+                VIRTUAL_FORMAT.file_name,
+                len(local),
+                ", ".join(sorted(local)),
+            )
         aliases = [
-            Alias(source=e.source, kind=alias_kind_of(_managed_source(e.source)), targets=list(e.targets))
+            Alias(source=e.source, kind=alias_kind_of(e.source), targets=list(e.targets))
             for e in files.virtual.entries
+            if "@" in e.source
         ]
         # Raises when the entries of one pattern disagree on their flags.
         for pattern in {e.pattern for e in files.regexp.entries}:

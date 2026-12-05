@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import json
+import importlib
 import logging
+import pkgutil
 import re
 from datetime import UTC, datetime, timedelta, timezone
 from http import HTTPStatus
@@ -22,6 +24,7 @@ from gillbates_geoip import GeoIPConfig, GeoIPUnavailableError, LogSink
 from gillbates_geoip import GeoIPDatabases as PinnedGeoIPDatabases
 
 from app import __version__
+from app.web import views as web_views
 from app.adapters.base import Availability
 from app.adapters.contract import QueueReading, QueueReadingState
 from app.audit.service import AuditLog
@@ -977,3 +980,29 @@ def test_staged_alias_is_announced_as_a_toast_and_not_rendered_inline(world: Api
     assert triggers["dms-toast"]["kind"] == "success"
     assert triggers["dms-toast"]["title"] == "Staged"
     assert "ui-notification-success" not in answer.text
+
+
+def test_every_writing_view_route_refuses_a_signed_in_request_without_the_csrf_token(world: ApiWorld) -> None:
+    modules = [
+        importlib.import_module(f"{web_views.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(web_views.__path__)
+    ]
+    paths = sorted(
+        {
+            "/ui" + route.path
+            for module in modules
+            if hasattr(module, "router")
+            for route in module.router.routes
+            if route.methods & {"POST", "PUT", "PATCH", "DELETE"}
+        }
+    )
+    assert "/ui/changes/deviations/adopt" in paths
+    browser = Browser(world)
+    for path in paths:
+        concrete = path.replace("{change_set_id}", "1").replace("{group}", "x").replace("{area}", "x")
+        for headers in (
+            {"Origin": ORIGIN},
+            {"Origin": "https://evil.example", CSRF_HEADER: browser.client.cookies.get("dms_csrf", "")},
+        ):
+            refused = browser.client.post(concrete, headers=headers)
+            assert (concrete, refused.status_code) == (concrete, HTTPStatus.FORBIDDEN)

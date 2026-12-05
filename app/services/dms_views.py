@@ -24,6 +24,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from app.adapters.base import (
+    DETAIL_LOADING,
     Availability,
     DmsAdapter,
     ExecutionNotPermittedError,
@@ -39,6 +40,7 @@ from app.adapters.contract import (
     Role,
     operation,
 )
+from app.adapters.version_declaration import LockState
 from app.auth.roles import PERMISSION_OPERATIONAL_ACTION
 from app.schemas.capabilities import Capability
 from app.services.ports import Actor, PermissionChecker
@@ -89,6 +91,9 @@ class NotSupportedError(Exception):
         self.reason = reason
 
 
+VERSION_UNCONFIRMED_CODE = "version_unconfirmed"
+
+
 class DmsUnavailableError(Exception):
     """The adapter failed technically or in time; ``code`` is the contract's error code, ``detail`` its sub-state."""
 
@@ -97,6 +102,13 @@ class DmsUnavailableError(Exception):
         self.code = code
         self.message = message
         self.detail = detail
+
+    @property
+    def pending(self) -> bool:
+        """True while the first read or the first version check has not finished; any other failure is final."""
+        return self.detail == DETAIL_LOADING or (
+            self.code == VERSION_UNCONFIRMED_CODE and self.detail == LockState.CHECKING.value
+        )
 
 
 @dataclass(frozen=True)

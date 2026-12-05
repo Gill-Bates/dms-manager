@@ -334,12 +334,28 @@
   {% autoescape true %}
   {% if pending %}{{ status_badge("analyzing") }}{% elif state %}{{ status_badge(state if state in ["active", "unknown"] else "inactive") }}{% else %}{{ status_badge("unknown") }}{% endif %}
   {% endautoescape %}{%- endmacro %}
+{# A value that arrives later and is not refreshed by its own fragment: pending-refresh.js polls the page a bounded
+   number of times, swaps the view body once the application no longer reports it pending, and at the limit shows the
+   settled markup (Unknown plus the reason) instead of the pending markup. Never guessed from missing data. #}
+{% set PENDING_PAGE_ATTRS = 'data-pending-page data-pending-interval="5000" data-pending-limit="24" aria-live="polite" aria-busy="true"' %}
+{% set SETTLED_REASON = "No result arrived in time; reload the page to check again" %}
+{% macro pending_slot() -%}
+  <span {{ PENDING_PAGE_ATTRS|safe }}><span data-pending-only>{{ status_badge("analyzing") }}</span><span data-pending-settled hidden>{{ status_badge("unknown") }} <span class="text-muted">{{ SETTLED_REASON }}</span></span></span>
+{%- endmacro %}
 {% macro unsupported(title, reason, state="unsupported") -%}
   {% autoescape true %}
+  {% if state == "analyzing" %}
+  <section class="panel unsupported-panel" aria-label="{{ title|e }}" {{ PENDING_PAGE_ATTRS|safe }}>
+    <h2>{{ title|e }} <span data-pending-only>{{ status_badge("analyzing") }}</span><span data-pending-settled hidden>{{ status_badge("unknown") }}</span></h2>
+    <p data-pending-only>{{ reason|e }}</p>
+    <p data-pending-settled hidden>{{ SETTLED_REASON }}</p>
+  </section>
+  {% else %}
   <section class="panel unsupported-panel" aria-label="{{ title|e }}">
     <h2>{{ title|e }} {{ status_badge(state) }}</h2>
     <p>{{ reason|e }}</p>
   </section>
+  {% endif %}
   {% endautoescape %}{%- endmacro %}
 {% macro problem_panel(title, problem) -%}
   {{ unsupported(title, ("not supported: " ~ problem.reason) if problem.state == "unsupported" else problem.reason, problem.state) }}
