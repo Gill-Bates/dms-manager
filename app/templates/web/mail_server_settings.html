@@ -21,9 +21,9 @@
       {% set view = row.setting.states.adoption %}
       <br><small class="text-muted">{{ view.note|e }}.</small>
       {% if view.state.value == "applied_unverified" %}
-      <br><small class="text-muted" data-unverified-hint>Written at {{ view.written_at|local_time }}. Run the recreate command after this time. The manager cannot confirm the adoption and does not show the value as effective.</small>
+      <br><small class="text-muted" data-unverified-hint>Written at {{ view.written_at|local_time }}.{% if not writing and step %} Run the recreate command after this time. The manager cannot confirm the adoption and does not show the value as effective.{% endif %}</small>
       {% elif view.state.value == "recreate_pending" %}
-      <br><small class="text-muted">Written at {{ view.written_at|local_time }}. The mail server shows the new value only after you recreate it.</small>
+      <br><small class="text-muted">Written at {{ view.written_at|local_time }}.{% if not writing and step %} The mail server shows the new value only after you recreate it.{% endif %}</small>
       {% endif %}
       {% else %}No write recorded{% endif %}
     </dd>
@@ -51,6 +51,9 @@
   {% if row.can_reset %}
   {#- A plain button, not a form: the tile sits inside its area form, and a nested form is invalid. -#}
   <div class="button-row">{{ ui.button("Reset to DMS default", kind="default", icon="restart_alt", id="reset-" ~ dom, hx_post=base_url ~ "/reset", hx_vals='{"key": "' ~ row.key ~ '"}', hx_target="#view-body", hx_swap="outerHTML", hx_disabled_elt="this", aria_describedby=dom ~ "-title") }}</div>
+  {% endif %}
+  {% if row.can_set_default %}
+  <div class="button-row">{{ ui.button("Set to default value", kind="default", icon="restart_alt", id="set-default-" ~ dom, hx_post=base_url ~ "/groups/" ~ row.group, hx_vals=row.default_value_payload, hx_target="#view-body", hx_swap="outerHTML", hx_disabled_elt="this", aria_describedby=dom ~ "-title") }}</div>
   {% endif %}
 </section>
 {% endmacro %}

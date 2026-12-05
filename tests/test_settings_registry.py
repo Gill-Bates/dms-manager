@@ -19,8 +19,8 @@ from hypothesis import strategies as st
 from app.metrics.tsdb import MetricStore
 from app.settings.registry import (
     KEY_MAILBOX_SIZE_LIMIT,
-    KEY_METRICS_AGGREGATE_DAYS,
     KEY_MESSAGE_SIZE_LIMIT,
+    KEY_METRICS_AGGREGATE_DAYS,
     KEY_METRICS_RAW_DAYS,
     ApplyClass,
     Restriction,

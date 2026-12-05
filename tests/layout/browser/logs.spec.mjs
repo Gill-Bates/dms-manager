@@ -190,15 +190,15 @@ test("a newer filter request replaces a slower older one", async ({ page, reques
 	});
 	const older = page.waitForRequest((item) => item.url().includes("q=user1"));
 	await page.locator(SEARCH()).fill("user1");
-	await older;
+	const oldRequest = await older;
 	await page.locator(SEARCH()).fill("user22@");
 	await expect(rows(page)).toHaveCount(1);
 	release();
 	await page.unroute("**/ui/logs?*");
 	const problems = diagnostics.drain();
-	const expectedFailure = `request failed: GET ${older.url()}`;
+	const expectedFailure = `request failed: GET ${oldRequest.url()}`;
 	expect(problems).toContainEqual(expect.stringContaining(expectedFailure));
-	expect(problems.every((problem) => problem.startsWith(expectedFailure))).toBe(true);
+	expect(problems.every((problem) => problem.startsWith(expectedFailure)), problems.join("\n")).toBe(true);
 	await expect(row(page, 22)).toBeVisible();
 	await expect(rows(page)).toHaveCount(1);
 	await expect(page).toHaveURL(/q=user22%40/);
@@ -373,7 +373,10 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	for (const added of [22, 23, 24]) await expect(row(page, added)).toHaveCount(1);
 	const problems = diagnostics.drain();
 	expect(problems.length).toBeGreaterThan(0);
-	expect(problems.every((problem) => /^http 503: GET \S+\/ui\/events$/.test(problem))).toBe(true);
+	expect(
+		problems.every((problem) => /^http 503: GET \S+\/ui\/events$/.test(problem)),
+		problems.join("\n"),
+	).toBe(true);
 });
 
 test("a connected page sends no request of its own while timers run", async ({ page, request }) => {

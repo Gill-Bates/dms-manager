@@ -1,7 +1,7 @@
 {% import "components/ui.html" as ui %}
 {% import "components/pending_refresh.html" as refresh %}
 {% set access_labels = {"changeable": "Changeable", "fixed": "Fixed", "unsupported": "Not supported"} %}
-{% set adoption_labels = {"recreate_pending": "Waiting for the mail server to be recreated", "applied_unverified": "Applied, not verifiable", "effective": "Running"} %}
+{% set adoption_labels = {"recreate_pending": "Recreate pending", "applied_unverified": "Applied, not verified", "effective": "Effective"} %}
 <div id="view-body" class="view-body">
   {{ ui.page_heading("System → Services", "Service switches of the mail server.") }}
   <p class="text-muted">Written is the value in the start files, Running the check of the service in the running container. A changed value takes effect when the mail server is recreated; Unknown means the state could not be read.</p>

@@ -124,7 +124,7 @@ def _self_signed(certificate: x509.Certificate) -> bool:
         return False
     try:
         certificate.verify_directly_issued_by(certificate)
-    except (InvalidSignature, ValueError, TypeError):
+    except InvalidSignature, ValueError, TypeError:
         return False
     return True
 

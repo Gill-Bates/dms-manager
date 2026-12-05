@@ -35,6 +35,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.metrics.retention import MIN_AGGREGATE_DAYS, MIN_RAW_DAYS
+
 logger = logging.getLogger(__name__)
 TIER_RAW = "raw"
 TIER_HOUR = "1h"
@@ -65,9 +67,6 @@ MAX_VALUE = 2**53
 MAX_REASON = 32
 RAW_RETENTION = timedelta(days=30)
 AGGREGATE_RETENTION = timedelta(days=366)
-# The 30 d range reads the raw tier and the 1 y range the daily tier, so neither may be kept shorter.
-MIN_RAW_DAYS = 30
-MIN_AGGREGATE_DAYS = 366
 _SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 SOURCE_MIXED = "mixed"
 _FINGERPRINT_MOD = 2**53 - 1

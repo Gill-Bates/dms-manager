@@ -12,6 +12,7 @@ services and builds every row from registry metadata; it knows no DMS variable, 
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any
@@ -75,6 +76,7 @@ class Shown:
 class Row:
     key: str
     dom_id: str
+    group: str
     label: str
     setting: MailServerSetting
     default_text: str
@@ -89,8 +91,10 @@ class Row:
     can_set: bool = False
     can_reset: bool = False
     control_value: Any = ""
+    default_value_payload: str = ""
     range_hint: str = ""
     options: list[tuple[str, str]] = field(default_factory=list)
+    can_set_default: bool = False
 
 
 def display_label(key: str) -> str:
@@ -155,6 +159,7 @@ def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> R
     return Row(
         key=setting.key,
         dom_id=setting.key.replace(".", "-"),
+        group=setting.group,
         label=display_label(setting.key),
         setting=setting,
         default_text="" if setting.default is None else _format(setting.type, setting.default),
@@ -170,6 +175,12 @@ def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> R
         can_reset=allowed
         and (source in {"explicit_default", "user_override"} or states.desired.state is StateKind.KNOWN),
         control_value=_control_value(setting),
+        default_value_payload=json.dumps(
+            {setting.key: str(setting.default).lower() if isinstance(setting.default, bool) else str(setting.default)}
+        ),
+        can_set_default=allowed
+        and setting.default is not None
+        and _control_value(setting) != setting.default,
         range_hint=_range_hint(setting),
         options=[(value, value) for value in setting.allowed_values or []],
     )
@@ -237,23 +248,6 @@ def _answer(ctx: Ctx, notice: Any, refused: list[str]) -> HTMLResponse:
     if refused:
         answer.headers[ERROR_CODE_HEADER] = refused[0]
     return answer
-
-
-@router.post("/system/mail-server/stage")
-def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    key = first(values, "key")
-    refused: list[str] = []
-
-    def work() -> str:
-        definition = _definition(ctx, key)
-        try:
-            stage_value(ctx, key, _typed(definition, raw_value(values, "value")))
-        except StagingError as error:
-            refused.append(error.code)
-            raise
-        return f"{display_label(key)} change staged."
-
-    return _answer(ctx, attempt(work, "Staged"), refused)
 
 
 def _current(definition: Any, row: Row) -> Any:

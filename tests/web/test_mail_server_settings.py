@@ -20,7 +20,7 @@ from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
 from app.auth.roles import Role
 from app.services.staging import ChangeItemKind
 from app.services.start_adoption import is_start_setting
-from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT
+from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT, UnknownSettingError
 from tests.api.support import LOGIN, ORIGIN, Api, ApiWorld, SignedInBrowser, build_world
 
 PAGE = "/ui/system/mail-server"
@@ -35,7 +35,11 @@ class Browser(SignedInBrowser):
     """The signed-in browser of the view tests."""
 
     def stage(self, key: str, value: str) -> Response:
-        return self.post(f"{PAGE}/stage", key=key, value=value)
+        try:
+            group = self.world.services.staging.registry.lookup(key)[0].group
+        except UnknownSettingError:
+            group = "delivery"
+        return self.post(f"{PAGE}/groups/{group}", **{key: value})
 
 
 @pytest.fixture
@@ -142,18 +146,42 @@ def test_the_refusal_carries_the_error_code_of_the_rest_api(world: ApiWorld, val
 
 def test_a_boolean_start_setting_is_staged_as_a_boolean_and_a_malformed_one_is_refused(world: ApiWorld) -> None:
     browser = Browser(world)
-    assert browser.post(f"{PAGE}/stage", key="spam.greylisting.enabled", value="maybe").status_code == (
-        HTTPStatus.UNPROCESSABLE_ENTITY
-    )
+    assert browser.stage("spam.greylisting.enabled", "maybe").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert items(world) == []
-    assert browser.post(f"{PAGE}/stage", key="spam.greylisting.enabled", value="true").status_code == HTTPStatus.OK
+    assert browser.stage("spam.greylisting.enabled", "true").status_code == HTTPStatus.OK
     assert items(world) == [("spam.greylisting.enabled", True, ChangeItemKind.SET)]
+
+
+def test_set_to_default_stages_the_default_value_without_resetting_the_setting(world: ApiWorld) -> None:
+    browser = Browser(world)
+    world.adapter.state.start_values[START_VARIABLE_BY_KEY[SIZE].name] = "5242880"
+    page = browser.get(PAGE).text
+    button = section(page, SIZE)
+    assert 'id="set-default-mail-message-size-limit"' in button
+    answer = browser.post(
+        f"{PAGE}/groups/delivery",
+        **{SIZE: "10240000"},
+    )
+    assert answer.status_code == HTTPStatus.OK
+    assert items(world) == [(SIZE, 10240000, ChangeItemKind.SET)]
+    assert "Reset to the DMS default" not in state(browser.get(PAGE).text, SIZE, "staged")
+
+
+def test_services_and_mail_server_pages_share_adoption_labels(world: ApiWorld) -> None:
+    apply_value(world, "services.clamav.enabled", True)
+    services = Browser(world).get("/ui/system/services").text
+    settings = Browser(world).get(PAGE).text
+    assert "Effective" in services
+    assert "Effective" in settings
+    assert "Applied, not verified" in services
+    assert "Applied, not verified" in settings
 
 
 @pytest.mark.parametrize("key", ["dkim.signing.engine", "no.such.key", "mail.mailbox.quota.x@example.org", ""])
 def test_the_page_stages_only_start_settings(world: ApiWorld, key: str) -> None:
     answer = Browser(world).stage(key, "true")
-    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert answer.status_code == HTTPStatus.OK
+    assert toast(answer)["text"] == "No changes to stage."
     assert items(world) == []
 
 
@@ -287,6 +315,8 @@ def test_no_recreate_command_is_offered_while_a_write_runs(world: ApiWorld, monk
     page = Browser(world).get(PAGE).text
     assert 'data-writing="true"' in page
     assert "Do not recreate the mail server now" in page
+    assert "Run the recreate command after this time" not in section(page, SIZE)
+    assert "shows the new value only after you recreate it" not in section(page, SIZE)
     assert "data-recreate-command" not in page
     assert "report-recreated" not in page
     assert RECREATE_COMMAND not in page

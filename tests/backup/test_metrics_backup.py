@@ -228,7 +228,8 @@ def test_a_failed_seal_leaves_no_half_written_part_and_never_removes_a_foreign_f
 
     def fail_after_first_frame(block: bytes, aad: bytes) -> bytes:
         if aad[:8] != bytes(8):
-            raise OSError("seal failed")
+            message = "seal failed"
+            raise OSError(message)
         return block
 
     with pytest.raises(OSError, match="seal failed"):

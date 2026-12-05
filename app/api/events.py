@@ -53,7 +53,7 @@ _HEADERS = {
 
 @dataclass(frozen=True)
 class LiveEvent:
-    """An invalidation hint; ``data`` holds identifiers only, never content."""
+    """An invalidation hint; publishers must put identifiers only into ``data``, never content (not enforced here)."""
 
     type: str
     data: dict[str, Any] = field(default_factory=dict)

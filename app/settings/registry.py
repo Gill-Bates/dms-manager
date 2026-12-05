@@ -20,6 +20,7 @@ from typing import Any, Literal, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
+from app.metrics.retention import MIN_AGGREGATE_DAYS, MIN_RAW_DAYS
 from app.schemas.capabilities import Capability
 from app.schemas.domain import Address, RegexAliasTarget, SettingScalar
 
@@ -586,7 +587,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
             "applied at the next hourly maintenance."
         ),
         default=30,
-        minimum=30,
+        minimum=MIN_RAW_DAYS,
         maximum=366,
         required_permission="settings.manage",
         apply_class=ApplyClass.RUNTIME_CHANGE,
@@ -599,7 +600,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
             "Days the Manager keeps hourly and daily aggregates (1 y range); applied at the next hourly maintenance."
         ),
         default=366,
-        minimum=366,
+        minimum=MIN_AGGREGATE_DAYS,
         maximum=1830,
         required_permission="settings.manage",
         apply_class=ApplyClass.RUNTIME_CHANGE,
