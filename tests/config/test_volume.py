@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import os
@@ -509,3 +510,22 @@ def test_an_external_change_of_a_start_value_file_stops_update_and_removal_witho
             restarted.remove(START)
     assert (root / START).read_text() == "0"
     assert not list((root / "start").glob(".mgr-*"))
+
+
+def test_a_failed_replacement_keeps_the_old_content_and_mode_and_leaves_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / NAME
+    target.write_text("old\n")
+    target.chmod(0o600)
+    volume = _start_volume(tmp_path)
+
+    def failing(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.EIO, "rename failed")
+
+    monkeypatch.setattr(volume_module, "renameat2", failing)
+    with pytest.raises(OSError, match="rename failed"):
+        volume.update(NAME, lambda _text: "new\n")
+    assert target.read_text() == "old\n"
+    assert stat.S_IMODE(target.stat().st_mode) == volume_module.PRIVATE_FILE_MODE
+    assert sorted(path.name for path in tmp_path.iterdir() if path.name.endswith(".tmp")) == []

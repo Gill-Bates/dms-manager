@@ -22,6 +22,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.adapters import net_connect
 from app.adapters.base import TechnicalError
 from app.adapters.contract import LogTail, SpamStatistics
 from app.adapters.log_tail import tail_file
@@ -78,7 +79,7 @@ class RspamdController:
             raise TechnicalError("interface_unreachable", "controller password file unreadable") from None
         if not password:
             raise TechnicalError("interface_unreachable", "controller password file is empty")
-        connection = http.client.HTTPConnection(self._host, self._port, timeout=CONTROLLER_TIMEOUT)
+        connection = net_connect.HTTPConnection(self._host, self._port, timeout=CONTROLLER_TIMEOUT)
         try:
             connection.request("GET", "/stat", headers={"Password": password})
             response = connection.getresponse()
@@ -98,12 +99,16 @@ def _statistics(body: bytes) -> SpamStatistics:
     try:
         data = json.loads(body)
         scanned = data["scanned"]
-        actions = {str(name): int(count) for name, count in data["actions"].items()}
+        actions = {str(name): count for name, count in data["actions"].items()}
     except ValueError, KeyError, TypeError, AttributeError:
         raise TechnicalError("unexpected_response", "controller statistics have an unexpected shape") from None
-    if not isinstance(scanned, int) or isinstance(scanned, bool) or scanned < 0:
+    if not all(_is_counter(count) for count in (scanned, *actions.values())):
         raise TechnicalError("unexpected_response", "controller statistics have an unexpected shape")
     return SpamStatistics(scanned=scanned, actions=actions)
+
+
+def _is_counter(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def junk_count(statistics: SpamStatistics) -> int:

@@ -65,6 +65,17 @@ def test_statistics_come_from_the_authenticated_controller_and_count_rejections_
     assert junk_count(stats) == sum(STATS["actions"][name] for name in ("reject", "add header", "rewrite subject"))
 
 
+@pytest.mark.parametrize("count", [2.7, -1, "2", True, None], ids=["float", "negative", "string", "bool", "null"])
+def test_an_action_counter_that_is_no_non_negative_integer_is_an_unexpected_response(
+    controller, monkeypatch: pytest.MonkeyPatch, count: object
+) -> None:
+    client, _ = controller
+    monkeypatch.setitem(STATS, "actions", {**STATS["actions"], "reject": count})
+    with pytest.raises(TechnicalError) as rejected:
+        client.statistics()
+    assert rejected.value.code == "unexpected_response"
+
+
 def test_a_wrong_password_and_a_missing_file_are_reported_without_the_secret(controller) -> None:
     client, password = controller
     password.write_text("wrong")

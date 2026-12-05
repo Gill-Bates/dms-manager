@@ -16,9 +16,12 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from app.metrics.tsdb import MetricStore
 from app.settings.registry import (
     KEY_MAILBOX_SIZE_LIMIT,
+    KEY_METRICS_AGGREGATE_DAYS,
     KEY_MESSAGE_SIZE_LIMIT,
+    KEY_METRICS_RAW_DAYS,
     ApplyClass,
     Restriction,
     SettingDefinition,
@@ -66,6 +69,22 @@ def test_templates_resolve_placeholders() -> None:
     assert params == {"address": "anna.b@example.org"}
     _, params = REGISTRY.lookup("alias.@example.org.targets")
     assert params == {"alias": "@example.org"}
+
+
+@pytest.mark.parametrize(
+    ("key", "below", "minimum"),
+    [(KEY_METRICS_RAW_DAYS, 29, 30), (KEY_METRICS_AGGREGATE_DAYS, 365, 366)],
+)
+def test_retention_minimums_match_what_the_metric_store_accepts(
+    tmp_path: Path, key: str, below: int, minimum: int
+) -> None:
+    with pytest.raises(SettingValueError, match="at least"):
+        REGISTRY.validate(key, below)
+    assert REGISTRY.validate(key, minimum) == minimum
+    raw, aggregate = (minimum, 366) if key == KEY_METRICS_RAW_DAYS else (30, minimum)
+    MetricStore(tmp_path).set_retention(raw, aggregate)
+    with pytest.raises(ValueError, match="retention"):
+        MetricStore(tmp_path).set_retention(*((below, 366) if key == KEY_METRICS_RAW_DAYS else (30, below)))
 
 
 def test_values_are_typed() -> None:

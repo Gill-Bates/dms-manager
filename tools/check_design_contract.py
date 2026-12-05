@@ -114,6 +114,7 @@ _BAD_VARIANT_NAME = re.compile(r"--|-(?:sm|lg|xs|md|xl)$")
 _REQUIRED_TOKEN = re.compile(r"`(--[a-z0-9-]+)`")
 _FILE_REFERENCE = re.compile(r"`([\w./-]+/[\w./-]+\.(?:py|mjs|js|css|html|md|yml|toml|sh|json))`")
 _RULE_DEFINITION = re.compile(r"^\s*-?\s*\*\*DMS-([A-Z0-9]+-\d{3}[A-Za-z0-9-]*)|^\|\s*DMS-(EX-\d{3}[A-Za-z0-9-]*)\s*\|")
+_RULE_ID = re.compile(r"^[A-Z0-9]+-\d{3}$")
 _HEADING = re.compile(r"^(#{2,3})\s+(\d+(?:\.\d+)?)\s")
 _SIZE_VALUE = re.compile(r"^\s*(\d*\.?\d+)(rem|px)\b")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -898,6 +899,11 @@ def check_templates(project: Project) -> list[Finding]:
 def check_registry(project: Project) -> list[Finding]:
     found = []
     ids = project.design.rule_ids()
+    found.extend(
+        Finding("GATE-MAP", "DESIGN.md", line, f"DMS-{rule} has an invalid rule ID; expected DMS-<AREA>-<nnn>")
+        for rule, line in ids.items()
+        if not _RULE_ID.fullmatch(rule)
+    )
     found.extend(
         Finding("GATE-MAP", "DESIGN.md", line, f"DMS-{rule} has no classification in tools/check_design_contract.py")
         for rule, line in ids.items()

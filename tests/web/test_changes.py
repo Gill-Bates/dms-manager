@@ -714,6 +714,9 @@ def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(
     )
     assert "POSTFIX_" not in toast["text"]
     assert world.services.staging.get_change_set(actor, 1).status == "awaiting_external_apply"
+    state = browser.client.get("/api/v1/change-sets/1/awaiting")
+    assert state.status_code == HTTPStatus.OK
+    assert state.json()["running_matches_export"] is False
     world.adapter.simulate_recreate()
     done = browser.post("/ui/changes/1/verify-external", reported_applied="true")
     assert "running configuration matches the export" in _toast(done)["text"]
@@ -1111,6 +1114,10 @@ def test_a_restore_with_a_failed_metric_part_is_shown_as_partial_not_as_restored
     )
     assert "metrics:" not in toast["text"]
     assert "safety backup" not in toast["text"]
+    protocol = next((tmp_path / "backups").glob("restore-protocol-*.json"))
+    record = json.loads(protocol.read_text(encoding="utf-8"))
+    assert record["result"] == "partial"
+    assert any(note.startswith("metrics:") for note in record["notes"])
 
 
 SEVERAL_HUNDRED = 400

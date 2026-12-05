@@ -66,6 +66,18 @@ test("a failed request is recorded", async ({ page, diagnostics }) => {
 	await expectRecorded(diagnostics, [[/^request failed: GET \S+\/provoked-failure \(/]]);
 });
 
+test("an aborted event-stream request is recorded outside the Firefox close case", async ({ page, diagnostics }) => {
+	await page.route("**/ui/events?probe=abort", (route) => route.abort("aborted"));
+	await page.evaluate(() => fetch("/ui/events?probe=abort").catch(() => undefined));
+	await expectRecorded(diagnostics, [[/^request failed: GET \S+\/ui\/events\?probe=abort \(/]]);
+});
+
+test("an aborted favicon request is recorded", async ({ page, diagnostics }) => {
+	await page.route("**/static/img/favicon.svg?probe=abort", (route) => route.abort("aborted"));
+	await page.evaluate(() => fetch("/static/img/favicon.svg?probe=abort").catch(() => undefined));
+	await expectRecorded(diagnostics, [[/^request failed: GET \S+\/static\/img\/favicon\.svg\?probe=abort \(/]]);
+});
+
 test("a declared negative case is not recorded, a different status still is", async ({ page, allow, diagnostics }) => {
 	allow.status(404, "/declared-4xx");
 	await page.route("**/declared-4xx", (route) => route.fulfill({ status: 404, body: "none" }));

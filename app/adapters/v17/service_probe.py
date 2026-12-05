@@ -222,7 +222,7 @@ def has_failure(checks: Mapping[str, ServiceCheck]) -> bool:
 
 
 class StartProfile:
-    """The enabled/disabled switches the manager wrote into the start value files; None when not readable."""
+    """Service switches fixed at setup in the start value files, never written by the manager; None if unreadable."""
 
     def __init__(self, managed_dir: Path) -> None:
         self._directory = managed_dir / START_VALUE_DIR

@@ -60,20 +60,26 @@ def pack_sealed(store: MetricStore, target: Path, seal: Sealer) -> tuple[str, in
 
 def _seal_file(source: Path, target: Path, seal: Sealer) -> str:
     digest = hashlib.sha256()
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _PRIVATE_FILE_MODE)
-    with source.open("rb") as reader, os.fdopen(descriptor, "wb") as out:
-        block, index = reader.read(CHUNK_BYTES), 0
-        while True:
-            following = reader.read(CHUNK_BYTES)
-            sealed = seal(block, _frame_aad(index, last=not following))
-            frame = len(sealed).to_bytes(_LENGTH_BYTES, "big") + sealed
-            out.write(frame)
-            digest.update(frame)
-            if not following:
-                break
-            block, index = following, index + 1
-        out.flush()
-        os.fsync(out.fileno())
+    with source.open("rb") as reader:
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _PRIVATE_FILE_MODE)
+        try:
+            with os.fdopen(descriptor, "wb") as out:
+                block, index = reader.read(CHUNK_BYTES), 0
+                while True:
+                    following = reader.read(CHUNK_BYTES)
+                    sealed = seal(block, _frame_aad(index, last=not following))
+                    frame = len(sealed).to_bytes(_LENGTH_BYTES, "big") + sealed
+                    out.write(frame)
+                    digest.update(frame)
+                    if not following:
+                        break
+                    block, index = following, index + 1
+                out.flush()
+                os.fsync(out.fileno())
+        except BaseException:
+            # The exclusive create proved this attempt made ``target``, so only a half-sealed file of ours goes.
+            target.unlink(missing_ok=True)
+            raise
     return digest.hexdigest()
 
 
