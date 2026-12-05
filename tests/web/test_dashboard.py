@@ -406,7 +406,7 @@ def test_a_healthy_overview_is_the_only_green_state_and_asks_for_no_action() -> 
         tiles_of(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(12, 7)
     )
     macro = TEMPLATES.env.get_template("web/dashboard_overview.html").module.view
-    html = macro(overview, CHECKED_AT)
+    html = macro(overview)
     assert 'data-overview-state="healthy"' in html
     assert "<span data-overview-label>Healthy</span>" in html
     assert "ui-button-primary" not in html

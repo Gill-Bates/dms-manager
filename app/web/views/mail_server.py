@@ -33,7 +33,7 @@ from app.services.start_adoption import (
 from app.settings.registry import SettingType, UnknownSettingError
 from app.web.setting_labels import setting_label
 from app.web.settings_area import AreaTile, stage_area
-from app.web.support import Ctx, FormValues, attempt, first, fragment, page, raw_value, read_view, stage_value
+from app.web.support import Ctx, FormValues, attempt, first, fragment, page, raw_value, read_view
 from app.web.support import draft as open_draft
 
 router = APIRouter()
@@ -178,9 +178,7 @@ def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> R
         default_value_payload=json.dumps(
             {setting.key: str(setting.default).lower() if isinstance(setting.default, bool) else str(setting.default)}
         ),
-        can_set_default=allowed
-        and setting.default is not None
-        and _control_value(setting) != setting.default,
+        can_set_default=allowed and setting.default is not None and _control_value(setting) != setting.default,
         range_hint=_range_hint(setting),
         options=[(value, value) for value in setting.allowed_values or []],
     )

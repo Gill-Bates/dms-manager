@@ -156,15 +156,11 @@ def test_set_to_default_stages_the_default_value_without_resetting_the_setting(w
     browser = Browser(world)
     world.adapter.state.start_values[START_VARIABLE_BY_KEY[SIZE].name] = "5242880"
     page = browser.get(PAGE).text
-    button = section(page, SIZE)
-    assert 'id="set-default-mail-message-size-limit"' in button
-    answer = browser.post(
-        f"{PAGE}/groups/delivery",
-        **{SIZE: "10240000"},
-    )
+    assert f'id="set-default-{SIZE.replace(".", "-")}"' in section(page, SIZE)
+    answer = browser.post(f"{PAGE}/groups/delivery", **{SIZE: "10240000"})
     assert answer.status_code == HTTPStatus.OK
     assert items(world) == [(SIZE, 10240000, ChangeItemKind.SET)]
-    assert "Reset to the DMS default" not in state(browser.get(PAGE).text, SIZE, "staged")
+    assert state(browser.get(PAGE).text, SIZE, "source") == "Changed from the default"
 
 
 def test_services_and_mail_server_pages_share_adoption_labels(world: ApiWorld) -> None:

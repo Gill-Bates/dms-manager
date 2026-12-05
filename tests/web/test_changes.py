@@ -946,8 +946,16 @@ def test_controls_without_permission_are_not_rendered_and_actions_are_refused(wo
     for absent in ('hx-post="/ui/changes/1/prepare"', "/discard-items", "deviations/restore", "deviations/adopt"):
         assert absent not in page
     assert "Review and apply" not in page
-    for path in ("/ui/changes/1/prepare", "/ui/changes/1/discard-items", "/ui/changes/deviations/restore"):
-        refused = viewer.post(path, operation="mailbox:anna@example.org", keys=QUOTA_KEY)
+    for path in (
+        "/ui/changes/1/prepare",
+        "/ui/changes/1/discard-items",
+        "/ui/changes/deviations/restore",
+        "/ui/changes/deviations/adopt",
+        "/ui/changes/deviations/keep",
+    ):
+        refused = viewer.post(
+            path, operation="mailbox:anna@example.org", keys=QUOTA_KEY, digest="0", key=QUOTA_KEY, reason="x"
+        )
         assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
     operator = Browser(world, "operator")
     own = operator.get("/ui/changes").text

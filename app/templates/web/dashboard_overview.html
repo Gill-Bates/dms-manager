@@ -1,7 +1,7 @@
 {% import "components/ui.html" as ui %}
 {% import "components/pending_refresh.html" as refresh %}
 {# One anatomy for every core card: icon and title, main value, one summary line with at most one badge; facts and reasons stay in a hidden description. #}
-{% macro view(overview, checked_at, heroes=none, attempt=0) -%}
+{% macro view(overview, heroes=none, attempt=0) -%}
   {% autoescape true %}
   {% set icons = {"system": "dns", "mail-flow": "mail", "open-issues": "rule", "mailboxes": "inbox"} %}
   {% set state_icons = {"healthy": "check_circle", "failed": "error", "setup_required": "info"} %}

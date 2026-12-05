@@ -19,7 +19,7 @@
     {% endcall %}
     {% if deviations.unknown %}<p>{{ ui.status_badge("unknown") }} {{ deviations.unknown|local_number }} setting(s) were not observed or compared.</p>{% endif %}
     <p class="text-muted">Restore puts the saved value back into your changes; nothing is replaced before you review and apply. Keep records that the difference is intended.</p>
-    {% if deviations.adopt %}
+    {% if deviations.adopt and access.decide %}
     {% call ui.hx_form("/ui/changes/deviations/adopt", "Use the mail server's values", "deviations-adopt") %}
       <p>Use the mail server's {{ deviations.adopt.count|local_number }} current values as the saved configuration. This changes nothing on the mail server and cannot be undone.</p>
       <input type="hidden" name="digest" value="{{ deviations.adopt.digest }}">

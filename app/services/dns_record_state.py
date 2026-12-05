@@ -14,6 +14,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 from app.services.diagnostics import CheckStatus
+from app.services.read_state import ReadState
 
 MAX_SHOWN_LENGTH = 2000
 
@@ -25,7 +26,8 @@ class RecordState(StrEnum):
     MISMATCH = "mismatch"
     MISSING = "missing"
     UNKNOWN = "unknown"
-    CHECKING = "checking"
+    # A lookup that was requested and has not answered yet: the pending state of the shared read contract.
+    CHECKING = ReadState.PENDING.badge_key
 
 
 def bounded(text: str | None) -> str | None:

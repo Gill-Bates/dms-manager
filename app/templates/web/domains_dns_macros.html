@@ -22,5 +22,5 @@
   {% endcall %}
 {% endmacro %}
 {% macro polling(path, domain, wait, state) -%}
-  {% if state == "checking" %} hx-get="{{ path }}?domain={{ domain|urlencode }}&amp;wait={{ wait + 1 }}" hx-trigger="load delay:2s" hx-target="this" hx-swap="outerHTML"{% endif %}
+  {% if state == "analyzing" %} hx-get="{{ path }}?domain={{ domain|urlencode }}&amp;wait={{ wait + 1 }}" hx-trigger="load delay:2s" hx-target="this" hx-swap="outerHTML"{% endif %}
 {%- endmacro %}

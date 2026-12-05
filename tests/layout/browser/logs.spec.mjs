@@ -13,6 +13,7 @@ test.use({ viewport: { width: 1280, height: 900 } });
 const LINES = 250;
 const CATEGORIES = 'nav[aria-label="Log categories"]';
 const ANNOUNCER = "#swap-announcer";
+const BROWSER_ABORT = /\((?:NS_ERROR_ABORT|net::ERR_ABORTED|NS_BINDING_ABORTED|Load request cancelled)\)$/;
 async function seedLogs(request, category) {
 	const answer = await request.post(`${CONTROL_URL}/external/logs?category=${category}&count=${LINES}`);
 	expect(answer.ok()).toBe(true);
@@ -197,8 +198,12 @@ test("a newer filter request replaces a slower older one", async ({ page, reques
 	await page.unroute("**/ui/logs?*");
 	const problems = diagnostics.drain();
 	const expectedFailure = `request failed: GET ${oldRequest.url()}`;
-	expect(problems).toContainEqual(expect.stringContaining(expectedFailure));
-	expect(problems.every((problem) => problem.startsWith(expectedFailure)), problems.join("\n")).toBe(true);
+	const abort = problems.find((problem) => problem.startsWith(expectedFailure));
+	expect(abort).toBeDefined();
+	expect(abort).toMatch(BROWSER_ABORT);
+	expect(problems).toContain("console: htmx:afterRequest, [object HTMLDivElement]");
+	expect(problems).toContain("console: htmx:sendAbort, [object HTMLDivElement]");
+	expect(problems).toHaveLength(3);
 	await expect(row(page, 22)).toBeVisible();
 	await expect(rows(page)).toHaveCount(1);
 	await expect(page).toHaveURL(/q=user22%40/);
@@ -372,11 +377,12 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	await expect(rows(page)).toHaveCount(25);
 	for (const added of [22, 23, 24]) await expect(row(page, added)).toHaveCount(1);
 	const problems = diagnostics.drain();
-	expect(problems.length).toBeGreaterThan(0);
-	expect(
-		problems.every((problem) => /^http 503: GET \S+\/ui\/events$/.test(problem)),
-		problems.join("\n"),
-	).toBe(true);
+	const eventUrl = new URL("/ui/events", page.url()).href;
+	const abort = problems.find((problem) => problem.startsWith(`request failed: GET ${eventUrl} `));
+	if (abort) expect(abort).toMatch(BROWSER_ABORT);
+	const responses = problems.filter((problem) => /^http 503: GET \S+\/ui\/events$/.test(problem));
+	expect(responses.length).toBeGreaterThanOrEqual(2);
+	expect(problems).toHaveLength(responses.length + Number(Boolean(abort)));
 });
 
 test("a connected page sends no request of its own while timers run", async ({ page, request }) => {

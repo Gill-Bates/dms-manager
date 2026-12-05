@@ -72,12 +72,11 @@ def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) ->
         for entry in entries
         if entry.id in tiles and entry.id in OPTIONAL_TILE_IDS
     ]
-    overview, checked_at = _overview(ctx, tiles, problem)
+    overview, _ = _overview(ctx, tiles, problem)
     hero_titles = {hero.id: hero.title for hero in HERO_WIDGETS}
     heroes = arrangement.hero_entries(entries)
     return {
         "overview": overview,
-        "checked_at": checked_at,
         "items": items,
         "heroes": heroes,
         "hero_items": [{"tile": {"id": hero.id, "title": hero_titles[hero.id]}, "entry": hero} for hero in heroes],
@@ -102,7 +101,7 @@ def overview_fragment(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_L
     """Header and core cards as an HTMX fragment, so the page time and the card values stay current."""
     tiles, problem = _tile_views(ctx)
     tiles = {tile_id: settle_tile(view, pending) for tile_id, view in tiles.items()}
-    overview, checked_at = _overview(ctx, tiles, problem)
+    overview, _ = _overview(ctx, tiles, problem)
     if overview is None:
         raise HTTPException(HTTPStatus.SERVICE_UNAVAILABLE, "The dashboard could not be read.")
     entries, _ = _entries(ctx)
@@ -110,7 +109,6 @@ def overview_fragment(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_L
         ctx,
         OVERVIEW,
         overview=overview,
-        checked_at=checked_at,
         heroes=arrangement.hero_entries(entries),
         overview_attempt=pending,
     )

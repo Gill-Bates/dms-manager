@@ -32,7 +32,7 @@ from app.services.dashboard_overview import (
 from app.services.metrics import Delta
 from app.services.read_state import REFRESH_LIMIT
 from app.services.readiness import ReadinessFacts, assess
-from app.services.tiles import TILES, TileState
+from app.services.tiles import HERO_IDS, TILES, TileState
 
 CHECKED_AT = "2026-11-30T12:00:00+00:00"
 OBSERVED = ReadinessFacts(
@@ -142,6 +142,8 @@ def test_a_healthy_system_has_one_green_state_no_action_and_a_verified_core():
     assert overview.production_ready is True
     assert overview.gaps == ()
     assert [item.id for item in overview.cards] == ["system", "mail-flow", "open-issues", "mailboxes"]
+    assert [item.id for item in overview.cards] == list(HERO_IDS)
+    assert all(item.lines for item in overview.cards)
     assert {item.quality for item in overview.cards} == {DataQuality.VERIFIED}
     assert figures(card(overview, "mail-flow"))["Last 24 h"] == "12 in, 7 out"
 
