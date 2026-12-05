@@ -193,14 +193,6 @@ def _domain_of(address: str) -> str:
     return address.rsplit("@", 1)[1]
 
 
-def _managed_source(source: str) -> str:
-    """A virtual alias source that is an address or ``@domain``; a bare local name is not managed."""
-    if "@" not in source:
-        message = f"{VIRTUAL_FORMAT.file_name}: the local alias name {source!r} has no domain and is not managed"
-        raise TechnicalError("unexpected_response", message)
-    return source
-
-
 def _append[E: Entry](file: ConfigFile[E], entry: E) -> ConfigFile[E]:
     return ConfigFile((*file.items, entry), trailing_newline=True)
 

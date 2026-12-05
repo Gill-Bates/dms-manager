@@ -100,7 +100,14 @@ def test_lists_omit_generic_snapshot_metadata_even_before_the_first_reading(worl
             assert "Actual state as of" not in page, path
             assert "data-actual-state-time" not in page, path
             if reset and path == "/ui/domains":
+                # The first snapshot is still being read: pending, not failed, and the page settles it itself.
                 assert "Loading actual state…" in page
+                assert "Analyzing" in page
+                assert "data-pending-page" in page
+                assert page.count("hourglass_empty") == 1
+            if path == "/ui/domains" and not reset:
+                assert "data-pending-page" not in page
+                assert "hourglass_empty" not in page
 
 
 def test_staging_validates_against_the_snapshot_and_refuses_a_missing_mailbox(world: ApiWorld) -> None:

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import logging
 import socket
 import ssl
 import threading
@@ -180,14 +181,35 @@ def test_alias_kinds_are_written_listed_read_back_and_deleted(root: Path) -> Non
     assert (root / "postfix-regexp.cf").read_text() == ""
 
 
-def test_a_local_alias_name_without_domain_adds_no_domain_and_is_a_controlled_error_for_aliases(root: Path) -> None:
-    (root / "postfix-virtual.cf").write_text("sales destination@example.test\n@other.test catch@example.test\n")
+def test_local_alias_names_without_domain_are_skipped_and_the_valid_aliases_stay_listed(
+    root: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    virtual = "sales destination@example.test\ninfo@example.test a@example.test\n@other.test catch@example.test\n"
+    (root / "postfix-virtual.cf").write_text(virtual)
+    (root / "postfix-regexp.cf").write_text("/^x@example\\.test$/ a@example.test\n")
     adapter = _adapter(root)
 
-    assert [d.name for d in _ok(adapter, "list-domains")] == ["other.test"]
-    result = _call(adapter, "list-aliases")
-    assert result.status is OperationStatus.FAILED
-    assert result.technical_error == "unexpected_response"
+    assert [d.name for d in _ok(adapter, "list-domains")] == ["example.test", "other.test"]
+    with caplog.at_level(logging.WARNING):
+        aliases = _ok(adapter, "list-aliases")
+    assert [(a.kind.value, a.source) for a in aliases] == [
+        ("address", "info@example.test"),
+        ("catch_all", "@other.test"),
+        ("regex", "^x@example\\.test$"),
+    ]
+    assert "1 local alias name(s)" in caplog.text
+    assert "sales" in caplog.text
+    assert (root / "postfix-virtual.cf").read_text() == virtual
+
+
+def test_a_file_with_only_local_alias_names_lists_no_alias(root: Path, caplog: pytest.LogCaptureFixture) -> None:
+    (root / "postfix-virtual.cf").write_text("sales destination@example.test\nsupport other@example.test\n")
+    adapter = _adapter(root)
+
+    with caplog.at_level(logging.WARNING):
+        assert _ok(adapter, "list-aliases") == []
+    assert "2 local alias name(s)" in caplog.text
+    assert (root / "postfix-virtual.cf").read_text() == "sales destination@example.test\nsupport other@example.test\n"
 
 
 def test_a_regex_alias_with_back_references_is_listed_unchanged(root: Path) -> None:

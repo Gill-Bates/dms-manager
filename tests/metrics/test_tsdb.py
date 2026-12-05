@@ -33,6 +33,7 @@ PRIVATE_DIR, PRIVATE_FILE, TOTAL, DAY_POINTS = 0o700, 0o600, 100, 24
 RAW_TOTAL = 60
 LEFTOVERS, THREE, HOUR_SUM = 2, 3, 200
 CORRECTED = 20
+VALID = 12
 T0 = datetime(2026, 11, 1, 0, 0, tzinfo=UTC)
 STEP = timedelta(minutes=5)
 METRIC = "mail.inbound"
@@ -242,6 +243,38 @@ def test_a_crash_during_prune_loses_no_raw_data_and_a_rerun_finishes(
     store.prune(METRIC, T0)
     assert store.query(METRIC, TIER_RAW, *window) == []
     assert sum(p.value or 0 for p in store.query(METRIC, TIER_HOUR, *window)) == RAW_TOTAL
+
+
+def test_a_crash_between_reclaim_record_and_publish_keeps_valid_points_and_a_rerun_drops_expired_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = MetricStore(tmp_path, max_file_bytes=1500)
+    old = T0 - timedelta(days=40)
+    fill(store, old, 60)
+    fill(store, T0 - timedelta(hours=2), VALID, value=7)
+    store.aggregate(METRIC, T0, STEP)
+    expired = (old, old + timedelta(days=1))
+    valid = (T0 - timedelta(days=1), T0)
+    original = Path.replace
+
+    def crash_before_data_publish(source: Path, target: Path) -> Path:
+        if source.name.endswith(".new"):
+            raise OSError("crash")
+        return original(source, target)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(tmp_path), "replace", crash_before_data_publish)
+        with pytest.raises(OSError, match="crash"):
+            store.prune(METRIC, T0)
+    assert list(tmp_path.glob(".reclaim-*"))
+    restarted = MetricStore(tmp_path)
+    assert not list(tmp_path.glob(".reclaim-*"))
+    assert len(restarted.query(METRIC, TIER_RAW, *valid)) == VALID
+    restarted.prune(METRIC, T0)
+    restarted = MetricStore(tmp_path)
+    assert restarted.query(METRIC, TIER_RAW, *expired) == []
+    assert [p.value for p in restarted.query(METRIC, TIER_RAW, *valid)] == [7] * VALID
+    assert sum(p.value or 0 for p in restarted.query(METRIC, TIER_HOUR, *expired)) == RAW_TOTAL
 
 
 def test_a_stale_hourly_aggregate_is_recomputed_when_raw_data_arrives_later(tmp_path: Path) -> None:

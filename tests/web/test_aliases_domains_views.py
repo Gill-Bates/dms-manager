@@ -30,6 +30,7 @@ from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations,
 from app.services.dms_views import DmsUnavailableError
 from app.services.dns_status import DnsStatusCache
 from app.services.mail_objects import InventoryUnavailableError
+from app.services.read_state import REASON_REFRESH_EXHAUSTED
 from app.services.staging import StagingError
 from app.web.text import ERROR_TEXT, version_lock_text
 from app.web.views import domains
@@ -673,13 +674,17 @@ def test_without_a_cached_result_the_panel_says_checking_starts_one_lookup_and_p
     monkeypatch.setattr(dkim_world.adapter, "simulated", False)
     browser = Browser(dkim_world)
     panel = _dkim_panel(browser)
-    assert 'data-dkim-state="checking"' in panel
+    assert 'data-dkim-state="analyzing"' in panel
+    assert "Analyzing" in panel
+    assert panel.count("hourglass_empty") == 1
     assert 'hx-get="/ui/domains/dkim-state?domain=example.org&wait=1"' in panel
     assert 'hx-post="/ui/domains/dkim-generate"' not in panel
     assert started == ["example.org"]
     last = browser.get(f"/ui/domains/dkim-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT}")
     assert last.status_code == HTTPStatus.OK
     assert 'data-dkim-state="unknown"' in last.text
+    assert "Analyzing" not in last.text
+    assert "hourglass_empty" not in last.text
     assert "hx-get" not in last.text.split('id="dkim-panel"', 1)[1].split(">", 1)[0]
 
 
@@ -919,13 +924,17 @@ def test_without_a_cached_spf_result_the_panel_says_checking_shares_the_lookup_a
     monkeypatch.setattr(dkim_world.adapter, "simulated", False)
     browser = Browser(dkim_world)
     panel = _spf_panel(browser)
-    assert 'data-spf-state="checking"' in panel
+    assert 'data-spf-state="analyzing"' in panel
+    assert "Analyzing" in panel
+    assert panel.count("hourglass_empty") == 1
     assert 'hx-get="/ui/domains/spf-state?domain=example.org&wait=1"' in panel
     assert 'hx-post="/ui/domains/spf-build"' not in panel
     assert set(started) == {"example.org"}
     last = browser.get(f"/ui/domains/spf-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT}")
     assert last.status_code == HTTPStatus.OK
     assert 'data-spf-state="unknown"' in last.text
+    assert "Analyzing" not in last.text
+    assert "hourglass_empty" not in last.text
     assert "hx-get" not in last.text.split('id="spf-panel"', 1)[1].split(">", 1)[0]
 
 
