@@ -238,9 +238,20 @@ def test_the_domain_list_explains_each_version_lock_state_in_plain_words(
     text = version_lock_text("version_unconfirmed", state)
     assert text is not None
     assert html.escape(text, quote=False) in page or html.escape(text) in page
-    assert "Unavailable" in page
     assert "not supported:" not in page
     assert "not confirmed; the configuration is not read" not in page
+    if state == version_declaration.LockState.CHECKING:
+        # Only the first version check in flight is pending; it carries the hourglass and settles to Unknown.
+        assert "Analyzing" in page
+        assert "Unavailable" not in page
+        assert page.count("hourglass_empty") == 1
+        assert "data-pending-page" in page
+        assert REASON_REFRESH_EXHAUSTED in page
+    else:
+        assert "Unavailable" in page
+        assert "Analyzing" not in page
+        assert "hourglass_empty" not in page
+        assert "data-pending-page" not in page
 
 
 def test_each_version_lock_state_has_its_own_text() -> None:

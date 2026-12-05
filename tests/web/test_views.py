@@ -8,8 +8,8 @@
 
 from __future__ import annotations
 
-import json
 import importlib
+import json
 import logging
 import pkgutil
 import re
@@ -24,7 +24,6 @@ from gillbates_geoip import GeoIPConfig, GeoIPUnavailableError, LogSink
 from gillbates_geoip import GeoIPDatabases as PinnedGeoIPDatabases
 
 from app import __version__
-from app.web import views as web_views
 from app.adapters.base import Availability
 from app.adapters.contract import QueueReading, QueueReadingState
 from app.audit.service import AuditLog
@@ -38,6 +37,7 @@ from app.services.dms_views import DmsUnavailableError
 from app.services.ip_enrichment import MAX_LOOKUP_IPS, IpEnrichment
 from app.services.mail_objects import PasswordPolicy
 from app.services.theme_preference import ThemeChoice
+from app.web import views as web_views
 from app.web.locale_format import local_number, local_time
 from tests.api.support import FORM, LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
 
