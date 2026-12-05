@@ -441,3 +441,117 @@ def test_the_last_successful_check_is_the_latest_complete_drift_check_only(world
     drift.record_check("test", None, complete=False, drift_count=0)
     expected = world.services.database.query_one("SELECT checked_at FROM drift_checks WHERE id = ?", (ok_id,))
     assert dashboard.last_successful_check() == expected["checked_at"]
+
+
+def _visible_text(html: str) -> str:
+    return re.sub(r"<[^>]+>", " ", re.sub(r'<span class="material-icons[^>]*>[^<]*</span>', "", html))
+
+
+def _pending_services(world: ApiWorld, pending: bool) -> None:
+    world.services.dashboard.service_status_pending = lambda: pending  # type: ignore[method-assign]
+
+
+def test_the_service_tile_says_analyzing_only_while_the_first_check_runs_and_asks_again(world: ApiWorld) -> None:
+    _pending_services(world, True)
+    html = Browser(world).get("/ui/dashboard/tiles/dms-status", **{"HX-Request": "true"}).text
+    tag = _tag(html, 'id="tile-dms-status"')
+    assert "Analyzing" in _visible_text(html)
+    assert "hourglass_empty" in html
+    assert "confirmed" not in html
+    assert 'hx-get="/ui/dashboard/tiles/dms-status?pending=1"' in tag
+    assert "dms-dashboard-changed from:body" in tag
+    assert tag.count("aria-live") == 1
+
+
+def test_the_service_tile_shows_the_result_once_the_check_is_final(world: ApiWorld) -> None:
+    _pending_services(world, False)
+    html = Browser(world).get("/ui/dashboard/tiles/dms-status", **{"HX-Request": "true"}).text
+    assert "Analyzing" not in _visible_text(html)
+    assert "hourglass_empty" not in html
+    assert "data-pending-refresh" not in html
+    assert "confirmed" in html
+
+
+def test_the_service_tile_stops_asking_at_the_refresh_limit_and_never_stays_analyzing(world: ApiWorld) -> None:
+    _pending_services(world, True)
+    browser = Browser(world)
+    assert "pending=24" in browser.get("/ui/dashboard/tiles/dms-status?pending=23", **{"HX-Request": "true"}).text
+    last = browser.get("/ui/dashboard/tiles/dms-status?pending=24", **{"HX-Request": "true"}).text
+    assert "Analyzing" not in _visible_text(last)
+    assert "data-pending-refresh" not in last
+
+
+def test_the_system_card_reads_analyzing_while_the_first_check_runs_and_settles_after_the_limit(
+    world: ApiWorld,
+) -> None:
+    _pending_services(world, True)
+    browser = Browser(world)
+    waiting = browser.get("/ui/dashboard/overview", **{"HX-Request": "true"}).text
+    assert "Analyzing" in _visible_text(waiting)
+    assert 'hx-get="/ui/dashboard/overview?pending=1"' in waiting
+    assert "Core checks are being read" in waiting
+    settled = browser.get("/ui/dashboard/overview?pending=24", **{"HX-Request": "true"}).text
+    assert "data-pending-refresh" not in settled
+    assert "Core checks are being read" not in settled
+    _pending_services(world, False)
+    final = browser.get("/ui/dashboard/overview", **{"HX-Request": "true"}).text
+    assert "Core checks are being read" not in final
+    assert "hourglass_empty" not in final
+
+
+def test_the_tile_api_keeps_state_and_value_while_the_service_check_is_pending(world: ApiWorld) -> None:
+    _pending_services(world, True)
+    tile = {item["id"]: item for item in world.signed_in().get("/dashboard/tiles").json()["items"]}["dms-status"]
+    assert tile["state"] != "unknown"
+    assert tile["value"] is not None
+    assert "pending" not in tile
+
+
+def _unavailable(name: str, observation) -> object:
+    return SimpleNamespace(service=name, observation=observation)
+
+
+def test_only_a_service_with_an_unfinished_first_check_counts_as_pending() -> None:
+    from app.adapters.contract import ServiceObservation as Observation
+    from app.web.views.system import _pending_services
+
+    states = SimpleNamespace(
+        data=[
+            _unavailable("smtp", Observation.UNAVAILABLE),
+            _unavailable("imap", Observation.CHECKED),
+            _unavailable("opendkim", Observation.DISABLED),
+            _unavailable("clamav", Observation.NOT_OBSERVABLE),
+        ]
+    )
+
+    def ctx(pending: bool) -> SimpleNamespace:
+        dashboard = SimpleNamespace(service_status_pending=lambda: pending)
+        return SimpleNamespace(services=SimpleNamespace(dashboard=dashboard))
+
+    assert _pending_services(ctx(True), states, 0) == {"smtp"}
+    assert _pending_services(ctx(False), states, 0) == frozenset()
+    assert _pending_services(ctx(True), states, 24) == frozenset()
+    assert _pending_services(ctx(True), None, 0) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("path", "marker"), [("/ui/system", "system-service-states"), ("/ui/system/services", "services-running")]
+)
+def test_the_service_pages_show_analyzing_in_a_container_that_refreshes_itself(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str, marker: str
+) -> None:
+    from app.web.views import system
+
+    monkeypatch.setattr(
+        system, "_pending_services", lambda _ctx, states, _attempt: frozenset(i.service for i in states.data)
+    )
+    html = Browser(world).get(path).text
+    container = _tag(html, f'id="{marker}"')
+    assert f'hx-get="{path}?pending=1"' in container
+    assert f'hx-select="#{marker}"' in container
+    assert container.count("aria-live") == 1
+    assert "Analyzing" in _visible_text(html)
+    monkeypatch.undo()
+    final = Browser(world).get(path).text
+    assert "data-pending-refresh" not in final
+    assert "hourglass_empty" not in final

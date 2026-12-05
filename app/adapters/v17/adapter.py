@@ -578,6 +578,10 @@ class DmsAdapterV17:
         """Capabilities this adapter does not implement. A missing or failing data source is not listed here."""
         return _UNIMPLEMENTED_CAPABILITIES
 
+    def service_status_pending(self) -> bool:
+        """The first background service check has not finished; a finished check, even a failed one, is not pending."""
+        return bool(getattr(self._probe, "pending", False))
+
     def _read_service_status(self, _params: NoParams) -> list[ServiceState]:
         checks: Mapping[str, ServiceCheck] | None = None
         failure: str | None = None

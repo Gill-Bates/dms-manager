@@ -329,9 +329,10 @@
     </form>
   </dialog>
   {% endautoescape %}{%- endmacro %}
-{% macro service_state(state) -%}
+{# ``pending``: the first service check is in flight for this service (typed by the application), never guessed from "unknown". #}
+{% macro service_state(state, pending=false) -%}
   {% autoescape true %}
-  {% if state %}{{ status_badge(state if state in ["active", "unknown"] else "inactive") }}{% else %}{{ status_badge("unknown") }}{% endif %}
+  {% if pending %}{{ status_badge("analyzing") }}{% elif state %}{{ status_badge(state if state in ["active", "unknown"] else "inactive") }}{% else %}{{ status_badge("unknown") }}{% endif %}
   {% endautoescape %}{%- endmacro %}
 {% macro unsupported(title, reason, state="unsupported") -%}
   {% autoescape true %}

@@ -43,7 +43,7 @@
   <div class="ui-notification ui-notification-warning" data-activation-connection hidden>
     <strong class="ui-notification-title">Status unavailable</strong>
     <span class="ui-notification-text" data-connection-text></span>
-    <button type="button" class="btn btn-secondary" data-activation-reload hidden>Reload status</button>
+    {{ ui.button("Reload status", type="button", data_activation_reload=true, hidden=true) }}
   </div>
   <div class="ui-notification ui-notification-error activation-error" role="alert" data-activation-failure hidden>
     <strong class="ui-notification-title" data-error-cause></strong>

@@ -1,4 +1,5 @@
 {% import "components/ui.html" as ui %}
+{% import "components/pending_refresh.html" as refresh %}
 {% set access_labels = {"changeable": "Changeable", "fixed": "Fixed", "unsupported": "Not supported"} %}
 {% set adoption_labels = {"recreate_pending": "Waiting for the mail server to be recreated", "applied_unverified": "Applied, not verifiable", "effective": "Running"} %}
 <div id="view-body" class="view-body">
@@ -9,6 +10,7 @@
   {% elif not entries %}
   <div class="empty-state">No service switches can be shown for your role.</div>
   {% else %}
+  <div id="services-running"{% if services_pending %} {{ refresh.attrs("/ui/system/services", services_attempt) }} hx-select="#services-running"{% endif %}>
   {% call ui.grid(["Service", "Description", "Default", "Written", "Running", "Access"], "Service switches") %}
     {% for item in entries %}
     <tr>
@@ -20,7 +22,7 @@
         {% elif item.written.state.value == "not_set" %}{{ ui.tag("Not set") }}<br><small class="text-muted">The default applies.</small>{% else %}{{ ui.status_badge("unknown") }}{% endif %}
         {% if item.adoption %}<br><small class="text-muted">{{ adoption_labels.get(item.adoption.value, "")|e }}</small>{% endif %}
       </td>
-      <td class="u-nowrap">{{ ui.service_state(service_states.get(item.name)) }}</td>
+      <td class="u-nowrap">{{ ui.service_state(service_states.get(item.name), item.name in services_pending) }}</td>
       <td class="u-keep-words">
         {% if item.access.value == "fixed" and not item.reason %}Fixed by the setup{% else %}{{ access_labels.get(item.access.value, "")|e }}{% endif %}
         {% if item.access.value == "changeable" and access.stage %}<p><a href="/ui/antispam">Change on Anti-Spam</a></p>{% endif %}
@@ -29,5 +31,6 @@
     </tr>
     {% endfor %}
   {% endcall %}
+  </div>
   {% endif %}
 </div>

@@ -535,11 +535,15 @@ def wire_value(definition: SettingDefinition, value: Any) -> Any:
     return value
 
 
+# An integer start setting never needs more digits; a longer text stays a string so staging refuses it (invalid_value).
+MAX_WIRE_DIGITS = 64
+
+
 def parse_wire_value(definition: SettingDefinition, value: Any) -> Any:
     """The integer behind a decimal string of an integer start setting; every other value stays as sent."""
     if is_start_setting(definition) and definition.type is SettingType.INTEGER and isinstance(value, str):
         text = value.strip()
-        if text.isascii() and text.isdecimal():
+        if text.isascii() and text.isdecimal() and len(text) <= MAX_WIRE_DIGITS:
             return int(text)
     return value
 

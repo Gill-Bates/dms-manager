@@ -20,6 +20,7 @@ import json
 import logging
 import re
 import smtplib
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -44,7 +45,8 @@ EXPECTED_IMAP = ("IMAP4rev1",)
 EXPECTED_SMTP = ("starttls", "size", "8bitmime")
 # Postscreen holds the first greeting of a new client for several seconds.
 DEFAULT_PROBE_TIMEOUT = 15.0
-# One attestation reads IMAP and SMTP in turn; the whole run stays within this limit.
+# Budget of one IMAP plus SMTP run, not a hard deadline: each phase gets the time left, but connect and greeting
+# share one socket timeout per blocking read, so a slow or trickling peer can still stretch the run.
 DEFAULT_PROBE_DEADLINE = 25.0
 # A confirmed result is re-read on this interval; the drift poll and every Apply refresh sooner when needed.
 DEFAULT_CACHE_SECONDS = 60.0
@@ -159,8 +161,8 @@ class NetworkBehaviourProbe:
     def __call__(self) -> ProbeReadings:
         end = time.monotonic() + self._deadline
         try:
-            imap = self._imap(self._remaining(end))
-            return ProbeReadings(imap, self._smtp(self._remaining(end)))
+            imap = self._imap(end)
+            return ProbeReadings(imap, self._smtp(end))
         except (OSError, smtplib.SMTPException, imaplib.IMAP4.error) as error:
             message = f"{type(error).__name__}: {error}"
             raise ProbeError(message) from error
@@ -171,6 +173,10 @@ class NetworkBehaviourProbe:
             message = "the probe deadline passed"
             raise ProbeError(message)
         return min(self._timeout, left)
+
+    def _bound(self, sock: socket.socket, end: float, *, closing: bool = False) -> None:
+        """Limit the next protocol phase to the time left; ``closing`` never raises, LOGOUT and QUIT absorb it."""
+        sock.settimeout(max(end - time.monotonic(), 0.001) if closing else self._remaining(end))
 
     @contextmanager
     def _observed(self, protocol: str, port: int, timeout: float) -> Iterator[dict[str, object]]:
@@ -210,20 +216,26 @@ class NetworkBehaviourProbe:
                 seen.get("items"),
             )
 
-    def _imap(self, timeout: float) -> str:
+    def _imap(self, end: float) -> str:
+        timeout = self._remaining(end)
         with self._observed("imap", IMAP_PORT, timeout) as seen:
             with net_connect.IMAP4(self._host, IMAP_PORT, timeout=timeout) as client:
                 seen["connect_seconds"] = client.connect_seconds
+                self._bound(client.sock, end)
                 text = " ".join(part.decode(errors="replace") for part in client.capability()[1] if part)
+                self._bound(client.sock, end, closing=True)
             seen["items"] = len(text.split())
             return text
 
-    def _smtp(self, timeout: float) -> str:
+    def _smtp(self, end: float) -> str:
+        timeout = self._remaining(end)
         with self._observed("smtp", SMTP_PORT, timeout) as seen:
             with net_connect.SMTP(self._host, SMTP_PORT, local_hostname=HELO_NAME, timeout=timeout) as client:
                 seen["connect_seconds"] = client.connect_seconds
+                self._bound(client.sock, end)
                 client.ehlo()
                 features = ",".join(sorted(client.esmtp_features))
+                self._bound(client.sock, end, closing=True)
             seen["items"] = len(client.esmtp_features)
             return features
 
@@ -239,8 +251,10 @@ def declaration_lock(declaration: Declaration | None, readings: ProbeReadings | 
         return Lock(LockState.UNVERIFIED_PAIR, reason)
     if readings is None:
         return Lock(LockState.UNREACHABLE, _UNREACHABLE)
-    missing = [m for m in EXPECTED_IMAP if m not in readings.imap_capabilities]
-    missing += [m for m in EXPECTED_SMTP if m not in readings.smtp_features]
+    imap_tokens = {token.casefold() for token in readings.imap_capabilities.split()}
+    smtp_keywords = {feature.strip().casefold() for feature in readings.smtp_features.split(",")}
+    missing = [m for m in EXPECTED_IMAP if m.casefold() not in imap_tokens]
+    missing += [m for m in EXPECTED_SMTP if m.casefold() not in smtp_keywords]
     if not missing:
         return None
     reason = f"the behavior probes do not match the declaration (missing: {', '.join(missing)})"

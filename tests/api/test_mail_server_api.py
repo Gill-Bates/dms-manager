@@ -97,6 +97,15 @@ def test_a_viewer_cannot_stage_a_change_and_nothing_is_staged(world: ApiWorld) -
     assert admin.get(f"/settings/{SIZE}/states").json()["staged"] == []
 
 
+def test_an_over_long_decimal_text_is_refused_as_invalid_value_and_never_reaches_int(admin: Api) -> None:
+    # CPython refuses int() above 4300 digits: the text must stay a string so staging answers with a typed refusal.
+    _, answer = stage(admin, {"key": SIZE, "value": "9" * 5000})
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert answer.json()["code"] == "invalid_value"
+    assert stage(admin, {"key": SIZE, "value": str(LONG_MAX + 1)})[1].status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert stage(admin, {"key": SIZE, "value": str(LONG_MAX)})[1].status_code == HTTPStatus.CREATED
+
+
 def test_a_message_size_limit_of_zero_is_never_reported_as_effective(admin: Api) -> None:
     initialize(admin)
     change_set, _ = stage(admin, {"key": SIZE, "value": "0"})

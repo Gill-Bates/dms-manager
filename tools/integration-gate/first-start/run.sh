@@ -172,7 +172,7 @@ function declare_required() {
     local -a ids=(
         FS-01-empty-data-directory FS-01-no-env-file FS-01-no-required-variables FS-02-up-and-manager-healthy
         FS-03-keys-generated FS-05-hostname-value-file FS-05-postmaster-value-file FS-05-postmaster-account
-        FS-05-no-dms-env FS-06-dms-started FS-07-start-files-untouched FS-08-image-digest FS-09-dms-healthy
+        FS-05-postfix-accounts-mode FS-05-no-dms-env FS-06-dms-started FS-07-start-files-untouched FS-08-image-digest FS-09-dms-healthy
         FS-10-first-mailbox FS-15-compose-up-again-no-recreate FS-15-keys-unchanged FS-16-stop FS-16-backup
         FS-16-wipe FS-16-restore FS-17-entrypoint-unchanged FS-17-mount-and-privilege-policy
         FS-18-managed-read-only FS-18-managed-not-writable FS-18-no-docker-access-in-dms FS-19-value-files-bare
@@ -315,6 +315,13 @@ function stage_wizard() {
         test "$(cat "$managed/start/POSTMASTER_ADDRESS" 2>/dev/null)" == "postmaster@$GATE_DOMAIN"
     check FS-05-postmaster-account "the wizard password hash is the postmaster account" \
         grep -q "^postmaster@$GATE_DOMAIN|{SHA512-CRYPT}" "$managed/postfix-accounts.cf"
+    local accounts="$managed/postfix-accounts.cf" accounts_stat
+    accounts_stat="$(stat -c '%F %u:%g %a' "$accounts" 2>&1)"
+    if [[ "$accounts_stat" == "regular file "*" 600" ]]; then
+        record FS-05-postfix-accounts-mode pass "postfix-accounts.cf is a regular file with mode 600 ($accounts_stat)"
+    else
+        record FS-05-postfix-accounts-mode fail "postfix-accounts.cf is not a regular file with mode 600: $accounts_stat"
+    fi
     check FS-05-no-dms-env "no dms.env or dms-start.conf exists" \
         test -z "$(find "$STACK" -name dms.env -o -name 'dms-start.conf')"
     START_HASH="$(start_files_hash)"

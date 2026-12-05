@@ -397,7 +397,7 @@ test("Keep needs a reason and marks the difference as known", async ({ page, req
 test("an empty cart explains itself, offers no review and has no axe violation", async ({ page }) => {
 	await visit(page, "/ui/changes");
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
-	await expect(page.locator("main section.panel")).toHaveCount(0);
+	await expect(page.locator("#changes-cart section.panel")).toHaveCount(0);
 	await expect(page.getByRole("button", { name: "Review and apply" })).toHaveCount(0);
 	await expect(page.locator(BADGE)).toHaveCount(0);
 	const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();

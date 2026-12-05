@@ -98,14 +98,22 @@ def show(ctx: Ctx) -> HTMLResponse:
 
 
 @router.get("/dashboard/overview")
-def overview_fragment(ctx: Ctx) -> HTMLResponse:
+def overview_fragment(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
     """Header and core cards as an HTMX fragment, so the page time and the card values stay current."""
     tiles, problem = _tile_views(ctx)
+    tiles = {tile_id: settle_tile(view, pending) for tile_id, view in tiles.items()}
     overview, checked_at = _overview(ctx, tiles, problem)
     if overview is None:
         raise HTTPException(HTTPStatus.SERVICE_UNAVAILABLE, "The dashboard could not be read.")
     entries, _ = _entries(ctx)
-    return fragment(ctx, OVERVIEW, overview=overview, checked_at=checked_at, heroes=arrangement.hero_entries(entries))
+    return fragment(
+        ctx,
+        OVERVIEW,
+        overview=overview,
+        checked_at=checked_at,
+        heroes=arrangement.hero_entries(entries),
+        overview_attempt=pending,
+    )
 
 
 @router.get("/dashboard/tiles/{tile_id}")
@@ -121,4 +129,4 @@ def tile(ctx: Ctx, tile_id: str, pending: Annotated[int, Query(ge=0, le=REFRESH_
     entry = next(item for item in entries if item.id == tile_id)
     if tile_id not in tiles:
         raise HTTPException(HTTPStatus.FORBIDDEN, "You do not have permission to view this widget.")
-    return fragment(ctx, TILE, item={"tile": settle_tile(tiles[tile_id], pending), "entry": entry})
+    return fragment(ctx, TILE, item={"tile": settle_tile(tiles[tile_id], pending), "entry": entry, "attempt": pending})

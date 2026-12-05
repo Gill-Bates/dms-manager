@@ -2,8 +2,9 @@
    The server stops emitting these attributes once nothing is pending or the attempt limit is used up
    (read_state.REFRESH_LIMIT); pending-refresh.js pauses the request while the page is hidden.
    Put aria-live on this container only, never on every badge inside it. #}
-{% macro attrs(url, attempt, interval=5) -%}
-  data-pending-refresh aria-live="polite" aria-busy="true" hx-get="{{ url|e }}?pending={{ attempt + 1 }}" hx-trigger="load delay:{{ interval }}s, dms-pending-resume" hx-swap="outerHTML"
+{# ``also`` adds triggers the container already had, so a pending element keeps its live refresh. #}
+{% macro attrs(url, attempt, interval=5, also="") -%}
+  data-pending-refresh aria-live="polite" aria-busy="true" hx-get="{{ url|e }}?pending={{ attempt + 1 }}" hx-trigger="load delay:{{ interval }}s, dms-pending-resume{% if also %}, {{ also|e }}{% endif %}" hx-swap="outerHTML"
 {%- endmacro %}
 {# Marks an element that a script refreshes itself while it is pending (the dashboard quota tile): interval in
    milliseconds and the attempt limit, the same bounds as the server-side settle in read_state. #}

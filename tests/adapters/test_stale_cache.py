@@ -193,3 +193,23 @@ def _next(outcomes: list[object]) -> str:
     if isinstance(outcome, Exception):
         raise outcome
     return str(outcome)
+
+
+def test_the_service_probe_is_pending_until_its_first_read_finished_even_when_that_read_fails() -> None:
+    release = threading.Event()
+
+    def failing() -> dict[str, str]:
+        release.wait(2)
+        raise RuntimeError("probe down")
+
+    probe = CachedServiceProbe(failing)
+    assert probe.pending
+    assert probe() == {}
+    assert probe.pending
+    release.set()
+    _wait(lambda: not probe.pending)
+    with pytest.raises(RuntimeError):
+        probe()
+    ok = CachedServiceProbe(lambda: {"imap": "active"})
+    ok()
+    _wait(lambda: not ok.pending)

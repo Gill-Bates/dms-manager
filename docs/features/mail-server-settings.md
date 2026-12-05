@@ -45,9 +45,9 @@ Each setting shows its states separately. Nothing is derived from another state.
 | --- | --- |
 | Saved | The value you staged or applied in the manager. |
 | Written | The value in the value file. A file that is missing means the mail server default applies. |
-| Running | The value read from the running mail server. *Unknown* if the measurement failed, *Not observable* if the mail server cannot show the value. |
+| Running | The value read from the running mail server. *Unknown* if the measurement failed or if the mail server does not show this value (the page says which). |
 
-The settings of one topic (Delivery, Security, Forwarding, Spam, Reports) form one option area. Its settings sit side by
+The settings of one topic (today Delivery, Spam and Services) form one option area; a setting you cannot change is shown without a control. Its settings sit side by
 side in two columns on a wide screen and in one column on a narrow one. Change as many of them as you like, then select
 the single *Stage changes* button at the end of the area: it stages only the settings whose value you changed and
 reports "No changes to stage." if you changed none. A setting that is blocked, read-only for your role or already staged
@@ -77,7 +77,7 @@ A missing value file is never shown as the default value.
     ```
 
 !!! warning "`docker compose restart` is not enough"
-    A restart keeps the container and its environment, so the mail server keeps the old values. Only recreating the
+    DMS skips most of its setup when the same container starts again, so a restart does not apply a changed value file: in the integration check the mail server still showed the old value after a restart and the new one after a recreate. Only recreating the
     container makes it read the value files again.
 
 The manager has no Docker access and never recreates the mail server. It also does not claim that you did. Until the

@@ -1,4 +1,5 @@
 {% import "components/ui.html" as ui %}
+{% import "components/pending_refresh.html" as refresh %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {{ ui.page_heading("System", "DMS version, service health, resources, compatibility and backups.") }}
@@ -18,9 +19,11 @@
     {% if problem %}
       {{ ui.problem_panel("Service health", problem) }}
     {% else %}
+    <div id="system-service-states"{% if services_pending %} {{ refresh.attrs("/ui/system", services_attempt, also="") }} hx-select="#system-service-states"{% endif %}>
     {% call ui.grid(["Service", "State"], "Service status", empty=(not service_states)) %}
-      {% for name, state in service_states.items() %}<tr><th scope="row">{{ name|e }}</th><td>{{ ui.service_state(state) }}</td></tr>{% endfor %}
+      {% for name, state in service_states.items() %}<tr><th scope="row">{{ name|e }}</th><td>{{ ui.service_state(state, name in services_pending) }}</td></tr>{% endfor %}
     {% endcall %}
+    </div>
     {% endif %}
     <p><a href="/ui/system/services">System → Services (Preview)</a></p>
   </section>

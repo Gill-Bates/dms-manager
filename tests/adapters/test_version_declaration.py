@@ -85,6 +85,7 @@ def test_a_reviewed_pair_with_matching_probes_confirms_the_declared_version() ->
         (Declaration("17.0.0", "latest"), _probe(GOOD)),
         (REVIEWED, _probe(ProbeReadings("POP3", "size,starttls,8bitmime"))),
         (REVIEWED, _probe(ProbeReadings("IMAP4rev1", "size"))),
+        (REVIEWED, _probe(ProbeReadings("XIMAP4rev1 STARTTLS", "xstarttls,size,8bitmime"))),
         (REVIEWED, _failing),
         (REVIEWED, None),
     ],
@@ -95,6 +96,7 @@ def test_a_reviewed_pair_with_matching_probes_confirms_the_declared_version() ->
         "malformed-digest",
         "imap-differs",
         "smtp-differs",
+        "only-longer-tokens-contain-the-expected-names",
         "unreachable",
         "no-probe",
     ],
@@ -200,6 +202,32 @@ def test_a_probe_slower_than_the_cache_time_still_runs_once_for_all_callers_of_o
     assert attestation.lock_reason is not None
     assert not attestation().confirmed
     assert calls == [1]
+
+
+def test_the_capability_and_feature_names_match_whole_tokens_in_any_case() -> None:
+    assert declaration_lock(REVIEWED, ProbeReadings("imap4REV1 starttls", "STARTTLS,Size,8BITMIME")) is None
+
+
+class _SlowImap(_Imap):
+    def handle(self) -> None:
+        time.sleep(0.6)
+        self.wfile.write(b"* OK IMAP4rev1 ready\r\n")
+        tag = self.rfile.readline().split(b" ", 1)[0]
+        self.wfile.write(b"* CAPABILITY IMAP4rev1\r\n" + tag + b" OK done\r\n")
+        self.rfile.readline()
+        time.sleep(1.5)
+
+
+def test_a_later_protocol_phase_only_gets_the_time_left_of_the_overall_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _serve(_SlowImap) as imap_port:
+        monkeypatch.setattr(version_declaration, "IMAP_PORT", imap_port)
+        started = time.monotonic()
+        with pytest.raises(ProbeError):
+            NetworkBehaviourProbe("127.0.0.1", timeout=5, deadline=0.9)()
+        elapsed = time.monotonic() - started
+    assert elapsed < 1.3
 
 
 class _Silent(socketserver.StreamRequestHandler):

@@ -80,6 +80,7 @@ RULES: dict[str, tuple[str, str]] = {
     "BTN-006": ("B", "plus icon on add and create buttons; macro and browser layer"),
     "FORM-001": ("B", "field anatomy: macro tests"),
     "FORM-002": ("A", "page selectors must not size controls"),
+    "FORM-005": ("B", "select chevron geometry in forms.spec.mjs"),
     "FORM-003": ("M", "form notice region"),
     "FORM-004": ("B", "password field anatomy: macro and view tests, forms.spec.mjs"),
     "AREA-001": (
@@ -209,6 +210,7 @@ RULES: dict[str, tuple[str, str]] = {
     "TABLE-004": ("P", ".ui-table th reads --font-size-label; tabular numbers are manual MP-1"),
     "TABLE-005": ("M", "intended, not implemented: no check"),
     "TABLE-006": ("B", "compact record table: macro tests and browser row height"),
+    "TABLE-007": ("B", "one box in the normal Changes states: panel count in the web test and the browser spec"),
     "CHART-007": ("B", "chart anatomy: dashboard.spec.mjs, quota-usage.spec.mjs, dashboard-charts.test.mjs"),
     "CHART-008": ("B", "chart states and range switch: dashboard.spec.mjs, dashboard-charts.test.mjs"),
     "DASH-001": ("B", "dashboard anatomy: dashboard.spec.mjs"),

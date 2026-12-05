@@ -213,6 +213,8 @@ class SnapshotAdapter:
             self.read_live_counters = real.read_live_counters
         if hasattr(real, "unsupported_capabilities"):
             self.unsupported_capabilities = real.unsupported_capabilities
+        if hasattr(real, "service_status_pending"):
+            self.service_status_pending = real.service_status_pending
 
     def detect_version(self) -> VersionResult:
         return self._real.detect_version()

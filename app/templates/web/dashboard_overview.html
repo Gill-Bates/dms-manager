@@ -1,10 +1,13 @@
 {% import "components/ui.html" as ui %}
+{% import "components/pending_refresh.html" as refresh %}
 {# One anatomy for every core card: icon and title, main value, one summary line with at most one badge; facts and reasons stay in a hidden description. #}
-{% macro view(overview, checked_at, heroes=none) -%}
+{% macro view(overview, checked_at, heroes=none, attempt=0) -%}
   {% autoescape true %}
   {% set icons = {"system": "dns", "mail-flow": "mail", "open-issues": "rule", "mailboxes": "inbox"} %}
   {% set state_icons = {"healthy": "check_circle", "failed": "error", "setup_required": "info"} %}
-  <div id="dashboard-overview" hx-get="/ui/dashboard/overview" hx-trigger="dms-dashboard-changed from:body, dms-live-sync from:body" hx-swap="outerHTML">
+  {% set live = "dms-dashboard-changed from:body, dms-live-sync from:body" %}
+  {% set analyzing = overview.cards|selectattr("status", "equalto", "analyzing")|list|length > 0 %}
+  <div id="dashboard-overview" {% if analyzing %}{{ refresh.attrs("/ui/dashboard/overview", attempt, also=live) }}{% else %}hx-get="/ui/dashboard/overview" hx-trigger="{{ live }}" hx-swap="outerHTML"{% endif %}>
   <section class="overview-cards" id="overview-cards" aria-label="Core status"{% if heroes and heroes|rejectattr("hidden")|list|length == 0 %} hidden{% endif %}>
     {% for hero_id in (heroes|map(attribute="id")|list if heroes else overview.cards|map(attribute="id")|list) %}
     {% set card = overview.cards|selectattr("id", "equalto", hero_id)|first %}

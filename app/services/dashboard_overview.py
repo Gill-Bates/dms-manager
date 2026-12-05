@@ -300,6 +300,21 @@ def _system_card(
         quality = DataQuality.VERIFIED
     else:
         quality = DataQuality.PARTIAL
+    services_tile = tiles.get("dms-status")
+    if services_tile is not None and services_tile.pending:
+        # The first service check is in flight: no confirmed count is shown, and the badge says so.
+        lines[1] = Line("Core checks", SERVICES_PENDING_TEXT)
+        return Card(
+            "system",
+            "System status",
+            quality,
+            tuple(lines),
+            _SERVICES,
+            details,
+            summary="Core checks are being read" + (" · Sample data" if simulated else ""),
+            status=BADGE_KEY_PENDING,
+            status_text=SERVICES_PENDING_NOTE,
+        )
     core = lines[1].value if lines[1].value is not None else "Unknown"
     summary = f"Core checks: {core}" + (" · Sample data" if simulated else "")
     return Card("system", "System status", quality, tuple(lines), _SERVICES, details, summary=summary)
@@ -380,6 +395,8 @@ def _kind_label(tile: TileView | None, *, allow_unreadable: bool) -> str:
 
 
 QUOTA_PENDING_TEXT = "Analyzing"
+SERVICES_PENDING_TEXT = "Analyzing"
+SERVICES_PENDING_NOTE = "Service status is being read."
 
 
 def _quota_counts(tiles: Mapping[str, TileView]) -> tuple[str, int | None, bool]:

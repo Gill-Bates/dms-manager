@@ -151,6 +151,11 @@ class CachedServiceProbe:
         )
         return checks
 
+    @property
+    def pending(self) -> bool:
+        """True until the first read finished; a failed first read is finished, not pending."""
+        return self._cache.loaded_at is None
+
     def __call__(self) -> Mapping[str, Any]:
         return self._cache.get()
 

@@ -8,14 +8,16 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from fastapi.responses import HTMLResponse
 
+from app.adapters.contract import ServiceObservation
 from app.api.v1.deps import get_mail_server
 from app.container import APP_VERSION
 from app.services.dms_backup import coverage as backup_coverage
+from app.services.read_state import REFRESH_LIMIT, exhausted
 from app.services.staging import CONFLICT_OVERLAP
 from app.web.support import (
     Ctx,
@@ -37,7 +39,14 @@ SERVICES_BODY = "web/services_body.html"
 RESOURCE_REASON = "Resource usage is not supported by the current DMS Manager adapter."
 
 
-def _context(ctx: Ctx) -> dict[str, Any]:
+def _pending_services(ctx: Ctx, states: Any, attempt: int) -> frozenset[str]:
+    """Services whose first background check is still running; none once the bounded refresh is used up."""
+    if states is None or exhausted(attempt) or not ctx.services.dashboard.service_status_pending():
+        return frozenset()
+    return frozenset(item.service for item in states.data if item.observation is ServiceObservation.UNAVAILABLE)
+
+
+def _context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
     services = ctx.services
     detection = None
     if ctx.access.view:
@@ -47,6 +56,8 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         "app_version": APP_VERSION,
         "detection": detection,
         "service_states": {} if states is None else {item.service: item.state for item in states.data},
+        "services_pending": _pending_services(ctx, states, attempt),
+        "services_attempt": attempt,
         "services_status": None if states is None else states.status,
         "problem": problem,
         "backup_configured": services.backup.configured,
@@ -56,13 +67,14 @@ def _context(ctx: Ctx) -> dict[str, Any]:
 
 
 @router.get("/system")
-def show(ctx: Ctx) -> HTMLResponse:
-    return page(ctx, BODY, title="System", active="system", **_context(ctx))
+def show(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
+    """``pending`` counts the bounded refreshes while the first service check runs."""
+    return page(ctx, BODY, title="System", active="system", **_context(ctx, pending))
 
 
-def _services_context(ctx: Ctx) -> dict[str, Any]:
+def _services_context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
     """The service profile with the running state of the probe; every part that cannot be read stays unknown."""
-    context = _context(ctx)
+    context = _context(ctx, attempt)
     profile = None
     profile_problem = None
     if ctx.access.view:
@@ -77,8 +89,8 @@ def _services_context(ctx: Ctx) -> dict[str, Any]:
 
 
 @router.get("/system/services")
-def show_services(ctx: Ctx) -> HTMLResponse:
-    return page(ctx, SERVICES_BODY, title="System → Services", active="services", **_services_context(ctx))
+def show_services(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
+    return page(ctx, SERVICES_BODY, title="System → Services", active="services", **_services_context(ctx, pending))
 
 
 @router.post("/system/backup")

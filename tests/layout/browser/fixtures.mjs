@@ -18,9 +18,8 @@ const REPORT = "__dmsReportCsp";
 // Resource and htmx status logs repeat what the response and requestfailed events already record per URL.
 const RESOURCE_LOG = /^(Failed to load resource:|Response Status Error Code \d{3}\b)/;
 
-// The live-update stream stays open for the page's life and the favicon loads in the background;
-// leaving the page aborts both by design.
-const ABORTABLE_PATHS = new Set(["/ui/events", "/static/img/favicon.svg"]);
+// Firefox reports this exact abort when the live-update stream is closed.
+const LIVE_STREAM_ABORT = "NS_ERROR_ABORT";
 // DMS-EX-003: a live-tail fetch that is still in flight when the page navigates is aborted by the browser.
 const NAVIGATION_ABORTABLE_PATHS = new Set(["/ui/logs/tail"]);
 // DMS-EX-004: Firefox's own console error for a refused EventSource connection to the live stream.
@@ -72,9 +71,8 @@ function attachPage(page, state, scope) {
 	page.on("requestfailed", guard((request) => {
 		const url = request.url();
 		const errorText = request.failure()?.errorText ?? "unknown";
-		// Firefox reports closing the live stream as NS_ERROR_ABORT (DMS-EX-002).
-		if (errorText === "NS_ERROR_ABORT" && new URL(url).pathname === "/ui/events") return;
-		if (ABORT_TEXTS.has(errorText) && ABORTABLE_PATHS.has(new URL(url).pathname)) return;
+		// DMS-EX-002 covers only Firefox's stream-close abort.
+		if (errorText === LIVE_STREAM_ABORT && new URL(url).pathname === "/ui/events") return;
 		// Only an abort caused by a main-frame navigation is tolerated (DMS-EX-003); every other failure at this path is reported.
 		if (ABORT_TEXTS.has(errorText) && startedAt.has(request)) {
 			if (navigation.count <= startedAt.get(request)) {

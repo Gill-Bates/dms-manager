@@ -40,8 +40,6 @@ BODY = "web/mail_server_settings.html"
 BASE = "/ui/system/mail-server"
 PAGE_STYLES = ("/static/css/mail-server.css",)
 ERROR_CODE_HEADER = "X-Error-Code"
-# An integer start setting never needs more digits; a longer text is refused before it reaches int().
-MAX_DIGITS = 64
 GROUP_TITLES = {
     "delivery": "Delivery",
     "security": "Security",
@@ -231,8 +229,6 @@ def _typed(definition: Any, raw: str) -> Any:
     text = raw.strip()
     if definition.type is SettingType.BOOLEAN and text in {"true", "false"}:
         return text == "true"
-    if definition.type is SettingType.INTEGER and text.isascii() and text.isdecimal() and len(text) > MAX_DIGITS:
-        raise StagingError("invalid_value", "The number is too long.", {"key": definition.key})
     return parse_wire_value(definition, raw)
 
 
