@@ -198,6 +198,27 @@ def test_an_address_without_valid_syntax_is_rejected() -> None:
     assert reject(service, change_set, "alias.x@example.org.targets", ["nope"]).code == "invalid_value"
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("domain...exists", True),
+        ("domain.-example.org.exists", True),
+        ("domain.example-.org.exists", True),
+        ("domain.a..b.org.exists", True),
+        ("mailbox.a@-example.org.exists", True),
+        ("alias.x@-example.org.targets", ["anna@example.org"]),
+        ("alias.@-example.org.targets", ["anna@example.org"]),
+        ("alias.@...targets", ["anna@example.org"]),
+    ],
+)
+def test_an_invalid_domain_in_a_dynamic_key_is_rejected_at_staging(key: str, value: object) -> None:
+    service, adapter, change_set = staged_service([at("anna")])
+    before = adapter.state.snapshot()
+    assert reject(service, change_set, key, value).code == IssueCode.INVALID_ADDRESS
+    assert service.get_change_set(ADMIN, change_set.id).items == []
+    assert adapter.state.snapshot() == before
+
+
 def test_a_mailbox_in_an_unmanaged_domain_needs_the_proven_domain_lifecycle() -> None:
     service, _adapter, change_set = staged_service([at("anna")])
     error = reject(service, change_set, "mailbox.carl@new-domain.net.exists", True)
