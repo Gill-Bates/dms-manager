@@ -8,7 +8,7 @@
     {% call ui.grid(["Property", "Value"], "Versions") %}
       <tr><th scope="row">DMS Manager</th><td>{{ app_version|e }}</td></tr>
       {% if detection %}
-      <tr><th scope="row">DMS version</th><td>{{ (detection.version or "unknown")|e }} {% if detection.version_confirmed %}{{ ui.status_badge("verified") }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</td></tr>
+      <tr><th scope="row">DMS version</th><td>{% if detection_pending %}{{ ui.pending_slot() }}{% else %}{{ (detection.version or "unknown")|e }} {% if detection.version_confirmed %}{{ ui.status_badge("verified") }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}{% endif %}</td></tr>
       <tr><th scope="row">Compatibility</th><td>{{ detection.status.value|ui_text|e }}</td></tr>
       <tr><th scope="row">Configuration writes</th><td>{{ ui.status_badge("enabled" if detection.writes_enabled else "disabled") }} {{ detection.reason|ui_text|e }}</td></tr>
       {% endif %}

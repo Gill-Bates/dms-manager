@@ -135,7 +135,7 @@ def build_real_adapter(
         Path(root),
         (*spec.managed_files, *spec.start_files),
         journal=journal,
-        in_place=protected_files(environ, spec),
+        in_place=ProtectedFiles(spec.in_place),
     )
     problem = volume.layout_problem()
     if problem is not None:
@@ -159,24 +159,6 @@ def build_real_adapter(
             partial(observe_message_size_limit, host, conversation=ehlo) if host else None,
         ),
     )
-
-
-PROTECTION_ENV = "DMS_MANAGER_QUOTA_FILE_PROTECTION"
-
-
-def protected_files(environ: Mapping[str, str], spec: RealAdapterSpec) -> ProtectedFiles:
-    """The in-place files; the volume refuses their writes while the dms-prepare layout is missing.
-
-    ``off`` is for development and tests on a volume the job never prepared; it restores the exploitable
-    atomic path for the quota file and is logged as an error on every start.
-    """
-    if environ.get(PROTECTION_ENV, "").strip().lower() == "off" and spec.in_place:
-        log.error(
-            "%s=off: the quota file is written atomically and DMS can be made to create files through it",
-            PROTECTION_ENV,
-        )
-        return ProtectedFiles({})
-    return ProtectedFiles(spec.in_place)
 
 
 def _cached(controller: RspamdController | None) -> CachedRspamd | None:

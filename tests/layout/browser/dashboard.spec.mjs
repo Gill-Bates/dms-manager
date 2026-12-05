@@ -602,10 +602,10 @@ test.describe("Edit dashboard", () => {
 		await page.locator("[data-dashboard-widgets]").click();
 		await expect(page.locator("[data-arrange-row]")).toHaveCount(CARDS.length + OPTIONAL.length);
 		for (const id of CARDS) {
-			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("aria-pressed", "true");
+			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("data-visible", "true");
 		}
 		for (const id of OPTIONAL) {
-			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("aria-pressed", "false");
+			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("data-visible", "false");
 		}
 		await expect(page.locator("#dashboard-overview")).toBeVisible();
 		await expect(page.locator(".overview-card")).toHaveCount(CARDS.length);
@@ -645,7 +645,7 @@ test.describe("Edit dashboard", () => {
 		expect(await shownCards()).toEqual(["system", "mail-flow", "mailboxes"]);
 		await page.locator("[data-dashboard-edit]").click();
 		await page.locator("[data-dashboard-widgets]").click();
-		await expect(page.locator("#visible-open-issues")).toHaveAttribute("aria-pressed", "false");
+		await expect(page.locator("#visible-open-issues")).toHaveAttribute("data-visible", "false");
 		await page.locator("#visible-open-issues").click();
 		await expect(page.locator("#card-open-issues")).toBeVisible();
 		for (const id of CARDS) {
@@ -884,11 +884,11 @@ test.describe("Edit dashboard", () => {
 		await resetLayout(page);
 		await showOptional(page);
 		await openWidgets(page);
-		await expect(page.locator("#visible-quota-usage")).toHaveAttribute("aria-pressed", "true");
+		await expect(page.locator("#visible-quota-usage")).toHaveAttribute("data-visible", "true");
 		await page.keyboard.press("Escape");
 		await page.locator("[data-dashboard-reset]").click();
 		await page.locator("[data-dashboard-widgets]").click();
-		await expect(page.locator("#visible-quota-usage")).toHaveAttribute("aria-pressed", "false");
+		await expect(page.locator("#visible-quota-usage")).toHaveAttribute("data-visible", "false");
 		await expect(page.locator('[data-tile-slot="quota-usage"]')).toBeHidden();
 	});
 });
@@ -962,7 +962,7 @@ test.describe("without GridStack", () => {
 		await page.goto("/ui/dashboard");
 		await page.locator("[data-dashboard-widgets]").click();
 		const toggle = page.locator(`#visible-${first}`);
-		const hiddenAfterFirstClick = (await toggle.getAttribute("aria-pressed")) === "true";
+		const hiddenAfterFirstClick = (await toggle.getAttribute("data-visible")) === "true";
 		await toggle.click();
 		await expect.poll(() => bodies.length).toBe(1);
 		await toggle.click();
@@ -980,6 +980,23 @@ test.describe("without GridStack", () => {
 		failNext = false;
 		await toggle.click();
 		await expect(page.locator("[data-dashboard-unsaved]")).toBeHidden();
+	});
+	test("a widget visibility button is operated by keyboard and exposes its state as an action name", async ({ page }) => {
+		await resetLayout(page);
+		await page.goto("/ui/dashboard");
+		await page.locator("[data-dashboard-edit]").click();
+		await page.locator("[data-dashboard-widgets]").click();
+		const toggle = page.locator(`#visible-${OPTIONAL[0]}`);
+		await expect(toggle).not.toHaveAttribute("aria-pressed", /.*/);
+		await expect(toggle).toHaveAccessibleName(/^Add widget: /);
+		await toggle.focus();
+		await page.keyboard.press("Enter");
+		await expect(toggle).toHaveAccessibleName(/^Remove widget: /);
+		await expect(toggle).toHaveText("Remove");
+		await expect(toggle).toBeFocused();
+		await page.keyboard.press("Space");
+		await expect(toggle).toHaveAccessibleName(/^Add widget: /);
+		await expect(toggle).toHaveAttribute("data-visible", "false");
 	});
 	test("a widget control is available without GridStack", async ({ page }) => {
 		await page.goto("/ui/dashboard");

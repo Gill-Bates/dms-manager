@@ -55,6 +55,7 @@ def _context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
     return {
         "app_version": APP_VERSION,
         "detection": detection,
+        "detection_pending": detection is not None and services.detector.pending,
         "service_states": {} if states is None else {item.service: item.state for item in states.data},
         "services_pending": _pending_services(ctx, states, attempt),
         "services_attempt": attempt,

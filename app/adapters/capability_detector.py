@@ -118,6 +118,11 @@ class CapabilityDetector:
     def last(self) -> DetectionResult | None:
         return self._last
 
+    @property
+    def pending(self) -> bool:
+        """True until the first detection has finished; a finished detection that confirmed nothing is not pending."""
+        return self._last is None
+
     def current(self) -> DetectionResult:
         """The last result, or until the first detection finished: unconfirmed, Unknown, writing locked.
 

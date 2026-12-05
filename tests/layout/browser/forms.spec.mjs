@@ -95,6 +95,26 @@ test("native validation opens the first invalid field tab, including nested tabs
 	await expect(page.locator("#alias-targets")).toBeFocused();
 });
 
+test("a required field in a hidden tab opens its tab when submitting from the first tab", async ({ page }) => {
+	await page.goto("/ui/mailboxes/new");
+	await page.locator("#create-local-part").fill("account");
+	await page.locator("#create-domain-trigger").click();
+	await page.getByRole("option", { name: "example.org" }).click();
+	await expect(page.locator("#mailbox-address-tab")).toHaveAttribute("aria-selected", "true");
+	await page.locator("#mailbox-create").getByRole("button", { name: "Stage changes", exact: true }).click();
+	await expect(page.locator("#mailbox-settings-tab")).toHaveAttribute("aria-selected", "true");
+	await expect(page.locator("#create-password")).toBeFocused();
+
+	await page.goto("/ui/aliases/new");
+	await page.locator("#alias-local-part").fill("info");
+	await page.locator("#alias-domain-trigger").click();
+	await page.getByRole("option", { name: "example.org" }).click();
+	await expect(page.locator("#alias-address-tab")).toHaveAttribute("aria-selected", "true");
+	await page.locator("#alias-create").getByRole("button", { name: "Stage changes", exact: true }).click();
+	await expect(page.locator("#alias-recipients-tab")).toHaveAttribute("aria-selected", "true");
+	await expect(page.locator("#alias-targets")).toBeFocused();
+});
+
 test("a refused input is announced as an error toast and the form keeps its place", async ({ page, allow }) => {
 	allow.status(422, "/ui/mailboxes/create");
 	await page.goto("/ui/mailboxes/new");

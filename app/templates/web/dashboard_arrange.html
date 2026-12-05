@@ -18,7 +18,7 @@
           <strong class="arrange-title">{{ tile.title|ui_text }}</strong>
         </div>
         <div class="arrange-actions">
-          <button class="ui-button ui-button-compact{% if entry.hidden %} ui-button-primary{% endif %}" type="button" id="visible-{{ tile.id }}" name="visible" value="{{ tile.id }}" aria-pressed="{{ 'false' if entry.hidden else 'true' }}" aria-label="{{ 'Add' if entry.hidden else 'Remove' }} widget: {{ tile.title|ui_text }}" data-arrange-visible>{{ "Add" if entry.hidden else "Remove" }}</button>
+          <button class="ui-button ui-button-compact{% if entry.hidden %} ui-button-primary{% endif %}" type="button" id="visible-{{ tile.id }}" name="visible" value="{{ tile.id }}" data-visible="{{ 'false' if entry.hidden else 'true' }}" aria-label="{{ 'Add' if entry.hidden else 'Remove' }} widget: {{ tile.title|ui_text }}" data-arrange-visible>{{ "Add" if entry.hidden else "Remove" }}</button>
         </div>
       </li>
       {% endfor %}
@@ -29,7 +29,7 @@
           <strong class="arrange-title">{{ tile.title|ui_text }}</strong>
         </div>
         <div class="arrange-actions">
-          <button class="ui-button ui-button-compact{% if entry.hidden %} ui-button-primary{% endif %}" type="button" id="visible-{{ tile.id }}" name="visible" value="{{ tile.id }}" aria-pressed="{{ 'false' if entry.hidden else 'true' }}" aria-label="{{ 'Add' if entry.hidden else 'Remove' }} widget: {{ tile.title|ui_text }}" data-arrange-visible>{{ "Add" if entry.hidden else "Remove" }}</button>
+          <button class="ui-button ui-button-compact{% if entry.hidden %} ui-button-primary{% endif %}" type="button" id="visible-{{ tile.id }}" name="visible" value="{{ tile.id }}" data-visible="{{ 'false' if entry.hidden else 'true' }}" aria-label="{{ 'Add' if entry.hidden else 'Remove' }} widget: {{ tile.title|ui_text }}" data-arrange-visible>{{ "Add" if entry.hidden else "Remove" }}</button>
         </div>
       </li>
       {% endfor %}

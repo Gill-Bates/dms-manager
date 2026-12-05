@@ -553,3 +553,16 @@ def test_the_service_pages_show_analyzing_in_a_container_that_refreshes_itself(
     final = Browser(world).get(path).text
     assert "data-pending-refresh" not in final
     assert "hourglass_empty" not in final
+
+
+def test_the_dms_version_says_analyzing_only_until_the_first_detection_finished(world: ApiWorld) -> None:
+    world.services.detector._last = None
+    pending = Browser(world).get("/ui/system").text
+    assert "data-pending-page" in pending
+    assert "Analyzing" in _visible_text(pending)
+    assert pending.count("hourglass_empty") == 1
+    world.services.detector.detect()
+    final = Browser(world).get("/ui/system").text
+    assert "data-pending-page" not in final
+    assert "Analyzing" not in _visible_text(final)
+    assert "hourglass_empty" not in final

@@ -403,7 +403,7 @@
 
 	function setVisibleControl(button, visible) {
 		button.checked = visible;
-		button.setAttribute("aria-pressed", String(visible));
+		button.dataset.visible = String(visible);
 		button.classList.toggle("ui-button-primary", !visible);
 		button.textContent = visible ? "Remove" : "Add";
 		const title = button.closest("[data-arrange-row]").querySelector(".arrange-title").textContent.trim();
@@ -638,7 +638,7 @@
 			hidden: row.hasAttribute("data-hidden"),
 		})));
 		for (const button of editor.querySelectorAll("[data-arrange-visible]")) {
-			setVisibleControl(button, button.getAttribute("aria-pressed") === "true");
+			setVisibleControl(button, button.dataset.visible === "true");
 		}
 		let saveInFlight = false;
 		let saveQueued = false;
