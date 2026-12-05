@@ -127,6 +127,18 @@ def test_mailbox_alias_and_quota_operations_change_the_in_memory_state() -> None
     assert change(adapter, "delete-mailbox", address="nope@example.org").functional_error == "mailbox_not_found"
 
 
+def test_a_self_alias_is_a_loop_but_a_catch_all_never_closes_one() -> None:
+    adapter = SimulatedDmsAdapter()
+    assert change(adapter, "set-alias", source="a@example.org", targets=["a@example.org"]).functional_error == (
+        "alias_loop"
+    )
+    assert adapter.state.aliases == {}
+    change(adapter, "set-alias", source="@example.org", targets=["b@example.org"], kind="catch_all")
+    result = change(adapter, "set-alias", source="b@example.org", targets=["c@example.org"])
+    assert result.status is OperationStatus.SUCCEEDED
+    assert set(adapter.state.aliases) == {("catch_all", "@example.org"), ("address", "b@example.org")}
+
+
 def test_no_result_exposes_a_password_hash() -> None:
     adapter = SimulatedDmsAdapter()
     results = [
