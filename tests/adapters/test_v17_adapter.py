@@ -263,6 +263,19 @@ def test_a_transitive_alias_loop_is_refused_and_leaves_the_file_unchanged(root: 
     assert adapter.read_state(["alias.a@example.test.targets"]) == before
 
 
+def test_a_self_alias_is_a_loop_but_a_catch_all_never_closes_one(root: Path) -> None:
+    adapter = _adapter(root)
+    before = {p.name: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    result = _call(adapter, "set-alias", source="a@example.test", targets=["a@example.test"])
+    assert result.functional_error == "alias_loop"
+    assert {p.name: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+
+    _ok(adapter, "set-alias", source="@example.test", kind="catch_all", targets=["b@example.test"])
+    _ok(adapter, "set-alias", source="b@example.test", targets=["c@example.test"])
+    aliases = {a.source: a.targets for a in _ok(adapter, "list-aliases")}
+    assert aliases == {"@example.test": ["b@example.test"], "b@example.test": ["c@example.test"]}
+
+
 def test_read_state_reports_the_files_and_unknown_for_a_credential(root: Path) -> None:
     adapter = _adapter(root)
     _ok(adapter, "create-mailbox", address="a@example.test", password_hash=HASH, quota_bytes=QUOTA_2K)
