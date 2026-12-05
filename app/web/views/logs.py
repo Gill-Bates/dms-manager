@@ -99,6 +99,7 @@ def show(ctx: Ctx, query: Annotated[LogsQuery, Query()]) -> Response:
         target.update({"event": log_filter.kind} if log_filter.kind != "all" else {})
         target.update({"range": log_filter.range} if log_filter.range != "all" else {})
         return RedirectResponse(f"/ui/logs?{urlencode(target)}", status_code=HTTPStatus.SEE_OTHER)
+    selection = {"category": chosen, "q": q, "event": log_filter.kind, "range": log_filter.range}
     start = (page_number - 1) * PAGE_SIZE
     shown = None if history is None else history.events[start : start + PAGE_SIZE]
     return page(
@@ -110,6 +111,7 @@ def show(ctx: Ctx, query: Annotated[LogsQuery, Query()]) -> Response:
         page_scripts=PAGE_SCRIPTS,
         partials={"log-results": RESULTS},
         category=chosen,
+        results_url=f"/ui/logs?{urlencode(selection)}",
         categories=[(name, CATEGORY_LABELS[name]) for name in LOG_CATEGORIES],
         query=q,
         event_kind=log_filter.kind,

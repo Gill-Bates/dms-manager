@@ -540,6 +540,7 @@ def test_only_a_service_with_an_unfinished_first_check_counts_as_pending() -> No
 def test_the_service_pages_show_analyzing_in_a_container_that_refreshes_itself(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str, marker: str
 ) -> None:
+    world.services.detector.detect()
     monkeypatch.setattr(
         system, "_pending_services", lambda _ctx, states, _attempt: frozenset(i.service for i in states.data)
     )

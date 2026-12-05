@@ -1,7 +1,7 @@
 {% import "components/ui.html" as ui %}
 {% set category_label = (categories | selectattr("0", "equalto", category) | first)[1] %}
 <div id="view-body" class="view-body">
-  {{ ui.page_heading("Logs", "SMTP, IMAP, spam and security logs; secrets are masked.") }}
+  {{ ui.page_heading("Logs", "SMTP, IMAP, spam and security logs; known credential patterns are masked.") }}
   <nav class="ui-segmented" aria-label="Log categories">
     {% for name, label in categories %}
     <a class="ui-segmented-option" href="/ui/logs?category={{ name|e }}" hx-get="/ui/logs?category={{ name|e }}" hx-target="#view-body" hx-swap="outerHTML" hx-push-url="true" hx-sync="#view-body:replace" data-focus-key="logs-category-{{ name|e }}"{% if name == category %} aria-current="page"{% endif %}>{{ label|e }}</a>

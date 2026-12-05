@@ -2,6 +2,7 @@
 // tests/js/pending-refresh.test.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
+
 // Contract of the page-level pending refresh in app/static/js/pending-refresh.js: bounded, paused while hidden,
 // the real result replaces Analyzing, and Analyzing never stays on screen after the limit.
 import assert from "node:assert/strict";

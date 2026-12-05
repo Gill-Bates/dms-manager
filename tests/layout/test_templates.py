@@ -89,7 +89,7 @@ def test_dashboard_heroes_keep_unknown_states_critical_counts_and_raw_numbers() 
         cards=cards,
         gaps=[],
     )
-    html = view(overview, "2026-12-02T18:00:00Z")
+    html = view(overview)
     assert html.count("ui-card-hero overview-card") == len(cards)
     assert "2 failed checks" in html and "0 pending changes" in html
     assert "Core checks: Unknown" in html

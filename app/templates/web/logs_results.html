@@ -2,7 +2,7 @@
 {% import "web/logs_rows.html" as rows %}
 {% set category_label = (categories | selectattr("0", "equalto", category) | first)[1] %}
 {% set announcement = "Logs, " ~ category_label ~ (", search " ~ query if query else "") ~ (", " ~ result.total ~ " lines, page " ~ page_number ~ " of " ~ pages if result else "") %}
-{% set newest_url %}/ui/logs?category={{ category|e }}&q={{ query|urlencode }}&event={{ event_kind|e }}&range={{ time_range|e }}{% endset %}
+{% set newest_url = results_url %}
 <div id="log-results" data-swap-announce="{{ announcement|e }}">
   {% if problem %}
     {{ ui.problem_panel("Logs", problem) }}
@@ -34,7 +34,7 @@
   {% if result and not problem %}
   <p class="text-muted" tabindex="-1" data-focus-fallback>{{ result.total|e }} lines{% if result.truncated %} (newest lines only, older lines not loaded){% endif %} · page {{ page_number|e }} of {{ pages|e }}</p>
   <div class="button-row">
-    {% set page_url %}{{ newest_url }}&page={% endset %}
+    {% set page_url %}{{ newest_url }}&amp;page={% endset %}
     {% if page_number > 1 %}{{ ui.link_button("Previous", page_url ~ (page_number - 1), data_focus_key="logs-page-previous", hx_get=page_url ~ (page_number - 1), hx_target="#log-results", hx_swap="outerHTML", hx_push_url="true", hx_sync="#view-body:replace") }}{% endif %}
     {% if page_number < pages %}{{ ui.link_button("Next", page_url ~ (page_number + 1), data_focus_key="logs-page-next", hx_get=page_url ~ (page_number + 1), hx_target="#log-results", hx_swap="outerHTML", hx_push_url="true", hx_sync="#view-body:replace") }}{% endif %}
   </div>

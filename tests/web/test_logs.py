@@ -153,6 +153,16 @@ def test_the_search_text_is_literal_and_ignores_masked_secrets(world: ApiWorld) 
     assert "0 lines" in browser.get("/ui/logs?category=smtp&q=hunter2").text
 
 
+def test_unknown_filters_fall_back_and_paging_links_encode_the_search(world: ApiWorld) -> None:
+    world.adapter.state.logs["smtp"] = [f"a&b=c % d ü {number}" for number in range(150)]
+    browser = Browser(world)
+    for headers in ({}, {"HX-Request": "true", "HX-Target": "log-results"}):
+        answer = browser.client.get("/ui/logs?category=nope&event=x&range=y", headers=headers)
+        assert answer.status_code == HTTPStatus.OK and "Logs, SMTP" in answer.text
+    page = browser.get("/ui/logs?category=smtp&q=a%26b%3Dc+%25+d+%C3%BC").text
+    assert 'href="/ui/logs?category=smtp&amp;q=a%26b%3Dc+%25+d+%C3%BC&amp;event=all&amp;range=all&amp;page=2"' in page
+
+
 def test_fragment_request_returns_the_body_only(world: ApiWorld) -> None:
     world.adapter.state.logs["smtp"] = ["connect from a", "password=hunter2 login"]
     fragment = Browser(world).get("/ui/logs?category=smtp&q=connect", **HTMX).text
