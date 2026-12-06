@@ -21,6 +21,7 @@ from app.adapters.base import Availability, FunctionalError
 from app.adapters.capability_detector import CapabilityDetector
 from app.adapters.capability_matrix import FunctionSupport, load_matrix
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.adapters.version_declaration import REVIEWED_RELEASES
 from app.apply.model import (
     CODE_BASELINE_UNKNOWN,
     CODE_CAPABILITY,
@@ -318,17 +319,24 @@ def test_the_ss_10_evidence_comes_from_the_gate_result_of_the_detected_version(t
     gate = tmp_path / "integration"
     gate.mkdir()
     environ = {"DMS_MANAGER_CONTRACTS_DIR": str(tmp_path)}
-    (gate / "start-settings-gate-17.0.0.json").write_text(
-        json.dumps({"dms_version": "17.0.0", "checks": [{"id": "SS-01", "status": "passed"}]}), encoding="utf-8"
-    )
+    reviewed = f"ghcr.io/docker-mailserver/docker-mailserver:17.0.0@{REVIEWED_RELEASES['17.0.0']}"
 
+    def record(check: str, image: str | None = reviewed) -> None:
+        document: dict[str, Any] = {"dms_version": "17.0.0", "checks": [{"id": check, "status": "passed"}]}
+        if image is not None:
+            document["image"] = image
+        (gate / "start-settings-gate-17.0.0.json").write_text(json.dumps(document), encoding="utf-8")
+
+    record("SS-01")
     assert not coupled_start_batches_proven("17.0.0", environ)
-    (gate / "start-settings-gate-17.0.0.json").write_text(
-        json.dumps({"dms_version": "17.0.0", "checks": [{"id": "SS-10", "status": "passed"}]}), encoding="utf-8"
-    )
+    record("SS-10")
     assert coupled_start_batches_proven("17.0.0", environ)
     assert not coupled_start_batches_proven("17.1.0", environ)
     assert not coupled_start_batches_proven(None, environ)
+    record("SS-10", image=f"ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:{'0' * 64}")
+    assert not coupled_start_batches_proven("17.0.0", environ)
+    record("SS-10", image=None)
+    assert not coupled_start_batches_proven("17.0.0", environ)
 
 
 @pytest.mark.parametrize(

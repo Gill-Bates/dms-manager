@@ -6,15 +6,15 @@
 
 # Start_Settings proof against the pinned DMS image (.kiro/specs/dms-parameter, gate SS-xx). Uses valid values
 # only; the gate may use Docker, the manager never does. Prints PASS/FAIL/NOT_RUN lines and writes a result file.
-# SS-01, SS-02 and SS-09 run against a plain DMS container; SS-11 uses both; SS-12 runs two plain containers and a state volume; SS-13 runs a plain container and the sink. SS-03 to SS-08, SS-10 and SS-16 run against a throwaway
+# SS-01, SS-02 and SS-09 run against a plain DMS container; SS-11 uses both; SS-12 runs two plain containers and a state volume; SS-13 and SS-15A run a plain container and the sink. SS-03 to SS-08, SS-10, SS-15B and SS-16 run against a throwaway
 # compose stack (copy of docker/docker-compose.yml) and drive the manager's Management_API; the gate tool, never
 # the manager, recreates the mail server. Needs the local manager image (GATE_MANAGER_IMAGE overrides its tag; GATE_EVIDENCE_CLASS labels the result files).
-# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-13, SS-16); unselected checks are recorded not_run and the result file is rewritten, so the evidence run is the full set
+# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-13, SS-15A, SS-15B, SS-16); unselected checks are recorded not_run and the result file is rewritten, so the evidence run is the full set
 
 DEPENDENCIES=(docker uv timeout)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-KNOWN_CHECKS=(SS-01 SS-02 SS-03 SS-04 SS-05 SS-06 SS-07 SS-08 SS-09 SS-10 SS-11 SS-12 SS-13 SS-16)
+KNOWN_CHECKS=(SS-01 SS-02 SS-03 SS-04 SS-05 SS-06 SS-07 SS-08 SS-09 SS-10 SS-11 SS-12 SS-13 SS-15A SS-15B SS-16)
 START="/tmp/docker-mailserver/managed/start"
 WORK="" ; NET="start-settings-gate-$$" ; NAME="start-settings-gate-$$" ; IMAGE="" ; OUTPUT=""
 RESULTS=()
@@ -28,7 +28,7 @@ MESSAGE_KEY="mail.message_size_limit" ; MAILBOX_KEY="mail.mailbox_size_limit"
 function usage() {
     printf 'Usage: %s <dms-version> [check ...]\n' "${0##*/}"
     printf 'Runs the Start_Settings gate checks (default: all of %s) against the image pinned in\n' "${KNOWN_CHECKS[*]}"
-    printf 'app/adapters/dms_release.json. SS-03 to SS-08, SS-10 and SS-16 need the local manager image and build a throwaway\n'
+    printf 'app/adapters/dms_release.json. SS-03 to SS-08, SS-10, SS-15B and SS-16 need the local manager image and build a throwaway\n'
     printf 'compose stack. Set START_SETTINGS_GATE_OUTPUT to override the result file.\n'
 }
 function cleanup() {
@@ -573,6 +573,7 @@ function check_ss11_rspamd() {
 # SS-12 helpers. The sink is a second plain DMS container that owns external.test; the container under test forwards to it
 # through a texthash transport map, so no DNS and no real external server is involved.
 SINK_ADDRESS="sink@external.test"
+SINK_SECOND="sink2@external.test"
 function srs_secret_digest() {
     docker exec "$NAME" bash -c 'sha256sum /etc/postsrsd.secret | cut -c1-16' 2>/dev/null || printf absent
 }
@@ -583,7 +584,7 @@ function start_sink() {
     password="Sink-$(cat /proc/sys/kernel/random/uuid)-Cc3"
     hash="$(docker run --rm --entrypoint doveadm "$IMAGE" pw -s SHA512-CRYPT -p "$password" 2>/dev/null)"
     [[ "$hash" == "{SHA512-CRYPT}"* ]] || return 1
-    printf '%s|%s\n' "$SINK_ADDRESS" "$hash" >"$config/postfix-accounts.cf"
+    printf '%s|%s\n%s|%s\n' "$SINK_ADDRESS" "$hash" "$SINK_SECOND" "$hash" >"$config/postfix-accounts.cf"
     docker rm -f "$NAME-sink" >/dev/null 2>&1
     docker run -d --name "$NAME-sink" --network "$NET" -h mail.external.test -v "$config:/tmp/docker-mailserver" \
         -e ENABLE_RSPAMD=0 -e ENABLE_CLAMAV=0 -e ENABLE_AMAVIS=0 -e ENABLE_SPAMASSASSIN=0 -e ENABLE_OPENDKIM=0 \
@@ -705,6 +706,80 @@ function check_ss13() {
     [[ -z "$relayhost" ]] || ok=0
     if [[ "$ok" == 1 ]]; then record SS-13 passed "$detail"; else record SS-13 failed "$detail"; fi
 }
+# SS-15A helpers. The report scripts are written at start from the report variables; running them by hand replaces waiting
+# for the cron or log rotation trigger. The cron file names and the way the scripts read the recipient list are from memory of DMS.
+# report_round <tag> <variable=text ...>: start DMS with the variables, run the generated daily report scripts, print the sink
+# mailboxes that received a message from the round's sender (1, 2, both or none).
+function report_round() {
+    local tag="$1" got="" user mailbox; shift
+    start_dms SSL_TYPE=self-signed POSTSCREEN_ACTION=ignore "PFLOGSUMM_SENDER=p-$tag@example.test" \
+        "LOGWATCH_SENDER=w-$tag@example.test" "$@"
+    wait_up || { printf 'no-start'; return; }
+    docker exec "$NAME" bash -c "for f in \$(grep -rlE 'postfix-summary|logwatch' /etc/cron.daily 2>/dev/null); do bash \"\$f\"; done" >/dev/null 2>&1
+    sleep 45
+    for user in "$SINK_ADDRESS:1" "$SINK_SECOND:2"; do
+        mailbox="${user%%:*}"
+        docker exec "$NAME-sink" bash -c "grep -l -s -E '(From|Sender): .*[pw]-$tag@example.test' /var/mail/external.test/${mailbox%@*}/new/* /var/mail/external.test/${mailbox%@*}/cur/* 2>/dev/null | head -n1 | grep -q ." 2>/dev/null &&
+            got+="${user##*:}"
+    done
+    printf '%s' "${got:-none}"
+}
+# SS-15A: which separator of a recipient list reaches every address, before the registry carries the lists (Requirement 10.2).
+# The registry and the start set use the comma. REPORT_RECIPIENT is a single address in the registry; a list is only measured.
+function check_ss15A() {
+    local ip detail="" ok=1 separator pair result both
+    start_sink || { record SS-15A failed "the receiving sink container did not start"; return; }
+    ip="$(docker inspect "$NAME-sink" --format "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}")"
+    srs_config "$ip"
+    for separator in "," ";"; do
+        pair="$SINK_ADDRESS$separator$SINK_SECOND"
+        result="$(report_round "pf$RANDOM" "PFLOGSUMM_TRIGGER=daily_cron" "PFLOGSUMM_RECIPIENT=$pair")"
+        detail+="PFLOGSUMM_RECIPIENT separator [$separator]: delivered to [$result]; "
+        [[ "$separator" != "," || "$result" == 12 ]] || ok=0
+        result="$(report_round "lw$RANDOM" "LOGWATCH_INTERVAL=daily" "LOGWATCH_RECIPIENT=$pair")"
+        detail+="LOGWATCH_RECIPIENT separator [$separator]: delivered to [$result]; "
+        [[ "$separator" != "," || "$result" == 12 ]] || ok=0
+    done
+    result="$(report_round "rs$RANDOM" "LOGWATCH_INTERVAL=daily" "REPORT_RECIPIENT=$SINK_ADDRESS")"
+    detail+="REPORT_RECIPIENT single address: delivered to [$result]; "
+    [[ "$result" == 1 ]] || ok=0
+    both="$(report_round "rl$RANDOM" "LOGWATCH_INTERVAL=daily" "REPORT_RECIPIENT=$SINK_ADDRESS,$SINK_SECOND")"
+    detail+="REPORT_RECIPIENT as a comma list (measured only): delivered to [$both]"
+    GATE_CONFIG=""
+    if [[ "$ok" == 1 ]]; then record SS-15A passed "$detail"; else record SS-15A failed "$detail"; fi
+}
+# SS-15B: reports and log rotation set through the manager. The rotation settings show in the rotation configuration and a
+# forced rotation, the report reaches a local mailbox, and a reset brings the DMS defaults back.
+function rotation_config() {
+    mc exec -T mailserver bash -c 'grep -rhE "^[[:space:]]*(daily|weekly|monthly|rotate [0-9]+)[[:space:]]*$" /etc/logrotate.d/maillog 2>/dev/null | tr -s " " | paste -sd,'
+}
+function check_ss15B() {
+    need_stack SS-15B || return
+    local recipient="postmaster@$GATE_DOMAIN" sender="reports@$GATE_DOMAIN" detail="" ok=1 config rotated delivered key
+    local keys=(reports.pflogsumm.trigger reports.pflogsumm.recipient reports.pflogsumm.sender reports.logwatch.interval
+        reports.logwatch.recipient logs.rotation.interval logs.rotation.count)
+    set_limits reports.pflogsumm.trigger=daily_cron "reports.pflogsumm.recipient=list:$recipient" "reports.pflogsumm.sender=$sender" \
+        reports.logwatch.interval=daily "reports.logwatch.recipient=list:$recipient" logs.rotation.interval=daily logs.rotation.count=2 ||
+        { record SS-15B failed "apply failed: $(brief "$APPLY_OUT")"; return; }
+    dms_recreate || { record SS-15B failed "mail server did not return after the recreate"; return; }
+    config="$(rotation_config)"
+    mc exec -T mailserver bash -c 'logrotate -f /etc/logrotate.d/maillog' >/dev/null 2>&1
+    rotated="$(mc exec -T mailserver bash -c 'ls /var/log/mail/ 2>/dev/null | grep -cE "^mail\.log\.[0-9]+"' 2>/dev/null)"
+    mc exec -T mailserver bash -c "for f in \$(grep -rlE 'postfix-summary|logwatch' /etc/cron.daily 2>/dev/null); do bash \"\$f\"; done" >/dev/null 2>&1
+    sleep 45
+    delivered="$(mc exec -T mailserver bash -c "grep -l -s -E '(From|Sender): .*$sender' /var/mail/$GATE_DOMAIN/postmaster/new/* /var/mail/$GATE_DOMAIN/postmaster/cur/* 2>/dev/null | wc -l")"
+    detail+="rotation config [$config], rotated files [${rotated:-0}], report messages from $sender in the mailbox [${delivered:-0}]; "
+    [[ "$config" == *daily* && "$config" == *"rotate 2"* && "${rotated:-0}" -ge 1 && "${delivered:-0}" -ge 1 ]] || ok=0
+    for key in "${keys[@]}"; do
+        wait_adoption "$key" applied_unverified || { detail+="$key adoption not applied_unverified; "; ok=0; }
+    done
+    set_limits "${keys[@]/%/=@reset}" || { record SS-15B failed "reset failed: $detail $(brief "$APPLY_OUT")"; return; }
+    dms_recreate || { record SS-15B failed "mail server did not return after the reset: $detail"; return; }
+    config="$(rotation_config)"
+    detail+="after the reset: rotation config [$config], value files $(find "$STACK/mailserver/managed/start" -maxdepth 1 -type f \( -name 'PFLOGSUMM_*' -o -name 'LOGWATCH_*' -o -name 'LOGROTATE_*' \) | wc -l) of the report group"
+    [[ "$config" == *weekly* && "$config" == *"rotate 4"* ]] || ok=0
+    if [[ "$ok" == 1 ]]; then record SS-15B passed "$detail"; else record SS-15B failed "$detail"; fi
+}
 # SS-10: a host-side sampler reads both value files while coupled batches are written in both directions.
 function check_ss10() {
     need_stack SS-10 || return
@@ -761,12 +836,17 @@ PY
 function write_results() {
     local manager="${GATE_MANAGER_IMAGE:-the release image of the Compose file}" class="${GATE_EVIDENCE_CLASS:-}"
     [[ -n "$class" ]] || class="real DMS $1; manager: $manager"
-    uv run --no-sync python - "$OUTPUT" "$1" "$IMAGE" "${START_SETTINGS_GATE_OUTPUT:+custom}" "$manager" "$class" "${RESULTS[@]}" <<'PY'
+    # The manager image tag is mutable; the source revision and the image id pin what was actually measured.
+    local revision image_id
+    revision="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || printf unknown)"
+    [[ -z "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]] || revision+="+uncommitted"
+    image_id="$(docker image inspect --format '{{.Id}}' "${GATE_MANAGER_IMAGE:-}" 2>/dev/null || printf unknown)"
+    uv run --no-sync python - "$OUTPUT" "$1" "$IMAGE" "${START_SETTINGS_GATE_OUTPUT:+custom}" "$manager" "$class" "$revision" "$image_id" "${RESULTS[@]}" <<'PY'
 import datetime, json, pathlib, sys
-target, version, image, custom, manager, evidence, *flat = sys.argv[1:]
+target, version, image, custom, manager, evidence, revision, image_id, *flat = sys.argv[1:]
 checks = [{"id": flat[i], "status": flat[i + 1], "detail": flat[i + 2]} for i in range(0, len(flat), 3)]
 document = {"schema_version": 1, "dms_version": version, "image": image,
-            "manager_image": manager, "evidence_class": evidence,
+            "manager_image": manager, "manager_image_id": image_id, "manager_revision": revision, "evidence_class": evidence,
             "finished_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"), "checks": checks}
 pathlib.Path(target).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 # The evaluated gate result carries the same document as its start_settings section (evaluate.py rewrites that file).

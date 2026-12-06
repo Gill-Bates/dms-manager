@@ -10,22 +10,91 @@ The manager writes each start setting as one value file below `mailserver/manage
 these files when its container starts. Nobody edits the files by hand: a file changed outside the manager is
 detected as an external change, and the apply stops without overwriting it.
 
-| Setting | Key | Default | Notes |
-| --- | --- | --- | --- |
-| Message size limit | `mail.message_size_limit` | `10240000` | Largest single message in bytes; `0` means no limit. |
-| Mailbox size limit | `mail.mailbox_size_limit` | `0` | Default mailbox size in bytes; `0` means unlimited. |
-| DNS block lists | `smtp.dnsbl.enabled` | off | Rejects connecting servers that a DNS block list names. |
-| Pre-screen action | `smtp.postscreen.action` | `enforce` | What the SMTP pre-screen does with a failing client: `enforce` rejects the mail, `drop` ends the connection, `ignore` only logs. |
-| TLS level | `tls.level` | `modern` | Cipher profile: `modern` or `intermediate` (wider, for older clients). |
-| Sender spoof protection | `security.sender_spoof_protection.enabled` | off | Rejects mail from a user whose sender address is not one of the user's own addresses or aliases. DMS documents a limitation for plus addresses while it is on. |
-| Greylisting | `spam.greylisting.enabled` | off | Needs the Rspamd service. |
-| Automatic spam learning | `spam.learning.auto.enabled` | off | Needs the Rspamd service. |
-| Move spam to Junk | `spam.move_to_junk.enabled` | on | Delivers mail marked as spam into the Junk folder instead of the inbox. |
-| Check authenticated senders | `spam.check_authenticated.enabled` | off | Needs the Rspamd service. Can mark mail from your own users as spam. |
-| Postgrey | `services.postgrey.enabled` | off | Service switch. |
-| ClamAV | `services.clamav.enabled` | off | Service switch. |
+| Label in the page | Key | Allowed values | Default | Notes |
+| --- | --- | --- | --- | --- |
+| Message size limit (bytes) | `mail.message_size_limit` | whole number | `10240000` | Largest single message in bytes; `0` means no limit. |
+| Mailbox size limit (bytes) | `mail.mailbox_size_limit` | whole number | `0` | Default mailbox size in bytes; `0` means unlimited. |
+| DNS block list check | `smtp.dnsbl.enabled` | on, off | off | Rejects connecting servers that a DNS block list names. |
+| Postscreen action | `smtp.postscreen.action` | `enforce`, `drop`, `ignore` | `enforce` | What the SMTP pre-screen does with a failing client: `enforce` rejects the mail, `drop` ends the connection, `ignore` only logs. |
+| Outgoing mail relay (smarthost) | `relay.default_host` | host, `host:port`, `[host]`, `[host]:port` | empty | See [Outgoing mail relay](#outgoing-mail-relay). |
+| TLS security level | `tls.level` | `modern`, `intermediate` | `modern` | Cipher profile; `intermediate` accepts a wider set of ciphers for older clients. |
+| Sender spoofing protection | `security.sender_spoof_protection.enabled` | on, off | off | Rejects mail from an authenticated user whose sender address is not one of the user's own addresses or aliases. DMS documents a limitation for plus addresses while it is on. |
+| Rewrite the sender of forwarded mail (SRS) | `forwarding.srs.enabled` | on, off | off | See [Forwarded mail (SRS)](#forwarded-mail-srs). |
+| Domains excluded from SRS | `forwarding.srs.exclude_domains` | list of lowercase domain names | empty | See [Forwarded mail (SRS)](#forwarded-mail-srs). |
+| Sender addresses SRS rewrites | `forwarding.srs.sender_classes` | `envelope_sender`, `header_sender`, `envelope_sender,header_sender` | `envelope_sender` | See [Forwarded mail (SRS)](#forwarded-mail-srs). |
+| Greylisting | `spam.greylisting.enabled` | on, off | off | Needs the Rspamd service. |
+| Automatic learning | `spam.learning.auto.enabled` | on, off | off | Needs the Rspamd service. |
+| Move spam to Junk folder | `spam.move_to_junk.enabled` | on, off | on | Delivers mail marked as spam into the Junk folder instead of the inbox. |
+| Spam check for authenticated senders | `spam.check_authenticated.enabled` | on, off | off | Needs the Rspamd service. Can mark mail from your own users as spam. |
+| Postgrey service | `services.postgrey.enabled` | on, off | off | Service switch. |
+| ClamAV service | `services.clamav.enabled` | on, off | off | Service switch. |
+| Mail log summary report | `reports.pflogsumm.trigger` | `daily_cron`, `logrotate` | no value | See [Reports and log rotation](#reports-and-log-rotation). |
+| Mail log summary recipients | `reports.pflogsumm.recipient` | list of lowercase e-mail addresses | empty | See [Reports and log rotation](#reports-and-log-rotation). |
+| Mail log summary sender | `reports.pflogsumm.sender` | one lowercase e-mail address | no value | See [Reports and log rotation](#reports-and-log-rotation). |
+| Logwatch report interval | `reports.logwatch.interval` | `none`, `daily`, `weekly` | `none` | See [Reports and log rotation](#reports-and-log-rotation). |
+| Logwatch report recipients | `reports.logwatch.recipient` | list of lowercase e-mail addresses | empty | See [Reports and log rotation](#reports-and-log-rotation). |
+| Logwatch report sender | `reports.logwatch.sender` | one lowercase e-mail address | no value | See [Reports and log rotation](#reports-and-log-rotation). |
+| Report recipient (all reports) | `reports.recipient` | one lowercase e-mail address | no value | See [Reports and log rotation](#reports-and-log-rotation). |
+| Report sender (all reports) | `reports.sender` | one lowercase e-mail address | no value | See [Reports and log rotation](#reports-and-log-rotation). |
+| Log rotation interval | `logs.rotation.interval` | `daily`, `weekly`, `monthly` | `weekly` | See [Reports and log rotation](#reports-and-log-rotation). |
+| Rotated log files kept | `logs.rotation.count` | whole number from 1 to 999 | `4` | See [Reports and log rotation](#reports-and-log-rotation). |
 
-### Size limits
+Every setting in this table has the apply class `mail_server_recreate`: after the apply, the mail server container
+must be recreated (see [Make a change take effect](#make-a-change-take-effect)).
+
+!!! note "Not yet proven against a real mail server"
+    The integration checks SS-11 (sender spoofing protection, TLS security level, DNS block list check, Postscreen
+    action, Move spam to Junk folder, Spam check for authenticated senders), SS-12 (the three SRS settings), SS-13
+    (the outgoing mail relay), SS-15A (the separator of the report recipient lists) and SS-15B (the report and log
+    rotation settings) are defined but have not run against a real DMS image. How the mail server reacts to
+    these settings is therefore not confirmed. None of them can be read back from the running mail server, so an
+    applied change stays *Applied_Unverified*.
+
+### Forwarded mail (SRS)
+
+With SRS on, the mail server rewrites the envelope sender of mail it forwards to an external address, so the SPF check
+of the receiving server still passes.
+
+- Domains excluded from SRS: lowercase domain names, no name twice, at most 256 characters as a comma list. Mail of
+  an excluded domain is forwarded without rewriting. An empty list rewrites for every domain. A non-empty list is only
+  accepted while SRS is enabled.
+- Sender addresses SRS rewrites: the envelope sender (default), the header sender, or both.
+- The mail server keeps its SRS secret in the persistent mail state directory. A restore without that directory
+  creates a new secret, so earlier rewritten senders can no longer be verified.
+
+### Outgoing mail relay
+
+The setting names one smarthost that relays all outgoing mail. Enter a lowercase host name or an IP address, with an
+optional port from 1 to 65535: `host`, `host:port`, `[host]` or `[host]:port`. Brackets skip the MX lookup. The value
+has at most 255 characters. Digits and dots, or text with a colon, must be a valid IP address.
+
+An empty value means direct delivery. Relay credentials are not supported: the manager stores no login for the relay,
+so it works only for a relay that accepts mail without one.
+
+### Reports and log rotation
+
+The settings with the apply class `mail_server_recreate` in the group *Reports* control the reports the mail server
+mails to an administrator and the rotation of its own service logs.
+
+- Addresses: every address is one lowercase e-mail address of at most 254 characters. The local part starts with a
+  letter or digit and has no `%`, quote, space or `$`. The domain follows the domain rule of the manager.
+- Recipient lists (*Mail log summary recipients*, *Logwatch report recipients*): at most 10 different addresses, at most
+  256 characters in total. The manager writes the list with a comma between the addresses. Whether the mail server
+  accepts the comma as separator is unproven, see the note above (SS-15A). A semicolon or a space never reaches the
+  value file: an item with one is refused.
+- *Report recipient (all reports)* takes one address, not a list, because the DMS documentation names a single address
+  for it. With an empty list, the mail log summary goes to the postmaster address and the logwatch report to the
+  general report recipient or the postmaster address.
+- *Mail log summary report*: `daily_cron` sends the summary of the previous day every day, `logrotate` sends it when
+  the mail log is rotated (see *Log rotation interval*). Without a value, no summary is sent. *Logwatch report
+  interval* `none` sends no logwatch report; `daily` and `weekly` send one at that interval.
+- Senders (*Mail log summary sender*, *Logwatch report sender*): without a value, the general *Report sender (all
+  reports)* is used; without that too, the mail server uses its own default.
+- *Log rotation interval* and *Rotated log files kept* set how often the mail server rotates its own service logs and
+  how many rotated files it keeps per service log. The output that Docker collects with `docker logs` is not rotated
+  by these settings.
+
+For a setting without a default, *Reset to DMS default* removes the value file; an empty value is refused.
 
 - Enter a size as a whole number of bytes in decimal digits, up to 9223372036854775807. The manager passes the digits
   on unchanged, so a large value is never rounded.
@@ -53,7 +122,7 @@ Each setting shows its states separately. Nothing is derived from another state.
 | Written | The value in the value file. A file that is missing means the mail server default applies. |
 | Running | The value read from the running mail server. *Unknown* if the measurement failed or if the mail server does not show this value (the page says which). |
 
-The settings of one topic (today Delivery, Security, Spam and Services) form one option area; a setting you cannot change is shown without a control. Its settings sit side by
+The settings of one topic (today Delivery, Security, Forwarding, Spam, Reports and Services) form one option area; a setting you cannot change is shown without a control. Its settings sit side by
 side in two columns on a wide screen and in one column on a narrow one. Change as many of them as you like, then select
 the single *Stage changes* button at the end of the area: it stages only the settings whose value you changed and
 reports "No changes to stage." if you changed none. A setting that is blocked, read-only for your role or already staged

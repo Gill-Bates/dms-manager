@@ -30,11 +30,13 @@ It runs as one container next to DMS and stores its data in SQLite.
 
 - [Changes and drift](features/changes-and-drift.md): the staged changes, review, one confirmation, results and the differences from the saved configuration.
 - [Domains, mailboxes and aliases](features/mail-objects.md): staging mail objects.
-- [Mail server settings](features/mail-server-settings.md): settings the mail server reads at start, and the recreate step.
-- [Anti-Spam and logs](features/antispam-logs.md): spam settings, statistics and log views.
+- [Mail server settings](features/mail-server-settings.md): settings the mail server reads at start, SRS forwarding, the outgoing relay and the recreate step.
+- [Anti-Spam and logs](features/antispam-logs.md): spam settings, statistics, log views and the service status table.
+- [IP geolocation](features/ip-geolocation.md): country, flag and ASN next to IP addresses.
 - [Backup & update](features/backup-restore.md): encrypted management backups and the restore procedure.
 - [Mail queue](features/mail-queue.md): waiting, deferred, active and held messages, read-only.
 - [Dashboard metrics](features/dashboard-metrics.md): mail traffic, spam rate, quota usage and their time ranges.
+- [About and update check](features/about-update-check.md): the running version and whether a newer release exists.
 - [Time & number display](features/browser-locale.md): times and numbers follow your browser.
 - [Reverse proxy](configuration/reverse-proxy.md): HTTPS, trusted proxies and the origin check.
 - [DMS version](configuration/dms-version.md): the DMS release the manager supports and when changes to DMS are locked.

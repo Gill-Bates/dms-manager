@@ -21,6 +21,7 @@ from typing import Any
 from app.adapters.base import Availability, DmsAdapter, FunctionalError, NotTranslatableError, TechnicalError
 from app.adapters.capability_detector import DetectionResult
 from app.adapters.capability_matrix import FunctionSupport, contracts_dir
+from app.adapters.version_declaration import REVIEWED_RELEASES
 from app.apply.deployment_export import DeploymentExportError, build_variables, export_settings
 from app.apply.model import (
     CODE_BASELINE_UNKNOWN,
@@ -293,15 +294,18 @@ def start_preparer(adapter: DmsAdapter) -> StartBatchPreparer | None:
 
 
 def coupled_start_batches_proven(version: str | None, environ: Mapping[str, str] | None = None) -> bool:
-    """True when the start-settings gate of this DMS version passed the overlapping-read check (SS-10)."""
-    if not version:
+    """True when the gate of this DMS version passed SS-10 against the reviewed image digest of that version."""
+    digest = REVIEWED_RELEASES.get(version or "")
+    if digest is None:
         return False
     source = contracts_dir(environ) / "integration" / f"start-settings-gate-{version}.json"
     try:
         data = json.loads(source.read_text(encoding="utf-8"))
         checks = data["checks"]
-        return data["dms_version"] == version and any(
-            check["id"] == COUPLED_BATCH_CHECK and check["status"] == "passed" for check in checks
+        return (
+            data["dms_version"] == version
+            and str(data["image"]).endswith(f"@{digest}")
+            and any(check["id"] == COUPLED_BATCH_CHECK and check["status"] == "passed" for check in checks)
         )
     except OSError, ValueError, KeyError, TypeError:
         return False

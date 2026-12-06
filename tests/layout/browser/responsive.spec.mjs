@@ -433,6 +433,28 @@ for (const width of [375, 1280]) {
 	}
 }
 
+// DMS-AREA-001: the two stored-data tiles sit side by side above the shell breakpoint and stack below it.
+for (const [width, columns] of [[1280, 2], [375, 1]]) {
+	test(`the Administration Data tiles use ${columns} column(s) at ${width} px without overflow`, async ({ page }) => {
+		await page.setViewportSize({ width, height: HEIGHT });
+		await page.goto("/ui/administration");
+		await page.getByRole("tab", { name: "Data" }).click();
+		const tiles = page.locator("#admin-data-pane .tile-grid > .panel");
+		await expect(tiles).toHaveCount(2);
+		await expect(tiles.first()).toBeVisible();
+		const boxes = await tiles.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()).map(({ left, top, width: w }) => ({ left, top, width: w })));
+		if (columns === 2) {
+			expect(Math.abs(boxes[0].top - boxes[1].top), "tiles share a row").toBeLessThanOrEqual(1);
+			expect(boxes[1].left, "second tile right of the first").toBeGreaterThan(boxes[0].left + boxes[0].width - 1);
+			expect(Math.abs(boxes[0].width - boxes[1].width), "equal widths").toBeLessThanOrEqual(1);
+		} else {
+			expect(Math.abs(boxes[0].left - boxes[1].left), "tiles share a column").toBeLessThanOrEqual(1);
+			expect(boxes[1].top, "second tile below the first").toBeGreaterThan(boxes[0].top);
+		}
+		expect(await overflowsHorizontally(page)).toBe(false);
+	});
+}
+
 // DMS-TABLE-004: a data table column wraps between words, never inside a word, at a normal desktop width.
 test("the services table breaks no word and keeps the Default cell on one line at 1280 px", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: HEIGHT });

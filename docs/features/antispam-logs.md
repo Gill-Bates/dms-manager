@@ -40,7 +40,27 @@ log directory described in [Mail log access](dashboard-metrics.md#mail-log-acces
   reader gets a short summary at most every 15 seconds.
 - Reading the log requires the permission to view logs and the Operator role of the adapter, as for the API.
 - A missing or unreadable log source is shown as *Unavailable* or *Unreadable*, never as an empty list.
+
 ## Services
-*System → Services* shows the services of the mail server with their observed state. A service switch that can be
-changed is a start setting and follows the recreate step described in [Mail server settings](mail-server-settings.md).
-The page only reads the switches; the row of a changeable service links to the *Anti-Spam* page, where it is staged.
+
+*System → Services* lists SMTP, Submission and the service switches of the mail server in a table with the columns
+*Service*, *Running*, *Last check* and *Details*. A line above the table counts the rows per state: *Active*,
+*Inactive* and *Unknown*, plus *Analyzing* while the first check of a service is still running.
+
+| Column | Shows |
+| --- | --- |
+| Running | The result of a check in the running container: *Active*, *Inactive*, *Unknown* or *Analyzing*. |
+| Last check | How long ago the check ran (seconds, minutes or hours). *No check yet* before the first result; *Not checked* for a service without a runtime check or a disabled one. |
+| Details | The cause of the state, the value written to the start files, the default, who can change the switch and whether a change is staged. |
+
+A check that failed, is older than 2 minutes or is missing reads *Unknown*; the page never keeps the last *Active*
+value. A service without a runtime probe is not observable: it shows *Unknown* with the cause *Not observable* under
+*Details*. A service switch that is turned off also shows *Unknown* and *Not checked*.
+
+The table updates when the mail server pushes a change of a service state over the live connection (server-sent
+events). It starts no timer to poll. After the connection was lost and restored, the table reloads once. While the
+browser tab is hidden, updates wait until it is visible.
+
+A service switch that can be changed is a start setting and follows the recreate step described in
+[Mail server settings](mail-server-settings.md). The page only reads the switches; the *Details* of a changeable
+service link to the *Anti-Spam* page, where it is staged (for users who may stage changes).

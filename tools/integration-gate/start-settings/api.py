@@ -113,6 +113,8 @@ def _change(spec: str) -> dict:
     key, _, text = spec.partition("=")
     if text == "@reset":
         return {"key": key, "reset_to_default": True}
+    if text.startswith("list:"):
+        return {"key": key, "value": [item for item in text[5:].split(",") if item]}
     value: object = {"true": True, "false": False}.get(text, text)
     # Start settings take integers as decimal strings on the wire; every other integer key takes a JSON number.
     if isinstance(value, str) and value.isascii() and value.isdecimal() and not key.startswith("mail."):
