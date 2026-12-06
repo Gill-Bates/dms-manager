@@ -98,12 +98,22 @@ services:
       ENABLE_RSPAMD_VALKEY__FILE: /tmp/docker-mailserver/managed/start/ENABLE_RSPAMD_VALKEY
       ENABLE_SPAMASSASSIN__FILE: /tmp/docker-mailserver/managed/start/ENABLE_SPAMASSASSIN
       ENABLE_SRS__FILE: /tmp/docker-mailserver/managed/start/ENABLE_SRS
+      LOGROTATE_COUNT__FILE: /tmp/docker-mailserver/managed/start/LOGROTATE_COUNT
+      LOGROTATE_INTERVAL__FILE: /tmp/docker-mailserver/managed/start/LOGROTATE_INTERVAL
+      LOGWATCH_INTERVAL__FILE: /tmp/docker-mailserver/managed/start/LOGWATCH_INTERVAL
+      LOGWATCH_RECIPIENT__FILE: /tmp/docker-mailserver/managed/start/LOGWATCH_RECIPIENT
+      LOGWATCH_SENDER__FILE: /tmp/docker-mailserver/managed/start/LOGWATCH_SENDER
       MOVE_SPAM_TO_JUNK__FILE: /tmp/docker-mailserver/managed/start/MOVE_SPAM_TO_JUNK
       OVERRIDE_HOSTNAME__FILE: /tmp/docker-mailserver/managed/start/OVERRIDE_HOSTNAME
+      PFLOGSUMM_RECIPIENT__FILE: /tmp/docker-mailserver/managed/start/PFLOGSUMM_RECIPIENT
+      PFLOGSUMM_SENDER__FILE: /tmp/docker-mailserver/managed/start/PFLOGSUMM_SENDER
+      PFLOGSUMM_TRIGGER__FILE: /tmp/docker-mailserver/managed/start/PFLOGSUMM_TRIGGER
       POSTFIX_MAILBOX_SIZE_LIMIT__FILE: /tmp/docker-mailserver/managed/start/POSTFIX_MAILBOX_SIZE_LIMIT
       POSTFIX_MESSAGE_SIZE_LIMIT__FILE: /tmp/docker-mailserver/managed/start/POSTFIX_MESSAGE_SIZE_LIMIT
       POSTMASTER_ADDRESS__FILE: /tmp/docker-mailserver/managed/start/POSTMASTER_ADDRESS
       POSTSCREEN_ACTION__FILE: /tmp/docker-mailserver/managed/start/POSTSCREEN_ACTION
+      REPORT_RECIPIENT__FILE: /tmp/docker-mailserver/managed/start/REPORT_RECIPIENT
+      REPORT_SENDER__FILE: /tmp/docker-mailserver/managed/start/REPORT_SENDER
       RSPAMD_CHECK_AUTHENTICATED__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_CHECK_AUTHENTICATED
       RSPAMD_GREYLISTING__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_GREYLISTING
       RSPAMD_LEARN__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_LEARN

@@ -587,6 +587,191 @@
       "type": "string"
     },
     {
+      "allowed_values": [
+        "daily_cron",
+        "logrotate"
+      ],
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "dependencies": [],
+      "description": "When the mail server mails its Postfix log summary (pflogsumm): daily_cron sends the previous day's report every day, logrotate sends a report when the mail log is rotated. Without a value no report is sent. Not yet verified against the mail server: gate check SS-15B has not run.",
+      "group": "reports",
+      "key": "reports.pflogsumm.trigger",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "enum"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": [],
+      "dependencies": [],
+      "description": "Who receives the Postfix log summary; an empty list sends it to the postmaster address. Lowercase e-mail addresses. The separator between several addresses is not yet verified against the mail server: gate check SS-15A has not run.",
+      "group": "reports",
+      "key": "reports.pflogsumm.recipient",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "string_list"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "dependencies": [],
+      "description": "Sender address of the Postfix log summary; without a value the general report sender is used. One lowercase e-mail address.",
+      "group": "reports",
+      "key": "reports.pflogsumm.sender",
+      "max_length": 254,
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "string"
+    },
+    {
+      "allowed_values": [
+        "none",
+        "daily",
+        "weekly"
+      ],
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": "none",
+      "dependencies": [],
+      "description": "How often the mail server mails its logwatch report: none sends none, daily or weekly sends one at that interval. Not yet verified against the mail server: gate check SS-15B has not run.",
+      "group": "reports",
+      "key": "reports.logwatch.interval",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "enum"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": [],
+      "dependencies": [],
+      "description": "Who receives the logwatch report; an empty list uses the general report recipient or the postmaster address. Lowercase e-mail addresses. The separator between several addresses is not yet verified against the mail server: gate check SS-15A has not run.",
+      "group": "reports",
+      "key": "reports.logwatch.recipient",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "string_list"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "dependencies": [],
+      "description": "Sender address of the logwatch report; without a value the general report sender is used. One lowercase e-mail address.",
+      "group": "reports",
+      "key": "reports.logwatch.sender",
+      "max_length": 254,
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "string"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "dependencies": [],
+      "description": "General recipient of the reports; without a value the postmaster address receives them. One lowercase e-mail address.",
+      "group": "reports",
+      "key": "reports.recipient",
+      "max_length": 254,
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "string"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "dependencies": [],
+      "description": "General sender of the reports; without a value the mail server uses mailserver-report at the mail domain. One lowercase e-mail address.",
+      "group": "reports",
+      "key": "reports.sender",
+      "max_length": 254,
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "string"
+    },
+    {
+      "allowed_values": [
+        "daily",
+        "weekly",
+        "monthly"
+      ],
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": "weekly",
+      "dependencies": [],
+      "description": "How often the mail server rotates its own service logs. The output that Docker collects with 'docker logs' is not rotated by this. The same interval can drive the logrotate report of the Postfix log summary. Not yet verified against the mail server: gate check SS-15B has not run.",
+      "group": "reports",
+      "key": "logs.rotation.interval",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "enum"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": 4,
+      "dependencies": [],
+      "description": "How many rotated log files the mail server keeps per service log. Not yet verified against the mail server: gate check SS-15B has not run.",
+      "group": "reports",
+      "key": "logs.rotation.count",
+      "maximum": 999,
+      "min_dms_version": "17",
+      "minimum": 1,
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "integer"
+    },
+    {
       "apply_class": "mail_server_recreate",
       "capabilities": [
         "start_settings"

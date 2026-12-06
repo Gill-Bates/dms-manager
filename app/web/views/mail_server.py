@@ -30,7 +30,7 @@ from app.services.start_adoption import (
     is_start_setting,
     parse_wire_value,
 )
-from app.settings.registry import SettingType, UnknownSettingError
+from app.settings.registry import REPORT_ADDRESS_KEYS, REPORT_RECIPIENT_LIST_KEYS, SettingType, UnknownSettingError
 from app.web.setting_labels import setting_label
 from app.web.settings_area import AreaTile, stage_area
 from app.web.support import Ctx, FormValues, attempt, first, fragment, page, read_view
@@ -130,6 +130,10 @@ def _staged_text(setting: MailServerSetting) -> list[str]:
 
 
 def _range_hint(setting: MailServerSetting) -> str:
+    if setting.key in REPORT_RECIPIENT_LIST_KEYS:
+        return "Comma-separated lowercase e-mail addresses; leave empty for the default recipient."
+    if setting.key in REPORT_ADDRESS_KEYS:
+        return "One lowercase e-mail address."
     if setting.type is SettingType.STRING_LIST:
         return "Comma-separated lowercase domain names; leave empty for none."
     if setting.key == "relay.default_host":

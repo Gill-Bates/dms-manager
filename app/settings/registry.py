@@ -48,6 +48,19 @@ KEY_MESSAGE_SIZE_LIMIT = "mail.message_size_limit"
 KEY_MAILBOX_SIZE_LIMIT = "mail.mailbox_size_limit"
 KEY_SRS_EXCLUDE_DOMAINS = "forwarding.srs.exclude_domains"
 KEY_RELAY_DEFAULT_HOST = "relay.default_host"
+KEY_PFLOGSUMM_TRIGGER = "reports.pflogsumm.trigger"
+KEY_PFLOGSUMM_RECIPIENT = "reports.pflogsumm.recipient"
+KEY_PFLOGSUMM_SENDER = "reports.pflogsumm.sender"
+KEY_LOGWATCH_INTERVAL = "reports.logwatch.interval"
+KEY_LOGWATCH_RECIPIENT = "reports.logwatch.recipient"
+KEY_LOGWATCH_SENDER = "reports.logwatch.sender"
+KEY_REPORT_RECIPIENT = "reports.recipient"
+KEY_REPORT_SENDER = "reports.sender"
+KEY_LOGROTATE_INTERVAL = "logs.rotation.interval"
+KEY_LOGROTATE_COUNT = "logs.rotation.count"
+# One address per value, or a list: DMS 17.0.0 names the two report recipients "address(es)" and REPORT_RECIPIENT singular.
+REPORT_RECIPIENT_LIST_KEYS = frozenset({KEY_PFLOGSUMM_RECIPIENT, KEY_LOGWATCH_RECIPIENT})
+REPORT_ADDRESS_KEYS = frozenset({KEY_PFLOGSUMM_SENDER, KEY_LOGWATCH_SENDER, KEY_REPORT_RECIPIENT, KEY_REPORT_SENDER})
 # LONG_MAX on a 64-bit platform, the upper bound postconf(5) documents for both size limits.
 _LONG_MAX = 9223372036854775807
 # Read by the Manager itself; an apply stores them without a DMS step.
@@ -222,6 +235,8 @@ class SettingDefinition(BaseModel):
                 raise SettingValueError(self.key, f"must be a non-empty string{limit}")
             if self.key == KEY_RELAY_DEFAULT_HOST:
                 _check_relay_host(self.key, text)
+            if self.key in REPORT_ADDRESS_KEYS:
+                _check_report_address(self.key, text)
             return text
         items = _expect(self.key, value, list, "a list of strings")
         if not all(isinstance(item, str) and item for item in items):
@@ -231,6 +246,8 @@ class SettingDefinition(BaseModel):
             raise SettingValueError(self.key, "must be a list of valid target addresses")
         if self.key == KEY_SRS_EXCLUDE_DOMAINS:
             _check_domain_list(self.key, items)
+        if self.key in REPORT_RECIPIENT_LIST_KEYS:
+            _check_report_recipients(self.key, items)
         return items
 
 
@@ -261,6 +278,40 @@ def _check_domain_list(key: str, items: list[str]) -> None:
         raise SettingValueError(key, "must not name a domain twice")
     if len(",".join(items)) > _DOMAIN_LIST_TEXT_MAX:
         raise SettingValueError(key, f"must fit into {_DOMAIN_LIST_TEXT_MAX} characters as a comma list")
+
+
+# A report address reaches a mail command and a start-set value file: no leading '-' (an option), no quote, no space,
+# no '%' (source route), lowercase only. The domain follows the same rule as every other domain of the registry.
+_REPORT_LOCAL_PART = re.compile(r"[a-z0-9][a-z0-9._+\-]{0,63}")
+_REPORT_ADDRESS_MAX = 254
+_REPORT_RECIPIENTS_MAX = 10
+_REPORT_RECIPIENTS_TEXT_MAX = 256
+
+
+def _is_report_address(text: str) -> bool:
+    local, separator, domain = text.partition("@")
+    return (
+        bool(separator)
+        and len(text) <= _REPORT_ADDRESS_MAX
+        and _REPORT_LOCAL_PART.fullmatch(local) is not None
+        and _DOMAIN_NAME.fullmatch(domain) is not None
+    )
+
+
+def _check_report_address(key: str, text: str) -> None:
+    if not _is_report_address(text):
+        raise SettingValueError(key, "must be one lowercase e-mail address")
+
+
+def _check_report_recipients(key: str, items: list[str]) -> None:
+    if not all(_is_report_address(item) for item in items):
+        raise SettingValueError(key, "must be a list of lowercase e-mail addresses")
+    if len(set(items)) != len(items):
+        raise SettingValueError(key, "must not name an address twice")
+    if len(items) > _REPORT_RECIPIENTS_MAX or len(",".join(items)) > _REPORT_RECIPIENTS_TEXT_MAX:
+        raise SettingValueError(
+            key, f"must hold at most {_REPORT_RECIPIENTS_MAX} addresses within {_REPORT_RECIPIENTS_TEXT_MAX} characters"
+        )
 
 
 # Postfix relayhost syntax: host, host:port, [host], [host]:port, [address]:port; the port is a number.
@@ -686,6 +737,140 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         apply_class=ApplyClass.MAIL_SERVER_RECREATE,
         readable_actual=False,
         group="delivery",
+    ),
+    SettingDefinition(
+        key=KEY_PFLOGSUMM_TRIGGER,
+        type=SettingType.ENUM,
+        description=(
+            "When the mail server mails its Postfix log summary (pflogsumm): daily_cron sends the previous day's "
+            "report every day, logrotate sends a report when the mail log is rotated. Without a value no report is "
+            "sent. Not yet verified against the mail server: gate check SS-15B has not run."
+        ),
+        allowed_values=["daily_cron", "logrotate"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_PFLOGSUMM_RECIPIENT,
+        type=SettingType.STRING_LIST,
+        description=(
+            "Who receives the Postfix log summary; an empty list sends it to the postmaster address. Lowercase "
+            "e-mail addresses. The separator between several addresses is not yet verified against the mail server: "
+            "gate check SS-15A has not run."
+        ),
+        default=[],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_PFLOGSUMM_SENDER,
+        type=SettingType.STRING,
+        description=(
+            "Sender address of the Postfix log summary; without a value the general report sender is used. One lowercase e-mail address."
+        ),
+        max_length=_REPORT_ADDRESS_MAX,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_LOGWATCH_INTERVAL,
+        type=SettingType.ENUM,
+        description=(
+            "How often the mail server mails its logwatch report: none sends none, daily or weekly sends one at that "
+            "interval. Not yet verified against the mail server: gate check SS-15B has not run."
+        ),
+        default="none",
+        allowed_values=["none", "daily", "weekly"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_LOGWATCH_RECIPIENT,
+        type=SettingType.STRING_LIST,
+        description=(
+            "Who receives the logwatch report; an empty list uses the general report recipient or the postmaster "
+            "address. Lowercase e-mail addresses. The separator between several addresses is not yet verified against "
+            "the mail server: gate check SS-15A has not run."
+        ),
+        default=[],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_LOGWATCH_SENDER,
+        type=SettingType.STRING,
+        description=(
+            "Sender address of the logwatch report; without a value the general report sender is used. One lowercase e-mail address."
+        ),
+        max_length=_REPORT_ADDRESS_MAX,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_REPORT_RECIPIENT,
+        type=SettingType.STRING,
+        description=(
+            "General recipient of the reports; without a value the postmaster address receives them. One lowercase e-mail address."
+        ),
+        max_length=_REPORT_ADDRESS_MAX,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_REPORT_SENDER,
+        type=SettingType.STRING,
+        description=(
+            "General sender of the reports; without a value the mail server uses mailserver-report at the mail domain. One lowercase e-mail address."
+        ),
+        max_length=_REPORT_ADDRESS_MAX,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_LOGROTATE_INTERVAL,
+        type=SettingType.ENUM,
+        description=(
+            "How often the mail server rotates its own service logs. The output that Docker collects with "
+            "'docker logs' is not rotated by this. The same interval can drive the logrotate report of the Postfix "
+            "log summary. Not yet verified against the mail server: gate check SS-15B has not run."
+        ),
+        default="weekly",
+        allowed_values=["daily", "weekly", "monthly"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_LOGROTATE_COUNT,
+        type=SettingType.INTEGER,
+        description=(
+            "How many rotated log files the mail server keeps per service log. Not yet verified against the mail "
+            "server: gate check SS-15B has not run."
+        ),
+        default=4,
+        minimum=1,
+        maximum=999,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="reports",
     ),
     SettingDefinition(
         key=KEY_MESSAGE_SIZE_LIMIT,

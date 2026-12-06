@@ -25,9 +25,19 @@ from app.adapters.v17.definitions import SERVICE_ENV, STARTING_PROPOSAL_ENV
 from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.schemas.domain import SettingScalar, ValueSource
 from app.settings.registry import (
+    KEY_LOGROTATE_COUNT,
+    KEY_LOGROTATE_INTERVAL,
+    KEY_LOGWATCH_INTERVAL,
+    KEY_LOGWATCH_RECIPIENT,
+    KEY_LOGWATCH_SENDER,
     KEY_MAILBOX_SIZE_LIMIT,
     KEY_MESSAGE_SIZE_LIMIT,
+    KEY_PFLOGSUMM_RECIPIENT,
+    KEY_PFLOGSUMM_SENDER,
+    KEY_PFLOGSUMM_TRIGGER,
     KEY_RELAY_DEFAULT_HOST,
+    KEY_REPORT_RECIPIENT,
+    KEY_REPORT_SENDER,
     KEY_SRS_EXCLUDE_DOMAINS,
     SettingsRegistry,
     SettingValueError,
@@ -58,6 +68,16 @@ _SRS_SENDER_CLASSES_CHARSET = re.compile(r"envelope_sender|header_sender|envelop
 _DOMAIN_LIST_CHARSET = re.compile(r"[a-z0-9.\-]+(,[a-z0-9.\-]+)*")
 # DEFAULT_RELAY_HOST goes into postconf: host names and addresses, brackets and a port, never a login ('@') or a space.
 _RELAY_HOST_CHARSET = re.compile(r"(\[[a-z0-9.:\-]+\]|[a-z0-9.\-]+)(:[1-9][0-9]{0,4})?")
+# Report addresses: the registry validator is layer 1; this is layer 4. A recipient list is comma separated; DMS 17.0.0
+# only calls it "address(es)", so the separator is UNPROVEN until gate check SS-15A has run (Requirement 10.2).
+REPORT_RECIPIENT_SEPARATOR = ","
+_REPORT_ADDRESS = r"[a-z0-9][a-z0-9._+\-]{0,63}@[a-z0-9.\-]+"
+_REPORT_ADDRESS_CHARSET = re.compile(_REPORT_ADDRESS)
+_REPORT_RECIPIENTS_CHARSET = re.compile(rf"{_REPORT_ADDRESS}({re.escape(REPORT_RECIPIENT_SEPARATOR)}{_REPORT_ADDRESS})*")
+_PFLOGSUMM_TRIGGER_CHARSET = re.compile(r"daily_cron|logrotate")
+_LOGWATCH_INTERVAL_CHARSET = re.compile(r"none|daily|weekly")
+_LOGROTATE_INTERVAL_CHARSET = re.compile(r"daily|weekly|monthly")
+_LOGROTATE_COUNT_CHARSET = re.compile(r"[1-9][0-9]{0,2}")
 _OBSERVATION_EHLO_SIZE = "ehlo_size"
 
 
@@ -118,6 +138,14 @@ def _encode_list(value: SettingScalar) -> str:
 
 def _decode_list(text: str) -> SettingScalar:
     return text.split(",") if text else []
+
+
+def _encode_recipients(value: SettingScalar) -> str:
+    return REPORT_RECIPIENT_SEPARATOR.join(value) if isinstance(value, list) else str(value)
+
+
+def _decode_recipients(text: str) -> SettingScalar:
+    return text.split(REPORT_RECIPIENT_SEPARATOR) if text else []
 
 
 @cache
@@ -241,6 +269,86 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_optional_text,
             _RELAY_HOST_CHARSET,
             "",
+        ),
+        StartVariable(
+            KEY_PFLOGSUMM_TRIGGER,
+            "PFLOGSUMM_TRIGGER",
+            _encode_text,
+            _decode_optional_text,
+            _PFLOGSUMM_TRIGGER_CHARSET,
+            "",
+        ),
+        StartVariable(
+            KEY_PFLOGSUMM_RECIPIENT,
+            "PFLOGSUMM_RECIPIENT",
+            _encode_recipients,
+            _decode_recipients,
+            _REPORT_RECIPIENTS_CHARSET,
+            "",
+        ),
+        StartVariable(
+            KEY_PFLOGSUMM_SENDER,
+            "PFLOGSUMM_SENDER",
+            _encode_text,
+            _decode_optional_text,
+            _REPORT_ADDRESS_CHARSET,
+            "",
+        ),
+        StartVariable(
+            KEY_LOGWATCH_INTERVAL,
+            "LOGWATCH_INTERVAL",
+            _encode_text,
+            _decode_text,
+            _LOGWATCH_INTERVAL_CHARSET,
+            "none",
+        ),
+        StartVariable(
+            KEY_LOGWATCH_RECIPIENT,
+            "LOGWATCH_RECIPIENT",
+            _encode_recipients,
+            _decode_recipients,
+            _REPORT_RECIPIENTS_CHARSET,
+            "",
+        ),
+        StartVariable(
+            KEY_LOGWATCH_SENDER,
+            "LOGWATCH_SENDER",
+            _encode_text,
+            _decode_optional_text,
+            _REPORT_ADDRESS_CHARSET,
+            "",
+        ),
+        StartVariable(
+            KEY_REPORT_RECIPIENT,
+            "REPORT_RECIPIENT",
+            _encode_text,
+            _decode_optional_text,
+            _REPORT_ADDRESS_CHARSET,
+            "",
+        ),
+        StartVariable(
+            KEY_REPORT_SENDER,
+            "REPORT_SENDER",
+            _encode_text,
+            _decode_optional_text,
+            _REPORT_ADDRESS_CHARSET,
+            "",
+        ),
+        StartVariable(
+            KEY_LOGROTATE_INTERVAL,
+            "LOGROTATE_INTERVAL",
+            _encode_text,
+            _decode_text,
+            _LOGROTATE_INTERVAL_CHARSET,
+            "weekly",
+        ),
+        StartVariable(
+            KEY_LOGROTATE_COUNT,
+            "LOGROTATE_COUNT",
+            _encode_integer,
+            _decode_integer,
+            _LOGROTATE_COUNT_CHARSET,
+            "4",
         ),
         StartVariable("tls.level", "TLS_LEVEL", _encode_text, _decode_text, _TLS_LEVEL_CHARSET, "modern"),
         StartVariable("smtp.dnsbl.enabled", "ENABLE_DNSBL", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),

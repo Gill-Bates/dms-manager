@@ -173,6 +173,14 @@
       "covers": null,
       "observation": "none"
     },
+    "logs.rotation.count": {
+      "covers": null,
+      "observation": "none"
+    },
+    "logs.rotation.interval": {
+      "covers": null,
+      "observation": "none"
+    },
     "mail.mailbox_size_limit": {
       "covers": null,
       "observation": "none"
@@ -182,6 +190,38 @@
       "observation": "ehlo_size"
     },
     "relay.default_host": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.logwatch.interval": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.logwatch.recipient": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.logwatch.sender": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.pflogsumm.recipient": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.pflogsumm.sender": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.pflogsumm.trigger": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.recipient": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.sender": {
       "covers": null,
       "observation": "none"
     },

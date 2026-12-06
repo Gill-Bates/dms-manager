@@ -389,6 +389,23 @@ def test_the_prepared_credential_keeps_the_installation_fresh_or_interrupted_nev
     assert capsys.readouterr().out.strip() == "partial"
 
 
+def _secrets_state(directory: Path) -> dict[str, tuple[int, int, int, int, int, int, int]]:
+    """Everything a write would change; atime is left out because reading a file updates it."""
+    return {
+        item.name: (
+            info.st_ino,
+            info.st_mode,
+            info.st_uid,
+            info.st_gid,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+        for item in directory.iterdir()
+        for info in (item.lstat(),)
+    }
+
+
 @pytest.mark.parametrize("damage", ["garbage", "wrong-mode", "symlink", "foreign-master"])
 def test_a_contradictory_credential_aborts_with_a_recovery_hint_and_changes_nothing(
     cli: dict[str, Path], damage: str, caplog: pytest.LogCaptureFixture
@@ -406,10 +423,10 @@ def test_a_contradictory_credential_aborts_with_a_recovery_hint_and_changes_noth
         path.symlink_to(cli["secrets"] / "elsewhere")
     else:
         (cli["managed"] / master.MASTERS_FILE).write_bytes(master.build_master().masters_file)
-    snapshot = {item.name: item.lstat() for item in cli["secrets"].iterdir()}
+    snapshot = _secrets_state(cli["secrets"])
     assert main(["prepare"]) == EXIT_STATE
     assert "Nothing was changed" in caplog.text
-    assert {item.name: item.lstat() for item in cli["secrets"].iterdir()} == snapshot
+    assert _secrets_state(cli["secrets"]) == snapshot
     assert not (cli["secrets"] / SESSION_KEY_FILE).exists()
 
 
