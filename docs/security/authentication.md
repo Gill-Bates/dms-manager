@@ -63,7 +63,6 @@ DMS and has no change set.
 | Data | Retention | Reset |
 | --- | --- | --- |
 | Dashboard metrics | 30, 90, 180 or 365 days of raw samples; aggregates stay at least 366 days | Deletes all stored metric series |
-| IP geolocation databases | none, they refresh automatically | Deletes both database files and downloads them again |
 | Login attempts | 7, 30, 90, 180 or 365 days | Deletes all stored attempts, which also lifts running lockouts |
 
 A retention step applies immediately and writes an audit entry (`data.retention.set`). Dashboard metrics cannot be kept

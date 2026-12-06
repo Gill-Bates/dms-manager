@@ -20,7 +20,6 @@ from app.services.data_retention import (
     MESSAGE_STEPS,
     MESSAGE_TARGET,
     RETENTION_STEPS,
-    TARGET_GEOIP,
     TARGET_LOGIN_ATTEMPTS,
     TARGET_METRICS,
     TARGETS,
@@ -37,7 +36,6 @@ MINUTES_PER_HOUR = 60
 
 TARGET_LABELS = {
     TARGET_METRICS: "dashboard metrics",
-    TARGET_GEOIP: "IP geolocation databases",
     TARGET_LOGIN_ATTEMPTS: "login attempts",
 }
 
@@ -48,14 +46,11 @@ def _data_context(ctx: Ctx) -> dict[str, Any]:
     overview, problem = read_view(lambda: ctx.services.data_retention.overview(ctx.actor))
     if overview is None:
         return {"data": None, "data_problem": problem}
-    geoip = overview.geoip or {}
     return {
         "data": {
             "metrics_size": None if overview.metrics_bytes is None else format_bytes(overview.metrics_bytes),
             "metrics_files": overview.metrics_files,
             "metrics_days": overview.metrics_raw_days,
-            "geoip": {kind: None if info is None else format_bytes(info["bytes"]) for kind, info in geoip.items()},
-            "geoip_known": overview.geoip is not None,
             "attempts": overview.login_attempts,
             "attempt_days": overview.login_attempt_days,
             "steps": [(str(days), f"{days} days") for days in RETENTION_STEPS],

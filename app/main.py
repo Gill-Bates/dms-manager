@@ -71,8 +71,6 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
     app.state.services = services
     app.state.owns_services = owned
     app.state.ip_enrichment = IpEnrichment()
-    if services is not None:
-        services.data_retention.attach_geoip(app.state.ip_enrichment)
     app.state.event_bus = events.EventBus()
     if services is not None:
         bus = app.state.event_bus

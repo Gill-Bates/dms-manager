@@ -135,16 +135,6 @@
     {% endcall %}
     <div class="button-row">{{ ui.dialog_open("data-reset-dialog", "Reset dashboard metrics", kind="danger", data_fill_target="dashboard_metrics", data_fill_label="dashboard metrics") }}</div>
   </section>
-  <section class="panel" aria-labelledby="data-geoip-title">
-    <h2 id="data-geoip-title">IP geolocation databases</h2>
-    {% if data.geoip_known %}
-    <p>City database: {{ (data.geoip.get("city") or "not downloaded")|e }}. ASN database: {{ (data.geoip.get("asn") or "not downloaded")|e }}.</p>
-    {% else %}
-    <p>The size of the databases is unknown.</p>
-    {% endif %}
-    <p class="text-muted">The databases are refreshed automatically. A reset deletes both files and downloads them again.</p>
-    <div class="button-row">{{ ui.dialog_open("data-reset-dialog", "Reset geolocation databases", kind="danger", data_fill_target="ip_geolocation", data_fill_label="IP geolocation databases") }}</div>
-  </section>
   <section class="panel" aria-labelledby="data-attempts-title">
     <h2 id="data-attempts-title">Login attempts</h2>
     <p>Stored: {{ (data.attempts if data.attempts is not none else "unknown")|e }} attempts. Kept for {{ data.attempt_days|e }} days.</p>

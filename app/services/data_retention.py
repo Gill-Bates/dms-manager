@@ -6,7 +6,7 @@
 
 """Data retention and reset of the manager's own observation data (Requirement 53).
 
-Covers the dashboard metrics, the IP geolocation databases and the login attempts. A retention step is applied
+Covers the dashboard metrics and the login attempts. A retention step is applied
 directly and audited, without a change set. A reset needs the confirmation and the password of the acting user and
 leaves the audit log and every other state untouched. Nothing here writes to DMS.
 """
@@ -33,9 +33,8 @@ if TYPE_CHECKING:
 
 RETENTION_STEPS = (7, 30, 90, 180, 365)
 TARGET_METRICS = "dashboard_metrics"
-TARGET_GEOIP = "ip_geolocation"
 TARGET_LOGIN_ATTEMPTS = "login_attempts"
-TARGETS = (TARGET_METRICS, TARGET_GEOIP, TARGET_LOGIN_ATTEMPTS)
+TARGETS = (TARGET_METRICS, TARGET_LOGIN_ATTEMPTS)
 RETENTION_TARGETS = (TARGET_METRICS, TARGET_LOGIN_ATTEMPTS)
 ACTION_RETENTION = "data.retention.set"
 ACTION_RESET = "data.reset"
@@ -47,17 +46,10 @@ MESSAGE_NO_RETENTION = "This data has no retention setting."
 MESSAGE_STEPS = "Choose one of 7, 30, 90, 180 or 365 days."
 MESSAGE_TARGET = "Unknown data target."
 MESSAGE_CONFIRM = "The reset must be confirmed."
-MESSAGE_GEOIP = "The IP geolocation databases are not available."
 
 
 class DataRetentionError(ValueError):
     """The request was refused before anything changed."""
-
-
-class GeoIpData(Protocol):
-    def status(self) -> dict[str, dict[str, int] | None]: ...
-
-    def reset(self) -> int: ...
 
 
 class ReauthGuard(PermissionChecker, Protocol):
@@ -71,7 +63,6 @@ class DataOverview:
     metrics_bytes: int | None
     metrics_files: int | None
     metrics_raw_days: int
-    geoip: dict[str, dict[str, int] | None] | None
     login_attempts: int | None
     login_attempt_days: int
     minimum_days: dict[str, int]
@@ -93,14 +84,10 @@ class DataRetentionService:
         self._attempts = LoginAttemptRepository(database, clock)
         self._samples = MetricSampleRepository(database, clock)
         self._store: MetricStore | None = None
-        self._geoip: GeoIpData | None = None
         self._busy = threading.Lock()
 
     def attach_store(self, store: MetricStore) -> None:
         self._store = store
-
-    def attach_geoip(self, geoip: GeoIpData) -> None:
-        self._geoip = geoip
 
     def overview(self, actor: Actor) -> DataOverview:
         self._permissions.require(actor, PERMISSION_SETTINGS)
@@ -111,7 +98,6 @@ class DataRetentionService:
             metrics_bytes=None if stats is None else stats["bytes"],
             metrics_files=None if stats is None else stats["files"],
             metrics_raw_days=raw if isinstance(raw, int) else MIN_RAW_DAYS,
-            geoip=None if self._geoip is None else self._geoip.status(),
             login_attempts=self._attempts.count(),
             login_attempt_days=attempts if isinstance(attempts, int) else DEFAULT_LOGIN_ATTEMPT_DAYS,
             minimum_days={TARGET_METRICS: MIN_RAW_DAYS, TARGET_LOGIN_ATTEMPTS: RETENTION_STEPS[0]},
@@ -168,13 +154,9 @@ class DataRetentionService:
         if target == TARGET_LOGIN_ATTEMPTS:
             with self._db.transaction():
                 return self._attempts.clear()
-        if target == TARGET_METRICS:
-            removed = 0 if self._store is None else self._store.clear()
-            with self._db.transaction():
-                return removed + self._samples.clear()
-        if self._geoip is None:
-            raise DataRetentionError(MESSAGE_GEOIP)
-        return self._geoip.reset()
+        removed = 0 if self._store is None else self._store.clear()
+        with self._db.transaction():
+            return removed + self._samples.clear()
 
     def _record(self, actor: Actor, action: str, target: str, result: str) -> None:
         self._audit.record(
