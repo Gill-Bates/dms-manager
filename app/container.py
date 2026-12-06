@@ -84,6 +84,7 @@ from app.services.staging import StagingDependencies, StagingOptions, StagingSer
 from app.services.theme_preference import ThemePreferenceService
 from app.services.timeseries import TimeseriesService
 from app.services.tls_probe import SocketTlsProbe
+from app.services.update_check import UpdateCheckService
 from app.settings.registry import default_registry
 from app.startup import SECRETS_DIR_ENV, StartupError, parse_port
 from app.startup_phase import when_setup_completes
@@ -143,6 +144,7 @@ class Services:
     activation: ActivationService | None = None
     dkim_managed_dir: Path | None = None
     dkim_config_dir: Path | None = None
+    update_check: UpdateCheckService | None = None
 
     metric_store: MetricStore | None = None
 
@@ -211,6 +213,11 @@ class Services:
             run_live_watch(self.log_tail.observe, emit, stop, interval=LOG_TAIL_SECONDS),
         )
         logger.debug("live watch loops stop")
+
+    async def run_update_check(self, stop: asyncio.Event) -> None:
+        """The background refresh of the update check; absent in tests and demos, so they never reach GitHub."""
+        if self.update_check is not None:
+            await self.update_check.run(stop)
 
     async def run_activation_monitor(self, stop: asyncio.Event) -> None:
         """Continue an authorized activation and announce each visible progress change."""
@@ -436,6 +443,7 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         services.use_metric_store(metric_store)
         backup.attach_metrics(metric_store)
     dkim_root = environ.get(MANAGED_DIR_ENV, "").strip()
+    services.update_check = UpdateCheckService(lambda: APP_VERSION, lambda: SHIPPED_RELEASE.version)
     services.dkim_managed_dir = Path(dkim_root) if dkim_root else None
     services.dkim_config_dir = Path(config_dir) if config_dir else None
     if config_dir:

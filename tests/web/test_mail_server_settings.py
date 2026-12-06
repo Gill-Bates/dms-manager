@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import html
 import json
 import re
@@ -17,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
+from app.adapters.v17 import start_set
 from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
 from app.auth.roles import Role
 from app.services.staging import ChangeItemKind
@@ -116,6 +118,28 @@ def test_the_rendered_page_holds_no_dms_representation(world: ApiWorld) -> None:
     assert not [name for name in names if name in page]
     assert "__FILE" not in page
     assert "file:start" not in page
+
+
+def _gui_contract(world: ApiWorld) -> tuple[str, list[tuple[str, object, ChangeItemKind]]]:
+    """The settings page and the staged change items after one staging of the size limit."""
+    browser = Browser(world)
+    assert browser.stage(SIZE, "4096").status_code == HTTPStatus.OK
+    page = re.sub(r'(name="csrf[^"]*"[^>]*value=")[^"]*', r"\1", browser.get(PAGE).text)
+    return page, items(world)
+
+
+def test_a_different_dms_variable_name_for_the_same_logical_key_leaves_the_gui_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = _gui_contract(build_world(users={"viewer": Role.READ_ONLY}))
+    original = START_VARIABLE_BY_KEY[SIZE]
+    renamed = dataclasses.replace(original, name="POSTFIX_MESSAGE_SIZE_LIMIT_RENAMED_BY_TEST")
+    monkeypatch.delitem(start_set.MANAGED_START_VARIABLES, original.name)
+    monkeypatch.setitem(start_set.MANAGED_START_VARIABLES, renamed.name, renamed)
+    monkeypatch.setitem(START_VARIABLE_BY_KEY, SIZE, renamed)
+    after = _gui_contract(build_world(users={"viewer": Role.READ_ONLY}))
+    assert renamed.name not in after[0]
+    assert after == before
 
 
 @pytest.mark.parametrize("value", [str(LONG_MAX), "0", "0007", "  42  "])

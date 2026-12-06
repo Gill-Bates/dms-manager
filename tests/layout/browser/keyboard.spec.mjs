@@ -52,15 +52,43 @@ function describeMissed() {
 }
 /** Tabs through the page until the focus returns to the first stop and judges every stop; an unclosed walk or a missed stop is an issue. */
 async function walkTabOrder(page) {
+	const expected = await page.evaluate(collectExpectedStops);
+	const maxSteps = expected + STEP_MARGIN;
 	const issues = [];
-	for (let stop = 0; stop < 60; stop += 1) {
+	let closed = false;
+	let previous = "";
+	for (let step = 0; step < maxSteps && !closed; step += 1) {
 		await page.keyboard.press("Tab");
-		if (await page.evaluate(() => document.activeElement === document.body)) break;
+		let visit = await page.evaluate(visitFocus);
+		if (visit.kind === "body") {
+			// The end of a document hands the focus to the browser; the next Tab must wrap to the first stop.
+			await page.keyboard.press("Tab");
+			visit = await page.evaluate(visitFocus);
+			if (visit.kind === "repeat" && visit.index === 0) closed = true;
+			else issues.push(`focus left the page after stop ${step} (${previous}) and the next Tab did not return to the first stop`);
+			break;
+		}
+		if (visit.kind === "repeat") {
+			if (visit.index === 0) closed = true;
+			else issues.push(`stop ${step}: focus came back to stop ${visit.index} before the first stop`);
+			break;
+		}
+		// A scroll into view may still be running; only a persistent cover counts.
+		await expect.poll(async () => (await page.evaluate(measureFocus)).covered, { timeout: COVER_WAIT_MS }).toBe(false).catch(() => {});
 		const focus = await page.evaluate(measureFocus);
-		const name = `stop ${stop}: ${focus.tag} ${focus.label}`;
-		if (!focus.best) issues.push(`${name}: no visible indicator (outline or box-shadow ring)`);
+		const name = `stop ${step}: ${focus.tag} ${focus.label}`;
+		previous = name;
+		if (!focus.rendered) issues.push(`${name}: not rendered`);
+		else if (!focus.best) issues.push(`${name}: no visible indicator (outline or box-shadow ring)`);
+		else {
+			if (focus.best.width < MIN_INDICATOR_PX) issues.push(`${name}: indicator ${focus.best.width}px thick`);
+			if (!(focus.best.ratio >= MIN_INDICATOR_CONTRAST)) issues.push(`${name}: indicator contrast ${focus.best.ratio?.toFixed(2)}:1`);
+		}
+		if (focus.covered) issues.push(`${name}: covered by ${focus.coveredBy}`);
 	}
-	return { issues, expected: 0 };
+	if (!closed && !issues.some((issue) => issue.startsWith("focus "))) issues.push(`the Tab walk did not close within ${maxSteps} steps (${expected} stops expected)`);
+	if (closed) for (const missed of await page.evaluate(describeMissed)) issues.push(`never reached by Tab: ${missed}`);
+	return { issues, expected };
 }
 for (const theme of ["light", "dark"]) {
 	for (const href of ["/ui/dashboard", "/ui/mailboxes", "/ui/changes"]) {

@@ -114,6 +114,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
         )
         live = _watched(asyncio.create_task(_after_setup(services, stop, services.run_live_watch), name="live watch"))
+        updates = _watched(
+            asyncio.create_task(_after_setup(services, stop, services.run_update_check), name="update check")
+        )
         monitor = _watched(asyncio.create_task(services.run_activation_monitor(stop), name="activation monitor"))
         try:
             yield
@@ -121,7 +124,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.event_bus.close()
             stop.set()
             # All tasks must finish before SQLite closes; the first failure is re-raised afterwards.
-            results = await asyncio.gather(sampler, drift, detection, live, monitor, return_exceptions=True)
+            results = await asyncio.gather(sampler, drift, detection, live, updates, monitor, return_exceptions=True)
             failures = [result for result in results if isinstance(result, BaseException)]
             if failures:
                 raise failures[0]
