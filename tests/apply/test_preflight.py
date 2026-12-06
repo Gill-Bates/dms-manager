@@ -321,10 +321,12 @@ def test_the_ss_10_evidence_comes_from_the_gate_result_of_the_detected_version(t
     environ = {"DMS_MANAGER_CONTRACTS_DIR": str(tmp_path)}
     reviewed = f"ghcr.io/docker-mailserver/docker-mailserver:17.0.0@{REVIEWED_RELEASES['17.0.0']}"
 
-    def record(check: str, image: str | None = reviewed) -> None:
+    def record(check: str, image: str | None = reviewed, revision: str | None = "a1b2c3d") -> None:
         document: dict[str, Any] = {"dms_version": "17.0.0", "checks": [{"id": check, "status": "passed"}]}
         if image is not None:
             document["image"] = image
+        if revision is not None:
+            document["manager_revision"] = revision
         (gate / "start-settings-gate-17.0.0.json").write_text(json.dumps(document), encoding="utf-8")
 
     record("SS-01")
@@ -337,6 +339,9 @@ def test_the_ss_10_evidence_comes_from_the_gate_result_of_the_detected_version(t
     assert not coupled_start_batches_proven("17.0.0", environ)
     record("SS-10", image=None)
     assert not coupled_start_batches_proven("17.0.0", environ)
+    for revision in (None, "", "  "):
+        record("SS-10", revision=revision)
+        assert not coupled_start_batches_proven("17.0.0", environ)
 
 
 @pytest.mark.parametrize(

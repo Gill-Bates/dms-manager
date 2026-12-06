@@ -468,6 +468,7 @@ test("the services table breaks no word and keeps the Default line of an opened 
 	for (let index = 0; index < count; index += 1) await summaries.nth(index).click();
 	await expect(table.locator("tbody details[open]")).toHaveCount(count);
 	const measured = await table.evaluate((element) => {
+		// Text of different sizes shares one line when the boxes overlap vertically; their tops differ.
 		const lineTops = (root) => {
 			const tops = [];
 			const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -476,7 +477,7 @@ test("the services table breaks no word and keeps the Default line of an opened 
 					const range = document.createRange();
 					range.setStart(node, match.index);
 					range.setEnd(node, match.index + match[0].length);
-					tops.push(...[...range.getClientRects()].map((rect) => rect.top));
+					tops.push(...[...range.getClientRects()].map((rect) => ({ top: rect.top, bottom: rect.bottom })));
 				}
 			}
 			return tops;
@@ -497,7 +498,7 @@ test("the services table breaks no word and keeps the Default line of an opened 
 			.filter((item) => item.querySelector("strong")?.textContent.trim() === "Default:")
 			.map((item) => {
 				const tops = lineTops(item);
-				return { fits: item.scrollWidth <= item.clientWidth + 1, singleLine: tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 1 };
+				return { fits: item.scrollWidth <= item.clientWidth + 1, singleLine: tops.length > 0 && tops.every((rect) => rect.top < tops[0].bottom && rect.bottom > tops[0].top) };
 			});
 		return { brokenWords, defaults, scrolls: element.parentElement.scrollWidth > element.parentElement.clientWidth + 1 };
 	});

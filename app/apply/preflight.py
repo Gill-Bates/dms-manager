@@ -294,7 +294,7 @@ def start_preparer(adapter: DmsAdapter) -> StartBatchPreparer | None:
 
 
 def coupled_start_batches_proven(version: str | None, environ: Mapping[str, str] | None = None) -> bool:
-    """True when the gate of this DMS version passed SS-10 against the reviewed image digest of that version."""
+    """True when the gate passed SS-10 against the reviewed image digest and names the manager revision."""
     digest = REVIEWED_RELEASES.get(version or "")
     if digest is None:
         return False
@@ -305,6 +305,7 @@ def coupled_start_batches_proven(version: str | None, environ: Mapping[str, str]
         return (
             data["dms_version"] == version
             and str(data["image"]).endswith(f"@{digest}")
+            and bool(str(data["manager_revision"]).strip())
             and any(check["id"] == COUPLED_BATCH_CHECK and check["status"] == "passed" for check in checks)
         )
     except OSError, ValueError, KeyError, TypeError:
