@@ -416,7 +416,7 @@ def test_compose_validates_without_any_variable_set(tmp_path: Path) -> None:
 def test_no_service_names_a_dms_setting_other_than_through_a_pointer() -> None:
     text = COMPOSE.read_text(encoding="utf-8")
     assert not re.search(
-        r"^\s*(SSL_TYPE|SSL_CERT_PATH|SSL_KEY_PATH|POSTMASTER_ADDRESS|ENABLE_\w+(?<!__FILE)|RSPAMD_\w+(?<!__FILE)|DEFAULT_RELAY_HOST|RELAY_\w+)\s*:",
+        r"^\s*(SSL_TYPE|SSL_CERT_PATH|SSL_KEY_PATH|POSTMASTER_ADDRESS|ENABLE_\w+(?<!__FILE)|RSPAMD_\w+(?<!__FILE)|DEFAULT_RELAY_HOST|RELAY_\w+|PFLOGSUMM_\w+(?<!__FILE)|LOGWATCH_\w+(?<!__FILE)|REPORT_\w+(?<!__FILE)|LOGROTATE_\w+(?<!__FILE))\s*:",
         text,
         re.MULTILINE,
     )

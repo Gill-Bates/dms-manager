@@ -58,7 +58,7 @@ KEY_REPORT_RECIPIENT = "reports.recipient"
 KEY_REPORT_SENDER = "reports.sender"
 KEY_LOGROTATE_INTERVAL = "logs.rotation.interval"
 KEY_LOGROTATE_COUNT = "logs.rotation.count"
-# One address per value, or a list: DMS 17.0.0 names the two report recipients "address(es)" and REPORT_RECIPIENT singular.
+# DMS 17.0.0 names two report recipients "address(es)" (lists here) and REPORT_RECIPIENT singular.
 REPORT_RECIPIENT_LIST_KEYS = frozenset({KEY_PFLOGSUMM_RECIPIENT, KEY_LOGWATCH_RECIPIENT})
 REPORT_ADDRESS_KEYS = frozenset({KEY_PFLOGSUMM_SENDER, KEY_LOGWATCH_SENDER, KEY_REPORT_RECIPIENT, KEY_REPORT_SENDER})
 # LONG_MAX on a 64-bit platform, the upper bound postconf(5) documents for both size limits.
@@ -233,10 +233,7 @@ class SettingDefinition(BaseModel):
             if not text or (self.max_length is not None and len(text) > self.max_length):
                 limit = "" if self.max_length is None else f" of at most {self.max_length} characters"
                 raise SettingValueError(self.key, f"must be a non-empty string{limit}")
-            if self.key == KEY_RELAY_DEFAULT_HOST:
-                _check_relay_host(self.key, text)
-            if self.key in REPORT_ADDRESS_KEYS:
-                _check_report_address(self.key, text)
+            _check_string_format(self.key, text)
             return text
         items = _expect(self.key, value, list, "a list of strings")
         if not all(isinstance(item, str) and item for item in items):
@@ -244,10 +241,7 @@ class SettingDefinition(BaseModel):
         validator = _TARGET_VALIDATORS.get(self.key)
         if validator is not None and not all(_accepts(validator, item) for item in items):
             raise SettingValueError(self.key, "must be a list of valid target addresses")
-        if self.key == KEY_SRS_EXCLUDE_DOMAINS:
-            _check_domain_list(self.key, items)
-        if self.key in REPORT_RECIPIENT_LIST_KEYS:
-            _check_report_recipients(self.key, items)
+        _check_list_format(self.key, items)
         return items
 
 
@@ -296,6 +290,20 @@ def _is_report_address(text: str) -> bool:
         and _REPORT_LOCAL_PART.fullmatch(local) is not None
         and _DOMAIN_NAME.fullmatch(domain) is not None
     )
+
+
+def _check_string_format(key: str, text: str) -> None:
+    if key == KEY_RELAY_DEFAULT_HOST:
+        _check_relay_host(key, text)
+    elif key in REPORT_ADDRESS_KEYS:
+        _check_report_address(key, text)
+
+
+def _check_list_format(key: str, items: list[str]) -> None:
+    if key == KEY_SRS_EXCLUDE_DOMAINS:
+        _check_domain_list(key, items)
+    elif key in REPORT_RECIPIENT_LIST_KEYS:
+        _check_report_recipients(key, items)
 
 
 def _check_report_address(key: str, text: str) -> None:
@@ -742,8 +750,9 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         key=KEY_PFLOGSUMM_TRIGGER,
         type=SettingType.ENUM,
         description=(
-            "When the mail server mails its Postfix log summary (pflogsumm): daily_cron sends the previous day's "
-            "report every day, logrotate sends a report when the mail log is rotated. Without a value no report is "
+            "When the mail server mails its mail log summary: daily_cron sends the previous day's "
+            "report every day, logrotate sends a report when the mail log is rotated (see the rotation interval). "
+            "Without a value no report is "
             "sent. Not yet verified against the mail server: gate check SS-15B has not run."
         ),
         allowed_values=["daily_cron", "logrotate"],
@@ -756,7 +765,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         key=KEY_PFLOGSUMM_RECIPIENT,
         type=SettingType.STRING_LIST,
         description=(
-            "Who receives the Postfix log summary; an empty list sends it to the postmaster address. Lowercase "
+            "Who receives the mail log summary; an empty list sends it to the postmaster address. Lowercase "
             "e-mail addresses. The separator between several addresses is not yet verified against the mail server: "
             "gate check SS-15A has not run."
         ),
@@ -770,7 +779,8 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         key=KEY_PFLOGSUMM_SENDER,
         type=SettingType.STRING,
         description=(
-            "Sender address of the Postfix log summary; without a value the general report sender is used. One lowercase e-mail address."
+            "Sender address of the mail log summary; without a value the general report sender is used. "
+            "One lowercase e-mail address."
         ),
         max_length=_REPORT_ADDRESS_MAX,
         capabilities=[Capability.START_SETTINGS],
@@ -810,7 +820,8 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         key=KEY_LOGWATCH_SENDER,
         type=SettingType.STRING,
         description=(
-            "Sender address of the logwatch report; without a value the general report sender is used. One lowercase e-mail address."
+            "Sender address of the logwatch report; without a value the general report sender is used. "
+            "One lowercase e-mail address."
         ),
         max_length=_REPORT_ADDRESS_MAX,
         capabilities=[Capability.START_SETTINGS],
@@ -822,7 +833,8 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         key=KEY_REPORT_RECIPIENT,
         type=SettingType.STRING,
         description=(
-            "General recipient of the reports; without a value the postmaster address receives them. One lowercase e-mail address."
+            "General recipient of the reports; without a value the postmaster address receives them. "
+            "One lowercase e-mail address."
         ),
         max_length=_REPORT_ADDRESS_MAX,
         capabilities=[Capability.START_SETTINGS],
@@ -834,7 +846,8 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         key=KEY_REPORT_SENDER,
         type=SettingType.STRING,
         description=(
-            "General sender of the reports; without a value the mail server uses mailserver-report at the mail domain. One lowercase e-mail address."
+            "General sender of the reports; without a value the mail server uses its own default. "
+            "One lowercase e-mail address."
         ),
         max_length=_REPORT_ADDRESS_MAX,
         capabilities=[Capability.START_SETTINGS],
@@ -847,8 +860,8 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         type=SettingType.ENUM,
         description=(
             "How often the mail server rotates its own service logs. The output that Docker collects with "
-            "'docker logs' is not rotated by this. The same interval can drive the logrotate report of the Postfix "
-            "log summary. Not yet verified against the mail server: gate check SS-15B has not run."
+            "'docker logs' is not rotated by this. The same interval sets when the mail log summary is sent if "
+            "it is tied to log rotation. Not yet verified against the mail server: gate check SS-15B has not run."
         ),
         default="weekly",
         allowed_values=["daily", "weekly", "monthly"],

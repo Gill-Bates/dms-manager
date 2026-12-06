@@ -37,9 +37,14 @@ from app.adapters.v17.start_set import (
 )
 from app.schemas.domain import ValueSource
 from app.settings.registry import (
+    KEY_LOGROTATE_COUNT,
+    KEY_LOGWATCH_RECIPIENT,
     KEY_MAILBOX_SIZE_LIMIT,
     KEY_MESSAGE_SIZE_LIMIT,
+    KEY_PFLOGSUMM_RECIPIENT,
+    KEY_PFLOGSUMM_TRIGGER,
     KEY_RELAY_DEFAULT_HOST,
+    KEY_REPORT_RECIPIENT,
     KEY_SRS_EXCLUDE_DOMAINS,
     SettingValueError,
     default_registry,
@@ -67,16 +72,45 @@ ENUM_TEXTS = {
     "TLS_LEVEL": ("modern", "intermediate"),
     "POSTSCREEN_ACTION": ("enforce", "drop", "ignore"),
     "SRS_SENDER_CLASSES": SRS_CLASSES,
+    "PFLOGSUMM_TRIGGER": ("daily_cron", "logrotate"),
+    "LOGWATCH_INTERVAL": ("none", "daily", "weekly"),
+    "LOGROTATE_INTERVAL": ("daily", "weekly", "monthly"),
 }
 VALUE_TEXT_MAX = 256
 DOMAIN_MAX = 253
 DOMAIN_LABEL = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+REPORT_ADDRESS_ORACLE = re.compile(rf"[a-z0-9][a-z0-9._+-]{{0,63}}@{DOMAIN_LABEL}(\.{DOMAIN_LABEL})*")
+REPORT_ADDRESSES = ("postmaster@example.org", "a.b+c_d-e@mail.example.org", "r1@example.net")
+REPORT_ADDRESSES_INVALID = (
+    "",
+    "Postmaster@example.org",
+    "-oX@example.org",
+    ".a@example.org",
+    "a b@example.org",
+    "a%b@example.org",
+    "a@",
+    "@example.org",
+    "a@example.org,",
+    "a@example.org,,b@example.org",
+    "a@example.org;b@example.org",
+    "a@example.org b@example.org",
+    "a@b@example.org",
+    "<a@example.org>",
+    "a@Example.org",
+    "a@-example.org",
+    "a'b@example.org",
+    "a$b@example.org",
+)
 DOMAIN_LIST_ORACLE = re.compile(rf"{DOMAIN_LABEL}(\.{DOMAIN_LABEL})*(,{DOMAIN_LABEL}(\.{DOMAIN_LABEL})*)*")
 RELAY_HOST_ORACLE = re.compile(
     rf"(?:(?P<plain>{DOMAIN_LABEL}(?:\.{DOMAIN_LABEL})*)|\[(?P<bracketed>{DOMAIN_LABEL}(?:\.{DOMAIN_LABEL})*|[0-9a-f.:]+)\])"
     r"(?::[1-9][0-9]{0,4})?"
 )
 PORT_MAX = 65535
+REPORT_ADDRESS_MAX = 254
+REPORT_LIST_VARIABLES = ("PFLOGSUMM_RECIPIENT", "LOGWATCH_RECIPIENT")
+REPORT_VARIABLES = (*REPORT_LIST_VARIABLES, "PFLOGSUMM_SENDER", "LOGWATCH_SENDER", "REPORT_RECIPIENT", "REPORT_SENDER")
+REPORT_RECIPIENTS_MAX = 10
 RELAY_TEXT_MAX = 255
 RELAY_HOSTS = ("smtp.example.org", "smtp.example.org:587", "[smtp.example.org]:587", "[192.0.2.10]:25", "[2001:db8::1]")
 RELAY_INVALID = (
@@ -114,6 +148,8 @@ CANDIDATE_TEXT = st.one_of(
         ["modern", "intermediate", "enforce", "drop", "ignore", "Modern", "old", "enforce ", "drop|ignore"]
     ),
     st.sampled_from([*RELAY_HOSTS, *RELAY_INVALID]),
+    st.sampled_from([*REPORT_ADDRESSES, *REPORT_ADDRESSES_INVALID, ",".join(REPORT_ADDRESSES), "daily_cron", "none"]),
+    st.sampled_from(["1", "4", "999", "1000", "0", "weekly", "monthly"]),
     st.sampled_from(
         [*SRS_CLASSES, "example.org", "a.example.org,b.net", "a,,b", "Example.org", "a.org,a.org", ".a.org", "a b,c"]
     ),
@@ -346,6 +382,61 @@ def test_relay_credentials_and_the_split_relay_variables_cannot_reach_a_value_fi
     assert [name for name in MANAGED_START_VARIABLES if "RELAY" in name] == ["DEFAULT_RELAY_HOST"]
 
 
+def test_report_settings_render_their_own_files_and_a_reset_or_empty_list_removes_them() -> None:
+    # The comma between recipients is UNPROVEN until gate check SS-15A has run; this pins the chosen text only.
+    both = ["a@example.org", "b@example.net"]
+    assert render_managed_values({KEY_PFLOGSUMM_RECIPIENT: both}) == [
+        ("start/PFLOGSUMM_RECIPIENT", "a@example.org,b@example.net")
+    ]
+    assert MANAGED_START_VARIABLES["LOGWATCH_RECIPIENT"].parse("a@example.org,b@example.net") == both
+    assert render_managed_values({KEY_LOGWATCH_RECIPIENT: []}) == [("start/LOGWATCH_RECIPIENT", None)]
+    assert render_managed_values({KEY_REPORT_RECIPIENT: "ops@example.org"}) == [
+        ("start/REPORT_RECIPIENT", "ops@example.org")
+    ]
+    assert render_managed_values({KEY_LOGROTATE_COUNT: 12}) == [("start/LOGROTATE_COUNT", "12")]
+    assert render_managed_values({KEY_PFLOGSUMM_TRIGGER: RESET}) == [("start/PFLOGSUMM_TRIGGER", None)]
+    assert classify_value_source("PFLOGSUMM_TRIGGER", None) is ValueSource.NEVER_SET
+    assert classify_value_source("PFLOGSUMM_TRIGGER", "logrotate") is ValueSource.USER_OVERRIDE
+    assert classify_value_source("LOGROTATE_COUNT", "4") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("LOGWATCH_INTERVAL", "none") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("LOGROTATE_INTERVAL", "daily") is ValueSource.USER_OVERRIDE
+    for name in ("PFLOGSUMM_SENDER", "REPORT_RECIPIENT", "PFLOGSUMM_TRIGGER"):
+        with pytest.raises(StartValueError):
+            classify_value_source(name, "")
+
+
+def test_report_addresses_are_refused_unless_they_are_one_plain_lowercase_address() -> None:
+    registry = default_registry()
+    for text in REPORT_ADDRESSES_INVALID:
+        for key in ("reports.pflogsumm.sender", "reports.logwatch.sender", "reports.recipient", "reports.sender"):
+            with pytest.raises(SettingValueError):
+                registry.validate(key, text)
+            with pytest.raises(StartValueError):
+                render_managed_values({key: text})
+        for key in ("reports.pflogsumm.recipient", "reports.logwatch.recipient"):
+            with pytest.raises(SettingValueError):
+                registry.validate(key, [text])
+    for key in ("reports.pflogsumm.recipient", "reports.logwatch.recipient"):
+        for value in (
+            ["a@example.org", "a@example.org"],
+            [f"u{n}@example.org" for n in range(11)],
+            [1],
+            "a@example.org",
+        ):
+            with pytest.raises(SettingValueError):
+                registry.validate(key, value)
+    for text in REPORT_ADDRESSES:
+        assert registry.validate("reports.sender", text) == text
+        assert registry.validate("reports.pflogsumm.recipient", [text]) == [text]
+    # A single address stays valid under any separator result of SS-15A, so REPORT_RECIPIENT takes no list.
+    with pytest.raises(SettingValueError):
+        registry.validate("reports.recipient", ["a@example.org"])
+    # The value file text of the lists is the layer-4 charset, so a semicolon or space never reaches a file.
+    for text in ("a@example.org;b@example.org", "a@example.org b@example.org", "a@example.org,"):
+        with pytest.raises(StartValueError):
+            MANAGED_START_VARIABLES["PFLOGSUMM_RECIPIENT"].parse(text)
+
+
 def test_the_value_source_follows_the_file() -> None:
     assert classify_value_source("POSTFIX_MESSAGE_SIZE_LIMIT", None) is ValueSource.NEVER_SET
     assert classify_value_source("POSTFIX_MESSAGE_SIZE_LIMIT", "10240000") is ValueSource.EXPLICIT_DEFAULT
@@ -388,7 +479,21 @@ def _is_valid_text(variable_name: str, text: str) -> bool:
         )
     if variable_name == "DEFAULT_RELAY_HOST":
         return _is_valid_relay_text(text)
+    if variable_name in REPORT_VARIABLES or variable_name == "LOGROTATE_COUNT":
+        return _is_valid_report_text(variable_name, text)
     return text in {"0", "1"}
+
+
+def _is_valid_report_text(variable_name: str, text: str) -> bool:
+    if variable_name == "LOGROTATE_COUNT":
+        return re.fullmatch(r"[1-9][0-9]{0,2}", text) is not None
+    addresses = text.split(",") if variable_name in REPORT_LIST_VARIABLES else [text]
+    return (
+        all(len(a) <= REPORT_ADDRESS_MAX and REPORT_ADDRESS_ORACLE.fullmatch(a) for a in addresses)
+        and len(set(addresses)) == len(addresses)
+        and len(addresses) <= REPORT_RECIPIENTS_MAX
+        and len(text) <= VALUE_TEXT_MAX
+    )
 
 
 def _is_valid_relay_text(text: str) -> bool:

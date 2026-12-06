@@ -73,7 +73,9 @@ _RELAY_HOST_CHARSET = re.compile(r"(\[[a-z0-9.:\-]+\]|[a-z0-9.\-]+)(:[1-9][0-9]{
 REPORT_RECIPIENT_SEPARATOR = ","
 _REPORT_ADDRESS = r"[a-z0-9][a-z0-9._+\-]{0,63}@[a-z0-9.\-]+"
 _REPORT_ADDRESS_CHARSET = re.compile(_REPORT_ADDRESS)
-_REPORT_RECIPIENTS_CHARSET = re.compile(rf"{_REPORT_ADDRESS}({re.escape(REPORT_RECIPIENT_SEPARATOR)}{_REPORT_ADDRESS})*")
+_REPORT_RECIPIENTS_CHARSET = re.compile(
+    rf"{_REPORT_ADDRESS}({re.escape(REPORT_RECIPIENT_SEPARATOR)}{_REPORT_ADDRESS})*"
+)
 _PFLOGSUMM_TRIGGER_CHARSET = re.compile(r"daily_cron|logrotate")
 _LOGWATCH_INTERVAL_CHARSET = re.compile(r"none|daily|weekly")
 _LOGROTATE_INTERVAL_CHARSET = re.compile(r"daily|weekly|monthly")

@@ -223,6 +223,21 @@ def test_a_relay_host_with_a_login_stages_nothing(world: ApiWorld) -> None:
     assert items(world) == []
 
 
+def test_report_recipients_are_staged_as_an_address_list_and_malformed_addresses_stage_nothing(world: ApiWorld) -> None:
+    browser = Browser(world)
+    key = "reports.pflogsumm.recipient"
+    assert setting_label(key) == "Mail log summary recipients"
+    assert "e-mail addresses" in section(browser.get(PAGE).text, key)
+    assert browser.stage(key, "ops@example.org, admin@example.net").status_code == HTTPStatus.OK
+    assert items(world) == [(key, ["ops@example.org", "admin@example.net"], ChangeItemKind.SET)]
+    for text in ("Ops@example.org", "-oX@example.org", "ops@example.org;a@example.net", "a b@example.org"):
+        assert browser.stage(key, text).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert (
+        browser.stage("reports.sender", "a@example.org, b@example.org").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    )
+    assert len(items(world)) == 1
+
+
 def test_set_to_default_stages_the_default_value_without_resetting_the_setting(world: ApiWorld) -> None:
     browser = Browser(world)
     world.adapter.state.start_values[START_VARIABLE_BY_KEY[SIZE].name] = "5242880"

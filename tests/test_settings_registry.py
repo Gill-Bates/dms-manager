@@ -117,6 +117,40 @@ def test_relay_default_host_is_an_optional_start_setting_and_credentials_are_no_
     assert sorted(d.key for d in REGISTRY.definitions if d.key.startswith("relay.")) == [KEY_RELAY_DEFAULT_HOST]
 
 
+def test_report_and_rotation_settings_are_start_settings_with_the_dms_defaults() -> None:
+    expected = {
+        "reports.pflogsumm.trigger": None,
+        "reports.pflogsumm.recipient": [],
+        "reports.pflogsumm.sender": None,
+        "reports.logwatch.interval": "none",
+        "reports.logwatch.recipient": [],
+        "reports.logwatch.sender": None,
+        "reports.recipient": None,
+        "reports.sender": None,
+        "logs.rotation.interval": "weekly",
+        "logs.rotation.count": 4,
+    }
+    for key, default in expected.items():
+        definition, _ = REGISTRY.lookup(key)
+        assert definition.default == default
+        assert definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+        assert definition.group == "reports"
+        assert not definition.sensitive
+    assert REGISTRY.validate("reports.pflogsumm.trigger", "daily_cron") == "daily_cron"
+    maximum = REGISTRY.lookup("logs.rotation.count")[0].maximum
+    assert maximum is not None
+    assert REGISTRY.validate("logs.rotation.count", maximum) == maximum
+    for key, value in (
+        ("reports.pflogsumm.trigger", "none"),
+        ("reports.logwatch.interval", "monthly"),
+        ("logs.rotation.interval", "hourly"),
+        ("logs.rotation.count", 0),
+        ("logs.rotation.count", maximum + 1),
+    ):
+        with pytest.raises(SettingValueError):
+            REGISTRY.validate(key, value)
+
+
 def test_srs_settings_are_start_settings_and_the_exclusion_list_depends_on_srs() -> None:
     expected = {
         "forwarding.srs.enabled": False,

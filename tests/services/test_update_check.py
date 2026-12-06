@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import threading
 
@@ -139,6 +140,9 @@ def test_without_a_manager_release_the_result_is_unknown_with_an_honest_reason()
         HttpStatusError(301),
         TimeoutError(),
         OSError("down"),
+        http.client.IncompleteRead(b"", 10),
+        http.client.RemoteDisconnected("closed"),
+        http.client.BadStatusLine("x"),
         b"not json",
         b"[]",
         b'{"tag_name": "nightly"}',
@@ -166,6 +170,24 @@ def test_a_release_page_outside_the_repository_is_dropped() -> None:
     checks = service(FakeGitHub({Subject.MANAGER: hostile, Subject.DMS: release("v17.0.0")}))
     checks.refresh()
     assert checks.result(Subject.MANAGER).release_url is None
+
+
+@pytest.mark.parametrize(
+    ("published", "shown"),
+    [
+        ("2026-12-01T10:00:00Z", "2026-12-01"),
+        ("2026-12-01", "2026-12-01"),
+        ("<script>alert(1)</script>", None),
+        ("2026-13-45T00:00:00Z", None),
+        ("2026-12-01T10:00:00Z" + "0" * 100, None),
+        (20261201, None),
+    ],
+)
+def test_the_release_date_is_a_parsed_bounded_day_or_absent(published: object, shown: str | None) -> None:
+    body = json.dumps({"tag_name": "v0.5.0", "published_at": published}).encode()
+    checks = service(FakeGitHub({Subject.MANAGER: body, Subject.DMS: release("v17.0.0")}))
+    checks.refresh()
+    assert checks.result(Subject.MANAGER).published_at == shown
 
 
 def test_an_unknown_running_version_is_unknown_even_with_a_known_release() -> None:

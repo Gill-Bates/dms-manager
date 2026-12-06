@@ -25,6 +25,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from http import HTTPStatus
 from typing import Final, Protocol
@@ -42,6 +43,7 @@ CACHE_SECONDS: Final = 24 * 3600.0
 FAILURE_RETRY_SECONDS: Final = 3600.0
 REQUEST_TIMEOUT_SECONDS: Final = 5.0
 MAX_BODY_BYTES: Final = 256 * 1024
+MAX_TIMESTAMP_LENGTH: Final = 40
 DMS_INFORMATION_ONLY: Final = "Information only: a newer DMS release does not mean an upgrade is safe for this setup."
 REASON_NO_MANAGER_RELEASE: Final = "No GitHub Release has been published for the manager yet."
 REASON_NO_DMS_RELEASE: Final = "GitHub reports no latest release for DMS."
@@ -149,6 +151,16 @@ def _parse(version: str) -> tuple[int, int, int] | None:
     return int(major), int(minor), int(patch)
 
 
+def _release_date(value: object) -> str | None:
+    """The release day as ``YYYY-MM-DD`` from a bounded ISO 8601 timestamp, else None (the view then omits it)."""
+    if not isinstance(value, str) or len(value) > MAX_TIMESTAMP_LENGTH:
+        return None
+    try:
+        return datetime.fromisoformat(value).date().isoformat()
+    except ValueError:
+        return None
+
+
 class UpdateCheckService:
     """Caches the latest-release facts of both subjects; ``run`` refreshes them in the background."""
 
@@ -247,7 +259,7 @@ class UpdateCheckService:
                 return self._unknown(subject, current, reason)
             flaky_log.failure(key, "update check %s: GitHub answered HTTP %d", subject.value, error.status)
             return self._unknown(subject, current, f"GitHub answered HTTP {error.status}.")
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, http.client.HTTPException) as error:
             flaky_log.failure(key, "update check %s failed: %s", subject.value, type(error).__name__)
             return self._unknown(subject, current, "GitHub could not be reached or answered unreadably.")
         tag = payload.get("tag_name") if isinstance(payload, dict) else None
@@ -263,7 +275,7 @@ class UpdateCheckService:
             current,
             tag.lstrip("v"),
             page if isinstance(page, str) and page.startswith(_release_page_prefix(subject)) else None,
-            published if isinstance(published, str) else None,
+            _release_date(published),
             checked_at=self._wall(),
         )
 

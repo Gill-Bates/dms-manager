@@ -125,6 +125,7 @@
     {{ ui.unsupported("Stored data", data_problem.reason, data_problem.state) }}
   </section>
   {% else %}
+  <div class="tile-grid" role="group" aria-label="Stored data">
   <section class="panel" aria-labelledby="data-metrics-title">
     <h2 id="data-metrics-title">Dashboard metrics</h2>
     <p>Stored: {{ (data.metrics_size or "unknown")|e }}{% if data.metrics_files is not none %} in {{ data.metrics_files|e }} files{% endif %}. Kept for {{ data.metrics_days|e }} days.</p>
@@ -145,6 +146,7 @@
     {% endcall %}
     <div class="button-row">{{ ui.dialog_open("data-reset-dialog", "Reset login attempts", kind="danger", data_fill_target="login_attempts", data_fill_label="login attempts") }}</div>
   </section>
+  </div>
   {% call ui.dialog("data-reset-dialog", "Reset stored data", intent="confirm", size="compact") %}
     <form hx-post="/ui/administration/data/reset" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']">
       <div class="ui-modal-body">

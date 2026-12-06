@@ -36,21 +36,27 @@ for (const viewport of VIEWPORTS) {
 
 // The scroll range is exactly what the content needs on every tab of the Anti-Spam page: no spare pixels at the end.
 for (const viewport of [{ width: 1280, height: 900 }, { width: 1280, height: 500 }, { width: 375, height: 812 }]) {
-	test(`the Anti-Spam page scrolls exactly its content at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+	test(`the Anti-Spam page scrolls exactly its content at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
 		await page.setViewportSize(viewport);
 		await page.goto("/ui/antispam");
 		await expect(page.locator('[data-chart-tile="antispam-statistics"][data-chart-ready]')).toBeVisible();
 		const tabs = page.getByRole("tab");
-		const names = await tabs.evaluateAll((items) => items.map((item) => item.textContent.trim()));
-		expect(names.length).toBeGreaterThan(1);
+		const count = await tabs.count();
+		expect(count).toBeGreaterThan(1);
 		const issues = [];
-		for (const name of names) {
-			await page.getByRole("tab", { name, exact: true }).click();
-			await expect(page.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true");
+		const measured = [];
+		for (let index = 0; index < count; index += 1) {
+			const tab = tabs.nth(index);
+			await tab.click();
+			await expect(tab).toHaveAttribute("aria-selected", "true");
 			const found = await page.evaluate(measureScrollRange);
-			issues.push(...found.map((issue) => `${name}: ${issue}`));
+			measured.push({ tab: index + 1, range: found.range, spare: found.spare });
+			issues.push(...found.issues.map((issue) => `tab ${index + 1}: ${issue}`));
 		}
+		await testInfo.attach("scroll-range", { body: JSON.stringify(measured), contentType: "application/json" });
 		expect(issues).toEqual([]);
+		// A viewport this small must scroll on some tab, otherwise the check above measured nothing.
+		if (viewport.height <= 500 || viewport.width < 400) expect(measured.some((entry) => entry.range > 0)).toBe(true);
 	});
 }
 
@@ -87,7 +93,7 @@ function measureScrollRange() {
 	if (Math.abs(spare) > 1 && owner.scrollHeight > owner.clientHeight) {
 		issues.push(`${spare.toFixed(1)} px between the last content element and the scroll end (range ${owner.scrollHeight - owner.clientHeight} px)`);
 	}
-	return issues;
+	return { issues, range: owner.scrollHeight - owner.clientHeight, spare };
 }
 
 /** The violated shell rules at one scroll position; runs in the browser. */
