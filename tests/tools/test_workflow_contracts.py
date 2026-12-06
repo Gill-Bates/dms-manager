@@ -421,6 +421,9 @@ def test_workflows_never_run_fork_code_with_the_base_repository_trust() -> None:
         assert not {"pull_request_target", "workflow_run"} & set(workflow[True]), name
         assert workflow["permissions"] == {"contents": "read"}, name
         for job, data in workflow["jobs"].items():
+            if (name, job) == ("docker-build.yml", "release"):
+                assert data["permissions"] == {"contents": "write"}, (name, job)
+                continue
             assert set(data.get("permissions", {})) <= {"pages", "id-token"}, (name, job)
             if "permissions" in data:
                 assert name == "docs-build.yml" and job == "deploy", (name, job)

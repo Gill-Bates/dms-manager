@@ -409,6 +409,11 @@ def test_an_overlong_content_length_gets_413(client: TestClient) -> None:
     assert response.status_code == HTTPStatus.CONTENT_TOO_LARGE
 
 
+def test_a_zero_padded_content_length_beyond_the_conversion_limit_is_no_server_error(client: TestClient) -> None:
+    response = client.post("/echo", content=b"", headers={"Content-Length": "0" * 5000})
+    assert response.status_code < HTTPStatus.INTERNAL_SERVER_ERROR
+
+
 def test_a_malformed_content_length_is_a_client_error(client: TestClient) -> None:
     response = client.post("/echo", content=b"x", headers={"Content-Length": "12abc"})
     assert response.status_code in {HTTPStatus.BAD_REQUEST, HTTPStatus.UNPROCESSABLE_ENTITY}

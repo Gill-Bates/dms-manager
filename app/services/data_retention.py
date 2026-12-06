@@ -130,12 +130,13 @@ class DataRetentionService:
                 aggregate = max(MIN_AGGREGATE_DAYS, days)
                 self._settings.set(KEY_METRICS_RAW_DAYS, days)
                 self._settings.set(KEY_METRICS_AGGREGATE_DAYS, aggregate)
-                if self._store is not None:
-                    self._store.set_retention(days, aggregate)
             else:
                 self._settings.set(SETTING_LOGIN_ATTEMPT_DAYS, days)
                 self._attempts.purge_before(self._clock() - timedelta(days=days))
             self._record(actor, ACTION_RETENTION, f"{target}:{days}", RESULT_SUCCESS)
+            # The store follows the committed settings (the sampler re-reads them at each maintenance).
+        if target == TARGET_METRICS and self._store is not None:
+            self._store.set_retention(days, max(MIN_AGGREGATE_DAYS, days))
 
     def reset(self, principal: Principal, target: str, *, confirmed: bool, reauth_password: str | None) -> int:
         """Delete all stored data of one target after the confirmation and the user's password; audited."""

@@ -60,6 +60,7 @@ def _service(databases: _Databases) -> IpEnrichment:
     service._in_flight = 0
     service._updater = None
     service._closed = False
+    service._resetting = False
     return service
 
 
@@ -101,3 +102,32 @@ def test_reset_deletes_both_files_and_downloads_them_again(tmp_path: Path) -> No
     assert databases.cleared
     assert databases.updaters_started == TWO_STARTS
     assert service.reset() == 0
+
+
+def test_reset_waits_for_a_running_lookup_and_lookups_during_it_get_no_data(tmp_path: Path) -> None:
+    databases = _Databases(start_fails=False)
+    databases.config = SimpleNamespace(resolved_directory=lambda: tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    original = databases.lookup
+
+    def slow_lookup(address: str) -> dict[str, object]:
+        entered.set()
+        release.wait(timeout=5)
+        return original(address)
+
+    databases.lookup = slow_lookup
+    service = _service(databases)
+    lookup = threading.Thread(target=service.lookup_many, args=(["8.8.8.8"],))
+    lookup.start()
+    assert entered.wait(timeout=5)
+    reset = threading.Thread(target=service.reset)
+    reset.start()
+    reset.join(timeout=0.3)
+    assert reset.is_alive()
+    assert not databases.closed
+    assert service.lookup_many(["8.8.4.4"])["8.8.4.4"]["country"] is None
+    release.set()
+    lookup.join(timeout=5)
+    reset.join(timeout=5)
+    assert not reset.is_alive()
+    assert databases.closed

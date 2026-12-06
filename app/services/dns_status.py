@@ -24,7 +24,7 @@ from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
 from app.services.dns_record_state import bounded
 
 SPF_POLICIES = {"-all": "Reject others (-all)", "~all": "Soft fail others (~all)", "?all": "Neutral (?all)"}
-_INCLUDE_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_INCLUDE_LABEL = r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
 _INCLUDE = re.compile(rf"{_INCLUDE_LABEL}(?:\.{_INCLUDE_LABEL})*")
 _INCLUDE_MAX_LENGTH = 253
 _SPF_MAX_LENGTH = 255
@@ -32,6 +32,7 @@ _BAD_POLICY = "Choose one of the listed SPF policies."
 _BAD_INCLUDE = "Invalid include host: {}"
 _BAD_ADDRESS = "Invalid IP address or network: {}"
 _TOO_LONG = "The SPF record is too long for one DNS string; use fewer mechanisms."
+_TOO_MANY_LOOKUPS = "The SPF record would exceed the limit of 10 DNS lookups; use fewer includes."
 
 
 logger = logging.getLogger(__name__)
@@ -213,7 +214,6 @@ class DnsWarning:
 
 _SPF_LOOKUP_LIMIT = 10
 _SPF_LOOKUP_TERM = re.compile(r"^[+\-~?]?(?:include:|exists:|redirect=|a\b|mx\b|ptr\b)", re.IGNORECASE)
-_SPF_POLICY_TERMS = {"-all": "-all", "~all": "~all", "?all": "?all"}
 
 
 def parse_spf(record: str) -> dict[str, object] | None:
@@ -230,8 +230,8 @@ def parse_spf(record: str) -> dict[str, object] | None:
             parts["includes"].append(term[len("include:") :])
         elif lowered.startswith(("ip4:", "ip6:")) and len(term) > len("ip4:"):
             parts["addresses"].append(term[len("ip4:") :])
-        elif lowered in _SPF_POLICY_TERMS:
-            parts["policy"] = _SPF_POLICY_TERMS[lowered]
+        elif lowered in SPF_POLICIES:
+            parts["policy"] = lowered
         else:
             return None
     return parts
@@ -347,4 +347,6 @@ def build_spf_record(*, use_mx: bool, includes: list[str], addresses: list[str],
     record = " ".join(terms)
     if len(record) > _SPF_MAX_LENGTH:
         raise ValueError(_TOO_LONG)
+    if spf_lookup_count(record) > _SPF_LOOKUP_LIMIT:
+        raise ValueError(_TOO_MANY_LOOKUPS)
     return record

@@ -41,6 +41,7 @@ The Compose file runs the manager with a read-only root file system, all capabil
 manager reaches DMS over an internal network without an outbound route, and no container mounts the Docker socket.
 
 DMS reads the managed directory read-only. See [First start](../first-start.md#directories-and-rights).
+The only fixed outbound request of the update check goes to `api.github.com` and carries no project data, see [About and update check](../features/about-update-check.md#outbound-request).
 The manager also mounts the host file `/etc/hostname` read-only, only to pre-fill the host name in the setup wizard.
 
 ## Key files

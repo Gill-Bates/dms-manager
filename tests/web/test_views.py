@@ -72,6 +72,7 @@ def world() -> ApiWorld:
     )
 
 
+ABOUT_SUBJECTS = len(Subject)
 PAGE_ACCEPT = {"Accept": "text/html,application/xhtml+xml"}
 EXPECTED_ENRICHED_ADDRESSES = 3
 EXPECTED_GEOIP_DATABASES = 2
@@ -1070,7 +1071,7 @@ def _about_with(world: ApiWorld, answers: dict[Subject, bytes | Exception], *, r
 
 def test_about_shows_analyzing_while_the_update_check_has_not_run_and_polls(world: ApiWorld) -> None:
     html = _about_with(world, {}, refresh=False)
-    assert html.count("ui-status-analyzing") == 2
+    assert html.count("ui-status-analyzing") == ABOUT_SUBJECTS
     assert "Up to date" not in html and ">Correct<" not in html
     assert 'hx-get="/ui/about?pending=1"' in html and "data-pending-refresh" in html
     assert 'rel="noopener noreferrer"' in html
@@ -1081,7 +1082,7 @@ def test_about_is_unknown_after_the_bounded_refreshes_and_never_up_to_date(world
     html = Browser(world).get(f"/ui/about?pending={REFRESH_LIMIT}").text
     assert REASON_REFRESH_EXHAUSTED in html
     assert "ui-status-analyzing" not in html and "data-pending-refresh" not in html
-    assert html.count("<span>Unknown</span>") >= 2
+    assert html.count("<span>Unknown</span>") >= ABOUT_SUBJECTS
 
 
 def test_about_without_a_release_is_unknown_with_the_reason_and_dms_stays_information_only(world: ApiWorld) -> None:

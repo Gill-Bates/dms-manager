@@ -92,9 +92,18 @@ def test_spf_builder_rejects_an_include_host_with_a_bad_label(host: str) -> None
         build_spf_record(use_mx=False, includes=[host], addresses=[], policy="~all")
 
 
-@pytest.mark.parametrize("host", ["spf.mail.example.org", "xn--bcher-kva.example", "a-b.example.org"])
+@pytest.mark.parametrize(
+    "host", ["spf.mail.example.org", "xn--bcher-kva.example", "a-b.example.org", "_spf.example.org"]
+)
 def test_spf_builder_accepts_valid_include_hosts(host: str) -> None:
     assert f"include:{host}" in build_spf_record(use_mx=False, includes=[host], addresses=[], policy="~all")
+
+
+def test_spf_builder_refuses_more_than_ten_dns_lookups() -> None:
+    includes = [f"s{index}.example.org" for index in range(11)]
+    with pytest.raises(ValueError, match="10 DNS lookups"):
+        build_spf_record(use_mx=False, includes=includes, addresses=[], policy="~all")
+    assert build_spf_record(use_mx=False, includes=includes[:10], addresses=[], policy="~all")
 
 
 HOST = "mail.example.org"

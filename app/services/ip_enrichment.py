@@ -48,6 +48,7 @@ class IpEnrichment:
         self._in_flight = 0
         self._updater = None
         self._closed = False
+        self._resetting = False
 
     def lookup_many(self, candidates: Iterable[str]) -> dict[str, dict[str, str | int | bool | None]]:
         """Return country and ASN fields for at most 100 valid address literals.
@@ -75,7 +76,7 @@ class IpEnrichment:
         if not addresses:
             return {}
         with self._lock:
-            open_ = not self._closed
+            open_ = not self._closed and not self._resetting
             if open_:
                 self._in_flight += 1
         try:
@@ -110,21 +111,28 @@ class IpEnrichment:
     def reset(self) -> int:
         """Delete both database files and download them again in the background; returns how many files went."""
         with self._lock:
-            if self._closed:
+            if self._closed or self._resetting:
                 return 0
+            # New lookups answer "no data" until the files are gone; running ones finish first.
+            self._resetting = True
+            self._idle.wait_for(lambda: self._in_flight == 0)
             updater, self._updater = self._updater, None
-        if updater is not None:
-            updater.stop()
-        removed = 0
-        directory = self._databases.config.resolved_directory()
-        for name in DATABASE_FILES:
-            try:
-                (directory / name).unlink()
-            except FileNotFoundError:
-                continue
-            removed += 1
-        self._databases.close()
-        self._databases.clear_caches()
+        try:
+            if updater is not None:
+                updater.stop()
+            removed = 0
+            directory = self._databases.config.resolved_directory()
+            for name in DATABASE_FILES:
+                try:
+                    (directory / name).unlink()
+                except FileNotFoundError:
+                    continue
+                removed += 1
+            self._databases.close()
+            self._databases.clear_caches()
+        finally:
+            with self._lock:
+                self._resetting = False
         self.start()
         return removed
 
