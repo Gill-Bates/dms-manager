@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends
 
 from app.api.v1.deps import ActorDep, ServicesDep, mark_simulated
 from app.api.v1.models import DigestBody, KeepDriftBody, RestoreBody
+from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
 from app.services.drift import (
     BaselinePreview,
     Deviation,
@@ -20,7 +21,6 @@ from app.services.drift import (
     StateView,
     TakeoverResult,
 )
-from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
 from app.services.staging import PERMISSION_VIEW
 
 router = APIRouter(prefix="/drift", tags=["drift"], dependencies=[Depends(mark_simulated)])

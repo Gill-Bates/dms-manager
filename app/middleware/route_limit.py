@@ -67,13 +67,6 @@ def parse_limit(spec: str) -> RateRule:
     return RateRule(int(match.group(1)), float(_UNITS[match.group(2)]))
 
 
-def _log_failure(clock: Callable[[], float]) -> None:
-    now = clock()
-    if now - _ERROR_LOG[0] >= ERROR_LOG_INTERVAL_SECONDS:
-        _ERROR_LOG[0] = now
-        LOG.error("route rate limiter failed; answering 429")
-
-
 def rate_limit(spec: str, *, clock: Callable[[], float] = time.monotonic) -> Callable[[Request], Awaitable[None]]:
     """A dependency that admits `spec` requests per client bucket and window, else raises RouteRateLimitedError."""
     rule = parse_limit(spec)
@@ -94,7 +87,10 @@ def rate_limit(spec: str, *, clock: Callable[[], float] = time.monotonic) -> Cal
         except CapacityExhaustedError as error:
             raise RouteRateLimitedError(math.ceil(error.retry_after), spec) from None
         except Exception:
-            _log_failure(clock)
+            now = clock()
+            if now - _ERROR_LOG[0] >= ERROR_LOG_INTERVAL_SECONDS:
+                _ERROR_LOG[0] = now
+                LOG.exception("route rate limiter failed; answering 429")
             raise RouteRateLimitedError(1, spec) from None
         if wait is not None:
             raise RouteRateLimitedError(math.ceil(wait), spec)

@@ -136,7 +136,10 @@ def conflicts(change_set_id: int, services: ServicesDep, actor: ActorDep) -> lis
 
 
 @router.post(
-    "/change-sets/{change_set_id}/rebase", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))], summary="Rebase onto the latest revision")
+    "/change-sets/{change_set_id}/rebase",
+    dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))],
+    summary="Rebase onto the latest revision",
+)
 def rebase(change_set_id: int, services: ServicesDep, actor: ActorDep) -> ChangeSetView:
     """Move the Change_Set to the latest Desired_State revision after the conflict was resolved."""
     return public.change_set(services.staging.registry, services.staging.rebase_change_set(actor, change_set_id))

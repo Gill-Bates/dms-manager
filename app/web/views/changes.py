@@ -20,11 +20,12 @@ from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Depends, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.apply.deployment_export import DeploymentExportError
 from app.apply.model import ApplyConfirmation, ApplyError, ApplyOutcome, ExecutionPlan, Finding, ReviewPackage
+from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
 from app.services.drift import TRIGGER_VIEW, DriftError, DriftItem
 from app.services.onboarding_activation import ActivationError
 from app.services.ports import PermissionDeniedError
@@ -571,7 +572,7 @@ def prepare(change_set_id: int, ctx: Ctx) -> HTMLResponse:
     return _review(ctx, change_set_id, notice, package)
 
 
-@router.post("/changes/{change_set_id}/confirm")
+@router.post("/changes/{change_set_id}/confirm", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def confirm(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
     result: dict[str, Any] = {}
 
@@ -633,7 +634,7 @@ def discard_items(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLRespo
     return _body(ctx, notice)
 
 
-@router.post("/changes/{change_set_id}/rebase")
+@router.post("/changes/{change_set_id}/rebase", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def rebase(change_set_id: int, ctx: Ctx) -> HTMLResponse:
     def work() -> str:
         _own_open_set(ctx, change_set_id, conflicted=True)
@@ -679,7 +680,7 @@ def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
 # Verification of a finished apply; neither route executes an operation again
 
 
-@router.post("/changes/{change_set_id}/verify-external")
+@router.post("/changes/{change_set_id}/verify-external", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def verify_external(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
     result: dict[str, ApplyOutcome] = {}
 
@@ -695,7 +696,7 @@ def verify_external(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLRes
     return _body(ctx, notice)
 
 
-@router.post("/changes/{change_set_id}/reverify")
+@router.post("/changes/{change_set_id}/reverify", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def reverify(change_set_id: int, ctx: Ctx) -> HTMLResponse:
     """Compare the mail server with the finished apply again; the engine repeats the verify phase only."""
     result: dict[str, bool] = {}
@@ -727,7 +728,7 @@ def starting_point(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _body_checked(ctx, notice)
 
 
-@router.post("/changes/deviations/adopt")
+@router.post("/changes/deviations/adopt", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def deviations_adopt(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         result = ctx.services.drift.adopt_actual_state(ctx.actor, first(values, "digest"))
@@ -737,7 +738,7 @@ def deviations_adopt(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _body_checked(ctx, notice)
 
 
-@router.post("/changes/deviations/keep")
+@router.post("/changes/deviations/keep", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def deviations_keep(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         key, reason = first(values, "key"), first(values, "reason")
@@ -751,7 +752,7 @@ def deviations_keep(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _body_checked(ctx, notice)
 
 
-@router.post("/changes/deviations/restore")
+@router.post("/changes/deviations/restore", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def deviations_restore(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Stage the saved values into the own cart; nothing is replaced before review and confirmation."""
 

@@ -487,6 +487,84 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         group="spam",
     ),
     SettingDefinition(
+        key="spam.move_to_junk.enabled",
+        type=SettingType.BOOLEAN,
+        description="Deliver mail the spam filter marks as spam into the Junk folder instead of the inbox.",
+        default=True,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="spam",
+    ),
+    SettingDefinition(
+        key="spam.check_authenticated.enabled",
+        type=SettingType.BOOLEAN,
+        description=(
+            "Also run the spam filter on mail from authenticated senders. Off by default: it can mark mail from your "
+            "own users as spam."
+        ),
+        default=False,
+        dependencies=[
+            _requires_rspamd("spam.check_authenticated.enabled", "checking authenticated senders is a function of Rspamd")
+        ],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="spam",
+    ),
+    SettingDefinition(
+        key="security.sender_spoof_protection.enabled",
+        type=SettingType.BOOLEAN,
+        description=(
+            "Reject mail from an authenticated user whose sender address is not one of the user's own addresses or "
+            "aliases. DMS documents a limitation for plus addresses (address extensions) while it is on. Not yet "
+            "verified against the mail server: gate check SS-11 has not run."
+        ),
+        default=False,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="security",
+    ),
+    SettingDefinition(
+        key="tls.level",
+        type=SettingType.ENUM,
+        description=(
+            "Cipher profile of the mail server's TLS: modern is the stricter one, intermediate accepts a wider set of "
+            "ciphers for older clients. Not yet verified against the mail server: gate check SS-11 has not run."
+        ),
+        default="modern",
+        allowed_values=["modern", "intermediate"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="security",
+    ),
+    SettingDefinition(
+        key="smtp.dnsbl.enabled",
+        type=SettingType.BOOLEAN,
+        description="Check connecting servers against DNS block lists and reject listed ones.",
+        default=False,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="delivery",
+    ),
+    SettingDefinition(
+        key="smtp.postscreen.action",
+        type=SettingType.ENUM,
+        description=(
+            "What the SMTP pre-screen does with a client that fails its tests: enforce rejects the mail, drop ends the "
+            "connection at once, ignore only logs the failure and lets the mail through."
+        ),
+        default="enforce",
+        allowed_values=["enforce", "drop", "ignore"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="delivery",
+    ),
+    SettingDefinition(
         key=KEY_MESSAGE_SIZE_LIMIT,
         type=SettingType.INTEGER,
         description=(

@@ -48,6 +48,9 @@ _SHELL_SAFE = re.compile(r"[\x21-\x26\x28-\x7e]{1,256}")
 # Layer 4: DMS evaluates size limits in bash arithmetic (a leading 0 is octal) and compares switches with -eq.
 _SIZE_LIMIT_CHARSET = re.compile(r"0|[1-9][0-9]{0,18}")
 _SWITCH_CHARSET = re.compile(r"[01]")
+# Layer 4 for the enum variables: exactly the DMS values, so no other text reaches a value file.
+_TLS_LEVEL_CHARSET = re.compile(r"modern|intermediate")
+_POSTSCREEN_ACTION_CHARSET = re.compile(r"enforce|drop|ignore")
 _OBSERVATION_EHLO_SIZE = "ehlo_size"
 
 
@@ -87,6 +90,14 @@ def _decode_switch(text: str) -> SettingScalar:
         message = "a switch start value is 0 or 1"
         raise StartValueError(message)
     return text == "1"
+
+
+def _encode_text(value: SettingScalar) -> str:
+    return str(value)
+
+
+def _decode_text(text: str) -> SettingScalar:
+    return text
 
 
 @cache
@@ -167,6 +178,35 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
         ),
         StartVariable(
             "spam.learning.auto.enabled", "RSPAMD_LEARN", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
+        ),
+        StartVariable(
+            "spam.move_to_junk.enabled", "MOVE_SPAM_TO_JUNK", _encode_switch, _decode_switch, _SWITCH_CHARSET, "1"
+        ),
+        StartVariable(
+            "spam.check_authenticated.enabled",
+            "RSPAMD_CHECK_AUTHENTICATED",
+            _encode_switch,
+            _decode_switch,
+            _SWITCH_CHARSET,
+            "0",
+        ),
+        StartVariable(
+            "security.sender_spoof_protection.enabled",
+            "SPOOF_PROTECTION",
+            _encode_switch,
+            _decode_switch,
+            _SWITCH_CHARSET,
+            "0",
+        ),
+        StartVariable("tls.level", "TLS_LEVEL", _encode_text, _decode_text, _TLS_LEVEL_CHARSET, "modern"),
+        StartVariable("smtp.dnsbl.enabled", "ENABLE_DNSBL", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
+        StartVariable(
+            "smtp.postscreen.action",
+            "POSTSCREEN_ACTION",
+            _encode_text,
+            _decode_text,
+            _POSTSCREEN_ACTION_CHARSET,
+            "enforce",
         ),
     )
 }

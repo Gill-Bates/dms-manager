@@ -12,12 +12,13 @@ import json
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Depends, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import ValidationError
 
 from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.auth.service import AuthError
+from app.middleware.route_limit import RATE_LIMIT_OUTBOUND, rate_limit
 from app.services.onboarding import (
     IdentityInput,
     OnboardingError,
@@ -460,7 +461,7 @@ def activation_retry(ctx: Ctx) -> JSONResponse:
     return answer
 
 
-@router.post("/setup/activation/postmaster-login")
+@router.post("/setup/activation/postmaster-login", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
 def postmaster_login(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """A fresh login check with the postmaster password typed again; the password goes nowhere else."""
     service = ctx.services.activation

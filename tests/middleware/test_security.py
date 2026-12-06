@@ -13,10 +13,15 @@ from collections.abc import Iterator
 from http import HTTPStatus
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from app.api.csp_report import MAX_REPORT_BYTES
+from app.api.v1 import changes as changes_api
+from app.api.v1 import drift as drift_api
+from app.api.v1 import errors
+from app.api.v1 import system as system_api
 from app.auth.cookies import SESSION_COOKIE
 from app.main import ALLOWED_ORIGINS_ENV, MAX_BODY_ENV, TRUSTED_PROXIES_ENV, create_app
 from app.middleware import rate_limit
@@ -29,8 +34,15 @@ from app.middleware.rate_limit import (
     group_of,
     rules_from_environment,
 )
+from app.middleware.route_limit import SPEC_ATTRIBUTE
+from app.middleware.route_limit import rate_limit as route_rate_limit
 from app.middleware.security_headers import enforced_policy, report_only_policy
 from app.startup import StartupError
+from app.web.views import changes as changes_view
+from app.web.views import domains as domains_view
+from app.web.views import ip_enrichment as ip_enrichment_view
+from app.web.views import onboarding as onboarding_view
+from app.web.views import system as system_view
 
 KEY = "k8Qz3vN7xW1bT5mY9pL2cD6hJ4sR0aFe"
 ORIGIN = "http://testserver"
@@ -679,3 +691,175 @@ def test_a_reported_url_is_logged_without_credentials_query_or_fragment(
     assert f"blocked={logged} document={logged}" in text
     for secret in ("user", "pw", "q1", "frag"):
         assert secret not in text
+
+
+# Route budgets (rate_limit dependency)
+def limited_app(spec: str = "2/minute") -> FastAPI:
+    app = build()
+    errors.install(app)
+    app.add_api_route(
+        "/ui/budgeted", lambda: {"ok": True}, methods=["POST"], dependencies=[Depends(route_rate_limit(spec))]
+    )
+    app.add_api_route(
+        "/ui/other", lambda: {"ok": True}, methods=["POST"], dependencies=[Depends(route_rate_limit(spec))]
+    )
+    return app
+
+
+def test_a_route_budget_answers_429_in_the_api_error_format_with_retry_after() -> None:
+    with TestClient(limited_app()) as client:
+        assert [client.post("/ui/budgeted").status_code for _ in range(2)] == [HTTPStatus.OK] * 2
+        limited = client.post("/ui/budgeted")
+    assert limited.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    body = limited.json()
+    assert body["code"] == "rate_limited"
+    assert set(body) == {"code", "message", "correlation_id"}
+    assert limited.headers["x-correlation-id"] == body["correlation_id"]
+    assert 1 <= int(limited.headers["retry-after"]) <= RATE_WINDOW
+
+
+def test_a_route_budget_counts_per_route_and_per_client_bucket() -> None:
+    app = limited_app()
+    with (
+        TestClient(app, client=("203.0.113.1", 1000)) as first,
+        TestClient(app, client=("203.0.113.2", 1000)) as second,
+        TestClient(app, client=("2001:db8:1:2::1", 1000)) as v6_one,
+        TestClient(app, client=("2001:db8:1:2:ffff::9", 1000)) as v6_other,
+    ):
+        assert [first.post("/ui/budgeted").status_code for _ in range(3)][-1] == HTTPStatus.TOO_MANY_REQUESTS
+        assert first.post("/ui/other").status_code == HTTPStatus.OK  # another route owns its window
+        assert second.post("/ui/budgeted").status_code == HTTPStatus.OK  # another client bucket
+        assert [v6_one.post("/ui/budgeted").status_code for _ in range(2)] == [HTTPStatus.OK] * 2
+        assert v6_other.post("/ui/budgeted").status_code == HTTPStatus.TOO_MANY_REQUESTS  # same /64
+
+
+def test_a_route_budget_starts_empty_in_a_new_application() -> None:
+    for _ in range(2):
+        with TestClient(limited_app("1/minute")) as client:
+            assert client.post("/ui/budgeted").status_code == HTTPStatus.OK
+
+
+def test_the_route_budget_window_slides() -> None:
+    ticker = Ticker()
+    app = build()
+    errors.install(app)
+
+    def slide() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.add_api_route(
+        "/ui/slide", slide, methods=["POST"], dependencies=[Depends(route_rate_limit("1/minute", clock=ticker))]
+    )
+    with TestClient(app) as client:
+        assert client.post("/ui/slide").status_code == HTTPStatus.OK
+        assert client.post("/ui/slide").status_code == HTTPStatus.TOO_MANY_REQUESTS
+        ticker.now += RATE_WINDOW + 1
+        assert client.post("/ui/slide").status_code == HTTPStatus.OK
+
+
+def test_a_full_route_table_refuses_a_new_client_and_keeps_live_counters(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rate_limit, "MAX_TRACKED_KEYS", 1)
+    app = limited_app("1/minute")
+    with TestClient(app, client=("203.0.113.1", 1000)) as first, TestClient(app, client=("203.0.113.2", 1000)) as new:
+        assert first.post("/ui/budgeted").status_code == HTTPStatus.OK
+        refused = new.post("/ui/budgeted")
+        assert refused.status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert 1 <= int(refused.headers["retry-after"]) <= RATE_WINDOW
+        assert first.post("/ui/budgeted").status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+
+def test_an_invalid_route_budget_fails_at_registration() -> None:
+    for spec in ("0/minute", "5/min", "5 /minute", "05/minute", ""):
+        with pytest.raises(ValueError, match="invalid rate limit"):
+            route_rate_limit(spec)
+
+
+API_BUDGETS = {
+    (system_api, "POST", "/backups/restore"): "3/minute",
+    (system_api, "POST", "/import/dms-objects"): "3/minute",
+    (system_api, "POST", "/import/management-data"): "3/minute",
+    (system_api, "POST", "/backups"): "10/minute",
+    (system_api, "GET", "/export"): "10/minute",
+    (system_api, "POST", "/diagnostics/dns"): "10/minute",
+    (system_api, "POST", "/diagnostics/tls"): "10/minute",
+    (system_api, "POST", "/compatibility/detect"): "10/minute",
+    (changes_api, "POST", "/change-sets/{change_set_id}/apply"): "10/minute",
+    (changes_api, "POST", "/change-sets/{change_set_id}/rebase"): "10/minute",
+    (drift_api, "POST", "/drift/adopt"): "10/minute",
+    (drift_api, "POST", "/drift/keep"): "10/minute",
+    (drift_api, "POST", "/drift/restore"): "10/minute",
+    (system_view, "POST", "/system/backup/restore"): "3/minute",
+    (system_view, "POST", "/system/backup"): "10/minute",
+    (domains_view, "POST", "/domains/dkim-generate"): "5/minute",
+    (onboarding_view, "POST", "/setup/activation/postmaster-login"): "5/minute",
+    (domains_view, "POST", "/domains/dns-refresh"): "10/minute",
+    (domains_view, "POST", "/domains/dkim-recheck"): "10/minute",
+    (domains_view, "POST", "/domains/spf-recheck"): "10/minute",
+    (domains_view, "POST", "/domains/spf-build"): "10/minute",
+    (changes_view, "POST", "/changes/{change_set_id}/confirm"): "10/minute",
+    (changes_view, "POST", "/changes/{change_set_id}/rebase"): "10/minute",
+    (changes_view, "POST", "/changes/{change_set_id}/reverify"): "10/minute",
+    (changes_view, "POST", "/changes/{change_set_id}/verify-external"): "10/minute",
+    (changes_view, "POST", "/changes/deviations/adopt"): "10/minute",
+    (changes_view, "POST", "/changes/deviations/keep"): "10/minute",
+    (changes_view, "POST", "/changes/deviations/restore"): "10/minute",
+    (ip_enrichment_view, "POST", "/ip-enrichment"): "60/minute",
+}
+MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def route_budgets() -> dict[tuple[object, str, str], str | None]:
+    found: dict[tuple[object, str, str], str | None] = {}
+    for module in {key[0] for key in API_BUDGETS}:
+        for route in module.router.routes:
+            if not isinstance(route, APIRoute):
+                continue
+            specs = [getattr(dep.dependency, SPEC_ATTRIBUTE, None) for dep in route.dependencies]
+            spec = next((item for item in specs if item), None)
+            for method in route.methods:
+                found[module, method, route.path] = spec
+    return found
+
+
+def test_every_listed_route_carries_its_budget() -> None:
+    found = route_budgets()
+    for key, spec in API_BUDGETS.items():
+        assert found.get(key) == spec, key
+
+
+def test_a_mutating_route_in_a_budgeted_module_needs_a_budget_or_an_exemption() -> None:
+    unbudgeted = {
+        (module.__name__, method, path)
+        for (module, method, path), spec in route_budgets().items()
+        if spec is None and method in MUTATING and (module, method, path) not in API_BUDGETS
+    }
+    assert unbudgeted == UNBUDGETED_MUTATING_ROUTES
+
+
+UNBUDGETED_MUTATING_ROUTES = {
+    ("app.api.v1.changes", "POST", "/change-sets"),
+    ("app.api.v1.changes", "POST", "/change-sets/{change_set_id}/changes"),
+    ("app.api.v1.changes", "POST", "/change-sets/{change_set_id}/passwords"),
+    ("app.api.v1.changes", "PUT", "/change-sets/{change_set_id}/changes/{item_id}"),
+    ("app.api.v1.changes", "DELETE", "/change-sets/{change_set_id}/changes/{item_id}"),
+    ("app.api.v1.changes", "DELETE", "/change-sets/{change_set_id}"),
+    ("app.api.v1.changes", "POST", "/change-sets/{change_set_id}/review"),
+    ("app.api.v1.changes", "POST", "/change-sets/{change_set_id}/external-apply/verify"),
+    ("app.api.v1.drift", "POST", "/drift/initialize"),
+    ("app.web.views.changes", "POST", "/changes/{change_set_id}/prepare"),
+    ("app.web.views.changes", "POST", "/changes/{change_set_id}/discard"),
+    ("app.web.views.changes", "POST", "/changes/{change_set_id}/discard-items"),
+    ("app.web.views.changes", "POST", "/changes/{change_set_id}/split"),
+    ("app.web.views.changes", "POST", "/changes/starting-point"),
+    ("app.web.views.domains", "POST", "/domains/add"),
+    ("app.web.views.domains", "POST", "/domains/remove"),
+    ("app.web.views.onboarding", "POST", "/setup/identity"),
+    ("app.web.views.onboarding", "POST", "/setup/tls"),
+    ("app.web.views.onboarding", "POST", "/setup/profile"),
+    ("app.web.views.onboarding", "POST", "/setup/recovery/export"),
+    ("app.web.views.onboarding", "POST", "/setup/recovery/confirm"),
+    ("app.web.views.onboarding", "POST", "/setup/activate"),
+    ("app.web.views.onboarding", "POST", "/setup/activation/retry"),
+    ("app.web.views.onboarding", "POST", "/setup/cancel"),
+    ("app.web.views.onboarding", "POST", "/setup/take-over"),
+}

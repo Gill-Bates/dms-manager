@@ -34,9 +34,9 @@ test("a session of the worker's server is rejected by the engine server and the 
 	void browserName;
 	// The controls: each session is accepted by its own server, so a rejection below is not a general failure.
 	expect(await landing(newContext, baseURL, ownServer.session)).toBe("/ui/dashboard");
-	expect(await landing(newContext, engine, adminState(browserName))).toBe("/ui/dashboard");
+	expect(await landing(newContext, engine, ownServer.session)).toBe("/ui/dashboard");
 	expect(await landing(newContext, engine, ownServer.session)).toBe("/ui/login");
-	expect(await landing(newContext, baseURL, adminState(browserName))).toBe("/ui/login");
+	expect(await landing(newContext, baseURL, ownServer.session)).toBe("/ui/login");
 });
 test("a worker's server listens on ports of its own", async ({ ownServer }) => {
 	const taken = BROWSERS.flatMap((engine) => [serverOf(engine).port, serverOf(engine).controlPort]);
@@ -47,7 +47,7 @@ test("a worker's server listens on ports of its own", async ({ ownServer }) => {
 test("parallel workers listen on different server and control ports", async ({ ownServer }, testInfo) => {
 	const dir = `${RESULTS_DIR}/worker-ports`;
 	await mkdir(dir, { recursive: true });
-	await writeFile(`${dir}/${testInfo.parallelIndex}.json`, JSON.stringify({ port: 1, controlPort: 2 }));
+	await writeFile(`${dir}/${testInfo.parallelIndex}.json`, JSON.stringify({ port: ownServer.port, controlPort: ownServer.controlPort }));
 	const records = await Promise.all((await readdir(dir)).map(async (name) => JSON.parse(await readFile(`${dir}/${name}`, "utf8"))));
 	const ports = records.flatMap((record) => [record.port, record.controlPort]);
 	expect(new Set(ports).size).toBe(ports.length);

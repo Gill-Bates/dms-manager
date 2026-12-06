@@ -10,12 +10,13 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import HTMLResponse
 
 from app.adapters.contract import ServiceObservation
 from app.api.v1.deps import get_mail_server
 from app.container import APP_VERSION
+from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, rate_limit
 from app.services.dms_backup import coverage as backup_coverage
 from app.services.read_state import REFRESH_LIMIT, exhausted
 from app.services.staging import CONFLICT_OVERLAP
@@ -94,7 +95,7 @@ def show_services(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT
     return page(ctx, SERVICES_BODY, title="System → Services", active="services", **_services_context(ctx, pending))
 
 
-@router.post("/system/backup")
+@router.post("/system/backup", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def create_backup(ctx: Ctx) -> HTMLResponse:
     """The encrypted, verified Management_Backup; it holds no DMS data."""
 
@@ -106,7 +107,7 @@ def create_backup(ctx: Ctx) -> HTMLResponse:
     return fragment(ctx, BODY, notice, toast=as_toast(notice), **_context(ctx))
 
 
-@router.post("/system/backup/restore")
+@router.post("/system/backup/restore", dependencies=[Depends(rate_limit(RATE_LIMIT_CRITICAL))])
 def restore_backup(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Restores the named Management_Backup after the explicit confirmation; a safety backup is taken first."""
     file = first(values, "file")
