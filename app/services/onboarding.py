@@ -120,8 +120,12 @@ class IdentityInput(BaseModel):
 
     hostname: str
     mail_domain: str
-    postmaster_address: str
     postmaster_password: SecretStr
+
+    @property
+    def postmaster_address(self) -> str:
+        """Never entered: the postmaster address is always postmaster@<mail domain>."""
+        return f"{POSTMASTER_LOCAL}@{self.mail_domain}"
 
 
 @dataclass(frozen=True)
@@ -197,11 +201,6 @@ def validate_identity(data: IdentityInput) -> dict[str, str]:
         if reason:
             problems[field] = reason
     address = data.postmaster_address
-    expected = f"{POSTMASTER_LOCAL}@{data.mail_domain}"
-    if address != expected:
-        problems["postmaster_address"] = f"the postmaster address must be {expected}"
-    elif "mail_domain" in problems:
-        problems["postmaster_address"] = "the postmaster domain is not a real mail domain"
     password = data.postmaster_password.get_secret_value()
     reason = _password_problem(password, address)
     if reason:

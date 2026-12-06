@@ -81,9 +81,9 @@ The page *Setup* is a guided page. It is offered only while no DMS configuration
 confirmed. On an existing installation it does not appear. Only one administrator works on the setup at a time;
 another one can take it over after the 30-minute lease ran out, or at once with their password.
 
-1. Identity: FQDN of the mail server, first mail domain, postmaster address (`postmaster@<domain>`) and the
-   postmaster password. Placeholder names such as `example.com` or `localhost` are rejected. These values are
-   entered here and nowhere else. The password is stored only as a hash. The host name field is pre-filled from
+1. Identity: FQDN of the mail server, first mail domain and the postmaster password. The postmaster address is
+   fixed as `postmaster@<domain>`, shown read-only and never entered. Placeholder names such as `example.com` or
+   `localhost` are rejected. These values are entered here and nowhere else. The password is stored only as a hash. The host name field is pre-filled from
    `/etc/hostname` of the server (mounted read-only into the manager) when that file holds a valid fully qualified
    name; a short name or an unreadable file gives no suggestion. You can change or clear the value; what you submit
    is what is stored.

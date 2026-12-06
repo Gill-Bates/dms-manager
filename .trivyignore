@@ -1,0 +1,19 @@
+# Debian 13.8 base image findings without a fixed package version. Re-check at expiry and remove each entry once Debian ships a fix.
+# The container runs as UID 10001 and uses no mount helper, nsenter, systemd-homed or tar processing.
+# util-linux (also bsdutils, login, mount and the libblkid/libmount/libsmartcols/libuuid/liblastlog2 packages)
+CVE-2026-76642 exp:2027-03-06
+CVE-2026-78408 exp:2027-03-06
+CVE-2026-78409 exp:2027-03-06
+CVE-2026-78410 exp:2027-03-06
+# libacl1
+CVE-2026-54369 exp:2027-03-06
+# ncurses
+CVE-2025-69720 exp:2027-03-06
+# libsqlite3-0 (needed by the Python sqlite3 module)
+CVE-2026-119373 exp:2027-03-06
+CVE-2026-119374 exp:2027-03-06
+CVE-2026-119379 exp:2027-03-06
+# libsystemd0 and libudev1
+CVE-2026-16742 exp:2027-03-06
+# perl-base
+CVE-2026-9538 exp:2027-03-06

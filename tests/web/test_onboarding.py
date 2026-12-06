@@ -52,7 +52,6 @@ def identity_fields(**changes: str) -> dict[str, str]:
     fields = {
         "hostname": HOST,
         "mail_domain": DOMAIN,
-        "postmaster_address": POSTMASTER,
         "postmaster_password": POSTMASTER_CREDENTIAL,
     }
     return {**fields, **changes}
@@ -107,9 +106,11 @@ def test_an_existing_installation_gets_no_wizard(state: str) -> None:
 
 def test_the_first_step_is_a_labelled_form_with_a_progress_list(world: ApiWorld) -> None:
     page = Browser(world).get(SETUP).text
-    for name in ("hostname", "mail_domain", "postmaster_address", "postmaster_password"):
+    for name in ("hostname", "mail_domain", "postmaster_password"):
         assert f'name="{name}"' in page
         assert f'for="identity-{name}"' in page
+    assert 'name="postmaster_address"' not in page
+    assert "Postmaster address (fixed)" in page
     assert 'aria-current="step"' in page
     assert "Step 1 of 6" in page
     assert 'type="password"' in page
@@ -191,6 +192,19 @@ def test_a_valid_identity_leads_to_the_tls_step_with_the_untrusted_warning(world
         assert f'value="{mode}"' in answer.text
     assert "local test" in answer.text.lower()
     assert POSTMASTER_CREDENTIAL not in answer.text
+
+
+def test_a_posted_postmaster_address_is_ignored_and_the_derived_one_is_stored(world: ApiWorld) -> None:
+    browser = Browser(world)
+    fields = identity_fields(postmaster_address="admin@other-domain.de")
+    assert browser.post(f"{SETUP}/identity", **fields).status_code == HTTPStatus.OK
+    browser.post(f"{SETUP}/tls", mode="self_signed")
+    browser.post(f"{SETUP}/profile")
+    browser.post(f"{SETUP}/recovery/export")
+    browser.post(f"{SETUP}/recovery/confirm")
+    page = browser.get(SETUP).text
+    assert POSTMASTER in page
+    assert "other-domain.de" not in page
 
 
 def test_self_signed_tls_continues_without_an_acknowledgement_and_the_step_shows_the_warning(world: ApiWorld) -> None:

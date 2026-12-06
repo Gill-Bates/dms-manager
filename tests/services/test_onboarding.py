@@ -64,7 +64,6 @@ def identity(**changes: object) -> IdentityInput:
     values: dict[str, object] = {
         "hostname": HOSTNAME,
         "mail_domain": DOMAIN,
-        "postmaster_address": POSTMASTER,
         "postmaster_password": POSTMASTER_CREDENTIAL,
     }
     values.update(changes)
@@ -361,14 +360,8 @@ def test_only_the_owner_may_cancel(rig: Rig) -> None:
         ({"mail_domain": "example.org"}, "mail_domain"),
         ({"mail_domain": "acme-corp"}, "mail_domain"),
         ({"mail_domain": "user@acme-corp.de"}, "mail_domain"),
+        ({"mail_domain": "acme-corp.de\nBcc: x@evil.de"}, "mail_domain"),
         ({"mail_domain": "acme-corp.test"}, "mail_domain"),
-        ({"postmaster_address": ""}, "postmaster_address"),
-        ({"postmaster_address": "postmaster"}, "postmaster_address"),
-        ({"postmaster_address": "admin@acme-corp.de"}, "postmaster_address"),
-        ({"postmaster_address": "postmaster@other-domain.de"}, "postmaster_address"),
-        ({"postmaster_address": "postmaster@example.com"}, "postmaster_address"),
-        ({"postmaster_address": "Postmaster@acme-corp.de"}, "postmaster_address"),
-        ({"postmaster_address": "postmaster@acme-corp.de\nBcc: x@evil.de"}, "postmaster_address"),
         ({"postmaster_password": ""}, "postmaster_password"),
         ({"postmaster_password": "short1A"}, "postmaster_password"),
         ({"postmaster_password": "alllowercasepassword"}, "postmaster_password"),
@@ -411,19 +404,23 @@ def test_unknown_fields_are_refused() -> None:
         IdentityInput(
             hostname=HOSTNAME,
             mail_domain=DOMAIN,
-            postmaster_address=POSTMASTER,
             postmaster_password=POSTMASTER_CREDENTIAL,
             DMS_HOSTNAME="x",  # type: ignore[call-arg]
         )
+
+
+def test_a_submitted_postmaster_address_is_refused_as_input() -> None:
+    with pytest.raises(ValueError, match="extra"):
+        identity(postmaster_address="admin@acme-corp.de")
 
 
 def test_the_input_fields_use_logical_keys_only() -> None:
     assert set(IdentityInput.model_fields) == {
         "hostname",
         "mail_domain",
-        "postmaster_address",
         "postmaster_password",
     }
+    assert identity(mail_domain=DOMAIN).postmaster_address == POSTMASTER
 
 
 def test_the_password_is_hidden_in_the_representation() -> None:

@@ -107,7 +107,7 @@ _ERROR_TEXT = {
     ActivationErrorCode.VALIDATION_FAILED: (
         "The wizard values do not form a valid mail server configuration",
         "wizard values",
-        "Go back to the identity step and correct the hostname, domain and postmaster address.",
+        "Go back to the identity step and correct the hostname and mail domain.",
     ),
     ActivationErrorCode.ARTIFACT_UNWRITABLE: (
         "The start files could not be written",

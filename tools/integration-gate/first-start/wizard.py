@@ -148,7 +148,6 @@ def _answers(browser: Browser, hostname: str, domain: str, password: str) -> Non
     identity = {
         "hostname": hostname,
         "mail_domain": domain,
-        "postmaster_address": f"postmaster@{domain}",
         "postmaster_password": password,
     }
     browser.step("identity", "POST", "/ui/setup/identity", identity)

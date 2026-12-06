@@ -19,7 +19,6 @@ export const PROMPT_KEY = "dms-manager-setup-prompt";
 export const IDENTITY = {
 	hostname: "mail.acme-mail.net",
 	mail_domain: "acme-mail.net",
-	postmaster_address: "postmaster@acme-mail.net",
 	postmaster_password: "Postmaster-Pass-77!",
 };
 export const STEP_HEADINGS = {

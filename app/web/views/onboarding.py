@@ -272,7 +272,6 @@ def identity(ctx: Ctx, values: FormValues) -> HTMLResponse:
         "values": {
             "hostname": first(values, "hostname"),
             "mail_domain": first(values, "mail_domain"),
-            "postmaster_address": first(values, "postmaster_address"),
         }
     }
 
@@ -280,7 +279,6 @@ def identity(ctx: Ctx, values: FormValues) -> HTMLResponse:
         data = IdentityInput(
             hostname=kept["values"]["hostname"],
             mail_domain=kept["values"]["mail_domain"],
-            postmaster_address=kept["values"]["postmaster_address"],
             postmaster_password=raw_value(values, "postmaster_password"),
         )
         return service.submit_identity(ctx.principal, data)

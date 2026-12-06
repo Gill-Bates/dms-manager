@@ -15,10 +15,7 @@ on:
       - docker/Dockerfile
       - .dockerignore
       - .trivyignore
-      - .github/workflows/05-security.yml
-      - .github/actions/agent-banner/action.yml
-      - tools/ci_agent_banner.py
-      - tools/pipeline_output.py
+      - .github/workflows/security.yml
       - .github/actions/install-trivy/action.yml
       - tools/trivy_report.py
   pull_request:
@@ -32,10 +29,7 @@ on:
       - docker/Dockerfile
       - .dockerignore
       - .trivyignore
-      - .github/workflows/05-security.yml
-      - .github/actions/agent-banner/action.yml
-      - tools/ci_agent_banner.py
-      - tools/pipeline_output.py
+      - .github/workflows/security.yml
       - .github/actions/install-trivy/action.yml
       - tools/trivy_report.py
   schedule:

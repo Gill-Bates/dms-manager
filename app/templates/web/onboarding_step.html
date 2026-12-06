@@ -60,7 +60,7 @@
     {% call ui.hx_form("/ui/setup/identity", "Mail server identity", "wizard-identity", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
       {{ ui.field("Host name (FQDN)", "hostname", value=values.get("hostname", ""), required=True, id_prefix="identity", error=errors.get("hostname"), hint="For example mail.company.tld; it must resolve to this server." ~ (" Suggested from the host name of this server; change it if the mail server should use another name." if hostname_suggested else ""), autocomplete="off", autocapitalize="none", spellcheck="false", data_suggest_source=true) }}
       {{ ui.field("Mail domain", "mail_domain", value=values.get("mail_domain", ""), required=True, id_prefix="identity", error=errors.get("mail_domain"), hint="The domain of your mail addresses.", autocomplete="off", autocapitalize="none", spellcheck="false", data_suggest_domain=true) }}
-      {{ ui.field("Postmaster address", "postmaster_address", value=values.get("postmaster_address", ""), required=True, id_prefix="identity", error=errors.get("postmaster_address"), hint="Must be postmaster@ followed by the mail domain.", autocomplete="off", autocapitalize="none", spellcheck="false", data_suggest_postmaster=true) }}
+      <p class="text-muted" id="identity-postmaster_address-note">Postmaster address (fixed): <strong data-postmaster-address>postmaster@{{ (values.get("mail_domain") or "<mail domain>")|e }}</strong>. Only its password is entered.</p>
       {{ ui.password_field("Postmaster password", "postmaster_password", "identity-postmaster_password", error=errors.get("postmaster_password"), hint="It is stored only as a salted hash.") }}
       {{ actions("Continue") }}
     {% endcall %}
