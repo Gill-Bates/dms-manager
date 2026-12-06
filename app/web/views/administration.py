@@ -16,7 +16,15 @@ from fastapi.responses import HTMLResponse
 
 from app.audit.service import AuditFilter
 from app.auth.roles import CONFIGURABLE_ROLES, Role
-from app.services.data_retention import RETENTION_STEPS, TARGET_GEOIP, TARGET_LOGIN_ATTEMPTS, TARGET_METRICS, TARGETS
+from app.services.data_retention import (
+    MESSAGE_STEPS,
+    MESSAGE_TARGET,
+    RETENTION_STEPS,
+    TARGET_GEOIP,
+    TARGET_LOGIN_ATTEMPTS,
+    TARGET_METRICS,
+    TARGETS,
+)
 from app.web.change_text import format_bytes
 from app.web.support import Ctx, FormValues, as_toast, attempt, first, fragment, page, raw_value, read_view
 from app.web.text import display_text
@@ -154,8 +162,7 @@ def set_retention(ctx: Ctx, values: FormValues) -> HTMLResponse:
         try:
             days = int(first(values, "days"))
         except ValueError:
-            message = "Choose one of 7, 30, 90, 180 or 365 days."
-            raise ValueError(message) from None
+            raise ValueError(MESSAGE_STEPS) from None
         ctx.services.data_retention.set_retention(ctx.actor, target, days)
         return f"The {TARGET_LABELS.get(target, target)} are kept for {days} days."
 
@@ -167,8 +174,7 @@ def reset_data(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         target = first(values, "target")
         if target not in TARGETS:
-            message = "Unknown data target."
-            raise ValueError(message)
+            raise ValueError(MESSAGE_TARGET)
         ctx.services.data_retention.reset(
             ctx.principal,
             target,

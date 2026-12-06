@@ -506,24 +506,21 @@ def test_a_full_client_table_answers_429_with_a_capped_retry_after(monkeypatch: 
 def test_an_internal_limiter_error_answers_429_and_is_logged_once_per_minute(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def broken(self: SlidingWindowLimiter, client: str, group: str) -> float | None:
+    def broken(*_args: object) -> float | None:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(SlidingWindowLimiter, "check", broken)
     ticker = Ticker()
-    middleware = rate_limit.RateLimitMiddleware(object(), clock=ticker)  # type: ignore[arg-type]
-    with caplog.at_level(logging.ERROR, logger=rate_limit.__name__):
-        assert middleware._wait_for("198.51.100.1", "api") is not None
-        assert middleware._wait_for("198.51.100.1", "api") is not None
+    app = FastAPI()
+    app.add_middleware(rate_limit.RateLimitMiddleware, clock=ticker)
+    with caplog.at_level(logging.ERROR, logger=rate_limit.__name__), TestClient(app) as client:
+        assert [client.get("/page").status_code for _ in range(2)] == [HTTPStatus.TOO_MANY_REQUESTS] * 2
         ticker.now += 30
-        assert middleware._wait_for("198.51.100.1", "api") is not None
+        assert client.get("/page").status_code == HTTPStatus.TOO_MANY_REQUESTS
         assert len(caplog.records) == 1
         ticker.now += 31
-        assert middleware._wait_for("198.51.100.1", "api") is not None
-        assert len(caplog.records) == 2
-    app = build()
-    with TestClient(app) as client:
         assert client.get("/page").status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert len(caplog.records) == 1 + 1
 
 
 def test_two_addresses_of_one_ipv6_prefix_share_a_budget() -> None:
@@ -540,7 +537,10 @@ def test_two_addresses_of_one_ipv6_prefix_share_a_budget() -> None:
 
 def test_an_ipv4_mapped_address_shares_the_budget_of_its_ipv4_form() -> None:
     app = build({"DMS_MANAGER_RATE_LIMIT_API": "1/60"})
-    with TestClient(app, client=("::ffff:192.0.2.1", 1000)) as mapped, TestClient(app, client=("192.0.2.1", 1000)) as plain:
+    with (
+        TestClient(app, client=("::ffff:192.0.2.1", 1000)) as mapped,
+        TestClient(app, client=("192.0.2.1", 1000)) as plain,
+    ):
         assert mapped.post("/api/v1/echo").status_code == HTTPStatus.OK
         assert plain.post("/api/v1/echo").status_code == HTTPStatus.TOO_MANY_REQUESTS
 
@@ -550,14 +550,16 @@ def test_an_untrusted_private_peer_with_proxy_headers_is_warned_about_once(
     caplog: pytest.LogCaptureFixture, header: str
 ) -> None:
     value = "203.0.113.7" if header == "X-Forwarded-For" else "for=203.0.113.7"
-    with caplog.at_level(logging.WARNING, logger=rate_limit.__name__):
-        with TestClient(build(), client=("172.18.0.1", 50000)) as client:
-            client.get("/page")  # no header: no warning
-            assert not caplog.records
-            for _ in range(3):
-                client.get("/page", headers={header: value})
-            # the header is never trusted: the budget stays that of the peer
-            assert client.get("/connection", headers={header: value}).json()["client"] == "172.18.0.1"
+    with (
+        caplog.at_level(logging.WARNING, logger=rate_limit.__name__),
+        TestClient(build(), client=("172.18.0.1", 50000)) as client,
+    ):
+        client.get("/page")  # no header: no warning
+        assert not caplog.records
+        for _ in range(3):
+            client.get("/page", headers={header: value})
+        # the header is never trusted: the budget stays that of the peer
+        assert client.get("/connection", headers={header: value}).json()["client"] == "172.18.0.1"
     warnings = [record for record in caplog.records if TRUSTED_PROXIES_ENV in record.getMessage()]
     assert len(warnings) == 1
     assert "172.18.0.1" in warnings[0].getMessage()

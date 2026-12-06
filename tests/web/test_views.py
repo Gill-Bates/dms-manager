@@ -1016,3 +1016,35 @@ def test_every_writing_view_route_refuses_a_signed_in_request_without_the_csrf_t
         ):
             refused = browser.client.post(concrete, headers=headers)
             assert (concrete, refused.status_code) == (concrete, HTTPStatus.FORBIDDEN)
+
+
+def test_administration_data_tab_applies_a_step_and_resets_after_the_password(world: ApiWorld) -> None:
+    browser = Browser(world)
+    page = browser.get("/ui/administration").text
+    assert 'id="admin-data-pane"' in page
+    assert 'name="confirm" value="yes"' in page
+    applied = browser.post("/ui/administration/data/retention", target="login_attempts", days="90")
+    assert applied.status_code == HTTPStatus.OK
+    assert world.rows("SELECT value FROM settings_values WHERE key = 'retention.login_attempts.days'") == [
+        {"value": "90"}
+    ]
+    refused = browser.post("/ui/administration/data/retention", target="dashboard_metrics", days="7")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    wrong = browser.post(
+        "/ui/administration/data/reset", target="login_attempts", confirm="yes", reauth_password=WRONG_CREDENTIAL
+    )
+    assert wrong.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.rows("SELECT 1 FROM login_attempts") != []
+    audit_before = world.rows("SELECT COUNT(*) AS n FROM audit_log")[0]["n"]
+    done = browser.post("/ui/administration/data/reset", target="login_attempts", confirm="yes", reauth_password=LOGIN)
+    assert done.status_code == HTTPStatus.OK
+    assert world.rows("SELECT 1 FROM login_attempts") == []
+    assert world.rows("SELECT COUNT(*) AS n FROM audit_log")[0]["n"] > audit_before
+
+
+def test_administration_data_tab_is_hidden_and_refused_without_the_settings_permission(world: ApiWorld) -> None:
+    viewer = Browser(world, "viewer")
+    assert 'id="admin-data-pane"' not in viewer.get("/ui/administration").text
+    answer = viewer.post("/ui/administration/data/retention", target="login_attempts", days="30")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.rows("SELECT 1 FROM settings_values WHERE key = 'retention.login_attempts.days'") == []

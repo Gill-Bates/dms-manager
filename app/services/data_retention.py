@@ -42,6 +42,12 @@ ACTION_RESET = "data.reset"
 RESULT_SUCCESS = "success"
 RESULT_FAILED = "failed"
 DEFAULT_LOGIN_ATTEMPT_DAYS = 7
+MESSAGE_METRICS_MINIMUM = f"The dashboard needs at least {MIN_RAW_DAYS} days of metrics."
+MESSAGE_NO_RETENTION = "This data has no retention setting."
+MESSAGE_STEPS = "Choose one of 7, 30, 90, 180 or 365 days."
+MESSAGE_TARGET = "Unknown data target."
+MESSAGE_CONFIRM = "The reset must be confirmed."
+MESSAGE_GEOIP = "The IP geolocation databases are not available."
 
 
 class DataRetentionError(ValueError):
@@ -136,9 +142,9 @@ class DataRetentionService:
         actor = principal.actor
         self._permissions.require(actor, PERMISSION_SETTINGS)
         if target not in TARGETS:
-            raise DataRetentionError("Unknown data target.")
+            raise DataRetentionError(MESSAGE_TARGET)
         if not confirmed:
-            raise DataRetentionError("The reset must be confirmed.")
+            raise DataRetentionError(MESSAGE_CONFIRM)
         self._permissions.reauthenticate(principal, reauth_password, action=ACTION_RESET, target=target)
         with self._busy:
             try:
@@ -151,11 +157,11 @@ class DataRetentionService:
 
     def _validate_retention(self, target: str, days: int) -> None:
         if target not in RETENTION_TARGETS:
-            raise DataRetentionError("This data has no retention setting.")
+            raise DataRetentionError(MESSAGE_NO_RETENTION)
         if days not in RETENTION_STEPS:
-            raise DataRetentionError("Choose one of 7, 30, 90, 180 or 365 days.")
+            raise DataRetentionError(MESSAGE_STEPS)
         if target == TARGET_METRICS and days < MIN_RAW_DAYS:
-            raise DataRetentionError(f"The dashboard needs at least {MIN_RAW_DAYS} days of metrics.")
+            raise DataRetentionError(MESSAGE_METRICS_MINIMUM)
 
     def _delete(self, target: str) -> int:
         if target == TARGET_LOGIN_ATTEMPTS:
@@ -166,11 +172,10 @@ class DataRetentionService:
             with self._db.transaction():
                 return removed + self._samples.clear()
         if self._geoip is None:
-            raise DataRetentionError("The IP geolocation databases are not available.")
+            raise DataRetentionError(MESSAGE_GEOIP)
         return self._geoip.reset()
 
     def _record(self, actor: Actor, action: str, target: str, result: str) -> None:
         self._audit.record(
             AuditEvent(actor=actor.name, action=action, result=result, target=target, source_ip=actor.source_ip)
         )
-

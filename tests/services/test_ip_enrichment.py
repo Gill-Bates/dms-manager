@@ -14,6 +14,8 @@ import pytest
 
 from app.services.ip_enrichment import DATABASE_FILES, IpEnrichment
 
+TWO_STARTS = 2
+
 
 class _UpdaterStartError(RuntimeError):
     pass
@@ -29,6 +31,7 @@ class _Databases:
         self.start_fails = start_fails
         self.closed = False
         self.files: set[str] = set()
+        self.updaters_started = 0
 
     def signature(self, kind: str) -> object | None:
         return (1, 1, 1) if kind in self.files else None
@@ -36,6 +39,7 @@ class _Databases:
     def start_auto_update(self, **_: object) -> object:
         if self.start_fails:
             raise _UpdaterStartError
+        self.updaters_started += 1
         return _Updater()
 
     def lookup(self, _address: str) -> dict[str, object]:
@@ -90,10 +94,10 @@ def test_reset_deletes_both_files_and_downloads_them_again(tmp_path: Path) -> No
     for name in DATABASE_FILES:
         (tmp_path / name).write_bytes(b"x")
     service = _service(databases)
-    service._updater = _Updater()
+    service.start()
     assert service.reset() == len(DATABASE_FILES)
     assert not any((tmp_path / name).exists() for name in DATABASE_FILES)
     assert databases.closed
     assert databases.cleared
-    assert service._updater is not None
+    assert databases.updaters_started == TWO_STARTS
     assert service.reset() == 0

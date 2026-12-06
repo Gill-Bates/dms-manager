@@ -29,6 +29,7 @@ from app.api.v1.models import (
     StagePassword,
 )
 from app.apply.model import ApplyConfirmation, AwaitingView, OperatorStep
+from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
 from app.services.staging import (
     PERMISSION_APPLY,
     STATUS_SUCCEEDED,
@@ -134,7 +135,8 @@ def conflicts(change_set_id: int, services: ServicesDep, actor: ActorDep) -> lis
     return services.staging.conflicts(actor, change_set_id)
 
 
-@router.post("/change-sets/{change_set_id}/rebase", summary="Rebase onto the latest revision")
+@router.post(
+    "/change-sets/{change_set_id}/rebase", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))], summary="Rebase onto the latest revision")
 def rebase(change_set_id: int, services: ServicesDep, actor: ActorDep) -> ChangeSetView:
     """Move the Change_Set to the latest Desired_State revision after the conflict was resolved."""
     return public.change_set(services.staging.registry, services.staging.rebase_change_set(actor, change_set_id))
@@ -175,7 +177,7 @@ def review(change_set_id: int, services: ServicesDep, actor: ActorDep) -> public
 
 @router.post(
     "/change-sets/{change_set_id}/apply",
-    dependencies=[Depends(mark_simulated)],
+    dependencies=[Depends(mark_simulated), Depends(rate_limit(RATE_LIMIT_HEAVY))],
     summary="Confirm and apply a Change_Set",
 )
 def apply(

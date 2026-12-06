@@ -589,6 +589,21 @@ def test_the_lock_holds_for_the_full_window_after_the_fifth_failure(world: World
     assert world.auth.login("carol", GOOD_LOGIN, source_ip=IP).principal.name == "carol"
 
 
+def test_a_login_keeps_attempts_for_the_configured_retention_and_drops_older_ones(world: World) -> None:
+    world.add_user("carol", "operator")
+    failing_logins(world, "carol", 1)
+    world.database.execute(
+        "INSERT INTO settings_values (key, value, updated_at) VALUES (?, ?, ?)",
+        (service.SETTING_LOGIN_ATTEMPT_DAYS, "30", "2026-11-27T12:00:00+00:00"),
+    )
+    world.clock.advance(days=20)
+    world.login("carol")
+    assert world.database.query_one("SELECT COUNT(*) AS n FROM login_attempts WHERE success = 0")["n"] > 0
+    world.clock.advance(days=20)
+    world.login("carol")
+    assert world.database.query_one("SELECT COUNT(*) AS n FROM login_attempts WHERE success = 0")["n"] == 0
+
+
 def test_rejected_attempts_during_the_lock_do_not_extend_it(world: World) -> None:
     world.add_user("carol", "operator")
     failing_logins(world, "carol", THRESHOLD)

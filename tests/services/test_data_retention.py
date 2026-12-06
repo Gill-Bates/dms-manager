@@ -39,7 +39,11 @@ from app.settings.registry import KEY_METRICS_AGGREGATE_DAYS, KEY_METRICS_RAW_DA
 from tests.services.doubles import fresh_database
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
-PASSWORD = "right"
+LOGIN = "right"
+WRONG_LOGIN = "wrong"
+STEP_DAYS = 30
+DEFAULT_DAYS = 7
+TWO = 2
 ADMIN = Principal("session", "root", Role.ADMINISTRATOR, "10.0.0.5", user_id=1)
 
 
@@ -53,7 +57,7 @@ class _Guard:
 
     def reauthenticate(self, principal: Principal, password: str | None, *, action: str, target: str | None) -> str:
         del principal, action, target
-        if password != PASSWORD:
+        if password != LOGIN:
             raise AuthError(AuthErrorCode.REAUTH_FAILED, "wrong password")
         return "proof"
 
@@ -70,9 +74,7 @@ class _Geo:
         return 2
 
 
-def _build(
-    tmp_path: Path, *, allowed: bool = True
-) -> tuple[DataRetentionService, Database, MetricStore, _Geo]:
+def _build(tmp_path: Path, *, allowed: bool = True) -> tuple[DataRetentionService, Database, MetricStore, _Geo]:
     database = fresh_database()
     store = MetricStore(tmp_path / "tsdb")
     geo = _Geo()
@@ -116,17 +118,17 @@ def test_a_step_outside_the_allowed_set_is_refused_and_audited(tmp_path: Path, t
 def test_a_login_attempt_step_purges_older_attempts_and_the_login_keeps_the_longer_horizon(tmp_path: Path) -> None:
     service, database, _, _ = _build(tmp_path)
     _attempts(database, (2, 20, 100))
-    service.set_retention(ADMIN.actor, TARGET_LOGIN_ATTEMPTS, 30)
-    assert SettingsRepository(database).get(SETTING_LOGIN_ATTEMPT_DAYS) == 30
-    assert LoginAttemptRepository(database).count() == 2
+    service.set_retention(ADMIN.actor, TARGET_LOGIN_ATTEMPTS, STEP_DAYS)
+    assert SettingsRepository(database).get(SETTING_LOGIN_ATTEMPT_DAYS) == STEP_DAYS
+    assert LoginAttemptRepository(database).count() == TWO
 
 
 def test_without_the_settings_permission_nothing_changes(tmp_path: Path) -> None:
     service, database, _, geo = _build(tmp_path, allowed=False)
     with pytest.raises(PermissionDeniedError):
-        service.set_retention(ADMIN.actor, TARGET_LOGIN_ATTEMPTS, 30)
+        service.set_retention(ADMIN.actor, TARGET_LOGIN_ATTEMPTS, STEP_DAYS)
     with pytest.raises(PermissionDeniedError):
-        service.reset(ADMIN, TARGET_GEOIP, confirmed=True, reauth_password=PASSWORD)
+        service.reset(ADMIN, TARGET_GEOIP, confirmed=True, reauth_password=LOGIN)
     with pytest.raises(PermissionDeniedError):
         service.overview(ADMIN.actor)
     assert geo.resets == 0
@@ -137,11 +139,11 @@ def test_a_reset_needs_the_confirmation_and_the_password(tmp_path: Path) -> None
     service, database, _, geo = _build(tmp_path)
     _attempts(database, (1,))
     with pytest.raises(DataRetentionError):
-        service.reset(ADMIN, TARGET_LOGIN_ATTEMPTS, confirmed=False, reauth_password=PASSWORD)
+        service.reset(ADMIN, TARGET_LOGIN_ATTEMPTS, confirmed=False, reauth_password=LOGIN)
     with pytest.raises(AuthError):
-        service.reset(ADMIN, TARGET_LOGIN_ATTEMPTS, confirmed=True, reauth_password="wrong")
+        service.reset(ADMIN, TARGET_LOGIN_ATTEMPTS, confirmed=True, reauth_password=WRONG_LOGIN)
     with pytest.raises(DataRetentionError):
-        service.reset(ADMIN, "audit_log", confirmed=True, reauth_password=PASSWORD)
+        service.reset(ADMIN, "audit_log", confirmed=True, reauth_password=LOGIN)
     assert LoginAttemptRepository(database).count() == 1
     assert geo.resets == 0
     assert _audit(database) == []
@@ -155,7 +157,7 @@ def test_resetting_the_metrics_clears_series_and_samples_but_keeps_marker_audit_
     _attempts(database, (1,))
     database_audit = AuditLog(database)
     database_audit.record(AuditEvent(actor="earlier", action="x", result="success"))
-    service.reset(ADMIN, TARGET_METRICS, confirmed=True, reauth_password=PASSWORD)
+    service.reset(ADMIN, TARGET_METRICS, confirmed=True, reauth_password=LOGIN)
     assert store.query("mail.inbound", TIER_RAW, NOW - timedelta(days=1), NOW + timedelta(days=1)) == []
     assert (store.directory / IMPORTED_MARKER).exists()
     assert database.query_all("SELECT 1 FROM metric_samples") == []
@@ -167,8 +169,8 @@ def test_resetting_login_attempts_and_geolocation_touches_only_their_own_data(tm
     service, database, store, geo = _build(tmp_path)
     store.append_points("mail.inbound", TIER_RAW, [Point(NOW, 3, "real", None, 3)])
     _attempts(database, (1, 2))
-    assert service.reset(ADMIN, TARGET_LOGIN_ATTEMPTS, confirmed=True, reauth_password=PASSWORD) == 2
-    assert service.reset(ADMIN, TARGET_GEOIP, confirmed=True, reauth_password=PASSWORD) == 2
+    assert service.reset(ADMIN, TARGET_LOGIN_ATTEMPTS, confirmed=True, reauth_password=LOGIN) == TWO
+    assert service.reset(ADMIN, TARGET_GEOIP, confirmed=True, reauth_password=LOGIN) == TWO
     assert geo.resets == 1
     assert LoginAttemptRepository(database).count() == 0
     assert store.stats()["files"] == 1
@@ -180,6 +182,6 @@ def test_the_overview_reports_what_is_stored(tmp_path: Path) -> None:
     _attempts(database, (1,))
     overview = service.overview(ADMIN.actor)
     assert overview.login_attempts == 1
-    assert overview.login_attempt_days == 7
+    assert overview.login_attempt_days == DEFAULT_DAYS
     assert overview.geoip is not None
-    assert overview.minimum_days[TARGET_METRICS] == 30
+    assert overview.minimum_days[TARGET_METRICS] == STEP_DAYS

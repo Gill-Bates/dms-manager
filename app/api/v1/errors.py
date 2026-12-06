@@ -28,6 +28,7 @@ from app.apply.model import ApplyError
 from app.audit.service import AuditQueryError
 from app.auth.service import AuthError, AuthErrorCode
 from app.middleware.responses import error_response
+from app.middleware.route_limit import RouteRateLimitedError
 from app.services.backup import BackupError
 from app.services.dashboard_layout import LayoutInvalidError
 from app.services.diagnostics import DiagnosticsError
@@ -182,6 +183,12 @@ def _auth(request: Request, error: AuthError) -> Response:
     return response
 
 
+def _rate_limited(request: Request, error: RouteRateLimitedError) -> Response:
+    response = _respond(request, error.status, "rate_limited", "too many requests")
+    response.headers["Retry-After"] = str(error.retry_after)
+    return response
+
+
 def _permission(request: Request, error: PermissionDeniedError) -> Response:
     return _respond(
         request,
@@ -238,6 +245,7 @@ def install(app: FastAPI) -> None:
     _on(app, ApiError, _api)
     _on(app, AuthError, _auth)
     _on(app, PermissionDeniedError, _permission)
+    _on(app, RouteRateLimitedError, _rate_limited)
     _on(app, ExecutionNotPermittedError, _simple(HTTPStatus.FORBIDDEN, "forbidden"))
     _on(app, NotSupportedError, _not_supported)
     _on(app, ApplyError, _coded)

@@ -53,7 +53,23 @@ A wrong password is a failed sign-in attempt for the lockout.
 ## Administration page
 The *Administration* page is visible with at least one of the permissions `users.manage`, `apikeys.manage`,
 `settings.manage` or `audit.view`. It manages users (create, change the role, activate or deactivate), the
-permissions of the roles, API keys, the session duration and shows the audit log.
+permissions of the roles, API keys, the session duration and shows the audit log. With `settings.manage` the *Data*
+tab holds the retention and reset actions described in [Data retention and reset](#data-retention-and-reset).
+
+## Data retention and reset
+The *Data* tab of the *Administration* page covers three kinds of data the manager stores itself. It never writes to
+DMS and has no change set.
+
+| Data | Retention | Reset |
+| --- | --- | --- |
+| Dashboard metrics | 30, 90, 180 or 365 days of raw samples; aggregates stay at least 366 days | Deletes all stored metric series |
+| IP geolocation databases | none, they refresh automatically | Deletes both database files and downloads them again |
+| Login attempts | 7, 30, 90, 180 or 365 days | Deletes all stored attempts, which also lifts running lockouts |
+
+A retention step applies immediately and writes an audit entry (`data.retention.set`). Dashboard metrics cannot be kept
+for 7 days, because the dashboard reads a 30 day range. A reset asks for confirmation and your password, then writes
+an audit entry (`data.reset`). The audit log and all other manager data stay untouched. Both actions need the
+`settings.manage` permission.
 ## Initial administrator
 
 The first administrator and its password are created at the first start and must be changed at the first sign-in. See

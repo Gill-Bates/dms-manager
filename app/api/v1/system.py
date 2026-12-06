@@ -25,6 +25,7 @@ from app.api.v1.models import (
     TlsCheckBody,
 )
 from app.container import APP_VERSION, Services
+from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, rate_limit
 from app.services.compatibility import CompatibilityReport, DiagnosticEntry
 from app.services.diagnostics import DnsExpectations, DnsReport, TlsEndpoint, TlsReport
 from app.services.dms_backup import coverage as backup_coverage
@@ -132,7 +133,7 @@ def compatibility(services: ServicesDep, actor: ActorDep, simulated: SimulatedDe
     return CompatibilityResponse(simulated=simulated, detection=_detection(services, actor))
 
 
-@router.post("/compatibility/detect", tags=["compatibility"], dependencies=_SIMULATED, summary="Detect again")
+@router.post("/compatibility/detect", tags=["compatibility"], dependencies=[*_SIMULATED, Depends(rate_limit(RATE_LIMIT_HEAVY))], summary="Detect again")
 def detect(services: ServicesDep, actor: ActorDep, simulated: SimulatedDep) -> CompatibilityResponse:
     """Determine version and capabilities now."""
     _viewer(services, actor)
@@ -155,7 +156,7 @@ def diagnostics(services: ServicesDep, actor: ActorDep) -> DiagnosticList:
     return DiagnosticList(items=services.compatibility.diagnostics())
 
 
-@router.post("/diagnostics/dns", tags=["dns-diagnostics"], summary="Check the DNS records of a domain")
+@router.post("/diagnostics/dns", tags=["dns-diagnostics"], dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))], summary="Check the DNS records of a domain")
 def dns_check(body: DnsCheckBody, services: ServicesDep, actor: ActorDep) -> DnsReport:
     """MX, SPF, DKIM and DMARC as an Operational_Action: confirmation and permission are required."""
     expectations = DnsExpectations(
@@ -168,7 +169,7 @@ def dns_check(body: DnsCheckBody, services: ServicesDep, actor: ActorDep) -> Dns
     return services.diagnostics.check_dns(actor, body.domain, expectations)
 
 
-@router.post("/diagnostics/tls", tags=["dns-diagnostics"], summary="Check the TLS certificates of a domain")
+@router.post("/diagnostics/tls", tags=["dns-diagnostics"], dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))], summary="Check the TLS certificates of a domain")
 def tls_check(body: TlsCheckBody, services: ServicesDep, actor: ActorDep) -> TlsReport:
     """Validity, expiry and host name match of the certificates at the named endpoints."""
     endpoints = [TlsEndpoint(item.service, item.host, item.port, item.mode) for item in body.endpoints]
@@ -190,7 +191,7 @@ def backup_scope(services: ServicesDep, actor: ActorDep) -> BackupCoverageRespon
     )
 
 
-@router.post("/backups", tags=["backup"], status_code=HTTPStatus.CREATED, summary="Create a Management_Backup")
+@router.post("/backups", tags=["backup"], status_code=HTTPStatus.CREATED, dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))], summary="Create a Management_Backup")
 def create_backup(services: ServicesDep, actor: ActorDep) -> BackupResponse:
     """The encrypted, verified "management data backup"; it holds no DMS data."""
     result = services.backup.create(actor)
@@ -205,7 +206,7 @@ def create_backup(services: ServicesDep, actor: ActorDep) -> BackupResponse:
     )
 
 
-@router.post("/backups/restore", tags=["backup"], summary="Restore a Management_Backup")
+@router.post("/backups/restore", tags=["backup"], dependencies=[Depends(rate_limit(RATE_LIMIT_CRITICAL))], summary="Restore a Management_Backup")
 def restore_backup(body: RestoreBackupBody, services: ServicesDep, principal: PrincipalDep) -> RestoreBackupResponse:
     """Needs the confirmation and a session re-authentication; a safety backup is taken first and sessions end."""
     protocol = services.backup.restore(
@@ -222,19 +223,19 @@ def restore_backup(body: RestoreBackupBody, services: ServicesDep, principal: Pr
     )
 
 
-@router.get("/export", tags=["export-import"], dependencies=_SIMULATED, summary="Export the management data")
+@router.get("/export", tags=["export-import"], dependencies=[*_SIMULATED, Depends(rate_limit(RATE_LIMIT_HEAVY))], summary="Export the management data")
 def export_document(services: ServicesDep, actor: ActorDep, include_management: bool = False) -> ExportDocument:
     """DMS objects without passwords, kept apart from roles and settings (which need their own permission)."""
     return services.transfer.export_document(actor, include_management=include_management)
 
 
-@router.post("/import/dms-objects", tags=["export-import"], dependencies=_SIMULATED, summary="Preview an import")
+@router.post("/import/dms-objects", tags=["export-import"], dependencies=[*_SIMULATED, Depends(rate_limit(RATE_LIMIT_CRITICAL))], summary="Preview an import")
 def import_dms_objects(body: ImportBody, services: ServicesDep, actor: ActorDep) -> ImportPlan:
     """Creates a Change_Set with a preview. DMS stays unchanged; a new mailbox stays blocked until it has a password."""
     return services.transfer.import_dms_objects(actor, body.document)
 
 
-@router.post("/import/management-data", tags=["export-import"], summary="Import roles and settings")
+@router.post("/import/management-data", tags=["export-import"], dependencies=[Depends(rate_limit(RATE_LIMIT_CRITICAL))], summary="Import roles and settings")
 def import_management_data(
     body: ManagementImportBody, services: ServicesDep, principal: PrincipalDep
 ) -> ManagementImportResult:
