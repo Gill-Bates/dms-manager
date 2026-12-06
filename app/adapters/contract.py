@@ -205,7 +205,7 @@ class ResetMarker(Params):
 
 
 class WriteStartSettingsParams(Params):
-    settings: dict[str, bool | int | str | ResetMarker] = Field(
+    settings: dict[str, bool | int | str | list[str] | ResetMarker] = Field(
         min_length=1, max_length=50, description="Logical_Key to target value or reset"
     )
     expected_before: dict[str, str | None] = Field(

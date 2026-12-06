@@ -416,10 +416,12 @@ def test_compose_validates_without_any_variable_set(tmp_path: Path) -> None:
 def test_no_service_names_a_dms_setting_other_than_through_a_pointer() -> None:
     text = COMPOSE.read_text(encoding="utf-8")
     assert not re.search(
-        r"^\s*(SSL_TYPE|SSL_CERT_PATH|SSL_KEY_PATH|POSTMASTER_ADDRESS|ENABLE_\w+(?<!__FILE)|RSPAMD_\w+(?<!__FILE))\s*:",
+        r"^\s*(SSL_TYPE|SSL_CERT_PATH|SSL_KEY_PATH|POSTMASTER_ADDRESS|ENABLE_\w+(?<!__FILE)|RSPAMD_\w+(?<!__FILE)|DEFAULT_RELAY_HOST|RELAY_\w+)\s*:",
         text,
         re.MULTILINE,
     )
+    # Relay credentials are out of scope (E2): neither a variable nor a credential file appears in Compose.
+    assert "postfix-sasl-password" not in text
 
 
 def test_dms_keeps_the_official_start_chain_and_runs_no_manager_written_file(dms: dict[str, Any]) -> None:

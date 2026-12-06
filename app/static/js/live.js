@@ -17,7 +17,7 @@
 	const HEARTBEAT_TIMEOUT_MS = 45000;
 	const COALESCE_MS = 300;
 	const EVENT_TYPES = [
-		"dashboard.changed", "queue.changed", "changes.pending", "drift.changed", "apply.progress",
+		"dashboard.changed", "queue.changed", "services.updated", "changes.pending", "drift.changed", "apply.progress",
 		"system.heartbeat", "system.resync", "system.auth-lost", "logs.changed", "onboarding.activation",
 	];
 

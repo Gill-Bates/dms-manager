@@ -24,6 +24,7 @@ from app.auth.roles import Role
 from app.services.staging import ChangeItemKind
 from app.services.start_adoption import is_start_setting
 from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT, UnknownSettingError
+from app.web.setting_labels import setting_label
 from tests.api.support import LOGIN, ORIGIN, Api, ApiWorld, SignedInBrowser, build_world
 
 PAGE = "/ui/system/mail-server"
@@ -111,6 +112,16 @@ def test_the_page_lists_exactly_the_start_settings_of_the_registry_with_separate
     assert "data-recreate-command" not in page
 
 
+def test_every_start_setting_has_a_curated_label_on_the_page(world: ApiWorld) -> None:
+    page = Browser(world).get(PAGE).text
+    keys = [d.key for d in world.services.staging.registry.definitions if is_start_setting(d)]
+    assert keys
+    for key in keys:
+        label = setting_label(key)
+        assert label, key
+        assert label in page, key
+
+
 def test_the_rendered_page_holds_no_dms_representation(world: ApiWorld) -> None:
     page = Browser(world).get(PAGE).text
     names = {v.name for v in START_VARIABLE_BY_KEY.values()}
@@ -177,6 +188,39 @@ def test_a_boolean_start_setting_is_staged_as_a_boolean_and_a_malformed_one_is_r
     assert items(world) == []
     assert browser.stage("spam.greylisting.enabled", "true").status_code == HTTPStatus.OK
     assert items(world) == [("spam.greylisting.enabled", True, ChangeItemKind.SET)]
+
+
+def test_a_list_start_setting_is_edited_as_comma_text_and_staged_as_a_list(world: ApiWorld) -> None:
+    browser = Browser(world)
+    key = "forwarding.srs.exclude_domains"
+    assert "forwarding" in browser.get(PAGE).text
+    assert browser.stage(key, "example.org, example.net").status_code == HTTPStatus.OK
+    assert items(world) == [(key, ["example.org", "example.net"], ChangeItemKind.SET)]
+    assert "example.org, example.net" in section(browser.get(PAGE).text, key)
+
+
+def test_an_invalid_domain_list_is_refused_like_rest_and_stages_nothing(world: ApiWorld) -> None:
+    browser = Browser(world)
+    for text in ("Example.org", "a.org,a.org", "a.org|b.org", "a b"):
+        assert browser.stage("forwarding.srs.exclude_domains", text).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert items(world) == []
+
+
+def test_the_relay_host_is_staged_as_text_and_a_login_or_malformed_host_is_refused(world: ApiWorld) -> None:
+    browser = Browser(world)
+    key = "relay.default_host"
+    assert setting_label(key) == "Outgoing mail relay (smarthost)"
+    assert "No login is stored" in section(browser.get(PAGE).text, key)
+    assert browser.stage(key, "[smtp.example.org]:587").status_code == HTTPStatus.OK
+    assert items(world) == [(key, "[smtp.example.org]:587", ChangeItemKind.SET)]
+    assert "[smtp.example.org]:587" in section(browser.get(PAGE).text, key)
+
+
+def test_a_relay_host_with_a_login_stages_nothing(world: ApiWorld) -> None:
+    browser = Browser(world)
+    for text in ("user:secret@smtp.example.org", "smtp.example.org:0", "Smtp.example.org", "a b"):
+        assert browser.stage("relay.default_host", text).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert items(world) == []
 
 
 def test_set_to_default_stages_the_default_value_without_resetting_the_setting(world: ApiWorld) -> None:

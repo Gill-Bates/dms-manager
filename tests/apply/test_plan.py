@@ -258,6 +258,22 @@ def test_property_7_a_start_settings_plan_is_one_write_step_with_one_operator_st
     assert plan.plan_id == reordered.plan_id
 
 
+def test_an_srs_exclusion_list_is_written_as_one_file_and_an_empty_list_removes_it() -> None:
+    domains = "forwarding.srs.exclude_domains"
+    plan = build_plan(
+        start_inputs(
+            [record("forwarding.srs.enabled", True), record(domains, ["example.org", "example.net"])],
+            {},
+        )
+    )
+    (step,) = plan.steps
+    assert step.parameters["order"] == ["forwarding.srs.enabled", domains]
+    assert step.expected[domains] == {"present": True, "value": ["example.org", "example.net"]}
+    emptied = build_plan(start_inputs([record(domains, [])], {"SRS_EXCLUDE_DOMAINS": "example.org"}))
+    assert emptied.steps[0].parameters["expected_before"] == {domains: "example.org"}
+    assert emptied.steps[0].expected == {domains: {"present": False}}
+
+
 def test_the_plan_id_follows_the_observed_start_files() -> None:
     items = [record(MESSAGE_LIMIT, 20_000_000)]
     wizard = build_plan(start_inputs(items, {}))

@@ -13,6 +13,7 @@ to the version-specific DMS_Adapter.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Iterable, Mapping
 from enum import StrEnum
@@ -45,6 +46,8 @@ KEY_METRICS_RAW_DAYS = "metrics.retention.raw_days"
 KEY_METRICS_AGGREGATE_DAYS = "metrics.retention.aggregate_days"
 KEY_MESSAGE_SIZE_LIMIT = "mail.message_size_limit"
 KEY_MAILBOX_SIZE_LIMIT = "mail.mailbox_size_limit"
+KEY_SRS_EXCLUDE_DOMAINS = "forwarding.srs.exclude_domains"
+KEY_RELAY_DEFAULT_HOST = "relay.default_host"
 # LONG_MAX on a 64-bit platform, the upper bound postconf(5) documents for both size limits.
 _LONG_MAX = 9223372036854775807
 # Read by the Manager itself; an apply stores them without a DMS step.
@@ -111,10 +114,16 @@ class SettingValueError(ValueError):
 
 
 class Condition(BaseModel):
+    """A value test on one key; ``negate`` means "is set to anything else", and a missing key never holds."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     key: str
     equals: SettingScalar
+    negate: bool = False
+
+    def holds(self, value: object) -> bool:
+        return value is not _MISSING and value is not None and (value == self.equals) is not self.negate
 
 
 class Dependency(BaseModel):
@@ -211,6 +220,8 @@ class SettingDefinition(BaseModel):
             if not text or (self.max_length is not None and len(text) > self.max_length):
                 limit = "" if self.max_length is None else f" of at most {self.max_length} characters"
                 raise SettingValueError(self.key, f"must be a non-empty string{limit}")
+            if self.key == KEY_RELAY_DEFAULT_HOST:
+                _check_relay_host(self.key, text)
             return text
         items = _expect(self.key, value, list, "a list of strings")
         if not all(isinstance(item, str) and item for item in items):
@@ -218,9 +229,14 @@ class SettingDefinition(BaseModel):
         validator = _TARGET_VALIDATORS.get(self.key)
         if validator is not None and not all(_accepts(validator, item) for item in items):
             raise SettingValueError(self.key, "must be a list of valid target addresses")
+        if self.key == KEY_SRS_EXCLUDE_DOMAINS:
+            _check_domain_list(self.key, items)
         return items
 
 
+_RELAY_HOST_MESSAGE = (
+    "must be a lowercase host name or an address in [brackets], with an optional :port from 1 to 65535"
+)
 _ENUM_WITHOUT_VALUES = "an enum setting needs allowed_values"
 _RESTRICTION_REASON = "a restriction and its reason belong together"
 _RESTRICTION_CLASS = "a restricted setting has the apply class unsupported, and only a restricted setting does"
@@ -231,6 +247,48 @@ _TARGET_VALIDATORS: dict[str, tuple[TypeAdapter[str], ...]] = {
     KEY_ALIAS_TARGETS: (_ADDRESS_TARGET,),
     KEY_REGEX_ALIAS_TARGETS: (_ADDRESS_TARGET, _REGEX_TARGET),
 }
+
+
+# DMS puts the comma list into a sed replacement: plain lowercase domain names only, and the text fits one file.
+_DOMAIN_NAME = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*")
+_DOMAIN_LIST_TEXT_MAX = 256
+
+
+def _check_domain_list(key: str, items: list[str]) -> None:
+    if not all(_DOMAIN_NAME.fullmatch(item) for item in items):
+        raise SettingValueError(key, "must be a list of lowercase domain names")
+    if len(set(items)) != len(items):
+        raise SettingValueError(key, "must not name a domain twice")
+    if len(",".join(items)) > _DOMAIN_LIST_TEXT_MAX:
+        raise SettingValueError(key, f"must fit into {_DOMAIN_LIST_TEXT_MAX} characters as a comma list")
+
+
+# Postfix relayhost syntax: host, host:port, [host], [host]:port, [address]:port; the port is a number.
+_RELAY_HOST = re.compile(r"(?:\[(?P<bracketed>[^\[\]]+)\]|(?P<plain>[^\[\]:]+))(?::(?P<port>[1-9][0-9]{0,4}))?")
+_ADDRESS_TEXT = re.compile(r"[0-9a-f.:]+")
+_PORT_MAX = 65535
+
+
+def _check_relay_host(key: str, text: str) -> None:
+    match = _RELAY_HOST.fullmatch(text)
+    if match is None or (match["port"] is not None and int(match["port"]) > _PORT_MAX):
+        raise SettingValueError(key, _RELAY_HOST_MESSAGE)
+    host = match["plain"] or match["bracketed"]
+    # Text made of digits and dots, or with a colon, has to be an address, never a host name.
+    looks_numeric = ":" in host or host.replace(".", "").isdigit()
+    if not (_is_address(host) if looks_numeric else _DOMAIN_NAME.fullmatch(host)):
+        raise SettingValueError(key, _RELAY_HOST_MESSAGE)
+
+
+def _is_address(text: str | None) -> bool:
+    """A lowercase IPv4 or IPv6 address; a scope id is refused."""
+    if text is None or not _ADDRESS_TEXT.fullmatch(text):
+        return False
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _accepts(validators: tuple[TypeAdapter[str], ...], item: object) -> bool:
@@ -308,9 +366,9 @@ class SettingsRegistry:
         for key in values:
             definition, _ = self.lookup(key)
             for dependency in definition.dependencies:
-                if values.get(dependency.when.key, _MISSING) != dependency.when.equals:
+                if not dependency.when.holds(values.get(dependency.when.key, _MISSING)):
                     continue
-                if values.get(dependency.requires.key, _MISSING) != dependency.requires.equals:
+                if not dependency.requires.holds(values.get(dependency.requires.key, _MISSING)):
                     violations.append(
                         DependencyViolation(key=key, requires_key=dependency.requires.key, reason=dependency.reason)
                     )
@@ -561,6 +619,69 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         ),
         default="enforce",
         allowed_values=["enforce", "drop", "ignore"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="delivery",
+    ),
+    SettingDefinition(
+        key="forwarding.srs.enabled",
+        type=SettingType.BOOLEAN,
+        description=(
+            "Rewrite the envelope sender of mail the server forwards to an external address (SRS), so the receiving "
+            "server's SPF check still passes. Needs the persistent mail state directory: the mail server keeps its "
+            "SRS secret there, and a restore without it creates a new secret, so earlier rewritten senders can no "
+            "longer be verified. Not yet verified against the mail server: gate check SS-12 has not run."
+        ),
+        default=False,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="forwarding",
+    ),
+    SettingDefinition(
+        key=KEY_SRS_EXCLUDE_DOMAINS,
+        type=SettingType.STRING_LIST,
+        description=(
+            "Domains whose mail is forwarded without envelope rewriting, such as other domains of this server. "
+            "Lowercase domain names; an empty list rewrites for every domain. Only with SRS enabled."
+        ),
+        default=[],
+        dependencies=[
+            Dependency(
+                when=Condition(key=KEY_SRS_EXCLUDE_DOMAINS, equals=[], negate=True),
+                requires=Condition(key="forwarding.srs.enabled", equals=True),
+                reason="the SRS exclusion list only acts while SRS is enabled",
+            )
+        ],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="forwarding",
+    ),
+    SettingDefinition(
+        key="forwarding.srs.sender_classes",
+        type=SettingType.ENUM,
+        description=(
+            "Which sender addresses SRS rewrites: the envelope sender only (the default), the header sender only, or "
+            "both. Not yet verified against the mail server: gate check SS-12 has not run."
+        ),
+        default="envelope_sender",
+        allowed_values=["envelope_sender", "header_sender", "envelope_sender,header_sender"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="forwarding",
+    ),
+    SettingDefinition(
+        key=KEY_RELAY_DEFAULT_HOST,
+        type=SettingType.STRING,
+        description=(
+            "Smarthost that relays all outgoing mail, as host, host:port, [host] or [host]:port; brackets skip the "
+            "MX lookup. Without a value the server delivers directly. Relay credentials are not managed here: this "
+            "relay is reached without a login. Not yet verified against the mail server: gate check SS-13 has not run."
+        ),
+        max_length=255,
         capabilities=[Capability.START_SETTINGS],
         apply_class=ApplyClass.MAIL_SERVER_RECREATE,
         readable_actual=False,

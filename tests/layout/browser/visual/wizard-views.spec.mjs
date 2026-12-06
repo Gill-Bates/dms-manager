@@ -5,7 +5,7 @@
 
 // Visual regression of the setup wizard (DMS-GATE-005, user decision 6): every step, light and dark at
 // 1280 and 375 px. Chromium only; the first-start application of onboarding-flow.mjs runs on a data directory of its own.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test as base } from "../fixtures.mjs";
@@ -107,6 +107,8 @@ for (const viewport of VIEWPORTS) {
 			});
 			test("activation view", async ({ page }) => {
 				await reachSummary(page);
+				// Unscripted, the test server shows no running mail server and the activation ends in "not reachable" (see onboarding_server.py).
+				writeFileSync(path.join(flow.root, "probe.json"), JSON.stringify({ mode: "healthy" }));
 				await page.getByRole("button", { name: "Set up and start the mail server" }).click();
 				await expect(page.locator("[data-activation-panel]")).toBeVisible();
 				await expect(page.locator("[data-activation-done]")).toBeVisible({ timeout: 15_000 });

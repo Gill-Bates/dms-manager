@@ -27,6 +27,8 @@ from app.schemas.domain import SettingScalar, ValueSource
 from app.settings.registry import (
     KEY_MAILBOX_SIZE_LIMIT,
     KEY_MESSAGE_SIZE_LIMIT,
+    KEY_RELAY_DEFAULT_HOST,
+    KEY_SRS_EXCLUDE_DOMAINS,
     SettingsRegistry,
     SettingValueError,
     default_registry,
@@ -51,6 +53,11 @@ _SWITCH_CHARSET = re.compile(r"[01]")
 # Layer 4 for the enum variables: exactly the DMS values, so no other text reaches a value file.
 _TLS_LEVEL_CHARSET = re.compile(r"modern|intermediate")
 _POSTSCREEN_ACTION_CHARSET = re.compile(r"enforce|drop|ignore")
+_SRS_SENDER_CLASSES_CHARSET = re.compile(r"envelope_sender|header_sender|envelope_sender,header_sender")
+# A comma list of lowercase domain names; the registry validator is the stricter layer 1, this is layer 4.
+_DOMAIN_LIST_CHARSET = re.compile(r"[a-z0-9.\-]+(,[a-z0-9.\-]+)*")
+# DEFAULT_RELAY_HOST goes into postconf: host names and addresses, brackets and a port, never a login ('@') or a space.
+_RELAY_HOST_CHARSET = re.compile(r"(\[[a-z0-9.:\-]+\]|[a-z0-9.\-]+)(:[1-9][0-9]{0,4})?")
 _OBSERVATION_EHLO_SIZE = "ehlo_size"
 
 
@@ -100,6 +107,19 @@ def _decode_text(text: str) -> SettingScalar:
     return text
 
 
+def _decode_optional_text(text: str) -> SettingScalar | None:
+    """DMS treats an empty DEFAULT_RELAY_HOST as no relay; the registry shows that as no value."""
+    return text or None
+
+
+def _encode_list(value: SettingScalar) -> str:
+    return ",".join(value) if isinstance(value, list) else str(value)
+
+
+def _decode_list(text: str) -> SettingScalar:
+    return text.split(",") if text else []
+
+
 @cache
 def _registry() -> SettingsRegistry:
     return default_registry()
@@ -112,7 +132,7 @@ class StartVariable:
     logical_key: str
     name: str
     encode: Callable[[SettingScalar], str]
-    decode: Callable[[str], SettingScalar]
+    decode: Callable[[str], SettingScalar | None]
     charset: re.Pattern[str]
     dms_default: str
     observation: Literal["none", "ehlo_size"] = "none"
@@ -138,6 +158,10 @@ class StartVariable:
             message = f"the codec of {self.name} does not round-trip"
             raise RuntimeError(message)
         return text
+
+    def file_text(self, value: object) -> str | None:
+        """The file text of a value, or None for an empty list: it is DMS's own default and has no file."""
+        return None if self._validated(value) == [] else self.render(value)
 
     def _validated(self, value: object) -> SettingScalar:
         try:
@@ -197,6 +221,26 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_switch,
             _SWITCH_CHARSET,
             "0",
+        ),
+        StartVariable("forwarding.srs.enabled", "ENABLE_SRS", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
+        StartVariable(
+            KEY_SRS_EXCLUDE_DOMAINS, "SRS_EXCLUDE_DOMAINS", _encode_list, _decode_list, _DOMAIN_LIST_CHARSET, ""
+        ),
+        StartVariable(
+            "forwarding.srs.sender_classes",
+            "SRS_SENDER_CLASSES",
+            _encode_text,
+            _decode_text,
+            _SRS_SENDER_CLASSES_CHARSET,
+            "envelope_sender",
+        ),
+        StartVariable(
+            KEY_RELAY_DEFAULT_HOST,
+            "DEFAULT_RELAY_HOST",
+            _encode_text,
+            _decode_optional_text,
+            _RELAY_HOST_CHARSET,
+            "",
         ),
         StartVariable("tls.level", "TLS_LEVEL", _encode_text, _decode_text, _TLS_LEVEL_CHARSET, "modern"),
         StartVariable("smtp.dnsbl.enabled", "ENABLE_DNSBL", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
@@ -336,7 +380,7 @@ def render_managed_values(changes: Mapping[str, SettingScalar | Reset]) -> list[
             fixed = key in FIXED_SERVICE_VARIABLES
             message = f"{key} is fixed by the setup" if fixed else f"{key} is not a managed start setting"
             raise StartValueError(message)
-        text = None if isinstance(value, Reset) else variable.render(value)
+        text = None if isinstance(value, Reset) else variable.file_text(value)
         entries.append((f"{START_VALUE_DIR}/{variable.name}", text))
     return entries
 

@@ -341,8 +341,10 @@ def _start_draft(items: list[Record], inputs: PlanInputs) -> _Draft:
     except FunctionalError as error:
         raise ApplyError(error.code, error.message) from error
     # The expected Written_State is the stored file, never the Registry_Default a reset leads to (Requirement 3.3).
+    # An empty list has no file, like a reset.
     expected = {
-        key: {"present": False} if key in resets else {"present": True, "value": value} for key, value in target.items()
+        key: {"present": False} if key in resets or value == [] else {"present": True, "value": value}
+        for key, value in target.items()
     }
     safe = _safe_compensation(OPERATION_WRITE_START_SETTINGS)
     return _Draft(

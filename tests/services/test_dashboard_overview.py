@@ -16,7 +16,6 @@ import pytest
 from app.adapters.contract import ServiceObservation, ServiceRole, ServiceState
 from app.services.dashboard import (
     REASON_KIND_LABELS,
-    SERVICE_STATUS_MAX_AGE,
     TileView,
     service_status_value,
     settle_tile,
@@ -32,6 +31,7 @@ from app.services.dashboard_overview import (
 from app.services.metrics import Delta
 from app.services.read_state import REFRESH_LIMIT
 from app.services.readiness import ReadinessFacts, assess
+from app.services.service_condition import SERVICE_STATUS_MAX_AGE
 from app.services.tiles import HERO_IDS, TILES, TileState
 from app.startup_phase import STARTUP
 

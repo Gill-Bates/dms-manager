@@ -673,9 +673,9 @@ class StagingService:
         for item in items:
             definition, _ = self._registry.lookup(item["logical_key"])
             for dependency in definition.dependencies:
-                if effective.get(dependency.when.key) != dependency.when.equals:
+                if not dependency.when.holds(effective.get(dependency.when.key)):
                     continue
-                satisfied = effective.get(dependency.requires.key) == dependency.requires.equals
+                satisfied = dependency.requires.holds(effective.get(dependency.requires.key))
                 views.append(
                     DependencyView(
                         key=item["logical_key"],

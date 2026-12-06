@@ -25,7 +25,7 @@ from gillbates_geoip import GeoIPDatabases as PinnedGeoIPDatabases
 
 from app import __version__
 from app.adapters.base import Availability
-from app.adapters.contract import QueueReading, QueueReadingState
+from app.adapters.contract import QueueReading, QueueReadingState, ServiceObservation
 from app.audit.service import AuditLog
 from app.auth.cookies import SESSION_COOKIE
 from app.auth.roles import Role
@@ -33,10 +33,11 @@ from app.auth.service import LOCKOUT_THRESHOLD
 from app.db.sqlite.repositories import AuditEvent
 from app.middleware.csrf import CSRF_HEADER
 from app.schemas.capabilities import Capability
-from app.services.dms_views import DmsUnavailableError
+from app.services.dms_views import DmsUnavailableError, DmsViewService
 from app.services.ip_enrichment import MAX_LOOKUP_IPS, IpEnrichment
 from app.services.mail_objects import PasswordPolicy
 from app.services.read_state import REASON_REFRESH_EXHAUSTED, REFRESH_LIMIT
+from app.services.service_condition import SERVICE_STATUS_MAX_AGE
 from app.services.theme_preference import ThemeChoice
 from app.services.update_check import REASON_NO_MANAGER_RELEASE, HttpStatusError, Subject, UpdateCheckService
 from app.web import views as web_views
@@ -638,6 +639,20 @@ def _service_row(page: str, name: str) -> str:
     return re.sub(r"\s+", " ", match.group(0))
 
 
+def _service_cells(page: str, name: str) -> list[str]:
+    return [re.sub(r"\s+", " ", cell) for cell in re.findall(r"<td\b.*?</td>", _service_row(page, name), re.DOTALL)]
+
+
+def _badge_words(cell: str) -> list[str]:
+    return re.findall(
+        r'class="ui-status [^"]*">(?:<span class="material-icons[^>]*>[^<]*</span>)?<span>([^<]+)</span>', cell
+    )
+
+
+def _services_table(page: str) -> str:
+    return page.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+
+
 def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_text(world: ApiWorld) -> None:
     page = Browser(world).get("/ui/system/services").text
     assert "not connected to a real DMS container" not in page
@@ -646,11 +661,36 @@ def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_
     assert "Spam filter" in rspamd and "Desired state" not in rspamd
     assert rspamd.count("Fixed by the setup") == 1 and "The setup fixes this service" not in rspamd
     assert "Value source" not in page and "Set to the default" not in page
-    assert rspamd.endswith("Fixed by the setup </td> </tr>")
     assert "Not supported" in _service_row(page, "pop3")
     assert "Compose does not publish its ports" in _service_row(page, "pop3")
     assert "Changeable" in _service_row(page, "clamav")
     assert "IMAP stays active" in _service_row(page, "imap")
+
+
+def test_services_page_lists_smtp_and_submission_and_keeps_the_switch_details_out_of_the_main_columns(
+    world: ApiWorld,
+) -> None:
+    world.adapter.state.operational.update({"smtp": "active", "submission": "inactive"})
+    page = Browser(world).get("/ui/system/services").text
+    headers = re.findall(r'<th scope="col"[^>]*>(.*?)</th>', page, re.DOTALL)
+    assert [re.sub(r"<[^>]+>|\s+", "", header) for header in headers] == ["Service", "Running", "Lastcheck", "Details"]
+    assert _badge_words(_service_cells(page, "smtp")[0]) == ["Active"]
+    assert _badge_words(_service_cells(page, "submission")[0]) == ["Inactive"]
+    for name in ("smtp", "submission", "rspamd", "clamav"):
+        cells = _service_cells(page, name)
+        assert len(cells) == len(headers) - 1
+        assert len(re.findall(r'<details class="ui-disclosure">', _service_row(page, name))) == 1
+        assert not re.search(r"Written|Default|Access", "".join(cells[:2]))
+
+
+def test_services_page_counts_active_inactive_and_unknown_rows(world: ApiWorld) -> None:
+    world.adapter.state.operational.update({"smtp": "active", "submission": "active", "imap": "inactive"})
+    page = Browser(world).get("/ui/system/services").text
+    rows = re.findall(r"<tr>.*?</tr>", _services_table(page), re.DOTALL)
+    words = [_badge_words(re.findall(r"<td\b.*?</td>", row, re.DOTALL)[0])[0] for row in rows]
+    counts = dict(re.findall(r'<span data-count="(\w+)">(\d+)</span>', page))
+    assert counts == {state: str(words.count(state.capitalize())) for state in ("active", "inactive", "unknown")}
+    assert counts["active"] == "2" and counts["inactive"] == "1"
 
 
 def test_services_page_reports_the_written_state_without_assuming_defaults(world: ApiWorld) -> None:
@@ -660,22 +700,118 @@ def test_services_page_reports_the_written_state_without_assuming_defaults(world
     clamav = _service_row(page, "clamav")
     assert "Enabled" in clamav and "Changed from the default" not in clamav
     rspamd = _service_row(page, "rspamd")
-    assert rspamd.endswith("Fixed by the setup </td> </tr>") and "Unknown" in rspamd
+    assert "Fixed by the setup" in rspamd and "Unknown" in rspamd
     postgrey = _service_row(page, "postgrey")
     assert "Not set" in postgrey and "The default applies." in postgrey
 
 
-def test_services_page_shows_default_written_and_running_as_badges_in_every_row(world: ApiWorld) -> None:
+def test_services_page_shows_a_badge_only_in_the_running_column(world: ApiWorld) -> None:
     world.adapter.state.start_values["ENABLE_CLAMAV"] = "1"
     page = Browser(world).get("/ui/system/services").text
-    table = page.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
-    rows = re.findall(r"<tr>.*?</tr>", table, re.DOTALL)
+    rows = re.findall(r"<tr>.*?</tr>", _services_table(page), re.DOTALL)
     assert rows
     for row in rows:
         cells = re.findall(r"<td\b.*?</td>", row, re.DOTALL)
-        for index in (1, 2, 3):
-            assert 'class="ui-status ' in cells[index], (index, re.sub(r"\s+", " ", cells[index]))
+        assert len(_badge_words(cells[0])) == 1, re.sub(r"\s+", " ", cells[0])
+        assert not _badge_words(cells[1]), re.sub(r"\s+", " ", cells[1])
+        assert _badge_words(cells[0])[0] in {"Active", "Inactive", "Unknown", "Analyzing"}
     assert 'ui-status-success"><span>Enabled' in _service_row(page, "clamav").replace("\n", "")
+
+
+def test_services_page_shows_a_stale_active_check_as_unknown_with_its_cause(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    fresh = _service_cells(Browser(world).get("/ui/system/services").text, "rspamd")
+    assert _badge_words(fresh[0]) == ["Active"] and "<time " in fresh[1]
+    world.adapter.state.service_checked_at = datetime.now(UTC) - SERVICE_STATUS_MAX_AGE - timedelta(seconds=1)
+    page = Browser(world).get("/ui/system/services").text
+    cells = _service_cells(page, "rspamd")
+    assert _badge_words(cells[0]) == ["Unknown"] and "Active" not in cells[0]
+    assert "older than 2 minutes" in cells[2] and "<time " in cells[1]
+
+
+def _report_services(world: ApiWorld, monkeypatch: pytest.MonkeyPatch, **updates: dict[str, object]) -> None:
+    """Make the adapter report the given fields for the named services, as a probe result would."""
+    original = world.adapter.run_operation
+
+    def run(call):
+        result = original(call)
+        if call.operation != "read-service-status":
+            return result
+        data = [item.model_copy(update=updates.get(item.service, {})) for item in result.data]
+        return result.model_copy(update={"data": data})
+
+    monkeypatch.setattr(world.adapter, "run_operation", run)
+
+
+def test_services_page_never_shows_the_old_value_after_a_failed_service_check(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    failed = {"state": "unknown", "observation": ServiceObservation.UNAVAILABLE, "detail": "The probe failed"}
+    _report_services(world, monkeypatch, rspamd=failed)
+    cells = _service_cells(Browser(world).get("/ui/system/services").text, "rspamd")
+    assert _badge_words(cells[0]) == ["Unknown"] and "Active" not in cells[0]
+    assert "Unavailable. The probe failed." in cells[2]
+
+
+def test_services_page_shows_analyzing_while_the_first_check_runs_without_polling(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = {"state": "unknown", "observation": ServiceObservation.UNAVAILABLE, "detail": "Not checked yet"}
+    _report_services(world, monkeypatch, smtp=pending, rspamd=pending)
+    monkeypatch.setattr(DmsViewService, "_first_check_pending", lambda _self: True)
+    page = Browser(world).get("/ui/system/services").text
+    assert _badge_words(_service_cells(page, "smtp")[0]) == ["Analyzing"]
+    assert _badge_words(_service_cells(page, "submission")[0]) != ["Analyzing"]
+    assert "data-pending-refresh" not in page and "data-pending-page" not in page
+
+
+def test_services_page_shows_every_row_as_unknown_with_the_reason_when_the_read_fails(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+
+    def fail(*_args, **_kwargs):
+        raise DmsUnavailableError("timeout", "The service check timed out.")
+
+    monkeypatch.setattr(world.services.views, "_run_read", fail)
+    page = Browser(world).get("/ui/system/services").text
+    rows = re.findall(r"<tr>.*?</tr>", _services_table(page), re.DOTALL)
+    assert rows
+    for row in rows:
+        assert _badge_words(re.findall(r"<td\b.*?</td>", row, re.DOTALL)[0]) == ["Unknown"]
+    assert "The service check failed: The service check timed out." in _service_cells(page, "rspamd")[2]
+
+
+def test_services_page_shows_a_service_without_a_check_as_not_observable_in_plain_text(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _report_services(world, monkeypatch, clamav={"state": "unknown", "observation": ServiceObservation.NOT_OBSERVABLE})
+    cells = _service_cells(Browser(world).get("/ui/system/services").text, "clamav")
+    assert _badge_words(cells[0]) == ["Unknown"]
+    assert "Not checked" in cells[1] and "ui-status" not in cells[1] and "<time" not in cells[1]
+    assert "Not observable." in cells[2]
+
+
+def test_services_page_reloads_its_table_on_the_live_event_and_has_no_pending_polling(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/system/services").text
+    region = page[page.index('id="services-running"') :][:400]
+    assert 'hx-trigger="dms-services-updated from:body, dms-live-sync from:body"' in region
+    assert 'hx-select="#services-running-inner > *"' in region and 'hx-sync="this:replace"' in region
+    assert "data-pending-refresh" not in page and 'hx-trigger="load delay' not in page
+
+
+def test_services_page_keeps_the_live_region_when_the_profile_cannot_be_read(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_actor):
+        raise DmsUnavailableError("timeout", "The profile read timed out.")
+
+    browser = Browser(world)
+    browser.get("/ui/system/services")
+    monkeypatch.setattr(world.app.state.mail_server.service_profile, "profile", fail)
+    page = browser.get("/ui/system/services").text
+    assert 'id="services-running"' in page and "dms-services-updated from:body" in page
 
 
 def test_services_page_has_no_staging_controls_and_points_changeable_rows_to_anti_spam(world: ApiWorld) -> None:

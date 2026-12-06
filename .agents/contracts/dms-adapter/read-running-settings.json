@@ -161,6 +161,18 @@
   ],
   "semantics": "Read the value the running mail server reports for start settings; a setting without a proven observation is not observable.",
   "settings": {
+    "forwarding.srs.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "forwarding.srs.exclude_domains": {
+      "covers": null,
+      "observation": "none"
+    },
+    "forwarding.srs.sender_classes": {
+      "covers": null,
+      "observation": "none"
+    },
     "mail.mailbox_size_limit": {
       "covers": null,
       "observation": "none"
@@ -168,6 +180,10 @@
     "mail.message_size_limit": {
       "covers": "The largest single message the SMTP service accepts, as announced in its greeting; not a quota",
       "observation": "ehlo_size"
+    },
+    "relay.default_host": {
+      "covers": null,
+      "observation": "none"
     },
     "security.sender_spoof_protection.enabled": {
       "covers": null,

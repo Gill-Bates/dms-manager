@@ -22,6 +22,7 @@ from app.adapters.contract import (
     QueueReadingState,
     QueueUnknownReason,
     Role,
+    ServiceObservation,
     ServiceState,
 )
 from app.adapters.simulated import SimulatedDmsAdapter
@@ -29,6 +30,7 @@ from app.adapters.v17.definitions import SERVICE_ENV
 from app.schemas.capabilities import Capability
 from app.services.dms_views import QUEUE_STALE_AFTER_SECONDS, DmsViewService, QueueStatus
 from app.services.ports import Actor, PermissionDeniedError
+from app.services.service_condition import SERVICE_STATUS_MAX_AGE
 from tests.services.doubles import ADMIN, ScriptedPermissions
 
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
@@ -59,7 +61,9 @@ def clock() -> Clock:
 
 @pytest.fixture
 def adapter() -> SimulatedDmsAdapter:
-    return SimulatedDmsAdapter()
+    adapter = SimulatedDmsAdapter()
+    adapter.state.service_checked_at = NOW  # one fixed measurement: re-reading it is no new check
+    return adapter
 
 
 def test_an_empty_queue_is_zero_with_counts_and_a_measurement_time(adapter: SimulatedDmsAdapter, clock: Clock) -> None:
@@ -222,12 +226,12 @@ def test_the_live_observation_names_a_queue_or_service_change_once(adapter: Simu
     service = _service(adapter, clock)
     assert service.observe_live() == ()  # the first call only takes the baseline
     clock.advance(10)
-    assert service.observe_live() == ()  # a newer measurement time alone is no change
+    assert service.observe_live() == ()  # the same measurement read again is no change
     adapter.state.queue = (7, 4, 2, 1)
     assert service.observe_live() == ("queue.changed", "dashboard.changed")
     assert service.observe_live() == ()
     adapter.state.operational = dict.fromkeys(SERVICE_ENV, "active")
-    assert service.observe_live() == ("dashboard.changed",)
+    assert service.observe_live() == ("dashboard.changed", "services.updated")
 
 
 class _DetailAdapter(SimulatedDmsAdapter):
@@ -239,12 +243,13 @@ class _DetailAdapter(SimulatedDmsAdapter):
 
 def test_a_changed_service_detail_alone_is_a_dashboard_change(clock: Clock) -> None:
     adapter = _DetailAdapter()
+    adapter.state.service_checked_at = NOW
     service = _service(adapter, clock)
     assert service.observe_live() == ()
     clock.advance(10)
     assert service.observe_live() == ()
     adapter.detail = "second detail"
-    assert service.observe_live() == ("dashboard.changed",)
+    assert service.observe_live() == ("dashboard.changed", "services.updated")
     assert service.observe_live() == ()
 
 
@@ -291,3 +296,113 @@ def test_a_counted_reading_with_missing_or_contradicting_counts_is_a_protocol_un
     assert status.state is QueueReadingState.UNKNOWN
     assert status.reason is QueueUnknownReason.PROTOCOL
     assert (status.total, status.deferred, status.active, status.hold) == (None, None, None, None)
+
+
+class _ProbeAdapter(SimulatedDmsAdapter):
+    """Reports exactly the scripted service states, as the probe of the real adapter would."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.states: list[ServiceState] | None = []
+        self.pending = False
+
+    def _read_service_status(self, _params: NoParams) -> list[ServiceState]:
+        if self.states is None:
+            message = "the probe is not reachable"
+            raise RuntimeError(message)
+        return list(self.states)
+
+    def service_status_pending(self) -> bool:
+        return self.pending
+
+
+def _checked(state: str, at: datetime | None, service: str = "smtp") -> ServiceState:
+    return ServiceState(service=service, state=state, observation=ServiceObservation.CHECKED, checked_at=at)
+
+
+def test_services_updated_follows_the_four_triggers_and_never_a_re_read_of_the_same_measurement(clock: Clock) -> None:
+    adapter = _ProbeAdapter()
+    adapter.pending = True
+    adapter.states = [ServiceState(service="smtp", state="unknown", observation=ServiceObservation.UNAVAILABLE)]
+    service = _service(adapter, clock)
+    assert service.observe_live() == ()  # baseline: the first check is still running
+    adapter.pending, adapter.states = False, [_checked("active", NOW)]
+    assert "services.updated" in service.observe_live()  # the first real measurement
+    clock.advance(10)
+    assert service.observe_live() == ()  # served again from the probe cache
+    adapter.states = [_checked("active", NOW + timedelta(seconds=30))]
+    clock.advance(20)
+    assert service.observe_live() == ("services.updated",)  # a new real measurement, same state
+    adapter.states = [_checked("inactive", NOW + timedelta(seconds=30))]
+    assert service.observe_live() == ("dashboard.changed", "services.updated")  # the state changed
+    adapter.states = [
+        ServiceState(
+            service="smtp",
+            state="unknown",
+            observation=ServiceObservation.UNAVAILABLE,
+            checked_at=NOW + timedelta(seconds=30),
+            detail="The probe failed",
+        )
+    ]
+    assert service.observe_live() == ("dashboard.changed", "services.updated")  # observation and reason changed
+
+
+def test_services_updated_is_sent_once_when_a_measurement_crosses_the_staleness_limit(clock: Clock) -> None:
+    adapter = _ProbeAdapter()
+    adapter.states = [_checked("active", NOW)]
+    service = _service(adapter, clock)
+    service.observe_live()
+    clock.advance(SERVICE_STATUS_MAX_AGE.total_seconds())
+    assert service.observe_live() == ()  # exactly at the limit the check still counts
+    clock.advance(1)
+    assert service.observe_live() == ("services.updated",)
+    clock.advance(10)
+    assert service.observe_live() == ()
+
+
+def test_services_updated_follows_a_read_that_fails_and_recovers(clock: Clock) -> None:
+    adapter = _ProbeAdapter()
+    adapter.states = [_checked("active", NOW)]
+    service = _service(adapter, clock)
+    service.observe_live()
+    adapter.states = None
+    assert "services.updated" in service.observe_live()
+    adapter.states = [_checked("active", NOW)]
+    assert "services.updated" in service.observe_live()
+
+
+def test_a_stale_active_check_reads_unknown_with_a_cause_and_a_failed_one_never_the_old_value(clock: Clock) -> None:
+    adapter = _ProbeAdapter()
+    adapter.states = [
+        _checked("active", NOW, "smtp"),
+        _checked("inactive", NOW, "submission"),
+        ServiceState(service="imap", state="unknown", observation=ServiceObservation.UNAVAILABLE, detail="No answer"),
+        ServiceState(service="rspamd", state="unknown", observation=ServiceObservation.NOT_OBSERVABLE),
+    ]
+    service = _service(adapter, clock)
+    current = service.service_runtime(ADMIN)
+    assert [current.row(name).badge for name in ("smtp", "submission", "imap", "rspamd")] == [
+        "active",
+        "inactive",
+        "unknown",
+        "unknown",
+    ]
+    assert current.row("imap").cause == "Unavailable. No answer."
+    assert current.row("rspamd").cause == "Not observable."
+    clock.advance(SERVICE_STATUS_MAX_AGE.total_seconds() + 1)
+    outdated = service.service_runtime(ADMIN)
+    for name in ("smtp", "submission"):
+        assert outdated.row(name).badge == "unknown"
+        assert "older than 2 minutes" in (outdated.row(name).cause or "")
+
+
+def test_the_first_service_check_reads_analyzing_and_a_failed_read_reads_unknown_with_its_reason(clock: Clock) -> None:
+    adapter = _ProbeAdapter()
+    adapter.pending = True
+    adapter.states = [ServiceState(service="smtp", state="unknown", observation=ServiceObservation.UNAVAILABLE)]
+    service = _service(adapter, clock)
+    assert service.service_runtime(ADMIN).row("smtp").badge == "analyzing"
+    adapter.pending, adapter.states = False, None
+    failed = service.service_runtime(ADMIN)
+    assert failed.row("smtp").badge == "unknown" and failed.reason
+    assert failed.row("smtp").cause == failed.reason

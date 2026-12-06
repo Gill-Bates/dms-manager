@@ -22,6 +22,7 @@ from app.settings.registry import (
     KEY_MESSAGE_SIZE_LIMIT,
     KEY_METRICS_AGGREGATE_DAYS,
     KEY_METRICS_RAW_DAYS,
+    KEY_RELAY_DEFAULT_HOST,
     ApplyClass,
     Restriction,
     SettingDefinition,
@@ -84,6 +85,64 @@ def test_stage_three_settings_are_start_settings_with_the_dms_defaults() -> None
         ("spam.check_authenticated.enabled", "services.rspamd.enabled")
     ]
     assert REGISTRY.check_dependencies({"smtp.dnsbl.enabled": True, "services.rspamd.enabled": False}) == []
+
+
+def test_relay_default_host_is_an_optional_start_setting_and_credentials_are_no_setting() -> None:
+    definition, _ = REGISTRY.lookup(KEY_RELAY_DEFAULT_HOST)
+    assert definition.default is None
+    assert definition.type is SettingType.STRING
+    assert definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+    assert definition.group == "delivery"
+    assert not definition.sensitive
+    for text in (
+        "smtp.example.org",
+        "smtp.example.org:587",
+        "[smtp.example.org]:587",
+        "[192.0.2.1]",
+        "[2001:db8::1]:25",
+    ):
+        assert REGISTRY.validate(KEY_RELAY_DEFAULT_HOST, text) == text
+    for text in (
+        "",
+        "Smtp.example.org",
+        "smtp.example.org:70000",
+        "[2001:db8::1%eth0]",
+        "2001:db8::1",
+        "u:p@host",
+        "1.2.3",
+    ):
+        with pytest.raises(SettingValueError):
+            REGISTRY.validate(KEY_RELAY_DEFAULT_HOST, text)
+    # RELAY_HOST/RELAY_PORT stay unmanaged (Requirement 9.3) and relay credentials are deferred (E2).
+    assert sorted(d.key for d in REGISTRY.definitions if d.key.startswith("relay.")) == [KEY_RELAY_DEFAULT_HOST]
+
+
+def test_srs_settings_are_start_settings_and_the_exclusion_list_depends_on_srs() -> None:
+    expected = {
+        "forwarding.srs.enabled": False,
+        "forwarding.srs.exclude_domains": [],
+        "forwarding.srs.sender_classes": "envelope_sender",
+    }
+    for key, default in expected.items():
+        definition, _ = REGISTRY.lookup(key)
+        assert definition.default == default
+        assert definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+        assert definition.group == "forwarding"
+    assert REGISTRY.lookup("forwarding.srs.sender_classes")[0].allowed_values == [
+        "envelope_sender",
+        "header_sender",
+        "envelope_sender,header_sender",
+    ]
+    listed = ["example.org"]
+    violated = REGISTRY.check_dependencies({"forwarding.srs.exclude_domains": listed, "forwarding.srs.enabled": False})
+    assert [(v.key, v.requires_key) for v in violated] == [("forwarding.srs.exclude_domains", "forwarding.srs.enabled")]
+    assert REGISTRY.check_dependencies({"forwarding.srs.exclude_domains": listed, "forwarding.srs.enabled": True}) == []
+    # An empty list and a list without a stated switch never trip the dependency.
+    assert REGISTRY.check_dependencies({"forwarding.srs.exclude_domains": [], "forwarding.srs.enabled": False}) == []
+    assert REGISTRY.check_dependencies({"forwarding.srs.enabled": False}) == []
+    assert [v.key for v in REGISTRY.check_dependencies({"forwarding.srs.exclude_domains": listed})] == [
+        "forwarding.srs.exclude_domains"
+    ]
 
 
 def test_service_profile_keys_exist_for_every_managed_service() -> None:

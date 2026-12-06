@@ -545,9 +545,7 @@ def test_only_a_service_with_an_unfinished_first_check_counts_as_pending() -> No
     assert _pending_services(ctx(True), None, 0) == frozenset()
 
 
-@pytest.mark.parametrize(
-    ("path", "marker"), [("/ui/system", "system-service-states"), ("/ui/system/services", "services-running")]
-)
+@pytest.mark.parametrize(("path", "marker"), [("/ui/system", "system-service-states")])
 def test_the_service_pages_show_analyzing_in_a_container_that_refreshes_itself(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str, marker: str
 ) -> None:

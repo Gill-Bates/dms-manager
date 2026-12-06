@@ -82,6 +82,7 @@ services:
     container_name: mailserver
     environment:
       # --- DANGER AREA - DON'T CHANGE THE PATHS! ---
+      DEFAULT_RELAY_HOST__FILE: /tmp/docker-mailserver/managed/start/DEFAULT_RELAY_HOST
       ENABLE_AMAVIS__FILE: /tmp/docker-mailserver/managed/start/ENABLE_AMAVIS
       ENABLE_CLAMAV__FILE: /tmp/docker-mailserver/managed/start/ENABLE_CLAMAV
       ENABLE_DNSBL__FILE: /tmp/docker-mailserver/managed/start/ENABLE_DNSBL
@@ -96,6 +97,7 @@ services:
       ENABLE_RSPAMD__FILE: /tmp/docker-mailserver/managed/start/ENABLE_RSPAMD
       ENABLE_RSPAMD_VALKEY__FILE: /tmp/docker-mailserver/managed/start/ENABLE_RSPAMD_VALKEY
       ENABLE_SPAMASSASSIN__FILE: /tmp/docker-mailserver/managed/start/ENABLE_SPAMASSASSIN
+      ENABLE_SRS__FILE: /tmp/docker-mailserver/managed/start/ENABLE_SRS
       MOVE_SPAM_TO_JUNK__FILE: /tmp/docker-mailserver/managed/start/MOVE_SPAM_TO_JUNK
       OVERRIDE_HOSTNAME__FILE: /tmp/docker-mailserver/managed/start/OVERRIDE_HOSTNAME
       POSTFIX_MAILBOX_SIZE_LIMIT__FILE: /tmp/docker-mailserver/managed/start/POSTFIX_MAILBOX_SIZE_LIMIT
@@ -106,6 +108,8 @@ services:
       RSPAMD_GREYLISTING__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_GREYLISTING
       RSPAMD_LEARN__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_LEARN
       SPOOF_PROTECTION__FILE: /tmp/docker-mailserver/managed/start/SPOOF_PROTECTION
+      SRS_EXCLUDE_DOMAINS__FILE: /tmp/docker-mailserver/managed/start/SRS_EXCLUDE_DOMAINS
+      SRS_SENDER_CLASSES__FILE: /tmp/docker-mailserver/managed/start/SRS_SENDER_CLASSES
       SSL_CERT_PATH__FILE: /tmp/docker-mailserver/managed/start/SSL_CERT_PATH
       SSL_KEY_PATH__FILE: /tmp/docker-mailserver/managed/start/SSL_KEY_PATH
       SSL_TYPE__FILE: /tmp/docker-mailserver/managed/start/SSL_TYPE

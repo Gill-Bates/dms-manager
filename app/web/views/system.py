@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
@@ -18,7 +19,8 @@ from app.api.v1.deps import get_mail_server
 from app.container import APP_VERSION
 from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, rate_limit
 from app.services.dms_backup import coverage as backup_coverage
-from app.services.read_state import REFRESH_LIMIT, exhausted
+from app.services.dms_views import ServiceRuntime
+from app.services.read_state import BADGE_KEY_PENDING, REFRESH_LIMIT, exhausted
 from app.services.staging import CONFLICT_OVERLAP
 from app.web.support import (
     Ctx,
@@ -74,25 +76,46 @@ def show(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -
     return page(ctx, BODY, title="System", active="system", **_context(ctx, pending))
 
 
-def _services_context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
-    """The service profile with the running state of the probe; every part that cannot be read stays unknown."""
-    context = _context(ctx, attempt)
+# SMTP and Submission have no switch; the probe reports them, so the page lists them ahead of the switches.
+_PROBED_ONLY = (
+    ("smtp", "Mail delivery from other servers on port 25."),
+    ("submission", "Mail submission from clients on port 587."),
+)
+_COUNTED_BADGES = ("active", "inactive", "unknown")
+
+
+def _services_context(ctx: Ctx) -> dict[str, Any]:
+    """The service table from one runtime read and the switch profile; every part that cannot be read stays unknown."""
     profile = None
     profile_problem = None
+    runtime, runtime_problem = (None, None)
     if ctx.access.view:
         mail_server = get_mail_server(ctx.request, ctx.services)
         profile, profile_problem = read_view(lambda: mail_server.service_profile.profile(ctx.actor))
+        runtime, runtime_problem = read_view(lambda: ctx.services.views.service_runtime(ctx.actor))
+    if runtime is None:
+        runtime = ServiceRuntime({}, None if runtime_problem is None else runtime_problem.reason)
+    entries = [] if profile is None else profile.entries
+    rows = [
+        {"name": name, "description": text, "entry": None, "runtime": runtime.row(name)} for name, text in _PROBED_ONLY
+    ]
+    rows += [
+        {"name": item.name, "description": item.description, "entry": item, "runtime": runtime.row(item.name)}
+        for item in entries
+    ]
+    counts = Counter(row["runtime"].badge for row in rows)
     return {
-        **context,
-        "entries": [] if profile is None else profile.entries,
+        "entries": entries,
+        "service_rows": rows,
+        "service_counts": {badge: counts[badge] for badge in (*_COUNTED_BADGES, BADGE_KEY_PENDING)},
         "profile_problem": profile_problem,
         "conflict_label": CONFLICT_KIND_LABEL[CONFLICT_OVERLAP],
     }
 
 
 @router.get("/system/services")
-def show_services(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
-    return page(ctx, SERVICES_BODY, title="System → Services", active="services", **_services_context(ctx, pending))
+def show_services(ctx: Ctx) -> HTMLResponse:
+    return page(ctx, SERVICES_BODY, title="System → Services", active="services", **_services_context(ctx))
 
 
 @router.post("/system/backup", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])

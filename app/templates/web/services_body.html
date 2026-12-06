@@ -1,36 +1,60 @@
 {% import "components/ui.html" as ui %}
-{% import "components/pending_refresh.html" as refresh %}
 {% set access_labels = {"changeable": "Changeable", "fixed": "Fixed", "unsupported": "Not supported"} %}
 {% set adoption_labels = {"recreate_pending": "Recreate pending", "applied_unverified": "Applied, not verified", "effective": "Effective"} %}
 <div id="view-body" class="view-body">
-  {{ ui.page_heading("System → Services", "Service switches of the mail server.") }}
-  <p class="text-muted">Written is the value in the start files, Running the check of the service in the running container. A changed value takes effect when the mail server is recreated; Unknown means the state could not be read.</p>
-  {% if profile_problem %}
-  {{ ui.problem_panel("Service switches", profile_problem) }}
-  {% elif not entries %}
-  <div class="empty-state">No service switches can be shown for your role.</div>
-  {% else %}
-  <div id="services-running"{% if services_pending %} {{ refresh.attrs("/ui/system/services", services_attempt) }} hx-select="#services-running"{% endif %}>
-  {% call ui.grid(["Service", "Description", "Default", "Written", "Running", "Access"], "Service switches") %}
-    {% for item in entries %}
-    <tr>
-      <th scope="row" class="u-nowrap">{{ item.name|e }}{% if item.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}{% if item.conflicting %}<br><small><a href="/ui/changes">{{ conflict_label|e }}: open changes disagree</a></small>{% endif %}</th>
-      <td class="u-keep-words">{{ item.description|e }}</td>
-      <td class="u-nowrap">{{ ui.status_badge("enabled" if item.default else "disabled") }}</td>
-      <td class="u-keep-words">
-        {% if item.written.state.value == "known" %}{{ ui.status_badge("enabled" if item.written.value else "disabled") }}
-        {% elif item.written.state.value == "not_set" %}{{ ui.tag("Not set") }}<br><small class="text-muted">The default applies.</small>{% else %}{{ ui.status_badge("unknown") }}{% endif %}
-        {% if item.adoption %}<br><small class="text-muted">{{ adoption_labels.get(item.adoption.value, "")|e }}</small>{% endif %}
-      </td>
-      <td class="u-nowrap">{{ ui.service_state(service_states.get(item.name), item.name in services_pending) }}</td>
-      <td class="u-keep-words">
-        {% if item.access.value == "fixed" and not item.reason %}Fixed by the setup{% else %}{{ access_labels.get(item.access.value, "")|e }}{% endif %}
-        {% if item.access.value == "changeable" and access.stage %}<p><a href="/ui/antispam">Change on Anti-Spam</a></p>{% endif %}
-        {% if item.reason %}<br><small class="text-muted">{{ item.reason|e }}</small>{% endif %}
-      </td>
-    </tr>
-    {% endfor %}
-  {% endcall %}
+  {{ ui.page_heading("System → Services", "Running state of the mail server services.") }}
+  <p class="text-muted">Running is the result of a check in the running container and counts only while it is current. A failed, outdated or missing check reads Unknown; the cause is under Details. The start-file values are Written; a changed value takes effect when the mail server is recreated.</p>
+  <div id="services-running" hx-get="/ui/system/services" hx-trigger="dms-services-updated from:body, dms-live-sync from:body" hx-target="this" hx-select="#services-running-inner > *" hx-swap="innerHTML" hx-sync="this:replace">
+    <div id="services-running-inner">
+      {% if profile_problem %}
+      {{ ui.problem_panel("Service switches", profile_problem) }}
+      {% elif not entries %}
+      <div class="empty-state">No service switches can be shown for your role.</div>
+      {% else %}
+      <p class="text-muted" data-services-summary>
+        {% for badge in ["active", "inactive", "unknown"] %}<span class="u-nowrap">{{ ui.status_badge(badge) }} <span data-count="{{ badge }}">{{ service_counts[badge] }}</span></span>{% if not loop.last %} {% endif %}{% endfor %}
+        {% if service_counts["analyzing"] %}<span class="u-nowrap">{{ ui.status_badge("analyzing") }} <span data-count="analyzing">{{ service_counts["analyzing"] }}</span></span>{% endif %}
+      </p>
+      {% call ui.grid(["Service", "Running", "Last check", "Details"], "Mail server services") %}
+        {% for item in service_rows %}
+        {% set live = item.runtime %}
+        {% set entry = item.entry %}
+        <tr>
+          <th scope="row" class="u-keep-words">{{ item.name|e }}<br><small class="text-muted">{{ item.description|e }}</small></th>
+          <td class="u-nowrap">{{ ui.status_badge(live.badge) }}</td>
+          <td class="u-nowrap" data-last-check>
+            {% if live.observation is not none and live.observation.value in ["not_observable", "disabled"] %}Not checked
+            {% elif live.checked_at is none %}No check yet
+            {% else %}<time datetime="{{ live.checked_at.isoformat()|e }}" title="{{ live.checked_at.isoformat()|e }}">{% if live.age_seconds < 60 %}{{ live.age_seconds }} s ago{% elif live.age_seconds < 3600 %}{{ live.age_seconds // 60 }} min ago{% else %}{{ live.age_seconds // 3600 }} h ago{% endif %}</time>
+            {% endif %}
+          </td>
+          <td class="u-keep-words">
+            <details class="ui-disclosure">
+              <summary>Details</summary>
+              <ul class="list-unstyled">
+                <li><strong>Check:</strong> {% if live.cause %}{{ live.cause|e }}{% else %}Current and confirmed.{% endif %}</li>
+                {% if entry %}
+                <li><strong>Written:</strong>
+                  {% if entry.written.state.value == "known" %}{{ ui.status_badge("enabled" if entry.written.value else "disabled") }}
+                  {% elif entry.written.state.value == "not_set" %}{{ ui.tag("Not set") }} <small class="text-muted">The default applies.</small>{% else %}{{ ui.status_badge("unknown") }}{% endif %}
+                  {% if entry.adoption %}<small class="text-muted">{{ adoption_labels.get(entry.adoption.value, "")|e }}</small>{% endif %}
+                </li>
+                <li><strong>Default:</strong> {{ ui.status_badge("enabled" if entry.default else "disabled") }}</li>
+                <li><strong>Access:</strong>
+                  {% if entry.access.value == "fixed" and not entry.reason %}Fixed by the setup{% else %}{{ access_labels.get(entry.access.value, "")|e }}{% endif %}
+                  {% if entry.reason %}<small class="text-muted">{{ entry.reason|e }}</small>{% endif %}
+                  {% if entry.access.value == "changeable" and access.stage %}<br><a href="/ui/antispam">Change on Anti-Spam</a>{% endif %}
+                </li>
+                {% if entry.staged is not none %}<li><strong>Staged:</strong> {{ ui.status_badge("staged") }}</li>{% endif %}
+                {% if entry.conflicting %}<li><a href="/ui/changes">{{ conflict_label|e }}: open changes disagree</a></li>{% endif %}
+                {% endif %}
+              </ul>
+            </details>
+          </td>
+        </tr>
+        {% endfor %}
+      {% endcall %}
+      {% endif %}
+    </div>
   </div>
-  {% endif %}
 </div>

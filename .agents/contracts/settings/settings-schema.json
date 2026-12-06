@@ -279,22 +279,26 @@
           "reason": "DKIM signing by OpenDKIM needs the OpenDKIM service",
           "requires": {
             "equals": true,
-            "key": "services.opendkim.enabled"
+            "key": "services.opendkim.enabled",
+            "negate": false
           },
           "when": {
             "equals": "opendkim",
-            "key": "dkim.signing.engine"
+            "key": "dkim.signing.engine",
+            "negate": false
           }
         },
         {
           "reason": "DKIM signing by Rspamd needs the Rspamd service",
           "requires": {
             "equals": true,
-            "key": "services.rspamd.enabled"
+            "key": "services.rspamd.enabled",
+            "negate": false
           },
           "when": {
             "equals": "rspamd",
-            "key": "dkim.signing.engine"
+            "key": "dkim.signing.engine",
+            "negate": false
           }
         }
       ],
@@ -320,11 +324,13 @@
           "reason": "greylisting is a function of Rspamd",
           "requires": {
             "equals": true,
-            "key": "services.rspamd.enabled"
+            "key": "services.rspamd.enabled",
+            "negate": false
           },
           "when": {
             "equals": true,
-            "key": "spam.greylisting.enabled"
+            "key": "spam.greylisting.enabled",
+            "negate": false
           }
         }
       ],
@@ -349,11 +355,13 @@
           "reason": "automatic learning is a function of Rspamd",
           "requires": {
             "equals": true,
-            "key": "services.rspamd.enabled"
+            "key": "services.rspamd.enabled",
+            "negate": false
           },
           "when": {
             "equals": true,
-            "key": "spam.learning.auto.enabled"
+            "key": "spam.learning.auto.enabled",
+            "negate": false
           }
         }
       ],
@@ -395,11 +403,13 @@
           "reason": "checking authenticated senders is a function of Rspamd",
           "requires": {
             "equals": true,
-            "key": "services.rspamd.enabled"
+            "key": "services.rspamd.enabled",
+            "negate": false
           },
           "when": {
             "equals": true,
-            "key": "spam.check_authenticated.enabled"
+            "key": "spam.check_authenticated.enabled",
+            "negate": false
           }
         }
       ],
@@ -488,6 +498,93 @@
       "required_permission": "config.stage",
       "sensitive": false,
       "type": "enum"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": false,
+      "dependencies": [],
+      "description": "Rewrite the envelope sender of mail the server forwards to an external address (SRS), so the receiving server's SPF check still passes. Needs the persistent mail state directory: the mail server keeps its SRS secret there, and a restore without it creates a new secret, so earlier rewritten senders can no longer be verified. Not yet verified against the mail server: gate check SS-12 has not run.",
+      "group": "forwarding",
+      "key": "forwarding.srs.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": [],
+      "dependencies": [
+        {
+          "reason": "the SRS exclusion list only acts while SRS is enabled",
+          "requires": {
+            "equals": true,
+            "key": "forwarding.srs.enabled",
+            "negate": false
+          },
+          "when": {
+            "equals": [],
+            "key": "forwarding.srs.exclude_domains",
+            "negate": true
+          }
+        }
+      ],
+      "description": "Domains whose mail is forwarded without envelope rewriting, such as other domains of this server. Lowercase domain names; an empty list rewrites for every domain. Only with SRS enabled.",
+      "group": "forwarding",
+      "key": "forwarding.srs.exclude_domains",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "string_list"
+    },
+    {
+      "allowed_values": [
+        "envelope_sender",
+        "header_sender",
+        "envelope_sender,header_sender"
+      ],
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": "envelope_sender",
+      "dependencies": [],
+      "description": "Which sender addresses SRS rewrites: the envelope sender only (the default), the header sender only, or both. Not yet verified against the mail server: gate check SS-12 has not run.",
+      "group": "forwarding",
+      "key": "forwarding.srs.sender_classes",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "enum"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "dependencies": [],
+      "description": "Smarthost that relays all outgoing mail, as host, host:port, [host] or [host]:port; brackets skip the MX lookup. Without a value the server delivers directly. Relay credentials are not managed here: this relay is reached without a login. Not yet verified against the mail server: gate check SS-13 has not run.",
+      "group": "delivery",
+      "key": "relay.default_host",
+      "max_length": 255,
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "string"
     },
     {
       "apply_class": "mail_server_recreate",

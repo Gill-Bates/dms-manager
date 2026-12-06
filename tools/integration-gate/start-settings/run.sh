@@ -6,15 +6,15 @@
 
 # Start_Settings proof against the pinned DMS image (.kiro/specs/dms-parameter, gate SS-xx). Uses valid values
 # only; the gate may use Docker, the manager never does. Prints PASS/FAIL/NOT_RUN lines and writes a result file.
-# SS-01, SS-02 and SS-09 run against a plain DMS container; SS-11 uses both. SS-03 to SS-08, SS-10 and SS-16 run against a throwaway
+# SS-01, SS-02 and SS-09 run against a plain DMS container; SS-11 uses both; SS-12 runs two plain containers and a state volume; SS-13 runs a plain container and the sink. SS-03 to SS-08, SS-10 and SS-16 run against a throwaway
 # compose stack (copy of docker/docker-compose.yml) and drive the manager's Management_API; the gate tool, never
 # the manager, recreates the mail server. Needs the local manager image (GATE_MANAGER_IMAGE overrides its tag; GATE_EVIDENCE_CLASS labels the result files).
-# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-11, SS-16); unselected checks are recorded not_run and the result file is rewritten, so the evidence run is the full set
+# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-13, SS-16); unselected checks are recorded not_run and the result file is rewritten, so the evidence run is the full set
 
 DEPENDENCIES=(docker uv timeout)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-KNOWN_CHECKS=(SS-01 SS-02 SS-03 SS-04 SS-05 SS-06 SS-07 SS-08 SS-09 SS-10 SS-11 SS-16)
+KNOWN_CHECKS=(SS-01 SS-02 SS-03 SS-04 SS-05 SS-06 SS-07 SS-08 SS-09 SS-10 SS-11 SS-12 SS-13 SS-16)
 START="/tmp/docker-mailserver/managed/start"
 WORK="" ; NET="start-settings-gate-$$" ; NAME="start-settings-gate-$$" ; IMAGE="" ; OUTPUT=""
 RESULTS=()
@@ -33,7 +33,8 @@ function usage() {
 }
 function cleanup() {
     [[ -n "$PROJECT" ]] && mc down --volumes --remove-orphans >/dev/null 2>&1
-    docker rm -f "$NAME" >/dev/null 2>&1
+    docker rm -f "$NAME" "$NAME-sink" >/dev/null 2>&1
+    docker volume rm "$NAME-state-a" "$NAME-state-b" >/dev/null 2>&1
     docker network rm "$NET" >/dev/null 2>&1
     [[ -n "$WORK" ]] && rm -rf "$WORK"
 }
@@ -53,6 +54,8 @@ print(f"{release['image']}:{release['version']}@{release['digest']}")
 PY
 }
 # start_dms <value-name=text ...>: value files below managed/start; every listed name also gets its __FILE pointer.
+# GATE_CONFIG replaces the config directory and GATE_DOCKER_ARGS adds docker options (a state volume) for one check.
+GATE_CONFIG="" ; GATE_DOCKER_ARGS=()
 function start_dms() {
     local managed="$WORK/managed-$RANDOM" pointer=() entry name
     mkdir -p "$managed/start"
@@ -63,16 +66,16 @@ function start_dms() {
     done
     docker rm -f "$NAME" >/dev/null 2>&1
     docker run -d --name "$NAME" --network "$NET" -h mail.example.test \
-        -v "$WORK/config:/tmp/docker-mailserver" -v "$managed:/tmp/docker-mailserver/managed:ro" \
+        -v "${GATE_CONFIG:-$WORK/config}:/tmp/docker-mailserver" -v "$managed:/tmp/docker-mailserver/managed:ro" "${GATE_DOCKER_ARGS[@]}" \
         -e ENABLE_RSPAMD=0 -e ENABLE_CLAMAV=0 -e ENABLE_AMAVIS=0 -e ENABLE_SPAMASSASSIN=0 -e ENABLE_OPENDKIM=0 \
         -e ENABLE_OPENDMARC=0 -e ENABLE_POLICYD_SPF=0 -e ENABLE_POSTGREY=0 -e ENABLE_FAIL2BAN=0 \
         "${pointer[@]}" "$IMAGE" >/dev/null
 }
 function wait_up() {
-    local _
+    local _ container="${1:-$NAME}"
     for _ in $(seq 1 90); do
-        docker logs "$NAME" 2>&1 | grep -q 'is up and running' && return 0
-        [[ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" == true ]] || return 1
+        docker logs "$container" 2>&1 | grep -q 'is up and running' && return 0
+        [[ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" == true ]] || return 1
         sleep 2
     done
     return 1
@@ -566,6 +569,141 @@ function check_ss11_rspamd() {
     [[ "$junk_before" != "$junk_after" && "$auth_before" != "$auth_after" ]] || ok=0
     set_limits spam.move_to_junk.enabled=@reset spam.check_authenticated.enabled=@reset >/dev/null || true
     [[ "$ok" == 1 ]]
+}
+# SS-12 helpers. The sink is a second plain DMS container that owns external.test; the container under test forwards to it
+# through a texthash transport map, so no DNS and no real external server is involved.
+SINK_ADDRESS="sink@external.test"
+function srs_secret_digest() {
+    docker exec "$NAME" bash -c 'sha256sum /etc/postsrsd.secret | cut -c1-16' 2>/dev/null || printf absent
+}
+# start_sink: the receiving DMS container with one mailbox; prints nothing, returns 1 when it does not come up.
+function start_sink() {
+    local config="$WORK/config-sink" password hash
+    mkdir -p "$config"
+    password="Sink-$(cat /proc/sys/kernel/random/uuid)-Cc3"
+    hash="$(docker run --rm --entrypoint doveadm "$IMAGE" pw -s SHA512-CRYPT -p "$password" 2>/dev/null)"
+    [[ "$hash" == "{SHA512-CRYPT}"* ]] || return 1
+    printf '%s|%s\n' "$SINK_ADDRESS" "$hash" >"$config/postfix-accounts.cf"
+    docker rm -f "$NAME-sink" >/dev/null 2>&1
+    docker run -d --name "$NAME-sink" --network "$NET" -h mail.external.test -v "$config:/tmp/docker-mailserver" \
+        -e ENABLE_RSPAMD=0 -e ENABLE_CLAMAV=0 -e ENABLE_AMAVIS=0 -e ENABLE_SPAMASSASSIN=0 -e ENABLE_OPENDKIM=0 \
+        -e ENABLE_OPENDMARC=0 -e ENABLE_POLICYD_SPF=0 -e ENABLE_POSTGREY=0 -e ENABLE_FAIL2BAN=0 \
+        -e POSTSCREEN_ACTION=ignore "$IMAGE" >/dev/null && wait_up "$NAME-sink"
+}
+# srs_config <ip of the sink>: config directory of the container under test; fwd@ forwards to the sink's mailbox.
+function srs_config() {
+    local config="$WORK/config-srs"
+    mkdir -p "$config"
+    cp "$WORK/config/postfix-accounts.cf" "$config/postfix-accounts.cf"
+    printf 'fwd@example.test %s\n' "$SINK_ADDRESS" >"$config/postfix-virtual.cf"
+    printf 'external.test smtp:[%s]:25\n' "$1" >"$config/gate-transport"
+    printf 'transport_maps = texthash:/tmp/docker-mailserver/gate-transport\n' >"$config/postfix-main.cf"
+    GATE_CONFIG="$config"
+}
+# inject_mail <envelope sender> <subject>: one message from the gate network to fwd@example.test on port 25.
+function inject_mail() {
+    local address; address="$(docker inspect "$NAME" --format "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}")"
+    docker run --rm --network "$NET" --entrypoint timeout "$IMAGE" 60 bash -c '
+        exec 3<>"/dev/tcp/$0/25" || exit 2
+        cr="$(printf "\r")"
+        reply() { local line; while IFS= read -r line <&3; do line="${line%"$cr"}"; [[ "$line" == "$1"* ]] || exit 3; [[ "${line:3:1}" == "-" ]] || return 0; done; exit 3; }
+        say() { printf "%s\r\n" "$1" >&3; }
+        reply 220; say "EHLO gate.example.test"; reply 250
+        say "MAIL FROM:<$1>"; reply 250; say "RCPT TO:<fwd@example.test>"; reply 250
+        say DATA; reply 354
+        say "From: <$1>"; say "To: <fwd@example.test>"; say "Subject: $2"; say ""; say "gate message"; say "."; reply 250
+        say QUIT' "$address" "$1" "$2" >/dev/null 2>&1
+}
+# sink_return_path <subject>: the Return-Path line of the delivered message, after waiting up to 90 s for it.
+function sink_return_path() {
+    local _ out
+    for _ in $(seq 1 30); do
+        out="$(docker exec "$NAME-sink" bash -c "grep -l -s 'Subject: $1' /var/mail/external.test/sink/new/* /var/mail/external.test/sink/cur/* 2>/dev/null | head -n1 | xargs -r grep -m1 '^Return-Path:'" 2>/dev/null | tr -d '\r')"
+        [[ -n "$out" ]] && { printf '%s' "$out"; return 0; }
+        sleep 3
+    done
+    return 1
+}
+# SS-12: SRS on forwarded mail. Rewritten envelope, excluded domain left alone, sender classes in Postfix, and the SRS
+# secret across a recreate of the container (new container, same /var/mail-state volume); an empty state volume must give another secret.
+function check_ss12() {
+    local ip detail="" ok=1 secret_one secret_two secret_fresh rp_rewritten rp_excluded rp_other classes
+    start_sink || { record SS-12 failed "the receiving sink container did not start"; return; }
+    ip="$(docker inspect "$NAME-sink" --format "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}")"
+    srs_config "$ip"
+    GATE_DOCKER_ARGS=(-v "$NAME-state-a:/var/mail-state")
+    start_dms SSL_TYPE=self-signed POSTSCREEN_ACTION=ignore ENABLE_SRS=1 SRS_SENDER_CLASSES=envelope_sender,header_sender
+    wait_up || { record SS-12 failed "DMS did not start with ENABLE_SRS=1"; GATE_CONFIG="" ; GATE_DOCKER_ARGS=(); return; }
+    secret_one="$(srs_secret_digest)"
+    classes="$(docker exec "$NAME" postconf -h sender_canonical_classes 2>/dev/null)"
+    inject_mail "outsider@origin.test" "srs-first" || ok=0
+    rp_rewritten="$(sink_return_path srs-first)" || ok=0
+    detail+="envelope sender rewritten: [${rp_rewritten:-no message}], sender_canonical_classes [$classes], secret $secret_one; "
+    [[ "$rp_rewritten" == "Return-Path: <SRS"[01][=+]* && "$classes" == *header_sender* && "$secret_one" != absent ]] || ok=0
+    # A new container on the same state volume; SRS_EXCLUDE_DOMAINS is added to show that the list acts.
+    start_dms SSL_TYPE=self-signed POSTSCREEN_ACTION=ignore ENABLE_SRS=1 SRS_EXCLUDE_DOMAINS=origin.test
+    wait_up || { record SS-12 failed "DMS did not start after the recreate: $detail"; GATE_CONFIG="" ; GATE_DOCKER_ARGS=(); return; }
+    secret_two="$(srs_secret_digest)"
+    inject_mail "outsider@origin.test" "srs-excluded" || ok=0
+    inject_mail "other@elsewhere.test" "srs-other" || ok=0
+    rp_excluded="$(sink_return_path srs-excluded)" || ok=0
+    rp_other="$(sink_return_path srs-other)" || ok=0
+    detail+="after the recreate: secret $secret_two, excluded domain [${rp_excluded:-no message}], other domain [${rp_other:-no message}]; "
+    [[ "$secret_two" == "$secret_one" && "$rp_excluded" == "Return-Path: <outsider@origin.test>" && "$rp_other" == "Return-Path: <SRS"[01][=+]* ]] || ok=0
+    # Control: an empty state volume makes DMS generate another secret, so the equality above can fail.
+    GATE_DOCKER_ARGS=(-v "$NAME-state-b:/var/mail-state")
+    start_dms SSL_TYPE=self-signed POSTSCREEN_ACTION=ignore ENABLE_SRS=1
+    wait_up || { record SS-12 failed "DMS did not start on an empty state volume: $detail"; GATE_CONFIG="" ; GATE_DOCKER_ARGS=(); return; }
+    secret_fresh="$(srs_secret_digest)"
+    detail+="empty state volume: secret $secret_fresh"
+    [[ "$secret_fresh" != absent && "$secret_fresh" != "$secret_one" ]] || ok=0
+    GATE_CONFIG="" ; GATE_DOCKER_ARGS=()
+    if [[ "$ok" == 1 ]]; then record SS-12 passed "$detail"; else record SS-12 failed "$detail"; fi
+}
+# submit_mail <subject>: an authenticated message from GATE_SENDER to the sink mailbox on port 587 after STARTTLS; prints the reply to DATA.
+function submit_mail() {
+    local address token
+    address="$(docker inspect "$NAME" --format "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}")"
+    token="$(printf '\0%s\0%s' "$GATE_SENDER" "$GATE_SENDER_PASSWORD" | base64 -w0)"
+    docker run --rm --network "$NET" --entrypoint timeout "$IMAGE" 90 bash -c '
+        { sleep 3; printf "EHLO gate.example.test\r\n"; sleep 2; printf "AUTH PLAIN %s\r\n" "$2"; sleep 2
+          printf "MAIL FROM:<%s>\r\n" "$3"; sleep 1; printf "RCPT TO:<%s>\r\n" "$4"; sleep 1; printf "DATA\r\n"; sleep 1
+          printf "From: <%s>\r\nTo: <%s>\r\nSubject: %s\r\n\r\ngate message\r\n.\r\n" "$3" "$4" "$5"; sleep 3; printf "QUIT\r\n"; sleep 1; } |
+            openssl s_client -starttls smtp -connect "$0:587" -quiet 2>/dev/null' "$address" 587 "$token" "$GATE_SENDER" "$SINK_ADDRESS" "$1" 2>/dev/null |
+        tr -d '\r' | grep -m1 -E '^(250 .*queued|[45][0-9][0-9] )'
+}
+# sink_has <subject>: whether the sink mailbox holds the message right now, without waiting.
+function sink_has() {
+    docker exec "$NAME-sink" bash -c "grep -l -s 'Subject: $1' /var/mail/external.test/sink/new/* /var/mail/external.test/sink/cur/* 2>/dev/null | head -n1 | grep -q ." 2>/dev/null
+}
+# SS-13: DEFAULT_RELAY_HOST without credentials. Without it the message never reaches the sink (no DNS on the gate network);
+# with [sink ip]:25 Postfix relays it there; without it again, relayhost is empty and the default is back.
+function check_ss13() {
+    local ip detail="" ok=1 relay relayhost reply returned
+    gate_sender_account || { record SS-13 failed "the sender account could not be prepared"; return; }
+    start_sink || { record SS-13 failed "the receiving sink container did not start"; return; }
+    ip="$(docker inspect "$NAME-sink" --format "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}")"
+    relay="[$ip]:25"
+    start_dms SSL_TYPE=self-signed POSTSCREEN_ACTION=ignore
+    wait_up || { record SS-13 failed "DMS did not start without a relay host"; return; }
+    relayhost="$(docker exec "$NAME" postconf -h relayhost 2>/dev/null)"
+    reply="$(submit_mail relay-control)"
+    sleep 15
+    detail+="without a relay: relayhost [${relayhost:-empty}], submission [${reply:-no reply}], sink received it [$(sink_has relay-control && echo yes || echo no)]; "
+    [[ -z "$relayhost" && "$reply" == 250* ]] && ! sink_has relay-control || ok=0
+    start_dms SSL_TYPE=self-signed POSTSCREEN_ACTION=ignore "DEFAULT_RELAY_HOST=$relay"
+    wait_up || { record SS-13 failed "DMS did not start with the relay host: $detail"; return; }
+    relayhost="$(docker exec "$NAME" postconf -h relayhost 2>/dev/null)"
+    reply="$(submit_mail relay-delivered)"
+    returned="$(sink_return_path relay-delivered)" || returned=""
+    detail+="with DEFAULT_RELAY_HOST=$relay: relayhost [${relayhost:-empty}], submission [${reply:-no reply}], Return-Path at the sink [${returned:-none}]; "
+    [[ "$relayhost" == "$relay" && "$reply" == 250* && "$returned" == "Return-Path: <$GATE_SENDER>" ]] || ok=0
+    start_dms SSL_TYPE=self-signed POSTSCREEN_ACTION=ignore
+    wait_up || { record SS-13 failed "DMS did not start after the withdrawal: $detail"; return; }
+    relayhost="$(docker exec "$NAME" postconf -h relayhost 2>/dev/null)"
+    detail+="after the withdrawal: relayhost [${relayhost:-empty}]"
+    [[ -z "$relayhost" ]] || ok=0
+    if [[ "$ok" == 1 ]]; then record SS-13 passed "$detail"; else record SS-13 failed "$detail"; fi
 }
 # SS-10: a host-side sampler reads both value files while coupled batches are written in both directions.
 function check_ss10() {

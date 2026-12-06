@@ -45,7 +45,7 @@
   {% elif type == "enum" %}
   {{ ui.select_field(row.label, row.key, row.options, value=row.control_value, field_id="value", id_prefix=dom) }}
   {% else %}
-  {{ ui.field(row.label, row.key, value=row.control_value, hint=row.range_hint or none, required=True, field_id="value", id_prefix=dom, autocomplete="off", spellcheck="false", **({"inputmode": "numeric", "pattern": "[0-9]+", "enterkeyhint": "done"} if type == "integer" else {})) }}
+  {{ ui.field(row.label, row.key, value=row.control_value, hint=row.range_hint or none, required=(type != "string_list"), field_id="value", id_prefix=dom, autocomplete="off", spellcheck="false", **({"inputmode": "numeric", "pattern": "[0-9]+", "enterkeyhint": "done"} if type == "integer" else {})) }}
   {% endif %}
   {% endif %}
   {% if row.can_reset %}

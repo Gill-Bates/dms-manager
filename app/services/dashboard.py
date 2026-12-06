@@ -17,13 +17,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
 from typing import Any
 
 from app.adapters import imap_quota
 from app.adapters.base import DmsAdapter
 from app.adapters.capability_matrix import CapabilityMatrix, Evidence
-from app.adapters.contract import QueueReadingState, ServiceObservation, ServiceRole, ServiceState
+from app.adapters.contract import QueueReadingState, ServiceRole, ServiceState
 from app.adapters.v17.definitions import CORE_SERVICES
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, DriftRepository, MetricSampleRepository
@@ -47,6 +46,7 @@ from app.services.quota_tile import (
 from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
 from app.services.quota_usage import QuotaUsageSource
 from app.services.read_state import REASON_REFRESH_EXHAUSTED, FieldRead, exhausted, settle
+from app.services.service_condition import ACTIVE_STATE, ServiceCondition, service_condition
 from app.services.staging import PERMISSION_VIEW, STATUS_IN_REVIEW, STATUS_STAGED
 from app.services.tiles import (
     TILES,
@@ -61,10 +61,8 @@ from app.services.tiles import (
 STATE_HEALTHY = "healthy"
 STATE_PARTIAL = "partially_verified"
 STATE_DEGRADED = "degraded"
-# A check result older than this is no current proof (cache TTL 10 s + a 15 s SMTP check + one slow refresh).
-SERVICE_STATUS_MAX_AGE = timedelta(seconds=120)
 _TRAFFIC_TILE = next(tile for tile in TILES if tile.id == "traffic-24h")
-_ACTIVE = "active"
+_ACTIVE = ACTIVE_STATE
 
 REASON_KIND_NOT_SUPPORTED = "not_supported"
 REASON_KIND_UNAVAILABLE = "unavailable"
@@ -80,14 +78,6 @@ _QUOTA_UNAVAILABLE_REASONS = frozenset(
 )
 
 
-class ServiceCondition(StrEnum):
-    ACTIVE = "active"
-    FAILED = "failed"
-    DISABLED = "disabled"
-    NOT_OBSERVABLE = "not_observable"
-    UNKNOWN = "unknown"
-
-
 CONDITION_LABELS = {
     ServiceCondition.ACTIVE: "Active",
     ServiceCondition.FAILED: "Failed",
@@ -98,20 +88,6 @@ CONDITION_LABELS = {
 SERVICE_DISPLAY = {"smtp": "SMTP (25)", "submission": "Submission (587)", "imap": "IMAPS (993)", "rspamd": "Rspamd"}
 _RSPAMD = "rspamd"
 _SERVICE_TILE = "dms-status"
-
-
-def service_condition(item: ServiceState, now: datetime, *, force_stale: bool = False) -> tuple[ServiceCondition, bool]:
-    """The condition of one service and whether it rests on an outdated check (then it is only ``unknown``)."""
-    observation = item.observation
-    if observation is ServiceObservation.DISABLED:
-        return ServiceCondition.DISABLED, False
-    if observation is ServiceObservation.NOT_OBSERVABLE:
-        return ServiceCondition.NOT_OBSERVABLE, False
-    if observation is not ServiceObservation.CHECKED:
-        return ServiceCondition.UNKNOWN, False
-    if force_stale or item.checked_at is None or now - item.checked_at > SERVICE_STATUS_MAX_AGE:
-        return ServiceCondition.UNKNOWN, True
-    return (ServiceCondition.ACTIVE if item.state == _ACTIVE else ServiceCondition.FAILED), False
 
 
 def _service_entry(item: ServiceState, now: datetime, *, force_stale: bool) -> dict[str, Any]:

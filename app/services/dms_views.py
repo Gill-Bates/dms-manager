@@ -38,12 +38,16 @@ from app.adapters.contract import (
     QueueReadingState,
     QueueUnknownReason,
     Role,
+    ServiceObservation,
+    ServiceState,
     operation,
 )
 from app.adapters.version_declaration import LockState
 from app.auth.roles import PERMISSION_OPERATIONAL_ACTION
 from app.schemas.capabilities import Capability
 from app.services.ports import Actor, PermissionChecker
+from app.services.read_state import BADGE_KEY_PENDING
+from app.services.service_condition import SERVICE_STATUS_MAX_AGE, ServiceCondition, service_condition
 from app.services.staging import PERMISSION_VIEW
 
 LOG_CATEGORIES = ("smtp", "imap", "spam", "security")
@@ -66,6 +70,9 @@ _AUTH_PAYLOAD = re.compile(
     r"(?i)\b(AUTH\s+(?:PLAIN|LOGIN)\s+|Authorization:\s*(?:Bearer|Basic|Token|Digest|Negotiate|NTLM)\s+)\S+"
 )
 _REASON_NO_PATH = "no integration path has been verified"
+_REASON_NO_SERVICE_ANSWER = "The service check gave no answer for this service."
+_REASON_NO_SERVICE_SOURCE = "Not observable. The service check reports no state for this service."
+_REASON_FIRST_CHECK = "The first check is running."
 QUEUE_REFRESH_SECONDS = 30
 QUEUE_STALE_AFTER_SECONDS = 90
 _QUEUE_CACHE_SECONDS = 10
@@ -116,6 +123,42 @@ class View:
     status: CapabilityStatus
     data: Any
     stale_since: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ServiceRuntimeRow:
+    """What the Services page shows for one service: a badge key, the observation and the cause as text.
+    ``badge`` is a status key of the shared vocabulary (active, inactive, unknown, analyzing); not-observable,
+    unavailable and outdated are causes in ``cause``, never badges.
+    """
+
+    service: str
+    badge: str
+    observation: ServiceObservation | None
+    checked_at: datetime | None
+    age_seconds: int | None
+    cause: str | None
+
+
+@dataclass(frozen=True)
+class ServiceRuntime:
+    """The runtime state of every service the probe reports; a failed read leaves ``rows`` empty with its reason."""
+
+    rows: dict[str, ServiceRuntimeRow]
+    reason: str | None = None
+    pending: bool = False
+
+    def row(self, service: str) -> ServiceRuntimeRow:
+        found = self.rows.get(service)
+        if found is not None:
+            return found
+        if self.rows:
+            # The read worked and names no state for this service, so there is no runtime source for it.
+            return ServiceRuntimeRow(
+                service, "unknown", ServiceObservation.NOT_OBSERVABLE, None, None, _REASON_NO_SERVICE_SOURCE
+            )
+        badge = BADGE_KEY_PENDING if self.pending else "unknown"
+        return ServiceRuntimeRow(service, badge, None, None, None, self.reason or _REASON_NO_SERVICE_ANSWER)
 
 
 @dataclass(frozen=True)
@@ -194,6 +237,35 @@ def _queue_fingerprint(status: QueueStatus) -> tuple[Any, ...]:
     return (status.state, status.reason, status.stale, status.total, status.deferred, status.active, status.hold)
 
 
+def _sentence(text: str) -> str:
+    return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
+def _cause(item: ServiceState, condition: ServiceCondition, stale: bool) -> str | None:
+    detail = item.detail or ""
+    if stale:
+        minutes = int(SERVICE_STATUS_MAX_AGE.total_seconds() // 60)
+        return f"The last check is older than {minutes} minutes and no longer counts."
+    if condition is ServiceCondition.NOT_OBSERVABLE:
+        return _sentence(f"Not observable. {detail}") if detail else "Not observable."
+    if item.observation is ServiceObservation.UNAVAILABLE:
+        return _sentence(f"Unavailable. {detail}") if detail else "Unavailable."
+    return _sentence(detail) if detail else None
+
+
+def _runtime_row(item: ServiceState, now: datetime, pending: bool) -> ServiceRuntimeRow:
+    """One row; an outdated or failed check is Unknown, never the last green value (``service_condition``)."""
+    condition, stale = service_condition(item, now)
+    if pending and item.observation is ServiceObservation.UNAVAILABLE:
+        badge, cause = BADGE_KEY_PENDING, _REASON_FIRST_CHECK
+    else:
+        badge = {ServiceCondition.ACTIVE: "active", ServiceCondition.FAILED: "inactive"}.get(condition, "unknown")
+        cause = _cause(item, condition, stale)
+    checked_at = item.checked_at
+    age = None if checked_at is None else max(0, int((now - checked_at).total_seconds()))
+    return ServiceRuntimeRow(item.service, badge, item.observation, checked_at, age, cause)
+
+
 class DmsViewService:
     """Reads of the Actual_State and of the capability status; the one place the API areas read DMS."""
 
@@ -218,6 +290,7 @@ class DmsViewService:
         self._queue_last_good: datetime | None = None
         self._queue_seen: tuple[Any, ...] | None = None
         self._services_seen: tuple[tuple[str, ...], ...] | bool | None = False
+        self._services_measured: tuple[tuple[str, ...], ...] | bool | None = False
 
     @property
     def simulated(self) -> bool:
@@ -313,35 +386,67 @@ class DmsViewService:
 
     def observe_live(self) -> tuple[str, ...]:
         """Read the live sources (queue, services) and name the events for what differs from the last call.
-
         The first call only takes the baseline. It refreshes the cached queue reading, so the request path
-        reuses it instead of asking DMS again.
+        reuses it instead of asking DMS again. ``services.updated`` follows what the Services page shows: a
+        changed state, observation, reason, first-check phase, outdated flag or a new real measurement time.
         """
         previous_queue = self._refresh_queue(Role.READ_ONLY, wait=True, force=True)
         with self._queue_lock:
             queue = self._queue_seen
-        services = self._service_fingerprint()
+        services, measured = self._service_fingerprints()
         previous_services, self._services_seen = self._services_seen, services
+        previous_measured, self._services_measured = self._services_measured, measured
         names: list[str] = []
         if previous_queue is not None and previous_queue != queue:
             names.append("queue.changed")
         if names or (previous_services is not False and previous_services != services):
             names.append("dashboard.changed")
+        if previous_measured is not False and previous_measured != measured:
+            names.append("services.updated")
         return tuple(names)
 
-    def _service_fingerprint(self) -> tuple[tuple[str, ...], ...] | None:
+    def service_runtime(self, actor: Actor) -> ServiceRuntime:
+        """The runtime state per service for the Services page; a stale or failed check is Unknown with its reason."""
+        self._permissions.require(actor, PERMISSION_VIEW)
+        try:
+            view = self._run_read(self._adapter_role(actor), "read-service-status", Capability.SERVICE_STATUS)
+        except NotSupportedError as error:
+            return ServiceRuntime({}, f"Not supported: {error.reason}")
+        except DmsUnavailableError as error:
+            if error.pending:
+                return ServiceRuntime({}, _REASON_FIRST_CHECK, pending=True)
+            return ServiceRuntime({}, f"The service check failed: {error.message or error.code}")
+        if not isinstance(view.data, list):
+            return ServiceRuntime({}, _REASON_NO_SERVICE_ANSWER)
+        now, pending = self._clock(), self._first_check_pending()
+        rows = [_runtime_row(item, now, pending) for item in view.data]
+        return ServiceRuntime({row.service: row for row in rows})
+
+    def _first_check_pending(self) -> bool:
+        reader = getattr(self._adapter, "service_status_pending", None)
+        return bool(reader is not None and reader())
+
+    def _service_fingerprints(
+        self,
+    ) -> tuple[tuple[tuple[str, ...], ...] | None, tuple[tuple[str, ...], ...] | None]:
+        """The dashboard fingerprint (no measurement time) and the Services page fingerprint (with it)."""
         try:
             view = self._run_read(Role.READ_ONLY, "read-service-status", Capability.SERVICE_STATUS)
         except NotSupportedError, DmsUnavailableError:
-            return None
+            return None, None
         if not isinstance(view.data, list):
-            return None
-        # checked_at is left out on purpose: a newer check time alone is no change.
-        return tuple(
-            sorted(
-                (item.service, item.state, item.role, str(item.observation), item.detail or "") for item in view.data
-            )
-        )
+            return None, None
+        now, pending = self._clock(), self._first_check_pending()
+        base = []
+        full = []
+        for item in sorted(view.data, key=lambda entry: entry.service):
+            row = (item.service, item.state, item.role, str(item.observation), item.detail or "")
+            stale = service_condition(item, now)[1]
+            # The measurement time is the probe's own: a value served again from its cache keeps it.
+            measured_at = item.checked_at.isoformat() if item.checked_at else ""
+            base.append(row)
+            full.append((*row, measured_at, str(stale), str(pending)))
+        return tuple(base), tuple(full)
 
     def _read_queue(self, role: Role) -> QueueReading:
         try:

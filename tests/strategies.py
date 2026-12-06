@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from hypothesis import strategies as st
 
-from app.settings.registry import SettingDefinition, SettingType
+from app.settings.registry import KEY_RELAY_DEFAULT_HOST, KEY_SRS_EXCLUDE_DOMAINS, SettingDefinition, SettingType
 
 MAX_QUOTA = 2**50
 
@@ -23,6 +23,13 @@ catch_alls = st.builds("@{}".format, domains)
 alias_sources = st.one_of(addresses, catch_alls)
 patterns = st.from_regex(r"\^[a-z]{1,6}\.\*@[a-z]{2,8}\\\.org\$", fullmatch=True)
 target_lists = st.lists(addresses, min_size=0, max_size=4, unique=True)
+ports = st.integers(min_value=1, max_value=65535)
+relay_hosts = st.builds(
+    lambda host, bracketed, port: (f"[{host}]" if bracketed else host) + ("" if port is None else f":{port}"),
+    domains,
+    st.booleans(),
+    st.one_of(st.none(), ports),
+)
 
 _PLACEHOLDER_STRATEGIES = {
     "address": addresses,
@@ -42,8 +49,11 @@ def values_for(definition: SettingDefinition) -> st.SearchStrategy[object]:
         case SettingType.ENUM:
             return st.sampled_from(definition.allowed_values or [])
         case SettingType.STRING:
-            return st.text(alphabet="abcdef0123456789$./", min_size=1, max_size=40)
+            text = st.text(alphabet="abcdef0123456789$./", min_size=1, max_size=40)
+            return relay_hosts if definition.key == KEY_RELAY_DEFAULT_HOST else text
         case SettingType.STRING_LIST:
+            if definition.key == KEY_SRS_EXCLUDE_DOMAINS:
+                return st.lists(domains, min_size=1, max_size=3, unique=True)
             return target_lists
 
 

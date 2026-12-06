@@ -104,6 +104,8 @@ def display_label(key: str) -> str:
 def _format(kind: SettingType, value: Any) -> str:
     if kind is SettingType.BOOLEAN:
         return "Enabled" if value is True else "Disabled"
+    if isinstance(value, list):
+        return ", ".join(value) or "None"
     return str(value)
 
 
@@ -128,6 +130,10 @@ def _staged_text(setting: MailServerSetting) -> list[str]:
 
 
 def _range_hint(setting: MailServerSetting) -> str:
+    if setting.type is SettingType.STRING_LIST:
+        return "Comma-separated lowercase domain names; leave empty for none."
+    if setting.key == "relay.default_host":
+        return "Host name or address with an optional port, such as [smtp.example.org]:587. No login is stored."
     if setting.type is not SettingType.INTEGER or setting.maximum is None:
         return ""
     return f"Whole number from {setting.minimum or '0'} to {setting.maximum}."
@@ -135,9 +141,19 @@ def _range_hint(setting: MailServerSetting) -> str:
 
 def _control_value(setting: MailServerSetting) -> Any:
     written = setting.states.written
-    if written.state is StateKind.KNOWN:
-        return written.value
-    return setting.default
+    value = written.value if written.state is StateKind.KNOWN else setting.default
+    # A list is edited as one comma-separated text.
+    return ", ".join(value) if isinstance(value, list) else value
+
+
+def _control_value_of(value: Any) -> Any:
+    return ", ".join(value) if isinstance(value, list) else value
+
+
+def _default_text(default: Any) -> str:
+    if isinstance(default, bool):
+        return str(default).lower()
+    return str(_control_value_of(default))
 
 
 def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> Row:
@@ -175,10 +191,10 @@ def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> R
         can_reset=allowed
         and (source in {"explicit_default", "user_override"} or states.desired.state is StateKind.KNOWN),
         control_value=_control_value(setting),
-        default_value_payload=json.dumps(
-            {setting.key: str(setting.default).lower() if isinstance(setting.default, bool) else str(setting.default)}
-        ),
-        can_set_default=allowed and setting.default is not None and _control_value(setting) != setting.default,
+        default_value_payload=json.dumps({setting.key: _default_text(setting.default)}),
+        can_set_default=allowed
+        and setting.default is not None
+        and _control_value(setting) != _control_value_of(setting.default),
         range_hint=_range_hint(setting),
         options=[(value, value) for value in setting.allowed_values or []],
     )
@@ -238,6 +254,8 @@ def _typed(definition: Any, raw: str) -> Any:
     text = raw.strip()
     if definition.type is SettingType.BOOLEAN and text in {"true", "false"}:
         return text == "true"
+    if definition.type is SettingType.STRING_LIST:
+        return [item.strip() for item in text.split(",") if item.strip()]
     return parse_wire_value(definition, raw)
 
 
