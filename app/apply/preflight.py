@@ -14,6 +14,7 @@ another Apply class (43.16), and it names the reason of every rejection.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -122,6 +123,8 @@ _RECREATE_LABELS = {
     ApplyClass.MAIL_SERVER_RECREATE: "Mail_Server_Recreate",
 }
 COUPLED_BATCH_CHECK = "SS-10"
+# A clean Git commit id: the gate appends "+uncommitted" for a dirty tree and writes "unknown" when git fails.
+_COMMIT_ID = re.compile(r"[0-9a-f]{7,40}")
 _ADAPTER_CODES = {
     "setting_not_managed": CODE_UNMANAGED,
     "invalid_value": CODE_INVALID_VALUE,
@@ -305,7 +308,8 @@ def coupled_start_batches_proven(version: str | None, environ: Mapping[str, str]
         return (
             data["dms_version"] == version
             and str(data["image"]).endswith(f"@{digest}")
-            and bool(str(data["manager_revision"]).strip())
+            and isinstance(data["manager_revision"], str)
+            and _COMMIT_ID.fullmatch(data["manager_revision"]) is not None
             and any(check["id"] == COUPLED_BATCH_CHECK and check["status"] == "passed" for check in checks)
         )
     except OSError, ValueError, KeyError, TypeError:
