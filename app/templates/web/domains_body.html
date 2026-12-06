@@ -62,7 +62,7 @@
       <div class="ui-modal-body">
         <input type="hidden" name="domain" value="{{ plan.domain|e }}">
         <p>The domain <strong>{{ plan.domain|e }}</strong> will be staged for removal together with its <strong>{{ plan.mailboxes|length }} {{ "mailbox" if plan.mailboxes|length == 1 else "mailboxes" }}</strong> and <strong>{{ plan.aliases|length }} {{ "alias" if plan.aliases|length == 1 else "aliases" }}</strong>.</p>
-        <p><strong>Mail data:</strong> The mailbox data is removed from the DMS when the changes are applied and cannot be undone after apply. DMS remains unchanged until then.</p>
+        <p><strong>Mail data:</strong> The review shows whether apply deletes or retains mailbox data. DMS remains unchanged until apply.</p>
         {% if plan.regex_aliases %}
         <p>Regular-expression aliases are not removed because their scope cannot be derived safely. Review them yourself:</p>
         <ul>{% for source in plan.regex_aliases[:max_named] %}<li class="u-mono">{{ source|e }}</li>{% endfor %}{% if plan.regex_aliases|length > max_named %}<li>and {{ plan.regex_aliases|length - max_named }} more</li>{% endif %}</ul>

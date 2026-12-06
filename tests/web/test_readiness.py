@@ -53,6 +53,11 @@ def test_a_fresh_installation_asks_for_the_setup_on_every_page_without_a_banner(
     assert ">No</button>" in page
     assert "ask me again</button>" in page
     assert 'href="/ui/setup" data-setup-prompt-yes' in page
+    dialog = page[page.index(PROMPT) : page.index("</dialog>", page.index(PROMPT))]
+    assert 'aria-describedby="setup-prompt-question"' in dialog
+    assert dialog.count('id="setup-prompt-question"') == 1
+    assert page.count('id="setup-prompt-question"') == 1
+    assert 'data-dialog-close aria-label="Close dialog"' in dialog
     assert re.search(r'setup-prompt\.js" data-session="[0-9a-f]{16}"', page)
     assert SETUP_ENTRY in nav_of(page)
     assert not [marker for marker in NO_BANNER if marker in page]

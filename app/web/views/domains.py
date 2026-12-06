@@ -97,7 +97,7 @@ def _removal_notice(plan: DomainRemovalPlan) -> str:
     tail = f"; {'; '.join(kept)}" if kept else ""
     return (
         f"Removal of {plan.domain} staged: {_count(len(plan.mailboxes), 'mailbox', 'mailboxes')}, "
-        f"{_count(len(plan.aliases), 'alias', 'aliases')}. Mailbox data is deleted on apply{tail}."
+        f"{_count(len(plan.aliases), 'alias', 'aliases')}. Mail data is handled in the review{tail}."
     )
 
 

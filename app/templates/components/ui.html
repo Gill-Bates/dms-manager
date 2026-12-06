@@ -293,10 +293,17 @@
     </table>
   </div>
   {% endautoescape %}{%- endmacro %}
-{% macro dialog(id, title, intent=None, size=None) -%}
+{% macro dialog(id, title, intent=None, size=None, close=False, described_by=None) -%}
   {% autoescape true %}
-  <dialog class="{{ dialog_class(intent, size) }}" id="{{ id|e }}" aria-labelledby="{{ id|e }}-title">
+  <dialog class="{{ dialog_class(intent, size) }}" id="{{ id|e }}" aria-labelledby="{{ id|e }}-title"{% if described_by %} aria-describedby="{{ described_by|e }}"{% endif %}>
+    {% if close %}
+    <header class="ui-modal-header">
+      <h2 id="{{ id|e }}-title">{{ title|e }}</h2>
+      <button class="ui-icon-button" type="button" data-dialog-close aria-label="Close dialog"><span class="material-icons" aria-hidden="true">close</span></button>
+    </header>
+    {% else %}
     <header class="ui-modal-header"><h2 id="{{ id|e }}-title">{{ title|e }}</h2></header>
+    {% endif %}
     {{ caller() }}
   </dialog>
   {% endautoescape %}{%- endmacro %}

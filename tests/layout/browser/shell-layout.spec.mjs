@@ -34,6 +34,26 @@ for (const viewport of VIEWPORTS) {
 	});
 }
 
+// The scroll range is exactly what the content needs on every tab of the Anti-Spam page: no spare pixels at the end.
+for (const viewport of [{ width: 1280, height: 900 }, { width: 1280, height: 500 }, { width: 375, height: 812 }]) {
+	test(`the Anti-Spam page scrolls exactly its content at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+		await page.setViewportSize(viewport);
+		await page.goto("/ui/antispam");
+		await expect(page.locator('[data-chart-tile="antispam-statistics"][data-chart-ready]')).toBeVisible();
+		const tabs = page.getByRole("tab");
+		const names = await tabs.evaluateAll((items) => items.map((item) => item.textContent.trim()));
+		expect(names.length).toBeGreaterThan(1);
+		const issues = [];
+		for (const name of names) {
+			await page.getByRole("tab", { name, exact: true }).click();
+			await expect(page.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true");
+			const found = await page.evaluate(measureScrollRange);
+			issues.push(...found.map((issue) => `${name}: ${issue}`));
+		}
+		expect(issues).toEqual([]);
+	});
+}
+
 test("signed-out pages have no app footer", async ({ newContext }) => {
 	const context = await newContext({ storageState: { cookies: [], origins: [] } });
 	const page = await context.newPage();
@@ -42,6 +62,33 @@ test("signed-out pages have no app footer", async ({ newContext }) => {
 	await expect(page.locator(".app-footer")).toHaveCount(0);
 	await context.close();
 });
+
+/** Scroll range of the shell against the content extent, measured at the scroll end; runs in the browser. */
+function measureScrollRange() {
+	const root = document.documentElement;
+	const shell = document.querySelector(".app-shell");
+	const content = document.querySelector("main#main-content");
+	const desktop = !window.matchMedia("(max-width: 48rem)").matches;
+	const owners = desktop ? [content] : [shell];
+	const issues = [];
+	if (root.scrollHeight !== root.clientHeight) {
+		issues.push(`the document scrolls (${root.scrollHeight} > ${root.clientHeight})`);
+	}
+	const owner = owners[0];
+	owner.scrollTo({ top: owner.scrollHeight, behavior: "instant" });
+	const children = [...content.children].filter((child) =>
+		child.checkVisibility({ checkVisibilityCSS: true }) && !child.matches("dialog, [popover]")
+		&& getComputedStyle(child).position !== "fixed" && child.getBoundingClientRect().height > 0);
+	const lastBottom = Math.max(...children.map((child) => child.getBoundingClientRect().bottom));
+	const padding = Number.parseFloat(getComputedStyle(content).paddingBottom);
+	// Desktop: the content region ends where the footer starts. Mobile: the footer follows the content in the shell flow.
+	const limit = desktop ? content.getBoundingClientRect().bottom : document.querySelector(".app-footer").getBoundingClientRect().top;
+	const spare = limit - (lastBottom + padding);
+	if (Math.abs(spare) > 1 && owner.scrollHeight > owner.clientHeight) {
+		issues.push(`${spare.toFixed(1)} px between the last content element and the scroll end (range ${owner.scrollHeight - owner.clientHeight} px)`);
+	}
+	return issues;
+}
 
 /** The violated shell rules at one scroll position; runs in the browser. */
 function auditShell({ position }) {

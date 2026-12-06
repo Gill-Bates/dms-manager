@@ -1188,7 +1188,8 @@ def _remove(browser: Browser, domain: str = "example.org", confirm: str | None =
 def test_the_removal_dialog_names_the_objects_that_go_with_the_domain() -> None:
     page = Browser(_cascade_world()).get("/ui/domains").text
     assert "<strong>2 mailboxes</strong> and <strong>2 aliases</strong>" in page
-    assert "removed from the DMS when the changes are applied and cannot be undone after apply" in page
+    assert "The review shows whether apply deletes or retains mailbox data" in page
+    assert "cannot be undone after apply" not in page
     assert 'name="confirm_domain"' in page and "ui-notification-warning" not in page
     assert REGEX_ALIAS in page and "fwd@beta.org" in page
     assert "remove-domain-dialog" not in Browser(_cascade_world(), "viewer").get("/ui/domains").text
@@ -1205,7 +1206,7 @@ def test_removing_a_domain_stages_it_with_all_its_mailboxes_and_aliases_in_one_s
     assert {value for key, value in values.items() if key.startswith(("mailbox.", "domain."))} == {"false"}
     assert {values["alias.info@example.org.targets"], values["alias.@example.org.targets"]} == {"[]"}
     text = json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"]
-    assert text.startswith("Removal of example.org staged: 2 mailboxes, 2 aliases. Mailbox data is deleted on apply")
+    assert text.startswith("Removal of example.org staged: 2 mailboxes, 2 aliases. Mail data is handled in the review")
     assert REGEX_ALIAS in text and "fwd@beta.org" in text
     [event] = world.rows("SELECT action, result, target FROM audit_log WHERE action = 'changeset.stage_domain_removal'")
     assert (event["result"], event["target"]) == ("success", "example.org")
