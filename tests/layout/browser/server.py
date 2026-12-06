@@ -202,10 +202,21 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                     self._start_write()
                 elif path == "/external/quota-read":
                     self._quota_read()
+                elif path == "/external/services":
+                    self._service_check()
                 else:
                     self._control()
             except (KeyError, ValueError) as error:
                 self._answer(HTTPStatus.BAD_REQUEST, {"error": f"malformed control request: {error!r}"})
+
+        def _service_check(self) -> None:
+            checked = parse_qs(urlparse(self.path).query).get("checked", [""])[-1]
+            if checked not in {"fresh", "stale"}:
+                self._answer(HTTPStatus.NOT_FOUND, {"error": "unknown control request"})
+                return
+            # One fixed measurement time; the simulation otherwise stamps every read and announces a change each round.
+            adapter.state.service_checked_at = datetime.now(UTC) - (STALE_AFTER if checked == "stale" else timedelta(0))
+            self._answer(HTTPStatus.OK, {"services": checked})
 
         def _quota_read(self) -> None:
             mode = parse_qs(urlparse(self.path).query).get("mode", [""])[-1]
@@ -268,11 +279,6 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 prototype.services.views.forget_queue_reading()
                 prototype.services.drift.refresh_snapshot()
                 self._answer(HTTPStatus.OK, {"sources": mode})
-            elif url.path == "/external/services" and query.get("checked") in {"fresh", "stale"}:
-                # One fixed measurement time; otherwise the simulation stamps every read and announces a change every round.
-                age = STALE_AFTER if query["checked"] == "stale" else timedelta(0)
-                adapter.state.service_checked_at = datetime.now(UTC) - age
-                self._answer(HTTPStatus.OK, {"services": query["checked"]})
             elif url.path == "/external/inventory" and query.get("mode") in {"readable", "unreadable"}:
                 vars(adapter).pop("run_operation", None)
                 if query["mode"] == "unreadable":

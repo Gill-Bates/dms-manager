@@ -44,3 +44,34 @@ test("No hides the dialog for this sign-in only; a new sign-in in the same tab s
 	await page.goto("/ui/dashboard");
 	await expect(prompt).toBeVisible();
 });
+
+test("the close icon button is a sized, reachable target that counts as No, and the question describes the dialog", async ({ page }) => {
+	const prompt = page.getByRole("dialog", { name: "New setup detected" });
+	await signInAsNewAdministrator(page, { prompt: true });
+	await page.goto("/ui/dashboard");
+	await expect(prompt).toBeVisible();
+	await expect(prompt).toHaveAccessibleDescription("Do you want to start the setup wizard now?");
+	const close = prompt.getByRole("button", { name: "Close dialog" });
+	await close.focus();
+	await expect(close).toBeFocused();
+	// DMS-SIZE-004 on every pointer type, DMS-SIZE-002 (--target-min) when the pointer is coarse.
+	const target = await close.evaluate((button) => {
+		const probe = document.createElement("span");
+		probe.style.cssText = "position:absolute;visibility:hidden;width:var(--target-min);height:var(--target-min)";
+		document.body.append(probe);
+		const minimum = probe.getBoundingClientRect().width;
+		probe.remove();
+		const box = button.getBoundingClientRect();
+		return { width: box.width, height: box.height, minimum, coarse: matchMedia("(pointer: coarse)").matches };
+	});
+	const floor = target.coarse ? Math.max(24, target.minimum) : 24;
+	expect(target.width, "close button width").toBeGreaterThanOrEqual(floor - 0.5);
+	expect(target.height, "close button height").toBeGreaterThanOrEqual(floor - 0.5);
+	await close.click();
+	await expect(prompt).toBeHidden();
+	await expect.poll(() => page.evaluate(() => window.sessionStorage.getItem("dms-manager-setup-prompt"))).toMatch(/^later:.+/);
+	await page.reload();
+	await page.waitForLoadState("load");
+	await expect(page.locator("#setup-prompt")).toBeHidden();
+	expect(await page.evaluate(() => window.localStorage.getItem("dms-manager-setup-prompt"))).toBeNull();
+});

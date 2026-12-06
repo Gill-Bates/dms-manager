@@ -8,7 +8,7 @@
 // Control names across all views are in forms.spec.mjs; the macro markup itself is in tests/layout/test_macros.py.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
-import { resetTheme, setTheme } from "./support.mjs";
+import { overflowsHorizontally, resetTheme, setTheme } from "./support.mjs";
 test.use({ viewport: { width: 1280, height: 900 } });
 const TITLE = "Create domain";
 const TABS = ["Domains", "DKIM", "SPF"];
@@ -129,6 +129,52 @@ test("the DKIM tab evaluates the key itself, fills the domain and keeps the gene
 	await expect(page.getByText("Key generated in staging only.")).toHaveCount(0);
 	await expect(page.getByText(/DKIM signing is active/)).toHaveCount(0);
 });
+test("the Record details disclosure of the DKIM tab opens and closes by keyboard", async ({ page }) => {
+	await page.goto("/ui/domains");
+	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
+	const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
+	const details = panel.locator("details[data-dkim-details]");
+	const summary = details.locator("summary");
+	await summary.focus();
+	await page.keyboard.press("Enter");
+	await expect(details).toHaveAttribute("open", "");
+	await page.keyboard.press("Space");
+	await expect(details).not.toHaveAttribute("open", "");
+	await expect(summary).toBeFocused();
+});
+test("a DKIM recheck swaps the view in place without a reload and starts no polling", async ({ page }) => {
+	await page.goto("/ui/domains");
+	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
+	const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
+	await expect(panel.locator("#dkim-panel")).toHaveAttribute("data-dkim-state", "unknown");
+	await expect(panel.locator("#dkim-panel")).not.toHaveAttribute("hx-get", /.*/);
+	await page.evaluate(() => { window.__sameDocument = true; });
+	const swapped = page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/domains/dkim-recheck" && response.request().method() === "POST");
+	await panel.getByRole("button", { name: "Check again" }).click();
+	expect((await swapped).ok()).toBe(true);
+	// The simulated resolver answers the recheck, so the state after the swap is not the load state.
+	await expect(page.getByRole("tabpanel", { name: "DKIM", exact: true }).locator("[data-dkim-result]")).toBeVisible();
+	await expect(page.locator("#dkim-panel")).not.toHaveAttribute("hx-get", /.*/);
+	expect(await page.evaluate(() => window.__sameDocument), "the page was reloaded").toBe(true);
+});
+for (const theme of ["light", "dark"]) {
+	for (const width of [320, 375, 1280]) {
+		test(`the DKIM tab fits a ${width}px viewport without horizontal overflow in the ${theme} theme`, async ({ page }) => {
+			await page.setViewportSize({ width, height: 800 });
+			await page.goto("/ui/domains");
+			await setTheme(page, theme);
+			try {
+				await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
+				const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
+				await panel.locator("details[data-dkim-details] summary").click();
+				await expect(panel.locator("details[data-dkim-details]")).toHaveAttribute("open", "");
+				expect(await overflowsHorizontally(page)).toBe(false);
+			} finally {
+				await resetTheme(page);
+			}
+		});
+	}
+}
 test("the SPF tab evaluates the record itself, fills the domain and keeps the builder behind an explicit choice while DNS is unknown", async ({ page }) => {
 	await page.goto("/ui/domains");
 	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "SPF", exact: true }).click();

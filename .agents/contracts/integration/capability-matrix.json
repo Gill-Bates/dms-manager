@@ -280,7 +280,10 @@
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "Gate (channel assessment): doveadm is not reachable from the runner without a Docker socket"
+        "Gate (channel assessment): doveadm is not reachable from the runner without a Docker socket",
+        "the operation read-quota-usage stays unimplemented; the usage shown is read outside the adapter contract by app/adapters/imap_quota.py (Dovecot master account, IMAP GETQUOTAROOT INBOX over implicit TLS, certificate verified)",
+        "evidence of the IMAP path: tests/integration/test_quota_usage_imap.py against the official DMS 17.0.0 image (marker dms_integration, tested with ENABLE_QUOTAS=1 only); it is not a Gate_Result operation and has no entry in gate-result-17.0.0.json",
+        "the IMAP path needs the master account dms-manager-quota (entry in dovecot-masters.cf, credential in manager/secrets/quota-master.json) and IMAP reachable in the internal network; an existing installation needs the operator step in docs/first-start.md, until then the reading is 'master account not provisioned'"
       ],
       "gate_operations": [
         "channels"
@@ -514,7 +517,10 @@
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "a deployment mechanism for Container_Recreate without a Docker socket is not feasible (gate, channel assessment)"
+        "a deployment mechanism for Container_Recreate without a Docker socket is not feasible (gate, channel assessment)",
+        "the DMS 17 adapter has no handler for export-deployment and answers unsupported",
+        "gate channels, variant deployment-setting: one variable (POSTFIX_MESSAGE_SIZE_LIMIT) took effect through a recreate performed externally; a recreate cannot be told from a restart (variant external-recreate)",
+        "no setting of the Settings_Registry has the apply class container_recreate; start settings (capability start_settings, gate checks SS-01 to SS-16) replace this path"
       ],
       "gate_operations": [
         "channels"
@@ -534,7 +540,9 @@
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "Gate (channel assessment): one exported setting was observable; every setting needs its own probe"
+        "Gate (channel assessment): one exported setting was observable; every setting needs its own probe",
+        "the DMS 17 adapter has no handler for read-deployment-state and answers unsupported; the observation stays Not_Observable",
+        "no setting of the Settings_Registry has the apply class container_recreate; the running value of a start setting is read by read-running-settings (capability start_settings)"
       ],
       "gate_operations": [
         "channels"

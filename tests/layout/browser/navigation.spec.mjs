@@ -130,7 +130,8 @@ async function recordServiceReloads(page) {
 	});
 	await page.addInitScript(() => {
 		window.__liveSyncs = 0;
-		document.addEventListener("dms-live-sync", () => { window.__liveSyncs += 1; });
+		// The event is dispatched on body without bubbling, so only the capture phase of an ancestor sees it.
+		document.addEventListener("dms-live-sync", () => { window.__liveSyncs += 1; }, true);
 	});
 	return fragments;
 }

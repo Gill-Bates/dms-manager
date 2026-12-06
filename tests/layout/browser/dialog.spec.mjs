@@ -129,3 +129,37 @@ for (const theme of ["light", "dark"]) {
 		await resetTheme(page);
 	});
 }
+
+// The reset dialog of the Administration Data tab asks for the account password and posts nothing without it.
+for (const width of [1280, 375]) {
+	test(`the Data reset dialog asks for the password, clears it on close and fits a ${width}px viewport`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 800 });
+		await page.goto("/ui/administration");
+		await page.getByRole("tab", { name: "Data" }).click();
+		const reset = page.locator("#data-reset-dialog");
+		const posts = [];
+		page.on("request", (request) => {
+			if (request.method() === "POST" && new URL(request.url()).pathname === "/ui/administration/data/reset") posts.push(request.url());
+		});
+		await expect(reset).toBeHidden();
+		await page.locator('[data-dialog-open="data-reset-dialog"][data-fill-target="login_attempts"]').click();
+		await expect(reset).toBeVisible();
+		await expect(reset.locator("[data-fill-text='label']")).toHaveText("login attempts");
+		const password = reset.getByLabel("Your password to confirm");
+		await expect(password).toHaveAttribute("type", "password");
+		await expect(password).toHaveAttribute("required", "");
+		await reset.getByRole("button", { name: "Reset", exact: true }).click();
+		await expect(reset).toBeVisible();
+		await expect(password).toBeFocused();
+		expect(await password.evaluate((input) => input.validity.valueMissing)).toBe(true);
+		expect(posts).toEqual([]);
+		const box = await reset.boundingBox();
+		expect(box.x).toBeGreaterThanOrEqual(0);
+		expect(box.x + box.width).toBeLessThanOrEqual(width);
+		expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+		await password.fill("Typed-confirmation-2");
+		await page.keyboard.press("Escape");
+		await expect(reset).toBeHidden();
+		await expect(password).toHaveValue("");
+	});
+}
