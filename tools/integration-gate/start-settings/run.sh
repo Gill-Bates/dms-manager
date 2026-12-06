@@ -6,15 +6,15 @@
 
 # Start_Settings proof against the pinned DMS image (.kiro/specs/dms-parameter, gate SS-xx). Uses valid values
 # only; the gate may use Docker, the manager never does. Prints PASS/FAIL/NOT_RUN lines and writes a result file.
-# SS-01, SS-02 and SS-09 run against a plain DMS container. SS-03 to SS-08, SS-10 and SS-16 run against a throwaway
+# SS-01, SS-02 and SS-09 run against a plain DMS container; SS-11 uses both. SS-03 to SS-08, SS-10 and SS-16 run against a throwaway
 # compose stack (copy of docker/docker-compose.yml) and drive the manager's Management_API; the gate tool, never
 # the manager, recreates the mail server. Needs the local manager image (GATE_MANAGER_IMAGE overrides its tag; GATE_EVIDENCE_CLASS labels the result files).
-# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-10, SS-16); unselected checks are recorded not_run and the result file is rewritten, so the evidence run is the full set
+# Usage: tools/integration-gate/start-settings/run.sh <dms-version> [check ...]   (checks: SS-01 .. SS-11, SS-16); unselected checks are recorded not_run and the result file is rewritten, so the evidence run is the full set
 
 DEPENDENCIES=(docker uv timeout)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-KNOWN_CHECKS=(SS-01 SS-02 SS-03 SS-04 SS-05 SS-06 SS-07 SS-08 SS-09 SS-10 SS-16)
+KNOWN_CHECKS=(SS-01 SS-02 SS-03 SS-04 SS-05 SS-06 SS-07 SS-08 SS-09 SS-10 SS-11 SS-16)
 START="/tmp/docker-mailserver/managed/start"
 WORK="" ; NET="start-settings-gate-$$" ; NAME="start-settings-gate-$$" ; IMAGE="" ; OUTPUT=""
 RESULTS=()
@@ -483,6 +483,89 @@ function check_ss16() {
     detail+="services.fail2ban.enabled refused: $(brief "$refused")"
     if [[ "$ok" == 1 ]]; then record SS-16 passed "$detail"; else record SS-16 failed "$detail"; fi
     set_limits services.clamav.enabled=@reset services.postgrey.enabled=@reset >/dev/null || true
+}
+# SS-11 helpers. The plain container carries SSL_TYPE=self-signed so submission offers STARTTLS and AUTH.
+GATE_SENDER="sender@example.test" ; GATE_ALIAS="alias@example.test" ; GATE_SENDER_PASSWORD=""
+# gate_sender_account: a second account with a known password and one alias for it in the plain-container config.
+function gate_sender_account() {
+    [[ -n "$GATE_SENDER_PASSWORD" ]] && return 0
+    local password hash
+    password="Send-$(cat /proc/sys/kernel/random/uuid)-Cc3"
+    hash="$(docker run --rm --entrypoint doveadm "$IMAGE" pw -s SHA512-CRYPT -p "$password" 2>/dev/null)"
+    [[ "$hash" == "{SHA512-CRYPT}"* ]] || return 1
+    printf '%s|%s\n' "$GATE_SENDER" "$hash" >>"$WORK/config/postfix-accounts.cf" || return 1
+    printf '%s %s\n' "$GATE_ALIAS" "$GATE_SENDER" >"$WORK/config/postfix-virtual.cf" || return 1
+    GATE_SENDER_PASSWORD="$password"
+}
+# submit_probe <envelope sender>: authenticated MAIL FROM on port 587 after STARTTLS; prints "auth=<235|other> mail=<reply code>".
+function submit_probe() {
+    local address token output
+    address="$(docker inspect "$NAME" --format "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}")"
+    token="$(printf '\0%s\0%s' "$GATE_SENDER" "$GATE_SENDER_PASSWORD" | base64 -w0)"
+    output="$(docker run --rm --network "$NET" --entrypoint timeout "$IMAGE" 90 bash -c '
+        { sleep 3; printf "EHLO gate.example.test\r\n"; sleep 2; printf "AUTH PLAIN %s\r\n" "$2"; sleep 2
+          printf "MAIL FROM:<%s>\r\n" "$3"; sleep 2; printf "QUIT\r\n"; sleep 1; } |
+            openssl s_client -starttls smtp -connect "$0:587" -quiet 2>/dev/null' "$address" 587 "$token" "$1" 2>/dev/null | tr -d '\r')"
+    printf 'auth=%s mail=%s' "$(awk '/^(235|535|5[0-9][0-9]) /{print $1; exit}' <<<"$output")" \
+        "$(awk '/^235 /{seen = 1; next} seen && /^[2-5][0-9][0-9][ -]/{print $1; exit}' <<<"$output")"
+}
+# digest_of <command...>: the SHA-256 of a command's output inside the plain container, or "absent" for a failing command.
+function digest_of() {
+    local out
+    out="$(docker exec "$NAME" bash -c "$1" 2>/dev/null)" || { printf absent; return; }
+    sha256sum <<<"$out" | cut -c1-16
+}
+function tls_digest() {
+    digest_of "{ postconf -n | grep -E '^(smtpd|smtp)_tls_.*(cipher|protocol)|^tls_.*cipherlist'; doveconf -n 2>/dev/null | grep -E '^ssl_(min_protocol|cipher_list)'; }"
+}
+# SS-11: the stage-3 start settings and the spoof protection, each observed at the service that owns it, against a
+# changed and an unchanged start. The plain container carries no Rspamd, so the two Rspamd options use the compose stack.
+function check_ss11() {
+    gate_sender_account || { record SS-11 failed "the sender account could not be prepared"; return; }
+    local own alias foreign plus before_foreign tls_default tls_changed detail="" ok=1 greet dnsbl sites
+    start_dms SSL_TYPE=self-signed; wait_up || { record SS-11 failed "DMS did not start with the unchanged stage-3 defaults"; return; }
+    before_foreign="$(submit_probe "foreign@other.test")"; tls_default="$(tls_digest)"
+    greet="$(docker exec "$NAME" postconf -h postscreen_greet_action 2>/dev/null)"
+    sites="$(docker exec "$NAME" postconf -h postscreen_dnsbl_sites 2>/dev/null)"
+    detail+="defaults: foreign sender [$before_foreign], postscreen_greet_action [$greet], dnsbl sites [${sites:-none}]; "
+    [[ "$before_foreign" == *mail=250 && "$greet" == enforce && -z "$sites" ]] || ok=0
+    start_dms SSL_TYPE=self-signed SPOOF_PROTECTION=1 TLS_LEVEL=intermediate ENABLE_DNSBL=1 POSTSCREEN_ACTION=drop
+    wait_up || { record SS-11 failed "DMS did not start with the stage-3 values: $detail"; return; }
+    own="$(submit_probe "$GATE_SENDER")"; alias="$(submit_probe "$GATE_ALIAS")"
+    foreign="$(submit_probe "foreign@other.test")"; plus="$(submit_probe "sender+gate@example.test")"
+    detail+="spoof protection: own [$own], alias [$alias], foreign [$foreign], plus address [$plus] (documented, not asserted); "
+    [[ "$own" == auth=235\ mail=250 && "$alias" == auth=235\ mail=250 && "$foreign" == auth=235\ mail=5* ]] || ok=0
+    tls_changed="$(tls_digest)"
+    detail+="tls.level: Postfix and Dovecot cipher or protocol settings $tls_default -> $tls_changed; "
+    [[ "$tls_default" != "$tls_changed" && "$tls_changed" != absent ]] || ok=0
+    greet="$(docker exec "$NAME" postconf -h postscreen_greet_action 2>/dev/null)"
+    dnsbl="$(docker exec "$NAME" postconf -h postscreen_dnsbl_action 2>/dev/null)"
+    sites="$(docker exec "$NAME" postconf -h postscreen_dnsbl_sites 2>/dev/null)"
+    detail+="postscreen action drop: greet [$greet], dnsbl action [$dnsbl]; dnsbl sites [${sites:-none}]; "
+    [[ "$greet" == drop && "$dnsbl" == drop && -n "$sites" ]] || ok=0
+    check_ss11_rspamd || ok=0
+    detail+="$SERVICE_DETAIL"
+    if [[ "$ok" == 1 ]]; then record SS-11 passed "$detail"; else record SS-11 failed "$detail"; fi
+}
+# check_ss11_rspamd: spam.move_to_junk.enabled=false and spam.check_authenticated.enabled=true change what the stack's
+# mail server installs for them; the observation is a digest of the owning file before and after, details in SERVICE_DETAIL.
+function check_ss11_rspamd() {
+    SERVICE_DETAIL=""
+    ensure_stack || { SERVICE_DETAIL="compose stack unavailable: $STACK_REASON"; return 1; }
+    local sieve='/usr/lib/dovecot/sieve-global/after/spam_to_junk.sieve' settings='/etc/rspamd/local.d/settings.conf'
+    local junk_before auth_before junk_after auth_after ok=1
+    junk_before="$(mc exec -T mailserver bash -c "sha256sum $sieve 2>/dev/null | cut -c1-16 || true")"
+    auth_before="$(mc exec -T mailserver bash -c "sha256sum $settings 2>/dev/null | cut -c1-16 || true")"
+    set_limits spam.move_to_junk.enabled=false spam.check_authenticated.enabled=true ||
+        { SERVICE_DETAIL="apply failed: $(brief "$APPLY_OUT")"; return 1; }
+    dms_recreate || { SERVICE_DETAIL="mail server did not return after the recreate"; return 1; }
+    junk_after="$(mc exec -T mailserver bash -c "sha256sum $sieve 2>/dev/null | cut -c1-16 || true")"
+    auth_after="$(mc exec -T mailserver bash -c "sha256sum $settings 2>/dev/null | cut -c1-16 || true")"
+    wait_program rspamd RUNNING 60 || ok=0
+    SERVICE_DETAIL="rspamd after recreate $(mc exec -T mailserver supervisorctl status rspamd 2>/dev/null | awk '{print $2}'); move_to_junk file [${junk_before:-absent}] -> [${junk_after:-absent}]; check_authenticated file [${auth_before:-absent}] -> [${auth_after:-absent}]"
+    [[ "$junk_before" != "$junk_after" && "$auth_before" != "$auth_after" ]] || ok=0
+    set_limits spam.move_to_junk.enabled=@reset spam.check_authenticated.enabled=@reset >/dev/null || true
+    [[ "$ok" == 1 ]]
 }
 # SS-10: a host-side sampler reads both value files while coupled batches are written in both directions.
 function check_ss10() {

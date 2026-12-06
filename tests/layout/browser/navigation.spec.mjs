@@ -5,7 +5,7 @@
 
 // Navigation, landmarks and the DMS offline indicator of the Web_GUI (Requirements 31.1, 31.2, 49.1, 33.4, 50.11).
 import { expect, test } from "./fixtures.mjs";
-import { TEXT, VIEWS, WIDTHS, signIn, unsafeHeaders, visit } from "./support.mjs";
+import { TEXT, VIEWS, WIDTHS, chartPointsReady, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -117,6 +117,45 @@ test.describe("staging a service switch", () => {
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
 		await page.goto("/ui/system/services");
 		await expect(serviceRow(page, "clamav")).toContainText("Staged");
+	});
+});
+test.describe("page-ready helpers", () => {
+	const SERIES = /\/api\/v1\/metrics\/timeseries\?/;
+	test("settled waits for a shown chart whose series is still loading", async ({ page }) => {
+		let release;
+		let arrive;
+		const held = new Promise((resolve) => { release = resolve; });
+		const arrived = new Promise((resolve) => { arrive = resolve; });
+		await page.route(SERIES, async (route) => {
+			arrive();
+			await held;
+			await route.continue();
+		});
+		try {
+			await visit(page, "/ui/antispam");
+			await arrived;
+			let done = false;
+			const waiting = settled(page).then(() => { done = true; });
+			await page.evaluate(() => undefined);
+			await page.evaluate(() => undefined);
+			expect(done, "settled returned while the chart series was in flight").toBe(false);
+			release();
+			await waiting;
+			await expect(page.locator('[data-chart-tile="antispam-statistics"]')).toHaveAttribute("data-chart-ready", "");
+		} finally {
+			release();
+		}
+	});
+	test("a chart counts as ready only when it is marked ready and not empty", async ({ page }) => {
+		await page.setContent('<div id="probe" data-chart><canvas id="chart-probe"></canvas></div>');
+		await page.evaluate(() => { window.Chart = { getChart: () => ({ data: { datasets: [{ data: new Array(24).fill(1) }] } }) }; });
+		const probe = page.locator("#probe");
+		const options = { timeout: 300 };
+		await expect(chartPointsReady(page, "#chart-probe", 24, options), "data without data-chart-ready").rejects.toThrow();
+		await probe.evaluate((element) => element.setAttribute("data-chart-ready", ""));
+		await chartPointsReady(page, "#chart-probe", 24);
+		await probe.evaluate((element) => element.setAttribute("data-chart-empty", ""));
+		await expect(chartPointsReady(page, "#chart-probe", 24, options), "a failed load").rejects.toThrow();
 	});
 });
 /** Stages the ClamAV switch on the Anti-Spam filtering tab as the signed-in actor of the page. */

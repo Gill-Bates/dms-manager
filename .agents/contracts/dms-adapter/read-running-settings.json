@@ -169,6 +169,10 @@
       "covers": "The largest single message the SMTP service accepts, as announced in its greeting; not a quota",
       "observation": "ehlo_size"
     },
+    "security.sender_spoof_protection.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
     "services.clamav.enabled": {
       "covers": null,
       "observation": "none"
@@ -177,11 +181,31 @@
       "covers": null,
       "observation": "none"
     },
+    "smtp.dnsbl.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "smtp.postscreen.action": {
+      "covers": null,
+      "observation": "none"
+    },
+    "spam.check_authenticated.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
     "spam.greylisting.enabled": {
       "covers": null,
       "observation": "none"
     },
     "spam.learning.auto.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "spam.move_to_junk.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "tls.level": {
       "covers": null,
       "observation": "none"
     }

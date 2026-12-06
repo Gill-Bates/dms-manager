@@ -231,10 +231,17 @@ export async function reportScreenshot(page, options) {
 	await page.screenshot({ caret: "initial", ...options });
 	if (options?.path) await info.attach(basename(options.path), { path: options.path, contentType: "image/png" });
 }
-export function chartPointsReady(page, chart, expectedPoints) {
-	return expect
-		.poll(() => page.evaluate((selector) => window.Chart?.getChart(document.querySelector(selector))?.data.datasets[0].data.length ?? 0, chart))
+/** The series of the chart are loaded and drawn: dashboard-charts.js marks a container only after its chart.update(), and marks a failed load as empty. */
+export async function chartPointsReady(page, chart, expectedPoints, options) {
+	await expect
+		.poll(() => page.evaluate((selector) => {
+			const canvas = document.querySelector(selector);
+			const container = canvas?.closest("[data-chart]");
+			if (container && (!container.hasAttribute("data-chart-ready") || container.hasAttribute("data-chart-empty"))) return -1;
+			return window.Chart?.getChart(canvas)?.data.datasets[0].data.length ?? 0;
+		}, chart), options)
 		.toBe(expectedPoints);
+	await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
 }
 /** Optional dashboard tiles are hidden by default; the stored layout decides which of them the page renders. */
 export const OPTIONAL_TILES = ["spam-rate", "traffic-24h", "quota-usage"];
@@ -286,14 +293,19 @@ async function watchLiveRefresh(page) {
 	}, LIVE_HINTS);
 }
 /**
- * Waits until the page runs no XHR and no received live hint is still waiting for its coalesced refresh. A navigation before that
- * aborts the refresh, which WebKit reports as a page error (the timer fires between beforeunload and pagehide).
+ * Waits until the page runs no XHR, no received live hint is still waiting for its coalesced refresh and every shown chart finished
+ * loading its series (data-chart-ready or data-chart-empty). A navigation before that aborts the refresh (WebKit reports it as a
+ * page error, the timer fires between beforeunload and pagehide) or the chart fetch, which is no XHR.
  */
 export async function settled(page) {
 	if (page.url() === "about:blank" || !watchedLive.has(page)) return;
 	await page.waitForFunction(() => {
 		const state = window.__liveRefresh;
-		return !state || (state.inflight === 0 && state.hints.size === 0);
+		const charting = [...document.querySelectorAll("[data-chart]")].every((container) => (
+			!window.Chart || container.closest("[hidden]") || container.getClientRects().length === 0
+			|| container.hasAttribute("data-chart-ready") || container.hasAttribute("data-chart-empty")
+		));
+		return charting && (!state || (state.inflight === 0 && state.hints.size === 0));
 	});
 }
 /** `page.goto` that first lets the running live refreshes of the current page finish. */

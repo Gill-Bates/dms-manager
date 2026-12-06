@@ -372,6 +372,129 @@
         "start_settings"
       ],
       "constraints": [],
+      "default": true,
+      "dependencies": [],
+      "description": "Deliver mail the spam filter marks as spam into the Junk folder instead of the inbox.",
+      "group": "spam",
+      "key": "spam.move_to_junk.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": false,
+      "dependencies": [
+        {
+          "reason": "checking authenticated senders is a function of Rspamd",
+          "requires": {
+            "equals": true,
+            "key": "services.rspamd.enabled"
+          },
+          "when": {
+            "equals": true,
+            "key": "spam.check_authenticated.enabled"
+          }
+        }
+      ],
+      "description": "Also run the spam filter on mail from authenticated senders. Off by default: it can mark mail from your own users as spam.",
+      "group": "spam",
+      "key": "spam.check_authenticated.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": false,
+      "dependencies": [],
+      "description": "Reject mail from an authenticated user whose sender address is not one of the user's own addresses or aliases. DMS documents a limitation for plus addresses (address extensions) while it is on. Not yet verified against the mail server: gate check SS-11 has not run.",
+      "group": "security",
+      "key": "security.sender_spoof_protection.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "allowed_values": [
+        "modern",
+        "intermediate"
+      ],
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": "modern",
+      "dependencies": [],
+      "description": "Cipher profile of the mail server's TLS: modern is the stricter one, intermediate accepts a wider set of ciphers for older clients. Not yet verified against the mail server: gate check SS-11 has not run.",
+      "group": "security",
+      "key": "tls.level",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "enum"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": false,
+      "dependencies": [],
+      "description": "Check connecting servers against DNS block lists and reject listed ones.",
+      "group": "delivery",
+      "key": "smtp.dnsbl.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "allowed_values": [
+        "enforce",
+        "drop",
+        "ignore"
+      ],
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": "enforce",
+      "dependencies": [],
+      "description": "What the SMTP pre-screen does with a client that fails its tests: enforce rejects the mail, drop ends the connection at once, ignore only logs the failure and lets the mail through.",
+      "group": "delivery",
+      "key": "smtp.postscreen.action",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "enum"
+    },
+    {
+      "apply_class": "mail_server_recreate",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
       "default": 10240000,
       "dependencies": [],
       "description": "Maximum size of one message in bytes; 0 means no limit. The IMAP server applies the same value as its quota message size, rounded down to whole 1000000 bytes; values below 1000000 give 0 there. Too small a value loses bounce messages. The mail server accepts no mail while the free queue space is below 1.5 times this limit.",

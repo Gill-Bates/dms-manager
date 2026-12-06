@@ -59,6 +59,31 @@ def test_automatic_learning_is_off_initially_and_greylisting_is_managed() -> Non
     assert greylisting.apply_class is ApplyClass.MAIL_SERVER_RECREATE
 
 
+def test_stage_three_settings_are_start_settings_with_the_dms_defaults() -> None:
+    expected = {
+        "security.sender_spoof_protection.enabled": False,
+        "tls.level": "modern",
+        "smtp.dnsbl.enabled": False,
+        "smtp.postscreen.action": "enforce",
+        "spam.move_to_junk.enabled": True,
+        "spam.check_authenticated.enabled": False,
+    }
+    for key, default in expected.items():
+        definition, _ = REGISTRY.lookup(key)
+        assert definition.default == default
+        assert definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+        assert definition.restriction is None
+    assert REGISTRY.lookup("tls.level")[0].allowed_values == ["modern", "intermediate"]
+    assert REGISTRY.lookup("smtp.postscreen.action")[0].allowed_values == ["enforce", "drop", "ignore"]
+    with pytest.raises(SettingValueError):
+        REGISTRY.validate("tls.level", "old")
+    only_rspamd = REGISTRY.check_dependencies({"spam.check_authenticated.enabled": True, "services.rspamd.enabled": False})
+    assert [(v.key, v.requires_key) for v in only_rspamd] == [
+        ("spam.check_authenticated.enabled", "services.rspamd.enabled")
+    ]
+    assert REGISTRY.check_dependencies({"smtp.dnsbl.enabled": True, "services.rspamd.enabled": False}) == []
+
+
 def test_service_profile_keys_exist_for_every_managed_service() -> None:
     keys = {d.key for d in REGISTRY.definitions}
     assert {"services.rspamd.enabled", "services.opendkim.enabled", "services.imap.enabled"} <= keys

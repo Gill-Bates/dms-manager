@@ -40,7 +40,16 @@ from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT
 DOMAIN = "mail-test.org"
 LONG_MAX = 9223372036854775807
 SIZE_KEYS = (KEY_MESSAGE_SIZE_LIMIT, KEY_MAILBOX_SIZE_LIMIT)
-SWITCH_KEYS = ("spam.greylisting.enabled", "spam.learning.auto.enabled")
+SWITCH_KEYS = (
+    "spam.greylisting.enabled",
+    "spam.learning.auto.enabled",
+    "spam.move_to_junk.enabled",
+    "spam.check_authenticated.enabled",
+    "security.sender_spoof_protection.enabled",
+    "smtp.dnsbl.enabled",
+)
+ENUM_VALUES = {"tls.level": ("modern", "intermediate"), "smtp.postscreen.action": ("enforce", "drop", "ignore")}
+ENUM_TEXTS = {"TLS_LEVEL": ("modern", "intermediate"), "POSTSCREEN_ACTION": ("enforce", "drop", "ignore")}
 EXAMPLES = settings(max_examples=200, deadline=None)
 
 # Plain numbers, boundary numbers and junk text, so the generators reach both sides of every validator.
@@ -49,11 +58,13 @@ CANDIDATE_TEXT = st.one_of(
     st.text(alphabet="0123456789'&\\|/ \n$`;+_-", max_size=22),
     st.integers(-5, 2**64).map(str),
     st.sampled_from([str(LONG_MAX), str(LONG_MAX + 1), "0", "00", "01", "1", "-0"]),
+    st.sampled_from(["modern", "intermediate", "enforce", "drop", "ignore", "Modern", "old", "enforce ", "drop|ignore"]),
 )
 SIZE_VALUE = st.one_of(st.integers(0, 6), st.sampled_from([10240000, 10240001, LONG_MAX]))
 SCALAR_BY_KEY = {
     **dict.fromkeys(SIZE_KEYS, SIZE_VALUE),
     **dict.fromkeys(SWITCH_KEYS, st.booleans()),
+    **{key: st.sampled_from(values) for key, values in ENUM_VALUES.items()},
 }
 
 
@@ -142,6 +153,39 @@ def test_validator_and_parser_refuse_text_that_a_shell_or_bash_arithmetic_would_
             render_start_set({"SSL_TYPE": text})
 
 
+def test_stage_three_settings_render_their_own_file_text_and_refuse_foreign_values() -> None:
+    entries = render_managed_values(
+        {
+            "security.sender_spoof_protection.enabled": True,
+            "tls.level": "intermediate",
+            "smtp.dnsbl.enabled": True,
+            "smtp.postscreen.action": "drop",
+            "spam.move_to_junk.enabled": False,
+            "spam.check_authenticated.enabled": True,
+        }
+    )
+    assert dict(entries) == {
+        "start/SPOOF_PROTECTION": "1",
+        "start/TLS_LEVEL": "intermediate",
+        "start/ENABLE_DNSBL": "1",
+        "start/POSTSCREEN_ACTION": "drop",
+        "start/MOVE_SPAM_TO_JUNK": "0",
+        "start/RSPAMD_CHECK_AUTHENTICATED": "1",
+    }
+    assert render_managed_values({"spam.move_to_junk.enabled": RESET}) == [("start/MOVE_SPAM_TO_JUNK", None)]
+    for key, value in (("tls.level", "old"), ("smtp.postscreen.action", "block"), ("tls.level", 1)):
+        with pytest.raises(StartValueError):
+            render_managed_values({key: value})
+    for name, text in (("TLS_LEVEL", "Modern"), ("POSTSCREEN_ACTION", "drop;id"), ("SPOOF_PROTECTION", "true")):
+        with pytest.raises(StartValueError):
+            MANAGED_START_VARIABLES[name].parse(text)
+    # DMS applies MOVE_SPAM_TO_JUNK=1 when the file is missing, so the explicit default is "1".
+    assert classify_value_source("MOVE_SPAM_TO_JUNK", "1") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("MOVE_SPAM_TO_JUNK", "0") is ValueSource.USER_OVERRIDE
+    assert classify_value_source("TLS_LEVEL", "modern") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("POSTSCREEN_ACTION", None) is ValueSource.NEVER_SET
+
+
 def test_the_value_source_follows_the_file() -> None:
     assert classify_value_source("POSTFIX_MESSAGE_SIZE_LIMIT", None) is ValueSource.NEVER_SET
     assert classify_value_source("POSTFIX_MESSAGE_SIZE_LIMIT", "10240000") is ValueSource.EXPLICIT_DEFAULT
@@ -173,6 +217,8 @@ def _is_valid_text(variable_name: str, text: str) -> bool:
     """Independent oracle for a valid managed value file text."""
     if variable_name.startswith("POSTFIX_"):
         return re.fullmatch(r"0|[1-9][0-9]*", text) is not None and int(text) <= LONG_MAX
+    if variable_name in ENUM_TEXTS:
+        return text in ENUM_TEXTS[variable_name]
     return text in {"0", "1"}
 
 

@@ -30,13 +30,12 @@ async function landing(newContext, baseURL, storageState) {
 	return new URL(page.url()).pathname;
 }
 test("a session of the worker's server is rejected by the engine server and the other way round", async ({ newContext, ownServer, baseURL, browserName }) => {
-	const engine = baseURL;
-	void browserName;
+	const engine = serverOf(browserName).baseUrl;
 	// The controls: each session is accepted by its own server, so a rejection below is not a general failure.
 	expect(await landing(newContext, baseURL, ownServer.session)).toBe("/ui/dashboard");
-	expect(await landing(newContext, engine, ownServer.session)).toBe("/ui/dashboard");
+	expect(await landing(newContext, engine, adminState(browserName))).toBe("/ui/dashboard");
 	expect(await landing(newContext, engine, ownServer.session)).toBe("/ui/login");
-	expect(await landing(newContext, baseURL, ownServer.session)).toBe("/ui/login");
+	expect(await landing(newContext, baseURL, adminState(browserName))).toBe("/ui/login");
 });
 test("a worker's server listens on ports of its own", async ({ ownServer }) => {
 	const taken = BROWSERS.flatMap((engine) => [serverOf(engine).port, serverOf(engine).controlPort]);
