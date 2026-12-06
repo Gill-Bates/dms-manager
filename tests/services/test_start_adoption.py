@@ -30,6 +30,7 @@ from app.services.staging import PERMISSION_APPLY, PERMISSION_VIEW
 from app.services.start_adoption import (
     AUDIT_RECREATE_REPORTED,
     MEASUREMENT_INTERVAL,
+    NOTE_PENDING,
     NOTE_REPORTED,
     NOTE_UNCONFIRMED,
     AdoptionDependencies,
@@ -424,7 +425,11 @@ def test_one_measurement_per_interval_is_shared_and_a_failed_one_drops_the_evide
 
     rig.adapter.fail_running = True
     rig.clock.advance(timedelta(seconds=2))
-    assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.RECREATE_PENDING
+    failed = rig.service.summary(ADMIN).settings[SIZE]
+    assert failed.state is Adoption.APPLIED_UNVERIFIED
+    assert failed.note != NOTE_PENDING
+    assert failed.operator_step is not None
+    assert "could not be read" in failed.operator_step.note
     assert rig.adapter.calls.count("read-running-settings") == CALLS_AFTER_FAILURE
 
 

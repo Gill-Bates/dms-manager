@@ -90,6 +90,7 @@ NAVIGATION: tuple[tuple[str, str, str, str, str, bool], ...] = (
     ("services", "", "Services (Preview)", "/ui/system/services", "dns", True),
     ("mail-server", "", "Mail server", "/ui/system/mail-server", "tune", True),
     ("administration", "", "Administration", "/ui/administration", "admin_panel_settings", False),
+    ("about", "", "About", "/ui/about", "info", False),
 )
 
 

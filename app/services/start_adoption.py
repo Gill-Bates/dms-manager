@@ -80,6 +80,7 @@ AUDIT_RECREATE_REPORTED = "mail_server.recreate_reported"
 AUDIT_RESULT_REPORTED = "reported"
 AUDIT_TARGET = "mail-server"
 NOTE_UNCONFIRMED = "adoption not confirmed"
+NOTE_UNREADABLE = f"{NOTE_UNCONFIRMED}: the running mail server could not be read"
 NOTE_PENDING = "the running mail server does not show the written value yet"
 NOTE_EFFECTIVE = "the running mail server shows the written value"
 NOTE_DIFFERS = "the written value differs from the last recorded write"
@@ -132,10 +133,12 @@ class AdoptionView(BaseModel):
     operator_step: OperatorStep | None
 
 
-def recreate_step(written_at: datetime, *, unconfirmed: bool = False) -> OperatorStep:
+def recreate_step(written_at: datetime, *, unconfirmed: bool = False, unreadable: bool = False) -> OperatorStep:
     """The step the operator runs by hand; it is shown, never executed (Requirement 3.2)."""
     note = f"{OPERATOR_RECREATE_NOTE} Run it after {written_at.isoformat()}."
-    if unconfirmed:
+    if unreadable:
+        note += " The adoption stays unconfirmed because the running mail server could not be read."
+    elif unconfirmed:
         note += " The adoption stays unconfirmed because the running mail server shows no value for this setting."
     return OperatorStep(
         kind=OPERATOR_RECREATE_KIND,
@@ -209,6 +212,7 @@ def _evaluate_key(
 
     def view(state: Adoption, note: str, *, observed: Observation | None = None, step: bool = False) -> AdoptionView:
         unconfirmed = state is Adoption.APPLIED_UNVERIFIED
+        unreadable = unconfirmed and contract.observation == OBSERVATION_UNREADABLE
         return AdoptionView(
             key=generation.key,
             state=state,
@@ -217,13 +221,17 @@ def _evaluate_key(
             observed_at=None if observed is None else observed.observed_at,
             covers=contract.covers if state is Adoption.EFFECTIVE else None,
             note=note,
-            operator_step=recreate_step(generation.written_at, unconfirmed=unconfirmed) if step else None,
+            operator_step=recreate_step(generation.written_at, unconfirmed=unconfirmed, unreadable=unreadable)
+            if step
+            else None,
         )
 
     if contract.observation == OBSERVATION_NONE:
         return view(Adoption.APPLIED_UNVERIFIED, NOTE_UNCONFIRMED, step=True)
     if any(_same_value(expected, value) for value in contract.unobservable):
         return view(Adoption.APPLIED_UNVERIFIED, NOTE_UNOBSERVABLE_VALUE, step=True)
+    if contract.observation == OBSERVATION_UNREADABLE:
+        return view(Adoption.APPLIED_UNVERIFIED, NOTE_UNREADABLE, step=True)
     evidence = _current_evidence(observations, generation.written_at, now)
     if evidence is not None and _same_value(evidence.value, expected):
         return view(Adoption.EFFECTIVE, NOTE_EFFECTIVE, observed=evidence)

@@ -36,7 +36,9 @@ from app.schemas.capabilities import Capability
 from app.services.dms_views import DmsUnavailableError
 from app.services.ip_enrichment import MAX_LOOKUP_IPS, IpEnrichment
 from app.services.mail_objects import PasswordPolicy
+from app.services.read_state import REASON_REFRESH_EXHAUSTED, REFRESH_LIMIT
 from app.services.theme_preference import ThemeChoice
+from app.services.update_check import REASON_NO_MANAGER_RELEASE, HttpStatusError, Subject, UpdateCheckService
 from app.web import views as web_views
 from app.web.locale_format import local_number, local_time
 from tests.api.support import FORM, LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
@@ -54,6 +56,7 @@ PAGES = (
     "system",
     "system/services",
     "administration",
+    "about",
 )
 
 
@@ -1048,3 +1051,69 @@ def test_administration_data_tab_is_hidden_and_refused_without_the_settings_perm
     answer = viewer.post("/ui/administration/data/retention", target="login_attempts", days="30")
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert world.rows("SELECT 1 FROM settings_values WHERE key = 'retention.login_attempts.days'") == []
+
+
+def _about_with(world: ApiWorld, answers: dict[Subject, bytes | Exception], *, refresh: bool, **headers: str) -> str:
+    def transport(url: str, _agent: str, /) -> bytes:
+        subject = Subject.MANAGER if "/Gill-Bates/dms-manager/" in url else Subject.DMS
+        answer = answers[subject]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    check = UpdateCheckService(lambda: __version__, lambda: "17.0.0", transport=transport)
+    world.services.update_check = check
+    if refresh:
+        check.refresh(force=True)
+    return Browser(world).get("/ui/about", **headers).text
+
+
+def test_about_shows_analyzing_while_the_update_check_has_not_run_and_polls(world: ApiWorld) -> None:
+    html = _about_with(world, {}, refresh=False)
+    assert html.count("ui-status-analyzing") == 2
+    assert "Up to date" not in html and ">Correct<" not in html
+    assert 'hx-get="/ui/about?pending=1"' in html and "data-pending-refresh" in html
+    assert 'rel="noopener noreferrer"' in html
+
+
+def test_about_is_unknown_after_the_bounded_refreshes_and_never_up_to_date(world: ApiWorld) -> None:
+    world.services.update_check = UpdateCheckService(lambda: __version__, lambda: "17.0.0", transport=lambda *_: b"")
+    html = Browser(world).get(f"/ui/about?pending={REFRESH_LIMIT}").text
+    assert REASON_REFRESH_EXHAUSTED in html
+    assert "ui-status-analyzing" not in html and "data-pending-refresh" not in html
+    assert html.count("<span>Unknown</span>") >= 2
+
+
+def test_about_without_a_release_is_unknown_with_the_reason_and_dms_stays_information_only(world: ApiWorld) -> None:
+    dms = json.dumps(
+        {
+            "tag_name": "v99.0.0",
+            "html_url": "https://github.com/docker-mailserver/docker-mailserver/releases/tag/v99.0.0",
+        }
+    ).encode()
+    html = _about_with(world, {Subject.MANAGER: HttpStatusError(404), Subject.DMS: dms}, refresh=True)
+    assert REASON_NO_MANAGER_RELEASE in html
+    assert "data-pending-refresh" not in html
+    assert "<span>Unknown</span>" in html and "<span>Information</span>" in html
+    assert "does not mean an upgrade is safe" in html
+    assert "99.0.0" in html and "Action required" not in html
+    assert 'href="https://github.com/docker-mailserver/docker-mailserver/releases/tag/v99.0.0"' in html
+
+
+def test_about_offers_a_newer_manager_release_and_no_write_action(world: ApiWorld) -> None:
+    release = json.dumps(
+        {"tag_name": "v99.0.0", "html_url": "https://github.com/Gill-Bates/dms-manager/releases/tag/v99.0.0"}
+    ).encode()
+    html = _about_with(world, {Subject.MANAGER: release, Subject.DMS: release}, refresh=True)
+    assert "Action required" in html
+    body = html[html.index('id="view-body"') :].split("</main>")[0]
+    assert "<form" not in body and "<button" not in body
+    assert Browser(world).post("/ui/about").status_code in (HTTPStatus.NOT_FOUND, HTTPStatus.METHOD_NOT_ALLOWED)
+
+
+def test_about_without_a_wired_update_check_is_unknown_and_open_to_a_read_only_user(world: ApiWorld) -> None:
+    world.services.update_check = None
+    html = Browser(world, "viewer").get("/ui/about").text
+    assert "The update check is not running in this deployment." in html
+    assert "ui-status-analyzing" not in html
+    assert 'href="/ui/about"' in html

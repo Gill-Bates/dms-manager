@@ -55,7 +55,7 @@ class Subject(StrEnum):
 
 
 class UpdateState(StrEnum):
-    ANALYZING = "analyzing"
+    ANALYZING = "pending"
     UNKNOWN = "unknown"
     UP_TO_DATE = "up_to_date"
     UPDATE_AVAILABLE = "update_available"

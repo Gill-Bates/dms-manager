@@ -161,29 +161,35 @@ class EhloConversation:
         self._clock = clock
         self._converse = _converse if converse is None else converse
         self._lock = threading.Lock()
-        self._data: bytes | None = None
+        self._result: tuple[bytes, datetime, datetime] | None = None
         self._error: OSError | ValueError | None = None
         self._at = 0.0
 
     def read(self) -> bytes:
         """The conversation bytes; raises the OSError or ValueError of the connection that produced them."""
+        return self.read_timed()[0]
+
+    def read_timed(self) -> tuple[bytes, datetime, datetime]:
+        """The conversation bytes with the wall-clock start and end of the conversation that produced them."""
         with self._lock:
             age = self._clock() - self._at
-            if self._data is not None and age <= REUSE_SECONDS:
+            if self._result is not None and age <= REUSE_SECONDS:
                 logger.debug("ehlo conversation reused host=%s port=%s age_ms=%d", self.host, self.port, age * 1000)
-                return self._data
+                return self._result
             if self._error is not None and age <= FAILURE_SHARE_SECONDS:
                 logger.debug("ehlo conversation failure shared host=%s port=%s", self.host, self.port)
                 raise self._error
-            self._data, self._error = None, None
+            self._result, self._error = None, None
+            began = datetime.now(UTC)
             try:
-                self._data = self._converse(self.host, self.port, self.timeout)
+                data = self._converse(self.host, self.port, self.timeout)
             except (OSError, ValueError) as error:
                 self._error = error
                 raise
             finally:
                 self._at = self._clock()
-            return self._data
+            self._result = (data, began, datetime.now(UTC))
+            return self._result
 
 
 def observe_message_size_limit(
@@ -196,11 +202,16 @@ def observe_message_size_limit(
 ) -> RunningObservation:
     """Measure the running message size limit; a failed or ambiguous measurement is Unknown, never a guess."""
     started_at = clock()
+    observed_at: datetime | None = None
     began = time.monotonic()
     key = f"start-probe:{host}:{port}"
     logger.debug("start probe start protocol=smtp host=%s port=%s timeout_s=%.1f", host, port, timeout)
     try:
-        data = _converse(host, port, timeout) if conversation is None else conversation.read()
+        if conversation is None:
+            data = _converse(host, port, timeout)
+        else:
+            # A reused conversation may predate this call; only its own span can prove the reading's time.
+            data, started_at, observed_at = conversation.read_timed()
         value = parse_ehlo_size(data)
     except OSError, ValueError:
         value = None
@@ -218,6 +229,6 @@ def observe_message_size_limit(
         state="unknown" if value is None else "known",
         value=value,
         started_at=started_at,
-        observed_at=clock(),
+        observed_at=observed_at or clock(),
         source=SOURCE,
     )

@@ -1,0 +1,39 @@
+{% import "components/ui.html" as ui %}
+{% import "components/pending_refresh.html" as refresh %}
+{% macro update_rows(result, checked, latest_label) %}
+  <tr><th scope="row">Status</th><td>{{ ui.status_badge(result.badge_key) }}{% if result.state.value == "update_available" %} <span>A newer release exists.</span>{% elif result.state.value == "up_to_date" %} <span>No newer release.</span>{% endif %}</td></tr>
+  <tr><th scope="row">{{ latest_label[0] }}</th><td class="u-mono">{{ (result.current or "unknown")|e }}</td></tr>
+  <tr><th scope="row">Latest release</th><td class="u-mono">{% if result.latest %}{{ result.latest|e }}{% else %}Unknown{% endif %}</td></tr>
+  {% if result.published_at %}<tr><th scope="row">Released</th><td>{{ result.published_at|e }}</td></tr>{% endif %}
+  {% if checked %}<tr><th scope="row">Last checked</th><td>{{ checked|e }}</td></tr>{% endif %}
+  {% if result.reason %}<tr><th scope="row">Reason</th><td>{{ result.reason|e }}</td></tr>{% endif %}
+  {% if result.release_url %}<tr><th scope="row">Release page</th><td><a href="{{ result.release_url|e }}" target="_blank" rel="noopener noreferrer">View on GitHub<span class="u-visually-hidden"> (opens in a new tab)</span></a></td></tr>{% endif %}
+{% endmacro %}
+<div id="view-body" class="view-body">
+  {{ ui.notice(notice) }}
+  {{ ui.page_heading("About", "The running version and whether newer releases exist. Read-only.") }}
+  <section class="panel" aria-labelledby="about-version-title">
+    <h2 id="about-version-title">DMS Manager</h2>
+    {% call ui.grid(["Property", "Value"], "Application") %}
+      <tr><th scope="row">Version</th><td class="u-mono">{{ app_version|e }}</td></tr>
+      <tr><th scope="row">Build</th><td class="u-mono">{{ build_hash|e }}</td></tr>
+      <tr><th scope="row">Source</th><td><a href="{{ repository_url|e }}" target="_blank" rel="noopener noreferrer">Gill-Bates/dms-manager<span class="u-visually-hidden"> (opens in a new tab)</span></a></td></tr>
+    {% endcall %}
+  </section>
+  <div id="about-updates"{% if update_pending %} {{ refresh.attrs("/ui/about", update_attempt) }} hx-select="#about-updates"{% endif %}>
+    <section class="panel" aria-labelledby="about-manager-update-title">
+      <h2 id="about-manager-update-title">Manager updates</h2>
+      <p>Checked against the latest GitHub Release of the manager.</p>
+      {% call ui.grid(["Property", "Value"], "Manager update check") %}
+        {{ update_rows(manager_update, update_checked[manager_update.subject], ["Running version"]) }}
+      {% endcall %}
+    </section>
+    <section class="panel" aria-labelledby="about-dms-update-title">
+      <h2 id="about-dms-update-title">DMS releases (information only)</h2>
+      <p>{{ dms_update.note|e }}</p>
+      {% call ui.grid(["Property", "Value"], "DMS release information") %}
+        {{ update_rows(dms_update, update_checked[dms_update.subject], ["Shipped DMS release"]) }}
+      {% endcall %}
+    </section>
+  </div>
+</div>

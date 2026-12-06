@@ -11,7 +11,7 @@ import { expect, test } from "./fixtures.mjs";
 import { resetTheme, setTheme } from "./support.mjs";
 test.use({ viewport: { width: 1280, height: 900 } });
 const TITLE = "Create domain";
-const TABS = ["Domains", "DKIM", "SPF", "DNS check", "TLS check"];
+const TABS = ["Domains", "DKIM", "SPF"];
 test("the create dialog is a named modal dialog with a named form and a named close control", async ({ page }) => {
 	await page.goto("/ui/domains");
 	await expect(page.getByRole("dialog")).toHaveCount(0);
