@@ -10,20 +10,29 @@ import { layoutIssues } from "./support.mjs";
 test.use({ viewport: { width: 400, height: 500 } });
 const BUTTON = '<button type="button">Save</button>';
 const WIDE_TABLE = '<table style="width: 900px"><caption>Rows</caption><tr><td>cell</td><td>cell</td></tr></table>';
+// Each page is built to show exactly one defect class, so the whole set of detected rules is the expectation.
 const CASES = [
-	["content wider than its overflow hidden card", `<div style="width: 200px; overflow: hidden; border: 1px solid">${BUTTON.replace("<button", '<button style="width: 320px"')}</div>`, "clipped-content"],
-	["text cut off by a fixed height", `<p style="width: 120px; height: 20px; overflow: hidden">A label that needs several lines to be read completely</p>${BUTTON}`, "clipped-content"],
-	["text truncated with an ellipsis", `<p style="width: 80px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">A long value that does not fit</p>${BUTTON}`, "truncated-text"],
-	["two controls drawn on top of each other", `<div style="position: relative; height: 60px"><button type="button" style="position: absolute; left: 0; top: 0">One</button><button type="button" style="position: absolute; left: 10px; top: 5px">Two</button></div>`, "controls-overlap"],
-	["a control covered by an overlay", `${BUTTON}<div style="position: fixed; inset: 0; background: rgb(255 255 255 / 0.5)"></div>`, "control-covered"],
-	["a control outside the viewport with nothing to scroll it into view", `<div style="width: 900px"><button type="button" style="margin-left: 600px">Far</button></div>`, "page-overflow"],
-	["a wide table in an unnamed region without a tab stop", `<div style="overflow-x: auto; width: 300px">${WIDE_TABLE}</div>${BUTTON}`, "scroll-region-unreachable"],
+	["content wider than its overflow hidden card", `<div style="width: 200px; overflow: hidden; border: 1px solid">${BUTTON.replace("<button", '<button style="width: 320px"')}</div>`, ["clipped-content"]],
+	["text cut off by a fixed height", `<p style="width: 120px; height: 20px; overflow: hidden">A label that needs several lines to be read completely</p>${BUTTON}`, ["clipped-content"]],
+	["text truncated with an ellipsis", `<p style="width: 80px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">A long value that does not fit</p>${BUTTON}`, ["truncated-text"]],
+	["two controls drawn on top of each other", `<div style="position: relative; height: 60px"><button type="button" style="position: absolute; left: 0; top: 0">One</button><button type="button" style="position: absolute; left: 10px; top: 5px">Two</button></div>`, ["control-covered", "controls-overlap"]],
+	["a control covered by an overlay", `${BUTTON}<div style="position: fixed; inset: 0; background: rgb(255 255 255 / 0.5)"></div>`, ["control-covered"]],
+	["a control outside the viewport with nothing to scroll it into view", `<div style="width: 900px"><button type="button" style="margin-left: 600px">Far</button></div>`, ["outside-viewport", "page-overflow"]],
+	["a wide table in an unnamed region without a tab stop", `<div style="overflow-x: auto; width: 300px">${WIDE_TABLE}</div>${BUTTON}`, ["scroll-region-unreachable"]],
+	["a wide table in an unnamed region that has only a tab stop", `<div tabindex="0" style="overflow-x: auto; width: 300px">${WIDE_TABLE}</div>${BUTTON}`, ["scroll-region-unreachable"]],
+	["a wide table in a named region without a tab stop", `<div role="region" aria-label="Rows" style="overflow-x: auto; width: 300px">${WIDE_TABLE}</div>${BUTTON}`, ["scroll-region-unreachable"]],
+	["a description drawn over its heading", `<h1 style="margin: 0">Mail server settings</h1><p style="margin: -12px 0 0">A description that was pulled up into the heading</p>${BUTTON}`, ["text-overlap"]],
+	["a status message drawn over table content", `<table style="border-spacing: 0"><tr><td style="padding: 0">first cell</td><td style="padding: 0">second cell</td></tr></table><div role="status" style="position: absolute; left: 0; top: 0">Saved</div>${BUTTON}`, ["text-overlap"]],
+	["two labels drawn on top of each other", `<div style="position: relative; height: 40px"><label style="position: absolute; left: 0; top: 0">Hostname</label><label style="position: absolute; left: 20px; top: 4px">Domain</label></div>${BUTTON}`, ["text-overlap"]],
+	["absolutely positioned text over other text", `<p>Plain paragraph text in the normal flow</p><p style="position: absolute; left: 0; top: 20px; margin: 0">Floating note</p>${BUTTON}`, ["text-overlap"]],
 ];
-for (const [name, markup, rule] of CASES) {
-	test(`reports ${name} as ${rule}`, async ({ page }) => {
+for (const [name, markup, rules] of CASES) {
+	test(`reports ${name} as ${rules.join(", ")}`, async ({ page }) => {
 		await page.setContent(`<!doctype html><html><body style="margin: 0">${markup}</body></html>`);
-		const { lines } = await layoutIssues(page, { label: name });
-		expect(lines.some((line) => line.includes(`: ${rule} `)), lines.join("\n") || "no finding").toBe(true);
+		const label = "case";
+		const { lines } = await layoutIssues(page, { label });
+		const found = [...new Set(lines.map((line) => line.slice(label.length + 2).split(" ")[0]))].sort();
+		expect(found, lines.join("\n") || "no finding").toEqual(rules);
 	});
 }
 test("accepts a wide table in a named, keyboard reachable scroll region and lists the region", async ({ page }) => {
@@ -34,7 +43,7 @@ test("accepts a wide table in a named, keyboard reachable scroll region and list
 	expect(regions[0]).toMatchObject({ named: true, tabbable: true, reachable: true, inViewport: true });
 });
 test("accepts a clean page", async ({ page }) => {
-	await page.setContent(`<!doctype html><html><body style="margin: 0"><p>Text that wraps inside its box without any clipping at all.</p>${BUTTON}<button type="button">Cancel</button></body></html>`);
+	await page.setContent(`<!doctype html><html><body style="margin: 0"><h1 style="margin: 0; line-height: 1.2">Settings</h1><p style="margin: 0; line-height: 1.2">Text that wraps inside its box without any clipping at all, over a few lines of the narrow viewport.</p><label>Name</label><div role="status">Saved</div><table><caption>Rows</caption><tr><th>Head</th><td>cell</td></tr></table>${BUTTON}<button type="button">Cancel</button></body></html>`);
 	const { lines } = await layoutIssues(page, { label: "clean page" });
 	expect(lines, lines.join("\n")).toEqual([]);
 });

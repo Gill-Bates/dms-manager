@@ -4,8 +4,8 @@
 //
 
 // Dashboard: the operator overview (status header and four core cards), the optional tiles that "Edit dashboard"
-// shows, tile fragments over HTMX, the chart canvas that is never replaced, gaps as interruptions, the keyboard
-// arrangement, the stored layout v1 to v2 migration, viewport fit and the CSP with Chart.js and GridStack.
+// shows, tile fragments over HTMX, the chart canvas that is never replaced, gaps as interruptions, the widgets
+// dialog, the stored layout v1 to v2 migration, viewport fit and the CSP with Chart.js and GridStack.
 // The report screenshots of both states are attached to every run.
 import { expect, test } from "./fixtures.mjs";
 import {
@@ -890,73 +890,67 @@ test.describe("Edit dashboard", () => {
 		await expect(toggle).toHaveAccessibleName(/^Add widget: /);
 		await expect(toggle).toHaveAttribute("data-visible", "false");
 	});
-	test.describe("keyboard arrangement", () => {
-		const shownOrder = (page) => page.locator('[data-arrange-row]:not([data-arrange-hero]):has([data-visible="true"][data-arrange-visible])')
-			.evaluateAll((rows) => rows.map((row) => row.dataset.arrangeRow));
-		const width = (page, id) => page.locator(`[data-tile-slot="${id}"]`).evaluate((slot) => slot.gridstackNode.w);
-		const control = (page, id, kind, delta) => page.locator(`[data-arrange-row="${id}"] [data-arrange-${kind}="${delta}"]`);
-		async function openArrangement(page) {
-			await resetLayout(page);
-			await showOptional(page, ["spam-rate", "traffic-24h"]);
-			await page.setViewportSize({ width: 1920, height: 1080 });
-			await openWidgets(page);
+	test("the widgets dialog lists every widget as a title and one Add or Remove button and nothing else", async ({ page }) => {
+		await resetLayout(page);
+		await openWidgets(page);
+		const rows = page.locator("#arrange-form [data-arrange-row]");
+		await expect(rows).toHaveCount(CARDS.length + OPTIONAL.length);
+		for (const row of await rows.all()) {
+			await expect(row.locator("button")).toHaveCount(1);
+			await expect(row.locator("button")).toHaveAccessibleName(/^(Add|Remove) widget: \S/);
 		}
-		test("moves and resizes a tile with the keyboard, announces it and respects the bounds", async ({ page }) => {
-			await openArrangement(page);
-			const [first, second] = await shownOrder(page);
-			const widthBefore = await width(page, second);
-			const up = control(page, second, "move", -1);
-			await expect(control(page, first, "move", -1)).toBeDisabled();
-			await expect(control(page, second, "move", 1)).toBeDisabled();
-			await up.focus();
-			await page.keyboard.press("Enter");
-			await expect.poll(() => shownOrder(page)).toEqual([second, first]);
-			await expect(page.locator("[data-arrange-status]")).toHaveText(/position 1 of 2, width \d+ of 12/);
-			await expect(up).toBeDisabled();
-			await expect(control(page, second, "move", 1)).toBeFocused();
-			const wider = control(page, second, "width", 1);
-			await wider.focus();
-			await page.keyboard.press("Space");
-			await expect.poll(() => width(page, second)).toBe(Math.min(12, widthBefore + 1));
-			await expect(page.locator("[data-arrange-status]")).toHaveText(new RegExp(`width ${Math.min(12, widthBefore + 1)} of 12`));
-			const narrower = control(page, second, "width", -1);
-			for (let step = 0; step < 12 && await narrower.isEnabled(); step += 1) {
-				await narrower.click();
+		await expect(page.locator("#dashboard-widgets [data-arrange-move], #dashboard-widgets [data-arrange-width]")).toHaveCount(0);
+	});
+	for (const width of [320, 375, 768]) {
+		test(`the widgets dialog keeps every title readable and every button on its row at ${width} px`, async ({ page }) => {
+			await resetLayout(page);
+			await page.setViewportSize({ width, height: 800 });
+			await openWidgets(page);
+			const geometry = await page.locator("#arrange-form [data-arrange-row]").evaluateAll((rows) => rows.map((row) => {
+				const title = row.querySelector(".arrange-title");
+				const button = row.querySelector("button");
+				const range = document.createRange();
+				range.selectNodeContents(title);
+				const lines = new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+				const box = row.getBoundingClientRect();
+				const buttonBox = button.getBoundingClientRect();
+				return {
+					id: row.dataset.arrangeRow,
+					titleWidth: title.getBoundingClientRect().width,
+					lines,
+					buttonInside: buttonBox.left >= box.left && buttonBox.right <= box.right,
+					buttonRight: buttonBox.left >= title.getBoundingClientRect().right - 1,
+				};
+			}));
+			for (const row of geometry) {
+				expect(row.titleWidth, `${row.id} title is not squeezed`).toBeGreaterThanOrEqual(100);
+				expect(row.lines, `${row.id} title does not wrap letter by letter`).toBeLessThanOrEqual(2);
+				expect(row.buttonInside, `${row.id} button inside its row`).toBe(true);
+				expect(row.buttonRight, `${row.id} button right of its title`).toBe(true);
 			}
-			await expect(narrower).toBeDisabled();
-			expect(await width(page, second)).toBe(1);
-			await expect(control(page, second, "width", 1)).toBeFocused();
-			for (let step = 0; step < 12 && await wider.isEnabled(); step += 1) {
-				await wider.click();
-			}
-			await expect(wider).toBeDisabled();
-			expect(await width(page, second)).toBe(12);
-			await page.keyboard.press("Escape");
-			await page.locator("[data-dashboard-cancel]").click();
-			expect(await width(page, second)).toBe(widthBefore);
-			await page.locator("[data-dashboard-edit]").click();
-			await page.locator("[data-dashboard-widgets]").click();
-			expect(await shownOrder(page)).toEqual([first, second]);
+			expect(await overflowsHorizontally(page)).toBe(false);
 		});
-		test("Done saves a keyboard arrangement and it survives a reload", async ({ page }) => {
-			await openArrangement(page);
-			const [first, second] = await shownOrder(page);
-			const widthBefore = await width(page, second);
-			await control(page, second, "move", -1).click();
-			await control(page, second, "width", widthBefore < 12 ? 1 : -1).click();
-			await page.keyboard.press("Escape");
-			await page.locator("[data-dashboard-done]").click();
-			const target = widthBefore < 12 ? widthBefore + 1 : widthBefore - 1;
-			await expect.poll(async () => (await storedLayout(page)).layout.find((entry) => entry.id === second).w).toBe(target);
-			await page.reload();
-			await expect(page.locator("[data-dashboard-edit]")).toBeVisible();
-			const placed = (await storedLayout(page)).layout.filter((entry) => [first, second].includes(entry.id) && !entry.hidden)
-				.sort((a, b) => a.y - b.y || a.x - b.x).map((entry) => entry.id);
-			expect(placed).toEqual([second, first]);
-			await page.locator("[data-dashboard-edit]").click();
-			await page.locator("[data-dashboard-widgets]").click();
-			expect(await shownOrder(page)).toEqual([second, first]);
-		});
+	}
+	test("Done saves the widgets chosen in the dialog and they survive a reload", async ({ page }) => {
+		await resetLayout(page);
+		await openWidgets(page);
+		const [first, second] = OPTIONAL;
+		await page.locator(`#visible-${first}`).click();
+		await page.locator("#visible-mail-flow").click();
+		await expect(page.locator(`#visible-${first}`)).toHaveText("Remove");
+		await expect(page.locator("#visible-mail-flow")).toHaveText("Add");
+		await page.keyboard.press("Escape");
+		await page.locator("[data-dashboard-done]").click();
+		await expect.poll(async () => {
+			const layout = (await storedLayout(page)).layout;
+			return [layout.find((entry) => entry.id === first).hidden, layout.find((entry) => entry.id === "mail-flow").hidden, layout.find((entry) => entry.id === second).hidden];
+		}).toEqual([false, true, true]);
+		await page.reload();
+		await expect(page.locator(`[data-tile-slot="${first}"]`)).toBeVisible();
+		await expect(page.locator('[data-card="mail-flow"]')).toBeHidden();
+		await page.locator("[data-dashboard-edit]").click();
+		await page.locator("[data-dashboard-widgets]").click();
+		await expect(page.locator("#visible-mail-flow")).toHaveAccessibleName("Add widget: Mail flow");
 	});
 	test("Cancel discards the unsaved change", async ({ page }) => {
 		await resetLayout(page);
@@ -1068,34 +1062,6 @@ test.describe("without GridStack", () => {
 		failNext = false;
 		await toggle.click();
 		await expect(page.locator("[data-dashboard-unsaved]")).toBeHidden();
-	});
-	test("moves and resizes a tile with the keyboard and saves each step", async ({ page }) => {
-		await resetLayout(page);
-		await showOptional(page, ["spam-rate", "traffic-24h"]);
-		await page.goto("/ui/dashboard");
-		await page.locator("[data-dashboard-widgets]").click();
-		const shown = () => page.locator('[data-arrange-row]:not([data-arrange-hero]):has([data-visible="true"][data-arrange-visible])')
-			.evaluateAll((rows) => rows.map((row) => row.dataset.arrangeRow));
-		const [first, second] = await shown();
-		const control = (id, kind, delta) => page.locator(`[data-arrange-row="${id}"] [data-arrange-${kind}="${delta}"]`);
-		await expect(control(first, "move", -1)).toBeDisabled();
-		await control(second, "move", -1).focus();
-		await page.keyboard.press("Enter");
-		await expect.poll(shown).toEqual([second, first]);
-		await expect(page.locator("[data-arrange-status]")).toHaveText(/position 1 of 2, width \d+ of 12/);
-		await expect(control(second, "move", -1)).toBeDisabled();
-		await expect(control(second, "move", 1)).toBeFocused();
-		const narrower = control(second, "width", -1);
-		for (let step = 0; step < 12 && await narrower.isEnabled(); step += 1) {
-			await narrower.click();
-		}
-		await expect(narrower).toBeDisabled();
-		await expect(control(second, "width", 1)).toBeFocused();
-		await expect(page.locator("[data-arrange-status]")).toHaveText(/width 1 of 12/);
-		await expect.poll(async () => (await storedLayout(page)).layout.find((entry) => entry.id === second).w).toBe(1);
-		const placed = (await storedLayout(page)).layout.filter((entry) => [first, second].includes(entry.id) && !entry.hidden)
-			.sort((a, b) => a.y - b.y || a.x - b.x).map((entry) => entry.id);
-		expect(placed).toEqual([second, first]);
 	});
 	test("a widget control is available without GridStack", async ({ page }) => {
 		await page.goto("/ui/dashboard");

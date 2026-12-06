@@ -60,13 +60,17 @@ function attachPage(page, state, scope, browserName) {
 	// Firefox and WebKit may report the abort before the navigation request, so such an abort waits for a navigation that follows it with no other page event between.
 	// Chromium reports the navigation first: an abort it reports without a prior navigation is a real failure.
 	let activity = 0;
+	// A request issued while the main frame's navigation is under way is cancelled by its commit, whichever event comes first.
+	let navigating = false;
 	const navigated = () => {
 		navigation.count += 1;
 		state.pending = state.pending.filter((entry) => !(entry.navigation === navigation && navigation.count > entry.startedAt && entry.activity === activity));
 	};
 	page.on("request", guard((request) => {
-		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigated();
-		else {
+		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+			navigated();
+			navigating = true;
+		} else {
 			activity += 1;
 			if (request.method() === "GET" && new URL(request.url()).pathname === "/ui/events") {
 				const observedAt = Date.now();
@@ -74,11 +78,13 @@ function attachPage(page, state, scope, browserName) {
 				streamObservedAt.set(request, observedAt);
 				if (pagehideTimes.some((pagehideTime) => observedAt <= pagehideTime)) closedByPagehide.add(request);
 			}
-			if (request.method() === "GET" && NAVIGATION_ABORTABLE_PATHS.has(new URL(request.url()).pathname)) startedAt.set(request, navigation.count);
+			if (request.method() === "GET" && NAVIGATION_ABORTABLE_PATHS.has(new URL(request.url()).pathname)) startedAt.set(request, navigating ? navigation.count - 1 : navigation.count);
 		}
 	}));
 	page.on("framenavigated", guard((frame) => {
-		if (frame === page.mainFrame()) navigated();
+		if (frame !== page.mainFrame()) return;
+		navigated();
+		navigating = false;
 	}));
 	page.on("pageerror", guard((error) => {
 		activity += 1;
@@ -101,11 +107,13 @@ function attachPage(page, state, scope, browserName) {
 	}));
 	page.on("requestfinished", guard((request) => {
 		activity += 1;
+		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigating = false;
 		streams.delete(request);
 	}));
 	page.on("requestfailed", guard((request) => {
 		const url = request.url();
 		const errorText = request.failure()?.errorText ?? "unknown";
+		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigating = false;
 		streams.delete(request);
 		const path = new URL(url).pathname;
 		if (browserName === "chromium" && errorText === "net::ERR_ABORTED" && closedByPagehide.has(request)) return;

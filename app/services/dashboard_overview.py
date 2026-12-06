@@ -221,10 +221,10 @@ def operating_state(tiles: Mapping[str, TileView], readiness: Readiness | None, 
         return OperatingState.FAILED
     # Probe failures are expected while the activation is open or DMS is still starting (Requirement 56.11-56.13).
     activation_open = readiness is not None and readiness.activation not in (None, _ACTIVATION_VERIFIED)
-    if not activation_open and not STARTUP.active():
-        # The same exclusion list as "Open issues" (Requirement 22.11-22.12).
-        if overall == STATE_DEGRADED or _issue_checks(readiness, simulated=simulated):
-            return OperatingState.DEGRADED
+    # Same exclusion list as "Open issues" (Requirement 22.11-22.12).
+    degraded = overall == STATE_DEGRADED or _issue_checks(readiness, simulated=simulated)
+    if degraded and not activation_open and not STARTUP.active():
+        return OperatingState.DEGRADED
     if not _verified(readiness, simulated=simulated):
         return OperatingState.VERIFICATION_PENDING
     return OperatingState.HEALTHY if overall == STATE_HEALTHY else OperatingState.PARTIALLY_VERIFIED

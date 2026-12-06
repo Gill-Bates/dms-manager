@@ -329,6 +329,30 @@ if DEV_COMPOSE.is_file():
         assert dev["services"]["mailserver"]["environment"] == prod["services"]["mailserver"]["environment"]
 
 
+def test_the_reference_stack_declares_no_external_network() -> None:
+    reference = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    assert [name for name, spec in reference["networks"].items() if (spec or {}).get("external")] == []
+
+
+# Dev-file checks run only where the Git-ignored file exists; a missing file is an evidence gap, not a pass.
+if DEV_COMPOSE.is_file():
+
+    def test_dev_stack_declares_its_external_network_and_keeps_management_private() -> None:
+        dev = yaml.safe_load(DEV_COMPOSE.read_text(encoding="utf-8"))
+        external = {name for name, spec in dev["networks"].items() if (spec or {}).get("external") is True}
+        for name, service in dev["services"].items():
+            joined = service.get("networks", [])
+            assert set(joined) <= set(dev["networks"]), name
+            assert not (set(joined) & external) or name in {"manager", "mailserver"}, name
+        assert dev["networks"].get("management", {}).get("internal", True) is True
+        assert CONTROLLER_PORT not in _published(dev["services"]["mailserver"])
+
+    def test_dev_stack_pins_the_dms_version_tag_of_the_release_metadata() -> None:
+        image = yaml.safe_load(DEV_COMPOSE.read_text(encoding="utf-8"))["services"]["mailserver"]["image"]
+        assert image.split("@")[0] == SHIPPED_RELEASE.reference.split("@")[0]
+        assert not image.endswith(":latest")
+
+
 def test_no_service_gains_host_privileges_or_mounts_the_docker_socket(services: dict[str, dict[str, Any]]) -> None:
     for name, service in services.items():
         mounts = [str(volume) for volume in service.get("volumes", [])]

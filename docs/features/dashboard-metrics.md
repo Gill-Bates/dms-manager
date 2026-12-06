@@ -1,9 +1,10 @@
 # Dashboard metrics
 
 The dashboard opens with four core cards, the hero cards. Spam rate, the mail traffic chart and the quota table are
-optional tiles that are hidden by default. Use *Edit dashboard* to move and resize tiles and *Edit widgets* to show or
-hide them; *Reset layout* restores the default layout. The hero cards are widgets too: you hide, show and arrange them
-like the optional tiles. The dashboard has no separate status header and no production banner.
+optional tiles that are hidden by default. Use *Edit dashboard* to move and resize tiles by dragging them in the grid;
+*Edit widgets* lists every widget with one *Add* or *Remove* button, and *Reset layout* restores the default layout. The
+hero cards are widgets too: you hide and show them like the optional tiles. Hero cards cannot be moved, and tiles
+cannot be moved or resized without a pointer. The dashboard has no separate status header and no production banner.
 
 ## System status
 

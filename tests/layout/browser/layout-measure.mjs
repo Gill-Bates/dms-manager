@@ -133,7 +133,7 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 			continue;
 		}
 		const named = Boolean(element.getAttribute("aria-label") || element.getAttribute("aria-labelledby"));
-		const focusable = element.matches(FOCUSABLE) || Boolean(element.querySelector(FOCUSABLE));
+		const focusable = Boolean(element.querySelector(FOCUSABLE));
 		const tabbable = element.tabIndex >= 0 && element.hasAttribute("tabindex");
 		// DMS-SCROLL-003: a scroll region is keyboard reachable through its own tab stop and a name, or through the controls it holds.
 		if (!focusable && !(tabbable && named)) note("scroll-region-unreachable", element, "no focusable content and no named tab stop");
@@ -189,6 +189,35 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 					if (width > overlapMin && height > overlapMin) note("controls-overlap", a.element, `overlaps ${describe(b.element)} by ${Math.round(width)} x ${Math.round(height)} px`);
 				}
 			}
+		}
+	}
+	// Important text roles: a heading, description, label, status or table cell must not be drawn over another one.
+	const TEXT_ROLES = 'h1, h2, h3, h4, h5, h6, p, label, legend, caption, figcaption, th, td, dt, dd, li, [role="status"], [role="alert"], [role="heading"]';
+	const INSIDE_CONTROL = 'button, a[href], summary, [role="button"], [role="tab"]';
+	// Only the element's own text is measured, one box per line, clipped to what is visible; a container box would overlap by design.
+	function textLines(element) {
+		const visible = visibleBox(element);
+		const found = [];
+		for (const node of element.childNodes) {
+			if (node.nodeType !== Node.TEXT_NODE || !node.textContent.trim()) continue;
+			const range = document.createRange();
+			range.selectNodeContents(node);
+			for (const rect of range.getClientRects()) {
+				const line = { left: Math.max(rect.left, visible.left), top: Math.max(rect.top, visible.top), right: Math.min(rect.right, visible.right), bottom: Math.min(rect.bottom, visible.bottom) };
+				if (line.right > line.left && line.bottom > line.top) found.push(line);
+			}
+		}
+		return found;
+	}
+	const texts = everything.filter((element) => element.matches(TEXT_ROLES) && !element.closest(INSIDE_CONTROL))
+		.map((element) => ({ element, lines: textLines(element) })).filter(({ lines }) => lines.length);
+	for (let first = 0; first < texts.length; first += 1) {
+		for (let second = first + 1; second < texts.length; second += 1) {
+			const a = texts[first];
+			const b = texts[second];
+			const hit = a.lines.some((left) => b.lines.some((right) => Math.min(left.right, right.right) - Math.max(left.left, right.left) > overlapMin
+				&& Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top) > overlapMin));
+			if (hit) note("text-overlap", a.element, `its text overlaps the text of ${describe(b.element)}`);
 		}
 	}
 	for (const element of controls) {

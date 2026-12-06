@@ -151,19 +151,24 @@ def test_differences_tile_links_the_changes_page(world: ApiWorld) -> None:
     assert "Not checked yet" in answer
 
 
-def test_widget_editor_is_integrated_and_offers_add_remove_move_and_width(world: ApiWorld) -> None:
+def test_widget_editor_is_integrated_and_offers_one_add_remove_button_per_widget(world: ApiWorld) -> None:
     html = Browser(world).get("/ui/dashboard").text
     form = html[html.index('id="arrange-form"') :]
     assert '<dialog class="ui-modal dashboard-widgets ui-modal-compact" id="dashboard-widgets"' in html
-    assert "data-dashboard-pointer-hint hidden" in html
     for tile_id in (*HERO_IDS, *OPTIONAL_TILE_IDS):
         assert f'id="visible-{tile_id}"' in form
-    for removed in ("Layout controls", "data-arrange-height"):
-        assert removed not in form
+    for removed in (
+        "Layout controls",
+        "data-arrange-height",
+        "data-arrange-move",
+        "data-arrange-width",
+        "data-arrange-help",
+    ):
+        assert removed not in html
     for tile_id in (*HERO_IDS, *OPTIONAL_TILE_IDS):
         row = form[form.index(f'data-arrange-row="{tile_id}"') :].split("</li>")[0]
-        assert row.count("data-arrange-move=") == len(("up", "down"))
-        assert row.count("data-arrange-width=") == (0 if tile_id in HERO_IDS else len(("narrower", "wider")))
+        assert row.count("<button") == 1
+        assert row.count("data-arrange-visible") == 1
     assert "Done" in html
     assert "Reset layout" in html
     assert f'data-layout-version="{LAYOUT_VERSION}"' in form

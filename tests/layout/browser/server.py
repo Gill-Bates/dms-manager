@@ -37,6 +37,7 @@ from app.services.dms_views import LOG_CATEGORIES
 from app.services.drift import TRIGGER_VIEW
 from app.services.quota_demo import DemoQuotaUsage
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
+from app.startup_phase import STARTUP
 
 LOOPBACK = "127.0.0.1"
 PARTIAL_SOURCES = (
@@ -302,6 +303,8 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
 
 def main() -> None:
     prototype = build_prototype()
+    # The browser specs assert settled states; the production start-up window would hide a proven failure.
+    STARTUP.__init__(duration=0.0)
     control = ThreadingHTTPServer((LOOPBACK, int(os.environ[CONTROL_PORT_ENV])), _handler(prototype))
     threading.Thread(target=control.serve_forever, daemon=True).start()
     config = uvicorn.Config(

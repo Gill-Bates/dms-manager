@@ -123,20 +123,25 @@ test("DMS-SCROLL-002: vertical scroll regions never nest and a card has no inner
 	expect(issues).toEqual([]);
 });
 
+/** Lengthens the domains page, scrolls it a little and returns its scroll owner with that offset. */
+async function scrolledDomainsPage(page) {
+	await page.goto("/ui/domains");
+	const owner = page.locator("main.page-content");
+	await page.evaluate(() => {
+		const filler = document.createElement("div");
+		filler.id = "scroll-filler";
+		filler.style.height = "3000px";
+		document.querySelector("main.page-content").append(filler);
+	});
+	await owner.evaluate((element) => { element.scrollTop = 120; });
+	const before = await owner.evaluate((element) => element.scrollTop);
+	expect(before).toBeGreaterThan(0);
+	return { owner, before };
+}
 test.describe("modal scroll lock", () => {
 	test.use({ viewport: { width: 1280, height: 400 } });
-	test("DMS-SCROLL-004, -007, -010: wheel, keyboard and touch do not move the page behind a dialog and close restores it", async ({ page }) => {
-		await page.goto("/ui/domains");
-		const owner = page.locator("main.page-content");
-		await page.evaluate(() => {
-			const filler = document.createElement("div");
-			filler.id = "scroll-filler";
-			filler.style.height = "3000px";
-			document.querySelector("main.page-content").append(filler);
-		});
-		await owner.evaluate((element) => { element.scrollTop = 120; });
-		const before = await owner.evaluate((element) => element.scrollTop);
-		expect(before).toBeGreaterThan(0);
+	test("DMS-SCROLL-004, -007, -010: wheel and keyboard do not move the page behind a dialog and close restores it", async ({ page }) => {
+		const { owner, before } = await scrolledDomainsPage(page);
 		// The opener sits in the page header and is scrolled out of view here; a script click does not scroll it back.
 		await page.locator("#domain-add-open").evaluate((element) => element.click());
 		await expect(page.locator("#domain-add-dialog")).toBeVisible();
@@ -166,6 +171,28 @@ test.describe("modal scroll lock", () => {
 	});
 });
 
+test.describe("modal scroll lock under emulated touch", () => {
+	test.use({ viewport: { width: 390, height: 600 }, hasTouch: true, isMobile: true });
+	// Touch events come from the Chromium DevTools protocol; this is emulated touch, not proof for real iOS Safari, which needs a device.
+	test("DMS-SCROLL-004, -007: an emulated touch swipe does not move the page behind a dialog (Chromium only, not real iOS Safari)", async ({ page, browserName }) => {
+		test.skip(browserName !== "chromium", "Touch swipes are emulated through the Chromium DevTools protocol only; real iOS Safari stays unmeasured");
+		const { owner, before } = await scrolledDomainsPage(page);
+		const session = await page.context().newCDPSession(page);
+		const swipe = async () => {
+			await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 195, y: 500 }] });
+			for (const y of [450, 400, 350, 300, 250, 200]) await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 195, y }] });
+			await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+		};
+		// Without a dialog the same swipe moves the page, so an unchanged offset behind the dialog is not a swipe that did nothing.
+		await swipe();
+		await expect.poll(() => owner.evaluate((element) => element.scrollTop)).toBeGreaterThan(before);
+		await owner.evaluate((element) => { element.scrollTop = before; });
+		await page.locator("#domain-add-open").evaluate((element) => element.click());
+		await expect(page.locator("#domain-add-dialog")).toBeVisible();
+		await swipe();
+		expect(await owner.evaluate((element) => element.scrollTop)).toBe(before);
+	});
+});
 test("DMS-SHELL-005: one h1 per page and the page actions never overlap the heading at 320 px", async ({ page }) => {
 	await page.setViewportSize({ width: 320, height: 700 });
 	const issues = [];

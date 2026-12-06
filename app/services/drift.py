@@ -70,6 +70,7 @@ from app.settings.registry import (
     service_key,
     service_name,
 )
+from app.startup_phase import STARTUP
 
 logger = logging.getLogger(__name__)
 flaky_log = EscalatingLog(logger)
@@ -717,6 +718,9 @@ class DriftService:
             key = service_key(name)
             state = states.get(name, "unknown")
             if state == "unknown":
+                check.unknown.append(key)
+            elif state == "inactive" and STARTUP.active():
+                # A service still coming up right after the DMS start is not yet a finding (Requirement 56.14).
                 check.unknown.append(key)
             elif state == "inactive":
                 items.append(check.item(key, KIND_OPERATIONAL, "active", state, None))

@@ -37,6 +37,7 @@ from app.services.drift import (
 from app.services.onboarding_activation import MONITOR_ACTOR
 from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
 from app.services.staging import StagingError
+from app.startup_phase import STARTUP
 from tests.apply.support import FaultyAdapter, World, WorldOptions, build_world
 from tests.services.doubles import ADMIN, AuditThenFail
 
@@ -392,6 +393,22 @@ def test_operational_drift_is_separate_and_independent_of_the_variable(initializ
     assert [item.key for item in report.operational_drift] == ["services.rspamd.enabled"]
     assert report.operational_drift[0].kind == "operational"
     assert report.configuration_drift == []
+
+
+def test_an_inactive_service_in_the_startup_phase_is_unknown_and_stores_no_finding(initialized: World) -> None:
+    initialized.adapter.state.operational["rspamd"] = "inactive"
+    STARTUP.begin()
+    try:
+        during = initialized.drift.check("start")
+    finally:
+        STARTUP.end()
+    after = initialized.drift.check("start")
+
+    assert during is not None
+    assert during.operational_drift == []
+    assert "services.rspamd.enabled" in during.unknown
+    assert after is not None
+    assert [item.key for item in after.operational_drift] == ["services.rspamd.enabled"]
 
 
 def test_a_service_without_a_state_observation_is_unknown_not_drift(initialized: World) -> None:

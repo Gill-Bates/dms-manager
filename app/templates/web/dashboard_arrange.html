@@ -1,13 +1,6 @@
 {% import "components/ui.html" as ui %}
-{% macro arrange_controls(title, resizable) %}
-          <span class="arrange-move" role="group" aria-label="Arrange: {{ title }}" data-arrange-controls hidden>
-            <button class="ui-button ui-button-compact" type="button" data-arrange-move="-1" aria-label="Move up: {{ title }}">Up</button>
-            <button class="ui-button ui-button-compact" type="button" data-arrange-move="1" aria-label="Move down: {{ title }}">Down</button>
-            {% if resizable %}
-            <button class="ui-button ui-button-compact" type="button" data-arrange-width="-1" aria-label="Narrower: {{ title }}">Narrower</button>
-            <button class="ui-button ui-button-compact" type="button" data-arrange-width="1" aria-label="Wider: {{ title }}">Wider</button>
-            {% endif %}
-          </span>
+{% macro visible_button(tile, entry) %}
+          <button class="ui-button ui-button-compact{% if entry.hidden %} ui-button-primary{% endif %}" type="button" id="visible-{{ tile.id }}" name="visible" value="{{ tile.id }}" data-visible="{{ 'false' if entry.hidden else 'true' }}" aria-label="{{ 'Add' if entry.hidden else 'Remove' }} widget: {{ tile.title|ui_text }}" data-arrange-visible>{{ "Add" if entry.hidden else "Remove" }}</button>
 {% endmacro %}
 <dialog class="ui-modal dashboard-widgets ui-modal-compact" id="dashboard-widgets" aria-labelledby="dashboard-widgets-title">
   <header class="ui-modal-header">
@@ -15,38 +8,21 @@
     <button class="ui-icon-button" type="button" data-dialog-close aria-label="Close dialog"><span class="material-icons" aria-hidden="true">close</span></button>
   </header>
   <div class="ui-modal-body">
-    <p class="text-muted" data-dashboard-pointer-hint hidden>
-      On wider screens tiles can also be dragged and resized with the pointer.
-    </p>
-    <p class="text-muted" data-arrange-help hidden>
-      Use Up, Down, Narrower and Wider to arrange tiles with the keyboard, and Add and Remove to choose the widgets. Select Done to save.
-    </p>
-    <p class="u-visually-hidden" role="status" aria-live="polite" data-arrange-status></p>
     {{ ui.notice(notice) }}
     <p class="text-danger" data-dashboard-unsaved role="alert" hidden>The latest change is not saved yet. Change a setting again to retry.</p>
     <ol class="arrange-list" id="arrange-form" data-layout-url="/api/v1/me/dashboard-layout" data-layout-version="{{ layout_version }}" aria-label="Dashboard widgets">
       {% for item in hero_items %}
       {% set tile = item.tile %}{% set entry = item.entry %}
       <li class="arrange-row" data-arrange-row="{{ tile.id }}" data-arrange-hero data-x="{{ entry.x }}" data-y="{{ entry.y }}" data-w="{{ entry.w }}" data-h="{{ entry.h }}" data-default-x="{{ item_defaults[tile.id].x }}" data-default-y="{{ item_defaults[tile.id].y }}"{% if entry.hidden %} data-hidden{% endif %}>
-        <div class="arrange-name">
-          <strong class="arrange-title">{{ tile.title|ui_text }}</strong>
-        </div>
-        <div class="arrange-actions">
-          {{ arrange_controls(tile.title|ui_text, false) }}
-          <button class="ui-button ui-button-compact{% if entry.hidden %} ui-button-primary{% endif %}" type="button" id="visible-{{ tile.id }}" name="visible" value="{{ tile.id }}" data-visible="{{ 'false' if entry.hidden else 'true' }}" aria-label="{{ 'Add' if entry.hidden else 'Remove' }} widget: {{ tile.title|ui_text }}" data-arrange-visible>{{ "Add" if entry.hidden else "Remove" }}</button>
-        </div>
+        <strong class="arrange-title">{{ tile.title|ui_text }}</strong>
+        {{ visible_button(tile, entry) }}
       </li>
       {% endfor %}
       {% for item in items %}
       {% set tile = item.tile %}{% set entry = item.entry %}
       <li class="arrange-row" data-arrange-row="{{ tile.id }}">
-        <div class="arrange-name">
-          <strong class="arrange-title">{{ tile.title|ui_text }}</strong>
-        </div>
-        <div class="arrange-actions">
-          {{ arrange_controls(tile.title|ui_text, true) }}
-          <button class="ui-button ui-button-compact{% if entry.hidden %} ui-button-primary{% endif %}" type="button" id="visible-{{ tile.id }}" name="visible" value="{{ tile.id }}" data-visible="{{ 'false' if entry.hidden else 'true' }}" aria-label="{{ 'Add' if entry.hidden else 'Remove' }} widget: {{ tile.title|ui_text }}" data-arrange-visible>{{ "Add" if entry.hidden else "Remove" }}</button>
-        </div>
+        <strong class="arrange-title">{{ tile.title|ui_text }}</strong>
+        {{ visible_button(tile, entry) }}
       </li>
       {% endfor %}
     </ol>
