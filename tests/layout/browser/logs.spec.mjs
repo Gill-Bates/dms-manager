@@ -353,7 +353,7 @@ test("a failed tail fetch shows Update failed as text and the next success retur
 	expect(problems).toContainEqual(expect.stringMatching(/^http 500: GET \S+\/ui\/logs\/tail\?/));
 	expect(problems.every((problem) => /^http 500: GET \S+\/ui\/logs\/tail\?/.test(problem))).toBe(true);
 });
-test("a lost stream shows Reconnecting, requests nothing meanwhile and catches up without duplicates", async ({ page, request, diagnostics }) => {
+test("a stream that ends shows Reconnecting, requests nothing meanwhile and catches up without duplicates", async ({ page, request, diagnostics }) => {
 	const tails = tailRequests(page);
 	await openLive(page, request, "smtp", 21);
 	await settle(page, request, "smtp", 22);
@@ -364,7 +364,7 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 		return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
 	});
 	// A persisted pagehide closes the stream as a cache entry does; the lines below arrive while no stream is open.
-	// Each reconnect gets an ended stream, which every engine reports as a lost stream without a failed request.
+	// An ended 200 event stream, not an HTTP 503 (covered in diagnostics.spec.mjs): engines differ in how they report a refused stream.
 	await transition(page, "pagehide", true);
 	await seedEvents(request, "smtp", 25);
 	await transition(page, "pageshow", true);

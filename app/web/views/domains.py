@@ -146,10 +146,10 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
                 "removal_staged": _removal_staged(staged, name),
             }
         )
-    for row in rows:
-        if row["lookup_pending"]:
-            target = _dkim_subject(ctx, row["name"], row["selector"], "")
-            DNS_REFRESHER.request(row["name"], lambda target=target: _dkim_lookup(ctx, target))
+    requested = {row["name"] for row in rows if row["lookup_pending"]}
+    for name in sorted(requested):
+        target = _dkim_subject(ctx, name, next(row["selector"] for row in rows if row["name"] == name), "")
+        DNS_REFRESHER.request(name, lambda target=target: _dkim_lookup(ctx, target))
     manager_only = [] if not ctx.access.view else [d for d in ctx.services.staging.manager_domains() if d not in names]
     for name in manager_only:
         removal = _removal_staged(staged, name)
@@ -174,7 +174,13 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
         "password_rules": PasswordPolicy.requirements(),
         "spf_policies": list(SPF_POLICIES.items()),
         "max_named": MAX_NAMED,
-        **_prefill(ctx, [row for row in rows if not row.get("not_in_dms")], domain, selector, lookup=lookup),
+        **_prefill(
+            ctx,
+            [row for row in rows if not row.get("not_in_dms")],
+            (domain, selector),
+            lookup=lookup,
+            requested=requested,
+        ),
     }
 
 
@@ -245,8 +251,11 @@ def _spf_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) -> S
     return build_spf_overview(target.domain, DNS_CACHE.get(target.domain), waiting=waiting)
 
 
-def _prefill(ctx: Ctx, rows: list[dict[str, Any]], domain: str, hint: str, *, lookup: bool) -> dict[str, Any]:
-    """Form defaults, warnings and the DKIM and SPF overviews from the cache and local files."""
+def _prefill(
+    ctx: Ctx, rows: list[dict[str, Any]], choice: tuple[str, str], *, lookup: bool, requested: set[str]
+) -> dict[str, Any]:
+    """Findings and the DKIM and SPF overviews of the chosen (domain, selector hint) from the cache and local files."""
+    domain, hint = choice
     if not rows:
         return {
             "dns_warnings": [],
@@ -263,7 +272,8 @@ def _prefill(ctx: Ctx, rows: list[dict[str, Any]], domain: str, hint: str, *, lo
     target = _dkim_subject(ctx, name, row.get("selector"), hint)
     dkim_overview = _dkim_overview(ctx, target, 0, lookup=lookup)
     spf_overview = _spf_overview(ctx, target, 0, lookup=lookup)
-    _request_lookup(ctx, target, dkim_overview.state, spf_overview.state)
+    if name not in requested:
+        _request_lookup(ctx, target, dkim_overview.state, spf_overview.state)
     return {
         "dns_warnings": dns_warnings(cached, mail_host=host, staged_dkim=target.staged_record),
         "dkim_overview": dkim_overview,
@@ -482,10 +492,7 @@ def spf_build(ctx: Ctx, values: FormValues) -> HTMLResponse:
     )
 
 
-DKIM_STAGED_NOTICE = (
-    "Key generated in staging only. This key is not installed and is not used for signing. "
-    "Existing active selectors remain unchanged."
-)
+DKIM_STAGED_NOTICE = "DKIM key staged. It is not installed and does not sign mail."
 _DKIM_FIELD_TEXT = {
     "the domain is not a valid DNS name": ("domain", "Enter a valid domain name, such as example.org."),
     "the domain is not managed by this mail server": (

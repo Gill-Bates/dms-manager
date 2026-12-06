@@ -38,6 +38,7 @@
 		let pending = false;
 		let disposed = false;
 		let reloading = false;
+		let held = false;
 		let unseen = 0;
 		let queuedCount = 0;
 		let lastAnnounce = -Infinity;
@@ -154,6 +155,10 @@
 			if (disposed || reloading) {
 				return;
 			}
+			if (held) {
+				pending = true;
+				return;
+			}
 			if (inFlight) {
 				pending = true;
 				return;
@@ -197,6 +202,18 @@
 			},
 			isPaused: () => paused,
 			isResuming: () => resuming,
+			// While a request replaces the view, a fetch started now would only be cancelled when the view is disposed.
+			hold() {
+				held = true;
+			},
+			release() {
+				if (held) {
+					held = false;
+					if (pending) {
+						run();
+					}
+				}
+			},
 			dispose() {
 				disposed = true;
 				unsubscribe();
@@ -400,6 +417,14 @@
 		show.addEventListener("click", () => tail.resume());
 		listen(list, "toggle", (event) => event.target.open && tail.pause(), true);
 		listen(list, "focusin", () => tail.pause());
+		// A request that targets the view starts before the history push and ends with the sync of the new view.
+		listen(doc, "htmx:beforeRequest", (event) => {
+			const target = event.detail && event.detail.target;
+			if (target && (section.contains(target) || target.contains(section))) {
+				tail.hold();
+			}
+		});
+		listen(doc, "htmx:afterRequest", (event) => event.detail && !event.detail.successful && tail.release());
 		listen(doc, "selectionchange", () => view.interacting() && tail.pause());
 		// Scroll events do not bubble; one capturing listener sees whichever element or the document owns scrolling.
 		listen(doc, "scroll", (event) => {
@@ -432,6 +457,7 @@
 		bar.hidden = false;
 		return {
 			section,
+			release: () => tail.release(),
 			dispose() {
 				tail.dispose();
 				if (topbarObserver) {
@@ -447,6 +473,7 @@
 	function sync() {
 		const section = doc.querySelector("[data-logs-view][data-live='true']");
 		if (active && active.section === section && section.isConnected) {
+			active.release();
 			return;
 		}
 		if (active) {

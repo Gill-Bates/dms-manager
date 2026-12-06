@@ -14,6 +14,7 @@ import json
 from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode
 
@@ -326,7 +327,7 @@ def test_an_administrator_stages_a_key_and_sees_only_the_public_record(dkim_worl
     assert answer.status_code == HTTPStatus.OK
     body = html.unescape(answer.text)
     assert STAGED_NOTICE in body
-    assert _toast_of(answer)["text"] == STAGED_NOTICE
+    assert _toast_of(answer)["text"] == "DKIM key staged. It is not installed and does not sign mail."
     assert "ui-notification" not in body.split("data-dkim-staged", 1)[1].split("data-copy-status", 1)[0]
     assert "mail._domainkey.example.org" in body
     assert "v=DKIM1; k=rsa; p=" in body
@@ -816,7 +817,12 @@ def test_the_domains_list_shows_cached_dns_dkim_spf_and_tls_status_without_the_o
     assert "domain-tls" not in page
 
 
-def test_an_uncached_lookup_is_analyzing_for_an_operator_and_unknown_for_a_viewer(dkim_world: ApiWorld) -> None:
+def test_an_uncached_lookup_is_analyzing_for_an_operator_and_unknown_for_a_viewer(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
+    monkeypatch.setattr(domains, "DNS_REFRESHER", SimpleNamespace(request=lambda *_args: True))
+    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
     operator_row = Browser(dkim_world).get("/ui/domains").text.split("<tbody", 1)[1].split("</tr>", 1)[0]
     assert "Analyzing" in operator_row
     viewer_row = Browser(dkim_world, "viewer").get("/ui/domains").text.split("<tbody", 1)[1].split("</tr>", 1)[0]

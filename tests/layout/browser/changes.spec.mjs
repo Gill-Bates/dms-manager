@@ -454,9 +454,10 @@ test("a change staged in one tab reaches the cart and the counter of another tab
 	await expect(page.locator(BADGE)).toHaveText("1");
 	await other.close();
 });
-test("a lost stream is shown, cannot be mistaken for live data and the cart resyncs once after the reconnect", async ({ page, context }) => {
+test("a stream that ends is shown, cannot be mistaken for live data and the cart resyncs once after the reconnect", async ({ page, context }) => {
 	test.setTimeout(SCENARIO_TIMEOUT_MS);
 	const fragments = [];
+	// An ended 200 event stream, not an HTTP 503 (covered in diagnostics.spec.mjs): engines differ in how they report a refused stream.
 	page.on("request", (request) => {
 		if (new URL(request.url()).pathname === "/ui/changes/cart") fragments.push(request.url());
 	});

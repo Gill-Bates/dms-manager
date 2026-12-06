@@ -123,10 +123,10 @@ test("DMS-SCROLL-002: vertical scroll regions never nest and a card has no inner
 	expect(issues).toEqual([]);
 });
 
-/** Lengthens the domains page, scrolls it a little and returns its scroll owner with that offset. */
-async function scrolledDomainsPage(page) {
+/** Lengthens the domains page, scrolls it a little and returns its scroll owner (the content area on a wide viewport, the shell on a narrow one) with that offset. */
+async function scrolledDomainsPage(page, ownerSelector = "main.page-content") {
 	await page.goto("/ui/domains");
-	const owner = page.locator("main.page-content");
+	const owner = page.locator(ownerSelector);
 	await page.evaluate(() => {
 		const filler = document.createElement("div");
 		filler.id = "scroll-filler";
@@ -173,24 +173,37 @@ test.describe("modal scroll lock", () => {
 
 test.describe("modal scroll lock under emulated touch", () => {
 	test.use({ viewport: { width: 390, height: 600 }, hasTouch: true, isMobile: true });
-	// Touch events come from the Chromium DevTools protocol; this is emulated touch, not proof for real iOS Safari, which needs a device.
+	// The touch gesture comes from the Chromium DevTools protocol; this is emulated touch, not proof for real iOS Safari, which needs a device.
 	test("DMS-SCROLL-004, -007: an emulated touch swipe does not move the page behind a dialog (Chromium only, not real iOS Safari)", async ({ page, browserName }) => {
 		test.skip(browserName !== "chromium", "Touch swipes are emulated through the Chromium DevTools protocol only; real iOS Safari stays unmeasured");
-		const { owner, before } = await scrolledDomainsPage(page);
+		const { owner, before } = await scrolledDomainsPage(page, ".app-shell");
 		const session = await page.context().newCDPSession(page);
+		const touch = (type, y) => session.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 195, y }] });
 		const swipe = async () => {
-			await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 195, y: 500 }] });
-			for (const y of [450, 400, 350, 300, 250, 200]) await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 195, y }] });
-			await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+			await touch("touchStart", 500);
+			for (const y of [450, 400, 350, 300, 250, 200]) await touch("touchMove", y);
+			await touch("touchEnd", 200);
 		};
 		// Without a dialog the same swipe moves the page, so an unchanged offset behind the dialog is not a swipe that did nothing.
 		await swipe();
 		await expect.poll(() => owner.evaluate((element) => element.scrollTop)).toBeGreaterThan(before);
-		await owner.evaluate((element) => { element.scrollTop = before; });
+		// The swipe's momentum ends once the offset stays the same for ten frames.
+		const rest = await owner.evaluate((element) => new Promise((resolve) => {
+			let last = -1;
+			let still = 0;
+			const frame = () => {
+				still = element.scrollTop === last ? still + 1 : 0;
+				last = element.scrollTop;
+				if (still >= 10) resolve(last);
+				else requestAnimationFrame(frame);
+			};
+			frame();
+		}));
 		await page.locator("#domain-add-open").evaluate((element) => element.click());
 		await expect(page.locator("#domain-add-dialog")).toBeVisible();
+		await page.evaluate(() => { document.querySelector(".app-shell").style.setProperty("overflow", "auto", "important"); });
 		await swipe();
-		expect(await owner.evaluate((element) => element.scrollTop)).toBe(before);
+		expect(await owner.evaluate((element) => element.scrollTop)).toBe(rest);
 	});
 });
 test("DMS-SHELL-005: one h1 per page and the page actions never overlap the heading at 320 px", async ({ page }) => {
