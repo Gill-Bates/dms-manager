@@ -10,7 +10,8 @@ Per key (component, failure kind and target) an isolated failure is logged at DE
 escalates to one WARNING when it failed ``threshold`` times in a row, or when it fails again within
 ``window`` seconds after a recovery (flapping). While it persists, at most one WARNING per
 ``interval`` seconds follows with the running count; the occurrences between stay at DEBUG. A
-success resets the key and, after an escalation, logs one INFO line.
+success resets the key and, after an escalation, logs one INFO line. During the start-up phase
+(``app.startup_phase``) failures stay at DEBUG and are not counted.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+
+from app.startup_phase import STARTUP
 
 DEFAULT_THRESHOLD = 3
 DEFAULT_WINDOW_SECONDS = 300.0
@@ -65,6 +68,8 @@ class EscalatingLog:
 
     def verdict(self, key: str) -> Verdict:
         """Record a failure of ``key``; the verdict names the level to log at and the escalation suffix."""
+        if STARTUP.active():
+            return Verdict(logging.DEBUG, "")
         now = self._clock()
         with self._guard:
             entry = self._entries.get(key)

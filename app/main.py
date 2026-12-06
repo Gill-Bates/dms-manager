@@ -13,7 +13,7 @@ import contextlib
 import ipaddress
 import logging
 import os
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -31,6 +31,7 @@ from .middleware.rate_limit import RateLimitConfigError, RateLimitMiddleware, ru
 from .middleware.security_headers import CSP_REPORT_PATH, SecurityHeadersMiddleware
 from .services.ip_enrichment import IpEnrichment
 from .startup import StartupError, load_session_key
+from .startup_phase import STARTUP
 from .web import install as install_web
 
 _LOG = logging.getLogger(__name__)
@@ -101,10 +102,15 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # The GeoIP files live on tmpfs, so every container start downloads them again.
         await asyncio.to_thread(app.state.ip_enrichment.start)
         stop = asyncio.Event()
-        sampler = _watched(asyncio.create_task(services.run_sampler(stop), name="sampler"))
-        drift = _watched(asyncio.create_task(services.run_drift(stop), name="drift check"))
-        detection = _watched(asyncio.create_task(services.run_detection(), name="capability detection"))
-        live = _watched(asyncio.create_task(services.run_live_watch(stop), name="live watch"))
+        STARTUP.begin()
+        sampler = _watched(asyncio.create_task(_after_setup(services, stop, services.run_sampler), name="sampler"))
+        drift = _watched(asyncio.create_task(_after_setup(services, stop, services.run_drift), name="drift check"))
+        detection = _watched(
+            asyncio.create_task(
+                _after_setup(services, stop, lambda _stop: services.run_detection()), name="capability detection"
+            )
+        )
+        live = _watched(asyncio.create_task(_after_setup(services, stop, services.run_live_watch), name="live watch"))
         monitor = _watched(asyncio.create_task(services.run_activation_monitor(stop), name="activation monitor"))
         try:
             yield
@@ -117,11 +123,20 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             if failures:
                 raise failures[0]
     finally:
+        STARTUP.end()
         await asyncio.to_thread(app.state.ip_enrichment.close)
         if app.state.owns_services:
             await asyncio.to_thread(services.shutdown)
         else:
             await asyncio.to_thread(services.engine.shutdown)
+
+
+async def _after_setup(
+    services: Services, stop: asyncio.Event, run: Callable[[asyncio.Event], Awaitable[None]]
+) -> None:
+    """Start a background read only once the setup gate is open; nothing reads DMS before the wizard is done."""
+    if await services.await_setup(stop):
+        await run(stop)
 
 
 def _watched(task: asyncio.Task[None]) -> asyncio.Task[None]:

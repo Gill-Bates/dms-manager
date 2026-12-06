@@ -361,6 +361,14 @@ def test_an_unknown_state_stays_unknown_and_is_not_reported_as_drift(initialized
     assert report.configuration_drift == []
 
 
+def test_manager_only_keys_leave_the_drift_read(initialized: World) -> None:
+    tracked = initialized.drift._tracked(None)  # noqa: SLF001
+    assert not {"metrics.retention.raw_days", "metrics.retention.aggregate_days"} & set(tracked)
+    report = initialized.drift.check("start")
+    assert report is not None
+    assert not [key for key in report.unknown if key.startswith("metrics.retention.")]
+
+
 def test_a_failing_read_makes_the_check_incomplete_and_invents_no_default() -> None:
     adapter = FaultyAdapter(SimulatedDmsAdapter())
     prepared = build_world(adapter)

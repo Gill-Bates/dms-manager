@@ -57,14 +57,17 @@ function attachPage(page, state, scope, browserName) {
 			if (Number.isFinite(observedAt) && observedAt <= pagehideTime) closedByPagehide.add(stream);
 		}
 	});
-	// Engines differ in whether the abort or the navigation request is reported first, so an abort waits for a navigation that began after its request.
+	// Firefox and WebKit may report the abort before the navigation request, so such an abort waits for a navigation that follows it with no other page event between.
+	// Chromium reports the navigation first: an abort it reports without a prior navigation is a real failure.
+	let activity = 0;
 	const navigated = () => {
 		navigation.count += 1;
-		state.pending = state.pending.filter((entry) => !(entry.navigation === navigation && navigation.count > entry.startedAt));
+		state.pending = state.pending.filter((entry) => !(entry.navigation === navigation && navigation.count > entry.startedAt && entry.activity === activity));
 	};
 	page.on("request", guard((request) => {
 		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigated();
 		else {
+			activity += 1;
 			if (request.method() === "GET" && new URL(request.url()).pathname === "/ui/events") {
 				const observedAt = Date.now();
 				streams.add(request);
@@ -77,21 +80,29 @@ function attachPage(page, state, scope, browserName) {
 	page.on("framenavigated", guard((frame) => {
 		if (frame === page.mainFrame()) navigated();
 	}));
-	page.on("pageerror", guard((error) => state.problems.push(`pageerror: ${error.message}`)));
+	page.on("pageerror", guard((error) => {
+		activity += 1;
+		state.problems.push(`pageerror: ${error.message}`);
+	}));
 	page.on("crash", guard(() => state.problems.push(`crash: ${page.url()}`)));
 	page.on("console", guard((message) => {
+		activity += 1;
 		const text = message.text();
 		if (message.type() !== "error" || RESOURCE_LOG.test(text)) return;
 		if (state.consoles.some((rule) => rule.active && rule.pattern.test(text) && text.includes(rule.urlPart))) return;
 		state.problems.push(`console: ${text}`);
 	}));
 	page.on("response", guard((response) => {
+		activity += 1;
 		const status = response.status();
 		const url = response.url();
 		if (status < 400 || state.statuses.some((rule) => rule.status === status && url.includes(rule.urlPart))) return;
 		state.problems.push(`http ${status}: ${response.request().method()} ${url}`);
 	}));
-	page.on("requestfinished", guard((request) => streams.delete(request)));
+	page.on("requestfinished", guard((request) => {
+		activity += 1;
+		streams.delete(request);
+	}));
 	page.on("requestfailed", guard((request) => {
 		const url = request.url();
 		const errorText = request.failure()?.errorText ?? "unknown";
@@ -109,10 +120,13 @@ function attachPage(page, state, scope, browserName) {
 		// Only an abort caused by a main-frame navigation is tolerated (DMS-EX-003); every other failure at this path is reported.
 		if (ABORT_TEXTS.has(errorText) && startedAt.has(request)) {
 			if (navigation.count <= startedAt.get(request)) {
-				state.pending.push({ navigation, startedAt: startedAt.get(request), problem: `request failed: ${request.method()} ${url} (${errorText})` });
+				const problem = `request failed: ${request.method()} ${url} (${errorText})`;
+				if (browserName === "chromium") state.problems.push(problem);
+				else state.pending.push({ navigation, startedAt: startedAt.get(request), activity, problem });
 			}
 			return;
 		}
+		activity += 1;
 		if (state.failures.some((urlPart) => url.includes(urlPart))) return;
 		state.problems.push(`request failed: ${request.method()} ${url} (${errorText})`);
 	}));

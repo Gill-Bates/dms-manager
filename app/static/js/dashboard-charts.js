@@ -86,10 +86,10 @@
 		const span = SPAN_TEXT[range] || SPAN_TEXT[DEFAULT_RANGE];
 		return model.points ? `No valid measurements in the last ${span}.` : summarize(model, range);
 	}
-	/** Axis text by range: time of day for 24 h, day and time up to 30 d, the date beyond. */
+	/** Axis text by range: time of day for 24 h, day and time for 7 d, the date beyond. */
 	function axisLabel(stamp, range) {
 		const locale = root.DmsLocale;
-		const text = locale && locale.formatDay && range !== "24h" ? locale.formatDay(stamp, range === "7d" || range === "30d") : null;
+		const text = locale && locale.formatDay && range !== "24h" ? locale.formatDay(stamp, range === "7d") : null;
 		return text === null || text === undefined ? hourLabel(stamp) : text;
 	}
 	function validRange(value) {
@@ -240,7 +240,7 @@
 					},
 				},
 				scales: {
-					x: { ticks: { maxRotation: 0, autoSkip: true }, grid: {} },
+					x: { ticks: { minRotation: 45, maxRotation: 45, autoSkip: true }, grid: {} },
 					y: { beginAtZero: true, ticks: { precision: 0, callback: (value) => countLabel(value) }, grid: {} },
 				},
 			},

@@ -28,6 +28,7 @@ from app.services.quota_tile import LEVEL_CRITICAL, LEVEL_UNKNOWN, LEVEL_WARNING
 from app.services.read_state import BADGE_KEY_PENDING
 from app.services.readiness import PRODUCTION_CODES, Level, Readiness, Stage, production_reasons
 from app.services.tiles import TileState
+from app.startup_phase import STARTUP
 
 _ACTIVATION_VERIFIED = "verified"
 _ACTIVATION_FAILED = "failed"
@@ -218,8 +219,12 @@ def operating_state(tiles: Mapping[str, TileView], readiness: Readiness | None, 
         return OperatingState.SETUP_REQUIRED
     if _failed(readiness, simulated=simulated):
         return OperatingState.FAILED
-    if overall == STATE_DEGRADED or _failed_checks(readiness, simulated=simulated):
-        return OperatingState.DEGRADED
+    # Probe failures are expected while the activation is open or DMS is still starting (Requirement 56.11-56.13).
+    activation_open = readiness is not None and readiness.activation not in (None, _ACTIVATION_VERIFIED)
+    if not activation_open and not STARTUP.active():
+        # The same exclusion list as "Open issues" (Requirement 22.11-22.12).
+        if overall == STATE_DEGRADED or _issue_checks(readiness, simulated=simulated):
+            return OperatingState.DEGRADED
     if not _verified(readiness, simulated=simulated):
         return OperatingState.VERIFICATION_PENDING
     return OperatingState.HEALTHY if overall == STATE_HEALTHY else OperatingState.PARTIALLY_VERIFIED

@@ -225,6 +225,34 @@ test("a live-tail fetch aborted without any navigation is still reported", async
 	diagnostics.pending.splice(0);
 	diagnostics.drain();
 });
+// An abort is tolerated only for a request that the navigation interrupted, not for one that failed on its own before an unrelated navigation.
+test("a live-tail fetch aborted on its own stays reported when an unrelated request and navigation follow", async ({ page, diagnostics }) => {
+	const failures = [];
+	page.on("requestfailed", (request) => failures.push(request.url()));
+	await page.route("**/ui/logs/tail?probe=own-abort", (route) => route.abort("aborted"));
+	await page.evaluate(() => fetch("/ui/logs/tail?probe=own-abort").catch(() => undefined));
+	await expect.poll(() => failures.filter((url) => url.endsWith("probe=own-abort")).length).toBe(1);
+	await page.evaluate(() => fetch("/ui/login").then((response) => response.text()));
+	await page.goto("/ui/login");
+	const reported = [...diagnostics.pending.map((entry) => entry.problem), ...diagnostics.problems];
+	expect(reported).toHaveLength(1);
+	expect(reported[0]).toMatch(/^request failed: GET \S+\/ui\/logs\/tail\?probe=own-abort \(/);
+	diagnostics.pending.splice(0);
+	diagnostics.drain();
+});
+test("a live-tail fetch aborted on its own is reported at once by Chromium even when a navigation follows directly", async ({ page, diagnostics, browserName }) => {
+	test.skip(browserName !== "chromium", "Firefox and WebKit may report a navigation abort before the navigation request.");
+	const failures = [];
+	page.on("requestfailed", (request) => failures.push(request.url()));
+	await page.route("**/ui/logs/tail?probe=own-abort", (route) => route.abort("aborted"));
+	await page.evaluate(() => fetch("/ui/logs/tail?probe=own-abort").catch(() => undefined));
+	await expect.poll(() => failures.filter((url) => url.endsWith("probe=own-abort")).length).toBe(1);
+	await page.goto("/ui/login");
+	expect(diagnostics.pending).toEqual([]);
+	expect(diagnostics.problems).toHaveLength(1);
+	expect(diagnostics.problems[0]).toMatch(/^request failed: GET \S+\/ui\/logs\/tail\?probe=own-abort \(/);
+	diagnostics.drain();
+});
 
 // DMS-EX-002: Chromium's stream abort is released only by a persisted pagehide that the request was in flight for.
 test.describe("an aborted event stream", () => {

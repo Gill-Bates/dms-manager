@@ -85,6 +85,7 @@ from app.services.timeseries import TimeseriesService
 from app.services.tls_probe import SocketTlsProbe
 from app.settings.registry import default_registry
 from app.startup import SECRETS_DIR_ENV, StartupError, parse_port
+from app.startup_phase import when_setup_completes
 
 logger = logging.getLogger(__name__)
 DATABASE_ENV = "DMS_MANAGER_DATABASE"
@@ -174,6 +175,14 @@ class Services:
                     logger.exception("apply engine shutdown failed while metric finalization was already failing")
                 raise
         return self.engine.shutdown(timeout=timeout, close_database=True)
+
+    def setup_complete(self) -> bool:
+        """The setup gate of the background reads: no wizard, or a Desired_State_Snapshot exists."""
+        return self.onboarding is None or self.drift.is_initialized()
+
+    async def await_setup(self, stop: asyncio.Event) -> bool:
+        """Wait for the setup gate; False when ``stop`` came first. Opening it restarts the start-up phase."""
+        return await when_setup_completes(stop, lambda: asyncio.to_thread(self.setup_complete))
 
     async def run_sampler(self, stop: asyncio.Event) -> None:
         logger.debug("metrics sampler loop start")

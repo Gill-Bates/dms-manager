@@ -65,6 +65,7 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
+    MANAGER_INTERNAL_KEYS,
     SettingsRegistry,
     service_key,
     service_name,
@@ -629,7 +630,7 @@ class DriftService:
 
     def _configuration_drift(self, desired: dict[str, Any], actual: ActualState, check: _Check) -> list[DriftItem]:
         items = []
-        for key in sorted(set(desired) | set(actual.values)):
+        for key in sorted((set(desired) | set(actual.values)) - MANAGER_INTERNAL_KEYS):
             observed = actual.values.get(key)
             if observed is None or not observed.known:
                 check.unknown.append(key)
@@ -735,7 +736,7 @@ class DriftService:
             for definition in self._registry.definitions
             if "<" not in definition.key and not definition.sensitive
         }
-        return sorted(keys)
+        return sorted(keys - MANAGER_INTERNAL_KEYS)
 
     def _candidate_changes(self, change_set_id: int) -> dict[str, Any]:
         changes = {}

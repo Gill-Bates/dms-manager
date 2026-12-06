@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import pytest
 
 from app.logging_throttle import MAX_KEYS, EscalatingLog
+from app.startup_phase import StartupPhase, when_setup_completes
 
 LOGGER = logging.getLogger("tests.logging_throttle")
 SECOND_WARNING = 2
@@ -120,3 +122,36 @@ def test_key_table_stays_bounded_and_forgets_the_oldest_key(escalating: Escalati
     assert escalating.failure("key-0", "failed") == logging.DEBUG
     assert escalating.failure("key-0", "failed") == logging.DEBUG
     assert escalating.failure("key-0", "failed") == logging.WARNING
+
+
+def test_failures_during_the_startup_phase_stay_debug_and_are_not_counted(
+    escalating: EscalatingLog, caplog: pytest.LogCaptureFixture, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phase = StartupPhase(180.0, clock)
+    monkeypatch.setattr("app.logging_throttle.STARTUP", phase)
+    phase.begin()
+    for _ in range(5):
+        escalating.failure("probe", "probe failed host=%s", "dms")
+        clock.now += 10
+    assert set(levels(caplog)) == {"DEBUG"}
+    clock.now += 200
+    escalating.failure("probe", "probe failed host=%s", "dms")
+    assert levels(caplog)[-1] == "DEBUG"
+
+
+def test_the_setup_gate_waits_for_completion_and_restarts_the_phase(monkeypatch: pytest.MonkeyPatch) -> None:
+    phase = StartupPhase()
+    monkeypatch.setattr("app.startup_phase.STARTUP", phase)
+    answers = iter([False, False, True])
+
+    async def complete() -> bool:
+        return next(answers)
+
+    async def scenario() -> tuple[bool, bool]:
+        opened = await when_setup_completes(asyncio.Event(), complete, poll=0.001)
+        stopped = asyncio.Event()
+        stopped.set()
+        return opened, await when_setup_completes(stopped, complete, poll=0.001)
+
+    assert asyncio.run(scenario()) == (True, False)
+    assert phase.active()

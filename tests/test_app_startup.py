@@ -443,6 +443,7 @@ def test_a_hanging_dms_host_does_not_delay_the_start_and_writing_unlocks_after_t
         },
     )
     app = create_app(environment)
+    monkeypatch.setattr(app.state.services, "setup_complete", lambda: True)
     started = time.monotonic()
     try:
         with TestClient(app) as client:
@@ -461,6 +462,24 @@ def test_a_hanging_dms_host_does_not_delay_the_start_and_writing_unlocks_after_t
             assert detection.writes_enabled
     finally:
         release.set()
+
+
+def test_no_background_read_starts_before_the_setup_gate_opens(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[str] = []
+
+    async def record(*_args: object) -> None:
+        started.append("run")
+
+    app = _crashing_app(monkeypatch, "run_detection", record)
+    for name in ("run_sampler", "run_drift", "run_live_watch"):
+        monkeypatch.setattr(app.state.services, name, record)
+    gate = {"open": False}
+    monkeypatch.setattr(app.state.services, "setup_complete", lambda: gate["open"])
+    with TestClient(app):
+        time.sleep(0.2)
+        assert started == []
+        gate["open"] = True
+        assert _wait_for(lambda: len(started) == len(("run_detection", "run_sampler", "run_drift", "run_live_watch")))
 
 
 def test_a_key_file_that_is_not_utf8_text_is_a_startup_error(tmp_path: Path) -> None:

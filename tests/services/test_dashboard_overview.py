@@ -33,6 +33,7 @@ from app.services.metrics import Delta
 from app.services.read_state import REFRESH_LIMIT
 from app.services.readiness import ReadinessFacts, assess
 from app.services.tiles import HERO_IDS, TILES, TileState
+from app.startup_phase import STARTUP
 
 CHECKED_AT = "2026-11-30T12:00:00+00:00"
 OBSERVED = ReadinessFacts(
@@ -506,6 +507,23 @@ def test_open_production_items_of_a_fresh_install_are_not_counted_as_failed_issu
     assert "Failed checks" not in figures(issues)
     assert issues.link is None
     assert "2 production readiness items open, not counted here" in issues.facts
+    assert overview.state is OperatingState.HEALTHY
+
+
+def test_a_failed_check_during_an_open_activation_is_verification_pending_not_degraded():
+    facts = replace(OBSERVED, version_confirmed=False, activation="awaiting_external_apply")
+    overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
+    assert overview.state is OperatingState.VERIFICATION_PENDING
+
+
+def test_a_failed_check_inside_the_start_up_window_is_not_degraded():
+    facts = replace(OBSERVED, version_confirmed=False)
+    STARTUP.begin()
+    try:
+        overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
+    finally:
+        STARTUP.end()
+    assert overview.state is not OperatingState.DEGRADED
 
 
 LAST_OK = "2026-11-30T11:00:00+00:00"
