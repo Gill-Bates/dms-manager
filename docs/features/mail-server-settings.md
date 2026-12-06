@@ -14,8 +14,14 @@ detected as an external change, and the apply stops without overwriting it.
 | --- | --- | --- | --- |
 | Message size limit | `mail.message_size_limit` | `10240000` | Largest single message in bytes; `0` means no limit. |
 | Mailbox size limit | `mail.mailbox_size_limit` | `0` | Default mailbox size in bytes; `0` means unlimited. |
+| DNS block lists | `smtp.dnsbl.enabled` | off | Rejects connecting servers that a DNS block list names. |
+| Pre-screen action | `smtp.postscreen.action` | `enforce` | What the SMTP pre-screen does with a failing client: `enforce` rejects the mail, `drop` ends the connection, `ignore` only logs. |
+| TLS level | `tls.level` | `modern` | Cipher profile: `modern` or `intermediate` (wider, for older clients). |
+| Sender spoof protection | `security.sender_spoof_protection.enabled` | off | Rejects mail from a user whose sender address is not one of the user's own addresses or aliases. DMS documents a limitation for plus addresses while it is on. |
 | Greylisting | `spam.greylisting.enabled` | off | Needs the Rspamd service. |
 | Automatic spam learning | `spam.learning.auto.enabled` | off | Needs the Rspamd service. |
+| Move spam to Junk | `spam.move_to_junk.enabled` | on | Delivers mail marked as spam into the Junk folder instead of the inbox. |
+| Check authenticated senders | `spam.check_authenticated.enabled` | off | Needs the Rspamd service. Can mark mail from your own users as spam. |
 | Postgrey | `services.postgrey.enabled` | off | Service switch. |
 | ClamAV | `services.clamav.enabled` | off | Service switch. |
 
@@ -47,7 +53,7 @@ Each setting shows its states separately. Nothing is derived from another state.
 | Written | The value in the value file. A file that is missing means the mail server default applies. |
 | Running | The value read from the running mail server. *Unknown* if the measurement failed or if the mail server does not show this value (the page says which). |
 
-The settings of one topic (today Delivery, Spam and Services) form one option area; a setting you cannot change is shown without a control. Its settings sit side by
+The settings of one topic (today Delivery, Security, Spam and Services) form one option area; a setting you cannot change is shown without a control. Its settings sit side by
 side in two columns on a wide screen and in one column on a narrow one. Change as many of them as you like, then select
 the single *Stage changes* button at the end of the area: it stages only the settings whose value you changed and
 reports "No changes to stage." if you changed none. A setting that is blocked, read-only for your role or already staged

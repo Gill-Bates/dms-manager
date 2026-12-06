@@ -26,14 +26,13 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from app.api.v1.deps import NOT_AUTHENTICATED, client_ip
 from app.auth.cookies import SESSION_COOKIE
-from app.middleware.route_limit import rate_limit
 
 _log = logging.getLogger(__name__)
 
@@ -43,9 +42,9 @@ HEARTBEAT_SECONDS = 15.0
 SESSION_RECHECK_SECONDS = 10.0
 RECONNECT_HINT_MS = 3000
 QUEUE_LIMIT = 100
-# Process-wide cap of open streams; a stream start is also budgeted per client (fetchly routes/events.py).
+# Process-wide cap of open streams. Starts get no route budget: every page load opens one, so it would refuse plain
+# navigation and all users behind one proxy; the ui group limit still applies.
 MAX_OPEN_STREAMS = 200
-STREAM_START_LIMIT = "30/minute"
 REFUSAL_LOG_INTERVAL_SECONDS = 60.0
 # Hints that only sessions with an extra permission may receive; the frame itself carries no content.
 RESTRICTED_EVENTS = frozenset({"logs.changed", "onboarding.activation"})
@@ -300,7 +299,7 @@ class _SubscribedStream(StreamingResponse):
             self._subscription.close()
 
 
-@router.get("", response_model=None, dependencies=[Depends(rate_limit(STREAM_START_LIMIT))])
+@router.get("", response_model=None)
 async def events(request: Request) -> StreamingResponse | JSONResponse:
     """Open the event stream for the signed-in session."""
     identity = await run_in_threadpool(_identity, request)

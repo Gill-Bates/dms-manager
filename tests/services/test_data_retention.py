@@ -89,6 +89,10 @@ def _audit(database: Database) -> list[tuple[str, str, str | None]]:
     return [(row["action"], row["result"], row["target"]) for row in rows]
 
 
+def _raise_os_error(*_args: object) -> int:
+    raise OSError
+
+
 def _attempts(database: Database, ages_days: tuple[int, ...]) -> None:
     for age in ages_days:
         repository = LoginAttemptRepository(database, lambda age=age: NOW - timedelta(days=age))
@@ -175,6 +179,52 @@ def test_resetting_login_attempts_and_geolocation_touches_only_their_own_data(tm
     assert LoginAttemptRepository(database).count() == 0
     assert store.stats()["files"] == 1
     assert [action for action, _, _ in _audit(database)] == [ACTION_RESET, ACTION_RESET]
+
+
+def test_a_failed_audit_rolls_the_retention_back_and_leaves_the_metric_store_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, database, store, _ = _build(tmp_path)
+
+    def fail(self: AuditLog, event: AuditEvent) -> None:
+        del self, event
+        raise OSError
+
+    monkeypatch.setattr(AuditLog, "record", fail)
+    with pytest.raises(OSError):
+        service.set_retention(ADMIN.actor, TARGET_METRICS, 90)
+    assert SettingsRepository(database).get(KEY_METRICS_RAW_DAYS) is None
+    assert store.retention_days == (30, 366)
+    assert _audit(database) == []
+
+
+def test_a_failed_metrics_reset_is_audited_as_failed_and_can_be_repeated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, database, store, _ = _build(tmp_path)
+    store.append_points("mail.inbound", TIER_RAW, [Point(NOW, 3, "real", None, 3)])
+    MetricSampleRepository(database).upsert(MetricSample("mail.inbound", NOW, 3, 3))
+    with monkeypatch.context() as patch:
+        patch.setattr(MetricSampleRepository, "clear", _raise_os_error)
+        with pytest.raises(OSError):
+            service.reset(ADMIN, TARGET_METRICS, confirmed=True, reauth_password=LOGIN)
+    assert _audit(database) == [(ACTION_RESET, "failed", "dashboard_metrics")]
+    assert service.reset(ADMIN, TARGET_METRICS, confirmed=True, reauth_password=LOGIN) == 1
+    assert database.query_all("SELECT 1 FROM metric_samples") == []
+    assert [result for _, result, _ in _audit(database)] == ["failed", "success"]
+
+
+def test_a_failing_store_clear_leaves_the_samples_and_audits_the_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, database, store, _ = _build(tmp_path)
+    MetricSampleRepository(database).upsert(MetricSample("mail.inbound", NOW, 3, 3))
+    monkeypatch.setattr(MetricStore, "clear", _raise_os_error)
+    with pytest.raises(OSError):
+        service.reset(ADMIN, TARGET_METRICS, confirmed=True, reauth_password=LOGIN)
+    assert len(database.query_all("SELECT 1 FROM metric_samples")) == 1
+    assert store.retention_days == (30, 366)
+    assert _audit(database) == [(ACTION_RESET, "failed", "dashboard_metrics")]
 
 
 def test_the_overview_reports_what_is_stored(tmp_path: Path) -> None:

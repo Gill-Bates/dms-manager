@@ -97,7 +97,8 @@ class IpEnrichment:
     def start(self) -> None:
         """Begin the database download in the background; repeated calls do nothing."""
         with self._lock:
-            if self._updater is None and not self._closed:
+            # reset() starts the replacement updater itself once the files are gone.
+            if self._updater is None and not self._closed and not self._resetting:
                 self._updater = self._databases.start_auto_update(initial_delay=0)
 
     def status(self) -> dict[str, dict[str, int] | None]:
@@ -133,6 +134,7 @@ class IpEnrichment:
         finally:
             with self._lock:
                 self._resetting = False
+                self._idle.notify_all()
         self.start()
         return removed
 
@@ -140,10 +142,10 @@ class IpEnrichment:
         return self._databases.signature("city") is not None and self._databases.signature("asn") is not None
 
     def close(self) -> None:
-        """Refuse new lookups, wait for running ones, then stop the updater and close the databases."""
+        """Refuse new lookups, wait for running lookups and a running reset, then stop the updater and close."""
         with self._lock:
             self._closed = True
-            self._idle.wait_for(lambda: self._in_flight == 0)
+            self._idle.wait_for(lambda: self._in_flight == 0 and not self._resetting)
             updater, self._updater = self._updater, None
         if updater is not None:
             updater.stop()

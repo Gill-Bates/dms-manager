@@ -100,10 +100,18 @@ def test_spf_builder_accepts_valid_include_hosts(host: str) -> None:
 
 
 def test_spf_builder_refuses_more_than_ten_dns_lookups() -> None:
-    includes = [f"s{index}.example.org" for index in range(11)]
+    includes = [f"s{index}.io" for index in range(11)]
     with pytest.raises(ValueError, match="10 DNS lookups"):
         build_spf_record(use_mx=False, includes=includes, addresses=[], policy="~all")
     assert build_spf_record(use_mx=False, includes=includes[:10], addresses=[], policy="~all")
+    with pytest.raises(ValueError, match="10 DNS lookups"):
+        build_spf_record(use_mx=True, includes=includes[:10], addresses=[], policy="~all")
+
+
+@pytest.mark.parametrize("policy", ["-all", "~all", "?all"])
+def test_a_built_spf_record_parses_back_to_its_builder_settings(policy: str) -> None:
+    settings = {"use_mx": True, "includes": ["_spf.example.org", "spf.example.net"], "addresses": ["192.0.2.0/24"]}
+    assert parse_spf(build_spf_record(**settings, policy=policy)) == settings | {"policy": policy}
 
 
 HOST = "mail.example.org"

@@ -131,3 +131,60 @@ def test_reset_waits_for_a_running_lookup_and_lookups_during_it_get_no_data(tmp_
     reset.join(timeout=5)
     assert not reset.is_alive()
     assert databases.closed
+
+
+class _BlockingUpdater:
+    def __init__(self) -> None:
+        self.stopping, self.release = threading.Event(), threading.Event()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        self.release.wait(timeout=5)
+
+
+def _reset_blocked_in_updater_stop(
+    tmp_path: Path,
+) -> tuple[IpEnrichment, _Databases, _BlockingUpdater, threading.Thread]:
+    databases = _Databases(start_fails=False)
+    databases.config = SimpleNamespace(resolved_directory=lambda: tmp_path)
+    updater = _BlockingUpdater()
+
+    def start_auto_update(**_: object) -> _BlockingUpdater:
+        databases.updaters_started += 1
+        return updater
+
+    databases.start_auto_update = start_auto_update
+    service = _service(databases)
+    service.start()
+    reset = threading.Thread(target=service.reset)
+    reset.start()
+    assert updater.stopping.wait(timeout=5)
+    return service, databases, updater, reset
+
+
+def test_start_during_reset_starts_no_second_updater(tmp_path: Path) -> None:
+    service, databases, updater, reset = _reset_blocked_in_updater_stop(tmp_path)
+    service.start()
+    assert databases.updaters_started == 1
+    updater.release.set()
+    reset.join(timeout=5)
+    assert not reset.is_alive()
+    assert databases.updaters_started == TWO_STARTS
+
+
+def test_close_waits_for_a_running_reset_and_nothing_restarts_afterwards(tmp_path: Path) -> None:
+    service, databases, updater, reset = _reset_blocked_in_updater_stop(tmp_path)
+    closer = threading.Thread(target=service.close)
+    closer.start()
+    closer.join(timeout=0.3)
+    assert closer.is_alive()
+    assert not databases.closed
+    updater.release.set()
+    reset.join(timeout=5)
+    closer.join(timeout=5)
+    assert not reset.is_alive()
+    assert not closer.is_alive()
+    assert databases.closed
+    assert databases.updaters_started == 1
+    service.start()
+    assert databases.updaters_started == 1

@@ -409,9 +409,19 @@ def test_an_overlong_content_length_gets_413(client: TestClient) -> None:
     assert response.status_code == HTTPStatus.CONTENT_TOO_LARGE
 
 
-def test_a_zero_padded_content_length_beyond_the_conversion_limit_is_no_server_error(client: TestClient) -> None:
-    response = client.post("/echo", content=b"", headers={"Content-Length": "0" * 5000})
-    assert response.status_code < HTTPStatus.INTERNAL_SERVER_ERROR
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        ("0" * 5000, HTTPStatus.OK),
+        ("0" * 5000 + "1", HTTPStatus.OK),
+        ("0" * 5000 + str(1024 * 1024), HTTPStatus.OK),
+        ("0" * 5000 + str(1024 * 1024 + 1), HTTPStatus.CONTENT_TOO_LARGE),
+    ],
+)
+def test_a_zero_padded_content_length_is_judged_by_its_value(
+    client: TestClient, declared: str, expected: HTTPStatus
+) -> None:
+    assert client.post("/echo", content=b"x", headers={"Content-Length": declared}).status_code == expected
 
 
 def test_a_malformed_content_length_is_a_client_error(client: TestClient) -> None:
@@ -834,21 +844,18 @@ def test_every_listed_route_carries_its_budget() -> None:
         assert found.get(key) == spec, key
 
 
-def test_the_event_stream_start_carries_its_budget_and_refuses_the_31st_start_per_client() -> None:
+def test_event_stream_starts_have_no_route_budget_so_page_loads_from_one_address_are_not_refused() -> None:
     route = next(r for r in events_api.router.routes if isinstance(r, APIRoute) and r.path == "/ui/events")
-    assert [getattr(dep.dependency, SPEC_ATTRIBUTE, None) for dep in route.dependencies] == ["30/minute"]
+    assert not any(getattr(dep.dependency, SPEC_ATTRIBUTE, None) for dep in route.dependencies)
     world = build_world()
     api = world.signed_in()
     world.app.state.event_bus.close()
     try:
-        answers = [api.client.get("/ui/events") for _ in range(31)]
+        answers = [api.client.get("/ui/events") for _ in range(60)]
     finally:
         api.client.close()
         world.services.shutdown()
-    assert {a.status_code for a in answers[:30]} == {HTTPStatus.SERVICE_UNAVAILABLE}
-    assert answers[30].status_code == HTTPStatus.TOO_MANY_REQUESTS
-    assert answers[30].json()["code"] == "rate_limited"
-    assert 1 <= int(answers[30].headers["retry-after"]) <= int(rate_limit.MAX_RETRY_AFTER_SECONDS)
+    assert {a.status_code for a in answers} == {HTTPStatus.SERVICE_UNAVAILABLE}
 
 
 def test_a_mutating_route_in_a_budgeted_module_needs_a_budget_or_an_exemption() -> None:
