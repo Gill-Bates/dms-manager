@@ -1,33 +1,37 @@
 # Dashboard metrics
 
-The dashboard opens with a status header and four core cards. Spam rate, the mail traffic chart and the quota table
-are optional tiles that are hidden by default. Use *Edit dashboard* to move and resize tiles and *Edit widgets* to show
-or hide them; *Reset layout* hides the optional tiles again.
+The dashboard opens with four core cards, the hero cards. Spam rate, the mail traffic chart and the quota table are
+optional tiles that are hidden by default. Use *Edit dashboard* to move and resize tiles and *Edit widgets* to show or
+hide them; *Reset layout* restores the default layout. The hero cards are widgets too: you hide, show and arrange them
+like the optional tiles. The dashboard has no separate status header and no production banner.
 
-## Status header
+## System status
 
-The header shows one of five states, the time the page was last updated and the single most important next action. The page time is the time the page was rendered. It does not say that a check succeeded.
+The *System status* card carries the operating state of the mail server as one word with an icon. Its link leads to
+the most important next action. The only time on the dashboard that stands for a successful check is the
+[last successful check](#last-successful-check).
 
 | State | Meaning |
 | --- | --- |
-| Healthy | DMS is running and every check is verified. |
-| Degraded | DMS runs, but a check, a pending change or a drift needs attention. |
-| Failed | DMS is unreachable or its activation failed. |
-| Setup required | Setup is not complete. |
-| Verification pending | Some data is not verified yet, for example service status or traffic. |
-
-The dashboard header carries the readiness state; no page shows a separate readiness banner.
+| Healthy | Every required mail service answered a current protocol check. |
+| Partially verified | Nothing is proven down, but not every required mail service is confirmed by a current check. |
+| Degraded | A required mail service is down or a check failed. |
+| Failed | The mail server could not be read or its activation failed. |
+| Setup required | The mail server is not set up yet. |
+| Verification pending | The onboarding verification has not completed yet. |
 
 ## Core cards
 
-A card shows a value only when its data source works. Otherwise it shows *Unavailable* or *Unknown*, never a made-up
-value or a green state.
+Every hero card has the same layout: a head row with icon and title, the main value, one summary line, optional fact
+lines. Only System status and Open issues show a status badge with its reason, and only for a state that is not normal; Mailboxes and Mail flow never do. The whole card is one link to the page with the details. A card
+shows a value only when its data source works. Otherwise it shows *Unavailable* or *Unknown*, never a made-up value or
+a green state. A state is never shown by colour alone.
 
 | Card | Shows | Needs |
 | --- | --- | --- |
-| System status | DMS health, services, last successful check, verification state | Service probes; *Unknown* until they succeed |
-| Mail flow | Queue, delivery state and a compact 24 hour traffic figure | A readable queue socket, see [Mail queue monitoring](mail-queue.md#availability), and a readable `mail.log`, see [Mail log access](#mail-log-access) |
-| Open issues | Pending changes and differences from the saved configuration, both opening *Changes*, and relevant warnings | none |
+| System status | Operating state, services, last successful check | Service probes; *Unknown* until they succeed |
+| Mail flow | Messages in the queue (missing traffic or spam statistics are shown on the Mail traffic panel and the Anti-Spam statistics tab, not on the card) | A readable queue socket, see [Mail queue monitoring](mail-queue.md#availability), and a readable `mail.log`, see [Mail log access](#mail-log-access) |
+| Open issues | Pending changes, differences from the saved configuration, failed checks, near-limit mailboxes, deferred mail | none |
 | Mailboxes | Number of mailboxes and domains, aggregated quota warnings | Mailbox management on the real adapter |
 
 ### Last successful check

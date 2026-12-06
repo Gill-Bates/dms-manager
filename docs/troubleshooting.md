@@ -44,6 +44,35 @@ See [DMS version](configuration/dms-version.md#without-a-confirmed-version).
 | Spam statistics unavailable | The Rspamd controller password file is missing. | [Dashboard metrics](features/dashboard-metrics.md#rspamd-access) |
 | Quota usage unavailable | The reason names the step that failed: `master account not provisioned`, `master account credential unreadable`, `imap unreachable`, `imap tls handshake or certificate verification failed` or `master login rejected`. | [First start](first-start.md#quota-master-account) |
 
+## Read the manager log
+
+The manager logs at `WARNING` by default. Set `DMS_MANAGER_LOG_LEVEL=DEBUG` and restart the manager to see what it does
+toward DMS and in the background; `INFO` shows only state changes. Each line reads
+`<time> UTC | <LEVEL> | dms-manager | <message>`, with `key=value` details. The log lines described here carry no passwords,
+tokens, session identifiers or configuration values; the traceback of an unexpected exception is logged as the library
+produced it, so review a log before sharing it.
+
+| Lines (DEBUG unless noted) | Meaning |
+| --- | --- |
+| `version probe ...`, `version lock ...` | One probe per protocol with its timings, and each change of the version lock. |
+| `drift round ...`, `snapshot ...` | The background comparison with DMS: incomplete reads, the retry wait, the age of the snapshot the dashboard shows. |
+| `event stream subscribed/unsubscribed subscribers=N` | A browser opened or left the live channel. |
+| `event published type=dashboard.changed subscribers=N` | A change hint went to the open browsers. |
+| `live watch ...`, `... loop start/stop` | The background loops started or stopped. |
+| `change set status ...`, `apply lock acquired ...` (INFO) | A change set moved to a new status, or an apply started. |
+
+A failing probe or read is logged at `DEBUG` first. Only when it fails again, three times in a row or within five
+minutes of a recovery, it becomes one `WARNING` that names `repeated=N first_seen_ago=S`. While the problem persists, the
+manager repeats that warning at most once per minute. When it ends, one `INFO` line reports
+`recovered after N failures in Ss`.
+
+```text
+2026-12-04 16:20:20 UTC | DEBUG    | dms-manager | event stream subscribed subscribers=1
+2026-12-04 16:20:25 UTC | DEBUG    | dms-manager | event published type=dashboard.changed subscribers=1
+2026-12-04 16:21:05 UTC | WARNING  | dms-manager | version probe failed protocol=imap host=mailserver port=143 error=TimeoutError duration_ms=5003 repeated=3 first_seen_ago=12s
+2026-12-04 16:21:40 UTC | INFO     | dms-manager | version probe ok protocol=imap host=mailserver port=143 recovered after 5 failures in 47s
+```
+
 ## Stopping and restarting
 
 The manager closes its database cleanly on shutdown: it folds the write-ahead log into the database file. Compose gives

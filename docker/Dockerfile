@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1
 
-ARG PYTHON_IMAGE=python:3.14-slim
+ARG PYTHON_IMAGE=python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
 FROM ${PYTHON_IMAGE} AS builder
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
-# git is needed only here: two runtime dependencies are Git sources in uv.lock.
+# git is needed only here for the Git-based dependencies in uv.lock.
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install --yes --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
@@ -16,8 +16,10 @@ WORKDIR /build
 COPY pyproject.toml uv.lock ./
 # The token of the private library repository is a BuildKit secret and never lands in a layer.
 RUN --mount=type=secret,id=release_token,required=true \
-    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper \
+    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+    GIT_CONFIG_KEY_0=credential.https://github.com/Gill-Bates/python-libraries.git.helper \
     GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/release_token)"; }; f' \
+    GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true \
     uv sync --locked --no-dev --no-install-project
 
 FROM ${PYTHON_IMAGE} AS runtime

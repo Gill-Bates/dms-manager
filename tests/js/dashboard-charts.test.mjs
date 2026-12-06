@@ -12,7 +12,7 @@ import vm from "node:vm";
 const SOURCE = readFileSync(new URL("../../app/static/js/dashboard-charts.js", import.meta.url), "utf8");
 const context = vm.createContext({});
 vm.runInContext(SOURCE, context);
-const { chartModel, summarize, readConfig, seriesCue } = context.DmsDashboardCharts;
+const { chartModel, summarize, readConfig, seriesCue, totalsText, resolveColors, PARTIAL_POINT_STYLE } = context.DmsDashboardCharts;
 
 // Values built inside the vm context have another Array prototype; compare plain copies.
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -20,6 +20,93 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 function point(ts, value, gap = false) {
 	return { ts, value, gap, partial: null, coverage: { valid: 12, expected: 12 } };
 }
+
+function loadDashboard({ visible = true } = {}) {
+	const listeners = new Map();
+	const requests = [];
+	let chartVisible = visible;
+	const attributes = new Set();
+	const summary = { textContent: "" };
+	const canvas = {};
+	const container = {
+		dataset: { chartTile: "traffic", chartUrl: "/series", chartMetrics: "mail.inbound", chartLabels: "Inbound", chartRange: "24h" },
+		querySelector: (selector) => selector === "canvas" ? canvas : selector === "[data-chart-summary]" ? summary : null,
+		querySelectorAll: (selector) => selector === "[data-chart-range]" ? buttons : [],
+		closest: () => null,
+		getClientRects: () => chartVisible ? [{}] : [],
+		hasAttribute: (name) => attributes.has(name),
+		setAttribute: (name) => attributes.add(name),
+		toggleAttribute: (name, value) => value ? attributes.add(name) : attributes.delete(name),
+	};
+	const buttons = ["24h", "7d", "30d"].map((chartRange) => ({
+		dataset: { chartRange },
+		closest: () => container,
+		setAttribute() {},
+	}));
+	const charts = [];
+	class FakeChart {
+		static defaults = { font: { family: "" } };
+		static getChart = () => charts[0] ?? null;
+		constructor(_canvas, config) {
+			this.data = config.data;
+			this.options = config.options;
+			this.updates = 0;
+			charts.push(this);
+		}
+		update() { this.updates += 1; }
+		resize() {}
+		destroy() {}
+	}
+	const body = { appendChild() {}, addEventListener() {} };
+	const document = {
+		body,
+		documentElement: {},
+		hidden: false,
+		querySelectorAll: (selector) => selector === "[data-chart]" ? [container] : [],
+		getElementById: (id) => id === "chart-panel" ? { querySelectorAll: () => [container] } : null,
+		createElement: () => ({ style: { color: "" }, remove() {} }),
+		addEventListener: (type, handler) => listeners.set(type, handler),
+	};
+	const context = vm.createContext({
+		document,
+		Chart: FakeChart,
+		DmsLive: { client: { subscribe(_types, handler) { listeners.set("dashboard.changed", handler); } } },
+		AbortController,
+		setTimeout,
+		clearTimeout,
+		getComputedStyle: () => ({ color: "rgb(1, 2, 3)", getPropertyValue: () => "test-font" }),
+		fetch: (url, options) => {
+			const request = { url, signal: options.signal, resolve: null };
+			const response = new Promise((resolve, reject) => {
+				request.resolve = resolve;
+				options.signal.addEventListener("abort", () => reject(new Error("aborted")));
+			});
+			requests.push(request);
+			return response;
+		},
+	});
+	vm.runInContext(SOURCE, context);
+	return {
+		attributes,
+		chart: charts[0],
+		requests,
+		summary,
+		choose(range) {
+			const button = buttons.find((item) => item.dataset.chartRange === range);
+			listeners.get("click")({ target: { closest: (selector) => selector === "[data-chart-range]" ? button : null } });
+		},
+		refreshAll() { listeners.get("dashboard.changed")(); },
+		showChart() {
+			chartVisible = true;
+			listeners.get("shown.bs.tab")({ target: { getAttribute: () => "chart-panel" } });
+		},
+	};
+}
+
+const flush = async () => {
+	await new Promise((resolve) => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
+};
 
 test("a gap point becomes null, not zero", () => {
 	const model = chartModel([
@@ -98,4 +185,84 @@ test("DMS-CHART-004: every series of the traffic chart has its own line pattern 
 	assert.equal(cues.length, 2);
 	assert.equal(new Set(cues).size, cues.length);
 	assert.equal(new Set(config.metrics.map((_, index) => seriesCue(index).pointStyle)).size, 2);
+});
+
+test("DMS-CHART-003/004: the incomplete-point marker differs from every series marker", () => {
+	const styles = Array.from({ length: 7 }, (_, index) => seriesCue(index).pointStyle);
+	assert.ok(!styles.includes(PARTIAL_POINT_STYLE));
+});
+
+test("DMS-CHART-005: colour tokens are resolved through a probe's computed color, which is removed afterwards", () => {
+	const resolved = { "var(--a)": "rgb(1, 2, 3)", "var(--b)": "rgb(4, 5, 6)" };
+	const body = { children: [], appendChild(node) { this.children.push(node); node.remove = () => this.children.splice(this.children.indexOf(node), 1); } };
+	const doc = { body, createElement: () => ({ style: { color: "" } }) };
+	const view = { getComputedStyle: (node) => ({ color: resolved[node.style.color] }) };
+	assert.deepEqual(plain(resolveColors(doc, view, ["--a", "--b"])), ["rgb(1, 2, 3)", "rgb(4, 5, 6)"]);
+	assert.equal(body.children.length, 0);
+});
+
+test("DMS-CHART-004: seven series of the Rspamd chart are told apart by marker shape", () => {
+	assert.equal(new Set([0, 1, 2, 3, 4, 5, 6].map((index) => seriesCue(index).pointStyle)).size, 7);
+});
+
+test("DMS-CHART-001/003: the totals text sums valid values, marks gaps as a lower bound and names a series without data unknown", () => {
+	const model = chartModel([
+		{ state: "available", points: [point("2026-01-01T00:00:00Z", 2), point("2026-01-01T01:00:00Z", 3)] },
+		{ state: "available", points: [point("2026-01-01T00:00:00Z", 4), point("2026-01-01T01:00:00Z", null, true)] },
+		{ state: "unavailable", points: [] },
+	]);
+	assert.equal(totalsText(model, ["A", "B", "C"]), "Totals of the values shown: A: 5; B: at least 4; C: unknown.");
+});
+
+test("a failed range request clears values from the previously selected range", async () => {
+	const page = loadDashboard();
+	page.requests[0].resolve({ ok: true, json: async () => ({ points: [point("2026-01-01T00:00:00Z", 24)] }) });
+	await flush();
+	assert.deepEqual(plain(page.chart.data.datasets[0].data), [24]);
+	page.choose("7d");
+	page.requests[1].resolve({ ok: false, status: 503 });
+	await flush();
+	assert.deepEqual(plain(page.chart.data.labels), []);
+	assert.deepEqual(plain(page.chart.data.datasets[0].data), []);
+	assert.match(page.summary.textContent, /could not be loaded/);
+	assert.equal(page.attributes.has("data-chart-empty"), true);
+});
+
+test("repeated same-range refresh hints keep the active request and schedule one fresh read", async () => {
+	const page = loadDashboard();
+	const first = page.requests[0];
+	page.refreshAll();
+	page.refreshAll();
+	assert.equal(page.requests.length, 1);
+	assert.equal(first.signal.aborted, false);
+	first.resolve({ ok: true, json: async () => ({ points: [point("2026-01-01T00:00:00Z", 24)] }) });
+	await flush();
+	assert.equal(page.requests.length, 2);
+	assert.equal(first.signal.aborted, false);
+	page.requests[1].resolve({ ok: true, json: async () => ({ points: [point("2026-01-01T00:00:00Z", 30)] }) });
+	await flush();
+	assert.deepEqual(plain(page.chart.data.datasets[0].data), [30]);
+});
+
+test("a chart in a hidden tab waits for the tab to be shown before fetching", async () => {
+	const page = loadDashboard({ visible: false });
+	assert.equal(page.requests.length, 0);
+	page.showChart();
+	assert.equal(page.requests.length, 1);
+	page.requests[0].resolve({ ok: true, json: async () => ({ points: [point("2026-01-01T00:00:00Z", 30)] }) });
+	await flush();
+	assert.deepEqual(plain(page.chart.data.datasets[0].data), [30]);
+});
+
+test("new range requests abort obsolete work and only the latest range renders", async () => {
+	const page = loadDashboard();
+	page.choose("7d");
+	page.choose("30d");
+	assert.equal(page.requests[0].signal.aborted, true);
+	assert.equal(page.requests[1].signal.aborted, true);
+	assert.equal(page.requests[2].signal.aborted, false);
+	page.requests[2].resolve({ ok: true, json: async () => ({ points: [point("2026-01-01T00:00:00Z", 30)] }) });
+	await flush();
+	assert.deepEqual(plain(page.chart.data.datasets[0].data), [30]);
+	assert.match(page.summary.textContent, /last 30 days/);
 });

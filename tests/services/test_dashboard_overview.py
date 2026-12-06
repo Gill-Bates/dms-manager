@@ -19,6 +19,7 @@ from app.services.dashboard import (
     SERVICE_STATUS_MAX_AGE,
     TileView,
     service_status_value,
+    settle_tile,
     traffic_total,
 )
 from app.services.dashboard_overview import (
@@ -29,8 +30,9 @@ from app.services.dashboard_overview import (
     build_overview,
 )
 from app.services.metrics import Delta
+from app.services.read_state import REFRESH_LIMIT
 from app.services.readiness import ReadinessFacts, assess
-from app.services.tiles import TILES, TileState
+from app.services.tiles import HERO_IDS, TILES, TileState
 
 CHECKED_AT = "2026-11-30T12:00:00+00:00"
 OBSERVED = ReadinessFacts(
@@ -137,8 +139,11 @@ def test_a_healthy_system_has_one_green_state_no_action_and_a_verified_core():
     assert overview.action is None
     assert overview.checked_at == CHECKED_AT
     assert overview.production == "Production ready."
+    assert overview.production_ready is True
     assert overview.gaps == ()
     assert [item.id for item in overview.cards] == ["system", "mail-flow", "open-issues", "mailboxes"]
+    assert [item.id for item in overview.cards] == list(HERO_IDS)
+    assert all(item.lines for item in overview.cards)
     assert {item.quality for item in overview.cards} == {DataQuality.VERIFIED}
     assert figures(card(overview, "mail-flow"))["Last 24 h"] == "12 in, 7 out"
 
@@ -231,7 +236,7 @@ def test_all_core_checks_fresh_and_active_is_healthy_with_unobservable_and_disab
     assert system_figures(overview)["Core checks"] == "3 of 3 confirmed"
     labels = card(overview, "system").details
     assert "opendkim: Disabled in the profile" in labels
-    assert "o0: Not observable" in labels
+    assert "o0: Unknown" in labels
     assert "SMTP (25): Active" in labels
 
 
@@ -321,7 +326,7 @@ def test_a_service_status_that_could_not_be_read_has_no_core_checks_and_an_unkno
     assert overview.state is OperatingState.PARTIALLY_VERIFIED
     assert system_figures(overview)["Core checks"] is None
     assert card(overview, "system").quality is DataQuality.UNKNOWN
-    assert next(gap.text for gap in overview.gaps if gap.code == "services") == "Service status: Unreadable"
+    assert next(gap.text for gap in overview.gaps if gap.code == "services") == "Service status: Unknown"
 
 
 @pytest.mark.parametrize(
@@ -483,12 +488,24 @@ def test_an_activation_waiting_for_the_postmaster_login_is_pending_and_points_to
 
 
 def test_a_failed_check_is_never_shown_as_healthy_or_as_nothing_failed():
-    facts = replace(OBSERVED, tls_trusted=False)
+    facts = replace(OBSERVED, version_confirmed=False)
     overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
-    shown = figures(card(overview, "open-issues")).get("Failed checks")
-    assert shown == "1"
+    issues = card(overview, "open-issues")
+    assert figures(issues).get("Failed checks") == "1"
+    assert (issues.headline, issues.status) == ("1", "failed")
+    assert issues.link is not None and issues.link.href == "/ui/system/services"
     assert overview.state is OperatingState.DEGRADED
     assert "Nothing failed" not in overview.summary
+
+
+def test_open_production_items_of_a_fresh_install_are_not_counted_as_failed_issues():
+    facts = replace(OBSERVED, tls_trusted=False, dns_configured=False)
+    overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
+    issues = card(overview, "open-issues")
+    assert (issues.headline, issues.status, issues.summary) == ("0", "", "No open issues")
+    assert "Failed checks" not in figures(issues)
+    assert issues.link is None
+    assert "2 production readiness items open, not counted here" in issues.facts
 
 
 LAST_OK = "2026-11-30T11:00:00+00:00"
@@ -560,3 +577,64 @@ def test_the_production_notice_counts_and_names_the_open_readiness_items():
         tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(12, 7)
     )
     assert overview.production == "Not yet production ready: 2 checks open (TLS trust, DNS records)."
+    assert overview.production_ready is False
+
+
+def test_core_cards_carry_plain_wording_and_an_issue_total_that_never_hides_unknowns():
+    rows = [{"address": "a", "level": "critical"}]
+    tiles = tiles_of(**{"pending-changes": {"count": 1}, "drift": {"checked": False}, "quota-usage": {"rows": rows}})
+    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    issues = card(overview, "open-issues")
+    assert issues.headline == "2"
+    assert issues.facts[:2] == ("1 pending change", "0 failed checks")
+    assert "Differences not checked yet" in issues.facts
+    assert issues.status == "action_required"
+    flow = card(overview, "mail-flow")
+    assert (flow.status, flow.status_text) == (
+        "unavailable",
+        "Traffic statistics are not available from this mail server.",
+    )
+    assert card(overview, "mailboxes").summary == "1 mailbox in 1 domain"
+    unread = build_overview(partial_tiles(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    assert (card(unread, "mailboxes").status, card(unread, "mailboxes").status_text) == (
+        "unknown",
+        "Storage usage is not read.",
+    )
+
+
+def test_open_issues_never_shows_a_clean_zero_while_the_checks_are_not_read():
+    overview = build_overview(tiles_of(), None, simulated=False, times=CheckTimes(CHECKED_AT))
+    issues = card(overview, "open-issues")
+    assert "Failed checks not read" in issues.facts
+    assert issues.summary == "No issues found so far"
+    assert issues.status == "unknown"
+
+
+def test_open_issues_headline_is_unknown_while_the_drift_check_is_missing():
+    tiles = tiles_of(drift={"checked": False, "complete": False, "drift_count": 0})
+    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    assert card(overview, "open-issues").headline is None
+
+
+def test_a_missing_outbound_count_is_a_traffic_gap():
+    overview = build_overview(
+        tiles_of(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(12, None)
+    )
+    assert any(gap.code == "traffic" for gap in overview.gaps)
+
+
+def test_a_pending_quota_read_is_analyzing_and_a_settled_one_is_never_claimed_complete():
+    rows = [{"address": "a", "level": "unknown"}]
+    pending = replace(tile("quota-usage", {"rows": rows}), pending=True)
+    overview = build_overview(
+        tiles_of(**{"quota-usage": pending}), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT)
+    )
+    mailboxes = card(overview, "mailboxes")
+    assert figures(mailboxes)["Quota monitoring"] == "Analyzing"
+    assert mailboxes.status == "analyzing"
+    settled = settle_tile(pending, REFRESH_LIMIT)
+    assert not settled.pending
+    overview = build_overview(
+        tiles_of(**{"quota-usage": settled}), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT)
+    )
+    assert figures(card(overview, "mailboxes"))["Quota monitoring"] != "Analyzing"

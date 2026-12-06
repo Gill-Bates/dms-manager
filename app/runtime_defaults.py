@@ -18,16 +18,18 @@ from collections.abc import Mapping
 MANAGED_DIR_ENV = "DMS_MANAGER_DMS_MANAGED_DIR"
 CONFIG_DIR_ENV = "DMS_MANAGER_DMS_CONFIG_DIR"
 TLS_DIR_ENV = "DMS_MANAGER_DMS_TLS_DIR"
+HOST_HOSTNAME_FILE_ENV = "DMS_MANAGER_HOST_HOSTNAME_FILE"
 
 PRODUCTIVE_DEFAULTS: Mapping[str, str] = {
     "DMS_MANAGER_DMS_HOST": "mailserver",
     CONFIG_DIR_ENV: "/srv/dms-config",
     TLS_DIR_ENV: "/srv/dms-tls",
     "DMS_MANAGER_DMS_LOG_DIR": "/var/log/mail",
-    "DMS_MANAGER_SHOWQ_SOCKET": "/srv/dms-postfix-public/showq",
+    "DMS_MANAGER_SHOWQ_SOCKET": "/srv/dms-state/spool-postfix/public/showq",
     "DMS_MANAGER_QUOTA_MASTER_FILE": "/srv/manager-secrets/quota-master.json",
     "DMS_MANAGER_QUOTA_IMAP_PORT": "993",
     "DMS_MANAGER_RSPAMD_PASSWORD_FILE": "/srv/manager-secrets/rspamd-controller-password",
+    HOST_HOSTNAME_FILE_ENV: "/srv/host-hostname",
 }
 
 

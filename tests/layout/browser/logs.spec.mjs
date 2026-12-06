@@ -5,7 +5,7 @@
 
 // Keyboard operation of the Logs view: category links, search and pagination replace the view through HTMX and must
 // keep the keyboard focus on the matching control (or the result summary) and announce the new result.
-import { expect, test } from "./fixtures.mjs";
+import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, resetTheme, setTheme } from "./support.mjs";
 // The spec changes the simulated log lines; each test starts from the server baseline.
 test.use({ pristine: true });
@@ -13,6 +13,7 @@ test.use({ viewport: { width: 1280, height: 900 } });
 const LINES = 250;
 const CATEGORIES = 'nav[aria-label="Log categories"]';
 const ANNOUNCER = "#swap-announcer";
+const BROWSER_ABORT = /\((?:NS_ERROR_ABORT|net::ERR_ABORTED|NS_BINDING_ABORTED|Load request cancelled)\)$/;
 async function seedLogs(request, category) {
 	const answer = await request.post(`${CONTROL_URL}/external/logs?category=${category}&count=${LINES}`);
 	expect(answer.ok()).toBe(true);
@@ -120,6 +121,105 @@ async function settle(page, request, category, count) {
 	await expect(row(page, count - 1)).toBeVisible();
 }
 
+// Auto filter: the toolbar has no Search button; a changed select applies at once, typing after the debounce.
+const SEARCH = () => "#log-q";
+const filterRequests = (page) => {
+	const seen = [];
+	page.on("request", (item) => {
+		const url = new URL(item.url());
+		if (url.pathname === "/ui/logs" && item.headers()["hx-request"]) seen.push(url);
+	});
+	return seen;
+};
+test("the toolbar has no Search button and filters while typing, without a click", async ({ page, request }) => {
+	await openLive(page, request, "imap", 30);
+	await expect(page.getByRole("button", { name: "Search" })).toHaveCount(0);
+	const requests = filterRequests(page);
+	await page.locator(SEARCH()).pressSequentially("USER22@");
+	await expect(rows(page)).toHaveCount(1);
+	await expect(row(page, 22)).toBeVisible();
+	await expect(page).toHaveURL(/q=USER22%40/);
+	await expect(page.locator(ANNOUNCER)).toContainText("search USER22@, 1 lines");
+	await expect(page.locator(SEARCH())).toBeFocused();
+	await expect(page.locator(SEARCH())).toHaveValue("USER22@");
+	// One burst of keystrokes is one request, not one per character.
+	expect(requests.length).toBeLessThanOrEqual(2);
+	await page.locator(SEARCH()).fill("");
+	await expect(rows(page)).toHaveCount(30);
+});
+test("a text with regular expression characters is searched literally", async ({ page, request }) => {
+	await openLive(page, request, "imap", 30);
+	await page.locator(SEARCH()).fill(".*");
+	await expect(page.locator("[data-logs-empty]")).toBeVisible();
+	await page.locator(SEARCH()).fill("user2");
+	await expect(rows(page)).toHaveCount(11);
+});
+test("choosing an event type or a time range filters at once and updates the address", async ({ page, request }) => {
+	await openLive(page, request, "imap", 30);
+	await page.getByLabel("Event type").selectOption("warning");
+	await expect(rows(page)).toHaveCount(matching(30, 1));
+	await expect(page).toHaveURL(/event=warning/);
+	await page.getByLabel("Time range").selectOption("15m");
+	await expect(page.locator("[data-logs-empty]")).toBeVisible();
+	await expect(page).toHaveURL(/range=15m/);
+	await expect(page.getByLabel("Event type")).toHaveValue("warning");
+});
+test("the caret and the focus stay in the search field while the results are replaced", async ({ page, request }) => {
+	await openLive(page, request, "imap", 30);
+	const field = page.locator(SEARCH());
+	await field.fill("user2");
+	await expect(page.locator(ANNOUNCER)).toContainText("search user2, 11 lines");
+	await field.evaluate((input) => input.setSelectionRange(2, 2));
+	await page.keyboard.type("X");
+	await expect(page.locator(ANNOUNCER)).toContainText("search usXer2, 0 lines");
+	await expect(field).toBeFocused();
+	expect(await field.evaluate((input) => [input.value, input.selectionStart])).toEqual(["usXer2", 3]);
+});
+test("a newer filter request replaces a slower older one", async ({ page, request, diagnostics }) => {
+	// htmx reports the replaced request as an abort; that is the behaviour under test.
+	await openLive(page, request, "imap", 30);
+	let release = () => {};
+	const held = new Promise((resolve) => (release = resolve));
+	let first = true;
+	await page.route("**/ui/logs?*", async (route) => {
+		if (first && route.request().headers()["hx-request"]) {
+			first = false;
+			await held;
+		}
+		// The held request was aborted by the newer one, so it is already handled.
+		await route.continue().catch(() => {});
+	});
+	const older = page.waitForRequest((item) => item.url().includes("q=user1"));
+	await page.locator(SEARCH()).fill("user1");
+	const oldRequest = await older;
+	await page.locator(SEARCH()).fill("user22@");
+	await expect(rows(page)).toHaveCount(1);
+	release();
+	await page.unroute("**/ui/logs?*");
+	const problems = diagnostics.drain();
+	const expectedFailure = `request failed: GET ${oldRequest.url()}`;
+	const abort = problems.find((problem) => problem.startsWith(expectedFailure));
+	expect(abort).toBeDefined();
+	expect(abort).toMatch(BROWSER_ABORT);
+	expect(problems).toContain("console: htmx:afterRequest, [object HTMLDivElement]");
+	expect(problems).toContain("console: htmx:sendAbort, [object HTMLDivElement]");
+	expect(problems).toHaveLength(3);
+	await expect(row(page, 22)).toBeVisible();
+	await expect(rows(page)).toHaveCount(1);
+	await expect(page).toHaveURL(/q=user22%40/);
+});
+test("the live tail keeps the changed filter and shows each new event once", async ({ page, request }) => {
+	await openLive(page, request, "imap", 12);
+	const tails = tailRequests(page);
+	await page.getByLabel("Event type").selectOption("warning");
+	await expect(rows(page)).toHaveCount(matching(12, 1));
+	await expect(page.locator(STATE)).toHaveText("Live");
+	await seedEvents(request, "imap", 18);
+	await expect(row(page, 16)).toBeVisible();
+	await expect(rows(page)).toHaveCount(matching(18, 1));
+	for (const other of [12, 14, 15, 17]) await expect(row(page, other)).toHaveCount(0);
+	expect(tails.at(-1)).toContain("event=warning");
+});
 test("a new event is added at the top once, with its type shown as text", async ({ page, request }) => {
 	await openLive(page, request, "imap", 6);
 	await expect(rows(page)).toHaveCount(6);
@@ -127,9 +227,9 @@ test("a new event is added at the top once, with its type shown as text", async 
 	await expect(row(page, 8)).toBeVisible();
 	await expect(rows(page)).toHaveCount(9);
 	await expect(rows(page).first().locator("time.log-time")).toHaveAttribute("datetime", /^2026-12-02T18:00:08/);
-	await expect(row(page, 6).locator(".ui-status")).toHaveText("Success");
+	await expect(row(page, 6).locator(".ui-status")).toHaveText("Successful");
 	await expect(row(page, 7).locator(".ui-status")).toHaveText("Warning");
-	await expect(row(page, 8).locator(".ui-status")).toHaveText("Info");
+	await expect(row(page, 8).locator(".ui-status")).toHaveText("Information");
 	await expect(row(page, 7).locator(".log-title")).toHaveText("Authentication failed");
 });
 
@@ -238,8 +338,7 @@ test("Show hands the keyboard focus to the live toggle instead of dropping it", 
 	await expect(toggle).toBeFocused();
 	await expect(page.locator(STATE)).toHaveText("Live");
 });
-test("a failed tail fetch shows Update failed as text and the next success returns to Live", async ({ page, request, allow }) => {
-	allow.status(500, TAIL_PATH);
+test("a failed tail fetch shows Update failed as text and the next success returns to Live", async ({ page, request, diagnostics }) => {
 	await openLive(page, request, "smtp", 12);
 	await settle(page, request, "smtp", 13);
 	await page.route(`**${TAIL_PATH}**`, (route) => route.fulfill({ status: 500, body: "" }));
@@ -250,9 +349,11 @@ test("a failed tail fetch shows Update failed as text and the next success retur
 	await seedEvents(request, "smtp", 15);
 	await expect(page.locator(STATE)).toHaveText("Live");
 	await expect(rows(page)).toHaveCount(15);
+	const problems = diagnostics.drain();
+	expect(problems).toContainEqual(expect.stringMatching(/^http 500: GET \S+\/ui\/logs\/tail\?/));
+	expect(problems.every((problem) => /^http 500: GET \S+\/ui\/logs\/tail\?/.test(problem))).toBe(true);
 });
-test("a lost stream shows Reconnecting, requests nothing meanwhile and catches up without duplicates", async ({ page, request, allow, diagnostics }) => {
-	allow.requestFailure("/ui/events");
+test("a lost stream shows Reconnecting, requests nothing meanwhile and catches up without duplicates", async ({ page, request, diagnostics, allow, browserName }) => {
 	const tails = tailRequests(page);
 	await openLive(page, request, "smtp", 21);
 	await settle(page, request, "smtp", 22);
@@ -260,8 +361,9 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	let attempts = 0;
 	await page.route("**/ui/events", (route) => {
 		attempts += 1;
-		return route.abort();
+		return route.fulfill({ status: 503, body: "unavailable" });
 	});
+	const refusedStream = browserName === "firefox" ? allow.console(REFUSED_STREAM_CONSOLE, "/ui/events") : null;
 	// A persisted pagehide closes the stream as a cache entry does; the lines below arrive while no stream is open.
 	await transition(page, "pagehide", true);
 	await seedEvents(request, "smtp", 25);
@@ -272,11 +374,17 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	await expect(rows(page)).toHaveCount(22);
 	await page.unroute("**/ui/events");
 	await expect(page.locator(STATE)).toHaveText("Live");
+	refusedStream?.end();
 	await expect(row(page, 24)).toBeVisible();
 	await expect(rows(page)).toHaveCount(25);
 	for (const added of [22, 23, 24]) await expect(row(page, added)).toHaveCount(1);
-	// The refused stream is the provoked fault: Firefox also logs it to the console, and nothing else may be reported.
-	for (const problem of diagnostics.drain()) expect(problem).toMatch(/\/ui\/events/);
+	const problems = diagnostics.drain();
+	const eventUrl = new URL("/ui/events", page.url()).href;
+	const abort = problems.find((problem) => problem.startsWith(`request failed: GET ${eventUrl} `));
+	if (abort) expect(abort).toMatch(BROWSER_ABORT);
+	const responses = problems.filter((problem) => /^http 503: GET \S+\/ui\/events$/.test(problem));
+	expect(responses.length).toBeGreaterThanOrEqual(2);
+	expect(problems).toHaveLength(responses.length + Number(Boolean(abort)));
 });
 
 test("a connected page sends no request of its own while timers run", async ({ page, request }) => {

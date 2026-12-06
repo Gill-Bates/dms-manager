@@ -18,6 +18,7 @@ from app.adapters.capability_matrix import (
     function_support,
     load_matrix,
 )
+from app.adapters.contract import OPERATIONS
 from app.schemas.capabilities import Capability
 
 MATRIX = load_matrix()
@@ -72,6 +73,13 @@ def test_proven_functions_are_restricted_while_restrictions_or_unverified_parts_
     assert result.functions[Capability.SERVICE_STATUS] is FunctionSupport.RESTRICTED
 
 
+def test_every_proven_function_names_its_scope_and_gate_operations() -> None:
+    for entry in MATRIX.functions:
+        if entry.evidence is Evidence.PROVEN:
+            assert entry.scope, entry.id
+            assert entry.gate_operations, entry.id
+
+
 def test_a_proven_function_is_unverified_for_a_version_it_was_not_tested_with() -> None:
     entry = next(e for e in MATRIX.functions if e.id is Capability.SERVICE_STATUS)
     assert function_support(entry, "17.0.1") is FunctionSupport.UNVERIFIED
@@ -86,3 +94,13 @@ def test_spam_statistics_does_not_claim_a_read_only_credential() -> None:
 
 def test_every_capability_has_exactly_one_entry() -> None:
     assert sorted(e.id for e in MATRIX.functions) == sorted(Capability)
+
+
+def test_start_settings_name_exactly_the_contract_operations_and_are_proven_only_for_the_gated_version() -> None:
+    entry = next(e for e in MATRIX.functions if e.id is Capability.START_SETTINGS)
+    contract = {op.name for op in OPERATIONS if Capability.START_SETTINGS in op.capabilities}
+    assert set(entry.operations) == contract
+    assert entry.evidence is Evidence.PROVEN
+    assert entry.tested_versions == ["17.0.0"]
+    assert evaluate(MATRIX, "17.0.0").functions[Capability.START_SETTINGS] is FunctionSupport.RESTRICTED
+    assert evaluate(MATRIX, "17.1.0").functions[Capability.START_SETTINGS] is FunctionSupport.UNVERIFIED

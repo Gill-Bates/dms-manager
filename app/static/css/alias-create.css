@@ -1,0 +1,8 @@
+/* Unlayered like mailbox-create.css; the address row is reused from there. */
+.alias-source [hidden] {
+  display: none;
+}
+
+.alias-source[data-alias-type="catch_all"] .mailbox-address {
+  grid-template-columns: minmax(0, 1fr);
+}

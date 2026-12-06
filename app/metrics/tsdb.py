@@ -35,6 +35,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from app.metrics.retention import MIN_AGGREGATE_DAYS, MIN_RAW_DAYS
+
 logger = logging.getLogger(__name__)
 TIER_RAW = "raw"
 TIER_HOUR = "1h"
@@ -44,6 +46,7 @@ _REJECTED = ".rejected-late"
 _STAGE = ".replace-stage"
 _PREV = ".replace-prev"
 _MOVED = ".moved"
+_RECLAIM = ".reclaim-"
 TIERS = (TIER_RAW, TIER_HOUR, TIER_DAY)
 # Metric name to file stem; the stem is fixed here and never built from the name.
 SERIES_STEMS: Mapping[str, str] = {
@@ -51,6 +54,12 @@ SERIES_STEMS: Mapping[str, str] = {
     "mail.outbound": "mail-outbound",
     "spam.scanned": "spam-scanned",
     "spam.rejected_or_junk": "spam-rejected-or-junk",
+    "spam.action.reject": "spam-action-reject",
+    "spam.action.soft_reject": "spam-action-soft-reject",
+    "spam.action.rewrite_subject": "spam-action-rewrite-subject",
+    "spam.action.add_header": "spam-action-add-header",
+    "spam.action.greylist": "spam-action-greylist",
+    "spam.action.no_action": "spam-action-no-action",
 }
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_LINE_BYTES = 512
@@ -58,9 +67,6 @@ MAX_VALUE = 2**53
 MAX_REASON = 32
 RAW_RETENTION = timedelta(days=30)
 AGGREGATE_RETENTION = timedelta(days=366)
-# The 30 d range reads the raw tier and the 1 y range the daily tier, so neither may be kept shorter.
-MIN_RAW_DAYS = 30
-MIN_AGGREGATE_DAYS = 366
 _SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 SOURCE_MIXED = "mixed"
 _FINGERPRINT_MOD = 2**53 - 1
@@ -114,12 +120,17 @@ def is_store_file_name(name: str) -> bool:
 
 def _verify_series_file(path: Path) -> None:
     """Raise ValueError unless ``path`` decodes completely and every line is a valid point (strict, unlike reads)."""
-    opener = gzip.open if path.suffix == ".gz" else open
+    archive = path.suffix == ".gz"
+    opener = gzip.open if archive else open
     try:
         with opener(path, "rt", encoding="utf-8", errors="strict") as handle:
             for number, line in enumerate(handle, start=1):
                 if decode(line) is None:
                     message = f"the restore source file {path.name} holds an invalid point in line {number}"
+                    raise ValueError(message)
+                # An active file is appended to, so an unterminated last line would merge with the next point.
+                if not archive and not line.endswith("\n"):
+                    message = f"the restore source file {path.name} ends without a line terminator in line {number}"
                     raise ValueError(message)
     except (OSError, EOFError, UnicodeDecodeError) as exc:
         message = f"the restore source file {path.name} cannot be decoded"
@@ -242,11 +253,13 @@ class MetricStore:
         self._aggregate_retention = timedelta(days=aggregate_days)
 
     def recover(self) -> int:
-        """Remove temporary files an interrupted rotation, rewrite or snapshot left; repeatable at any time.
-        Data files are only ever replaced atomically, so a leftover temporary file never holds the only copy.
+        """Settle an interrupted restore and prune, then remove temporary files; repeatable at any time.
+        Rotation and rewrite replace data files atomically, so their leftover temporary files never hold the only
+        copy; an interrupted restore keeps the previous files in ``.replace-prev`` until it is finished or undone.
         """
         with self.exclusive():
             self._settle_replace()
+            self._settle_reclaim()
             leftovers = [p for p in self._dir.glob(".*") if p.name.endswith((".part", ".new"))]
             for path in leftovers:
                 path.unlink(missing_ok=True)
@@ -263,6 +276,7 @@ class MetricStore:
         stage, prev = self._dir / _STAGE, self._dir / _PREV
         with self.exclusive():
             self._settle_replace()
+            self._settle_reclaim()
             names = sorted(p.name for p in source.iterdir())
             if not all(is_store_file_name(name) and _regular(source / name) for name in names):
                 message = "the restore source holds a file outside the store layout"
@@ -378,6 +392,7 @@ class MetricStore:
             size += len(line)
         with self.exclusive():
             path = self._active(metric, tier)
+            self._repair_tail(path)
             for chunk in chunks:
                 flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
                 with os.fdopen(os.open(path, flags, 0o600), "a", encoding="utf-8") as fh:
@@ -386,6 +401,33 @@ class MetricStore:
                     os.fsync(fh.fileno())
                 if path.stat().st_size > self._max:
                     self._rotate(metric, tier)
+
+    @staticmethod
+    def _repair_tail(path: Path) -> None:
+        """Terminate a valid unterminated last line, or cut an undecodable rest that a crashed append left.
+        The cut rest was already unreadable; without either step the next append would merge with it.
+        """
+        try:
+            size = path.stat().st_size
+        except FileNotFoundError:
+            return
+        if size == 0:
+            return
+        with path.open("r+b") as handle:
+            handle.seek(size - 1)
+            if handle.read(1) == b"\n":
+                return
+            handle.seek(0)
+            data = handle.read()
+            keep = data.rfind(b"\n") + 1
+            if decode(data[keep:].decode("utf-8", errors="replace")) is not None:
+                handle.seek(size)
+                handle.write(b"\n")
+            else:
+                handle.truncate(keep)
+                logger.warning("cut %d undecodable byte(s) at the end of %s", size - keep, path.name)
+            handle.flush()
+            os.fsync(handle.fileno())
 
     def _rotate(self, metric: str, tier: str) -> None:
         """Compress the active file to a new archive and start an empty one; a crash in between only duplicates.
@@ -430,10 +472,19 @@ class MetricStore:
         partial.replace(target)
         self._fsync_path(self._dir)
 
-    def _rewrite(self, metric: str, tier: str, keep: Sequence[Point]) -> None:
+    def _rewrite(self, metric: str, tier: str, keep: Sequence[Point], reclaim: Sequence[Path] = ()) -> None:
+        """Publish ``keep`` as the active file; ``reclaim`` names archives it supersedes.
+        A durable reclaim record is written between the finished temporary file and its publish, so recover() can
+        tell a published rewrite (temporary file gone: remove the archives) from an unpublished one (drop the record).
+        """
         path = self._active(metric, tier)
         partial = self._dir / f".{path.name}.new"
         partial.write_text("".join(encode(p) for p in keep), encoding="utf-8")
+        if reclaim:
+            record = self._dir / f"{_RECLAIM}{path.name}"
+            record_part = self._dir / f"{record.name}.part"
+            record_part.write_text(json.dumps([archive.name for archive in reclaim]), encoding="utf-8")
+            self._publish(record_part, record)
         self._publish(partial, path)
 
     @staticmethod
@@ -669,9 +720,34 @@ class MetricStore:
 
     def _replace_series(self, metric: str, tier: str, keep: Sequence[Point]) -> None:
         old_archives = self._archives(metric, tier)
-        self._rewrite(metric, tier, keep)
-        for archive in old_archives:
-            archive.unlink(missing_ok=True)
+        self._rewrite(metric, tier, keep, old_archives)
+        self._finish_reclaim(self._dir / f"{_RECLAIM}{self._active(metric, tier).name}")
+
+    def _finish_reclaim(self, record: Path) -> None:
+        """Remove the archives ``record`` lists, then the record; the caller holds the store lock."""
+        try:
+            names = json.loads(record.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except ValueError:
+            names = []
+        stem = record.name.removeprefix(_RECLAIM).removesuffix(".jsonl")
+        for name in names if isinstance(names, list) else []:
+            # Only an archive of the record's own series is removed, whatever the record holds.
+            match = _ARCHIVE.match(name) if isinstance(name, str) else None
+            if match and f"{match['stem']}.{match['tier']}" == stem:
+                (self._dir / name).unlink(missing_ok=True)
+        self._fsync_path(self._dir)
+        record.unlink()
+        self._fsync_path(self._dir)
+
+    def _settle_reclaim(self) -> None:
+        """Finish a prune whose rewrite was published, or drop the record of one that was not."""
+        for record in self._dir.glob(f"{_RECLAIM}*.jsonl"):
+            if (self._dir / f".{record.name.removeprefix(_RECLAIM)}.new").exists():
+                record.unlink()
+            else:
+                self._finish_reclaim(record)
 
     def run_maintenance(self, now: datetime, interval: timedelta) -> int:
         """Aggregate first, then prune; returns the number of removed points."""

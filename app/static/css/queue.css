@@ -1,12 +1,4 @@
-/* Mail queue monitoring: layout of the figures; state is told by words and badges, never by card colour. */
-.queue-figures {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
-  gap: var(--grid-gap);
-  margin: var(--space-4) 0;
-}
-
-
+/* Mail queue monitoring: figures use the dashboard hero card grid (overview-cards); state is told by words and badges, never by card colour. */
 .queue-badge {
   margin: var(--space-3) 0;
 }

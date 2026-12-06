@@ -118,7 +118,7 @@ class FakeNode {
 	}
 }
 
-function hydrate(respond) {
+function hydrate(respond, extra = {}) {
 	const page = new FakeNode("main");
 	const listeners = {};
 	const requests = [];
@@ -136,6 +136,7 @@ function hydrate(respond) {
 		document,
 		Node: { ELEMENT_NODE: 1 },
 		MutationObserver: class { observe() {} },
+		...extra,
 		fetch: async (url, options) => {
 			const { ips } = JSON.parse(options.body);
 			requests.push(ips);
@@ -223,4 +224,37 @@ test("failures, cache re-renders, repeated scans and replaced rows never repeat 
 	assert.equal(requests2.length, 1, "a resolved local IP is served from the cache");
 	assert.equal(occurrences(swapped.textContent, "203.0.113.7"), 1);
 	assert.match(swapped.textContent, /Local or non-public IP/);
+});
+
+test("a pending lookup shows a neutral state and resolves by itself once the databases are ready", async () => {
+	let ready = false;
+	let clock = 0;
+	const timers = [];
+	const { page, listeners, requests } = hydrate(async (ips) => ({
+		ok: true,
+		json: async () => ({
+			data: Object.fromEntries(ips.map((ip) => [ip, ready
+				? { country: "fr", asn: 51167, provider: "Contabo GmbH", global: true, pending: false }
+				: { country: null, asn: null, provider: null, global: true, pending: true }])),
+		}),
+	}), { Date: { now: () => clock }, setTimeout: (callback, delay) => timers.push({ callback, delay }) });
+	const row = cell(page, "2a02:c207:3018:6304:d0c0::200", "metadata");
+	listeners["dms-live-sync"]();
+	await settle();
+	assert.match(row.textContent, /Looking up location/);
+	assert.doesNotMatch(row.textContent, /unknown/);
+	assert.equal(timers.length, 1);
+
+	listeners["dms-live-sync"]();
+	await settle();
+	assert.equal(requests.length, 1, "a live event inside the backoff does not repeat the lookup");
+
+	ready = true;
+	clock += timers[0].delay;
+	timers[0].callback();
+	await settle();
+	assert.match(row.textContent, /AS51167 · Contabo GmbH/);
+	assert.doesNotMatch(row.textContent, /Looking up/);
+	assert.equal(requests.length, 2);
+	assert.equal(timers.length, 1, "a resolved answer arms no further timer");
 });

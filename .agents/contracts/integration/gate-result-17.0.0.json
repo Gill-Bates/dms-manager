@@ -953,5 +953,70 @@
   "run_notes": [
     "M2b nosymfollow host mount; RENAME_EXCHANGE CAS; 2026-11-28",
     "S6b 2026-11-28: Operation 7 mit GATE_ENABLE_RSPAMD=1 erneut ausgeführt (erfolgreich); log-access um die Fälle after-restart und after-rotation erweitert (ein Lauf, beide Fälle nacheinander): mail.log ist nach Neustart und Rotation root:root 0640 und für den Manager nicht lesbar. Die übrigen Operationen wurden nicht neu bewertet; der Verdikt-Block gilt unverändert aus dem früheren Lauf."
-  ]
+  ],
+  "start_settings": {
+    "schema_version": 1,
+    "dms_version": "17.0.0",
+    "image": "ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2",
+    "manager_image": "dms-corr-overlay:1",
+    "evidence_class": "real DMS 17.0.0 (release image digest in image); manager source overlaid on docker.cirrio.de/dms-manager:latest, not the release image",
+    "finished_at": "2026-12-04T20:14:39+00:00",
+    "checks": [
+      {
+        "id": "SS-01",
+        "status": "passed",
+        "detail": "started; one missing-file warning per pointer; EHLO 587 SIZE 10240000 (DMS default)"
+      },
+      {
+        "id": "SS-02",
+        "status": "passed",
+        "detail": "observation port 25; port 25: 1 SIZE line(s) [250-SIZE 52428800]; port 587: 1 SIZE line(s) [250-SIZE 52428800]; LONG_BIT 64, x86_64"
+      },
+      {
+        "id": "SS-03",
+        "status": "passed",
+        "detail": "after restart: SIZE 10240000, value file 52428800, adoption recreate_pending, operator step shown"
+      },
+      {
+        "id": "SS-04",
+        "status": "passed",
+        "detail": "after recreate: SIZE 52428800, adoption effective, recreate_evidence None, no recreation reported by the manager"
+      },
+      {
+        "id": "SS-05",
+        "status": "passed",
+        "detail": "after reset and recreate: value file absent, value_source never_set, SIZE 10240000, adoption effective"
+      },
+      {
+        "id": "SS-06",
+        "status": "passed",
+        "detail": "spam.greylisting.enabled: written known:True, adoption applied_unverified, note [adoption not confirmed]; spam.learning.auto.enabled: written known:True, adoption applied_unverified, note [adoption not confirmed]; "
+      },
+      {
+        "id": "SS-07",
+        "status": "passed",
+        "detail": "pointer set changed with an unchanged manager: mail server recreated, started with the existing value file (SIZE 52428800) and a warning for the new pointer without a file"
+      },
+      {
+        "id": "SS-08",
+        "status": "passed",
+        "detail": "own entry wins, default quota applies to the mailbox without one, running state not observable; registry description matches; mailbox without own entry postmaster@gate-check.org: limit 106496 kB; mailbox with own entry second@gate-check.org: limit 20480 kB; mail.mailbox_size_limit adoption applied_unverified, running not_observable:None"
+      },
+      {
+        "id": "SS-09",
+        "status": "passed",
+        "detail": "started; all three effective size limits are 0; EHLO 587 advertises SIZE without a limit"
+      },
+      {
+        "id": "SS-10",
+        "status": "passed",
+        "detail": "6 coupled batches, 2162 stable samples, no invalid pair seen [10240000/20480000 x1864|10240000/104857600 x2|52428800/104857600 x296]; DMS reads 10240000/20480000 (sampling, not exhaustive)"
+      },
+      {
+        "id": "SS-16",
+        "status": "passed",
+        "detail": "services.clamav.enabled=true: start value 1, written known:True, adoption applied_unverified, supervisor clamav RUNNING, processes 1; services.postgrey.enabled=true: start value 1, written known:True, adoption applied_unverified, supervisor postgrey RUNNING, processes 1; postgrey policy service in the Postfix restrictions: 1, rspamd RUNNING; services.fail2ban.enabled refused: error=ApiError: POST /change-sets/22/changes answered 422: {\"code\":\"unsupported_setting\",\"message\":\"services.fail2ban.enabled: Compose does not grant the container right this service needs (decision E3).\",\"correlation_id\":\"019c6e8b54b347d2bff9e9d145edf2a8\"};"
+      }
+    ]
+  }
 }

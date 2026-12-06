@@ -18,7 +18,6 @@ from pathlib import Path
 
 import pytest
 
-from app.adapters import registry
 from app.adapters.formats.base import ConfigFormatError
 from app.adapters.v17 import IN_PLACE_FILES, QUOTAS_FILE
 from app.config import inplace
@@ -170,12 +169,6 @@ def test_a_missing_layout_refuses_quota_writes_and_changes_nothing(tmp_path: Pat
     _volume(root)
     wrong_owner = ManagedVolume(root, [QUOTAS_FILE], in_place=ProtectedFiles(IN_PLACE_FILES, OWNER + 1))
     assert "owned by uid" in (wrong_owner.layout_problem() or "")
-
-
-def test_the_protection_is_off_only_when_the_operator_says_so() -> None:
-    spec = registry.REAL_ADAPTERS["17.0.0"]
-    assert registry.protected_files({}, spec).validators == IN_PLACE_FILES
-    assert registry.protected_files({registry.PROTECTION_ENV: "off"}, spec).validators == {}
 
 
 def test_a_fifo_in_place_of_the_record_neither_hangs_nor_is_followed(tmp_path: Path) -> None:

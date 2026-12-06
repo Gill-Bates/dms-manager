@@ -1,0 +1,51 @@
+{% import "components/ui.html" as ui %}
+<div id="view-body" class="view-body mailbox-new" hx-history="false">
+  {{ ui.notice(notice) }}
+  {{ ui.page_heading("Create alias", "The creation is staged and takes effect only after review and apply.") }}
+  {% if not access.stage %}
+    {{ ui.unsupported("Alias creation", "You do not have permission to perform this action.", "unavailable") }}
+  {% elif domain_problem %}
+    {{ ui.unsupported("Domain list", domain_problem, "unavailable") }}
+  {% elif not domains %}
+    <p>No managed domain is available. See <a href="/ui/domains">Domains</a>.</p>
+  {% else %}
+  <form class="form-panel alias-form" id="alias-create" aria-label="Create alias"
+        hx-post="/ui/aliases/set" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+    {{ ui.tabs("alias-create-tabs", "Alias details", [("alias-address", "Address", "alternate_email"), ("alias-recipients", "Recipients", "group")]) }}
+    <div class="tab-content ui-tab-content">
+    {% call ui.tab_panel("alias-address", active=True) %}
+    {{ ui.select_field("Type", "kind", [("address", "Address / forwarding"), ("catch_all", "Catch-all"), ("regex", "Regular expression")], id_prefix="alias") }}
+    <div class="alias-source" data-alias-source data-alias-type="address">
+      <fieldset class="mailbox-email" data-alias-address>
+        <legend>Source <span aria-hidden="true">*</span></legend>
+        <div class="mailbox-address">
+          <label class="u-visually-hidden" for="alias-local-part" data-alias-local>Part before the @ (required)</label>
+          <input class="ui-input" id="alias-local-part" name="local_part" data-alias-local required pattern="[^@\s]+" title="Only the part before the @" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="next">
+          <span aria-hidden="true" data-alias-local>@</span>
+          <div class="mailbox-domain" data-combobox>
+            <label class="u-visually-hidden" for="alias-domain">Domain (required)</label>
+            <select class="ui-select" id="alias-domain" name="domain" required>
+              <option value="">Select an Option</option>
+              {% for domain in domains %}<option value="{{ domain|e }}">{{ domain|e }}</option>{% endfor %}
+            </select>
+          </div>
+        </div>
+      </fieldset>
+      <div data-alias-regex hidden>
+        {{ ui.field("Source", "source", required=True, id_prefix="alias", hint="An address, @domain.example for catch-all, or a regular expression.", autocomplete="off", autocapitalize="none", spellcheck="false", disabled=True) }}
+      </div>
+    </div>
+    {% endcall %}
+    {% call ui.tab_panel("alias-recipients") %}
+    {{ ui.textarea_field("Recipients", "targets", id_prefix="alias", hint="One or more addresses separated by spaces, commas or line breaks.", required=True) }}
+    {% endcall %}
+    </div>
+    <hr>
+    <div class="button-row">
+      {{ ui.stage_button(name="after", value="list") }}
+      {{ ui.button("Stage changes & New", kind="primary", type="submit", icon="layers", name="after", value="new") }}
+    </div>
+  </form>
+  {% endif %}
+  <p>{{ ui.link_button("Back to the list", "/ui/aliases", kind="ghost") }}</p>
+</div>

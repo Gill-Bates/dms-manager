@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Contract of the version consistency gate: pyproject.toml, uv.lock and the Compose image tags."""
+"""Contract of the version consistency gate: pyproject.toml and uv.lock agree; the Compose image tag is free."""
 
 from pathlib import Path
 
@@ -34,40 +34,35 @@ def test_matching_project_is_clean(tmp_path: Path) -> None:
     assert gate.problems(tmp_path) == []
 
 
-def test_stale_lockfile_and_stale_image_tag_are_both_reported(tmp_path: Path) -> None:
-    _project(tmp_path, lock="0.1.0", tag="0.1.0")
+def test_a_stale_lockfile_is_reported_and_the_image_tag_is_not_compared(tmp_path: Path) -> None:
+    _project(tmp_path, lock="0.1.0", tag="latest")
     found = gate.problems(tmp_path)
-    assert [line.split(" uses ")[0].split(" records ")[0] for line in found] == ["uv.lock", "docker/docker-compose.yml"]
-    assert "records demo 0.1.0" in found[0]
+    assert len(found) == 1
+    assert found[0].startswith("uv.lock records demo 0.1.0")
 
 
-def test_quoted_and_commented_image_tags_are_compared(tmp_path: Path) -> None:
+def test_quoted_and_commented_image_lines_are_recognised(tmp_path: Path) -> None:
     _project(tmp_path, lock="0.2.0", tag="0.2.0")
     compose = tmp_path / "docker" / "docker-compose.yml"
     compose.write_text(
-        "services:\n  a:\n    image: \"dms-manager:0.1.0\"  # old\n  b:\n    image: 'dms-manager:0.2.0'\n"
+        "services:\n  a:\n    image: \"dms-manager:0.1.0\"  # old\n  b:\n    image: 'dms-manager:latest'\n"
     )
-    assert gate.problems(tmp_path) == ["docker/docker-compose.yml uses image tag 0.1.0, pyproject.toml declares 0.2.0"]
+    assert gate.problems(tmp_path) == []
 
 
 def test_a_release_compose_without_manager_image_is_reported(tmp_path: Path) -> None:
     _project(tmp_path, lock="0.2.0", tag="0.2.0")
     (tmp_path / "docker" / "docker-compose.yml").write_text("services:\n  a:\n    image: other:1\n")
-    assert "names no dms-manager image tag" in gate.problems(tmp_path)[0]
+    assert "names no dms-manager image" in gate.problems(tmp_path)[0]
 
 
-def test_an_anchored_registry_image_is_compared_and_both_services_must_use_it(tmp_path: Path) -> None:
+def test_an_anchored_registry_image_must_be_used_by_both_services(tmp_path: Path) -> None:
     _project(tmp_path, lock="0.2.0", tag="0.2.0")
     compose = tmp_path / "docker" / "docker-compose.yml"
-    anchor = "x-manager-image: &manager-image registry.example.org:5000/dms-manager:{tag}\n"
-    services = "services:\n  a:\n    image: *manager-image\n  b:\n    image: *manager-image\n"
-    compose.write_text(anchor.format(tag="0.2.0") + services)
+    anchor = "x-manager-image: &manager-image registry.example.org:5000/dms-manager:latest\n"
+    compose.write_text(anchor + "services:\n  a:\n    image: *manager-image\n  b:\n    image: *manager-image\n")
     assert gate.problems(tmp_path) == []
-    compose.write_text(anchor.format(tag="0.1.0") + services)
-    assert gate.problems(tmp_path) == ["docker/docker-compose.yml uses image tag 0.1.0, pyproject.toml declares 0.2.0"]
-    compose.write_text(
-        anchor.format(tag="0.2.0") + "services:\n  a:\n    image: *manager-image\n  b:\n    image: other:1\n"
-    )
+    compose.write_text(anchor + "services:\n  a:\n    image: *manager-image\n  b:\n    image: other:1\n")
     assert "both manager services" in gate.problems(tmp_path)[0]
 
 

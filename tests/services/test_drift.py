@@ -17,13 +17,23 @@ from typing import Any
 
 import pytest
 
-from app.adapters.contract import OPERATIONS
+from app.adapters.contract import OPERATIONS, VersionResult
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
 from app.apply.model import ApplyConfirmation, ApplyError
 from app.auth.roles import Role
 from app.db.sqlite.repositories import MetricSample, MetricSampleRepository
 from app.schemas.domain import AliasKind
-from app.services.drift import CAUSE_UNMANAGED, DriftDependencies, DriftError, DriftOptions, DriftService
+from app.services import drift as drift_module
+from app.services.drift import (
+    CAUSE_UNMANAGED,
+    DEFAULT_POLL_EVERY,
+    MAX_UNLOCKED_RETRIES,
+    DriftDependencies,
+    DriftError,
+    DriftOptions,
+    DriftService,
+)
 from app.services.onboarding_activation import MONITOR_ACTOR
 from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
 from app.services.staging import StagingError
@@ -36,6 +46,7 @@ GREYLISTING = "spam.greylisting.enabled"
 EXTERNAL_QUOTA = 321
 INTERVAL_ROUND = 2  # the round in which the interval has passed
 RESTART_ROUND = 3  # the round that reports a restart and ends the loop
+RETRY_ROUNDS = 2  # the failed start check and its retry
 CONFIGURATION_OPERATIONS = {op.name for op in OPERATIONS if op.classification.value == "configuration"}
 
 
@@ -109,6 +120,7 @@ def test_the_initial_takeover_creates_a_bootstrap_snapshot_without_touching_dms(
     assert world.drift.is_initialized()
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_values_that_cannot_be_observed_stay_marked_unknown_in_the_baseline(world: World) -> None:
     world.initialize()
 
@@ -307,6 +319,30 @@ def test_an_external_change_creates_configuration_drift_with_desired_actual_time
     assert len(initialized.snapshots()) == 1
 
 
+def test_a_start_value_is_compared_through_the_written_channel_and_a_missing_file_is_a_known_absence() -> None:
+    prepared = build_world()
+    variable = START_VARIABLE_BY_KEY[GREYLISTING]
+    prepared.adapter.state.start_values[variable.name] = variable.render(True)
+    prepared.initialize()
+    assert checked(prepared, "start").has_drift is False
+
+    del prepared.adapter.state.start_values[variable.name]
+    report = checked(prepared, "view")
+
+    assert (drift_of(report)[GREYLISTING].desired, drift_of(report)[GREYLISTING].actual) == (True, None)
+    assert GREYLISTING not in report.unknown
+
+
+def test_a_start_value_that_was_never_set_is_neither_drift_nor_unknown_nor_part_of_the_baseline(
+    initialized: World,
+) -> None:
+    report = checked(initialized, "start")
+
+    assert GREYLISTING not in drift_of(report)
+    assert GREYLISTING not in report.unknown
+    assert GREYLISTING not in json.loads(initialized.snapshots()[0]["payload"])["values"]
+
+
 def test_a_mailbox_created_outside_the_management_is_an_addition(initialized: World) -> None:
     initialized.adapter.state.mailboxes["eve@example.org"] = {"password_hash": "$6$x$y", "quota_bytes": None}
 
@@ -408,6 +444,60 @@ def test_adopt_is_refused_while_an_apply_is_running(initialized: World) -> None:
         initialized.drift.adopt_actual_state(ADMIN, preview.digest)
 
     assert caught.value.code == "apply_running"
+
+
+def _start_running_apply(world: World) -> None:
+    world.database.execute(
+        "INSERT INTO change_sets (creator, created_at, updated_at, base_revision, status) "
+        "VALUES ('admin', 'x', 'x', 1, 'applying')"
+    )
+    world.database.execute(
+        "INSERT INTO apply_runs (instance, change_set_id, kind, plan_id, confirmer, state, started_at) "
+        "VALUES ('default', 1, 'apply', 'p', 'admin', 'running', 'x')"
+    )
+
+
+def _assert_keep_refused_without_decision(world: World, code: str) -> None:
+    assert world.database.query_all("SELECT * FROM drift_decisions") == []
+    results = world.database.query_all("SELECT result FROM audit_log WHERE action = 'drift.keep'")
+    assert [row["result"] for row in results] == [f"rejected: {code}"]
+
+
+def test_keep_drift_is_refused_while_an_apply_is_running_before_dms_is_read(initialized: World) -> None:
+    initialized.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = EXTERNAL_QUOTA
+    _start_running_apply(initialized)
+
+    with pytest.raises(DriftError) as caught:
+        initialized.drift.keep_drift(ADMIN, QUOTA_ANNA, "hosting team")
+
+    assert caught.value.code == "apply_running"
+    _assert_keep_refused_without_decision(initialized, "apply_running")
+
+
+def test_keep_drift_is_refused_when_an_apply_starts_during_the_dms_read() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = EXTERNAL_QUOTA
+    adapter.gate = "list-mailboxes"
+    outcome: dict[str, str] = {}
+
+    def keep() -> None:
+        try:
+            prepared.drift.keep_drift(ADMIN, QUOTA_ANNA, "hosting team")
+        except DriftError as error:
+            outcome["code"] = error.code
+
+    thread = threading.Thread(target=keep, daemon=True)
+    thread.start()
+    assert adapter.entered.wait(10)
+    _start_running_apply(prepared)
+    adapter.release.set()
+    thread.join(10)
+
+    assert not thread.is_alive()
+    assert outcome == {"code": "apply_running"}
+    _assert_keep_refused_without_decision(prepared, "apply_running")
 
 
 def test_keep_drift_stores_reason_and_actor_and_keeps_showing_the_deviation(initialized: World) -> None:
@@ -633,6 +723,63 @@ def test_keep_drift_waits_for_a_running_check_without_holding_the_database() -> 
     assert not keep.is_alive()
 
 
+def test_a_blocked_dms_read_of_keep_drift_does_not_hold_the_write_transaction() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = EXTERNAL_QUOTA
+    adapter.gate = "list-mailboxes"
+    keep = threading.Thread(target=lambda: prepared.drift.keep_drift(ADMIN, QUOTA_ANNA, "hosting team"), daemon=True)
+
+    def write() -> None:
+        with prepared.database.transaction():
+            pass
+
+    probe = threading.Thread(target=write, daemon=True)
+    keep.start()
+    assert adapter.entered.wait(10)
+    probe.start()
+    probe.join(2)
+    write_completed = not probe.is_alive()
+    adapter.release.set()
+    keep.join(10)
+
+    assert write_completed, "a blocked DMS read keeps the write transaction open"
+    assert not keep.is_alive()
+
+
+def test_an_apply_that_ran_during_the_dms_read_makes_adopt_refuse_with_state_changed() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    digest = prepared.drift.preview_baseline(ADMIN).digest
+    adapter.gate = "list-mailboxes"
+    outcome: dict[str, str] = {}
+
+    def adopt() -> None:
+        try:
+            prepared.drift.adopt_actual_state(ADMIN, digest)
+        except DriftError as error:
+            outcome["code"] = error.code
+
+    thread = threading.Thread(target=adopt, daemon=True)
+    thread.start()
+    assert adapter.entered.wait(10)
+    change_set_id = prepared.database.execute(
+        "INSERT INTO change_sets (creator, created_at, updated_at, base_revision, status) "
+        "VALUES ('admin', 'x', 'x', NULL, 'failed')"
+    ).lastrowid
+    prepared.database.execute(
+        "INSERT INTO apply_runs (instance, change_set_id, kind, plan_id, confirmer, state, started_at, finished_at) "
+        "VALUES ('default', ?, 'apply', 'p', 'admin', 'finished', 'x', 'x')",
+        (change_set_id,),
+    )
+    adapter.release.set()
+    thread.join(10)
+
+    assert outcome == {"code": "state_changed"}
+
+
 def test_an_apply_through_the_engine_refuses_when_nothing_is_initialized_even_with_a_forged_confirmation(
     world: World,
 ) -> None:
@@ -715,6 +862,62 @@ def test_a_failing_round_is_logged_and_the_loop_continues(initialized: World, ca
         asyncio.run(scenario())
     assert "drift check round failed" in caplog.text
     assert recorded_triggers(initialized) == ["start", "restart_or_version_change"]
+
+
+def test_an_incomplete_check_is_retried_with_a_short_backoff_until_it_is_complete() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.fail.add("list-mailboxes")
+    adapter.version = VersionResult(version=None, confirmed=False)
+    waits = []
+    for _ in range(8):
+        assert prepared.drift.check("start") is not None
+        waits.append(prepared.drift.next_wait())
+    assert waits == [3.0, 5.0, 10.0, 30.0, 30.0, 30.0, 30.0, 30.0]
+    adapter.fail.clear()
+    adapter.version = None
+    assert prepared.drift.check("start") is not None
+    assert prepared.drift.next_wait() == DEFAULT_POLL_EVERY.total_seconds()
+
+
+def test_retries_with_a_clear_version_lock_are_bounded() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.fail.add("list-mailboxes")
+    adapter.version = VersionResult(version="17.0.0", confirmed=True)
+    for _ in range(MAX_UNLOCKED_RETRIES + 1):
+        prepared.drift.check("start")
+    assert prepared.drift.next_wait() == DEFAULT_POLL_EVERY.total_seconds()
+
+
+def test_the_loop_checks_again_without_waiting_for_the_interval_once_a_failed_start_check_can_recover() -> None:
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.fail.add("list-mailboxes")
+    counted: list[int] = []
+
+    async def scenario() -> None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def changed() -> None:
+            counted.append(1)
+            adapter.fail.clear()
+            if len(counted) == RETRY_ROUNDS:
+                loop.call_soon_threadsafe(stop.set)
+
+        deps = prepared.dependencies
+        service = DriftService(
+            DriftDependencies(deps.database, deps.registry, deps.adapter, deps.staging, deps.permissions, deps.audit),
+            DriftOptions(clock=prepared.clock, poll_every=timedelta(0), changed=changed),
+        )
+        await asyncio.wait_for(service.run(stop, lambda: False), timeout=10)
+
+    asyncio.run(scenario())
+    assert recorded_triggers(prepared)[:RETRY_ROUNDS] == ["start", "restart_or_version_change"]
 
 
 class ExternalVolumeAdapter:
@@ -865,3 +1068,29 @@ def test_restore_refuses_a_foreign_or_closed_change_set_and_stages_nothing() -> 
         initialized.drift.restore_desired_state(ADMIN, change_set_id=own.id)
     assert closed.value.code == "status_conflict"
     assert initialized.database.query_all("SELECT id FROM change_items") == []
+
+
+def test_an_incomplete_reading_logs_debug_first_then_one_warning_and_a_recovery_without_secrets(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    drift_module.flaky_log.clear()
+    adapter = FaultyAdapter(SimulatedDmsAdapter())
+    prepared = build_world(adapter)
+    prepared.initialize()
+    adapter.fail.add("list-mailboxes")
+    adapter.version = VersionResult(version=None, confirmed=False)
+    with caplog.at_level("DEBUG", logger="app.services.drift"):
+        prepared.drift.check("start")
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        for _ in range(2):
+            prepared.drift.check("start")
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        adapter.fail.clear()
+        adapter.version = None
+        prepared.drift.check("start")
+    assert len(warnings) == 1
+    assert "drift read incomplete" in warnings[0]
+    assert "repeated=3" in warnings[0]
+    assert "drift check start trigger=start" in caplog.text
+    assert any(r.levelname == "INFO" and "recovered after 3 failures" in r.getMessage() for r in caplog.records)
+    assert "password" not in caplog.text.lower()

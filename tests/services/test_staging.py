@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from http import HTTPStatus
 from pathlib import Path
 
 import pytest
@@ -19,13 +21,18 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from passlib.hash import sha512_crypt
 
+from app.adapters.base import OperationCall, OperationResult
+from app.adapters.contract import OPERATION_READ_START_SETTINGS, OperationStatus, ResetMarker, StartSettingReading
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.api.v1.errors import status_for_code
 from app.audit.service import AuditLog
 from app.auth.roles import Role
 from app.db.sqlite.connection import Database
-from app.db.sqlite.repositories import AuditLogRepository, DesiredStateRepository
-from app.db.sqlite.schema import CHANGE_SET_STATUSES, initialize_schema
+from app.db.sqlite.repositories import AuditLogRepository, ChangeSetRepository, DesiredStateRepository
+from app.db.sqlite.schema import CHANGE_ITEM_KINDS, CHANGE_SET_STATUSES, initialize_schema
+from app.schemas.domain import ValueSource
 from app.services import staging as staging_module
+from app.services.actual_state import overlay_applied
 from app.services.notifications import ChangeNotifications
 from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
 from app.services.staging import (
@@ -33,7 +40,9 @@ from app.services.staging import (
     CONFLICT_OVERLAP,
     CONFLICT_STALE,
     MASKED_TEXT,
+    STATUS_IN_REVIEW,
     STATUS_LABELS,
+    STATUS_STAGED,
     VALIDATION_INVALID,
     VALIDATION_VALID,
     StagingError,
@@ -46,6 +55,7 @@ from tests.services.doubles import (
     AuditThenFail,
     FailingAudit,
     RealSecurity,
+    ScriptedPermissions,
     build_staging,
     fresh_database,
     seed_mailboxes,
@@ -179,7 +189,7 @@ def test_staging_reads_dms_only_through_read_operations(service: StagingService,
     adapter.executed.clear()
     service.stage_change(ADMIN, change_set.id, "mailbox.carl@example.org.exists", True)
     service.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", False)
-    assert set(adapter.executed) <= {"list-mailboxes", "list-aliases"}
+    assert set(adapter.executed) <= {"list-mailboxes", "list-aliases", OPERATION_READ_START_SETTINGS}
 
 
 # Registry validation, Operational_Actions, secrets
@@ -343,8 +353,8 @@ def test_the_diff_shows_old_and_new_values_and_the_kind_of_change(
     assert entries["alias.sales@example.org.targets"].change == "added"
     assert entries["alias.old@example.org.targets"].change == "removed"
     greylisting = entries["spam.greylisting.enabled"]
-    assert (greylisting.old_value, greylisting.new_value) == (False, True)
-    assert greylisting.text == "spam.greylisting.enabled: false → true"
+    assert (greylisting.old_value, greylisting.new_value) == (None, True)
+    assert greylisting.text == "spam.greylisting.enabled: unknown → true"
     assert len(entries) == STAGED_CHANGES
 
 
@@ -374,6 +384,7 @@ def test_a_stale_base_revision_is_a_conflict_until_the_change_set_is_rebased(
     assert service.create_change_set(ADMIN).base_revision == SECOND_REVISION
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_parallel_change_sets_conflict_over_overlapping_keys_and_shared_dependencies(service: StagingService) -> None:
     first = service.create_change_set(ADMIN)
     second = service.create_change_set(ADMIN)
@@ -389,6 +400,47 @@ def test_parallel_change_sets_conflict_over_overlapping_keys_and_shared_dependen
     assert any(c.kind == CONFLICT_DEPENDENCY and c.other_change_set_id == fourth.id for c in shared)
     service.discard_change_set(ADMIN, fourth.id)
     assert not [c for c in service.conflicts(ADMIN, third.id) if c.other_change_set_id == fourth.id]
+
+
+def test_review_is_refused_while_a_conflict_is_unresolved_and_allowed_after_resolution(service: StagingService) -> None:
+    first = service.create_change_set(ADMIN)
+    second = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, first.id, "spam.greylisting.enabled", False)
+    item = service.stage_change(ADMIN, second.id, "spam.greylisting.enabled", True)
+    (conflict,) = service.conflicts(ADMIN, first.id)
+    assert (conflict.other_creator, conflict.related_key) == (second.creator, None)
+    assert "True" not in conflict.detail
+    with pytest.raises(StagingError) as refused:
+        service.transition(ADMIN, first.id, STATUS_IN_REVIEW)
+    assert refused.value.code == "unresolved_conflicts"
+    assert refused.value.detail["conflicts"] == [
+        {
+            "kind": CONFLICT_OVERLAP,
+            "key": "spam.greylisting.enabled",
+            "related_key": None,
+            "other_change_set_id": second.id,
+        }
+    ]
+    assert service.get_change_set(ADMIN, first.id).status == STATUS_STAGED
+    service.discard_change(ADMIN, second.id, item.id)
+    assert service.transition(ADMIN, first.id, STATUS_IN_REVIEW).status == STATUS_IN_REVIEW
+
+
+def test_an_actor_without_view_permission_sees_only_conflict_kinds_and_counts() -> None:
+    database = fresh_database()
+    grants = {"applier": frozenset({"changeset.apply"})}
+    service = build_staging(database, permissions=ScriptedPermissions(grants))
+    applier = Actor("applier")
+    first = service.create_change_set(ADMIN)
+    second = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, first.id, "spam.greylisting.enabled", False)
+    service.stage_change(ADMIN, second.id, "spam.greylisting.enabled", True)
+    with pytest.raises(StagingError) as refused:
+        service.transition(applier, first.id, STATUS_IN_REVIEW)
+    assert refused.value.detail == {"conflicts": [{"kind": CONFLICT_OVERLAP, "count": 1}]}
+    with pytest.raises(StagingError) as admin_refused:
+        service.transition(ADMIN, first.id, STATUS_IN_REVIEW)
+    assert admin_refused.value.detail["conflicts"][0]["other_change_set_id"] == second.id
 
 
 def test_a_mailbox_change_and_its_removal_in_other_change_sets_conflict(service: StagingService) -> None:
@@ -411,6 +463,7 @@ def test_an_alias_target_and_the_removal_of_that_mailbox_conflict(service: Stagi
         )
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_dependencies_report_a_violated_service_dependency(service: StagingService) -> None:
     change_set = service.create_change_set(ADMIN)
     service.stage_change(ADMIN, change_set.id, "dkim.signing.engine", "opendkim")
@@ -440,6 +493,24 @@ def test_editing_a_reviewed_change_set_voids_the_review_and_changes_the_digest(s
     assert edited.status == "staged"
     assert edited.content_digest != reviewed.content_digest
     assert edited.items[0].new_value == NEW_QUOTA
+
+
+def test_the_item_kinds_match_the_schema_constraint() -> None:
+    assert {kind.value for kind in staging_module.ChangeItemKind} == set(CHANGE_ITEM_KINDS)
+
+
+def test_the_item_kind_reaches_the_view_and_the_confirmation_digest(service: StagingService, db: Database) -> None:
+    change_set = service.create_change_set(ADMIN)
+    item = service.stage_change(ADMIN, change_set.id, "mailbox.anna@example.org.quota", 100)
+    staged = service.get_change_set(ADMIN, change_set.id)
+    assert item.kind == staging_module.ChangeItemKind.SET
+    assert staged.items[0].kind == "set"
+
+    db.execute("UPDATE change_items SET kind = 'reset' WHERE id = ?", (item.id,))
+
+    reset = service.get_change_set(ADMIN, change_set.id)
+    assert reset.items[0].kind == "reset"
+    assert reset.content_digest != staged.content_digest
 
 
 def test_discarding_one_change_or_the_whole_set_touches_only_the_staging_area(
@@ -729,3 +800,215 @@ def test_the_permission_is_checked_inside_the_write_transaction(monkeypatch: pyt
     service = build_staging(database, permissions=RecordingChecker())
     service.create_change_set(ADMIN)
     assert [entry[2] for entry in seen] == [1]
+
+
+# Reset of a start setting (Requirement 4.7)
+
+SIZE_KEY = "mail.message_size_limit"
+SIZE_VALUE = 52_428_800
+
+
+class StartFileAdapter(SimulatedDmsAdapter):
+    """Answers read-start-settings from ``files``; no entry reads as a missing value file, None as unreadable."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.files: dict[str, tuple[int | None, ValueSource] | None] = {}
+
+    def run_operation(self, call: OperationCall) -> OperationResult:
+        if call.operation != OPERATION_READ_START_SETTINGS:
+            return super().run_operation(call)
+        readings = []
+        for key in call.parameters["keys"]:
+            stored = self.files.get(key, (None, ValueSource.NEVER_SET))
+            if stored is None:
+                readings.append(StartSettingReading(key=key, state="unknown", error="unreadable"))
+            else:
+                readings.append(StartSettingReading(key=key, state="known", value=stored[0], value_source=stored[1]))
+        return OperationResult(
+            operation=call.operation, status=OperationStatus.SUCCEEDED, duration_ms=0, data=readings, simulated=True
+        )
+
+
+def rejection_code(call: Callable[[], object]) -> str:
+    with pytest.raises(StagingError) as error:
+        call()
+    return error.value.code
+
+
+def test_a_reset_is_its_own_item_kind_with_the_stored_value_as_old_value(db: Database) -> None:
+    adapter = StartFileAdapter()
+    adapter.files[SIZE_KEY] = (SIZE_VALUE, ValueSource.USER_OVERRIDE)
+    service = build_staging(db, adapter)
+    change_set = service.create_change_set(ADMIN)
+
+    item = service.stage_reset(ADMIN, change_set.id, SIZE_KEY)
+
+    assert (item.kind, item.old_value, item.new_value, item.apply_class) == (
+        staging_module.ChangeItemKind.RESET,
+        SIZE_VALUE,
+        None,
+        "mail_server_recreate",
+    )
+    [entry] = service.diff(ADMIN, change_set.id)
+    assert (entry.change, entry.text) == (staging_module.CHANGE_RESET, f"{SIZE_KEY}: Reset to DMS default")
+    stored = ChangeSetRepository(db).items(change_set.id)
+    assert overlay_applied({SIZE_KEY: SIZE_VALUE, "spam.greylisting.enabled": True}, stored, REGISTRY) == {
+        "spam.greylisting.enabled": True
+    }
+    assert rejection_code(lambda: service.stage_reset(ADMIN, change_set.id, SIZE_KEY)) == "already_staged"
+    assert (
+        rejection_code(lambda: service.edit_change(ADMIN, change_set.id, item.id, SIZE_VALUE)) == "reset_not_editable"
+    )
+
+
+def test_a_value_change_still_rejects_null_and_a_staged_value_blocks_a_reset(db: Database) -> None:
+    adapter = StartFileAdapter()
+    adapter.files[SIZE_KEY] = (SIZE_VALUE, ValueSource.USER_OVERRIDE)
+    service = build_staging(db, adapter)
+    change_set = service.create_change_set(ADMIN)
+
+    assert rejection_code(lambda: service.stage_change(ADMIN, change_set.id, SIZE_KEY, None)) == "invalid_value"
+    service.stage_change(ADMIN, change_set.id, SIZE_KEY, 1_000_000)
+    assert rejection_code(lambda: service.stage_reset(ADMIN, change_set.id, SIZE_KEY)) == "already_staged"
+
+
+def test_a_reset_is_limited_to_start_settings_and_never_to_profile_fixed_ones(db: Database) -> None:
+    adapter = StartFileAdapter()
+    adapter.files[SIZE_KEY] = (SIZE_VALUE, ValueSource.PROFILE_FIXED)
+    service = build_staging(db, adapter)
+    change_set = service.create_change_set(ADMIN)
+
+    assert rejection_code(lambda: service.stage_reset(ADMIN, change_set.id, "mailbox.anna@example.org.quota")) == (
+        "reset_not_supported"
+    )
+    assert rejection_code(lambda: service.stage_reset(ADMIN, change_set.id, SIZE_KEY)) == "profile_fixed_setting"
+    assert status_for_code("profile_fixed_setting", HTTPStatus.UNPROCESSABLE_ENTITY) == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert service.get_change_set(ADMIN, change_set.id).items == []
+
+
+def test_a_reset_is_unchanged_only_with_confirmed_absence_and_nothing_else_staged(db: Database) -> None:
+    adapter = StartFileAdapter()
+    service = build_staging(db, adapter)
+    first = service.create_change_set(ADMIN)
+    assert rejection_code(lambda: service.stage_reset(ADMIN, first.id, SIZE_KEY)) == "unchanged"
+
+    adapter.files[SIZE_KEY] = None
+    assert service.stage_reset(ADMIN, first.id, SIZE_KEY).old_value is None
+    service.discard_change(ADMIN, first.id, service.get_change_set(ADMIN, first.id).items[0].id)
+
+    adapter.files.pop(SIZE_KEY)
+    other = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, other.id, SIZE_KEY, SIZE_VALUE)
+    service.stage_reset(ADMIN, first.id, SIZE_KEY)
+    assert staging_module.CONFLICT_OVERLAP in {conflict.kind for conflict in service.conflicts(ADMIN, first.id)}
+
+
+DMS_DEFAULT_SIZE = 10_240_000
+READ_ONLY_OPERATIONS = {"list-mailboxes", "list-aliases", OPERATION_READ_START_SETTINGS}
+
+
+@EXAMPLES
+@given(steps=st.lists(st.sampled_from(["set", "default", "reset"]), max_size=8), data=st.data())
+def test_property_3_set_default_and_reset_follow_the_value_file(steps: list[str], data: st.DataObject) -> None:
+    adapter = SimulatedDmsAdapter()
+    database = fresh_database()
+    service = build_staging(database, adapter)
+    stored: int | None = None
+    try:
+        for step in ["start", *steps]:
+            if step == "set":
+                stored = data.draw(st.integers(1, 10**8).filter(lambda size: size != DMS_DEFAULT_SIZE))
+            elif step == "default":
+                stored = DMS_DEFAULT_SIZE
+            if step in {"set", "default"}:
+                before = adapter.state.snapshot()
+                change_set = service.create_change_set(ADMIN)
+                staged = service.stage_change(ADMIN, change_set.id, SIZE_KEY, stored)
+                assert (staged.kind, staged.new_value) == (staging_module.ChangeItemKind.SET, stored)
+                assert adapter.state.snapshot() == before
+                service.discard_change_set(ADMIN, change_set.id)
+            if step == "reset":
+                before = adapter.state.snapshot()
+                adapter.executed.clear()
+                change_set = service.create_change_set(ADMIN)
+                if stored is None:
+                    with pytest.raises(StagingError) as unchanged:
+                        service.stage_reset(ADMIN, change_set.id, SIZE_KEY)
+                    assert unchanged.value.code == "unchanged"
+                    assert adapter.state.snapshot() == before
+                    assert set(adapter.executed) <= READ_ONLY_OPERATIONS
+                else:
+                    item = service.stage_reset(ADMIN, change_set.id, SIZE_KEY)
+                    assert item.old_value == stored
+                    assert adapter.state.snapshot() == before
+                service.discard_change_set(ADMIN, change_set.id)
+            if step == "reset" and stored is not None:
+                adapter.start.write(adapter.start.prepare_write({SIZE_KEY: ResetMarker(reset=True)}))
+                stored = None
+            elif step in {"set", "default"}:
+                adapter.start.write(adapter.start.prepare_write({SIZE_KEY: stored}))
+            [reading] = adapter.start.read([SIZE_KEY])
+            expected = (
+                (None, ValueSource.NEVER_SET)
+                if stored is None
+                else (stored, ValueSource.EXPLICIT_DEFAULT if stored == DMS_DEFAULT_SIZE else ValueSource.USER_OVERRIDE)
+            )
+            assert (reading.state, reading.value, reading.value_source) == ("known", *expected)
+            assert (stored is None) == ("POSTFIX_MESSAGE_SIZE_LIMIT" not in adapter.state.start_values)
+    finally:
+        database.close()
+
+
+def test_a_recorded_override_keeps_a_reset_of_a_missing_file_staged(db: Database) -> None:
+    DesiredStateRepository(db).append("bootstrap", "admin", {"values": {SIZE_KEY: SIZE_VALUE}})
+    service = build_staging(db, StartFileAdapter())
+    change_set = service.create_change_set(ADMIN)
+
+    item = service.stage_reset(ADMIN, change_set.id, SIZE_KEY)
+
+    assert (item.kind, item.old_value) == (staging_module.ChangeItemKind.RESET, None)
+
+
+@pytest.mark.parametrize(
+    ("key", "code"),
+    [
+        ("services.rspamd.enabled", "profile_fixed_setting"),
+        ("services.imap.enabled", "profile_fixed_setting"),
+        ("services.pop3.enabled", "unsupported_setting"),
+        ("services.fail2ban.enabled", "unsupported_setting"),
+        ("services.opendkim.enabled", "unsupported_setting"),
+        ("dkim.signing.engine", "unsupported_setting"),
+    ],
+)
+def test_a_fixed_or_unsupported_setting_is_refused_with_its_reason_and_nothing_is_staged(
+    service: StagingService, key: str, code: str
+) -> None:
+    change_set = service.create_change_set(ADMIN)
+    value = "opendkim" if key == "dkim.signing.engine" else True
+    with pytest.raises(StagingError) as caught:
+        service.stage_change(ADMIN, change_set.id, key, value)
+    assert caught.value.code == code
+    assert key in caught.value.message
+    with pytest.raises(StagingError) as reset:
+        service.stage_reset(ADMIN, change_set.id, key)
+    assert reset.value.code == code
+    assert service.get_change_set(ADMIN, change_set.id).items == []
+
+
+def test_a_changeable_service_switch_is_staged_like_any_start_setting(service: StagingService) -> None:
+    change_set = service.create_change_set(ADMIN)
+    item = service.stage_change(ADMIN, change_set.id, "services.clamav.enabled", True)
+    assert (item.logical_key, item.apply_class) == ("services.clamav.enabled", "mail_server_recreate")
+
+
+def test_change_set_state_changes_are_logged_at_info_without_values(
+    service: StagingService, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="app.services.staging"):
+        change_set = service.create_change_set(ADMIN)
+        service.stage_change(ADMIN, change_set.id, "mailbox.carl@example.org.exists", True)
+        service.discard_change_set(ADMIN, change_set.id)
+    lines = [record.getMessage() for record in caplog.records]
+    assert lines == [f"staging create change_set_id={change_set.id}", f"staging discard change_set_id={change_set.id}"]
+    assert all("carl@example.org" not in line for line in lines)

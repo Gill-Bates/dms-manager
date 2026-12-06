@@ -37,7 +37,9 @@ from tests.services.doubles import fresh_database
 OPTIONS = SamplerOptions()
 
 PARTIAL_INTERVALS = 11
-METRIC_COUNT = len(METRIC_DEFINITIONS)
+# The simulated adapter has no per-action Rspamd counters; only a live reader samples those.
+METRIC_COUNT = sum(not definition.live_only for definition in METRIC_DEFINITIONS)
+REJECT_COUNTER = 3
 T0 = datetime(2026, 11, 27, 8, 0, tzinfo=UTC)
 ALL = frozenset({Capability.SPAM_STATISTICS, Capability.LOG_ACCESS})
 
@@ -162,6 +164,23 @@ def test_a_changed_counter_source_starts_a_new_baseline_without_a_traffic_delta(
     assert second["value"] is None
 
 
+def test_per_action_counters_are_sampled_only_from_a_live_reader_and_an_unreported_action_is_a_gap():
+    def live():
+        return {
+            "scanned": ("rspamd", 10),
+            "action_reject": ("rspamd", REJECT_COUNTER),
+            "action_greylist": ("rspamd", None),
+        }
+
+    database = fresh_database()
+    sampler = MetricsSampler(database, SimulatedDmsAdapter(), lambda: ALL, SamplerOptions(live=live))
+    assert sampler.sample_once(T0) == len(METRIC_DEFINITIONS)
+    sampler.sample_once(T0 + OPTIONS.interval)
+    assert rows(database, "spam.action.reject")[0]["raw_counter"] == REJECT_COUNTER
+    greylist = rows(database, "spam.action.greylist")[1]
+    assert (greylist["value"], greylist["gap_reason"]) == (None, GAP_QUERY_FAILED)
+
+
 def test_purge_keeps_a_sample_exactly_at_the_age_limit_and_removes_older_ones(adapter):
     options = SamplerOptions(retention=timedelta(days=7))
     sampler, database = build(adapter, options=options)
@@ -246,3 +265,24 @@ def test_the_configured_retention_reaches_the_store_at_the_next_purge_and_invali
     for key, bad in ((KEY_METRICS_RAW_DAYS, 29), (KEY_METRICS_AGGREGATE_DAYS, 365)):
         with pytest.raises(SettingValueError):
             registry.validate(key, bad)
+
+
+def test_a_failing_store_append_is_a_failed_round_that_reports_nothing_as_written(adapter, tmp_path):
+    changed = []
+    sampler, database = build(adapter, options=SamplerOptions(changed=lambda: changed.append(1)))
+    store = MetricStore(tmp_path / "tsdb")
+    sampler.attach_store(store)
+    calls = []
+    real_append = store.append_point
+
+    def failing_second(metric, tier, point):
+        calls.append(metric)
+        if len(calls) > 1:
+            raise OSError
+        real_append(metric, tier, point)
+
+    store.append_point = failing_second
+    with pytest.raises(OSError):
+        sampler.sample_once(T0)
+    assert changed == []
+    assert not database.query_all("SELECT 1 FROM metric_samples")

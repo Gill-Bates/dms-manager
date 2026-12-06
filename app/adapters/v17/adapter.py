@@ -16,6 +16,7 @@ until the version provider confirms the declaration for the supported release.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from collections.abc import Callable, Mapping
@@ -37,6 +38,7 @@ from app.adapters.base import (
 )
 from app.adapters.binding import bind
 from app.adapters.contract import (
+    SPAM_ACTIONS,
     Acknowledged,
     AddressParams,
     CapabilityState,
@@ -51,6 +53,9 @@ from app.adapters.contract import (
     ReadLogsParams,
     ReadLogTailParams,
     ReadStateParams,
+    ResetMarker,
+    RestoreStartSettingsParams,
+    RunningSettingReading,
     ServiceObservation,
     ServiceRole,
     ServiceState,
@@ -58,7 +63,12 @@ from app.adapters.contract import (
     SetPasswordParams,
     SetQuotaParams,
     SpamStatistics,
+    StartKeysParams,
+    StartSettingReading,
+    StartWriteResult,
     VersionResult,
+    WriteStartSettingsParams,
+    action_counter,
 )
 from app.adapters.formats import (
     ACCOUNTS_FORMAT,
@@ -77,6 +87,13 @@ from app.adapters.v17.definitions import CORE_SERVICES, MONITORED_SERVICES, SERV
 from app.adapters.v17.logcursor import CursorStore
 from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources, junk_count
+from app.adapters.v17.start_operations import (
+    APPLY_CHANGE_SET,
+    START_TARGET,
+    START_VARIABLE_BY_KEY,
+    StartSettingsOperations,
+)
+from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES, StartValueError, StartVariable
 from app.adapters.version_declaration import LockState
 from app.config.manager import ConfigManagerError
 from app.config.volume import ExternalChange, LockTimeoutError, ManagedVolume
@@ -87,7 +104,9 @@ from app.schemas.domain import (
     Domain,
     Mailbox,
     Quota,
+    SettingScalar,
     SettingValue,
+    ValueSource,
     alias_kind_of,
     known_setting,
     unknown_setting,
@@ -99,6 +118,7 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
+    SettingValueError,
     default_registry,
 )
 
@@ -131,6 +151,7 @@ _FILE_CAPABILITIES = (
     Capability.DOMAIN_LISTING,
     Capability.CONFIG_STATE_READ,
     Capability.CONFIG_CHANGE_DETECTION,
+    Capability.START_SETTINGS,
 )
 # Gate result 17.0.0: no proven way, so the capability is reported unavailable. Reading the queue is set separately.
 _UNPROVEN_CAPABILITIES = (
@@ -170,14 +191,6 @@ def _scheme_tagged(password_hash: str) -> str:
 
 def _domain_of(address: str) -> str:
     return address.rsplit("@", 1)[1]
-
-
-def _managed_source(source: str) -> str:
-    """A virtual alias source that is an address or ``@domain``; a bare local name is not managed."""
-    if "@" not in source:
-        message = f"{VIRTUAL_FORMAT.file_name}: the local alias name {source!r} has no domain and is not managed"
-        raise TechnicalError("unexpected_response", message)
-    return source
 
 
 def _append[E: Entry](file: ConfigFile[E], entry: E) -> ConfigFile[E]:
@@ -226,6 +239,7 @@ class DmsAdapterV17:
         self._logs = sources.logs
         self._queue = sources.queue
         self._volume = volume
+        self._start = StartSettingsOperations(volume, running=sources.running)
         self._version = version
         self._probe = probe
         self._profile = sources.profile
@@ -256,8 +270,12 @@ class DmsAdapterV17:
     def run_operation(self, call: OperationCall) -> OperationResult:
         if call.grant is None:
             return self._executor.run(call)
-        with self._volume.change_set(call.grant.change_set_id):
-            return self._executor.run(call)
+        token = APPLY_CHANGE_SET.set(call.grant.change_set_id)
+        try:
+            with self._volume.change_set(call.grant.change_set_id):
+                return self._executor.run(call)
+        finally:
+            APPLY_CHANGE_SET.reset(token)
 
     def wait_for_writers(self, timeout: float) -> bool:
         return self._executor.wait_for_writers(timeout)
@@ -310,6 +328,13 @@ class DmsAdapterV17:
         definition, placeholders = self._registry.lookup(key)
         checked = definition.validate_value(value)
         template = definition.key
+        start = START_VARIABLE_BY_KEY.get(template)
+        if start is not None:
+            try:
+                text = start.render(checked)
+            except StartValueError as error:
+                raise SettingValueError(key, str(error)) from error
+            return DmsRepr(target=START_TARGET, name=start.name, value=text)
         if template == KEY_MAILBOX_EXISTS:
             text = _PRESENT if checked else _ABSENT
             return DmsRepr(target=_FILE[ACCOUNTS_FORMAT], name=placeholders["address"], value=text)
@@ -332,6 +357,8 @@ class DmsAdapterV17:
     def from_dms(self, key: str, representation: DmsRepr) -> SettingValue:
         definition, placeholders = self._registry.lookup(key)
         template, text = definition.key, representation.value
+        if template in START_VARIABLE_BY_KEY:
+            return self._from_start_file(key, START_VARIABLE_BY_KEY[template], representation)
         expected = self._location(template, placeholders)
         if expected is None or (representation.target, representation.name) != expected:
             return unknown_setting(key)
@@ -343,6 +370,14 @@ class DmsAdapterV17:
         if template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
             return known_setting(key, list(split_targets(text)))
         return unknown_setting(key)
+
+    def _from_start_file(self, key: str, start: StartVariable, representation: DmsRepr) -> SettingValue:
+        if (representation.target, representation.name) != (START_TARGET, start.name):
+            return unknown_setting(key)
+        try:
+            return known_setting(key, start.parse(representation.value))
+        except StartValueError:
+            return unknown_setting(key)
 
     def _location(self, template: str, placeholders: Mapping[str, str]) -> tuple[str, str] | None:
         slots = {
@@ -376,18 +411,29 @@ class DmsAdapterV17:
         version = self._version()
         return version.confirmed and version.version == SUPPORTED_VERSION
 
-    def _load(self) -> _Files:
+    def _require_confirmed(self) -> None:
         # The file formats are those of the reviewed release; parsing them under another one proves nothing.
         if not self._version_confirmed():
             reason = self.version_lock_reason() or "DMS version not confirmed; the configuration is not read"
             state = self.version_lock_state() or LockState.UNCONFIRMED
             raise TechnicalError("version_unconfirmed", reason, detail=str(state))
+
+    def _read_logged(self, name: str) -> str:
+        """Read one managed file; the log gets its size and a hash prefix, never content."""
+        text = self._volume.read(name)
+        if log.isEnabledFor(logging.DEBUG):
+            digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+            log.debug("adapter read config file=%s bytes=%d sha256=%s", name, len(text.encode()), digest)
+        return text
+
+    def _load(self) -> _Files:
+        self._require_confirmed()
         try:
             return _Files(
-                ACCOUNTS_FORMAT.parse(self._volume.read(ACCOUNTS_FORMAT.file_name)),
-                VIRTUAL_FORMAT.parse(self._volume.read(VIRTUAL_FORMAT.file_name)),
-                REGEXP_FORMAT.parse(self._volume.read(REGEXP_FORMAT.file_name)),
-                QUOTAS_FORMAT.parse(self._volume.read(QUOTAS_FORMAT.file_name)),
+                ACCOUNTS_FORMAT.parse(self._read_logged(ACCOUNTS_FORMAT.file_name)),
+                VIRTUAL_FORMAT.parse(self._read_logged(VIRTUAL_FORMAT.file_name)),
+                REGEXP_FORMAT.parse(self._read_logged(REGEXP_FORMAT.file_name)),
+                QUOTAS_FORMAT.parse(self._read_logged(QUOTAS_FORMAT.file_name)),
             )
         except ConfigFormatError as error:
             raise TechnicalError("unexpected_response", str(error)) from error
@@ -428,6 +474,10 @@ class DmsAdapterV17:
             "set-alias": bind(SetAliasParams, self._set_alias),
             "delete-alias": bind(DeleteAliasParams, self._delete_alias),
             "set-quota-target": bind(SetQuotaParams, self._set_quota),
+            "write-start-settings": bind(WriteStartSettingsParams, self._write_start_settings),
+            "restore-start-settings": bind(RestoreStartSettingsParams, self._restore_start_settings),
+            "read-start-settings": bind(StartKeysParams, self._read_start_settings),
+            "read-running-settings": bind(StartKeysParams, self._read_running_settings),
             **self._source_handlers(),
         }
 
@@ -442,6 +492,39 @@ class DmsAdapterV17:
             queue = self._queue
             handlers["list-queue"] = bind(NoParams, lambda _p: queue.reading())
         return handlers
+
+    def prepare_start_write(self, target: Mapping[str, SettingScalar | ResetMarker]) -> WriteStartSettingsParams:
+        """Plan the ``write-start-settings`` batch from the stored value files; reads only, writes nothing."""
+        self._require_confirmed()
+        return self._start.prepare_write(target)
+
+    def _write_start_settings(self, params: WriteStartSettingsParams) -> StartWriteResult:
+        self._require_confirmed()
+        return self._start.write(params)
+
+    def _restore_start_settings(self, params: RestoreStartSettingsParams) -> StartWriteResult:
+        self._require_confirmed()
+        return self._start.restore(params)
+
+    def _read_start_settings(self, params: StartKeysParams) -> list[StartSettingReading]:
+        self._require_confirmed()
+        managed = {r.key: r for r in self._start.read([k for k in params.keys if k not in FIXED_SERVICE_VARIABLES])}
+        return [managed[key] if key in managed else self._read_fixed_service(key) for key in params.keys]
+
+    def _read_fixed_service(self, key: str) -> StartSettingReading:
+        """A service switch the setup fixes, from the read-only profile reader: no file, no default."""
+        variable = FIXED_SERVICE_VARIABLES.get(key)
+        if variable is None or self._profile is None:
+            error = "setting_not_managed" if variable is None else "unreadable"
+            return StartSettingReading(key=key, state="unknown", error=error)
+        enabled = self._profile.enabled(variable.name)
+        if enabled is None:
+            return StartSettingReading(key=key, state="unknown", error="value_file_unavailable")
+        return StartSettingReading(key=key, state="known", value=enabled, value_source=ValueSource.PROFILE_FIXED)
+
+    def _read_running_settings(self, params: StartKeysParams) -> list[RunningSettingReading]:
+        self._require_confirmed()
+        return self._start.running(params.keys)
 
     def _read_logs(self, params: ReadLogsParams) -> LogLines:
         if self._logs is None:
@@ -465,8 +548,12 @@ class DmsAdapterV17:
                 stats: SpamStatistics = self._rspamd.statistics()
                 readings["scanned"] = ("rspamd", stats.scanned)
                 readings["spam"] = ("rspamd", junk_count(stats))
+                # An action Rspamd does not report is unknown, not zero.
+                for action in SPAM_ACTIONS:
+                    readings[action_counter(action)] = ("rspamd", stats.actions.get(action))
             except TechnicalError:
                 readings["scanned"] = readings["spam"] = ("rspamd", None)
+                readings.update((action_counter(action), ("rspamd", None)) for action in SPAM_ACTIONS)
         if self._logs is not None and self._availability()[Capability.LOG_ACCESS] is Availability.AVAILABLE:
             try:
                 counts = self._logs.counters()
@@ -482,6 +569,10 @@ class DmsAdapterV17:
     def unsupported_capabilities(self) -> frozenset[Capability]:
         """Capabilities this adapter does not implement. A missing or failing data source is not listed here."""
         return _UNIMPLEMENTED_CAPABILITIES
+
+    def service_status_pending(self) -> bool:
+        """The first background service check has not finished; a finished check, even a failed one, is not pending."""
+        return bool(getattr(self._probe, "pending", False))
 
     def _read_service_status(self, _params: NoParams) -> list[ServiceState]:
         checks: Mapping[str, ServiceCheck] | None = None
@@ -535,9 +626,18 @@ class DmsAdapterV17:
 
     def _list_aliases(self, _params: NoParams) -> list[Alias]:
         files = self._load()
+        local = [e.source for e in files.virtual.entries if "@" not in e.source]
+        if local:
+            log.warning(
+                "%s: %d local alias name(s) without a domain are not managed and not listed: %s",
+                VIRTUAL_FORMAT.file_name,
+                len(local),
+                ", ".join(sorted(local)),
+            )
         aliases = [
-            Alias(source=e.source, kind=alias_kind_of(_managed_source(e.source)), targets=list(e.targets))
+            Alias(source=e.source, kind=alias_kind_of(e.source), targets=list(e.targets))
             for e in files.virtual.entries
+            if "@" in e.source
         ]
         # Raises when the entries of one pattern disagree on their flags.
         for pattern in {e.pattern for e in files.regexp.entries}:
@@ -692,10 +792,8 @@ class _Files:
 
     def domains(self) -> set[str]:
         found = {_domain_of(address) for address in self.addresses()}
-        found |= {
-            e.source.removeprefix("@") if e.source.startswith("@") else _domain_of(_managed_source(e.source))
-            for e in self.virtual.entries
-        }
+        # A bare local alias name applies to every local domain and names none of its own.
+        found |= {_domain_of(e.source) for e in self.virtual.entries if "@" in e.source}
         return found
 
     def regex_flags(self, pattern: str) -> str | None:

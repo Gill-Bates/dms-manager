@@ -12,46 +12,37 @@
   {% if problem %}
     {{ ui.problem_panel("Mailbox list", problem) }}
   {% else %}
-  {% call ui.grid(["Address", "Quota", "Storage usage", "Change", "Actions"], "Mailboxes", empty=(not rows and not created), empty_message="No mailboxes.") %}
+  {% call ui.grid(["Address", "Quota", "Storage usage", "Change", "Actions"], "Mailboxes", empty=(not rows and not created), empty_message="No mailboxes.", hidden_headers=("Actions",)) %}
     {% for row in rows %}
     <tr>
       <th scope="row">{{ row.address|e }}</th>
-      <td>{% if row.limit_bytes %}{{ (row.limit_bytes // 1048576)|e }} MiB{% else %}unlimited{% endif %}{% if row.quota_staged is not none %} → <strong>{{ (row.quota_staged // 1048576 if row.quota_staged else "unlimited")|e }}</strong> {{ ui.status_badge("pending", "Staged") }}{% endif %}</td>
-      <td>{% if row.used_state == "known" and row.used_bytes is not none %}{{ (row.used_bytes // 1048576)|e }} MiB{% else %}<span title="Usage is not read for this list.">{{ ui.status_badge("unknown", "Unknown") }}</span><span class="u-visually-hidden"> (usage is not read for this list)</span>{% endif %}</td>
+      <td>{% if row.limit_bytes %}{{ (row.limit_bytes // 1048576)|e }} MiB{% else %}unlimited{% endif %}{% if row.quota_staged is not none %} → <strong>{{ ((row.quota_staged // 1048576)|string ~ " MiB" if row.quota_staged else "unlimited")|e }}</strong> {{ ui.status_badge("staged") }}{% endif %}</td>
+      <td>{% if row.used_state == "known" and row.used_bytes is not none %}{{ (row.used_bytes // 1048576)|e }} MiB{% else %}<span title="Usage is not read for this list.">{{ ui.status_badge("unknown") }}</span><span class="u-visually-hidden"> (usage is not read for this list)</span>{% endif %}</td>
       <td>
-        {% if row.removal_staged %}{{ ui.status_badge("pending", "Removal staged") }}{% endif %}
-        {% if row.password_staged %}{{ ui.status_badge("pending", "Password change staged") }}{% endif %}
+        {% if row.removal_staged %}Removal {{ ui.status_badge("staged") }}{% endif %}
+        {% if row.password_staged %}Password change {{ ui.status_badge("staged") }}{% endif %}
         {% if not row.removal_staged and not row.password_staged and row.quota_staged is none %}<span class="text-muted">–</span>{% endif %}
       </td>
       <td>
         {% if access.stage and not row.removal_staged %}
         <div class="button-row">
-          {{ ui.dialog_open("quota-dialog", "Quota", size="compact", data_fill_address=row.address, aria_label="Change quota for " ~ row.address) }}
-          {{ ui.dialog_open("password-dialog", "Password", size="compact", data_fill_address=row.address, aria_label="Change password for " ~ row.address) }}
-          {{ ui.dialog_open("remove-mailbox-dialog", "Remove", kind="danger", size="compact", data_fill_address=row.address, aria_label="Remove mailbox " ~ row.address) }}
+          {{ ui.dialog_open("quota-dialog", "Quota", size="compact", icon="data_usage", icon_only=True, data_fill_address=row.address, aria_label="Change quota for " ~ row.address) }}
+          {{ ui.dialog_open("password-dialog", "Password", size="compact", icon="vpn_key", icon_only=True, data_fill_address=row.address, aria_label="Change password for " ~ row.address) }}
+          {{ ui.dialog_open("remove-mailbox-dialog", "Remove", kind="danger", size="compact", icon="delete", icon_only=True, data_fill_address=row.address, aria_label="Remove mailbox " ~ row.address) }}
         </div>
         {% endif %}
       </td>
     </tr>
     {% endfor %}
     {% for address in created %}
-    <tr><th scope="row">{{ address|e }}</th><td>–</td><td>–</td><td>{{ ui.status_badge("pending", "Creation staged") }}</td><td></td></tr>
+    <tr><th scope="row">{{ address|e }}</th><td>–</td><td>–</td><td>Creation {{ ui.status_badge("staged") }}</td><td></td></tr>
     {% endfor %}
   {% endcall %}
   {% endif %}
   {% endcall %}
   {% if quota_tile %}
   {% call ui.tab_panel("quota") %}
-  <section class="quota-section" id="quota" aria-labelledby="quota-title" data-quota-section>
-    <h2 id="quota-title">Quota monitoring</h2>
-    {% if quota_tile.value is none %}
-      <p data-quota-unavailable>{{ quota_tile.reason|ui_text }}. Usage per mailbox appears here once the quota source is connected and readable.</p>
-    {% elif not quota_tile.value.rows %}
-      <p data-quota-empty>No mailboxes to report.</p>
-    {% else %}
-      {{ quota_view.table(quota_tile) }}
-    {% endif %}
-  </section>
+  {{ quota_view.section(quota_tile, quota_attempt|default(0)) }}
   {% endcall %}
   {% endif %}
   </div>
@@ -62,7 +53,7 @@
       <div class="ui-modal-body">
         <input type="hidden" name="address">
         <p>Mailbox <strong data-fill-text="address"></strong></p>
-        {{ ui.field("Quota in MiB", "quota_mib", input_type="number", id_prefix="quota", hint="Empty or 0: unlimited.") }}
+        {{ ui.field("Quota in MiB", "quota_mib", input_type="number", id_prefix="quota", min="0", hint="Empty or 0: unlimited.") }}
       </div>
       <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.stage_button() }}</footer>
     </form>
@@ -72,7 +63,7 @@
       <div class="ui-modal-body">
         <input type="hidden" name="address">
         <p>Mailbox <strong data-fill-text="address"></strong></p>
-        {{ ui.field("New password", "password", input_type="password", required=True, id_prefix="pw", autocomplete="new-password") }}
+        {{ ui.password_field("New password", "password", "pw-password", min_length=min_password) }}
       </div>
       <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.stage_button() }}</footer>
     </form>

@@ -32,7 +32,7 @@ const PAGES = [...VIEWS.map(([, href]) => href), "/ui/mailboxes/new"];
 // The literal values of DESIGN.md sections 3.2 to 3.4 (px, unitless ratios, weights); the resolved tokens have to equal them.
 const CONTRACT = {
 	"--font-size-page-title": 28, "--font-size-section-title": 20, "--font-size-card-title": 16, "--font-size-body": 16,
-	"--font-size-label": 14, "--font-size-meta": 14, "--font-size-caption": 13, "--font-size-kpi": 32,
+	"--font-size-label": 14, "--font-size-meta": 14, "--font-size-caption": 13, "--font-size-badge": 11.2, "--font-size-kpi": 32,
 	"--space-1": 4, "--space-2": 8, "--space-3": 12, "--space-4": 16, "--space-5": 24, "--space-6": 32, "--space-7": 48,
 	"--control-height-compact": 36, "--control-height": 44, "--control-height-large": 48, "--target-min": 44,
 };
@@ -46,7 +46,7 @@ const TOKEN_KINDS = {
 	...Object.fromEntries(Object.keys(RADII).map((name) => [name, "radius"])),
 	...Object.fromEntries(Object.keys(RAW).map((name) => [name, "raw"])),
 	"--card-padding": "length", "--card-padding-compact": "length", "--grid-gap": "length",
-	"--shadow-panel": "shadow", "--shadow-overlay": "shadow",
+	"--shadow-panel": "shadow", "--shadow-overlay": "shadow", "--shadow-control": "shadow", "--shadow-badge": "shadow",
 };
 // Typography roles of DESIGN.md 3.2: size px, weight, line-height ratio. KPI line height 1.1 is the table value.
 const ROLES = [
@@ -57,7 +57,8 @@ const ROLES = [
 	{ name: "label (table header)", selector: ".ui-table th[scope=col]", size: 14, weight: "600", ratio: 1.4 },
 	{ name: "label (field)", selector: ".ui-field label", size: 14, weight: "600", ratio: 1.4 },
 	{ name: "label (metric)", selector: ".ui-metric-label", size: 14, weight: "600", ratio: 1.4 },
-	{ name: "meta (metric note)", selector: ".ui-metric-note", size: 14, weight: "400", ratio: 1.4 },
+	// No non-hero metric note is rendered since the queue figures became hero cards; only the hero role below applies.
+	{ name: "meta (hero note, whole-pixel line)", selector: ".ui-card-hero .ui-metric-note", size: 14, weight: "400", ratio: 1.5 },
 	{ name: "meta (field help)", selector: ".ui-field small.text-muted", size: 14, weight: "400", ratio: 1.4 },
 	{ name: "KPI value", selector: ".ui-metric-value:not(.ui-metric-state .ui-metric-value)", size: 32, weight: "600", ratio: 1.1 },
 	{ name: "metric state", selector: ".ui-metric-state .ui-metric-value", size: 20, weight: "600", ratio: 1.25 },
@@ -122,6 +123,18 @@ const tokensOf = (page, names = TOKEN_KINDS) => page.evaluate(resolveTokens, nam
 const near = (actual, expected) => Math.abs(actual - expected) <= TOLERANCE_PX;
 const cssClasses = (row) => row.classes.split(/\s+/);
 const variantOf = (row, known) => known.filter((name) => cssClasses(row).includes(name)).join("+") || "default";
+/** Maps a joined input-group member whose inner corners and start border follow DMS-FORM-004 to the geometry of a stand-alone control; any other deviation stays visible. */
+function unjoined(rows) {
+	return rows.map((row) => {
+		if (!row.joint) return row;
+		const full = RADII["--radius-md"];
+		const expectedRadius = [row.joint.first ? full : "0px", row.joint.last ? full : "0px", row.joint.last ? full : "0px", row.joint.first ? full : "0px"];
+		const expectedBorder = row.borderWidth.map((width, side) => (side === 3 && !row.joint.first ? width + 1 : width));
+		const joinedRadius = JSON.stringify(row.radius) === JSON.stringify(expectedRadius);
+		const joinedBorder = row.joint.first || row.borderWidth[3] === 0;
+		return { ...row, radius: joinedRadius ? Array(4).fill(full) : row.radius, borderWidth: joinedBorder ? expectedBorder : row.borderWidth };
+	});
+}
 const same = (list) => new Set(list.map((value) => JSON.stringify(value))).size <= 1;
 // A frame side that carries the accent edge (ui-card-accent) is the inline-start side; every other side keeps the frame width.
 const frameSides = (row) => (cssClasses(row).includes("ui-card-accent") ? [0, 1, 2] : [0, 1, 2, 3]);
@@ -162,7 +175,8 @@ test("DMS-TYPE-001, DMS-TYPE-002: every typography role renders its size, weight
 for (const width of SIZE_WIDTHS) {
 	test(`DMS-BTN-001, DMS-SIZE-001, DMS-DESIGN-001: a button variant has one height, padding, radius and font on every page at ${width} px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
-		const rows = await survey(page, { button: ".ui-button", icon: ".ui-icon-button" }, { tiles: true, dialogs: true });
+		const surveyed = await survey(page, { button: ".ui-button", icon: ".ui-icon-button" }, { tiles: true, dialogs: true });
+		const rows = { button: unjoined(surveyed.button), icon: unjoined(surveyed.icon) };
 		const tokens = await tokensOf(page);
 		const log = findingsLog();
 		const sizeOf = (row) => (cssClasses(row).includes("ui-button-compact") ? "compact" : cssClasses(row).includes("ui-button-large") ? "large" : "default");
@@ -199,7 +213,8 @@ for (const width of SIZE_WIDTHS) {
 for (const width of SIZE_WIDTHS) {
 	test(`DMS-FORM-002, DMS-SIZE-001, DMS-SIZE-003: an input or select variant has one height, padding, border and radius on every page at ${width} px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
-		const rows = await survey(page, { control: ".ui-input:not([type=hidden]), .ui-select, .ui-textarea" }, { dialogs: true });
+		const surveyed = await survey(page, { control: ".ui-input:not([type=hidden]), .ui-select, .ui-textarea" }, { dialogs: true });
+		const rows = { control: unjoined(surveyed.control) };
 		const tokens = await tokensOf(page);
 		const log = findingsLog();
 		const sizeOf = (row) => (cssClasses(row).some((name) => name.endsWith("-compact")) ? "compact" : cssClasses(row).some((name) => name.endsWith("-large")) ? "large" : "default");
@@ -292,10 +307,10 @@ test("DMS-STATUS-001, DMS-NOTE-001, DMS-DESIGN-001: a status badge and a notific
 	for (const row of rows.status) {
 		const subject = `status badge ${toneOf(row)}`;
 		if (toneOf(row) === "none") log.add("DMS-STATUS-001", subject, "a .ui-status without a tone variant", row.page);
-		if (!near(row.size, tokens["--font-size-meta"])) log.add("DMS-STATUS-001", subject, `font-size ${row.size}px, expected meta ${tokens["--font-size-meta"]}px`, row.page);
-		if (row.weight !== tokens["--font-weight-semibold"]) log.add("DMS-STATUS-001", subject, `font-weight ${row.weight}, expected ${tokens["--font-weight-semibold"]}`, row.page);
-		if (row.radius.some((corner) => corner !== tokens["--radius-pill"])) log.add("DMS-STATUS-001", subject, `radius ${row.radius.join(" ")}, expected pill ${tokens["--radius-pill"]}`, row.page);
-		if (row.lineHeight === null || !near(row.lineHeight, row.size * Number(tokens["--line-height-tight"]))) log.add("DMS-STATUS-001", subject, `line-height ${row.lineHeight}px, expected --line-height-tight`, row.page);
+		if (!near(row.size, tokens["--font-size-badge"])) log.add("DMS-STATUS-001", subject, `font-size ${row.size}px, expected badge ${tokens["--font-size-badge"]}px`, row.page);
+		if (row.weight !== tokens["--font-weight-medium"]) log.add("DMS-STATUS-001", subject, `font-weight ${row.weight}, expected ${tokens["--font-weight-medium"]}`, row.page);
+		if (row.radius.some((corner) => corner !== tokens["--radius-sm"])) log.add("DMS-STATUS-001", subject, `radius ${row.radius.join(" ")}, expected ${tokens["--radius-sm"]}`, row.page);
+		if (row.lineHeight === null || !near(row.lineHeight, row.size)) log.add("DMS-STATUS-001", subject, `line-height ${row.lineHeight}px, expected 1`, row.page);
 	}
 	// One signature of all non-colour properties across tones and pages: the colour is the only thing a tone changes.
 	for (const property of ["family", "size", "weight", "lineHeight", "padding", "borderWidth", "borderStyle", "radius", "letterSpacing", "textTransform"]) {
@@ -362,7 +377,7 @@ test("DMS-SPACE-001, DMS-SIZE-003, DMS-TYPE-001, DMS-ELEV-001: no element uses a
 			radii: Object.keys(RADII).map((name) => tokens[name]),
 			fontSizes: Object.keys(CONTRACT).filter((name) => name.startsWith("--font-size")).map((name) => tokens[name]),
 			weights: Object.keys(RAW).filter((name) => name.includes("weight")).map((name) => tokens[name]),
-			shadows: ["none", tokens["--shadow-panel"], tokens["--shadow-overlay"]],
+			shadows: ["none", tokens["--shadow-panel"], tokens["--shadow-overlay"], tokens["--shadow-control"], tokens["--shadow-badge"]],
 		};
 		for (const finding of await page.evaluate(auditScales, scales)) log.add("DMS-SPACE-001", `${finding.element} ${finding.property}`, finding.value, href);
 	}
@@ -379,8 +394,8 @@ const BINDINGS = [
 	{ rule: "DMS-TYPE-001", selector: ".ui-metric-label", property: "fontSize", token: "--font-size-label", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-KPI-001", selector: ".ui-metric-value:not(.ui-metric-state .ui-metric-value)", property: "fontSize", token: "--font-size-kpi", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-KPI-002", selector: ".ui-metric-state .ui-metric-value", property: "fontSize", token: "--font-size-section-title", sentinel: "37px", expected: "37px" },
-	{ rule: "DMS-STATUS-001", selector: ".ui-status", property: "fontSize", token: "--font-size-meta", sentinel: "37px", expected: "37px" },
-	{ rule: "DMS-STATUS-001", selector: ".ui-status", property: "borderTopLeftRadius", token: "--radius-pill", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-STATUS-001", selector: ".ui-status", property: "fontSize", token: "--font-size-badge", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-STATUS-001", selector: ".ui-status", property: "borderTopLeftRadius", token: "--radius-sm", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-CARD-002", selector: "[data-design-probe].ui-card:not(.ui-card-compact)", probe: { tag: "div", className: "ui-card" }, property: "paddingTop", token: "--card-padding", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-CARD-002", selector: ".ui-card-compact", property: "paddingTop", token: "--card-padding-compact", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-CARD-001", selector: ".ui-card", property: "borderTopLeftRadius", token: "--radius-lg", sentinel: "37px", expected: "37px" },
@@ -393,8 +408,8 @@ const BINDINGS = [
 	{ rule: "DMS-FORM-002", selector: ".ui-input:not(.ui-input-compact, .ui-input-large, [type=hidden])", property: "minHeight", token: "--control-height", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-FORM-002", selector: ".ui-input", property: "borderTopColor", token: "--color-border", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
 	{ rule: "DMS-TABLE-001", selector: ".ui-table td", property: "paddingLeft", token: "--space-3", sentinel: "37px", expected: "37px" },
-	{ rule: "DMS-STATUS-001", selector: ".ui-status-success", property: "backgroundColor", token: "--color-success-bg", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
-	{ rule: "DMS-STATUS-001", selector: ".ui-status-success", property: "color", token: "--color-success-fg", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
+	{ rule: "DMS-STATUS-001", selector: ".ui-status-success", property: "backgroundColor", token: "--color-badge-success-bg", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
+	{ rule: "DMS-STATUS-001", selector: ".ui-status-success", property: "color", token: "--color-badge-success-fg", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
 ];
 
 test("DMS-TOK-003, DMS-DESIGN-001: a component resolves its value from the documented custom property, not from a copied literal", async ({ page }) => {
@@ -459,7 +474,7 @@ for (const { theme, os } of THEME_CASES) {
 		const names = Object.fromEntries(
 			["--color-canvas", "--color-text", "--color-surface", "--color-surface-muted", "--color-surface-pressed", "--color-divider", "--color-border", "--color-action-primary-bg", "--color-action-primary-fg",
 				"--color-action-primary-hover-bg", "--color-danger-bg", "--color-danger-fg", "--color-disabled-bg", "--color-disabled-fg", "--color-disabled-border", "--color-text-muted",
-				...TONES.flatMap((tone) => [`--color-${tone}-bg`, `--color-${tone}-fg`])].map((name) => [name, "color"]));
+				...TONES.flatMap((tone) => [`--color-${tone}-bg`, `--color-${tone}-fg`, `--color-badge-${tone}-bg`, `--color-badge-${tone}-fg`])].map((name) => [name, "color"]));
 		for (const href of ["/ui/dashboard", "/ui/domains", "/ui/queue", "/ui/mailboxes/new"]) {
 			await test.step(href, async () => {
 				if (href === "/ui/dashboard") await showOptionalTiles(page);
@@ -482,11 +497,11 @@ for (const { theme, os } of THEME_CASES) {
 				for (const row of measured.status) {
 					const tone = TONES.find((name) => cssClasses(row).includes(`ui-status-${name}`));
 					if (!tone) continue;
-					if (row.background !== token[`--color-${tone}-bg`]) log.add("DMS-STATUS-001", `status ${tone} background`, `${row.background}, expected ${token[`--color-${tone}-bg`]}`, href);
-					if (row.color !== token[`--color-${tone}-fg`]) log.add("DMS-STATUS-001", `status ${tone} text`, `${row.color}, expected ${token[`--color-${tone}-fg`]}`, href);
+					if (row.background !== token[`--color-badge-${tone}-bg`]) log.add("DMS-STATUS-001", `status ${tone} background`, `${row.background}, expected ${token[`--color-badge-${tone}-bg`]}`, href);
+					if (row.color !== token[`--color-badge-${tone}-fg`]) log.add("DMS-STATUS-001", `status ${tone} text`, `${row.color}, expected ${token[`--color-badge-${tone}-fg`]}`, href);
 				}
 				for (const row of measured.button) {
-					if (row.background !== token["--color-surface"]) log.add("DMS-STATE-001", "default button background", `${row.background}, expected --color-surface ${token["--color-surface"]}`, href);
+					if (row.background !== "rgba(0, 0, 0, 0)") log.add("DMS-STATE-001", "default button background", `${row.background}, expected transparent (outlined)`, href);
 					if (row.color !== token["--color-text"]) log.add("DMS-STATE-001", "default button text", `${row.color}, expected --color-text ${token["--color-text"]}`, href);
 					if (row.borderColor[0] !== token["--color-border"]) log.add("DMS-STATE-001", "default button border", `${row.borderColor[0]}, expected --color-border ${token["--color-border"]}`, href);
 				}

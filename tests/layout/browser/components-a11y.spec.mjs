@@ -90,24 +90,85 @@ test("the arrow keys move between the DKIM and SPF tabs in both directions and s
 		await expect(page.getByRole("tabpanel", { name, exact: true })).toBeVisible();
 	}
 });
-test("the DKIM tab offers a named key generator that stages nothing on load and claims no signing", async ({ page, allow }) => {
+test("the DKIM tab evaluates the key itself, fills the domain and keeps the generator behind an explicit choice while DNS is unknown", async ({ page, allow }) => {
 	allow.status(422, "/ui/domains/dkim-generate");
 	await page.goto("/ui/domains");
 	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
 	const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
+	// The server preselects a managed domain; changing it reloads the tab for the chosen domain.
+	// Firefox crashes the page when an option locator is evaluated, so the options are read from the select itself.
+	const domain = panel.getByRole("combobox", { name: "Domain" });
+	const first = await domain.inputValue();
+	expect(first).not.toBe("");
+	await expect(panel.getByText(`mail._domainkey.${first}`, { exact: true })).toBeVisible();
+	const other = (await domain.evaluate((select) => [...select.options].map((option) => option.value))).find((value) => value !== first);
+	await domain.selectOption(other);
+	await expect(panel.getByText(`mail._domainkey.${other}`, { exact: true })).toBeVisible();
+	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveValue(other);
+	// The test server runs simulated, so DNS is never queried on load: the state is stated as unknown, not as a missing key.
+	await expect(panel.locator("[data-dkim-result]")).toContainText("Unknown");
+	await expect(panel.getByRole("button", { name: "Check again" })).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Verify" })).toHaveCount(0);
+	await expect(panel.getByRole("button", { name: "Look up" })).toHaveCount(0);
+	await expect(panel.getByText("DKIM key staging")).toHaveCount(0);
 	const form = panel.getByRole("form", { name: "Generate DKIM key" });
+	await expect(form).toBeHidden();
+	await panel.getByText("Generate a new key anyway").click();
 	await expect(form).toBeVisible();
-	await expect(form.getByRole("textbox", { name: "Domain" })).toBeVisible();
-	await expect(form.getByRole("textbox", { name: "Selector" })).toBeVisible();
+	await expect(form.getByRole("textbox", { name: "Selector" })).toHaveValue("mail");
 	await expect(panel.getByText("Key generated in staging only.")).toHaveCount(0);
 	// The test server has no managed directory, so the explicit action must refuse in plain words.
-	await form.getByRole("textbox", { name: "Domain" }).fill("example.org");
-	await form.getByRole("textbox", { name: "Selector" }).fill("mail");
-	await form.getByRole("button", { name: "Generate key" }).click();
+	await form.getByRole("button", { name: "Generate DKIM key" }).click();
 	await expect(page.getByText("DKIM key generation is unavailable: the managed directory is not configured.")).toBeVisible();
 	await expect(page.getByText("Key generated in staging only.")).toHaveCount(0);
 	await expect(page.getByText(/DKIM signing is active/)).toHaveCount(0);
 });
+test("the SPF tab evaluates the record itself, fills the domain and keeps the builder behind an explicit choice while DNS is unknown", async ({ page }) => {
+	await page.goto("/ui/domains");
+	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "SPF", exact: true }).click();
+	const panel = page.getByRole("tabpanel", { name: "SPF", exact: true });
+	// The server preselects a managed domain; changing it reloads the tab for the chosen domain.
+	// Firefox crashes the page when an option locator is evaluated, so the options are read from the select itself.
+	const domain = panel.getByRole("combobox", { name: "Domain" });
+	const first = await domain.inputValue();
+	expect(first).not.toBe("");
+	const other = (await domain.evaluate((select) => [...select.options].map((option) => option.value))).find((value) => value !== first);
+	await domain.selectOption(other);
+	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveValue(other);
+	// The test server runs simulated, so DNS is never queried on load: the state is stated as unknown, not as a missing record.
+	await expect(panel.locator("[data-spf-result]")).toContainText("Unknown");
+	await expect(panel.locator("dl.key-value dd").first()).toHaveText(other);
+	await expect(panel.getByRole("button", { name: "Check again" })).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Verify" })).toHaveCount(0);
+	await expect(panel.getByRole("button", { name: "Look up" })).toHaveCount(0);
+	const form = panel.getByRole("form", { name: "Build SPF record" });
+	await expect(form).toBeHidden();
+	await panel.getByText("Build a new record anyway").click();
+	await expect(form).toBeVisible();
+	await expect(form.getByRole("combobox", { name: "Policy" })).toHaveValue("~all");
+	await form.getByRole("button", { name: "Build record" }).click();
+	await expect(panel.locator("[data-spf-built]")).toContainText("v=spf1 mx ~all");
+	await expect(panel.locator("[data-spf-built]")).toContainText(other);
+});
+for (const width of [1280, 375]) {
+	test(`the DNS check and Look up buttons share one row at ${width}px and the lookup keeps its own form`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		await page.goto("/ui/domains");
+		await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DNS check", exact: true }).click();
+		const panel = page.getByRole("tabpanel", { name: "DNS check", exact: true });
+		const check = panel.getByRole("button", { name: "Check", exact: true });
+		const lookup = panel.getByRole("button", { name: "Look up", exact: true });
+		await expect(check).toBeVisible();
+		await expect(lookup).toBeVisible();
+		const [a, b] = [await check.boundingBox(), await lookup.boundingBox()];
+		expect(Math.abs(a.y - b.y)).toBeLessThan(2);
+		expect(b.x).toBeGreaterThan(a.x + a.width - 1);
+		expect(b.x + b.width).toBeLessThanOrEqual(width);
+		// The lookup posts through its own form, not through the check form it sits next to.
+		expect(await lookup.evaluate((button) => button.form?.matches("[data-dns-lookup]"))).toBe(true);
+		expect(await check.evaluate((button) => button.form?.id)).toBe("dns-check");
+	});
+}
 test("tables are exposed with a name and column headers, and status words stay readable text", async ({ page }) => {
 	await page.goto("/ui/domains");
 	const table = page.getByRole("table", { name: "Managed domains" });
@@ -126,12 +187,13 @@ test("tables are exposed with a name and column headers, and status words stay r
 	expect(undetermined.filter((badge) => badge.pass)).toEqual([]);
 });
 for (const theme of ["light", "dark"]) {
-	test(`the row action "Check DNS" has an accessible name that contains its visible text in the ${theme} theme`, async ({ page }) => {
+	test(`the icon-only row action "Check DNS" is named, has a tooltip and hides its glyph in the ${theme} theme`, async ({ page }) => {
 		await page.goto("/ui/domains");
 		await setTheme(page, theme);
 		const buttons = page.getByRole("button", { name: /^Check DNS records \(SPF and DKIM\) of / });
 		expect(await buttons.count()).toBeGreaterThan(0);
-		await expect(buttons.first()).toHaveText("Check DNS");
+		await expect(buttons.first()).toHaveAttribute("title", "Check DNS");
+		await expect(buttons.first().locator(".material-icons")).toHaveAttribute("aria-hidden", "true");
 		const result = await new AxeBuilder({ page }).withRules(["label-content-name-mismatch"]).analyze();
 		expect(result.violations.map((violation) => `${violation.id}: ${violation.nodes.map((node) => node.target.join(" ")).join(" | ")}`)).toEqual([]);
 		await resetTheme(page);

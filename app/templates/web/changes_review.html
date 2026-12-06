@@ -4,14 +4,14 @@
   {{ ui.notice(notice) }}
   {% if package and package.ready and package.plan %}
   {% set plan = package.plan %}
-  <section class="panel" aria-labelledby="review-title">
+  <section class="panel" aria-labelledby="review-title" data-apply-ready>
     <h2 id="review-title">Ready to apply</h2>
     <dl class="key-value">
       <dt>Changes</dt><dd>{{ operation_count|local_number }}</dd>
       <dt>Mail server parts affected</dt><dd>{{ plan.affected_components|join(", ") or "none" }}</dd>
       <dt>Interruption</dt><dd>{{ "Expected" if plan.interruption_expected else "None expected" }}</dd>
       <dt>Container recreation</dt><dd>{{ plan.recreations|join(", ") or "none" }}</dd>
-      <dt>Management backup before applying</dt><dd>{{ "Taken automatically" if plan.requires_management_backup else "Not needed" }}</dd>
+      <dt>Management backup before applying</dt><dd>{{ "Taken automatically before applying" if plan.requires_management_backup else "Not needed" }}</dd>
     </dl>
     {% if plan.recreations %}<p>The DMS container has to be recreated outside DMS Manager. The change is saved and exported, but it is not effective until the container is recreated.</p>{% endif %}
     {% for note in plan.notes %}<p class="text-muted">{{ note }}</p>{% endfor %}
@@ -58,7 +58,7 @@
       {% if access.stage %}{{ ui.button("Apply in two steps", kind="primary", hx_post="/ui/changes/" ~ change_set_id ~ "/split", hx_target="#view-body", hx_swap="outerHTML") }}{% endif %}
     </div>
     {% endif %}
-    <div class="button-row">{{ cart.review_button(change_set_id, "Check again", "default", prepare_timeout_ms) }}</div>
+    <div class="button-row">{{ cart.review_button(change_set_id, "Check again", "default") }}</div>
   </section>
   {% endif %}
 </div>

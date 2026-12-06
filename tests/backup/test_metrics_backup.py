@@ -217,3 +217,26 @@ def test_a_metric_archive_beyond_the_size_cap_is_refused_with_a_clear_error(
     with pytest.raises(tsdb_backup.MetricsArchiveError, match="too large"):
         tsdb_backup.unpack_sealed(target, tmp_path, lambda sealed, aad: sealed[: -len(aad)])
     assert key is not None
+
+
+def test_a_failed_seal_leaves_no_half_written_part_and_never_removes_a_foreign_file(
+    tmp_path: Path, store: MetricStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fill(store, 50, value=3)
+    monkeypatch.setattr(tsdb_backup, "CHUNK_BYTES", 256)
+    target = tmp_path / "part.tsdb"
+
+    def fail_after_first_frame(block: bytes, aad: bytes) -> bytes:
+        if aad[:8] != bytes(8):
+            message = "seal failed"
+            raise OSError(message)
+        return block
+
+    with pytest.raises(OSError, match="seal failed"):
+        tsdb_backup.pack_sealed(store, target, fail_after_first_frame)
+    assert not target.exists()
+    tsdb_backup.pack_sealed(store, target, lambda block, _aad: block)
+    foreign = target.read_bytes()
+    with pytest.raises(FileExistsError):
+        tsdb_backup.pack_sealed(store, target, lambda block, _aad: block)
+    assert target.read_bytes() == foreign

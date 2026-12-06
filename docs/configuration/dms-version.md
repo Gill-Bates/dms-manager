@@ -19,7 +19,10 @@ the managed directory are listed in [Environment variables](environment.md#dms-c
 - The pair of version and digest is a reviewed combination.
 - IMAP `CAPABILITY` contains `IMAP4rev1`, and SMTP `EHLO` offers `starttls`, `size` and `8bitmime`. The probes send no
   credentials.
-- The result is cached for 15 seconds and then checked again.
+- The result is cached for 15 seconds and then checked again. A probe that could not reach DMS, for example while the
+  mail server starts after a recreate, is repeated after 2, 5 and then every 10 seconds.
+- While the version is unconfirmed, the background check of the mail server configuration is repeated after 3, 5, 10
+  and then every 30 seconds, and the Dashboard updates by itself once the version is confirmed. No page reload is needed.
 
 ## Without a confirmed version
 

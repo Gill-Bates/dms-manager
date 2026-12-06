@@ -40,20 +40,19 @@ HISTORY_LIMIT = 10
 ATTENTION_LIMIT = 3
 APPLIED_STEPS = frozenset({STEP_DONE, STEP_VERIFIED})
 RUNNING_STATES = {
-    "unknown": ("applying", "In progress"),
-    "partial": ("applying", "In progress"),
-    "not_observable": ("applying", "Applied, check pending"),
-    "not_run": ("pending", "Waiting"),
+    "unknown": "applying",
+    "partial": "applying",
+    "applied_unknown": "applying",
+    "not_run": "pending",
 }
 
 
 @dataclass(frozen=True)
 class OperationResult:
-    """The outcome of one business change; the label always names the outcome, so colour is never the only cue."""
+    """The outcome of one business change; `status` is a status badge key."""
 
     title: str
     status: str
-    label: str
 
 
 @dataclass(frozen=True)
@@ -74,28 +73,29 @@ class HistoryRow:
 
     change_set: ChangeSetView
     titles: tuple[str, ...]
+    history: ApplyHistory | None = None
 
 
-def _settled_state(statuses: set[str]) -> tuple[str, str]:
+def _settled_state(statuses: set[str]) -> str:
     if STEP_FAILED in statuses:
-        return "failed", "Failed"
+        return "failed"
     if STEP_UNCONFIRMED in statuses:
-        return "unknown", "Started, result not confirmed"
+        return "unknown"
     if statuses == {STEP_VERIFIED}:
-        return "verified", "Applied and verified"
+        return "verified"
     if statuses <= APPLIED_STEPS:
-        return "not_observable", "Applied, not verified"
+        return "applied_unknown"
     if statuses == {STEP_NOT_RUN}:
-        return "not_run", "Not applied"
-    return "partial", "Partly applied"
+        return "not_run"
+    return "partial"
 
 
-def _operation_state(steps: Sequence[StepOutcome], *, running: bool) -> tuple[str, str]:
+def _operation_state(steps: Sequence[StepOutcome], *, running: bool) -> str:
     """The outcome of the steps behind one change; while the apply runs, an open end reads as progress."""
     if not steps:
-        return "unknown", "No step recorded"
+        return "unknown"
     state = _settled_state({step.status for step in steps})
-    return RUNNING_STATES.get(state[0], state) if running else state
+    return RUNNING_STATES.get(state, state) if running else state
 
 
 def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
@@ -109,8 +109,8 @@ def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
     for operation in group_changes(change_set.items):
         keys = {item.logical_key for item in operation.items}
         touching = [steps[step.index] for step in plan_steps if keys & set(step.logical_keys) and step.index in steps]
-        status, label = ("pending", "Not effective yet") if waiting else _operation_state(touching, running=running)
-        operations.append(OperationResult(operation.title, status, label))
+        status = "awaiting_external_apply" if waiting else _operation_state(touching, running=running)
+        operations.append(OperationResult(operation.title, status))
     return SetResult(
         change_set=change_set,
         history=history,
@@ -119,6 +119,11 @@ def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
         steps_total=len(history.steps),
         all_verified=bool(operations) and all(item.status == "verified" for item in operations),
     )
+
+
+def is_verified_success(run: SetResult) -> bool:
+    """A finished apply whose every change was read back from the mail server; it needs no result box."""
+    return run.change_set.status == STATUS_SUCCEEDED and run.all_verified
 
 
 def shown_results(finished: Sequence[ChangeSetView]) -> list[ChangeSetView]:

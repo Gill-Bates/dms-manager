@@ -19,19 +19,13 @@
   text-align: center;
 }
 
-.login-mark {
-  width: 4rem;
-  border-radius: var(--radius-lg);
-  font-family: var(--font-display);
-  font-size: var(--font-size-kpi);
-  font-weight: var(--font-weight-bold);
-}
-
-.login-name {
-  font-family: var(--font-display);
-  font-size: var(--font-size-page-title);
-  font-weight: var(--font-weight-bold);
-  letter-spacing: -0.05em;
+.login-logo {
+  display: block;
+  width: 10rem;
+  max-width: 100%;
+  aspect-ratio: 157 / 140;
+  background-color: var(--color-text);
+  mask: url("/static/img/dms-logo.svg") center / contain no-repeat;
 }
 
 .login-tagline {

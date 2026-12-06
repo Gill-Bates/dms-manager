@@ -1,5 +1,5 @@
 name: dms-manager
-x-manager-image: &manager-image docker.cirrio.de/dms-manager:0.2.0
+x-manager-image: &manager-image docker.cirrio.de/dms-manager:latest
 
 services:
   dms-prepare:
@@ -54,14 +54,21 @@ services:
       - ./mailserver/config:/srv/dms-config:ro
       - ./mailserver/managed:/srv/dms-managed
       - ./mailserver/logs:/var/log/mail:ro
-      - ./mailserver/state/spool-postfix/public:/srv/dms-postfix-public:ro
+      - ./mailserver/state:/srv/dms-state:ro
       - ./manager/secrets:/srv/manager-secrets:ro
       - ./mailserver/certs:/srv/dms-tls
+      - /etc/hostname:/srv/host-hostname:ro
     networks:
       - frontend
       - management
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -89,6 +96,8 @@ services:
       ENABLE_RSPAMD_VALKEY__FILE: /tmp/docker-mailserver/managed/start/ENABLE_RSPAMD_VALKEY
       ENABLE_SPAMASSASSIN__FILE: /tmp/docker-mailserver/managed/start/ENABLE_SPAMASSASSIN
       OVERRIDE_HOSTNAME__FILE: /tmp/docker-mailserver/managed/start/OVERRIDE_HOSTNAME
+      POSTFIX_MAILBOX_SIZE_LIMIT__FILE: /tmp/docker-mailserver/managed/start/POSTFIX_MAILBOX_SIZE_LIMIT
+      POSTFIX_MESSAGE_SIZE_LIMIT__FILE: /tmp/docker-mailserver/managed/start/POSTFIX_MESSAGE_SIZE_LIMIT
       POSTMASTER_ADDRESS__FILE: /tmp/docker-mailserver/managed/start/POSTMASTER_ADDRESS
       RSPAMD_GREYLISTING__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_GREYLISTING
       RSPAMD_LEARN__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_LEARN
@@ -112,7 +121,11 @@ services:
     restart: always
     stop_grace_period: 1m
     healthcheck:
-      test: ["CMD-SHELL", "ss --listening --tcp | grep -P 'LISTEN.+:smtp' && ss --listening --tcp | grep -P 'LISTEN.+:imaps' || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "ss --listening --tcp | grep -P 'LISTEN.+:smtp' && ss --listening --tcp | grep -P 'LISTEN.+:imaps' || exit 1",
+        ]
       interval: 30s
       timeout: 5s
       retries: 3

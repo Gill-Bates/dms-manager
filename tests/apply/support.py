@@ -244,6 +244,9 @@ class FaultyAdapter:
     def to_dms(self, key: str, value: object) -> Any:
         return self.inner.to_dms(key, value)
 
+    def prepare_start_write(self, target: Any) -> Any:
+        return self.inner.prepare_start_write(target)
+
     def from_dms(self, key: str, representation: Any) -> Any:
         return self.inner.from_dms(key, representation)
 

@@ -171,8 +171,9 @@ function declare_required() {
     local tag id
     local -a ids=(
         FS-01-empty-data-directory FS-01-no-env-file FS-01-no-required-variables FS-02-up-and-manager-healthy
+        FS-02-no-dms-state-precreated FS-06-no-unexpected-state-error FS-06-spool-skeleton FS-06-queue-read FS-06-queue-unreadable-is-unknown
         FS-03-keys-generated FS-05-hostname-value-file FS-05-postmaster-value-file FS-05-postmaster-account
-        FS-05-no-dms-env FS-06-dms-started FS-07-start-files-untouched FS-08-image-digest FS-09-dms-healthy
+        FS-05-postfix-accounts-mode FS-05-no-dms-env FS-06-dms-started FS-07-start-files-untouched FS-08-image-digest FS-09-dms-healthy
         FS-10-first-mailbox FS-15-compose-up-again-no-recreate FS-15-keys-unchanged FS-16-stop FS-16-backup
         FS-16-wipe FS-16-restore FS-17-entrypoint-unchanged FS-17-mount-and-privilege-policy
         FS-18-managed-read-only FS-18-managed-not-writable FS-18-no-docker-access-in-dms FS-19-value-files-bare
@@ -272,6 +273,9 @@ function stage_fresh_start() {
         record FS-02-up-and-manager-healthy fail "the manager did not become healthy after docker compose up -d"
         return 0
     fi
+    # The manager starts first; whatever Docker creates for its mounts must not occupy a path DMS builds itself.
+    check FS-02-no-dms-state-precreated "the manager start left the DMS state directory empty (DMS builds its own spool there)" \
+        test -z "$(find "$STACK/mailserver/state" -mindepth 1 -print -quit 2>/dev/null)" -a -d "$STACK/mailserver/state"
     # Without the wizard's files DMS cannot start; Docker keeps restarting it, which is the honest state to show.
     record FS-02-dms-waits-for-the-wizard info "mailserver before the wizard: $(container_state)"
     local secrets
@@ -315,6 +319,13 @@ function stage_wizard() {
         test "$(cat "$managed/start/POSTMASTER_ADDRESS" 2>/dev/null)" == "postmaster@$GATE_DOMAIN"
     check FS-05-postmaster-account "the wizard password hash is the postmaster account" \
         grep -q "^postmaster@$GATE_DOMAIN|{SHA512-CRYPT}" "$managed/postfix-accounts.cf"
+    local accounts="$managed/postfix-accounts.cf" accounts_stat
+    accounts_stat="$(stat -c '%F %u:%g %a' "$accounts" 2>&1)"
+    if [[ "$accounts_stat" == "regular file "*" 600" ]]; then
+        record FS-05-postfix-accounts-mode pass "postfix-accounts.cf is a regular file with mode 600 ($accounts_stat)"
+    else
+        record FS-05-postfix-accounts-mode fail "postfix-accounts.cf is not a regular file with mode 600: $accounts_stat"
+    fi
     check FS-05-no-dms-env "no dms.env or dms-start.conf exists" \
         test -z "$(find "$STACK" -name dms.env -o -name 'dms-start.conf')"
     START_HASH="$(start_files_hash)"
@@ -332,6 +343,50 @@ function stage_dms_start() {
     check FS-07-start-files-untouched "the start value files are the ones the wizard wrote" \
         test "$(start_files_hash)" == "$START_HASH"
     check FS-08-image-digest "the running container uses the declared image digest" image_digest_matches "$digest"
+    local state_errors
+    if state_errors="$(dms_state_errors)"; then
+        record FS-06-no-unexpected-state-error pass "no failed access below /var/mail-state except the known first-setup spool lines of DMS 17 ($state_errors)"
+    else
+        record FS-06-no-unexpected-state-error fail "unexpected DMS log lines: ${state_errors:-no log could be read}"
+    fi
+    check FS-06-spool-skeleton "DMS built the Postfix spool in its state directory (maildrop and public exist)" \
+        dms_exec "test -d /var/mail-state/spool-postfix/maildrop && test -d /var/mail-state/spool-postfix/public"
+    check FS-06-queue-read "the manager reads the queue through its production source and mount" manager_queue_read known
+    check FS-06-queue-unreadable-is-unknown "an unreadable socket gives Unknown, never a zero" manager_queue_read unknown
+}
+# DMS reports a failed spool setup on stderr of the start script (chgrp/chmod ... No such file or directory).
+# DMS 17 runs its permission fix before Postfix creates maildrop/public in an empty state directory, so the first setup logs
+# four harmless chgrp/chmod lines. Any other line, or a repeat (which would mean a later start fails too), is a failure.
+function dms_state_errors() {
+    local log hits unexpected known
+    log="$(mc logs --no-color mailserver 2>&1)" || return 1
+    [[ -n "$log" ]] || return 1
+    hits="$(grep -E "(chgrp|chmod|chown|mkdir|ln): .*/var/mail-state" <<<"$log")"
+    known="$(grep -cE "^(mailserver-1 +\| )?(chgrp|chmod): cannot access '/var/mail-state/spool-postfix/(maildrop|public)': No such file or directory$" <<<"$hits")"
+    unexpected="$(grep -vE "^(mailserver-1 +\| )?(chgrp|chmod): cannot access '/var/mail-state/spool-postfix/(maildrop|public)': No such file or directory$" <<<"$hits" | head -n 3 | tr '\n' ' ')"
+    if [[ -n "${hits}" && ( -n "${unexpected// /}" || "$known" -gt 4 ) ]]; then
+        printf '%s (known lines: %s)' "$unexpected" "$known"
+        return 1
+    fi
+    printf 'known lines: %s' "${known:-0}"
+}
+# manager_queue_read known|unknown: the productive default path, resolved like the registry does.
+function manager_queue_read() {
+    local mode="$1"
+    mc exec -T manager python - "$mode" <<'PY'
+import os, sys
+from pathlib import Path
+from app.adapters.contract import QueueReadingState
+from app.adapters.v17.queue import QueueSource, queue_from_environment
+from app.runtime_defaults import with_internal_defaults
+
+source = queue_from_environment(with_internal_defaults(os.environ))
+if sys.argv[1] == "unknown":
+    source = QueueSource(Path(str(source._path) + ".missing"))
+state = source.reading().state
+wanted = {QueueReadingState.ZERO, QueueReadingState.KNOWN} if sys.argv[1] == "known" else {QueueReadingState.UNKNOWN}
+sys.exit(0 if state in wanted else f"queue state {state}")
+PY
 }
 function image_digest_matches() {
     docker image inspect --format '{{json .RepoDigests}}' "$(docker inspect --format '{{.Image}}' "$(mc ps --quiet mailserver)")" | grep -q "$1"

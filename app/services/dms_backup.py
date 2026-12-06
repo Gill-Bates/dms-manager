@@ -15,8 +15,8 @@ until every procedure carries a test evidence. A restore therefore never claims 
 Artifact: magic, header length, JSON header, then the AES-256-GCM sealed payload (all file contents,
 password hashes included). The header (versions, manifest with per-file SHA-256, key id) is authenticated
 as additional data; a SHA-256 checksum of the whole artifact sits beside it in `<artifact>.sha256`.
-Consistency: the files are read twice around a fingerprint check, so no write of the manager lands in
-between; the manager is the only writer of the volume.
+Consistency: the fingerprints of the files are taken before and after one read and compared, which detects
+a change during the read but does not lock out writes; the manager is the only writer of the volume.
 """
 
 from __future__ import annotations

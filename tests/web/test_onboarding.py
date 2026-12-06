@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from http import HTTPStatus
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -61,10 +62,10 @@ def to_step(browser: Browser, step: str) -> None:
     assert browser.get(SETUP).status_code == HTTPStatus.OK
     actions = {
         "identity": lambda: browser.post(f"{SETUP}/identity", **identity_fields()),
-        "tls": lambda: browser.post(f"{SETUP}/tls", mode="self_signed", acknowledge_untrusted="1"),
+        "tls": lambda: browser.post(f"{SETUP}/tls", mode="self_signed"),
         "profile": lambda: browser.post(f"{SETUP}/profile"),
         "recovery": lambda: browser.post(f"{SETUP}/recovery/export"),
-        "recovery_confirm": lambda: browser.post(f"{SETUP}/recovery/confirm", saved="1"),
+        "recovery_confirm": lambda: browser.post(f"{SETUP}/recovery/confirm"),
     }
     reached = {
         "identity": (),
@@ -127,6 +128,60 @@ def test_validation_errors_are_shown_per_field_and_keep_the_input_but_not_the_pa
     assert LOGIN not in answer.text
 
 
+SUGGESTION_HINT = "Suggested from the host name of this server"
+
+
+def host_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str | None) -> None:
+    path = tmp_path / "hostname"
+    if text is not None:
+        path.write_text(text, encoding="ascii")
+    monkeypatch.setenv("DMS_MANAGER_HOST_HOSTNAME_FILE", str(path))
+
+
+def test_the_host_name_field_is_prefilled_with_the_server_name_on_the_first_display(
+    world: ApiWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_file(tmp_path, monkeypatch, "Mail.Suggested-Acme.org\n")
+    page = Browser(world).get(SETUP).text
+    assert 'value="mail.suggested-acme.org"' in page
+    assert SUGGESTION_HINT in page
+    assert " readonly" not in page
+
+
+def test_a_different_posted_host_name_wins_over_the_suggestion_and_is_stored(
+    world: ApiWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_file(tmp_path, monkeypatch, "mail.suggested-acme.org\n")
+    browser = Browser(world)
+    assert browser.get(SETUP).status_code == HTTPStatus.OK
+    assert browser.post(f"{SETUP}/identity", **identity_fields()).status_code == HTTPStatus.OK
+    page = browser.get(SETUP).text
+    assert f"Setting up {HOST} for" in page
+    assert "mail.suggested-acme.org" not in page
+
+
+@pytest.mark.parametrize("posted", ["mail.example.org", ""])
+def test_a_refused_or_cleared_host_name_is_redisplayed_and_not_replaced_by_the_suggestion(
+    world: ApiWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, posted: str
+) -> None:
+    host_file(tmp_path, monkeypatch, "mail.suggested-acme.org\n")
+    answer = Browser(world).post(f"{SETUP}/identity", **identity_fields(hostname=posted))
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "mail.suggested-acme.org" not in answer.text
+    assert SUGGESTION_HINT not in answer.text
+    assert f'value="{posted}"' in answer.text
+
+
+@pytest.mark.parametrize("text", [None, "mailhost\n", "mail.example.org\n"])
+def test_no_suggestion_when_the_host_name_file_gives_no_valid_name(
+    world: ApiWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str | None
+) -> None:
+    host_file(tmp_path, monkeypatch, text)
+    page = Browser(world).get(SETUP).text
+    assert SUGGESTION_HINT not in page
+    assert re.search(r'name="hostname"[^>]*value=""', page)
+
+
 def test_a_valid_identity_leads_to_the_tls_step_with_the_untrusted_warning(world: ApiWorld) -> None:
     browser = Browser(world)
     answer = browser.post(f"{SETUP}/identity", **identity_fields())
@@ -138,13 +193,13 @@ def test_a_valid_identity_leads_to_the_tls_step_with_the_untrusted_warning(world
     assert POSTMASTER_CREDENTIAL not in answer.text
 
 
-def test_self_signed_tls_needs_the_acknowledgement_and_then_shows_the_warning(world: ApiWorld) -> None:
+def test_self_signed_tls_continues_without_an_acknowledgement_and_the_step_shows_the_warning(world: ApiWorld) -> None:
     browser = Browser(world)
     to_step(browser, "tls")
-    refused = browser.post(f"{SETUP}/tls", mode="self_signed")
-    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert 'aria-invalid="true"' in refused.text
-    accepted = browser.post(f"{SETUP}/tls", mode="self_signed", acknowledge_untrusted="1")
+    step = browser.get(SETUP).text
+    assert "acknowledge_untrusted" not in step
+    assert "will not trust it" in step
+    accepted = browser.post(f"{SETUP}/tls", mode="self_signed")
     assert accepted.status_code == HTTPStatus.OK
     assert "Step 3 of 6" in accepted.text
 
@@ -202,14 +257,16 @@ def test_recovery_export_downloads_the_package_once_confirmed(world: ApiWorld) -
     assert "dms-manager-recovery-package" in exported.text
 
 
-def test_the_recovery_step_cannot_be_completed_without_the_statement(world: ApiWorld) -> None:
+def test_the_recovery_step_continues_only_after_the_export(world: ApiWorld) -> None:
     browser = Browser(world)
     to_step(browser, "recovery")
-    browser.post(f"{SETUP}/recovery/export")
+    assert re.search(r'<button[^>]*type="submit"[^>]*disabled[^>]*>Continue', browser.get(SETUP).text)
     refused = browser.post(f"{SETUP}/recovery/confirm")
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "stored in a safe place" in refused.text
-    assert "backup_key" not in refused.text
+    assert "export the recovery package first" in refused.text
+    browser.post(f"{SETUP}/recovery/export")
+    assert not re.search(r'<button[^>]*type="submit"[^>]*disabled[^>]*>Continue', browser.get(SETUP).text)
+    assert "Step 5 of 6" in browser.post(f"{SETUP}/recovery/confirm").text
 
 
 def test_the_summary_shows_overview_checks_warnings_effects_and_no_secrets(world: ApiWorld) -> None:
@@ -218,7 +275,7 @@ def test_the_summary_shows_overview_checks_warnings_effects_and_no_secrets(world
     page = browser.get(SETUP).text
     assert HOST in page
     assert POSTMASTER in page
-    for heading in ("Configuration overview", "Checks", "Security warnings", "What happens next"):
+    for heading in ("Configuration overview", "Checks", "Security warnings"):
         assert heading in page
     assert "local test" in page.lower()
     assert POSTMASTER_CREDENTIAL not in page

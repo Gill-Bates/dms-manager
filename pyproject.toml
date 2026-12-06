@@ -1,6 +1,6 @@
 [project]
 name = "dms-manager"
-version = "0.3.0"
+version = "0.4.0"
 requires-python = ">=3.14"
 license = "Apache-2.0"
 # Runtime dependencies in fixed versions. Purpose and delimitation from the standard library: docs/licenses.md.
@@ -9,7 +9,7 @@ dependencies = [
     "gillbates-shutdown-handler",
     "gillbates-country-flags",
     "gillbates-geoip",
-    "cryptography==51.0.0",
+    "cryptography==51.0.1",
     "dnspython==2.9.2",
     "fastapi==0.165.1",
     "jinja2==3.1.6",
@@ -20,8 +20,8 @@ dependencies = [
 [dependency-groups]
 # Development toolchain, pinned on purpose; none of it ships in the runtime image.
 dev = [
-    "httpx2==2.17.0",
-    "hypothesis==6.170.27",
+    "httpx2==2.18.0",
+    "hypothesis==6.170.28",
     "pytest==9.2.0",
     "pytest-xdist==3.8.0",
     "pyyaml==6.0.4",

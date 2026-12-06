@@ -6,7 +6,7 @@
 // Quota tile against the prototype's demo snapshot: one near-full, one unlimited and one unreadable mailbox.
 // Two browser contexts (de-DE and en-US) must show different numbers in the table and the chart tooltip.
 import { expect, test } from "./fixtures.mjs";
-import { chartPointsReady, resetDashboardLayout, showOptionalTiles } from "./support.mjs";
+import { CONTROL_URL, chartPointsReady, resetDashboardLayout, showOptionalTiles } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 
@@ -75,7 +75,7 @@ test("the widget shows locale-specific numbers in the table and the chart toolti
 		expect(result.percent).toMatch(/9\d/);
 		expect(result.unlimitedUsed).toMatch(/GiB|MiB/);
 		expect(result.unlimitedShare).toBe("–");
-		expect(result.unknownStatus).toBe("Unreadable");
+		expect(result.unknownStatus).toBe("Unknown");
 		expect(result.unknownShare).toBe("–");
 		expect(result.labels).toHaveLength(CHARTED);
 		expect(result.labels.join(" ")).not.toMatch(/frank|erika/);
@@ -133,4 +133,65 @@ test("a deep link to #quota opens the Quota monitoring tab", async ({ page }) =>
 	await expect(page.getByRole("tab", { name: "Quota monitoring" })).toHaveAttribute("aria-selected", "true");
 	await expect(page.locator("[data-quota-section]")).toBeVisible();
 	await expect(page.getByRole("link", { name: "Create mailbox" })).toBeHidden();
+});
+const READ_TIMEOUT_MS = 30000;
+const ICON_MAX_WIDTH = 24;
+const ANALYZING_WORD = ".ui-status-analyzing > span:not(.material-icons)";
+
+async function holdQuotaRead(request, mode) {
+	expect((await request.post(`${CONTROL_URL}/external/quota-read?mode=${mode}`)).ok()).toBe(true);
+}
+
+test("a pending first read shows Analyzing per row and the dashboard tile fills in without a reload", async ({ page, request }) => {
+	await showOptionalTiles(page, ["quota-usage"]);
+	await holdQuotaRead(request, "pending");
+	try {
+		await page.goto("/ui/dashboard");
+		await expect(page.locator(`${TILE} [data-quota-row]`)).toHaveCount(6);
+		await expect(page.locator(`${TILE} ${ANALYZING_WORD}`)).toHaveCount(6);
+		await expect(page.locator(`${TILE} ${ANALYZING_WORD}`).first()).toHaveText("Analyzing");
+		await expect(page.locator(`${TILE} [data-quota-row]`).first().locator("td").nth(0)).toHaveText("–");
+		const icon = page.locator(`${TILE} .ui-status-analyzing .material-icons`).first();
+		await expect(icon).toHaveText("hourglass_empty");
+		expect((await icon.boundingBox()).width).toBeLessThan(ICON_MAX_WIDTH);
+		await holdQuotaRead(request, "ready");
+		await expect(page.locator(`${TILE} .ui-status-analyzing`)).toHaveCount(0, { timeout: READ_TIMEOUT_MS });
+		await expect(page.locator(TILE)).not.toHaveAttribute("data-pending", /.*/);
+		await expect(page.locator(`${TILE} [data-address="anna@example.org"] td`).nth(0)).not.toHaveText("–");
+	} finally {
+		await holdQuotaRead(request, "ready");
+		await resetDashboardLayout(page);
+	}
+});
+
+test("the Quota monitoring tab shows Analyzing and replaces it with the result by itself", async ({ page, request }) => {
+	await holdQuotaRead(request, "pending");
+	try {
+		await page.goto("/ui/mailboxes#quota");
+		await expect(page.locator(`[data-quota-section] ${ANALYZING_WORD}`)).toHaveCount(6);
+		await expect(page.locator("[data-quota-section]")).toHaveAttribute("aria-live", "polite");
+		await holdQuotaRead(request, "ready");
+		await expect(page.locator("[data-quota-section] .ui-status-analyzing")).toHaveCount(0, { timeout: READ_TIMEOUT_MS });
+		await expect(page.locator("[data-quota-section]")).not.toHaveAttribute("data-pending-refresh", /.*/);
+		await expect(page.locator("[data-quota-row]")).toHaveCount(6);
+	} finally {
+		await holdQuotaRead(request, "ready");
+	}
+});
+
+test("the pending hourglass turns only when motion is allowed and never shows for a final state", async ({ page, request }) => {
+	await holdQuotaRead(request, "pending");
+	try {
+		await page.goto("/ui/mailboxes#quota");
+		const icon = page.locator("[data-quota-section] .ui-status-analyzing .material-icons").first();
+		await page.emulateMedia({ reducedMotion: "no-preference" });
+		await expect(icon).toHaveCSS("animation-name", "ui-status-flip");
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		await expect(icon).toHaveCSS("animation-name", "none");
+	} finally {
+		await holdQuotaRead(request, "ready");
+	}
+	await page.reload();
+	await expect(page.locator("[data-quota-row]")).toHaveCount(6);
+	await expect(page.locator("[data-quota-section] .material-icons")).toHaveCount(0);
 });

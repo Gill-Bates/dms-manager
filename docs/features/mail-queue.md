@@ -31,7 +31,7 @@ The page never shows a made-up value. Each reading is one of four states:
 | `0` | *Queue empty* badge, all figures `0` | The queue was read completely and holds no messages. |
 | *Unknown* | *Unknown* instead of numbers | The queue could not be read. This is never shown as `0`. |
 | *Unsupported* | *Unsupported* instead of numbers | This installation has no way to read the queue. |
-| Outdated | Numbers with an *Outdated* badge | The last successful reading is older than 90 seconds, so the numbers may no longer be correct. |
+| Old reading | Numbers with an *Unknown* badge | The last successful reading is older than 90 seconds, so the numbers may no longer be correct. |
 
 The page updates itself when the live update stream reports a
 change. If the stream is interrupted, the page shows that live updates are interrupted, reconnects, and reloads once
@@ -50,8 +50,15 @@ is a separate capability from changing it, and the manager has no proven safe wa
 ## Availability
 
 On a real DMS the manager reads the queue through the Postfix `showq` socket. The shipped Compose file gives the manager
-the group `postdrop` and a read-only mount of the Postfix `public` directory. With the managed directory set, the socket
-path `DMS_MANAGER_SHOWQ_SOCKET` defaults to `/srv/dms-postfix-public/showq`. The page shows *Unknown* while the socket
-is missing, access is denied or the answer is invalid, never a zero. Without that variable the page shows
-*Unsupported*. With the simulated adapter, which runs when no managed directory is configured, the page shows demo
+the group `postdrop` and a read-only mount of the whole DMS state directory (`./mailserver/state`) at `/srv/dms-state`.
+With the managed directory set, the socket path `DMS_MANAGER_SHOWQ_SOCKET` defaults to
+`/srv/dms-state/spool-postfix/public/showq`; set the variable only when your layout differs. The page shows *Unknown*
+while the socket is missing, access is denied or the answer is invalid, never a zero. Without that variable the page
+shows *Unsupported*. With the simulated adapter, which runs when no managed directory is configured, the page shows demo
 data.
+
+The Compose file mounts the state directory and not the `public` directory below it on purpose. The manager container
+usually starts before the mail server. A mount of a path that does not exist yet makes Docker create that path as root
+on the host, inside the state that DMS owns. DMS then takes its link-only code path for `spool-postfix` instead of
+moving the spool of its image there. The state directory itself is the mount point DMS expects to find empty, so
+mounting it leaves the first start the way DMS designed it.

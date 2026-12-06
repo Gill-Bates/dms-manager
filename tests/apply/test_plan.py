@@ -12,23 +12,25 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 
+from app.adapters.simulated import SimulatedDmsAdapter
 from app.apply.model import ApplyError
 from app.apply.plan import PlanInputs, build_plan
 from app.db.sqlite.repositories import Record
 from app.schemas.domain import ObservationState
 from app.services.actual_state import ActualState, Observed
 from app.services.staging import content_digest
-from app.settings.registry import ApplyClass, default_registry
+from app.settings.registry import ApplyClass
 from tests.apply.support import PHRASE, build_world
+from tests.legacy_registry import legacy_registry
 from tests.services.doubles import ADMIN
 from tests.strategies import keys_for, values_for
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 QUOTA_FOR_NEW_MAILBOX = 5
-REGISTRY = default_registry()
+REGISTRY = legacy_registry()
 READ_AT = datetime(2026, 11, 28, tzinfo=UTC)
 ADAPTER_STATE = {"simulated": True, "version": "unknown", "writes_allowed": True, "capabilities": {}}
 PLANNABLE = [
@@ -39,7 +41,7 @@ PLANNABLE = [
 
 
 def record(key: str, value: object) -> Record:
-    return {"id": 0, "logical_key": key, "new_value": value, "old_value": None, "apply_class": ""}
+    return {"id": 0, "logical_key": key, "new_value": value, "old_value": None, "apply_class": "", "kind": "set"}
 
 
 def inputs(items: list[Record], actual: ActualState | None = None) -> PlanInputs:
@@ -73,6 +75,7 @@ def staged_items(draw: st.DrawFn) -> list[Record]:
 
 @EXAMPLES
 @given(items=staged_items(), data=st.data())
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_property_7_the_plan_is_the_same_for_the_same_change_set_and_actual_state(
     items: list[Record], data: st.DataObject
 ) -> None:
@@ -90,6 +93,7 @@ def test_property_7_the_plan_is_the_same_for_the_same_change_set_and_actual_stat
 
 @EXAMPLES
 @given(items=staged_items())
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_property_7_the_time_of_the_reading_does_not_change_the_plan(items: list[Record]) -> None:
     later = ActualState(datetime(2027, 1, 1, tzinfo=UTC), {}, simulated=True)
 
@@ -157,8 +161,9 @@ def test_a_plan_never_carries_a_secret() -> None:
     assert plan.steps[0].secret_parameters == ["password_hash"]
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_a_container_recreate_plan_names_the_recreation_the_interruption_and_the_risk() -> None:
-    plan = build_plan(inputs([record("spam.greylisting.enabled", False)]))
+    plan = build_plan(inputs([record("services.fail2ban.enabled", False)]))
 
     assert plan.recreations == ["DMS container (recreation)"]
     assert plan.interruption_expected
@@ -168,12 +173,116 @@ def test_a_container_recreate_plan_names_the_recreation_the_interruption_and_the
     assert any("DMS backup" in reason for reason in plan.risk_reasons)
     (step,) = plan.steps
     assert step.operation == "export-deployment"
-    assert step.parameters["settings"]["spam.greylisting.enabled"] is False
+    assert step.parameters["settings"]["services.fail2ban.enabled"] is False
     assert "services.rspamd.enabled" in step.parameters["settings"]  # every service of the profile is explicit
 
 
+MESSAGE_LIMIT = "mail.message_size_limit"
+MAILBOX_LIMIT = "mail.mailbox_size_limit"
+
+
+def start_inputs(items: list[Record], stored: dict[str, str]) -> PlanInputs:
+    adapter = SimulatedDmsAdapter()
+    adapter.state.start_values.update(stored)
+    return replace(inputs(items), prepare_start_write=adapter.prepare_start_write)
+
+
+def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_over_the_recreate() -> None:
+    items = [record(MESSAGE_LIMIT, 20_000_000), {**record(MAILBOX_LIMIT, None), "kind": "reset"}]
+    plan = build_plan(start_inputs(items, {"POSTFIX_MAILBOX_SIZE_LIMIT": "30000000"}))
+
+    (step,) = plan.steps
+    assert step.operation == "write-start-settings"
+    assert step.apply_class == "mail_server_recreate"
+    assert step.parameters["settings"] == {MESSAGE_LIMIT: 20_000_000, MAILBOX_LIMIT: {"reset": True}}
+    assert step.parameters["expected_before"] == {MESSAGE_LIMIT: None, MAILBOX_LIMIT: "30000000"}
+    assert step.parameters["order"] == [MAILBOX_LIMIT, MESSAGE_LIMIT]
+    # The expected Written_State of a reset is a missing file, not the Registry_Default.
+    assert step.expected == {MESSAGE_LIMIT: {"present": True, "value": 20_000_000}, MAILBOX_LIMIT: {"present": False}}
+    assert step.compensation is not None
+    assert step.compensation["operation"] == "restore-start-settings"
+    assert plan.interruption_expected
+    assert plan.recreations == ["DMS container (recreation)"]
+    (operator,) = plan.operator_steps
+    assert operator.working_directory == "docker/"
+    assert operator.command == "docker compose up -d --force-recreate mailserver"
+    assert "docker compose restart" in operator.note
+
+
+START_KEYS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RECREATE]
+
+
+@st.composite
+def staged_start_items(draw: st.DrawFn) -> list[Record]:
+    """Start settings only: a value or a reset per picked key, with a valid size relation."""
+    picked = draw(
+        st.lists(st.sampled_from(START_KEYS), min_size=1, max_size=len(START_KEYS), unique_by=lambda d: d.key)
+    )
+    items = []
+    for definition in picked:
+        if draw(st.booleans()):
+            items.append({**record(definition.key, None), "kind": "reset"})
+        else:
+            items.append(record(definition.key, draw(values_for(definition))))
+    values = {item["logical_key"]: item["new_value"] for item in items if item["kind"] != "reset"}
+    assume(not REGISTRY.check_constraints(values))
+    return items
+
+
+# Property 7: Plan für Start_Settings
+
+
+@EXAMPLES
+@given(items=staged_start_items(), data=st.data())
+def test_property_7_a_start_settings_plan_is_one_write_step_with_one_operator_step(
+    items: list[Record], data: st.DataObject
+) -> None:
+    shuffled = data.draw(st.permutations(items))
+
+    plan = build_plan(start_inputs(items, {}))
+    reordered = build_plan(start_inputs(list(shuffled), {}))
+
+    (step,) = plan.steps
+    assert step.operation == "write-start-settings"
+    assert "export-deployment" not in [s.operation for s in plan.steps]
+    for item in items:
+        key = item["logical_key"]
+        if item["kind"] == "reset":
+            assert step.expected[key] == {"present": False}  # never the Registry_Default
+        else:
+            assert step.expected[key] == {"present": True, "value": item["new_value"]}
+    (operator,) = plan.operator_steps
+    assert operator.working_directory == "docker/"
+    assert operator.command == "docker compose up -d --force-recreate mailserver"
+    assert plan.interruption_expected
+    assert plan.plan_id == reordered.plan_id
+
+
+def test_the_plan_id_follows_the_observed_start_files() -> None:
+    items = [record(MESSAGE_LIMIT, 20_000_000)]
+    wizard = build_plan(start_inputs(items, {}))
+    changed = build_plan(start_inputs(items, {"POSTFIX_MESSAGE_SIZE_LIMIT": "15000000"}))
+
+    assert wizard.plan_id != changed.plan_id
+    assert changed.steps[0].parameters["expected_before"] == {MESSAGE_LIMIT: "15000000"}
+
+
+def test_start_settings_without_a_safe_order_or_a_planner_are_not_planned() -> None:
+    items = [record(MAILBOX_LIMIT, 5_000_000)]
+    stored = {"POSTFIX_MESSAGE_SIZE_LIMIT": "20000000", "POSTFIX_MAILBOX_SIZE_LIMIT": "20000000"}
+
+    with pytest.raises(ApplyError) as unsafe:
+        build_plan(start_inputs(items, stored))
+    with pytest.raises(ApplyError) as unplanned:
+        build_plan(inputs(items))
+
+    assert unsafe.value.code == "no_safe_write_order"
+    assert unplanned.value.code == "unplannable_key"
+
+
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_the_plan_id_covers_the_backup_and_risks_the_confirmation_shows() -> None:
-    items = [record("spam.greylisting.enabled", False)]
+    items = [record("services.fail2ban.enabled", False)]
     without = build_plan(inputs(items))
     older = build_plan(replace(inputs(items), last_verified_dms_backup="2026-01-01T00:00:00+00:00"))
     newer = build_plan(replace(inputs(items), last_verified_dms_backup="2026-02-01T00:00:00+00:00"))

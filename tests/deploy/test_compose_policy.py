@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,7 @@ import yaml
 
 from app.adapters.v17.start_set import START_SET_FILE, TLS_MOUNT, value_file_pointers
 from app.adapters.version_declaration import SHIPPED_RELEASE
-from app.runtime_defaults import MANAGED_DIR_ENV, PRODUCTIVE_DEFAULTS
+from app.runtime_defaults import HOST_HOSTNAME_FILE_ENV, MANAGED_DIR_ENV, PRODUCTIVE_DEFAULTS
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = ROOT / "docker" / "docker-compose.yml"
@@ -41,6 +43,7 @@ MANAGER_WRITABLE = {
     "/srv/dms-tls",
 }
 SECRETS_MOUNT = "/srv/manager-secrets"
+HOST_HOSTNAME_MOUNT = PRODUCTIVE_DEFAULTS[HOST_HOSTNAME_FILE_ENV]
 REMOVED_SETTINGS = (
     "DMS_HOSTNAME",
     "DMS_SSL_TYPE",
@@ -153,6 +156,64 @@ def test_the_image_fixes_the_secrets_and_managed_directories() -> None:
     }
 
 
+def test_the_dockerfile_pins_python_314_and_upgrades_apt_in_both_stages() -> None:
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    stages = re.findall(r"^FROM \$\{PYTHON_IMAGE\} AS (builder|runtime)$", dockerfile, re.MULTILINE)
+    assert re.search(r"^ARG PYTHON_IMAGE=python:3\.14\.\d+-slim@sha256:[0-9a-f]{64}$", dockerfile, re.MULTILINE)
+    assert stages == ["builder", "runtime"]
+    assert len(re.findall(r"RUN apt-get update\s*&&\s*apt-get upgrade -y", dockerfile)) == len(stages)
+
+
+def test_build_credentials_are_limited_to_the_private_git_repository(tmp_path: Path) -> None:
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+
+    def config_value(name: str) -> str:
+        match = re.search(rf"(?<!\S){re.escape(name)}=([^ \t\\]+)", dockerfile)
+        assert match is not None, f"missing {name} in the Dockerfile credential configuration"
+        return match.group(1)
+
+    helper_key = config_value("GIT_CONFIG_KEY_0")
+    path_key = config_value("GIT_CONFIG_KEY_1")
+    use_path = config_value("GIT_CONFIG_VALUE_1")
+    assert helper_key == "credential.https://github.com/Gill-Bates/python-libraries.git.helper"
+    assert path_key == "credential.useHttpPath"
+    assert use_path == "true"
+    assert config_value("GIT_CONFIG_COUNT") == "2"
+
+    credential = "synthetic-build-token"
+    secret = tmp_path / "release-token"
+    secret.write_text(credential, encoding="utf-8")
+    match = re.search(r"GIT_CONFIG_VALUE_0='([^']+)'", dockerfile)
+    assert match is not None
+    helper = match.group(1).replace("/run/secrets/release_token", shlex.quote(str(secret)))
+    environment = {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": helper_key,
+        "GIT_CONFIG_VALUE_0": helper,
+        "GIT_CONFIG_KEY_1": path_key,
+        "GIT_CONFIG_VALUE_1": use_path,
+    }
+    for host, repository, allowed in (
+        ("github.com", "Gill-Bates/python-libraries.git", True),
+        ("github.com", "another-owner/another-repository.git", False),
+        ("example.invalid", "Gill-Bates/python-libraries.git", False),
+    ):
+        result = subprocess.run(
+            ["/usr/bin/git", "credential", "fill"],
+            input=f"protocol=https\nhost={host}\npath={repository}\n\n",
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (f"password={credential}" in result.stdout.splitlines()) is allowed
+        assert (result.returncode == 0) is allowed
+
+
 def test_hostname_domain_tls_and_dms_release_are_not_compose_settings() -> None:
     text = COMPOSE.read_text(encoding="utf-8")
     for removed in REMOVED_SETTINGS:
@@ -201,8 +262,20 @@ def test_every_mount_is_a_bind_next_to_the_compose_file_and_no_volume_is_declare
     assert "volumes" not in compose
     for name, service in services.items():
         for target, (host, _) in _mounts(service).items():
+            if (name, target) == ("manager", HOST_HOSTNAME_MOUNT):
+                continue
             assert host.startswith(f"{DATA}/"), f"{name}: {target} is not a bind mount next to the compose file"
         assert not [t for t in service.get("tmpfs", []) if str(t).startswith("/srv")], name
+
+
+def test_only_the_manager_mounts_the_host_name_file_read_only_and_nothing_else_of_etc(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    assert _mounts(services["manager"])[HOST_HOSTNAME_MOUNT] == ("/etc/hostname", ["ro"])
+    for name, service in services.items():
+        hosts = [host for host, _ in _mounts(service).values() if host.startswith("/")]
+        assert hosts == (["/etc/hostname"] if name == "manager" else []), name
+    assert HOST_HOSTNAME_FILE_ENV not in services["manager"]["environment"]
 
 
 def test_the_host_data_directories_are_never_committed() -> None:
@@ -397,11 +470,14 @@ def test_the_manager_never_waits_for_the_dms(services: dict[str, dict[str, Any]]
 
 
 POSTDROP_GID = "106"
-QUEUE_PUBLIC_HOST = "./mailserver/state/spool-postfix/public"
-QUEUE_PUBLIC_TARGET = "/srv/dms-postfix-public"
-QUEUE_SOCKET = f"{QUEUE_PUBLIC_TARGET}/showq"
+# The whole DMS state directory is mounted, never a path below it: Docker would pre-create such a path as root
+# and DMS would then skip building its spool skeleton there (maildrop chgrp/chmod errors at the first start).
+DMS_STATE_HOST = "./mailserver/state"
+QUEUE_PUBLIC_HOST = DMS_STATE_HOST
+QUEUE_PUBLIC_TARGET = "/srv/dms-state"
+QUEUE_SOCKET = f"{QUEUE_PUBLIC_TARGET}/spool-postfix/public/showq"
 QUEUE_SOCKET_ENV = "DMS_MANAGER_SHOWQ_SOCKET"
-QUEUE_PATH_HINTS = ("spool-postfix", "/var/spool", "mail-state")
+QUEUE_PATH_HINTS = ("spool-postfix", "/var/spool", "mail-state", "mailserver/state")
 
 
 @pytest.fixture(scope="module", params=["prod", *(["dev"] if DEV_COMPOSE.is_file() else [])])
@@ -423,6 +499,11 @@ def test_manager_has_exactly_the_postdrop_group_and_a_read_only_public_directory
     assert len(queue_mounts) == 1
     assert not host.endswith("showq")
     assert manager["environment"].get(QUEUE_SOCKET_ENV, PRODUCTIVE_DEFAULTS[QUEUE_SOCKET_ENV]) == QUEUE_SOCKET
+
+
+def test_manager_mounts_no_path_inside_the_dms_state_directory(queue_stack: dict[str, dict[str, Any]]) -> None:
+    hosts = [host.rstrip("/") for host, _ in _mounts(queue_stack["manager"]).values()]
+    assert [host for host in hosts if "mailserver/state/" in host] == []
 
 
 def test_no_other_service_has_the_postdrop_group_or_the_public_directory(

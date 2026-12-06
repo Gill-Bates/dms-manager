@@ -1,12 +1,21 @@
 {% import "components/ui.html" as ui %}
 {% import "components/quota_usage.html" as quota %}
+{% import "components/pending_refresh.html" as refresh %}
 {# Kind label first, then the detail; an adapter limitation never reads like a temporary read error. #}
 {% macro no_value(tile, class_name="tile-empty") -%}
+  {% if tile.pending %}
+  {# A first read is in flight: the badge says so, the reason line says what is read. #}
+  <div data-tile-pending>
+    <p class="{{ class_name }}">{{ ui.status_badge("analyzing") }}</p>
+    {% if tile.reason %}<p class="tile-caption" data-tile-reason role="status">{{ tile.reason|ui_text }}</p>{% endif %}
+  </div>
+  {% else %}
   {% set label = (tile.reason_kind or "unavailable")|ui_text %}
   <div data-tile-reason-kind="{{ tile.reason_kind or 'unavailable' }}">
     <p class="{{ class_name }}">{{ label }}</p>
     {% if tile.reason and tile.reason != label %}<p class="tile-caption" data-tile-reason>{{ tile.reason|ui_text }}</p>{% endif %}
   </div>
+  {% endif %}
 {%- endmacro %}
 {% macro metric_value(tile) -%}
   {% autoescape true %}
@@ -31,6 +40,12 @@
     {% endif %}
     <p class="tile-caption" data-queue-tile-measured>{% if value.measured_at %}Last measurement: {{ value.measured_at|local_time }}{% else %}No successful measurement yet{% endif %}</p>
     <p><a href="/ui/queue">Open Mail Queue</a></p>
+  {% elif tile.id == "dms-status" and tile.pending %}
+    {# The first service check is in flight; the confirmed count would read as a result, so none is shown. #}
+    <div data-dms-pending>
+      <p class="tile-empty">{{ ui.status_badge("analyzing") }}</p>
+      <p class="tile-caption" data-dms-core>Service status is being read in the background</p>
+    </div>
   {% elif tile.id == "dms-status" %}
     <p class="tile-value ui-metric-value" data-dms-overall="{{ value.overall }}">{{ value.overall|ui_text }}</p>
     <p class="tile-caption" data-dms-core>{% if value.readable %}Core checks {{ value.confirmed|local_number }} of {{ value.required|local_number }} confirmed{% else %}Service status could not be read{% endif %}</p>
@@ -91,7 +106,7 @@
   {% autoescape true %}
   {% set tile = item.tile %}
   {% set metric = tile.kind.value == "metric" %}
-  <article class="ui-card ui-card-compact tile tile-h-{{ item.entry.h }}" id="tile-{{ tile.id }}" aria-labelledby="tile-{{ tile.id }}-title" data-tile="{{ tile.id }}" data-tile-state="{{ tile.state.value }}"{% if tile.id == "queue" and tile.value %} data-queue-state="{{ tile.value.state }}"{% endif %}{% if metric %} hx-get="/ui/dashboard/tiles/{{ tile.id }}" hx-trigger="dms-dashboard-changed from:body, dms-live-sync from:body" hx-swap="outerHTML"{% endif %}>
+  <article class="ui-card ui-card-compact tile tile-h-{{ item.entry.h }}" id="tile-{{ tile.id }}" aria-labelledby="tile-{{ tile.id }}-title" data-tile="{{ tile.id }}" data-tile-state="{{ tile.state.value }}"{% if tile.pending and not metric %} {{ refresh.marker() }}{% endif %}{% if tile.id == "queue" and tile.value %} data-queue-state="{{ tile.value.state }}"{% endif %}{% if metric and tile.pending %} {{ refresh.attrs("/ui/dashboard/tiles/" ~ tile.id, item.attempt|default(0), also="dms-dashboard-changed from:body, dms-live-sync from:body") }}{% elif metric %} hx-get="/ui/dashboard/tiles/{{ tile.id }}" hx-trigger="dms-dashboard-changed from:body, dms-live-sync from:body" hx-swap="outerHTML"{% endif %}>
     <div class="tile-body">
       <header class="ui-card-header tile-header">
         <h3 class="ui-card-title" id="tile-{{ tile.id }}-title">{{ tile.title|ui_text }}</h3>

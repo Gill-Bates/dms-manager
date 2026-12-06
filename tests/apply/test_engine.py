@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -41,7 +42,7 @@ from app.db.sqlite.schema import initialize_schema
 from app.schemas.capabilities import Capability
 from app.schemas.domain import AliasKind, ObservationState, SettingValue
 from app.services.ports import Actor, PermissionChecker, PermissionDeniedError
-from app.services.staging import PERMISSION_APPLY
+from app.services.staging import PERMISSION_APPLY, StagingError
 from app.settings.registry import KEY_METRICS_AGGREGATE_DAYS, KEY_METRICS_RAW_DAYS
 from tests.apply.support import (
     PHRASE,
@@ -152,11 +153,13 @@ def faulty_world(**options: Any) -> tuple[World, FaultyAdapter]:
 
 @EXAMPLES
 @given(steps=st.lists(st.sampled_from(["apply", "fail", "adopt", "export"]), max_size=6))
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_verified_applies_create_one(
     steps: list[str],
 ) -> None:
     world, adapter = faulty_world(management_backup=lambda: None)
     expected_origins = ["bootstrap"]
+    awaiting: int | None = None
     for number, step in enumerate(steps, start=1):
         before = world.snapshots()
         quota = 100 + number
@@ -177,13 +180,27 @@ def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_ve
             world.drift.adopt_actual_state(ADMIN, preview.digest)
             expected_origins.append("adopt")
         else:
-            outcome = world.apply({"spam.greylisting.enabled": bool(number % 2)}, risk=True)
+            if awaiting is not None:
+                # A change set still awaiting its external apply would conflict over the same setting.
+                world.staging.transition(ADMIN, awaiting, "discarded")
+            outcome = world.apply({"services.fail2ban.enabled": bool(number % 2)}, risk=True)
             assert outcome.status == "awaiting_external_apply"
+            awaiting = outcome.change_set_id
         after = world.snapshots()
         assert after[: len(before)] == before
         assert [row["origin"] for row in after] == expected_origins
         assert [row["revision"] for row in after] == list(range(1, len(after) + 1))
     world.database.close()
+
+
+def test_apply_is_refused_while_another_open_change_set_stages_the_same_setting(world: World) -> None:
+    change_set = world.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = world.review(change_set)
+    world.stage({QUOTA_ANNA: NEW_QUOTA + 1})
+    with pytest.raises(StagingError) as refused:
+        world.engine.apply(ADMIN, change_set, confirmation)
+    assert refused.value.code == "unresolved_conflicts"
+    assert world.status(change_set) == "in_review"
 
 
 def test_a_confirmed_apply_executes_verifies_journals_and_creates_exactly_one_snapshot(world: World) -> None:
@@ -678,7 +695,86 @@ def test_a_compensation_whose_handler_outlives_its_timeout_keeps_the_lock_until_
         prepared.engine.apply(ADMIN, other, confirm_other)
     inner.release.set()
     assert _wait_until(lambda: not _running_rows(prepared))
+    reverified = [
+        r for r in prepared.journal(change_set) if r["step"] == "reverify" and r["operation"] == "00:delete-alias"
+    ]
+    assert [r["result"] for r in reverified] == ["verified"]
     assert prepared.engine.apply(ADMIN, other, confirmation_for(prepared.engine, other)).status == "succeeded"
+
+
+def test_a_compensation_whose_handler_ended_before_the_release_returns_the_reverified_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inner = _BlockingAliasAdapter()
+    adapter = FaultyAdapter(inner)
+    prepared = build_world(adapter)
+    prepared.initialize()
+    change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
+
+    def handler_ended(_: float) -> bool:
+        inner.release.set()
+        return inner.wait_for_writers(5.0)
+
+    monkeypatch.setattr(adapter, "wait_for_writers", handler_ended)
+    outcome = prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+
+    assert outcome.verification == "verified"
+    assert outcome.status == STEP_DONE
+
+
+def test_recovery_reports_a_compensation_whose_timed_out_outcome_was_never_re_read() -> None:
+    inner = _BlockingAliasAdapter()
+    adapter = FaultyAdapter(inner)
+    prepared = build_world(adapter)
+    prepared.initialize()
+    change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
+    prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+
+    prepared.new_engine().recover_interrupted()
+    run = prepared.database.query_one(
+        "SELECT note FROM apply_runs WHERE change_set_id = ? AND kind = 'compensation'", (change_set,)
+    )
+    inner.release.set()
+
+    assert "never re-read" in run["note"]
+
+
+def test_a_later_reverification_closes_the_open_compensation_outcome() -> None:
+    inner = _BlockingAliasAdapter()
+    adapter = FaultyAdapter(inner)
+    prepared = build_world(adapter)
+    prepared.initialize()
+    change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
+    prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+    inner.release.set()
+    assert _wait_until(lambda: not _running_rows(prepared))
+
+    steps = [(r["step"], r["result"]) for r in prepared.journal(change_set) if r["operation"] == "00:delete-alias"]
+    assert steps.index(("reverify", "verified")) > steps.index(("hold", "compensation_outcome_open"))
+    assert (
+        "never re-read"
+        not in prepared.database.query_one(
+            "SELECT COALESCE(note, '') AS note FROM apply_runs WHERE change_set_id = ? AND kind = 'compensation'",
+            (change_set,),
+        )["note"]
+    )
+
+
+def test_a_failing_compensation_reverification_still_releases_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    inner = _BlockingAliasAdapter()
+    adapter = FaultyAdapter(inner)
+    prepared = build_world(adapter)
+    prepared.initialize()
+    change_set = _apply_two_aliases_failing_the_second(prepared, adapter)
+
+    def broken(*_: Any) -> Any:
+        raise RuntimeError
+
+    monkeypatch.setattr(prepared.engine, "_reverified_compensation", broken)
+    prepared.engine.compensate(ADMIN, change_set, 0, confirmed=True)
+    inner.release.set()
+
+    assert _wait_until(lambda: not _running_rows(prepared))
 
 
 @pytest.mark.parametrize("wait", [0, -1.0, float("nan"), float("inf"), 3601.0, True, "5"])
@@ -1067,9 +1163,10 @@ def test_an_audit_failure_while_finalizing_leaves_no_snapshot_and_an_interrupted
     assert prepared.database.query_one("SELECT state FROM apply_runs")["state"] == "interrupted"
 
 
+@pytest.mark.usefixtures("legacy_container_recreate")
 def test_an_unreadable_mail_inventory_blocks_only_change_sets_with_mail_objects() -> None:
     prepared, adapter = faulty_world()
-    settings_only = prepared.stage({"spam.greylisting.enabled": False})
+    settings_only = prepared.stage({"services.fail2ban.enabled": False})
     mail_objects = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
     adapter.fail.add("list-mailboxes")
 
@@ -1078,3 +1175,17 @@ def test_an_unreadable_mail_inventory_blocks_only_change_sets_with_mail_objects(
 
     assert "inventory_unavailable" not in codes(settings_only)
     assert "inventory_unavailable" in codes(mail_objects)
+
+
+def test_apply_state_changes_are_logged_at_info_without_values(caplog: pytest.LogCaptureFixture) -> None:
+    prepared, _ = faulty_world()
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+    _, confirmation = prepared.review(change_set)
+    with caplog.at_level(logging.INFO, logger="app.apply.engine"):
+        assert prepared.engine.apply(ADMIN, change_set, confirmation).status == "succeeded"
+    lines = [record.getMessage() for record in caplog.records]
+    assert any(line.startswith(f"apply lock acquired change_set_id={change_set} ") for line in lines)
+    assert any(line.endswith("to=succeeded") for line in lines)
+    assert all(
+        "anna@example.org" not in line and str(NEW_QUOTA) not in line.split("change_set_id=")[-1] for line in lines
+    )

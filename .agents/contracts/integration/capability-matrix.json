@@ -539,6 +539,45 @@
       "gate_operations": [
         "channels"
       ]
+    },
+    {
+      "id": "start_settings",
+      "function": "Start settings of the DMS container (value files read at container start)",
+      "operations": [
+        "write-start-settings",
+        "restore-start-settings",
+        "read-start-settings",
+        "read-running-settings"
+      ],
+      "backend_interface": "managed value files below managed/start, applied by a container recreate",
+      "apply_class": "mail_server_recreate",
+      "variables": [],
+      "tested_versions": [
+        "17.0.0"
+      ],
+      "evidence": "verified",
+      "scope": "Start-settings gate SS-01..SS-10 and SS-16 against the real pinned DMS 17.0.0 image; evidence class: manager source overlaid on the last release image, not the release image",
+      "unverified_parts": [
+        "restore-start-settings and a mid-write failure were not run against a real DMS",
+        "SS-10 (coupled size limits) is sampling, not proof that no invalid pair exists",
+        "no run with the release image of the manager (the overlay run used the manager source)"
+      ],
+      "restrictions": [
+        "evidence comes from an overlay run; it counts as release evidence only after a run with the release image"
+      ],
+      "gate_operations": [
+        "SS-01",
+        "SS-02",
+        "SS-03",
+        "SS-04",
+        "SS-05",
+        "SS-06",
+        "SS-07",
+        "SS-08",
+        "SS-09",
+        "SS-10",
+        "SS-16"
+      ]
     }
   ]
 }

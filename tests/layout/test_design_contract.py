@@ -118,6 +118,16 @@ def test_every_gate_rule_of_the_classes_is_classified_by_the_gate() -> None:
     assert not unknown, f"rule IDs of the architecture checks without a gate classification: {sorted(unknown)}"
 
 
+def test_gate_rejects_a_rule_id_with_a_suffix_after_its_number(tmp_path: Path) -> None:
+    project = _copy_project(tmp_path)
+    design = project / "DESIGN.md"
+    text = design.read_text(encoding="utf-8").replace("DMS-FORM-005", "DMS-FORM-002a")
+    design.write_text(text, encoding="utf-8")
+    findings, loaded = gate.run(project)
+    assert loaded is not None, _describe(findings)
+    assert any(item.rule == "GATE-MAP" and "FORM-002a has an invalid rule ID" in item.message for item in findings)
+
+
 QUEUE = "app/static/css/queue.css"
 TILES = "app/static/css/tiles.css"
 BASE = "app/templates/base.html"
@@ -174,7 +184,10 @@ def test_gate_reports_each_violation_of_the_architecture_rules(
 
 
 LOGIN = "app/static/css/login.css"
-EX_002_AGREEMENT = "Agreed by the user on 2026-12-02 for `/ui/events` only"
+EX_002_AGREEMENT = (
+    "Agreed by the user on 2026-12-02 for Firefox and Chromium; extended by the user on 2026-12-06 only for WebKit "
+    "`Load request cancelled` when the fixture marks that exact request open at persisted `pagehide`"
+)
 # Rules the gate decides through another gate rule or through a table row: one deliberate violation each.
 # The rule status replays the same violation from tools/design_contract_demonstrations.json.
 REPORTED_THROUGH = {
@@ -221,7 +234,7 @@ OWN_CHECK_DEMONSTRATIONS = {
         Demonstration(
             "EXC-006",
             "DESIGN.md",
-            "Until Firefox no longer reports this abort on stream closure|2000-01-01",
+            "Until the listed browsers no longer report this abort on stream closure|2000-01-01",
             mode="replace",
         ),
         Demonstration("TABLE-004", "app/static/css/components.css", ".ui-table th{font-size:var(--font-size-caption)}"),

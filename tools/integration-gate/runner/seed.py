@@ -39,7 +39,7 @@ def seed(config_dir: Path) -> None:
     for name in MANAGED_FILES:
         target = managed / name
         target.write_text(SEED_ACCOUNT if name == "postfix-accounts.cf" else "")
-        target.chmod(0o644)
+        target.chmod(0o600 if name == "postfix-accounts.cf" else 0o644)
         # Relative link: DMS finds the file at its documented path, the runner sees only managed/.
         (config_dir / name).symlink_to(Path("managed") / name)
         os.chown(target, RUNNER_UID, RUNNER_UID)

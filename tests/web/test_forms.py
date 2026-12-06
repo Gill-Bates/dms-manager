@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
 from app.web.forms import confirmation
-from app.web.views.onboarding import _flag
 from tests.api.support import build_world
 from tests.web.test_views import Browser
 
@@ -49,7 +49,10 @@ def test_dns_and_tls_checks_run_from_their_submit_buttons_without_confirmation_f
         def check_dns(self, actor, domain, expectations):
             del actor, expectations
             calls.append(("dns", domain))
-            return SimpleNamespace(domain=domain, items=())
+            return DnsReport(
+                domain,
+                tuple(DnsCheckItem(record, domain, CheckStatus.MISSING, None, None) for record in ("SPF", "DMARC")),
+            )
 
         def check_tls(self, actor, domain, endpoints):
             del actor, endpoints
@@ -73,13 +76,7 @@ def test_dns_and_tls_checks_run_from_their_submit_buttons_without_confirmation_f
     )
 
     assert dns.status_code == HTTPStatus.OK
+    assert "v=spf1 mx -all (recommended)" in dns.text
+    assert "v=DMARC1; p=quarantine; rua=mailto:postmaster@example.org (recommended)" in dns.text
     assert tls.status_code == HTTPStatus.OK
     assert calls == [("dns", "example.org"), ("tls", "example.org")]
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"), [("1", True), ("on", True), ("true", True), ("0", False), ("bogus", False)]
-)
-def test_onboarding_flag_follows_the_shared_parser_and_refuses_unexpected_values(value: str, expected: bool) -> None:
-    assert _flag({"saved": [value]}, "saved") is expected
-    assert _flag({}, "saved") is False

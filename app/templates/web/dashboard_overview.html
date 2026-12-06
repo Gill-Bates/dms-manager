@@ -1,51 +1,45 @@
-{% macro view(overview, checked_at) -%}
+{% import "components/ui.html" as ui %}
+{% import "components/pending_refresh.html" as refresh %}
+{# One anatomy for every core card: icon and title, main value, one summary line with at most one badge; facts and reasons stay in a hidden description. #}
+{% macro view(overview, heroes=none, attempt=0) -%}
   {% autoescape true %}
-  <div id="dashboard-overview" hx-get="/ui/dashboard/overview" hx-trigger="dms-dashboard-changed from:body, dms-live-sync from:body" hx-swap="outerHTML">
-  {% if overview.production != "Production ready." %}
-  <aside class="ui-notification ui-notification-warning" aria-label="Production readiness" data-production-warning>
-    <p>{{ overview.production }} <a href="/ui/setup">Review readiness</a></p>
-  </aside>
-  {% endif %}
-  <section class="overview-cards" aria-label="Core status">
-    {% for card in overview.cards %}
+  {% set icons = {"system": "dns", "mail-flow": "mail", "open-issues": "rule", "mailboxes": "inbox"} %}
+  {% set state_icons = {"healthy": "check_circle", "failed": "error", "setup_required": "info"} %}
+  {% set live = "dms-dashboard-changed from:body, dms-live-sync from:body" %}
+  {% set analyzing = overview.cards|selectattr("status", "equalto", "analyzing")|list|length > 0 %}
+  <div id="dashboard-overview" {% if analyzing %}{{ refresh.attrs("/ui/dashboard/overview", attempt, also=live) }}{% else %}hx-get="/ui/dashboard/overview" hx-trigger="{{ live }}" hx-swap="outerHTML"{% endif %}>
+  <section class="overview-cards" id="overview-cards" aria-label="Core status"{% if heroes and heroes|rejectattr("hidden")|list|length == 0 %} hidden{% endif %}>
+    {% for hero_id in (heroes|map(attribute="id")|list if heroes else overview.cards|map(attribute="id")|list) %}
+    {% set card = overview.cards|selectattr("id", "equalto", hero_id)|first %}
+    {% set hero_hidden = heroes and (heroes|selectattr("id", "equalto", hero_id)|first).hidden %}
     {% set primary = card.lines[0] %}
+    {% set headline = card.headline if card.headline is not none or card.id == "open-issues" else primary.value %}
+    {% set detail_text = "" if card.id == "mailboxes" or (card.id == "mail-flow" and card.status) else card.status_text %}
     {% set destination = overview.action.href if card.id == "system" and overview.action else (card.link.href if card.link else "/ui/changes") %}
-    <article class="ui-card ui-card-compact ui-card-hero overview-card" id="card-{{ card.id }}" data-card="{{ card.id }}" data-quality="{{ card.quality.value }}"{% if card.id == "system" %} data-overview-state="{{ overview.state.value }}"{% endif %} aria-labelledby="card-{{ card.id }}-title">
-      <a class="ui-card-hero-main ui-card-hero-link" href="{{ destination }}">
-        <span class="material-icons ui-card-hero-icon" aria-hidden="true">{{ {"system": "dns", "mail-flow": "mail", "open-issues": "rule", "mailboxes": "inbox"}[card.id] }}</span>
-        <div class="ui-card-hero-content">
+    <article class="ui-card ui-card-compact ui-card-hero overview-card" id="card-{{ card.id }}" data-card="{{ card.id }}"{% if hero_hidden %} hidden{% endif %} data-quality="{{ card.quality.value }}"{% if card.id == "system" %} data-overview-state="{{ overview.state.value }}"{% endif %} aria-labelledby="card-{{ card.id }}-title">
+      <a class="ui-card-hero-link" href="{{ destination }}"{% if card.facts or detail_text %} aria-describedby="card-{{ card.id }}-detail"{% endif %}>
+        <div class="ui-card-hero-head">
+          <span class="material-icons ui-card-hero-icon" aria-hidden="true">{{ icons[card.id] }}</span>
           <h2 class="ui-metric-label" id="card-{{ card.id }}-title">{{ card.title }}</h2>
-          <dl class="ui-metric{% if card.id == 'system' or primary.value is none %} ui-metric-state{% endif %}">
-            <div class="overview-line">
-              <dt class="u-visually-hidden">{{ primary.label }}</dt>
-              <dd class="ui-metric-value"{% if card.id != "system" and primary.value|float(default=none) is not none %} data-number="{{ primary.value }}"{% endif %}>{% if card.id == "system" %}<span data-overview-label>{% endif %}{% if primary.value is none %}<span class="overview-unknown">Unknown</span>{% else %}{{ primary.value }}{% endif %}{% if card.id == "system" %}</span>{% endif %}</dd>
-            </div>
-          </dl>
-          {% if card.id == "system" %}
-          <p class="ui-metric-note">Core checks: {{ card.lines[1].value if card.lines[1].value is not none else "Unknown" }}{% if overview.simulated %} · Sample data{% endif %}</p>
-          {% elif card.id == "open-issues" %}
-          <p class="ui-metric-note">Pending changes</p>
-          {% elif card.id == "mail-flow" and card.lines[1].value not in [none, "0"] %}
-          <p class="ui-metric-note">Deferred: {{ card.lines[1].value if card.lines[1].value is not none else "Unknown" }}</p>
-          {% endif %}
+          <span class="material-icons ui-card-hero-more" aria-hidden="true">chevron_right</span>
         </div>
+        <dl class="ui-metric{% if card.id == 'system' or headline is none %} ui-metric-state{% endif %}">
+          <div class="overview-line">
+            <dt class="u-visually-hidden">{{ primary.label if card.headline is none else card.title }}</dt>
+            <dd class="ui-metric-value"{% if card.id != "system" and headline|float(default=none) is not none %} data-number="{{ headline }}"{% endif %}>{% if card.id == "system" %}<span class="material-icons ui-card-hero-state" aria-hidden="true">{{ state_icons.get(overview.state.value, "warning") }}</span><span data-overview-label>{% endif %}{% if headline is none %}<span class="overview-unknown">Unknown</span>{% else %}{{ headline }}{% endif %}{% if card.id == "system" %}</span>{% endif %}</dd>
+          </div>
+        </dl>
+        {% set badge = card.id in ["system", "open-issues"] and card.status not in ["", "verified", "action_required"] %}
+        <p class="ui-metric-note overview-sub">
+          <span>{{ card.summary }}</span>
+          {% if badge %}<span class="overview-sub-badge"{% if card.status_text %} title="{{ card.status_text }}"{% endif %}>{{ ui.status_badge(card.status) }}</span>{% endif %}
+        </p>
       </a>
-      {% if card.id == "open-issues" %}
-      {% for line in card.lines[1:] if line.tone or line.link or line.value is none %}
-      <p class="ui-metric-note">{% if line.link %}<a href="{{ line.link.href }}">{% endif %}{{ line.label }}: {{ "Not checked" if line.value == "Not checked yet" else (line.value if line.value is not none else "Unknown") }}{% if line.link %}</a>{% endif %}</p>
-      {% endfor %}
-      {% elif card.id == "mail-flow" %}
-      {% set gaps = overview.gaps|selectattr("code", "in", ["traffic", "spam"])|list %}
-      {% if gaps %}
-      <p class="ui-metric-note" data-overview-gaps>
-        {% for gap in gaps %}
-        {% set reason = gap.text.split(": ", 1)|last %}
-        <a data-gap="{{ gap.code }}" href="{{ gap.link.href }}">{{ "Traffic" if gap.code == "traffic" else "Spam" }}: {{ "Not supported" if reason.startswith("Not supported") else reason }}</a>{% if not loop.last %} · {% endif %}
-        {% endfor %}
-      </p>
-      {% endif %}
-      {% elif card.id == "mailboxes" %}
-      <p class="ui-metric-note" data-overview-gaps><a data-gap="quota" href="/ui/mailboxes#quota">Quota: {{ "Within limits" if card.lines[2].value == "No mailbox near its limit" else (card.lines[2].value if card.lines[2].value is not none else "Unknown") }}</a></p>
+      {% if card.facts or detail_text %}
+      <ul class="overview-detail" id="card-{{ card.id }}-detail" hidden>
+        {% for fact in card.facts %}<li>{{ fact }}</li>{% endfor %}
+        {% if detail_text %}<li>{{ detail_text }}</li>{% endif %}
+      </ul>
       {% endif %}
     </article>
     {% endfor %}

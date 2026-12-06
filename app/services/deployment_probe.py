@@ -122,6 +122,7 @@ class SocketDeploymentProbe:
             address = (self._endpoints.host, self._endpoints.smtp_port)
             with net_connect.create_connection(address, self._endpoints.timeout) as raw:
                 data = _read_greeting(raw, self._endpoints.timeout)
+                net_connect.end_conversation(raw, b"QUIT\r\n")
         except TimeoutError:
             return None, None
         except OSError:

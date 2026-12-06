@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -84,7 +85,9 @@ def generate_self_signed(hostname: str, *, now: datetime | None = None) -> tuple
 
 
 def validate_pair(cert_pem: bytes, key_pem: bytes, hostname: str, *, now: datetime | None = None) -> CertificateInfo:
-    """Parse, SAN, key match and validity; raises CertificateError for anything unusable."""
+    """Check parsing, key match, SAN and the start of validity, raising CertificateError on a failure.
+    Expiry is reported in the returned CertificateInfo, not raised; the caller decides what an expired pair means.
+    """
     moment = now or datetime.now(UTC)
     try:
         certificate = x509.load_pem_x509_certificate(cert_pem)
@@ -109,10 +112,21 @@ def validate_pair(cert_pem: bytes, key_pem: bytes, hostname: str, *, now: dateti
     not_after = certificate.not_valid_after_utc
     return CertificateInfo(
         not_after=not_after,
-        self_signed=certificate.issuer == certificate.subject,
+        self_signed=_self_signed(certificate),
         expired=moment > not_after,
         expires_soon=moment > not_after - _EXPIRY_WARNING,
     )
+
+
+def _self_signed(certificate: x509.Certificate) -> bool:
+    """Self-issued and verifiable with its own key; a matching name alone does not prove the signature."""
+    if certificate.issuer != certificate.subject:
+        return False
+    try:
+        certificate.verify_directly_issued_by(certificate)
+    except InvalidSignature, ValueError, TypeError:
+        return False
+    return True
 
 
 def handshake(cert_path: Path, key_path: Path, hostname: str, *, trust_certificate: bool) -> None:

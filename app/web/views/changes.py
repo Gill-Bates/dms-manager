@@ -6,7 +6,8 @@
 
 """The Changes view: the administrator's cart, review and apply in one place, and the deviations of the mail server
 (Requirements 42 to 44, 49). Every action calls the Service_Layer function the Management_API calls. The confirmation
-of an Apply is part of the answer that shows the plan and of no other answer (Requirement 49.7).
+of an Apply is part of the answer that shows the plan and of no other answer (Requirement 49.7); a plain plan is applied
+by the click that prepares it (Requirement 49.12).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import Any
 
@@ -23,17 +24,21 @@ from fastapi import APIRouter, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.apply.deployment_export import DeploymentExportError
-from app.apply.model import ApplyConfirmation, ApplyError, ApplyOutcome, Finding, ReviewPackage
+from app.apply.model import ApplyConfirmation, ApplyError, ApplyOutcome, ExecutionPlan, Finding, ReviewPackage
 from app.services.drift import TRIGGER_VIEW, DriftError, DriftItem
 from app.services.onboarding_activation import ActivationError
 from app.services.ports import PermissionDeniedError
 from app.services.staging import (
+    CONFLICT_DEPENDENCY,
+    CONFLICT_OVERLAP,
+    CONFLICT_STALE,
     STATUS_APPLYING,
     STATUS_AWAITING_EXTERNAL,
     STATUS_CONFLICTED,
     STATUS_FAILED,
     STATUS_PARTIAL,
     STATUS_SUCCEEDED,
+    ChangeItemKind,
     ChangeSetView,
     ConflictView,
 )
@@ -41,8 +46,10 @@ from app.settings.registry import KEY_DOMAIN_EXISTS, KEY_MAILBOX_EXISTS, Unknown
 from app.web.change_results import (
     FINISHED_STATUSES,
     FINISHED_WINDOW,
+    HistoryRow,
     compact_history,
     describe_run,
+    is_verified_success,
     shown_results,
 )
 from app.web.change_text import Operation, edit_url, format_value, group_changes, subject_title
@@ -60,7 +67,6 @@ from app.web.support import (
     first,
     fragment,
     page,
-    read_view,
     render,
 )
 from app.web.text import ERROR_TEXT, display_text, error_text
@@ -68,8 +74,8 @@ from app.web.text import ERROR_TEXT, display_text, error_text
 router = APIRouter()
 LOGGER = logging.getLogger(__name__)
 SLOW_PREPARE_SECONDS = 10.0
-# Browser limit: above the summed adapter read timeouts of one prepare (10+30+30+3*15 s, contract.py).
-PREPARE_TIMEOUT_MS = 120_000
+# Operations whose apply deletes nothing and needs no restart; any other operation keeps the explicit confirmation.
+DIRECT_APPLY_OPERATIONS = frozenset({"create-mailbox", "set-alias", "set-mailbox-password", "set-quota-target"})
 BODY = "web/changes_body.html"
 CART = "web/changes_cart.html"
 DEVIATIONS = "web/changes_deviations.html"
@@ -114,7 +120,7 @@ CLASS_HINTS = {
         "A service is reloaded when this is applied; connections may drop briefly.",
     ),
     "container_recreate": ("pending", "Restart", RECREATE_NOTE),
-    "unsupported": ("failed", "Not supported", "The current adapter cannot apply this change."),
+    "unsupported": ("unsupported", None, "The current adapter cannot apply this change."),
 }
 STARTING_POINT_REASONS = {
     "foreign_configuration": "The mail server already holds mailboxes or aliases that the setup did not create.",
@@ -133,8 +139,12 @@ class Hint:
     """One note on a change; the label names the kind, so colour is never the only cue."""
 
     status: str
-    label: str
+    label: str | None
     text: str
+
+    @property
+    def tone(self) -> str:
+        return {"info": "info", "failed": "danger"}.get(self.status, "warning")
 
 
 def _run(action: Callable[[], str], title: str) -> Notice:
@@ -159,14 +169,29 @@ def _descriptions(ctx: Ctx, sets: list[ChangeSetView]) -> dict[str, str]:
     return described
 
 
-def _conflict_text(conflict: ConflictView, creators: dict[int, str]) -> str:
-    other = creators.get(conflict.other_change_set_id or 0, "another administrator")
-    subject = subject_title(conflict.key) if conflict.key else "These changes"
-    if conflict.other_change_set_id is None:
-        return "The saved configuration changed after you staged these changes. Update them before applying."
-    if conflict.kind == "overlapping_key":
-        return f"{subject} is also staged by {other}."
-    return f"{subject} is related to a change staged by {other}."
+CONFLICT_KIND_LABEL = {
+    CONFLICT_OVERLAP: "Overlapping change",
+    CONFLICT_DEPENDENCY: "Shared dependency",
+    CONFLICT_STALE: "Outdated revision",
+}
+CONFLICT_BLOCKS = "This change cannot be applied until the conflict is resolved."
+CONFLICT_RESOLUTION = "Edit or remove the conflicting change, or wait until the other change set is completed."
+STALE_TEXT = "The saved configuration changed after you staged these changes. Update them before applying."
+
+
+def _conflict_text(conflict: ConflictView) -> str:
+    """The conflict in words: the other change set, the setting and how to resolve it; never a setting value."""
+    if conflict.other_change_set_id is None or conflict.key is None:
+        return STALE_TEXT
+    other = f"Change Set #{conflict.other_change_set_id}"
+    if conflict.other_creator:
+        other += f", also staged by {conflict.other_creator}"
+    if conflict.kind == CONFLICT_OVERLAP:
+        what = f"Both change sets modify the same setting. {CONFLICT_BLOCKS} {CONFLICT_RESOLUTION}"
+        return f"{other}. Setting: {subject_title(conflict.key)}. {what}"
+    related = subject_title(conflict.related_key) if conflict.related_key else "another setting"
+    what = f"It depends on {related}, which the other change set changes. {CONFLICT_BLOCKS} {CONFLICT_RESOLUTION}"
+    return f"{other}. Setting: {subject_title(conflict.key)}. {what}"
 
 
 def _hints(operation: Operation, keyed: dict[str, list[Hint]]) -> list[Hint]:
@@ -183,15 +208,14 @@ def _hints(operation: Operation, keyed: dict[str, list[Hint]]) -> list[Hint]:
     return [Hint(*CLASS_HINTS[name]) for name in classes] + hints
 
 
-def _cart_block(
-    ctx: Ctx, change_set: ChangeSetView, creators: dict[int, str], descriptions: dict[str, str]
-) -> dict[str, Any]:
+def _cart_block(ctx: Ctx, change_set: ChangeSetView, descriptions: dict[str, str]) -> dict[str, Any]:
     staging = ctx.services.staging
     conflicts = staging.conflicts(ctx.actor, change_set.id)
     keyed: dict[str, list[Hint]] = {}
     for conflict in conflicts:
         if conflict.key:
-            keyed.setdefault(conflict.key, []).append(Hint("failed", "Conflict", _conflict_text(conflict, creators)))
+            label = CONFLICT_KIND_LABEL.get(conflict.kind, "Conflict")
+            keyed.setdefault(conflict.key, []).append(Hint("failed", label, _conflict_text(conflict)))
     for dependency in staging.dependencies(ctx.actor, change_set.id):
         if not dependency.satisfied:
             keyed.setdefault(dependency.key, []).append(Hint("failed", "Dependency", dependency.reason))
@@ -204,8 +228,9 @@ def _cart_block(
         "change_set": change_set,
         "own": own,
         "rows": rows,
-        "conflicts": [_conflict_text(item, creators) for item in conflicts if not item.key],
-        "stale": any(item.kind == "stale_base_revision" for item in conflicts),
+        "conflicts": [_conflict_text(item) for item in conflicts if not item.key],
+        "blocked": bool(conflicts),
+        "stale": any(item.kind == CONFLICT_STALE for item in conflicts),
         "can_edit": own and ctx.access.stage and change_set.status in OPEN_STATUSES,
         "can_review": ctx.access.apply,
     }
@@ -256,12 +281,11 @@ def _cart_context(ctx: Ctx) -> dict[str, Any]:
     if not ctx.access.view:
         return {"blocks": [], "own_count": 0, "other_count": 0, "starting_point": None}
     everything = staging.list_change_sets(ctx.actor, (*OPEN_STATUSES, STATUS_AWAITING_EXTERNAL))
-    creators = {change_set.id: change_set.creator for change_set in everything}
     editable = sorted((c for c in everything if c.status in OPEN_STATUSES and c.items), key=lambda c: c.id)
     own = [c for c in editable if c.creator == ctx.actor.name]
     descriptions = _descriptions(ctx, editable)
     blocks = [
-        _cart_block(ctx, change_set, creators, descriptions)
+        _cart_block(ctx, change_set, descriptions)
         for change_set in (*own, *(c for c in editable if c.creator != ctx.actor.name))
     ]
     for index, block in enumerate(item for item in blocks if item["own"]):
@@ -271,7 +295,6 @@ def _cart_context(ctx: Ctx) -> dict[str, Any]:
         "own_count": sum(len(group_changes(c.items)) for c in own),
         "other_count": sum(len(group_changes(c.items)) for c in editable if c.creator != ctx.actor.name),
         "starting_point": _starting_point(ctx),
-        "prepare_timeout_ms": PREPARE_TIMEOUT_MS,
     }
 
 
@@ -341,6 +364,13 @@ def _result_entry(ctx: Ctx, change_set: ChangeSetView) -> dict[str, Any]:
     }
 
 
+def _history_with_details(ctx: Ctx, row: HistoryRow) -> HistoryRow:
+    """A succeeded run carries its journal read, so its technical details open from the history row."""
+    if row.change_set.status != STATUS_SUCCEEDED or not row.change_set.journal_id:
+        return row
+    return replace(row, history=ctx.services.engine.history_of(ctx.actor, row.change_set.id))
+
+
 def _results_context(ctx: Ctx) -> dict[str, Any]:
     """Applies in progress, changes waiting for the external apply, failures that need an answer, and the history.
 
@@ -353,15 +383,28 @@ def _results_context(ctx: Ctx) -> dict[str, Any]:
     running = staging.list_change_sets(ctx.actor, (STATUS_APPLYING, STATUS_AWAITING_EXTERNAL))
     finished = staging.list_change_sets(ctx.actor, FINISHED_STATUSES, newest=FINISHED_WINDOW)
     shown = shown_results(finished)
-    history = compact_history(finished, shown)
     entries = [_result_entry(ctx, change_set) for change_set in (*running, *shown)]
+    # A fully verified apply gets no result box; its details stay reachable through the recent changes row.
+    entries = [entry for entry in entries if not is_verified_success(entry["run"])]
+    shown = [item for item in shown if item.id in {entry["run"].change_set.id for entry in entries}]
+    history = [_history_with_details(ctx, row) for row in compact_history(finished, shown)]
     return {"results": {"entries": entries, "history": history} if entries or history else None}
 
 
-def _apply_notice(outcome: ApplyOutcome) -> Notice:
+def _applied_text(ctx: Ctx, outcome: ApplyOutcome) -> str:
+    """A fully verified apply says so in one short sentence; anything else points at the result below."""
+    change_set = ctx.services.staging.get_change_set(ctx.actor, outcome.change_set_id)
+    run = describe_run(change_set, ctx.services.engine.history_of(ctx.actor, outcome.change_set_id))
+    if is_verified_success(run):
+        count = len(run.operations)
+        return f"{count} change{'' if count == 1 else 's'} applied and verified."
+    return "The changes were applied. The result of each change is shown below."
+
+
+def _apply_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
     """The one sentence after a confirmed apply; the results below carry the detail."""
     texts = {
-        STATUS_SUCCEEDED: ("success", "The changes were applied. The result of each change is shown below."),
+        STATUS_SUCCEEDED: ("success", _applied_text(ctx, outcome) if outcome.status == STATUS_SUCCEEDED else ""),
         STATUS_AWAITING_EXTERNAL: (
             "warning",
             ("The changes are saved and exported, but they are not effective yet. " + RECREATE_ELSEWHERE),
@@ -380,33 +423,19 @@ def _apply_notice(outcome: ApplyOutcome) -> Notice:
     return Notice(kind, "Apply", text)
 
 
-def _external_notice(ctx: Ctx, change_set_id: int, outcome: ApplyOutcome) -> Notice:
+def _external_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
     """The answer of the check against the export; an unfinished check names what is not effective yet."""
     if outcome.status == STATUS_SUCCEEDED:
         return Notice(
             "success", "Verification", "The running configuration matches the export. The changes are effective."
         )
     if outcome.status != STATUS_AWAITING_EXTERNAL:
-        return _apply_notice(outcome)
-    parts = ["Not effective yet."]
-    if outcome.message:
-        parts.append(outcome.message[:1].upper() + outcome.message[1:] + ".")
-    engine = ctx.services.engine
-    try:
-        environment, _ = read_view(lambda: engine.environment_status(change_set_id))
-        awaiting, _ = read_view(lambda: engine.awaiting_view(change_set_id))
-    except ApplyError:
-        environment = awaiting = None
-    waiting = [entry.variable for entry in environment or [] if not entry.active]
-    if waiting:
-        parts.append(f"Not active in the running container: {', '.join(waiting)}.")
-    if awaiting is not None and awaiting.wait_exceeded:
-        parts.append(
-            "The expected wait time has passed. Check that the export was applied and the container recreated."
-        )
-    if awaiting is not None and awaiting.drift_outside_export:
-        parts.append("Other settings differ from the saved configuration; see the differences below.")
-    return Notice("warning", "Verification", " ".join(parts))
+        return _apply_notice(ctx, outcome)
+    return Notice(
+        "warning",
+        "Verification",
+        "The changes are not effective yet. Apply the export and recreate the mailserver using the instructions below.",
+    )
 
 
 def _body_checked(ctx: Ctx, notice: Notice) -> HTMLResponse:
@@ -480,7 +509,6 @@ def _review(ctx: Ctx, change_set_id: int, notice: Notice | None, package: Review
     context: dict[str, Any] = {
         "package": package,
         "change_set_id": change_set_id,
-        "prepare_timeout_ms": PREPARE_TIMEOUT_MS,
     }
     if package is not None:
         context["operation_count"] = len(group_changes(package.change_set.items))
@@ -495,19 +523,48 @@ def _review(ctx: Ctx, change_set_id: int, notice: Notice | None, package: Review
     return fragment(ctx, REVIEW, notice, toast=notice is not None and as_toast(notice), **context)
 
 
+def _applies_directly(plan: ExecutionPlan) -> bool:
+    """True for a plan that needs no decision: nothing is deleted, restarted, backed up first or carries a risk."""
+    return (
+        bool(plan.steps)
+        and all(step.operation in DIRECT_APPLY_OPERATIONS for step in plan.steps)
+        and not plan.requires_risk_confirmation
+        and not plan.interruption_expected
+        and not plan.recreations
+        and not plan.requires_management_backup
+    )
+
+
 @router.post("/changes/{change_set_id}/prepare")
 def prepare(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    """Check the changes and show the plan; the one confirmation is part of this answer and of no other."""
-    result: dict[str, ReviewPackage] = {}
+    """Check the changes. A plain plan is applied in the same request, any other answer carries the one confirmation."""
+    result: dict[str, Any] = {}
 
     def work() -> str:
         with _warn_if_slow(change_set_id):
-            result["package"] = ctx.services.engine.prepare(ctx.actor, change_set_id)
-        if result["package"].ready:
+            package = ctx.services.engine.prepare(ctx.actor, change_set_id)
+        result["package"] = package
+        if not package.ready or package.plan is None:
+            return "These changes cannot be applied yet."
+        plan = package.plan
+        if not _applies_directly(plan):
             return "Changes checked. Confirm once to apply them."
-        return "These changes cannot be applied yet."
+        result["applying"] = True
+        confirmation = ApplyConfirmation(
+            content_digest=plan.content_digest, base_revision=plan.base_revision, plan_id=plan.plan_id
+        )
+        result["outcome"] = ctx.services.engine.apply(ctx.actor, change_set_id, confirmation)
+        return f"Apply finished with status {display_text(result['outcome'].status)}."
 
     notice = _run(work, "Review")
+    if result.get("applying"):
+        if "outcome" in result:
+            notice = _apply_notice(ctx, result["outcome"])
+        answer = _body(ctx, notice)
+        # The click targeted the review part; an apply answers like the confirmation, with the whole body.
+        answer.headers["HX-Retarget"] = "#view-body"
+        answer.headers["HX-Reswap"] = "outerHTML"
+        return answer
     package = result.get("package")
     if package is not None and not package.ready:
         notice = Notice("error", "Review", notice.text)
@@ -531,7 +588,7 @@ def confirm(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     notice = _run(work, "Apply")
     if "outcome" in result:
-        notice = _apply_notice(result["outcome"])
+        notice = _apply_notice(ctx, result["outcome"])
     return _body(ctx, notice)
 
 
@@ -604,7 +661,10 @@ def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
                 raise ValueError(message)
             new_id = staging.create_change_set(actor).id
             for item in moved:
-                staging.stage_change(actor, new_id, item.logical_key, item.new_value)
+                if item.kind is ChangeItemKind.RESET:
+                    staging.stage_reset(actor, new_id, item.logical_key)
+                else:
+                    staging.stage_change(actor, new_id, item.logical_key, item.new_value)
             for item in moved:
                 staging.discard_change(actor, change_set_id, item.id)
         return (
@@ -631,7 +691,7 @@ def verify_external(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLRes
 
     notice = _run(work, "Verification")
     if "outcome" in result:
-        notice = _external_notice(ctx, change_set_id, result["outcome"])
+        notice = _external_notice(ctx, result["outcome"])
     return _body(ctx, notice)
 
 

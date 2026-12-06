@@ -11,7 +11,7 @@ import { animationsSettled, expectContrastTiers, layoutIssues, overflowsHorizont
 
 const HEIGHT = 900;
 const CONTRAST_PAGES = ["/ui/dashboard", "/ui/mailboxes", "/ui/changes", "/ui/system"];
-const BOUNDARY_PAGES = ["/ui/mailboxes/new", "/ui/aliases", "/ui/domains"];
+const BOUNDARY_PAGES = ["/ui/mailboxes/new", "/ui/aliases/new", "/ui/aliases", "/ui/domains"];
 // Semantic roles of DESIGN.md section 3.5 that every theme must define.
 const SEMANTIC_TOKENS = ["--color-canvas", "--color-surface", "--color-text", "--color-text-muted", "--color-divider", "--color-border", "--color-action-primary-bg", "--color-focus", "--color-success-bg", "--color-success-fg", "--color-warning-bg", "--color-warning-fg", "--color-danger-bg", "--color-danger-fg", "--color-info-bg", "--color-info-fg", "--color-neutral-bg", "--color-neutral-fg"];
 const luminanceOf = (color) => {
@@ -409,3 +409,83 @@ for (const width of [320, 375, 1280]) {
 		});
 	}
 }
+// The first tab button's own box starts on the content edge shared by the page title, not inset by the strip's scroll padding.
+const TAB_PAGES = ["/ui/domains", "/ui/mailboxes", "/ui/mailboxes/new", "/ui/aliases/new", "/ui/antispam", "/ui/administration"];
+for (const width of [375, 1280]) {
+	for (const href of TAB_PAGES) {
+		test(`the first tab button starts on the content edge of ${href} at ${width} px`, async ({ page }) => {
+			await page.setViewportSize({ width, height: HEIGHT });
+			await page.goto(href);
+			await expect(page.locator("[data-ui-tabs] .nav-link").first()).toBeVisible();
+			const found = await page.evaluate(() => {
+				const content = document.querySelector(".page-content");
+				const style = getComputedStyle(content);
+				const edge = content.getBoundingClientRect().left + parseFloat(style.paddingLeft);
+				const title = document.querySelector("main h1, .page-heading h1").getBoundingClientRect().left;
+				return [...document.querySelectorAll("[data-ui-tabs]")].filter((list) => list.getClientRects().length).map((list) => ({ id: list.id, first: list.querySelector(".nav-link").getBoundingClientRect().left, edge, title }));
+			});
+			expect(found.length).toBeGreaterThan(0);
+			for (const list of found) {
+				expect(Math.abs(list.first - list.title), `${list.id} against the page title`).toBeLessThanOrEqual(1);
+				expect(Math.abs(list.first - list.edge), `${list.id} against the content edge`).toBeLessThanOrEqual(1);
+			}
+		});
+	}
+}
+
+// DMS-TABLE-004: a data table column wraps between words, never inside a word, at a normal desktop width.
+test("the services table breaks no word and keeps the Default cell on one line at 1280 px", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: HEIGHT });
+	await page.goto("/ui/system/services");
+	const table = page.locator("main .ui-table");
+	await expect(table.locator("tbody tr").first()).toBeVisible();
+	await expect(table.locator("thead th")).toHaveText(["Service", "Description", "Default", "Written", "Running", "Access"]);
+	const measured = await table.evaluate((element) => {
+		const cells = [...element.querySelectorAll("tbody th, tbody td")];
+		const brokenWords = [];
+		for (const cell of cells) {
+			const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				for (const match of node.data.matchAll(/\S+/g)) {
+					const range = document.createRange();
+					range.setStart(node, match.index);
+					range.setEnd(node, match.index + match[0].length);
+					if (range.getClientRects().length > 1) brokenWords.push(match[0]);
+				}
+			}
+		}
+		const column = [...element.querySelectorAll("thead th")].findIndex((header) => header.textContent.trim() === "Default");
+		const defaults = [...element.querySelectorAll("tbody tr")].map((row) => {
+			const cell = row.children[column];
+			const tops = [];
+			const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				for (const match of node.data.matchAll(/\S+/g)) {
+					const range = document.createRange();
+					range.setStart(node, match.index);
+					range.setEnd(node, match.index + match[0].length);
+					tops.push(...[...range.getClientRects()].map((rect) => rect.top));
+				}
+			}
+			const singleLine = tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 1;
+			return { fits: cell.scrollWidth <= cell.clientWidth + 1, singleLine };
+		});
+		return { brokenWords, defaults, scrolls: element.parentElement.scrollWidth > element.parentElement.clientWidth + 1 };
+	});
+	expect(measured.brokenWords).toEqual([]);
+	expect(measured.defaults.length).toBeGreaterThan(0);
+	for (const cell of measured.defaults) expect(cell).toEqual({ fits: true, singleLine: true });
+	expect(measured.scrolls).toBe(false);
+});
+
+test("the services table scrolls inside its container at 375 px instead of widening the page", async ({ page }) => {
+	await page.setViewportSize({ width: 375, height: HEIGHT });
+	await page.goto("/ui/system/services");
+	const table = page.locator("main .ui-table");
+	await expect(table.locator("tbody tr").first()).toBeVisible();
+	const measured = await table.evaluate((element) => ({
+		containerScrolls: element.parentElement.scrollWidth > element.parentElement.clientWidth + 1,
+		pageScrolls: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+	}));
+	expect(measured).toEqual({ containerScrolls: true, pageScrolls: false });
+});

@@ -64,6 +64,8 @@ from app.adapters.contract import (
     ReadLogsParams,
     ReadLogTailParams,
     ReadStateParams,
+    ResetMarker,
+    RestoreStartSettingsParams,
     ServiceObservation,
     ServiceRole,
     ServiceState,
@@ -71,9 +73,12 @@ from app.adapters.contract import (
     SetPasswordParams,
     SetQuotaParams,
     SpamStatistics,
+    StartKeysParams,
     VersionResult,
+    WriteStartSettingsParams,
 )
 from app.adapters.formats.quotas import quota_bytes, quota_text
+from app.adapters.simulated_start import SimulatedStartSettings, default_running_values
 from app.adapters.v17.definitions import (
     CORE_SERVICES,
     MONITORED_SERVICES,
@@ -81,6 +86,8 @@ from app.adapters.v17.definitions import (
     SERVICE_NAMES,
     STARTING_PROPOSAL_ENV,
 )
+from app.adapters.v17.start_operations import START_TARGET, START_VARIABLE_BY_KEY
+from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES, StartValueError, StartVariable
 from app.schemas.capabilities import Capability
 from app.schemas.domain import (
     Alias,
@@ -104,6 +111,7 @@ from app.settings.registry import (
     KEY_REGEX_ALIAS_TARGETS,
     ApplyClass,
     SettingsRegistry,
+    SettingValueError,
     default_registry,
 )
 
@@ -113,14 +121,12 @@ TARGET_ACCOUNTS = "file:postfix-accounts.cf"
 TARGET_QUOTAS = "file:dovecot-quotas.cf"
 TARGET_VIRTUAL = "file:postfix-virtual.cf"
 TARGET_REGEXP = "file:postfix-regexp.cf"
+# The service switch files the wizard writes at setup; the manager never writes them.
+_WIZARD_SERVICE_FILES = {v.name: STARTING_PROPOSAL_ENV[v.name] for v in FIXED_SERVICE_VARIABLES.values()}
 _PRESENT = "present"
 _ABSENT = "absent"
 _SERVICE_KEY = re.compile(r"^services\.([a-z0-9_]+)\.enabled$")
 
-SETTING_ENV: dict[str, str] = {
-    "spam.greylisting.enabled": "RSPAMD_GREYLISTING",
-    "spam.learning.auto.enabled": "RSPAMD_LEARN",
-}
 _DEFAULT_AVAILABLE = (
     Capability.SERVICE_STATUS,
     Capability.SERVICE_PROFILE,
@@ -137,6 +143,7 @@ _DEFAULT_AVAILABLE = (
     Capability.DEPLOYMENT_EXPORT,
     Capability.DEPLOYMENT_STATE_READ,
     Capability.MAIL_QUEUE_READ,
+    Capability.START_SETTINGS,
 )
 _DEFAULT_UNAVAILABLE = (
     Capability.QUOTA_USAGE,
@@ -168,6 +175,12 @@ class SimulatedState:
     env: dict[str, str] = field(default_factory=lambda: dict(STARTING_PROPOSAL_ENV))
     running_env: dict[str, str] = field(default_factory=lambda: dict(STARTING_PROPOSAL_ENV))
     operational: dict[str, str] = field(default_factory=dict)
+    # One value file text per start variable name, as the manager stored it; a missing name has no file.
+    start_values: dict[str, str] = field(default_factory=dict)
+    wizard_files: dict[str, str] = field(default_factory=lambda: dict(_WIZARD_SERVICE_FILES))
+    # What the running mail server reports per start setting, and since when it runs.
+    running: dict[str, SettingScalar] = field(default_factory=default_running_values)
+    running_started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     # When the simulated service states were checked; None means now (the browser suite sets it to age them).
     service_checked_at: datetime | None = None
     mailboxes: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -186,6 +199,7 @@ class SimulatedState:
             "env": dict(sorted(self.env.items())),
             "mailboxes": {address: dict(entry) for address, entry in sorted(self.mailboxes.items())},
             "aliases": {f"{kind}|{source}": list(targets) for (kind, source), targets in sorted(self.aliases.items())},
+            "start_values": dict(sorted(self.start_values.items())),
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -195,6 +209,9 @@ class SimulatedState:
                 "configuration": self.configuration(),
                 "running_env": self.running_env,
                 "operational": self.operational,
+                "start_values": self.start_values,
+                "running": self.running,
+                "running_started_at": self.running_started_at,
                 "service_checked_at": self.service_checked_at,
                 "logs": self.logs,
                 "counters": self.counters,
@@ -247,7 +264,7 @@ def _env_variable(key: str) -> str | None:
     service = _SERVICE_KEY.fullmatch(key)
     if service and service.group(1) in SERVICE_ENV:
         return SERVICE_ENV[service.group(1)]
-    return SETTING_ENV.get(key)
+    return None
 
 
 def _location(key: str, template: str, placeholders: Mapping[str, str]) -> tuple[str, str] | None:
@@ -288,6 +305,7 @@ class SimulatedDmsAdapter:
         self._allowed_domains = options.allowed_domains
         self._query_failure = False
         self._lock = threading.RLock()
+        self.start = SimulatedStartSettings(self.state, self._lock)
         self.executed: list[str] = []
         self._capabilities = self._initial_capabilities(options.capabilities)
         self._executor = OperationExecutor(
@@ -330,6 +348,12 @@ class SimulatedDmsAdapter:
     def to_dms(self, key: str, value: object) -> DmsRepr:
         definition, placeholders = self._registry.lookup(key)
         checked = definition.validate_value(value)
+        start = START_VARIABLE_BY_KEY.get(definition.key)
+        if start is not None:
+            try:
+                return DmsRepr(target=START_TARGET, name=start.name, value=start.render(checked))
+            except StartValueError as error:
+                raise SettingValueError(key, str(error)) from error
         variable = _env_variable(key)
         if variable is not None:
             return _env(variable, checked)
@@ -340,7 +364,13 @@ class SimulatedDmsAdapter:
 
     def from_dms(self, key: str, representation: DmsRepr) -> SettingValue:
         definition, placeholders = self._registry.lookup(key)
-        template = definition.key
+        start = START_VARIABLE_BY_KEY.get(definition.key)
+        if start is not None:
+            return self._from_start(key, start, representation)
+        return self._from_native(key, definition.key, placeholders, representation)
+
+    @staticmethod
+    def _from_native(key: str, template: str, placeholders: Mapping[str, str], representation: DmsRepr) -> SettingValue:
         text = representation.value
         if (representation.target, representation.name) != _location(key, template, placeholders):
             return unknown_setting(key)
@@ -354,6 +384,15 @@ class SimulatedDmsAdapter:
         if template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
             return known_setting(key, text.split(" ") if text else [])
         return unknown_setting(key)
+
+    @staticmethod
+    def _from_start(key: str, start: StartVariable, representation: DmsRepr) -> SettingValue:
+        if (representation.target, representation.name) != (START_TARGET, start.name):
+            return unknown_setting(key)
+        try:
+            return known_setting(key, start.parse(representation.value))
+        except StartValueError:
+            return unknown_setting(key)
 
     def run_operation(self, call: OperationCall) -> OperationResult:
         return self._executor.run(call)
@@ -369,9 +408,9 @@ class SimulatedDmsAdapter:
             return self.state.fingerprint()
 
     def credential_matches(self, address: str, target_hash: str) -> bool | None:
-        """Simulation only: whether the stored hash equals the target; None for an unknown mailbox.
+        """Whether the stored hash equals the target; None for an unknown mailbox.
 
-        Real adapters have no such read (a password hash is write-only); they prove a credential by behaviour.
+        The real adapter compares the hash in its account file; an IMAP login proves a credential by behaviour.
         """
         with self._lock:
             entry = self.state.mailboxes.get(address)
@@ -386,6 +425,18 @@ class SimulatedDmsAdapter:
                 for name, variable in SERVICE_ENV.items()
                 if variable in self.state.running_env
             }
+
+    def prepare_start_write(self, target: Mapping[str, SettingScalar | ResetMarker]) -> WriteStartSettingsParams:
+        """Plan the ``write-start-settings`` batch from the stored value files; reads only, writes nothing."""
+        return self.start.prepare_write(target)
+
+    def recreate(self) -> None:
+        """The mail server container was recreated: the stored start values become the running ones."""
+        self.start.recreate()
+
+    def restart(self) -> None:
+        """The mail server restarted without a recreate: the running start values stay as they were."""
+        self.start.restart()
 
     def advance_counters(self, *, scanned: int = 0, spam: int = 0, inbound: int = 0, outbound: int = 0) -> None:
         with self._lock:
@@ -419,10 +470,7 @@ class SimulatedDmsAdapter:
         reader = self._readers().get(definition.key)
         if reader is not None:
             return reader(key, placeholders)
-        variable = SETTING_ENV.get(key)
-        if variable is None or variable not in self.state.env:
-            return unknown_setting(key)
-        return self.from_dms(key, DmsRepr(target=TARGET_ENV, name=variable, value=self.state.env[variable]))
+        return unknown_setting(key)
 
     def _readers(self) -> dict[str, Callable[[str, dict[str, str]], SettingValue]]:
         return {
@@ -477,6 +525,10 @@ class SimulatedDmsAdapter:
             "delete-alias": bind(DeleteAliasParams, self._delete_alias),
             "set-quota-target": bind(SetQuotaParams, self._set_quota),
             OPERATION_EXPORT_DEPLOYMENT: bind(ExportDeploymentParams, self._export_deployment),
+            "write-start-settings": bind(WriteStartSettingsParams, self.start.write),
+            "restore-start-settings": bind(RestoreStartSettingsParams, self.start.restore),
+            "read-start-settings": bind(StartKeysParams, lambda p: self.start.read(p.keys)),
+            "read-running-settings": bind(StartKeysParams, lambda p: self.start.running(p.keys)),
         }
 
     def _list_queue(self, _params: NoParams) -> QueueReading:
@@ -595,7 +647,6 @@ class SimulatedDmsAdapter:
 
     def _read_deployment_state(self, _params: NoParams) -> list[SettingValue]:
         keys = {f"services.{service}.enabled": variable for service, variable in SERVICE_ENV.items()}
-        keys.update(SETTING_ENV)
         with self._lock:
             values = [self._running_value(key, variable) for key, variable in keys.items()]
         values.append(unknown_setting("dkim.signing.engine"))
@@ -700,8 +751,4 @@ class SimulatedDmsAdapter:
             text = self.state.env.get(variable)
             if text in {"0", "1"}:
                 values[f"services.{service}.enabled"] = text == "1"
-        for key, variable in SETTING_ENV.items():
-            text = self.state.env.get(variable)
-            if text in {"0", "1"}:
-                values[key] = text == "1"
         return values

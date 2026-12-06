@@ -30,7 +30,8 @@ It runs as one container next to DMS and stores its data in SQLite.
 
 - [Changes and drift](features/changes-and-drift.md): the staged changes, review, one confirmation, results and the differences from the saved configuration.
 - [Domains, mailboxes and aliases](features/mail-objects.md): staging mail objects.
-- [Antispam and logs](features/antispam-logs.md): spam settings, statistics and log views.
+- [Mail server settings](features/mail-server-settings.md): settings the mail server reads at start, and the recreate step.
+- [Anti-Spam and logs](features/antispam-logs.md): spam settings, statistics and log views.
 - [Backup & update](features/backup-restore.md): encrypted management backups and the restore procedure.
 - [Mail queue](features/mail-queue.md): waiting, deferred, active and held messages, read-only.
 - [Dashboard metrics](features/dashboard-metrics.md): mail traffic, spam rate, quota usage and their time ranges.
@@ -40,7 +41,7 @@ It runs as one container next to DMS and stores its data in SQLite.
 
 ## Quick start
 
-The Compose file in `docker/` starts the image `docker.cirrio.de/dms-manager:0.2.0` and the pinned DMS image. To build
+The Compose file in `docker/` starts the image `docker.cirrio.de/dms-manager:latest` and the pinned DMS image. To build
 the manager image yourself, see [Build the image](first-start.md#build-the-image).
 
 ```bash

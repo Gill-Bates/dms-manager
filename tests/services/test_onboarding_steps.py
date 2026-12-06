@@ -12,7 +12,7 @@ import base64
 import json
 import logging
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -21,6 +21,7 @@ from app.adapters.capability_matrix import Evidence, load_matrix
 from app.auth.roles import Role
 from app.auth.service import Principal
 from app.security.crypto import EncryptionKey, KeyRing, generate_key_text
+from app.services import onboarding as onboarding_module
 from app.services.onboarding import (
     OnboardingError,
     OnboardingErrorCode,
@@ -28,12 +29,12 @@ from app.services.onboarding import (
     OnboardingService,
     OnboardingStep,
 )
-from app.services.onboarding_tls import TlsInput, TlsMode
+from app.services.onboarding_tls import TlsAssessment, TlsInput, TlsMode
 from tests.auth.support import World, build_world
-from tests.services.test_onboarding import HOSTNAME, identity
+from tests.services.test_onboarding import HOSTNAME, identity, second_admin
 from tests.services.test_onboarding_tls import existing, issue
 
-SELF_SIGNED = TlsInput(mode=TlsMode.SELF_SIGNED, acknowledge_untrusted=True)
+SELF_SIGNED = TlsInput(mode=TlsMode.SELF_SIGNED)
 VALID_START = timedelta(days=-4)
 PRIVATE_MODE, PUBLIC_MODE, CHAIN_LENGTH = 0o600, 0o644, 2
 FILE_BITS = 0o777
@@ -198,6 +199,28 @@ def test_a_blocked_tls_directory_refuses_the_step_and_keeps_it_open(rig: Rig) ->
     assert rig.world.audit_rows("onboarding.tls")[-1]["result"] == "rejected: install_failed"
 
 
+def test_a_session_taken_over_during_the_tls_step_installs_no_certificate(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    to_tls(rig)
+    other = second_admin(rig.world)
+    real_assess = onboarding_module.assess_tls
+
+    def assess_then_lose_the_session(
+        data: TlsInput, hostname: str, *, now: datetime | None = None, trust_cafile: Path | None = None
+    ) -> TlsAssessment:
+        result = real_assess(data, hostname, now=now, trust_cafile=trust_cafile)
+        rig.service.take_over(other)
+        return result
+
+    monkeypatch.setattr(onboarding_module, "assess_tls", assess_then_lose_the_session)
+    data, _ = supplied()
+    with pytest.raises(OnboardingError) as caught:
+        rig.service.submit_tls(rig.admin, data)
+    assert caught.value.code is OnboardingErrorCode.NOT_OWNER
+    assert not rig.tls.exists()
+
+
 def test_choosing_tls_again_resets_the_later_steps(rig: Rig) -> None:
     to_recovery(rig)
     rig.service.export_recovery(rig.admin)
@@ -296,24 +319,15 @@ def test_a_missing_key_source_is_reported_not_simulated(rig: Rig) -> None:
 def test_the_step_cannot_be_completed_without_an_export(rig: Rig) -> None:
     to_recovery(rig)
     with pytest.raises(OnboardingError) as caught:
-        rig.service.confirm_recovery(rig.admin, saved=True)
+        rig.service.confirm_recovery(rig.admin)
     assert caught.value.code is OnboardingErrorCode.INVALID_INPUT
     assert "recovery_exported" in caught.value.problems
-
-
-def test_the_step_cannot_be_completed_without_the_confirmation(rig: Rig) -> None:
-    to_recovery(rig)
-    rig.service.export_recovery(rig.admin)
-    with pytest.raises(OnboardingError) as caught:
-        rig.service.confirm_recovery(rig.admin, saved=False)
-    assert "saved" in caught.value.problems
-    assert rig.service.progress(rig.admin).step is OnboardingStep.RECOVERY
 
 
 def test_the_confirmed_recovery_step_leads_to_the_summary_and_the_final_confirmation(rig: Rig) -> None:
     to_recovery(rig)
     rig.service.export_recovery(rig.admin)
-    assert rig.service.confirm_recovery(rig.admin, saved=True).step is OnboardingStep.SUMMARY
+    assert rig.service.confirm_recovery(rig.admin).step is OnboardingStep.SUMMARY
     assert rig.service.confirm(rig.admin).step is OnboardingStep.CONFIRMED
     assert rig.world.audit_rows("onboarding.recovery_confirm")[-1]["result"] == "success"
 

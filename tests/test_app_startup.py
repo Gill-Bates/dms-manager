@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -37,7 +38,7 @@ from app.main import _watched, create_app
 from app.security.crypto import KEY_ENV as BACKUP_KEY_ENV
 from app.services.backup_actions import BackupActions
 from app.services.tiles import TileState
-from app.startup import SESSION_KEY_ENV, SESSION_KEY_FILE_ENV, StartupError
+from app.startup import SESSION_KEY_ENV, SESSION_KEY_FILE_ENV, StartupError, parse_port
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 VENDOR_DIR = APP_DIR / "static" / "vendor"
@@ -133,6 +134,56 @@ def test_shutdown_runs_when_the_start_or_a_background_task_fails(
     assert stopped == ["services" if owned else "engine"]
 
 
+@pytest.mark.parametrize("start_fails", [False, True])
+def test_lifespan_starts_the_geoip_download_once_and_closes_it(
+    start_fails: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    services = build_in_memory_services()
+    calls: list[str] = []
+    if start_fails:
+
+        def fail_start() -> None:
+            raise LifecycleFailureError
+
+        monkeypatch.setattr(services, "start", fail_start)
+    app = create_app({SESSION_KEY_ENV: KEY}, services)
+    monkeypatch.setattr(app.state.ip_enrichment, "start", lambda: calls.append("start"))
+    monkeypatch.setattr(app.state.ip_enrichment, "close", lambda: calls.append("close"))
+    if start_fails:
+        with pytest.raises(LifecycleFailureError), TestClient(app):
+            pass
+        assert calls == ["close"]
+    else:
+        with TestClient(app):
+            assert calls == ["start"]
+        assert calls == ["start", "close"]
+
+
+def test_engine_shutdown_runs_when_metric_finalization_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    services = build_in_memory_services()
+    finalized: list[str] = []
+    stopped: list[tuple[float, bool]] = []
+    engine_shutdown = services.engine.shutdown
+
+    def fail_finalization() -> None:
+        finalized.append("metrics")
+        message = "metric storage unavailable"
+        raise OSError(message)
+
+    def stop_engine(*, timeout: float, close_database: bool) -> bool:
+        stopped.append((timeout, close_database))
+        return engine_shutdown(timeout=timeout, close_database=close_database)
+
+    monkeypatch.setattr(services, "metric_store", SimpleNamespace(finalize_shutdown=fail_finalization))
+    monkeypatch.setattr(services.engine, "shutdown", stop_engine)
+
+    with pytest.raises(OSError, match="metric storage unavailable"):
+        services.shutdown(timeout=12.0)
+
+    assert finalized == ["metrics"]
+    assert stopped == [(12.0, True)]
+
+
 def test_preset_data_paths_create_no_default_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data_dir = tmp_path / "data"
     monkeypatch.setenv(entry_point.DATA_DIR_ENV, str(data_dir))
@@ -158,6 +209,16 @@ def test_services_from_environment_configures_backup_actions(tmp_path: Path) -> 
         assert services.backup.configured
     finally:
         services.shutdown()
+
+
+def test_environment_services_reject_config_directory_without_managed_directory(tmp_path: Path) -> None:
+    with pytest.raises(StartupError, match="DMS_MANAGER_DMS_MANAGED_DIR"):
+        build_services_from_environment(
+            {
+                DATABASE_ENV: str(tmp_path / "manager.sqlite"),
+                "DMS_MANAGER_DMS_CONFIG_DIR": str(tmp_path / "config"),
+            }
+        )
 
 
 def test_persistent_start_creates_and_reprints_the_pending_admin_password(
@@ -419,6 +480,19 @@ def test_an_absent_database_setting_still_starts_the_reduced_application() -> No
     assert create_app({SESSION_KEY_ENV: KEY}).state.services is None
 
 
+def test_the_productive_database_setting_rejects_an_in_memory_database() -> None:
+    with pytest.raises(StartupError, match="persistent database file"):
+        build_services_from_environment({DATABASE_ENV: ":memory:"})
+
+
+def test_the_explicit_in_memory_service_factory_remains_available() -> None:
+    services = build_in_memory_services()
+    try:
+        assert services.database.path == ":memory:"
+    finally:
+        services.shutdown()
+
+
 def test_the_environment_the_app_was_created_with_is_kept_on_the_app() -> None:
     environment = {SESSION_KEY_ENV: KEY}
     assert create_app(environment, build_in_memory_services()).state.environ is environment
@@ -514,3 +588,9 @@ def test_shutdown_waits_for_a_capability_detection_that_is_still_running(monkeyp
     with TestClient(app):
         assert started.wait(READY_WITHIN_SECONDS)
     assert events == ["detection finished", "services shut down"]
+
+
+@pytest.mark.parametrize("text", ["9" * 5000, "65536", "0", ""])
+def test_parse_port_rejects_out_of_range_text_with_startup_error(text):
+    with pytest.raises(StartupError, match="must be a port number"):
+        parse_port("PORT", text)

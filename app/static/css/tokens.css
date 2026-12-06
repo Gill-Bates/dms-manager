@@ -13,6 +13,7 @@
     --font-size-label: 0.875rem;
     --font-size-meta: 0.875rem;
     --font-size-caption: 0.8125rem;
+    --font-size-badge: 0.7rem;
     --font-size-kpi: 2rem;
     --font-size-switch: 1.5rem;
     --font-weight-regular: 400;
@@ -23,6 +24,7 @@
     --line-height-heading: 1.25;
     --line-height-tight: 1.4;
     --line-height-display: 1.1;
+    --line-height-badge: 1;
     --space-1: 0.25rem;
     --space-2: 0.5rem;
     --space-3: 0.75rem;
@@ -53,6 +55,10 @@
       color-mix(in srgb, #111827 3%, transparent),
       color-mix(in srgb, #030712 40%, transparent)
     );
+    --shadow-badge:
+      0 1px 2px light-dark(color-mix(in srgb, #0f172a 18%, transparent), color-mix(in srgb, #000 42%, transparent)),
+      inset 0 1px 0 light-dark(color-mix(in srgb, #fff 24%, transparent), color-mix(in srgb, #fff 16%, transparent));
+    --shadow-control: 0 1px 3px light-dark(color-mix(in srgb, #000 8%, transparent), color-mix(in srgb, #000 25%, transparent));
     --shadow-overlay: 0 0.5rem 1rem color-mix(in srgb, #000 25%, transparent);
     --color-backdrop: color-mix(in srgb, #020617 72%, transparent);
     --z-raised: 2;
@@ -82,6 +88,10 @@
     --color-action-primary-hover-bg: light-dark(#1e40af, #bfd1fb);
     --color-action-primary-active-bg: light-dark(#1e3a8a, #d6e2fd);
     --color-focus: light-dark(#1d4ed8, #a4bff9);
+    --color-chart-series-1: light-dark(#1d4ed8, #a4bff9);
+    --color-chart-series-2: light-dark(#7e22ce, #d8b4fe);
+    --color-chart-series-3: light-dark(#0e7490, #67e8f9);
+    --color-chart-series-4: light-dark(#a21caf, #f0abfc);
     --color-focus-sidebar: light-dark(#1d4ed8, #c3d4ff);
     --color-success-bg: light-dark(#e1f0e4, #1b2e23);
     --color-success-fg: light-dark(#245f3c, #6fcf97);
@@ -93,6 +103,22 @@
     --color-info-fg: light-dark(#20558e, #a9cffa);
     --color-neutral-bg: light-dark(#e8ebf0, #2a2f39);
     --color-neutral-fg: light-dark(#3f4958, #e0e5ed);
+
+    /* Badges are solid status fills with the same pair in both themes, so each pair is checked once for AA. */
+    --color-badge-success-bg: #198754;
+    --color-badge-success-fg: #fff;
+    --color-badge-warning-bg: #ffc107;
+    --color-badge-warning-fg: #212529;
+    --color-badge-danger-bg: #dc3545;
+    --color-badge-danger-fg: #fff;
+    --color-badge-info-bg: #0dcaf0;
+    --color-badge-info-fg: #000;
+    --color-badge-neutral-bg: #6c757d;
+    --color-badge-neutral-fg: #fff;
+    --color-action-danger-bg: #dc3545;
+    --color-action-danger-fg: #fff;
+    --color-action-danger-hover-bg: #bb2d3b;
+    --color-action-danger-active-bg: #b02a37;
     --color-pending-bg: var(--color-warning-bg);
     --color-pending-fg: var(--color-warning-fg);
     --color-disabled-bg: var(--color-neutral-bg);

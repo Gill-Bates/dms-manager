@@ -12,13 +12,16 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from app.provisioning.inputs import directories
+from app.services.diagnostics import DnsExpectations, DnsReport
 from app.services.dms_views import DmsUnavailableError, NotSupportedError
+from app.services.dns_status import DNS_CACHE, DNS_REFRESHER, dns_verdict
 from app.services.drift import StateView
 from app.services.onboarding_activation import ActivationError, ActivationState
 from app.services.onboarding_verification import CheckResult
 from app.services.ports import PermissionDeniedError
 from app.services.provisioning_status import prepared_status
 from app.services.readiness import Readiness, ReadinessFacts, assess
+from app.web.support import read_view
 
 if TYPE_CHECKING:
     from app.web.support import WebContext
@@ -40,7 +43,7 @@ def _version_confirmed(ctx: WebContext) -> bool | None:
 
 
 def _observe(ctx: WebContext) -> tuple[StateView | None, bool | None]:
-    """The drift state view and whether DMS answered: False when it failed, None when nobody could look."""
+    """The cached state view and whether it is a complete real read (False: failed, None: nobody could look)."""
     try:
         state = ctx.services.drift.state_view(ctx.actor, cached=True)
     except DmsUnavailableError:
@@ -64,11 +67,12 @@ def collect_facts(ctx: WebContext) -> ReadinessFacts:
         dms_reachable=reachable,
         version_confirmed=_version_confirmed(ctx),
     )
-    return _with_activation(ctx, facts)
+    return with_activation(ctx, facts)
 
 
-def _with_activation(ctx: WebContext, facts: ReadinessFacts) -> ReadinessFacts:
-    """Fold in the activation outcome: a failed start is a failed fact, a verified one only what its checks observed."""
+def with_activation(ctx: WebContext, facts: ReadinessFacts) -> ReadinessFacts:
+    """Fold in the stored activation outcome: a failed start is a failed fact; a verified one adds only what the current
+    observation cannot show, and never turns reachability or the version lock into a pass."""
     service = ctx.services.activation
     if service is None:
         return facts
@@ -84,13 +88,37 @@ def _with_activation(ctx: WebContext, facts: ReadinessFacts) -> ReadinessFacts:
         return replace(facts, dms_reachable=False, prepared=False)
     if state is ActivationState.VERIFIED:
         passed = {check.name.value for check in status.checks if check.result is CheckResult.PASSED}
+        dns, detail = dns_fact(ctx, status.mail_domain, status.hostname)
         return replace(
             facts,
-            dms_reachable=True,
-            version_confirmed=True if "version" in passed else facts.version_confirmed,
             postmaster_configured=True if "postmaster" in passed else None,
+            tls_trusted=status.tls_trusted,
+            dns_configured=dns,
+            dns_detail=detail,
         )
     return facts
+
+
+def dns_fact(ctx: WebContext, domain: str | None, hostname: str | None) -> tuple[bool | None, str]:
+    """The cached DNS verdict of the mail domain; without one a background lookup starts and the fact stays unknown."""
+    if not domain or not hostname or ctx.simulated:
+        return None, ""
+    name = domain.lower()
+    cached = DNS_CACHE.get(name)
+    if cached is None:
+        if ctx.access.operate:
+            DNS_REFRESHER.request(name, lambda: dns_lookup(ctx, name, hostname))
+        return None, "not looked up yet; run the DNS check on the Domains page"
+    return dns_verdict(cached, hostname)
+
+
+def dns_lookup(ctx: WebContext, domain: str, hostname: str) -> DnsReport:
+    """Runs in the refresh thread: MX must name the mail host; the DKIM selector comes from DMS."""
+    view, _ = read_view(lambda: ctx.services.views.dkim_status(ctx.actor, domain))
+    selector = None if view is None else view.data.selector
+    return ctx.services.diagnostics.check_dns(
+        ctx.actor, domain, DnsExpectations(mx_hosts=(hostname,), dkim_selector=selector)
+    )
 
 
 def readiness_view(ctx: WebContext) -> Readiness | None:

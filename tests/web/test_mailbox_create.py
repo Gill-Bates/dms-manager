@@ -8,14 +8,16 @@
 
 from __future__ import annotations
 
+import html
 import json
+import re
 from collections.abc import Callable
 from http import HTTPStatus
 
 import pytest
 
 from app.auth.roles import Role
-from app.services.mail_objects import InventoryUnavailableError
+from app.services.mail_objects import InventoryUnavailableError, PasswordPolicy
 from app.services.staging import StagingError
 from app.web.text import ERROR_TEXT
 from app.web.views import mailboxes
@@ -131,3 +133,29 @@ def test_a_refused_creation_is_a_plain_language_toast_and_not_inline(
     assert "inventory_unavailable" not in toast["text"]
     assert "ui-notification-error" not in answer.text
     assert _staged_items(world) == []
+
+
+def test_password_hints_and_browser_limits_follow_the_server_policy(world: ApiWorld) -> None:
+    browser = Browser(world)
+    rules = PasswordPolicy.requirements()
+    created = browser.get("/ui/mailboxes/new").text
+    assert html.escape(rules.capitalize()) in created
+    assert f'minlength="{PasswordPolicy.min_length}"' in created
+    listed = browser.get("/ui/mailboxes").text
+    assert f'minlength="{PasswordPolicy.min_length}"' in listed
+    assert re.search(r'name="quota_mib"[^>]*\bmin="0"', listed)
+    assert re.search(r'name="quota_mib"[^>]*\bmin="0"', created)
+
+
+def test_a_view_context_cannot_replace_the_server_chosen_body_template(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = mailboxes.page
+
+    def hostile(ctx, *args, **kwargs):
+        return original(ctx, *args, body_template="web/missing.html", **kwargs)
+
+    monkeypatch.setattr(mailboxes, "page", hostile)
+    response = Browser(world).get("/ui/mailboxes")
+    assert response.status_code == HTTPStatus.OK
+    assert "Mailboxes" in response.text

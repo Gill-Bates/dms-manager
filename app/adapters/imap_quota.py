@@ -19,16 +19,19 @@ import logging
 import re
 import ssl
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from app.adapters.base import DmsAdapter, OperationCall
 from app.adapters.contract import OperationStatus, Role
-from app.adapters.imap_login import DEFAULT_PORT
+from app.adapters.imap_login import CA_FILE_ENV, DEFAULT_PORT
 from app.adapters.net_connect import create_connection
+from app.adapters.tls_trust import trusted_anchor, verifying_context
 from app.adapters.version_declaration import HOST_ENV
+from app.logging_throttle import EscalatingLog
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
 from app.startup import parse_port
 
@@ -51,6 +54,13 @@ REASON_UNREACHABLE = "imap unreachable"
 REASON_TLS = "imap tls handshake or certificate verification failed"
 REASON_TLS_IDENTITY = "imap certificate host name unknown"
 REASON_LOGIN = "master login rejected"
+REASON_READ_FAILED = "quota read failed"
+# Per-row reasons for a mailbox that stays unknown after a finished attempt.
+ROW_NOT_YET_KNOWN = "Mailbox not yet known to the mail server"
+ROW_QUERY_FAILED = "Quota query failed"
+ROW_ADDRESS_UNSAFE = "Address cannot be queried over IMAP"
+ROW_CONNECTION_LOST = "Connection to the mail server was lost during the read"
+ROW_NOT_UNDERSTOOD = "Quota response not understood"
 # The only commands this client may send; nothing that opens a mailbox or reads mail data.
 ALLOWED_COMMANDS = frozenset({"CAPABILITY", "LOGIN", "GETQUOTAROOT", "LOGOUT"})
 _KIB = 1024
@@ -59,6 +69,7 @@ _SAFE_ADDRESS = re.compile(r"^[^\x00-\x20\x7f\"\\*%]+$")
 _STORAGE = re.compile(rb"\bSTORAGE\s+(\d+)(?:\s+(\d+))?", re.IGNORECASE)
 _RESOURCE_LIST = re.compile(rb"\((?:\s*[A-Za-z]+\s+\d+\s+\d+)*\s*\)\s*$")
 log = logging.getLogger("dms-manager.quota")
+flaky_log = EscalatingLog(log)
 
 
 class ImapCommandNotAllowedError(RuntimeError):
@@ -78,6 +89,10 @@ class _LoginRejectedError(Exception):
 class _MailboxFailedError(Exception):
     """This mailbox could not be read; the others are still tried."""
 
+    def __init__(self, reason: str = ROW_QUERY_FAILED) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
 
 @dataclass(frozen=True)
 class ImapQuotaConfig:
@@ -89,10 +104,11 @@ class ImapQuotaConfig:
     cache_seconds: float = CACHE_SECONDS
     tls_dir: Path | None = None
     managed_dir: Path | None = None
+    explicit_ca_file: Path | None = None
 
     @property
     def ca_file(self) -> Path | None:
-        """The certificate chain the wizard installed in the TLS mount; the only trust anchor besides public CAs."""
+        """The certificate file the wizard installed in the TLS mount; a trust anchor only when self-signed."""
         return None if self.tls_dir is None else self.tls_dir / TRUST_ANCHOR_FILE
 
     def certificate_hostname(self) -> str:
@@ -127,6 +143,7 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapQuotaConfig | Non
         environ.get(TLS_HOSTNAME_ENV, "").strip(),
         tls_dir=_optional_path(environ.get(TLS_DIR_ENV, "")),
         managed_dir=_optional_path(environ.get(MANAGED_DIR_ENV, "")),
+        explicit_ca_file=_optional_path(environ.get(CA_FILE_ENV, "")),
     )
 
 
@@ -187,6 +204,9 @@ class ImapQuotaUsageReader:
         self._state_lock = threading.Lock()
         self._running = False
         self._cached: QuotaUsageSnapshot | None = None
+        # The rows of the first read as they come in; shown only while there is no earlier result.
+        self._partial: QuotaUsageSnapshot | None = None
+        self._refresh_failed = False
 
     def read(self) -> QuotaUsageSnapshot:
         """The cached snapshot; with ``background`` a stale one is refreshed off the caller's thread, never awaited."""
@@ -197,13 +217,20 @@ class ImapQuotaUsageReader:
     def _read_cached(self) -> QuotaUsageSnapshot:
         with self._state_lock:
             cached = self._cached
+            partial = self._partial
             now = self._clock()
             start = not self._fresh(cached, now) and not self._running
+            failed = self._refresh_failed
             if start:
                 self._running = True
         if start:
             threading.Thread(target=self._refresh_in_background, name="quota-refresh", daemon=True).start()
-        return cached if cached is not None else _unavailable(now, REASON_LOADING)
+        if cached is None:
+            return partial or replace(_unavailable(now, REASON_LOADING), pending=True)
+        if failed and cached.available and not self._fresh(cached, now):
+            # The values stay readable but are no longer a current measurement.
+            return replace(cached, stale_since=cached.observed_at)
+        return cached
 
     def _refresh_in_background(self) -> None:
         before = _visible(self._cached)
@@ -211,9 +238,15 @@ class ImapQuotaUsageReader:
             self._read_now()
         except Exception:
             log.warning("quota read failed in the background", exc_info=True)
+            with self._state_lock:
+                self._refresh_failed = True
+                if self._cached is None:
+                    # A first read that failed is a final result, never an endless "being read".
+                    self._cached = _unavailable(self._clock(), REASON_READ_FAILED)
         finally:
             with self._state_lock:
                 self._running = False
+                self._partial = None
         if _visible(self._cached) != before:
             # Only what the dashboard shows counts, never the bare observation time.
             try:
@@ -229,9 +262,24 @@ class ImapQuotaUsageReader:
             credential = self._load_credential()
             if isinstance(credential, str):
                 self._cached = _unavailable(now, credential)
+                self._refresh_failed = False
                 return self._cached
+            started = time.monotonic()
+            log.debug("quota read start host=%s port=%d", self._config.host, self._config.port)
             snapshot = self._collect(now, credential)
-            self._cached = snapshot
+            log.debug(
+                "quota read done host=%s port=%d available=%s mailboxes=%d reason=%s duration_ms=%d",
+                self._config.host,
+                self._config.port,
+                snapshot.available,
+                len(snapshot.mailboxes),
+                snapshot.reason or "none",
+                (time.monotonic() - started) * 1000,
+            )
+            with self._state_lock:
+                self._cached = snapshot
+                self._partial = None
+            self._refresh_failed = False
             return snapshot
 
     def _fresh(self, snapshot: QuotaUsageSnapshot | None, now: datetime) -> bool:
@@ -261,6 +309,7 @@ class ImapQuotaUsageReader:
         if isinstance(prepared, QuotaUsageSnapshot):
             return prepared
         context, hostname = prepared
+        self._publish_progress(now, [], addresses)
         results: list[MailboxQuotaUsage] = []
         succeeded = 0
         rejected = 0
@@ -270,20 +319,29 @@ class ImapQuotaUsageReader:
                 succeeded += 1
                 rejected = 0
             except _LoginRejectedError:
-                results.append(_unknown(address))
+                results.append(_unknown(address, ROW_NOT_YET_KNOWN))
                 rejected += 1
                 if succeeded == 0 and rejected >= _MAX_AUTH_FAILURES_BEFORE_SUCCESS:
                     return _unavailable(now, REASON_LOGIN)
-            except _MailboxFailedError:
-                results.append(_unknown(address))
+            except _MailboxFailedError as error:
+                results.append(_unknown(address, error.reason))
             except _ConnectionFailureError as error:
                 if succeeded == 0:
                     return _unavailable(now, error.reason)
-                results.extend(_unknown(rest) for rest in addresses[position:])
+                results.extend(_unknown(rest, ROW_CONNECTION_LOST) for rest in addresses[position:])
                 break
+            self._publish_progress(now, results, addresses)
         if succeeded == 0 and addresses and rejected == len(addresses):
             return _unavailable(now, REASON_LOGIN)
         return QuotaUsageSnapshot(now, tuple(results), available=True, reason=None)
+
+    def _publish_progress(self, now: datetime, read: Sequence[MailboxQuotaUsage], addresses: Sequence[str]) -> None:
+        """Rows read so far plus every other mailbox as pending, only while no earlier result exists."""
+        with self._state_lock:
+            if self._cached is not None:
+                return
+            rest = (MailboxQuotaUsage(address, None, None, "pending") for address in addresses[len(read) :])
+            self._partial = QuotaUsageSnapshot(now, (*read, *rest), available=True, reason=None, pending=True)
 
     def _prepare_tls(self, now: datetime) -> tuple[ssl.SSLContext, str] | QuotaUsageSnapshot:
         """The verifying context and the certificate host name, or the snapshot that says why neither is usable."""
@@ -296,9 +354,8 @@ class ImapQuotaUsageReader:
             return _unavailable(now, REASON_TLS)
 
     def _tls_context(self) -> ssl.SSLContext:
-        """Certificate and host name verification stay on; the installed chain replaces the public CAs when present."""
-        anchor = self._config.ca_file
-        context = ssl.create_default_context(cafile=str(anchor) if anchor is not None and anchor.is_file() else None)
+        """Certificate and host name checks stay on; an explicit or self-signed anchor replaces the system CAs."""
+        context = verifying_context(trusted_anchor(self._config.explicit_ca_file, self._config.ca_file))
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         return context
 
@@ -306,7 +363,7 @@ class ImapQuotaUsageReader:
         self, context: ssl.SSLContext, credential: tuple[str, str], address: str, hostname: str
     ) -> MailboxQuotaUsage:
         if not _SAFE_ADDRESS.fullmatch(address):
-            raise _MailboxFailedError
+            raise _MailboxFailedError(ROW_ADDRESS_UNSAFE)
         client = self._connect(context, hostname)
         try:
             self._login(client, address, credential)
@@ -320,15 +377,19 @@ class ImapQuotaUsageReader:
         finally:
             _logout(client)
 
+    def _connect_failed(self, what: str, error: BaseException) -> None:
+        flaky_log.failure(f"quota-connect:{self._config.host}", "quota read: %s (%s)", what, type(error).__name__)
+
     def _connect(self, context: ssl.SSLContext, hostname: str) -> _GuardedImap:
         try:
             client = _GuardedImap(self._config.host, self._config.port, context, hostname, self._config.timeout)
         except ssl.SSLError as error:
-            log.warning("quota read: TLS to the IMAP endpoint failed (%s)", type(error).__name__)
+            self._connect_failed("TLS to the IMAP endpoint failed", error)
             raise _ConnectionFailureError(REASON_TLS) from error
         except (OSError, imaplib.IMAP4.error, imaplib.IMAP4.abort) as error:
-            log.warning("quota read: IMAP endpoint unreachable (%s)", type(error).__name__)
+            self._connect_failed("IMAP endpoint unreachable", error)
             raise _ConnectionFailureError(REASON_UNREACHABLE) from error
+        flaky_log.success(f"quota-connect:{self._config.host}", "quota read: IMAP endpoint reachable")
         if client.state != "NONAUTH":
             # A server that claims to be authenticated already must never receive the master password.
             _logout(client)
@@ -355,7 +416,7 @@ def _usage(address: str, quota_lines: Sequence[bytes | None]) -> MailboxQuotaUsa
             continue
         # A QUOTA line that is no resource list says nothing about the limit; it must not read as "no limit".
         if _RESOURCE_LIST.search(line) is None:
-            return _unknown(address)
+            return _unknown(address, ROW_NOT_UNDERSTOOD)
         match = _STORAGE.search(line)
         if match is None:
             continue
@@ -367,8 +428,8 @@ def _usage(address: str, quota_lines: Sequence[bytes | None]) -> MailboxQuotaUsa
     return MailboxQuotaUsage(address, None, None, "unlimited")
 
 
-def _unknown(address: str) -> MailboxQuotaUsage:
-    return MailboxQuotaUsage(address, None, None, "unknown")
+def _unknown(address: str, reason: str) -> MailboxQuotaUsage:
+    return MailboxQuotaUsage(address, None, None, "unknown", reason)
 
 
 def _unavailable(observed_at: datetime, reason: str) -> QuotaUsageSnapshot:

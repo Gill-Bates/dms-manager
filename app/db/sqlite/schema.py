@@ -40,12 +40,18 @@ CHANGE_SET_STATUSES = (
     "discarded",
 )
 SNAPSHOT_ORIGINS = ("bootstrap", "apply", "adopt")
+# A reset removes the Start_Setting's value file; it carries no value of its own.
+CHANGE_ITEM_KINDS = ("set", "reset")
+# A generation never targets a profile-fixed value: only managed Start_Settings are written.
+GENERATION_VALUE_SOURCES = ("never_set", "explicit_default", "user_override")
 
 # Tables that reject UPDATE and DELETE (Requirements 26.5, 41.10, 43.12).
 APPEND_ONLY_TABLES = ("audit_log", "execution_journals", "desired_state_snapshots")
 
 _STATUS_LIST = ", ".join(f"'{status}'" for status in CHANGE_SET_STATUSES)
 _ORIGIN_LIST = ", ".join(f"'{origin}'" for origin in SNAPSHOT_ORIGINS)
+_KIND_LIST = ", ".join(f"'{kind}'" for kind in CHANGE_ITEM_KINDS)
+_VALUE_SOURCE_LIST = ", ".join(f"'{source}'" for source in GENERATION_VALUE_SOURCES)
 
 _APPEND_ONLY_TRIGGERS = "\n".join(
     f"""
@@ -129,7 +135,8 @@ CREATE TABLE change_items (
     logical_key TEXT NOT NULL,
     old_value TEXT,
     new_value TEXT,
-    apply_class TEXT NOT NULL
+    apply_class TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN (__KIND_LIST__))
 );
 CREATE INDEX change_items_change_set ON change_items (change_set_id);
 
@@ -223,6 +230,21 @@ CREATE TABLE apply_runs (
 CREATE UNIQUE INDEX apply_runs_one_running ON apply_runs (instance) WHERE state = 'running';
 CREATE INDEX apply_runs_change_set ON apply_runs (change_set_id);
 
+-- Target state per Start_Setting and applied Change_Set; non-sensitive values only. The row id orders generations.
+CREATE TABLE start_setting_generations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    change_set_id INTEGER NOT NULL REFERENCES change_sets (id),
+    logical_key TEXT NOT NULL,
+    written_at TEXT NOT NULL,
+    present INTEGER NOT NULL CHECK (present IN (0, 1)),
+    value TEXT,
+    value_source TEXT NOT NULL CHECK (value_source IN (__VALUE_SOURCE_LIST__)),
+    UNIQUE (change_set_id, logical_key),
+    CHECK ((present = 1) = (value IS NOT NULL)),
+    CHECK ((present = 0) = (value_source = 'never_set'))
+) STRICT;
+CREATE INDEX start_setting_generations_key ON start_setting_generations (logical_key, id);
+
 CREATE TABLE deployment_exports (
     change_set_id INTEGER PRIMARY KEY REFERENCES change_sets (id),
     created_at TEXT NOT NULL,
@@ -278,6 +300,8 @@ CREATE TABLE log_cursor_state (
 BASELINE_SCHEMA = (
     _SCHEMA_TEMPLATE.replace("__ORIGIN_LIST__", _ORIGIN_LIST)
     .replace("__STATUS_LIST__", _STATUS_LIST)
+    .replace("__KIND_LIST__", _KIND_LIST)
+    .replace("__VALUE_SOURCE_LIST__", _VALUE_SOURCE_LIST)
     .replace("__APPEND_ONLY_TRIGGERS__", _APPEND_ONLY_TRIGGERS)
 )
 
@@ -296,7 +320,12 @@ def initialize_schema(database: Database) -> None:
                     connection.execute(statement)
             return
         if existing != _baseline_schema_objects():
-            message = "the database does not match the current development schema; no upgrade path is available"
+            message = (
+                f"the database {database.path} does not match the current development schema; "
+                "no upgrade path is available. The manager leaves it unchanged. Before 1.0 this release needs a "
+                "fresh manager database that the operator creates deliberately; see the release notes "
+                "(docs/configuration/release-notes.md). Backups of an older schema cannot be restored."
+            )
             raise DatabaseSchemaError(message)
 
 

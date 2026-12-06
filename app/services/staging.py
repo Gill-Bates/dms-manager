@@ -18,16 +18,26 @@ import hashlib
 import json
 import logging
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from app.adapters.base import DmsAdapter
-from app.adapters.contract import Classification, UnknownOperationError, operation
+from app.adapters.base import DmsAdapter, OperationCall
+from app.adapters.contract import (
+    OPERATION_READ_START_SETTINGS,
+    Classification,
+    OperationStatus,
+    Role,
+    StartSettingReading,
+    UnknownOperationError,
+    operation,
+)
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import (
     AuditEvent,
@@ -36,7 +46,8 @@ from app.db.sqlite.repositories import (
     Record,
     utc_now,
 )
-from app.schemas.domain import AliasKind, ObservationState, SettingScalar, alias_kind_of
+from app.schemas.domain import AliasKind, ObservationState, SettingScalar, ValueSource, alias_kind_of
+from app.services.domain_removal import DomainRemovalPlan, plan_domain_removals
 from app.services.mail_objects import (
     MAIL_OBJECT_TEMPLATES,
     AdapterInventoryProvider,
@@ -60,6 +71,7 @@ from app.settings.registry import (
     KEY_DOMAIN_EXISTS,
     KEY_MAILBOX_CREDENTIAL,
     KEY_MAILBOX_EXISTS,
+    KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
     STAGE_PERMISSION,
     ApplyClass,
@@ -72,6 +84,8 @@ from app.settings.registry import (
 )
 
 logger = logging.getLogger(__name__)
+# Change set state changes worth one INFO line; staging a single value stays in the audit trail only.
+_LOGGED_ACTIONS = frozenset({"changeset.create", "changeset.discard", "changeset.rebase", "changeset.transition"})
 
 PERMISSION_STAGE = STAGE_PERMISSION
 POSTMASTER = "postmaster"
@@ -128,7 +142,9 @@ MASKED_TEXT = "Password changed"
 CHANGE_CREATED = "added"
 CHANGE_CHANGED = "changed"
 CHANGE_REMOVED = "removed"
+CHANGE_RESET = "reset"
 UNKNOWN_TEXT = "unknown"
+RESET_TEXT = "Reset to DMS default"
 
 CONFLICT_STALE = "stale_base_revision"
 CONFLICT_OVERLAP = "overlapping_key"
@@ -148,6 +164,13 @@ class StagingError(Exception):
         self.detail = dict(detail or {})
 
 
+class ChangeItemKind(StrEnum):
+    """Whether an item sets a value or resets the setting to the DMS default (Requirement 4.7)."""
+
+    SET = "set"
+    RESET = "reset"
+
+
 class ChangeItemView(BaseModel):
     """A staged change as shown to users; a sensitive value is never part of it."""
 
@@ -156,6 +179,7 @@ class ChangeItemView(BaseModel):
     id: int
     logical_key: str
     apply_class: str
+    kind: ChangeItemKind = ChangeItemKind.SET
     old_value: Any = None
     new_value: Any = None
     sensitive: bool = False
@@ -203,7 +227,9 @@ class ConflictView(BaseModel):
 
     kind: str
     key: str | None = None
+    related_key: str | None = None
     other_change_set_id: int | None = None
+    other_creator: str | None = None
     detail: str
 
 
@@ -252,7 +278,7 @@ class _Action:
 
 def content_digest(base_revision: int | None, items: Iterable[Record]) -> str:
     """Digest of the Change_Set content; an Apply confirmation is bound to it (Requirement 43.21)."""
-    material = [base_revision, sorted((item["logical_key"], item["new_value"]) for item in items)]
+    material = [base_revision, sorted((item["logical_key"], item["kind"], item["new_value"]) for item in items)]
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -270,6 +296,7 @@ class StagingService:
         self._changed = options.changed
         self._remember_password = options.remember_password
         self._deferred = threading.local()
+        self._scope = threading.local()
         self._policy = options.policy
         self._lifecycle = options.lifecycle
         self._validator = MailObjectValidator(
@@ -336,11 +363,11 @@ class StagingService:
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
             definition = self._definition(key, actor)
+            self._reject_restricted(definition)
             self._reject_direct_secret(definition)
             checked = self._checked(definition, key, value)
             items = self._items(change_set_id)
-            if any(item["logical_key"] == key for item in items):
-                raise StagingError("already_staged", f"{key} is already staged; edit the existing change instead")
+            self._reject_duplicate(items, key, resetting=False)
             self._validate_structure(items, StagedChange(key, checked))
             item_id = self._change_sets.add_item(
                 change_set_id, key, self._current_value(key, definition), checked, definition.apply_class.value
@@ -349,6 +376,29 @@ class StagingService:
             return self._item_view(self._required_item(item_id), definition)
 
         return self._act(actor, _Action("changeset.stage", PERMISSION_STAGE, change_set_id, key), work)
+
+    def stage_reset(self, actor: Actor, change_set_id: int, key: str) -> ChangeItemView:
+        """Stage the removal of a start setting's value file, so DMS falls back to its own default (Requirement 4.7)."""
+
+        def work() -> ChangeItemView:
+            change_set = self._editable(change_set_id)
+            definition = self._definition(key, actor)
+            self._reject_restricted(definition)
+            if definition.apply_class is not ApplyClass.MAIL_SERVER_RECREATE:
+                raise StagingError("reset_not_supported", f"{key} has no stored value that a reset could remove")
+            self._reject_direct_secret(definition)
+            self._reject_duplicate(self._items(change_set_id), key, resetting=True)
+            written = self._read_written(key)
+            if written is not None and written.value_source is ValueSource.PROFILE_FIXED:
+                raise StagingError("profile_fixed_setting", f"{key} is fixed by the setup and cannot be reset")
+            if self._already_default(key, written, change_set_id):
+                raise StagingError("unchanged", f"{key} already uses the DMS default")
+            old_value = None if written is None else written.value
+            item_id = self._change_sets.add_reset_item(change_set_id, key, old_value, definition.apply_class.value)
+            self._after_edit(change_set)
+            return self._item_view(self._required_item(item_id), definition)
+
+        return self._act(actor, _Action("changeset.reset", PERMISSION_STAGE, change_set_id, key), work)
 
     def stage_password(self, actor: Actor, change_set_id: int, address: str, password: str) -> ChangeItemView:
         """Stage a password change: policy check, then only the target hash is stored (Requirement 17.4, 27.2)."""
@@ -407,7 +457,10 @@ class StagingService:
             item = self._item_of(change_set_id, item_id)
             action.target = item["logical_key"]
             definition = self._definition(item["logical_key"], actor)
+            self._reject_restricted(definition)
             self._reject_direct_secret(definition)
+            if item["kind"] == ChangeItemKind.RESET:
+                raise StagingError("reset_not_editable", "a reset has no value; discard it and stage a value instead")
             checked = self._checked(definition, item["logical_key"], value)
             others = [other for other in self._items(change_set_id) if other["id"] != item_id]
             self._validate_structure(others, StagedChange(item["logical_key"], checked))
@@ -431,6 +484,93 @@ class StagingService:
             self._after_edit(change_set)
 
         self._act(actor, action, work)
+
+    def preview_domain_removals(self, actor: Actor, domains: Iterable[str]) -> dict[str, DomainRemovalPlan]:
+        """What removing each domain takes with it, judged on the actor's own open change set."""
+        self._permissions.require(actor, PERMISSION_VIEW)
+        own = [
+            record
+            for record in self._change_sets.list_all()
+            if record["creator"] == actor.name and record["status"] in EDITABLE_STATUSES
+        ]
+        items = self._items(int(max(own, key=lambda record: int(record["id"]))["id"])) if own else []
+        return plan_domain_removals(domains, self._read_inventory(), self._staged(items), self._registry)
+
+    def stage_domain_removal(self, actor: Actor, change_set_id: int, domain: str) -> DomainRemovalPlan:
+        """Stage the removal of a domain with all its mailboxes and address or catch-all aliases in one step.
+
+        The set is derived from the Actual_State and the staged changes, never from the caller. Staged
+        creations inside the domain are discarded, and either everything is staged or nothing.
+        """
+        action = _Action("changeset.stage_domain_removal", PERMISSION_STAGE, change_set_id, domain)
+
+        def work() -> DomainRemovalPlan:
+            change_set = self._editable(change_set_id)
+            items = self._items(change_set_id)
+            inventory = self._read_inventory()
+            staged = self._staged(items)
+            domain_key = logical_key(KEY_DOMAIN_EXISTS, domain)
+            if not any(change.key == domain_key and change.value is True for change in staged) and (
+                domain not in inventory.domains()
+            ):
+                raise StagingError("domain_not_managed", f"domain {domain} is not managed")
+            plan = plan_domain_removals([domain], inventory, staged, self._registry)[domain]
+            by_key = {item["logical_key"]: item for item in items}
+            touched = self._stage_cascade(actor, change_set_id, inventory, plan, by_key)
+            domain_item = by_key.get(domain_key)
+            if domain_item is not None and domain_item["new_value"] is True:
+                self._change_sets.delete_item(int(domain_item["id"]))
+            elif domain_item is None and (domain in inventory.domains() or domain in self.manager_domains()):
+                self._add_removal(actor, change_set_id, domain_key, True, False)
+                touched.add(domain_key)
+            for issue in self._validator.validate(inventory, self._staged(self._items(change_set_id))):
+                if touched & set(issue.keys):
+                    raise StagingError(issue.code.value, issue.message, dict(issue.detail))
+            self._after_edit(change_set)
+            return plan
+
+        return self._act(actor, action, work)
+
+    def _add_removal(self, actor: Actor, change_set_id: int, key: str, old: object, new: object) -> None:
+        definition = self._definition(key, actor)
+        self._change_sets.add_item(change_set_id, key, old, new, definition.apply_class.value)
+
+    def _stage_cascade(
+        self,
+        actor: Actor,
+        change_set_id: int,
+        inventory: MailObjectInventory,
+        plan: DomainRemovalPlan,
+        by_key: dict[str, Record],
+    ) -> set[str]:
+        """Write the removals of the mailboxes and aliases of ``plan``; returns the keys it touched."""
+        touched: set[str] = set()
+        for address in plan.mailboxes:
+            for template in (KEY_MAILBOX_QUOTA, KEY_MAILBOX_CREDENTIAL):
+                attribute = by_key.get(logical_key(template, address))
+                if attribute is not None:
+                    self._change_sets.delete_item(int(attribute["id"]))
+            key = logical_key(KEY_MAILBOX_EXISTS, address)
+            touched.add(key)
+            existing = by_key.get(key)
+            if address not in inventory.mailboxes:
+                if existing is not None:
+                    self._change_sets.delete_item(int(existing["id"]))
+            elif existing is None:
+                self._add_removal(actor, change_set_id, key, True, False)
+        for source in plan.aliases:
+            key = logical_key(KEY_ALIAS_TARGETS, source)
+            touched.add(key)
+            existing = by_key.get(key)
+            published = inventory.aliases.get((alias_kind_of(source), source))
+            if published is None:
+                if existing is not None:
+                    self._change_sets.delete_item(int(existing["id"]))
+            elif existing is None:
+                self._add_removal(actor, change_set_id, key, list(published), [])
+            else:
+                self._change_sets.update_item(int(existing["id"]), [])
+        return touched
 
     def _postmaster_companions(self, change_set_id: int, item: Record) -> list[Record]:
         """The staged postmaster creation that only exists because the discarded domain creation needed it."""
@@ -497,6 +637,8 @@ class StagingService:
                 raise StagingError("invalid_transition", message)
             if new_status in ENGINE_ONLY_STATUSES:
                 raise StagingError("transition_reserved", f"only the apply engine sets {new_status}")
+            if new_status == STATUS_IN_REVIEW:
+                self.require_no_conflicts(actor, change_set_id)
             self._change_sets.set_status(change_set_id, new_status, result=result, journal_id=journal_id)
             return self._view(change_set_id)
 
@@ -509,14 +651,11 @@ class StagingService:
     def list_change_sets(
         self, actor: Actor, statuses: Iterable[str] | None = None, *, newest: int | None = None
     ) -> list[ChangeSetView]:
-        """The change sets in creation order; ``newest`` keeps only the last ones so a long history stays cheap."""
+        """The change sets in creation order; the query applies ``statuses`` and keeps only the ``newest`` ones."""
         self._permissions.require(actor, PERMISSION_VIEW)
-        wanted = None if statuses is None else set(statuses)
-        records = [record for record in self._change_sets.list_all() if wanted is None or record["status"] in wanted]
-        return [
-            self._view_of(record)
-            for record in (records if newest is None else records[max(len(records) - newest, 0) :])
-        ]
+        records = self._change_sets.list_filtered(statuses, newest=newest)
+        items = self._change_sets.items_of(int(record["id"]) for record in records)
+        return [self._view_of(record, items[int(record["id"])]) for record in records]
 
     def diff(self, actor: Actor, change_set_id: int) -> list[DiffEntry]:
         """The complete Configuration_Diff; a password shows only the fact of the change (Requirement 27.3)."""
@@ -548,8 +687,40 @@ class StagingService:
         return views
 
     def conflicts(self, actor: Actor, change_set_id: int) -> list[ConflictView]:
-        """Conflicts by base revision, overlapping keys and shared dependencies (Requirement 42.9)."""
+        """Conflicts by base revision, overlapping keys and shared dependencies (Requirement 42.9).
+
+        Results name keys and change set ids, never setting values. The other creator is shown
+        because ``config.view``, required here, also exposes every change set's creator.
+        """
         self._permissions.require(actor, PERMISSION_VIEW)
+        return self._conflicts_of(change_set_id)
+
+    def require_no_conflicts(self, actor: Actor, change_set_id: int, *, kinds: frozenset[str] | None = None) -> None:
+        """Refuse a change set with unresolved conflicts of the given kinds (all kinds by default).
+
+        An actor without ``config.view`` learns only the kinds and counts, never other change sets or keys.
+        """
+        found = [c for c in self._conflicts_of(change_set_id) if kinds is None or c.kind in kinds]
+        if not found:
+            return
+        try:
+            self._permissions.require(actor, PERMISSION_VIEW)
+        except PermissionDeniedError:
+            counts = Counter(c.kind for c in found)
+            detail: dict[str, Any] = {"conflicts": [{"kind": kind, "count": counts[kind]} for kind in sorted(counts)]}
+        else:
+            detail = {
+                "conflicts": [
+                    c.model_dump(include={"kind", "key", "related_key", "other_change_set_id"}) for c in found
+                ]
+            }
+        raise StagingError(
+            "unresolved_conflicts",
+            "the change set has unresolved conflicts; edit or remove the conflicting changes first",
+            detail,
+        )
+
+    def _conflicts_of(self, change_set_id: int) -> list[ConflictView]:
         change_set = self._load(change_set_id)
         found = []
         current = self._latest_revision()
@@ -562,16 +733,31 @@ class StagingService:
             )
         own_items = self._items(change_set_id)
         own_tokens = {item["logical_key"]: self._tokens(item["logical_key"], item["new_value"]) for item in own_items}
-        for other in self._change_sets.list_all():
-            other_id = int(other["id"])
-            if other_id == change_set_id or other["status"] not in OPEN_STATUSES:
-                continue
-            found += self._pairwise_conflicts(own_tokens, other_id, self._items(other_id))
+        others = [o for o in self._change_sets.list_filtered(OPEN_STATUSES) if int(o["id"]) != change_set_id]
+        other_items = self._change_sets.items_of(int(other["id"]) for other in others)
+        for other in others:
+            found += self._pairwise_conflicts(own_tokens, other, other_items[int(other["id"])])
         return found
 
     @property
     def registry(self) -> SettingsRegistry:
         return self._registry
+
+    def approved_values(self, actor: Actor, keys: Iterable[str]) -> dict[str, Any]:
+        """The last approved value of each given key that has one; sensitive settings are left out."""
+        self._permissions.require(actor, PERMISSION_VIEW)
+        approved = self._desired_values()
+        return {key: approved[key] for key in keys if key in approved and not self._registry.lookup(key)[0].sensitive}
+
+    def keys_with_overlapping_changes(self, actor: Actor) -> set[str]:
+        """The keys that more than one open change set stages; the same facts as the overlap conflicts."""
+        self._permissions.require(actor, PERMISSION_VIEW)
+        return {
+            conflict.key
+            for record in self._change_sets.list_filtered(OPEN_STATUSES)
+            for conflict in self._conflicts_of(int(record["id"]))
+            if conflict.kind == CONFLICT_OVERLAP and conflict.key is not None
+        }
 
     def setting_states(self, actor: Actor, key: str) -> list[SettingState]:
         """The states of one setting that staging knows: last approved and staged in a Change_Set (Requirement 42.8).
@@ -594,6 +780,16 @@ class StagingService:
         return states
 
     def _act[T](self, actor: Actor, action: _Action, work: Callable[[], T]) -> T:
+        outermost = not getattr(self._scope, "active", False)
+        self._scope.active = True
+        try:
+            return self._act_scoped(actor, action, work)
+        finally:
+            if outermost:
+                self._scope.active = False
+                self._scope.inventory = None
+
+    def _act_scoped[T](self, actor: Actor, action: _Action, work: Callable[[], T]) -> T:
         try:
             with self._db.transaction():
                 # Checked under the write lock, so a revocation committed meanwhile is honoured.
@@ -609,6 +805,8 @@ class StagingService:
             self._audit_refusal(actor, action, result)
             error.staging_refusal = (actor, action, result)
             raise
+        if action.name in _LOGGED_ACTIONS:
+            logger.info("staging %s change_set_id=%s", action.name.removeprefix("changeset."), action.change_set_id)
         self._after_commit(self._changed)
         return outcome
 
@@ -669,6 +867,12 @@ class StagingService:
         return definition
 
     @staticmethod
+    def _reject_restricted(definition: SettingDefinition) -> None:
+        if definition.restriction is not None:
+            code = f"{definition.restriction.value}_setting"
+            raise StagingError(code, f"{definition.key}: {definition.restriction_reason}")
+
+    @staticmethod
     def _reject_direct_secret(definition: SettingDefinition) -> None:
         if definition.sensitive:
             message = "this value is staged only through the password procedure"
@@ -708,9 +912,19 @@ class StagingService:
         keys = {item["logical_key"] for item in items}
         return [issue for issue in self._validator.validate(inventory, staged) if keys & set(issue.keys)]
 
+    def _action_inventory(self) -> MailObjectInventory:
+        """One inventory per action, so the validator's per-inventory cache serves every check of the change set."""
+        scope = self._scope
+        if getattr(scope, "inventory", None) is None:
+            inventory = self._inventory()
+            if not getattr(scope, "active", False):
+                return inventory
+            scope.inventory = inventory
+        return scope.inventory
+
     def _read_inventory(self) -> MailObjectInventory:
         try:
-            return self._inventory()
+            return self._action_inventory()
         except InventoryUnavailableError as error:
             message = f"the actual state of mailboxes and aliases cannot be determined ({error})"
             raise StagingError("inventory_unavailable", message) from None
@@ -731,7 +945,7 @@ class StagingService:
         problems = bool(self._dependency_violations(items))
         if any(self._is_mail_object(item["logical_key"]) for item in items):
             try:
-                inventory = self._inventory()
+                inventory = self._action_inventory()
             except InventoryUnavailableError:
                 problems = True
             else:
@@ -750,7 +964,8 @@ class StagingService:
 
     def _staged(self, items: list[Record]) -> list[StagedChange]:
         domains = [StagedChange(logical_key(KEY_DOMAIN_EXISTS, domain), True) for domain in self.manager_domains()]
-        return [*domains, *(StagedChange(item["logical_key"], item["new_value"]) for item in items)]
+        staged = (item for item in items if item["kind"] != ChangeItemKind.RESET)
+        return [*domains, *(StagedChange(item["logical_key"], item["new_value"]) for item in staged)]
 
     def _latest_revision(self) -> int | None:
         latest = self._desired.latest()
@@ -772,11 +987,27 @@ class StagingService:
 
     def _effective_values(self, items: list[Record]) -> dict[str, Any]:
         values = self._desired_values()
+        # A required key the Desired_State does not hold counts with the value its start file shows now.
+        for key in self._required_keys(items) - values.keys():
+            written = self._read_written(key)
+            if written is not None and written.value_source is not ValueSource.NEVER_SET:
+                values[key] = written.value
         for item in items:
             definition, _ = self._registry.lookup(item["logical_key"])
-            if not definition.sensitive:
+            if definition.sensitive:
+                continue
+            if item["kind"] == ChangeItemKind.RESET:
+                values.pop(item["logical_key"], None)
+            else:
                 values[item["logical_key"]] = item["new_value"]
         return values
+
+    def _required_keys(self, items: list[Record]) -> set[str]:
+        required: set[str] = set()
+        for item in items:
+            definition, _ = self._registry.lookup(item["logical_key"])
+            required.update(dependency.requires.key for dependency in definition.dependencies)
+        return required
 
     def _dependency_violations(self, items: list[Record]) -> list[Any]:
         staged = {item["logical_key"] for item in items}
@@ -789,7 +1020,47 @@ class StagingService:
             return None
         if definition.key in MAIL_OBJECT_TEMPLATES:
             return self._current_mail_value(key, definition)
+        if definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE:
+            written = self._read_written(key)
+            return None if written is None else written.value
         return self._read_state_value(key)
+
+    def _read_written(self, key: str) -> StartSettingReading | None:
+        """The stored start value of ``key``; None unless the adapter answered with a known reading."""
+        call = OperationCall(operation=OPERATION_READ_START_SETTINGS, parameters={"keys": [key]}, role=Role.READ_ONLY)
+        try:
+            result = self._adapter.run_operation(call)
+        except Exception:
+            logger.warning("reading the stored start value of %s failed", key, exc_info=True)
+            return None
+        if result.status is not OperationStatus.SUCCEEDED:
+            return None
+        reading = next((r for r in result.data or () if r.key == key), None)
+        return reading if reading is not None and reading.state == "known" else None
+
+    def _already_default(self, key: str, written: StartSettingReading | None, change_set_id: int) -> bool:
+        """True when the file is confirmed absent, no override is recorded and no open change set stages the key."""
+        if written is None or written.value_source is not ValueSource.NEVER_SET or key in self._desired_values():
+            return False
+        return not any(
+            item["logical_key"] == key
+            for record in self._change_sets.list_all()
+            if int(record["id"]) != change_set_id and record["status"] in OPEN_STATUSES
+            for item in self._items(int(record["id"]))
+        )
+
+    @staticmethod
+    def _reject_duplicate(items: list[Record], key: str, *, resetting: bool) -> None:
+        existing = next((item for item in items if item["logical_key"] == key), None)
+        if existing is None:
+            return
+        if existing["kind"] == ChangeItemKind.RESET:
+            message = f"{key} is already staged as a reset; discard that change first"
+        elif resetting:
+            message = f"{key} is already staged with a value; discard that change first"
+        else:
+            message = f"{key} is already staged; edit the existing change instead"
+        raise StagingError("already_staged", message)
 
     def _read_state_value(self, key: str) -> Any:
         try:
@@ -825,6 +1096,7 @@ class StagingService:
             id=int(item["id"]),
             logical_key=item["logical_key"],
             apply_class=item["apply_class"],
+            kind=ChangeItemKind(item["kind"]),
             old_value=None if sensitive else item["old_value"],
             new_value=None if sensitive else item["new_value"],
             sensitive=sensitive,
@@ -833,9 +1105,9 @@ class StagingService:
     def _view(self, change_set_id: int) -> ChangeSetView:
         return self._view_of(self._load(change_set_id))
 
-    def _view_of(self, record: Record) -> ChangeSetView:
+    def _view_of(self, record: Record, items: list[Record] | None = None) -> ChangeSetView:
         change_set_id = int(record["id"])
-        items = self._items(change_set_id)
+        items = self._items(change_set_id) if items is None else items
         return ChangeSetView(
             id=change_set_id,
             creator=record["creator"],
@@ -857,6 +1129,8 @@ class StagingService:
         if definition.sensitive:
             return DiffEntry(logical_key=key, change=CHANGE_CHANGED, sensitive=True, text=f"{key}: {MASKED_TEXT}")
         old, new = item["old_value"], item["new_value"]
+        if item["kind"] == ChangeItemKind.RESET:
+            return DiffEntry(logical_key=key, change=CHANGE_RESET, old_value=old, text=f"{key}: {RESET_TEXT}")
         change = CHANGE_CHANGED
         if definition.key in _EXISTENCE_KEYS:
             change = CHANGE_CREATED if new else CHANGE_REMOVED
@@ -897,14 +1171,17 @@ class StagingService:
         return strong, weak
 
     def _pairwise_conflicts(
-        self, own_tokens: dict[str, tuple[set[str], set[str]]], other_id: int, other_items: list[Record]
+        self, own_tokens: dict[str, tuple[set[str], set[str]]], other: Record, other_items: list[Record]
     ) -> list[ConflictView]:
+        other_id = int(other["id"])
+        creator = other["creator"]
         other_keys = {item["logical_key"] for item in other_items}
         found = [
             ConflictView(
                 kind=CONFLICT_OVERLAP,
                 key=key,
                 other_change_set_id=other_id,
+                other_creator=creator,
                 detail=f"{key} is also staged in change set {other_id}",
             )
             for key in sorted(set(own_tokens) & other_keys)
@@ -919,7 +1196,9 @@ class StagingService:
                         ConflictView(
                             kind=CONFLICT_DEPENDENCY,
                             key=key,
+                            related_key=item["logical_key"],
                             other_change_set_id=other_id,
+                            other_creator=creator,
                             detail=f"{key} is functionally related to {item['logical_key']} in change set {other_id}",
                         )
                     )

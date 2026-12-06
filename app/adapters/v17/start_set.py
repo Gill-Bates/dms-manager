@@ -16,10 +16,21 @@ variable. ENABLE_QUOTAS needs no entry, DMS 17 enables it by default.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from functools import cache
+from typing import Any, Literal
 
-from app.adapters.v17.definitions import STARTING_PROPOSAL_ENV
+from app.adapters.v17.definitions import SERVICE_ENV, STARTING_PROPOSAL_ENV
 from app.adapters.version_declaration import SHIPPED_RELEASE
+from app.schemas.domain import SettingScalar, ValueSource
+from app.settings.registry import (
+    KEY_MAILBOX_SIZE_LIMIT,
+    KEY_MESSAGE_SIZE_LIMIT,
+    SettingsRegistry,
+    SettingValueError,
+    default_registry,
+)
 
 START_SET_FILE = "dms-start.conf"
 # One value file per start variable below the managed directory; DMS reads `<NAME>__FILE=<path>` at every start.
@@ -30,15 +41,147 @@ SSL_TYPE_MANUAL = "manual"
 DMS_TIMEZONE = "Etc/UTC"
 _HOSTNAME_VARIABLE = "OVERRIDE_HOSTNAME"
 _TLS_VARIABLES = ("SSL_CERT_PATH", "SSL_KEY_PATH")
-ALLOWED_VARIABLES = frozenset(STARTING_PROPOSAL_ENV) | {
-    "SSL_TYPE",
-    "POSTMASTER_ADDRESS",
-    "TZ",
-    _HOSTNAME_VARIABLE,
-    *_TLS_VARIABLES,
-}
 _NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 _VALUE = re.compile(r"^[A-Za-z0-9_.:@/\-]{0,256}$")
+# Layer 3: DMS writes each value unmasked as NAME='VALUE' and sources that file: no quote, space or control byte.
+_SHELL_SAFE = re.compile(r"[\x21-\x26\x28-\x7e]{1,256}")
+# Layer 4: DMS evaluates size limits in bash arithmetic (a leading 0 is octal) and compares switches with -eq.
+_SIZE_LIMIT_CHARSET = re.compile(r"0|[1-9][0-9]{0,18}")
+_SWITCH_CHARSET = re.compile(r"[01]")
+_OBSERVATION_EHLO_SIZE = "ehlo_size"
+
+
+class StartValueError(ValueError):
+    """A start variable name or value that must not reach a value file."""
+
+
+@dataclass(frozen=True)
+class Reset:
+    """Marker for 'remove the value file', so DMS applies its own default."""
+
+
+RESET = Reset()
+
+
+def _shell_safe(text: str) -> bool:
+    return _SHELL_SAFE.fullmatch(text) is not None
+
+
+def _encode_integer(value: SettingScalar) -> str:
+    return str(value)
+
+
+def _decode_integer(text: str) -> SettingScalar:
+    if not _SIZE_LIMIT_CHARSET.fullmatch(text):
+        message = "an integer start value is plain decimal digits without a leading zero"
+        raise StartValueError(message)
+    return int(text)
+
+
+def _encode_switch(value: SettingScalar) -> str:
+    return "1" if value is True else "0"
+
+
+def _decode_switch(text: str) -> SettingScalar:
+    if not _SWITCH_CHARSET.fullmatch(text):
+        message = "a switch start value is 0 or 1"
+        raise StartValueError(message)
+    return text == "1"
+
+
+@cache
+def _registry() -> SettingsRegistry:
+    return default_registry()
+
+
+@dataclass(frozen=True)
+class StartVariable:
+    """One Managed_Start_Variable: its Logical_Key, the file text codec, the validation and the DMS default."""
+
+    logical_key: str
+    name: str
+    encode: Callable[[SettingScalar], str]
+    decode: Callable[[str], SettingScalar]
+    charset: re.Pattern[str]
+    dms_default: str
+    observation: Literal["none", "ehlo_size"] = "none"
+    covers: str = ""
+
+    def check_text(self, text: str) -> None:
+        """Layers 3 and 4: shell safety and the character set of this variable."""
+        if not _shell_safe(text) or not self.charset.fullmatch(text):
+            message = f"start set value of {self.name} holds characters that are not allowed"
+            raise StartValueError(message)
+
+    def parse(self, text: str) -> SettingScalar:
+        """The registry value of a file text; raises StartValueError for text that is not a valid value."""
+        self.check_text(text)
+        return self._validated(self.decode(text))
+
+    def render(self, value: object) -> str:
+        """The file text of a registry value after layers 1 to 5; nothing is returned for an invalid value."""
+        validated = self._validated(value)
+        text = self.encode(validated)
+        self.check_text(text)
+        if self.decode(text) != validated:
+            message = f"the codec of {self.name} does not round-trip"
+            raise RuntimeError(message)
+        return text
+
+    def _validated(self, value: object) -> SettingScalar:
+        try:
+            return _registry().validate(self.logical_key, value)
+        except SettingValueError as error:
+            raise StartValueError(str(error)) from error
+
+
+WIZARD_FIXED_VARIABLES = frozenset({_HOSTNAME_VARIABLE, "POSTMASTER_ADDRESS", "SSL_TYPE", "TZ", *_TLS_VARIABLES})
+# The variables the manager changes after setup, one value file each, by DMS name.
+MANAGED_START_VARIABLES: dict[str, StartVariable] = {
+    variable.name: variable
+    for variable in (
+        StartVariable(
+            KEY_MESSAGE_SIZE_LIMIT,
+            "POSTFIX_MESSAGE_SIZE_LIMIT",
+            _encode_integer,
+            _decode_integer,
+            _SIZE_LIMIT_CHARSET,
+            "10240000",
+            observation=_OBSERVATION_EHLO_SIZE,
+            covers="The largest single message the SMTP service accepts, as announced in its greeting; not a quota",
+        ),
+        StartVariable(
+            KEY_MAILBOX_SIZE_LIMIT,
+            "POSTFIX_MAILBOX_SIZE_LIMIT",
+            _encode_integer,
+            _decode_integer,
+            _SIZE_LIMIT_CHARSET,
+            "0",
+        ),
+        StartVariable(
+            "spam.greylisting.enabled", "RSPAMD_GREYLISTING", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
+        ),
+        StartVariable("services.clamav.enabled", "ENABLE_CLAMAV", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
+        StartVariable(
+            "services.postgrey.enabled", "ENABLE_POSTGREY", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
+        ),
+        StartVariable(
+            "spam.learning.auto.enabled", "RSPAMD_LEARN", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
+        ),
+    )
+}
+_MANAGED_BY_KEY = {variable.logical_key: variable for variable in MANAGED_START_VARIABLES.values()}
+PROFILE_FIXED_VARIABLES = frozenset(STARTING_PROPOSAL_ENV) - MANAGED_START_VARIABLES.keys()
+# Service switches the wizard fixes: read for display and dependencies, never written (Property 4). The DMS
+# default is the one DMS applies to a missing variable, not the registry default of the starting profile.
+FIXED_SERVICE_VARIABLES: dict[str, StartVariable] = {
+    f"services.{service}.enabled": StartVariable(
+        f"services.{service}.enabled", name, _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
+    )
+    for service, name in SERVICE_ENV.items()
+    if name in PROFILE_FIXED_VARIABLES
+}
+ALLOWED_VARIABLES = WIZARD_FIXED_VARIABLES | PROFILE_FIXED_VARIABLES | frozenset(MANAGED_START_VARIABLES)
 
 
 def v17_start_settings(
@@ -54,18 +197,26 @@ def v17_start_settings(
     return settings
 
 
+def _check_value(name: str, value: str) -> None:
+    """A managed variable follows its own validator; every other one the shared character set plus layer 3."""
+    variable = MANAGED_START_VARIABLES.get(name)
+    if variable is not None:
+        variable.parse(value)
+    elif not _VALUE.fullmatch(value) or not _shell_safe(value):
+        message = f"start set value of {name} holds characters that are not allowed"
+        raise StartValueError(message)
+
+
 def render_start_set(settings: Mapping[str, str]) -> str:
     """One NAME=value line per variable, sorted; names are allowlisted, values validated, nothing is quoted."""
     for name, value in settings.items():
         if not _NAME.fullmatch(name) or name not in ALLOWED_VARIABLES:
             message = f"start set name '{name}' is not allowed"
-            raise ValueError(message)
-        if not _VALUE.fullmatch(value):
-            message = f"start set value of {name} holds characters that are not allowed"
-            raise ValueError(message)
+            raise StartValueError(message)
+        _check_value(name, value)
         if name == "TZ" and value != DMS_TIMEZONE:
             message = f"start set TZ must be {DMS_TIMEZONE}"
-            raise ValueError(message)
+            raise StartValueError(message)
     return "".join(f"{name}={settings[name]}\n" for name in sorted(settings))
 
 
@@ -100,8 +251,13 @@ def check_consistency(settings: Mapping[str, str], *, hostname: str, domain: str
 
 
 def missing_variables(settings: Mapping[str, str]) -> list[str]:
-    """Allowlisted variables a complete start set must carry; the certificate paths only for SSL_TYPE=manual."""
+    """Allowlisted variables a complete start set must carry.
+
+    The certificate paths only for SSL_TYPE=manual; a managed variable the starting proposal leaves out
+    stays absent until its first change, which is the DMS default.
+    """
     optional = set() if settings.get("SSL_TYPE") == SSL_TYPE_MANUAL else set(_TLS_VARIABLES)
+    optional |= MANAGED_START_VARIABLES.keys() - STARTING_PROPOSAL_ENV.keys()
     return sorted(ALLOWED_VARIABLES - optional - settings.keys())
 
 
@@ -125,3 +281,84 @@ def render_value_files(settings: Mapping[str, str]) -> dict[str, str]:
     if _HOSTNAME_VARIABLE in settings:
         names.append(_HOSTNAME_VARIABLE)
     return {f"{START_VALUE_DIR}/{name}": settings[name] for name in names}
+
+
+def render_managed_values(changes: Mapping[str, SettingScalar | Reset]) -> list[tuple[str, str | None]]:
+    """Logical_Key to (value file below the managed directory, text); None as text removes the file.
+
+    Raises before returning any entry when one key is no managed start setting, including every variable
+    the wizard or the starting profile fixes, or when one value is invalid.
+    """
+    entries: list[tuple[str, str | None]] = []
+    for key, value in changes.items():
+        variable = _MANAGED_BY_KEY.get(key)
+        if variable is None:
+            fixed = key in FIXED_SERVICE_VARIABLES
+            message = f"{key} is fixed by the setup" if fixed else f"{key} is not a managed start setting"
+            raise StartValueError(message)
+        text = None if isinstance(value, Reset) else variable.render(value)
+        entries.append((f"{START_VALUE_DIR}/{variable.name}", text))
+    return entries
+
+
+def write_order(before: Mapping[str, SettingScalar], target: Mapping[str, SettingScalar | Reset]) -> list[str] | None:
+    """Greedy order of the keys in target so every intermediate state satisfies the registry constraints.
+
+    Both mappings hold canonical values; a key missing in before counts as its default and a Reset in
+    target as the default. Returns None when the greedy search finds no safe order, so no plan exists.
+    """
+    registry = _registry()
+
+    def default(key: str) -> SettingScalar | None:
+        return registry.lookup(key)[0].default
+
+    resolved = {key: default(key) if isinstance(value, Reset) else value for key, value in target.items()}
+    current = dict(before)
+    remaining = list(resolved)
+    order: list[str] = []
+    while remaining:
+        key = next(
+            (
+                candidate
+                for candidate in remaining
+                if current.get(candidate, default(candidate)) == resolved[candidate]
+                or not registry.check_constraints({**current, candidate: resolved[candidate]})
+            ),
+            None,
+        )
+        if key is None:
+            return None
+        current[key] = resolved[key]
+        order.append(key)
+        remaining.remove(key)
+    return order
+
+
+def running_observation_contract() -> dict[str, Any]:
+    """Per Logical_Key what a running mail server can show for it and what that proves, for the adapter contract."""
+    return {
+        "settings": {
+            variable.logical_key: {"observation": variable.observation, "covers": variable.covers or None}
+            for variable in MANAGED_START_VARIABLES.values()
+        },
+        "recreate_evidence": [],
+    }
+
+
+def classify_value_source(name: str, text: str | None) -> ValueSource:
+    """The Value_Source of a start variable from its value file text; None means the file is missing.
+
+    Raises StartValueError for text that is not a valid value, an empty file included, because DMS would
+    read it as its default while the manager never writes it.
+    """
+    if name in WIZARD_FIXED_VARIABLES or name in PROFILE_FIXED_VARIABLES:
+        return ValueSource.PROFILE_FIXED
+    variable = MANAGED_START_VARIABLES.get(name)
+    if variable is None:
+        message = f"start set name '{name}' is not allowed"
+        raise StartValueError(message)
+    if text is None:
+        return ValueSource.NEVER_SET
+    if variable.parse(text) == variable.decode(variable.dms_default):
+        return ValueSource.EXPLICIT_DEFAULT
+    return ValueSource.USER_OVERRIDE

@@ -10,14 +10,15 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
-from app.services.dashboard import TileView
+from app.services.dashboard import TileView, settle_tile
 from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
-from app.services.tiles import LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
+from app.services.read_state import REFRESH_LIMIT
+from app.services.tiles import HERO_WIDGETS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
 from app.web import arrangement
 from app.web import readiness as web_readiness
 from app.web.support import Ctx, fragment, page, read_view
@@ -71,11 +72,14 @@ def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) ->
         for entry in entries
         if entry.id in tiles and entry.id in OPTIONAL_TILE_IDS
     ]
-    overview, checked_at = _overview(ctx, tiles, problem)
+    overview, _ = _overview(ctx, tiles, problem)
+    hero_titles = {hero.id: hero.title for hero in HERO_WIDGETS}
+    heroes = arrangement.hero_entries(entries)
     return {
         "overview": overview,
-        "checked_at": checked_at,
         "items": items,
+        "heroes": heroes,
+        "hero_items": [{"tile": {"id": hero.id, "title": hero_titles[hero.id]}, "entry": hero} for hero in heroes],
         "item_defaults": {entry.id: entry for entry in arrangement.default_entries()},
         "problem": problem,
         "is_default": is_default,
@@ -93,18 +97,29 @@ def show(ctx: Ctx) -> HTMLResponse:
 
 
 @router.get("/dashboard/overview")
-def overview_fragment(ctx: Ctx) -> HTMLResponse:
+def overview_fragment(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
     """Header and core cards as an HTMX fragment, so the page time and the card values stay current."""
     tiles, problem = _tile_views(ctx)
-    overview, checked_at = _overview(ctx, tiles, problem)
+    tiles = {tile_id: settle_tile(view, pending) for tile_id, view in tiles.items()}
+    overview, _ = _overview(ctx, tiles, problem)
     if overview is None:
         raise HTTPException(HTTPStatus.SERVICE_UNAVAILABLE, "The dashboard could not be read.")
-    return fragment(ctx, OVERVIEW, overview=overview, checked_at=checked_at)
+    entries, _ = _entries(ctx)
+    return fragment(
+        ctx,
+        OVERVIEW,
+        overview=overview,
+        heroes=arrangement.hero_entries(entries),
+        overview_attempt=pending,
+    )
 
 
 @router.get("/dashboard/tiles/{tile_id}")
-def tile(ctx: Ctx, tile_id: str) -> HTMLResponse:
-    """One tile as an HTMX fragment; the value comes from the same Service_Layer function as the API."""
+def tile(ctx: Ctx, tile_id: str, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
+    """One tile as an HTMX fragment; the value comes from the same Service_Layer function as the API.
+
+    ``pending`` counts the bounded refreshes of a first read; once they are used up the tile no longer shows Analyzing.
+    """
     if tile_id not in TILE_IDS:
         raise HTTPException(HTTPStatus.NOT_FOUND, "Unknown widget.")
     tiles, _problem = _tile_views(ctx)
@@ -112,4 +127,4 @@ def tile(ctx: Ctx, tile_id: str) -> HTMLResponse:
     entry = next(item for item in entries if item.id == tile_id)
     if tile_id not in tiles:
         raise HTTPException(HTTPStatus.FORBIDDEN, "You do not have permission to view this widget.")
-    return fragment(ctx, TILE, item={"tile": tiles[tile_id], "entry": entry})
+    return fragment(ctx, TILE, item={"tile": settle_tile(tiles[tile_id], pending), "entry": entry, "attempt": pending})

@@ -11,10 +11,11 @@
   padding: var(--space-2) var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background: transparent;
+  box-shadow: var(--shadow-control);
   color: var(--color-text);
   font: inherit;
-  font-size: var(--font-size-body);
+  font-size: var(--font-size-label);
   font-weight: var(--font-weight-medium);
   line-height: var(--line-height-tight);
   text-decoration: none;
@@ -22,9 +23,16 @@
   cursor: pointer;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .ui-button {
+    transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+}
+
 .ui-button:disabled {
   border-color: var(--color-disabled-border);
   background: var(--color-disabled-bg);
+  box-shadow: none;
   color: var(--color-disabled-fg);
   cursor: not-allowed;
 }
@@ -68,14 +76,27 @@
 }
 
 .ui-button-danger {
-  border-color: var(--color-danger-fg);
-  background: var(--color-danger-bg);
-  color: var(--color-danger-fg);
+  border-color: var(--color-action-danger-bg);
+  background: var(--color-action-danger-bg);
+  color: var(--color-action-danger-fg);
+}
+
+@media (hover: hover) {
+  .ui-button-danger:hover:not(:disabled) {
+    border-color: var(--color-action-danger-hover-bg);
+    background: var(--color-action-danger-hover-bg);
+  }
+}
+
+.ui-button-danger:active:not(:disabled) {
+  border-color: var(--color-action-danger-active-bg);
+  background: var(--color-action-danger-active-bg);
 }
 
 .ui-button-ghost {
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
 }
 
 .ui-button-compact {
@@ -91,7 +112,7 @@
 
 .ui-button-icon {
   min-width: var(--control-height);
-  padding-inline: var(--space-2);
+  padding-inline: 0;
 }
 
 .ui-button-icon.ui-button-compact {
@@ -169,7 +190,7 @@
   line-height: var(--line-height-tight);
 }
 
-/* Binary switch: the control is 24 px high and its label fills a full touch-height row, so a click anywhere in the row toggles it. */
+/* Binary switch: the control is 24 px high inside a label that fills a full touch-height row, so a click anywhere in the row toggles it. */
 .ui-field .form-switch {
   display: flex;
   align-items: center;
@@ -181,7 +202,9 @@
   float: none;
   flex: none;
   margin: 0;
-  font-size: var(--font-size-switch);
+  width: calc(var(--font-size-switch) * 2);
+  height: var(--font-size-switch);
+  border-radius: var(--radius-pill);
 }
 
 .ui-field .form-switch .form-check-label {
@@ -209,6 +232,12 @@
   color: var(--color-text);
   font: inherit;
   font-size: var(--font-size-body);
+}
+
+.ui-select {
+  --select-chevron-color: var(--color-text-muted);
+  --select-chevron-inset: 0.75rem;
+  --select-chevron-size: 1rem;
 }
 
 .ui-input-compact {
@@ -245,6 +274,67 @@
   cursor: not-allowed;
 }
 
+.ui-select:disabled {
+  --select-chevron-color: var(--color-disabled-fg);
+}
+
+/* Single-value select: the native arrow is replaced by a chevron of two gradient strokes in a token colour (no image request, CSP-neutral). */
+.ui-select:not([multiple], [size]:not([size="1"])) {
+  padding-inline-end: var(--space-6);
+  appearance: none;
+  background-image:
+    linear-gradient(to top right, transparent calc(50% - 1px), var(--select-chevron-color) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)),
+    linear-gradient(to top left, transparent calc(50% - 1px), var(--select-chevron-color) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px));
+  background-position:
+    right calc(var(--select-chevron-inset) + var(--select-chevron-size) / 2) center,
+    right var(--select-chevron-inset) center;
+  background-repeat: no-repeat;
+  background-size: calc(var(--select-chevron-size) / 2) calc(var(--select-chevron-size) / 2);
+}
+
+.ui-select:not([multiple], [size]:not([size="1"])):dir(rtl) {
+  background-position:
+    left var(--select-chevron-inset) center,
+    left calc(var(--select-chevron-inset) + var(--select-chevron-size) / 2) center;
+}
+
+@media (forced-colors: active) {
+  .ui-select:not([multiple], [size]:not([size="1"])) {
+    padding-inline-end: var(--space-3);
+    appearance: auto;
+    background-image: none;
+  }
+}
+
+/* Input group: one control row. A neighbour drops its start border so the borders do not double; only the outer ends keep a radius. */
+.ui-input-group {
+  display: flex;
+  min-width: 0;
+  align-items: stretch;
+}
+
+.ui-input-group > .ui-input {
+  flex: 1 1 0;
+  width: auto;
+}
+
+
+.ui-input-group > :not(:first-child) {
+  border-inline-start-width: 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+.ui-input-group > :not(:last-child) {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.ui-input-group > :focus-visible {
+  position: relative;
+  z-index: var(--z-raised);
+}
+
 .ui-check {
   display: flex;
   flex-wrap: wrap;
@@ -275,7 +365,8 @@
 /* Coarse pointers: every control reaches the minimum target size, larger variants keep theirs (DMS-SIZE-002). */
 @media (pointer: coarse) {
   .ui-button,
-  .ui-button-compact {
+  .ui-button-compact,
+  .ui-button-icon.ui-button-compact {
     min-height: var(--target-min);
     min-width: var(--target-min);
   }
@@ -333,6 +424,12 @@
   padding: var(--card-padding);
 }
 
+/* A wrapper around a table-wrap must not widen the grid track by the minimum width of the table; the table-wrap scrolls it. */
+.panel > *,
+.chart-panel > * {
+  min-width: 0;
+}
+
 .ui-card-compact {
   padding: var(--card-padding-compact);
 }
@@ -345,38 +442,35 @@
   border-inline-start: var(--space-1) solid var(--card-accent, var(--color-info-fg));
 }
 
-.ui-card-hero {
+/* The queue figures share the hero card height so both pages show one card size. */
+.ui-card-hero,
+.queue-figure {
   min-block-size: 7rem;
-  align-content: center;
-  gap: var(--space-1);
 }
 
-.ui-card-hero-main {
+/* The whole card is one link; its text stays plain so no fragment reads as a second link. */
+.ui-card-hero-link {
   display: flex;
   min-width: 0;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.ui-card-hero-content {
-  display: grid;
-  min-width: 0;
-  gap: var(--space-1);
-}
-
-.ui-card-hero-icon {
-  flex: none;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-kpi);
-}
-
-.ui-card-hero-link {
+  flex-direction: column;
+  gap: var(--space-2);
   color: inherit;
   text-decoration: none;
 }
 
-.ui-card-hero-link:hover {
-  text-decoration: underline;
+/* A fixed icon column keeps the title and the chevron from ever sharing space with wrapped text. */
+.ui-card-hero-head {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ui-card-hero-icon,
+.ui-card-hero-more {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-section-title);
 }
 
 .ui-card-header {
@@ -422,6 +516,33 @@
   min-width: 0;
   margin: 0;
   padding: 0;
+}
+
+/* Option area (DMS-AREA-001): tiles in two columns above the shell breakpoint, one column below it; one Stage changes button at the end. */
+.tile-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+}
+
+.tile-grid > .panel {
+  align-content: start;
+}
+
+@media (width > 48rem) {
+  .tile-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.settings-area-footer {
+  justify-content: flex-end;
+}
+
+@media (width <= 30rem) {
+  .settings-area-footer > .ui-button {
+    flex: 1 1 100%;
+  }
 }
 
 .empty-state {
@@ -476,6 +597,14 @@
   line-height: var(--line-height-tight);
 }
 
+.ui-card-hero-link:hover .ui-metric-label {
+  text-decoration: underline;
+}
+
+.ui-card-hero .ui-metric-note {
+  line-height: var(--line-height-body);
+}
+
 /* A value that is not known or not supported is shown as a word, muted and italic (DMS-KPI-002). */
 .ui-metric-unknown .ui-metric-value {
   color: var(--color-text-muted);
@@ -485,6 +614,12 @@
 .ui-metric-state .ui-metric-value {
   font-size: var(--font-size-section-title);
   line-height: var(--line-height-heading);
+}
+
+.ui-card-hero-state {
+  margin-inline-end: var(--space-1);
+  font-size: inherit;
+  vertical-align: text-bottom;
 }
 
 .ui-card-hero[data-overview-state="healthy"] .ui-metric-value {
@@ -611,6 +746,25 @@
   vertical-align: top;
 }
 
+/* Compact record table: one line per row. Cells keep their content width and the fill column takes the rest. */
+.ui-table.ui-table-compact th,
+.ui-table.ui-table-compact td {
+  padding-block: var(--space-2);
+  white-space: nowrap;
+}
+
+.ui-table.ui-table-compact tr > * {
+  vertical-align: middle;
+}
+
+.ui-table.ui-table-compact :is(th, td):not(.ui-cell-fill) {
+  width: 1%;
+}
+
+.ui-table-compact .ui-disclosure ul {
+  white-space: normal;
+}
+
 .ui-table tr:last-child td,
 .ui-table tbody tr:last-child th {
   border-bottom: 0;
@@ -681,22 +835,38 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 1.75rem;
-  padding: 0 var(--space-2);
-  border: 1px solid currentcolor;
-  border-radius: var(--radius-pill);
-  font-size: var(--font-size-meta);
-  font-weight: var(--font-weight-semibold);
-  line-height: var(--line-height-tight);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-badge);
+  font-size: var(--font-size-badge);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-badge);
   letter-spacing: normal;
-  white-space: normal;
+  text-align: center;
+  white-space: nowrap;
+  vertical-align: baseline;
 }
 
-.ui-status-success { background: var(--color-success-bg); color: var(--color-success-fg); }
-.ui-status-warning { background: var(--color-warning-bg); color: var(--color-warning-fg); }
-.ui-status-danger { background: var(--color-danger-bg); color: var(--color-danger-fg); }
-.ui-status-info { background: var(--color-info-bg); color: var(--color-info-fg); }
-.ui-status-neutral { background: var(--color-neutral-bg); color: var(--color-neutral-fg); }
+.ui-status-success { background: var(--color-badge-success-bg); color: var(--color-badge-success-fg); }
+.ui-status-warning { background: var(--color-badge-warning-bg); color: var(--color-badge-warning-fg); }
+.ui-status-danger { background: var(--color-badge-danger-bg); color: var(--color-badge-danger-fg); }
+.ui-status-info { background: var(--color-badge-info-bg); color: var(--color-badge-info-fg); }
+.ui-status-neutral { background: var(--color-badge-neutral-bg); color: var(--color-badge-neutral-fg); }
+.ui-status-icon { font-size: var(--font-size-badge); line-height: inherit; }
+.ui-status-compact { padding: var(--space-1); }
+
+@keyframes ui-status-flip {
+  0%, 45% { transform: rotate(0deg); }
+  55%, 100% { transform: rotate(180deg); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ui-status-analyzing .ui-status-icon { animation: ui-status-flip 2.4s ease-in-out infinite; }
+}
+
+@media (forced-colors: active) {
+  .ui-status-analyzing .ui-status-icon { animation: none; }
+}
 
 /* Notifications: the tone sets frame, background and text; the inline-start edge is the same width for every tone. */
 .ui-notification {
@@ -761,7 +931,10 @@
   flex-wrap: nowrap;
   gap: var(--space-2);
   min-width: 0;
-  max-width: 100%;
+
+  /* The padding keeps the focus ring inside the scroll box; the negative margin puts the first tab itself on the content edge. */
+  max-width: calc(100% + 2 * var(--space-2));
+  margin-inline: calc(-1 * var(--space-2));
   overflow: auto hidden;
   overscroll-behavior-x: contain;
   padding-inline: var(--space-2);
@@ -821,6 +994,7 @@
   gap: var(--space-3);
   overflow: auto hidden;
   overscroll-behavior-x: contain;
+  margin-inline: calc(-1 * var(--space-2));
   padding-inline: var(--space-2);
   padding-block-end: var(--space-2);
 }
@@ -828,6 +1002,7 @@
 .ui-tab-row .ju-tabs {
   flex: 0 0 auto;
   max-width: none;
+  margin-inline: 0;
   overflow: visible;
   padding-inline: 0;
   padding-block-end: 0;
@@ -1010,6 +1185,11 @@
 .ui-chart-alt {
   margin-top: var(--space-3);
   color: var(--color-text-muted);
+}
+
+/* The ready plan carries the one Apply button; the cart's review trigger stays out of sight while it is open. */
+.view-body:has([data-apply-ready]) [data-review-trigger] {
+  display: none;
 }
 
 /* Key-value lists and log lines */

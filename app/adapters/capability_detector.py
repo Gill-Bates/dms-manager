@@ -33,9 +33,11 @@ from app.adapters.capability_matrix import (
     evaluate,
 )
 from app.db.sqlite.repositories import CapabilityRepository
+from app.logging_throttle import EscalatingLog
 from app.schemas.capabilities import Capability
 
 logger = logging.getLogger(__name__)
+flaky_log = EscalatingLog(logger)
 
 VERSION_UNKNOWN_TEXT = "unknown"
 DETECTION_PENDING_REASON = "Detection in progress"
@@ -109,10 +111,17 @@ class CapabilityDetector:
         self._guard = threading.RLock()
         self._last: DetectionResult | None = None
         self._last_marker: str | None = None
+        self._last_lock: str | None = None
+        self._record_pending = False
 
     @property
     def last(self) -> DetectionResult | None:
         return self._last
+
+    @property
+    def pending(self) -> bool:
+        """True until the first detection has finished; a finished detection that confirmed nothing is not pending."""
+        return self._last is None
 
     def current(self) -> DetectionResult:
         """The last result, or until the first detection finished: unconfirmed, Unknown, writing locked.
@@ -156,20 +165,38 @@ class CapabilityDetector:
         try:
             refresh()
         except Exception:
-            logger.warning("refreshing the adapter's version check failed", exc_info=True)
+            verdict = flaky_log.verdict("detector:refresh")
+            logger.log(
+                verdict.level,
+                "%s%s",
+                "detector refreshing the adapter's version check failed",
+                verdict.suffix,
+                exc_info=True,
+            )
             return REFRESH_FAILED_REASON
+        flaky_log.success("detector:refresh", "detector refresh of the adapter's version check")
         return None
 
-    def _detect(self, *, refreshed: bool = False, refresh_failure: str | None = None) -> DetectionResult:
+    def _detect(
+        self,
+        *,
+        refreshed: bool = False,
+        refresh_failure: str | None = None,
+        observations: dict[Capability, CapabilityObservation] | None = None,
+    ) -> DetectionResult:
+        started = datetime.now(UTC)
+        logger.debug("detector detect start refreshed=%s", refreshed)
         if not refreshed:
             refresh_failure = self._refresh_adapter()
         version, confirmed = self._observe_version()
         if refresh_failure is not None:
             # A failed explicit refresh voids the earlier proof, whatever the adapter still caches.
             version, confirmed = None, False
-        observations = self._observe_capabilities()
+        if observations is None:
+            observations = self._observe_capabilities()
         compatibility = evaluate(self._matrix, version if confirmed else None)
-        lock = refresh_failure or self._version_lock()
+        adapter_lock = self._version_lock()
+        lock = refresh_failure or adapter_lock
         outcomes = {
             capability: self._outcome(observations.get(capability), compatibility.functions[capability])
             for capability in Capability
@@ -187,12 +214,31 @@ class CapabilityDetector:
         )
         self._last = result
         self._last_marker = self._probe()
+        self._last_lock = adapter_lock
+        if logger.isEnabledFor(logging.DEBUG):
+            states = [outcome.state.value for outcome in outcomes.values()]
+            logger.debug(
+                "detector detect done version=%s confirmed=%s status=%s writes_enabled=%s available=%d "
+                "unavailable=%d unknown=%d lock=%s duration_ms=%d",
+                result.version,
+                confirmed,
+                result.status.value,
+                result.writes_enabled,
+                states.count(Availability.AVAILABLE.value),
+                states.count(Availability.UNAVAILABLE.value),
+                states.count(Availability.UNKNOWN.value),
+                "none" if lock is None else "set",
+                (datetime.now(UTC) - started).total_seconds() * 1000,
+            )
         if self._repository is not None:
+            # Stays set when record raises, so the next poll re-detects and persists again.
+            self._record_pending = True
             self._repository.record(result.version or VERSION_UNKNOWN_TEXT, result.status.value, result.storable())
+            self._record_pending = False
         return result
 
     def poll(self) -> DetectionResult | None:
-        """Re-detect after a restart or a version change (Requirement 13.8); None when nothing changed.
+        """Re-detect after a restart, version or capability change (Requirement 13.8); None when nothing changed.
 
         A restart is only noticed when a probe reports a changed marker. No probe for the start time of
         the container is proven yet, so without one only a changed version answer triggers a new run.
@@ -203,23 +249,52 @@ class CapabilityDetector:
     def _poll(self) -> DetectionResult | None:
         previous = self._last
         if previous is None:
+            logger.debug("detector poll first detection")
             return self._detect()
         marker = self._probe()
         refresh_failure = self._refresh_adapter()
         version, confirmed = self._observe_version()
+        lock_changed = self._version_lock() != self._last_lock
         changed = (
             refresh_failure is not None
+            or self._record_pending
+            or lock_changed
             or marker != self._last_marker
             or (version if confirmed else None) != previous.version
         )
-        return self._detect(refreshed=True, refresh_failure=refresh_failure) if changed else None
+        logger.debug(
+            "detector poll tick changed=%s marker_changed=%s version_changed=%s refresh_failed=%s "
+            "lock_changed=%s record_pending=%s",
+            changed,
+            marker != self._last_marker,
+            (version if confirmed else None) != previous.version,
+            refresh_failure is not None,
+            lock_changed,
+            self._record_pending,
+        )
+        if changed:
+            return self._detect(refreshed=True, refresh_failure=refresh_failure)
+        # Same version and marker: a capability may still have changed its availability.
+        observations = self._observe_capabilities()
+        current = {
+            capability: self._outcome(observations.get(capability), previous.capabilities[capability].support)
+            for capability in Capability
+        }
+        if current == previous.capabilities:
+            return None
+        logger.debug("detector poll capability availability changed")
+        return self._detect(refreshed=True, observations=observations)
 
     def _observe_version(self) -> tuple[str | None, bool]:
         try:
             answer = self._adapter.detect_version()
         except Exception:
-            logger.warning("version detection of the adapter failed", exc_info=True)
+            verdict = flaky_log.verdict("detector:version")
+            logger.log(
+                verdict.level, "%s%s", "detector version detection of the adapter failed", verdict.suffix, exc_info=True
+            )
             return None, False
+        flaky_log.success("detector:version", "detector version detection of the adapter")
         accepted = answer.confirmed and bool(answer.version)
         # A real adapter's claim does not count while the gate has not confirmed version detection.
         if accepted and not self._adapter.simulated:
@@ -234,15 +309,18 @@ class CapabilityDetector:
         try:
             return explain()
         except Exception:
-            logger.warning("version lock reason of the adapter failed", exc_info=True)
+            verdict = flaky_log.verdict("detector:lock-reason")
+            logger.log(verdict.level, "%s%s", "detector version lock reason failed", verdict.suffix, exc_info=True)
             return LOCK_REASON_FAILED_REASON
 
     def _observe_capabilities(self) -> dict[Capability, CapabilityObservation]:
         try:
             observations = self._adapter.detect_capabilities()
         except Exception:
-            logger.warning("capability detection of the adapter failed", exc_info=True)
+            verdict = flaky_log.verdict("detector:capabilities")
+            logger.log(verdict.level, "%s%s", "detector capability detection failed", verdict.suffix, exc_info=True)
             return {}
+        flaky_log.success("detector:capabilities", "detector capability detection")
         return {observation.capability: observation for observation in observations}
 
     def _probe(self) -> str | None:
@@ -251,7 +329,8 @@ class CapabilityDetector:
         try:
             return self._restart_probe()
         except Exception:
-            logger.warning("restart probe failed", exc_info=True)
+            verdict = flaky_log.verdict("detector:restart-probe")
+            logger.log(verdict.level, "%s%s", "detector restart probe failed", verdict.suffix, exc_info=True)
             return None
 
     @staticmethod

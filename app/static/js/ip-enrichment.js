@@ -10,6 +10,10 @@
 	const LOOKUP_LIMIT = 100;
 	const CACHE_LIMIT = 1000;
 	const RETRY_MS = 30000;
+	// Pending lookups (databases still downloading) rescan on their own; later attempts wait for a live event.
+	const PENDING_DELAYS_MS = [2000, 5000, 10000, RETRY_MS];
+	let pendingStep = 0;
+	let pendingTimer = null;
 	const retryAfter = new Map();
 	const known = new Map();
 
@@ -41,6 +45,11 @@
 		if (info?.failed === true) {
 			detail.dataset.signature = `${mode}:failed:${ip}`;
 			detail.textContent = metadataOnly ? "IP lookup unavailable" : `${ip} · IP lookup unavailable`;
+			return detail;
+		}
+		if (info?.pending === true) {
+			detail.dataset.signature = `${mode}:pending:${ip}`;
+			detail.textContent = metadataOnly ? "Looking up location…" : `${ip} · Looking up location…`;
 			return detail;
 		}
 		if (!metadataOnly) {
@@ -152,6 +161,18 @@
 		}
 		display(root, failed);
 	}
+
+	function schedulePending(root) {
+		if (pendingTimer !== null || pendingStep >= PENDING_DELAYS_MS.length) {
+			return;
+		}
+		pendingTimer = setTimeout(() => {
+			pendingTimer = null;
+			void scan(root);
+		}, PENDING_DELAYS_MS[pendingStep]);
+		pendingStep += 1;
+	}
+
 	async function scan(root = document) {
 		const candidates = new Set();
 		const cached = {};
@@ -176,8 +197,13 @@
 			}
 			try {
 				const results = await lookupBatch(batch);
+				let pending = false;
 				for (const [ip, info] of Object.entries(results)) {
-					if (info) {
+					if (info?.pending === true) {
+						pending = true;
+						known.delete(ip);
+						remember(retryAfter, ip, Date.now() + PENDING_DELAYS_MS[Math.min(pendingStep, PENDING_DELAYS_MS.length - 1)]);
+					} else if (info) {
 						remember(known, ip, info);
 						if (info.global === false || (info.country && info.asn)) {
 							remember(retryAfter, ip, Number.POSITIVE_INFINITY);
@@ -187,6 +213,11 @@
 					}
 				}
 				display(root, results);
+				if (pending) {
+					schedulePending(root);
+				} else if (pendingTimer === null) {
+					pendingStep = 0;
+				}
 			} catch {
 				showFailure(root, batch);
 				break;

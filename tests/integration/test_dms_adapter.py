@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import stat
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -25,13 +26,15 @@ from passlib.hash import sha512_crypt
 
 from app.adapters.base import ApplyGrant, OperationCall
 from app.adapters.contract import OperationStatus, Role
-from app.adapters.registry import MANAGED_DIR_ENV, PROTECTION_ENV, build_real_adapter
-from app.adapters.v17 import MANAGED_FILES, DmsAdapterV17
+from app.adapters.registry import MANAGED_DIR_ENV, build_real_adapter
+from app.adapters.v17 import MANAGED_FILES, QUOTAS_FILE, DmsAdapterV17
 from app.adapters.version_declaration import HOST_ENV, PENDING_REASON, REVIEWED_RELEASES
 from app.apply.model import ApplyConfirmation
+from app.config.volume import PRIVATE_FILE_MODE
 from app.container import ServiceOptions, ServiceParts, Services, build_services
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, ConfigSnapshotRepository
+from app.provisioning.prepare import MANAGED_DIR_MODE, QUOTA_FILE_MODE
 from app.schemas.capabilities import Capability
 from app.security.crypto import KeyRing
 from app.services.backup import BackupService
@@ -120,6 +123,11 @@ def _seed(host_dir: Path) -> None:
     for name in MANAGED_FILES:
         (managed / name).write_text(SEED_ACCOUNT if name == "postfix-accounts.cf" else "")
         (config / name).symlink_to(Path("managed") / name)
+    # The layout dms-prepare creates; the manager's group (here the test's) keeps write access.
+    group = os.getegid()
+    _privileged("chown", f"0:{group}", str(managed / QUOTAS_FILE), str(managed))
+    _privileged("chmod", f"{QUOTA_FILE_MODE:o}", str(managed / QUOTAS_FILE))
+    _privileged("chmod", f"{MANAGED_DIR_MODE:o}", str(managed))
 
 
 def _wait_healthy(identifier: str) -> str:
@@ -163,6 +171,7 @@ def stack() -> Iterator[Stack]:
     finally:
         _docker("rm", "--force", "--volumes", identifier, check=False)
         _docker("network", "rm", identifier, check=False)
+        _privileged("chown", "-R", f"{os.geteuid()}:{os.getegid()}", str(host_dir / "managed"), check=False)
         if mounted:
             _privileged("umount", str(host_dir / "managed"), check=False)
         if not os.path.ismount(host_dir / "managed"):
@@ -175,8 +184,6 @@ def _environment(stack: Stack, **overrides: str) -> dict[str, str]:
         "DMS_MANAGER_DMS_IMAGE_DIGEST": DIGEST,
         HOST_ENV: stack.address,
         MANAGED_DIR_ENV: str(stack.managed),
-        # The throwaway stack is not prepared by dms-prepare (root-owned sticky managed/ and quota file).
-        PROTECTION_ENV: "off",
     }
     return {**values, **overrides}
 
@@ -308,6 +315,7 @@ def test_an_external_change_is_detected_and_not_overwritten_by_the_next_manager_
     _ok(first, database, "create-mailbox", address="known@example.test", password_hash=_hash(LOGIN_A))
     baseline = first.fingerprint()
     accounts = stack.managed / "postfix-accounts.cf"
+    assert stat.S_IMODE(accounts.stat().st_mode) == PRIVATE_FILE_MODE
     with accounts.open("a", encoding="utf-8") as handle:
         handle.write("external@example.test|{SHA512-CRYPT}!\n")
     foreign = accounts.read_text(encoding="utf-8")
@@ -360,9 +368,9 @@ def test_a_change_is_applied_successfully_only_after_the_read_back_and_an_unprov
     services = _services(stack, database, keyring, backup_service)
     _initialized(services)
     deployment = services.staging.create_change_set(ADMIN)
-    services.staging.stage_change(ADMIN, deployment.id, "services.clamav.enabled", True)
+    services.staging.stage_change(ADMIN, deployment.id, "domain.unproven.example.test.exists", True)
     refused = services.engine.prepare(ADMIN, deployment.id)
-    # The gate did not prove a Deployment_Export or a way to observe the Running_Configuration.
+    # A domain without a first mailbox has no proven write path, so the planner refuses it.
     assert refused.plan is None
     assert [finding.code for finding in refused.preflight.findings] == ["not_translatable"]
     change_set = services.staging.create_change_set(ADMIN)

@@ -24,7 +24,9 @@ from app.services.onboarding_verification import Check, CheckName, CheckResult
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-DNS_ADVISORY = "DNS records (MX, SPF, DKIM, DMARC, PTR) are not checked by the manager."
+DNS_ADVISORY = (
+    "DNS records (MX, SPF, DKIM, DMARC) are looked up after the setup and counted on the dashboard; PTR is not checked."
+)
 LOGIN_PROMPT = (
     "The mail server is ready for its final authentication check. Enter the postmaster password once to continue."
 )
@@ -97,7 +99,7 @@ class ProgressItem:
 
 @dataclass(frozen=True)
 class Stage:
-    """Legacy three-stage view of the items, kept until the page reads ``items``."""
+    """Three-stage projection of the ordered activation checklist."""
 
     name: StageName
     label: str
@@ -286,7 +288,7 @@ def _reachable(context: _Context) -> ProgressItem:
         )
         return _item(name, ItemState.FAILED, "", problem)
     if group:
-        return _item(name, ItemState.WAITING, "The mail server is starting. This is expected.")
+        return _item(name, ItemState.WAITING, "Starting Mail Server! Please wait ...")
     return _item(name, ItemState.CHECKING, "Checking SMTP and IMAP.")
 
 

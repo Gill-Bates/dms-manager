@@ -33,6 +33,7 @@ PRIVATE_DIR, PRIVATE_FILE, TOTAL, DAY_POINTS = 0o700, 0o600, 100, 24
 RAW_TOTAL = 60
 LEFTOVERS, THREE, HOUR_SUM = 2, 3, 200
 CORRECTED = 20
+VALID = 12
 T0 = datetime(2026, 11, 1, 0, 0, tzinfo=UTC)
 STEP = timedelta(minutes=5)
 METRIC = "mail.inbound"
@@ -101,6 +102,25 @@ def test_truncated_and_garbage_lines_are_skipped_and_the_rest_is_kept(tmp_path: 
         handle.write('{"t":"2026-11-01T00:10:00Z","v":\n{"t": 5}\n' + "x" * 2000 + "\n")
     fill(store, T0 + 3 * STEP, 1)
     assert [p.ts for p in store.query(METRIC, TIER_RAW, T0, T0 + timedelta(hours=1))] == [T0, T0 + STEP, T0 + 3 * STEP]
+
+
+@pytest.mark.parametrize(
+    ("tail", "expected"),
+    [
+        (encode(Point(T0 + 2 * STEP, 1, "log")).rstrip("\n"), [T0, T0 + STEP, T0 + 2 * STEP, T0 + 3 * STEP]),
+        ('{"t":"2026-11-01T00:10:00Z","v":', [T0, T0 + STEP, T0 + 3 * STEP]),
+    ],
+)
+def test_an_append_after_an_unterminated_last_line_keeps_every_readable_point(
+    tmp_path: Path, tail: str, expected: list[datetime]
+) -> None:
+    store = MetricStore(tmp_path)
+    fill(store, T0, 2)
+    with (tmp_path / "mail-inbound.raw.jsonl").open("a") as handle:
+        handle.write(tail)
+    fill(store, T0 + 3 * STEP, 1)
+    assert [p.ts for p in store.query(METRIC, TIER_RAW, T0, T0 + timedelta(hours=1))] == expected
+    assert (tmp_path / "mail-inbound.raw.jsonl").read_bytes().endswith(b"\n")
 
 
 def test_rotation_keeps_every_point_and_a_crash_between_archive_and_reset_only_duplicates(tmp_path: Path) -> None:
@@ -218,10 +238,43 @@ def test_a_crash_during_prune_loses_no_raw_data_and_a_rerun_finishes(
         patched.setattr(type(tmp_path), "unlink", lambda *_a, **_k: (_ for _ in ()).throw(OSError("crash")))
         with pytest.raises(OSError, match="crash"):
             store.prune(METRIC, T0)
-    assert len(MetricStore(tmp_path).query(METRIC, TIER_RAW, *window)) <= RAW_TOTAL
+    # Recovery finishes the published prune, so archived points behind the cutoff do not reappear.
+    assert MetricStore(tmp_path).query(METRIC, TIER_RAW, *window) == []
     store.prune(METRIC, T0)
     assert store.query(METRIC, TIER_RAW, *window) == []
     assert sum(p.value or 0 for p in store.query(METRIC, TIER_HOUR, *window)) == RAW_TOTAL
+
+
+def test_a_crash_between_reclaim_record_and_publish_keeps_valid_points_and_a_rerun_drops_expired_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = MetricStore(tmp_path, max_file_bytes=1500)
+    old = T0 - timedelta(days=40)
+    fill(store, old, 60)
+    fill(store, T0 - timedelta(hours=2), VALID, value=7)
+    store.aggregate(METRIC, T0, STEP)
+    expired = (old, old + timedelta(days=1))
+    valid = (T0 - timedelta(days=1), T0)
+    original = Path.replace
+
+    def crash_before_data_publish(source: Path, target: Path) -> Path:
+        if source.name.endswith(".new"):
+            raise OSError("crash")
+        return original(source, target)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(tmp_path), "replace", crash_before_data_publish)
+        with pytest.raises(OSError, match="crash"):
+            store.prune(METRIC, T0)
+    assert list(tmp_path.glob(".reclaim-*"))
+    restarted = MetricStore(tmp_path)
+    assert not list(tmp_path.glob(".reclaim-*"))
+    assert len(restarted.query(METRIC, TIER_RAW, *valid)) == VALID
+    restarted.prune(METRIC, T0)
+    restarted = MetricStore(tmp_path)
+    assert restarted.query(METRIC, TIER_RAW, *expired) == []
+    assert [p.value for p in restarted.query(METRIC, TIER_RAW, *valid)] == [7] * VALID
+    assert sum(p.value or 0 for p in restarted.query(METRIC, TIER_HOUR, *expired)) == RAW_TOTAL
 
 
 def test_a_stale_hourly_aggregate_is_recomputed_when_raw_data_arrives_later(tmp_path: Path) -> None:
@@ -294,6 +347,7 @@ def test_snapshot_and_restore_take_only_the_store_layout_and_no_symlink(tmp_path
         ("mail-inbound.raw.*.jsonl.gz", b"\x1f\x8b truncated"),
         ("mail-inbound.raw.jsonl", b'{"t": "not a time", "v": 1, "s": "log"}\n'),
         ("mail-inbound.raw.jsonl", b"\xff\xfe\n"),
+        ("mail-inbound.raw.jsonl", encode(Point(T0, 1, "log")).rstrip("\n").encode()),
     ],
 )
 def test_a_restore_with_an_undecodable_file_is_refused_before_the_live_store_changes(
@@ -328,6 +382,8 @@ def test_retention_is_configurable_but_never_below_what_the_ranges_read(tmp_path
         with pytest.raises(ValueError, match="retention"):
             store.set_retention(raw, aggregate)
     store.set_retention(45, 500)
+    store.set_retention(30, 366)
+    assert store.retention_days == (30, 366)
 
 
 # Data integrity (acceptance points 1 to 3)

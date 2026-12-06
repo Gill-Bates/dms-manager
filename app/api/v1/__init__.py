@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, FastAPI
 
-from app.api.v1 import auth, changes, dashboard, dms, docs, drift, errors, mail, me, metrics, system, users
+from app.api.v1 import auth, changes, dashboard, dms, docs, drift, errors, mail, mail_server, me, metrics, system, users
 from app.api.v1.errors import ErrorBody
 
 PREFIX = "/api/v1"
@@ -36,6 +36,7 @@ TAGS: list[dict[str, str]] = [
     {"name": "monitoring", "description": "Dashboard tiles and time series."},
     {"name": "services", "description": "Service states, function profile and capability status."},
     {"name": "change-sets", "description": "Staging, review and apply of configuration changes."},
+    {"name": "mail-server", "description": "Mail server settings, their states and the adoption of written values."},
     {"name": "drift", "description": "Drift detection and manual reconciliation."},
     {"name": "users", "description": "App_Benutzer, roles and API keys."},
     {"name": "audit", "description": "The append-only Audit_Log."},
@@ -55,7 +56,7 @@ _ERRORS = {
 
 def build_router() -> APIRouter:
     router = APIRouter(prefix=PREFIX, responses=_ERRORS)
-    for module in (auth, me, mail, dms, dashboard, metrics, changes, drift, users, system, docs):
+    for module in (auth, me, mail, dms, dashboard, metrics, changes, mail_server, drift, users, system, docs):
         router.include_router(module.router)
     return router
 

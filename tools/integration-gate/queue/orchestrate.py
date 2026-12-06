@@ -9,13 +9,14 @@
 Start through tools/integration-gate/run-queue.sh. Only this harness may act inside DMS (sendmail,
 postqueue -f, postsuper, find): that is the test's own privilege. The readers it starts are the
 manager stand-in (the container configuration of the manager in docker-compose.yml: group 106, read-only
-public/ mount) and a reader without the group; they run showq.py,
+state mount) and a reader without the group; they run showq.py,
 which only connects and receives. All resources are temporary and removed on exit.
 """
 
 import json
 import os
 import re
+import runpy
 import secrets
 import signal
 import subprocess
@@ -46,8 +47,12 @@ def manager_service() -> dict[str, object]:
 # The reader runs with the manager's container configuration, read from the shipped Compose file.
 MANAGER = manager_service()
 (POSTDROP_GID,) = MANAGER["group_add"]
-SOCKET_PATH = str(MANAGER["environment"]["DMS_MANAGER_SHOWQ_SOCKET"])
-Q_DIR = SOCKET_PATH.rsplit("/", 1)[0]
+# The socket path is the productive default of the manager; the Compose file mounts the whole state directory.
+SOCKET_PATH = str(
+    runpy.run_path(str(REPO / "app" / "runtime_defaults.py"))["PRODUCTIVE_DEFAULTS"]["DMS_MANAGER_SHOWQ_SOCKET"]
+)
+(STATE_MOUNT,) = (str(v) for v in MANAGER["volumes"] if str(v).startswith("./mailserver/state:"))
+STATE_DIR = STATE_MOUNT.split(":")[1]
 SPOOL = "/var/spool/postfix"
 QUEUES = ("incoming", "active", "deferred", "hold", "maildrop")
 SENDER = "user@example.test"
@@ -113,12 +118,13 @@ def image_python() -> str:
     return yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))["x-py-image"]
 
 
-def reader_argv(*, group: bool = True, mount: str | None = "spool-postfix/public") -> list[str]:
+def reader_argv(*, group: bool = True, mount: str | None = "") -> list[str]:
     argv = [*READER_FLAGS]
     if group:
         argv += ["--group-add", POSTDROP_GID]
     if mount is not None:
-        argv += ["--mount", f"type=volume,src={VOLUME},dst={Q_DIR},readonly,volume-subpath={mount}"]
+        subpath = f",volume-subpath={mount}" if mount else ""
+        argv += ["--mount", f"type=volume,src={VOLUME},dst={STATE_DIR},readonly{subpath}"]
     return argv
 
 
@@ -464,30 +470,22 @@ def check_unknown_access() -> str:
     return "no group -> unknown/permission, no mount -> unknown/missing"
 
 
-@check("5", "missing mount source: container does not start and no directory is created in the volume")
-def check_missing_subpath() -> str:
-    result = run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            *reader_argv(mount="does-not-exist"),
-            image_python(),
-            "python",
-            "/app/showq.py",
-            "once",
-        ]
-    )
-    require(
-        result.returncode not in (0, 3) and not result.stdout.strip(),
-        f"container ran with a missing subpath (exit {result.returncode})",
-    )
-    probe = "import os;print(*(os.path.exists(f'/v/{p}does-not-exist') for p in ('', 'spool-postfix/')))"
-    volume = f"type=volume,src={VOLUME},dst=/v,readonly"
-    flags = ["--label", LABEL, "--network", "none", "--read-only", "--user", "10001:10001", "--mount", volume]
-    listing = run(["docker", "run", "--rm", *flags, image_python(), "python", "-c", probe])
-    require(listing.stdout.split() == ["False", "False"], f"directory was created: {listing.stdout.strip()}")
-    return f"start refused (exit {result.returncode}), volume unchanged"
+@check("5", "empty state volume: mounted read-only it reads Unknown and nothing is created in it")
+def check_empty_state_mount() -> str:
+    empty = f"{PROJECT}_empty"
+    require(run(["docker", "volume", "create", "--label", LABEL, empty]).returncode == 0, "volume create failed")
+    flags = ["--label", LABEL, "--network", "none", "--read-only", "--user", "10001:10001"]
+    mount = ["--mount", f"type=volume,src={empty},dst={STATE_DIR},readonly"]
+    probe = f"import os;print(len(os.listdir('{STATE_DIR}')))"
+    env = ["-e", f"DMS_MANAGER_SHOWQ_SOCKET={SOCKET_PATH}"]
+    app = ["--mount", f"type=bind,src={ROOT},dst=/app,readonly"]
+    command = [image_python(), "python", "/app/showq.py", "once", SOCKET_PATH]
+    reading = run(["docker", "run", "--rm", *flags, *mount, *env, *app, *command])
+    state = json.loads(reading.stdout.strip().splitlines()[-1])
+    require(state == {"state": "unknown", "reason": "missing"}, f"empty state read as {state}")
+    listing = run(["docker", "run", "--rm", *flags, *mount, image_python(), "python", "-c", probe])
+    require(listing.stdout.split() == ["0"], f"entries created: {listing.stdout.strip()}")
+    return "unknown/missing, volume still empty"
 
 
 @check("5", "offline reader cases: truncated, cut, wrong header, stalled, oversized, stale socket all Unknown")
@@ -515,9 +513,9 @@ def check_sidecar_rights() -> str:
     require(facts["docker_socket"] is False, "docker socket present")
     require(facts["root_write"] == "EROFS" and facts["mount_write"] == "EROFS", "writable path")
     mounts = {m["target"]: m["read_only"] for m in facts["mounts"]}
-    require(all(mounts.get(t) for t in ("/", "/app", Q_DIR)), f"mounts not read-only {mounts}")
+    require(all(mounts.get(t) for t in ("/", "/app", STATE_DIR)), f"mounts not read-only {mounts}")
     require(
-        set(mounts) <= {"/", "/app", Q_DIR, "/etc/hostname", "/etc/hosts", "/etc/resolv.conf"},
+        set(mounts) <= {"/", "/app", STATE_DIR, "/etc/hostname", "/etc/hosts", "/etc/resolv.conf"},
         f"extra mounts {sorted(mounts)}",
     )
     require(facts["connect"]["showq"] == "ok", f"showq connect {facts['connect']['showq']}")
@@ -544,7 +542,7 @@ def check_sidecar_inspect() -> str:
         host["GroupAdd"] == [POSTDROP_GID] and "no-new-privileges:true" in host["SecurityOpt"],
         "group or security option",
     )
-    require("docker.sock" not in binds and "spool-postfix/public" in binds, "unexpected mount set")
+    require("docker.sock" not in binds and STATE_DIR in binds and "volume-subpath" not in binds, "unexpected mount set")
     return "definition matches the manager limits of the shipped Compose file"
 
 
@@ -583,9 +581,10 @@ def check_no_manipulation() -> str:
 
 @check(
     "6",
-    "manager service rights in both shipped stacks: group_add 106, one read-only public/ directory mount, nothing else",
+    "manager service rights in both shipped stacks: group_add 106, one read-only state directory mount, nothing else",
 )
 def check_compose_rights() -> str:
+    require(SOCKET_PATH.startswith(STATE_DIR + "/"), "showq socket is not below the manager state mount")
     notes = []
     for name in COMPOSE_FILES:
         if not (REPO / "docker" / name).exists() and name != COMPOSE_FILES[0]:
@@ -599,10 +598,10 @@ def check_compose_rights() -> str:
         require(manager.get("cap_drop") == ["ALL"] and manager.get("read_only") is True, f"{name}: cap_drop or ro root")
         require("no-new-privileges:true" in manager.get("security_opt", []), f"{name}: no-new-privileges")
         volumes = [str(v) for v in manager.get("volumes", [])]
-        queue = [v for v in volumes if "spool-postfix" in v or "mail-state" in v or "/var/spool" in v]
-        require(queue == [f"./mailserver/state/spool-postfix/public:{Q_DIR}:ro"], f"{name}: queue mounts {queue}")
+        queue = [v for v in volumes if "mailserver/state" in v or "mail-state" in v or "/var/spool" in v]
+        require(queue == [f"./mailserver/state:{STATE_DIR}:ro"], f"{name}: queue mounts {queue}")
         require(not any("docker.sock" in v for v in volumes), f"{name}: docker socket")
-        others = [n for n, s in services.items() if n != "manager" and ("group_add" in s or Q_DIR in str(s))]
+        others = [n for n, s in services.items() if n != "manager" and ("group_add" in s or STATE_DIR in str(s))]
         require(not others, f"{name}: queue access on {others}")
         require(set(services) == {"manager", "mailserver", "dms-prepare"}, f"{name}: services {sorted(services)}")
         notes.append(name)
@@ -641,7 +640,7 @@ STEPS = (
     check_delivery,
     check_restart_recreate,
     check_unknown_access,
-    check_missing_subpath,
+    check_empty_state_mount,
     check_selftest,
     check_sidecar_rights,
     check_sidecar_inspect,
@@ -657,6 +656,7 @@ def cleanup() -> None:
     leftovers = run(["docker", "ps", "-aq", "--filter", f"label={LABEL}"]).stdout.split()
     if leftovers:
         run(["docker", "rm", "--force", *leftovers])
+    run(["docker", "volume", "rm", "--force", f"{PROJECT}_empty"])
     subprocess.run(  # noqa: S603 own session so a terminal signal does not abort compose
         [*COMPOSE, "down", "--volumes", "--remove-orphans", "--timeout", "20"],
         check=False,

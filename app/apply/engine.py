@@ -32,7 +32,7 @@ import logging
 import sqlite3
 import threading
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -48,7 +48,13 @@ from app.adapters.base import (
     sanitize_message,
 )
 from app.adapters.capability_detector import VERSION_UNKNOWN_TEXT, CapabilityDetector, DetectionResult
-from app.adapters.contract import OPERATION_EXPORT_DEPLOYMENT, OperationStatus, Role
+from app.adapters.contract import (
+    OPERATION_EXPORT_DEPLOYMENT,
+    OPERATION_WRITE_START_SETTINGS,
+    OperationStatus,
+    Role,
+    StartWriteResult,
+)
 from app.apply.deployment_export import (
     DEFAULT_COMPOSE_SERVICE,
     SOURCE_STAGED,
@@ -85,10 +91,18 @@ from app.apply.model import (
     StepOutcome,
     Verification,
     VerificationReport,
+    WriteEffect,
 )
 from app.apply.plan import PlanInputs, build_plan
-from app.apply.preflight import PreflightContext, required_capabilities, run_preflight
-from app.apply.verify import CredentialCheck, LoginVerification, values_equal, verify_step
+from app.apply.preflight import (
+    PreflightContext,
+    coupled_start_batches_proven,
+    required_capabilities,
+    run_preflight,
+    start_preparer,
+)
+from app.apply.verify import CredentialCheck, LoginVerification, matches_expected, values_equal, verify_step
+from app.config.volume import ABSENT_HASH
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import (
     ApplyRunBusyError,
@@ -99,13 +113,16 @@ from app.db.sqlite.repositories import (
     DeploymentExportRepository,
     DesiredStateRepository,
     ExecutionJournalRepository,
+    GenerationTarget,
     JournalEntry,
     Record,
     SettingsRepository,
+    StartGenerationRepository,
     utc_now,
 )
 from app.services.actual_state import (
     SOURCE_STATE,
+    SOURCE_WRITTEN,
     ActualState,
     ActualStateReader,
     overlay_applied,
@@ -116,6 +133,8 @@ from app.services.drift import TRIGGER_AFTER_APPLY, TRIGGER_BEFORE_APPLY
 from app.services.mail_objects import MAIL_OBJECT_TEMPLATES, AdapterInventoryProvider, InventoryUnavailableError
 from app.services.ports import Actor, AuditSink, AuditWriteError, PermissionChecker, PermissionDeniedError
 from app.services.staging import (
+    CONFLICT_DEPENDENCY,
+    CONFLICT_OVERLAP,
     CONFLICT_STALE,
     PERMISSION_APPLY,
     STATUS_APPLYING,
@@ -136,6 +155,7 @@ from app.settings.registry import (
     MANAGER_INTERNAL_KEYS,
     ApplyClass,
     SettingsRegistry,
+    UnknownSettingError,
     logical_key,
 )
 
@@ -155,6 +175,10 @@ CONFLICT_UNKNOWN_ACTUAL = "unknown_actual_state"
 DEFAULT_EXTERNAL_WAIT = timedelta(hours=24)
 DEFAULT_HANDLER_END_WAIT = 60.0
 MAX_HANDLER_END_WAIT = 3600.0
+START_WRITE_RECOVERY = (
+    "the stored values of {keys} may differ from before; stage them again, set a value or reset it, and apply "
+    "again, and do not recreate the mail server before that apply is verified"
+)
 _STORE_ERRORS = (AuditWriteError, sqlite3.Error)
 _RUNNING_STATES = {STATUS_APPLYING}
 _REVERIFIABLE = {STATUS_PARTIAL, STATUS_FAILED, STATUS_SUCCEEDED}
@@ -232,6 +256,8 @@ class _Run:
     interrupted: str | None = None
     export_reference: str | None = None
     in_doubt: str | None = None
+    # When the start-settings write was verified; it is the completion time of the generation, never its start.
+    written_at: datetime | None = None
 
 
 class ApplyEngine:
@@ -254,6 +280,7 @@ class ApplyEngine:
         self._journal = ExecutionJournalRepository(dependencies.database, clock)
         self._snapshots = ConfigSnapshotRepository(dependencies.database, clock)
         self._runs = ApplyRunRepository(dependencies.database, clock)
+        self._generations = StartGenerationRepository(dependencies.database, clock)
         self._exports = DeploymentExportRepository(dependencies.database, clock)
         self._stop = threading.Event()
         self._active = 0
@@ -304,6 +331,14 @@ class ApplyEngine:
         record = self._load(change_set_id)
         if record["status"] != STATUS_IN_REVIEW:
             raise self._refused(actor, "apply.confirm", change_set_id, "status_conflict", record["status"])
+        try:
+            # A stale base revision stays with the assessment, which marks the set conflicted.
+            self._staging.require_no_conflicts(
+                actor, change_set_id, kinds=frozenset({CONFLICT_OVERLAP, CONFLICT_DEPENDENCY})
+            )
+        except StagingError as error:
+            self._audit.record(self._event(actor, "apply.confirm", f"rejected: {error.code}", change_set_id))
+            raise
         with self._counted():
             run_id = self._acquire(actor, change_set_id, confirmation.plan_id, KIND_APPLY)
             try:
@@ -395,11 +430,13 @@ class ApplyEngine:
             try:
                 record = self._recheck(actor, "apply.compensate", change_set_id, {STATUS_PARTIAL, STATUS_FAILED})
                 unchanged = self._compensation_target_unchanged(step)
-                outcome = self._compensate_locked(actor, record, plan, step) if unchanged else None
+                outcome, deferred = self._compensate_locked(actor, record, plan, step) if unchanged else (None, None)
             except BaseException:
                 self._release_after_writers(run_id, RUN_INTERRUPTED, "unexpected error")
                 raise
-            self._release_after_writers(run_id, RUN_FINISHED, None)
+            reverified = self._release_after_writers(run_id, RUN_FINISHED, None, before_release=deferred)
+            if reverified is not None:
+                outcome = reverified
             if outcome is None:
                 raise self._refused(actor, "apply.compensate", change_set_id, "compensation_conflict", str(step_index))
             return outcome
@@ -416,6 +453,8 @@ class ApplyEngine:
             change_set_id = int(run["change_set_id"])
             self._conclude_interrupted(run, "the management app was stopped during the apply")
             recovered.append(change_set_id)
+        if recovered:
+            logger.info("interrupted applies concluded count=%d", len(recovered))
         return recovered
 
     def request_stop(self) -> None:
@@ -529,6 +568,8 @@ class ApplyEngine:
         snapshot = self._snapshots.get(snapshot_id)
         if snapshot is None:
             raise ApplyError("snapshot_not_found", f"configuration snapshot {snapshot_id} does not exist")
+        if snapshot["content_sha256"] == ABSENT_HASH:
+            raise ApplyError("snapshot_not_restorable", f"{snapshot['file']} did not exist before this change")
         content = bytes(snapshot["content_before"])
         if snapshot["encrypted"]:
             raise ApplyError("snapshot_encrypted", "an encrypted snapshot cannot be read here")
@@ -578,7 +619,9 @@ class ApplyEngine:
         actual = self._reader.read(item["logical_key"] for item in items)
         conflicts = self._conflicts(record, items, actual, latest)
         detection = self._detector.detect()
-        preflight = self._with_structure(items, run_preflight(items, self._context(actor, detection, latest, actual)))
+        observed = self._observed_requirements(items, latest)
+        context = self._context(actor, detection, latest, actual, observed)
+        preflight = self._with_structure(items, run_preflight(items, context))
         plan = None
         if preflight.ok and not conflicts:
             plan = build_plan(
@@ -593,6 +636,7 @@ class ApplyEngine:
                     adapter_state=self._adapter_state(detection, items),
                     simulated=self._adapter.simulated,
                     last_verified_dms_backup=self._last_dms_backup(),
+                    prepare_start_write=start_preparer(self._adapter),
                 )
             )
         return _Assessment(record, items, digest, actual, detection, preflight, conflicts, plan, latest)
@@ -613,8 +657,26 @@ class ApplyEngine:
         found = [Finding(code=issue.code.value, message=issue.message, keys=list(issue.keys)) for issue in issues]
         return preflight.model_copy(update={"ok": False, "findings": [*preflight.findings, *found]})
 
+    def _observed_requirements(self, items: list[Record], latest: Record | None) -> dict[str, Any]:
+        """Known written values of the keys staged settings depend on and the Desired_State does not hold."""
+        held = snapshot_values(latest).keys()
+        required: set[str] = set()
+        for item in items:
+            try:
+                definition, _ = self._registry.lookup(item["logical_key"])
+            except UnknownSettingError:
+                continue
+            required.update(dependency.requires.key for dependency in definition.dependencies)
+        required -= held
+        return self._reader.read(required).known() if required else {}
+
     def _context(
-        self, actor: Actor, detection: DetectionResult, latest: Record | None, actual: ActualState
+        self,
+        actor: Actor,
+        detection: DetectionResult,
+        latest: Record | None,
+        actual: ActualState,
+        observed: Mapping[str, Any],
     ) -> PreflightContext:
         def holds(permission: str) -> bool:
             try:
@@ -633,6 +695,8 @@ class ApplyEngine:
             holds=holds,
             management_backup_available=self._options.management_backup is not None,
             actual_complete=actual.complete,
+            coupled_start_batches_proven=coupled_start_batches_proven(detection.version),
+            observed_values=observed,
         )
 
     def _adapter_state(self, detection: DetectionResult, items: list[Record]) -> dict[str, Any]:
@@ -670,7 +734,7 @@ class ApplyEngine:
             definition, _ = self._registry.lookup(key)
             if definition.sensitive or observed is None or item["old_value"] is None:
                 continue
-            if observed.source == SOURCE_STATE and not observed.known:
+            if observed.source in {SOURCE_STATE, SOURCE_WRITTEN} and not observed.known:
                 detail = f"{key} is currently unknown in the actual state; a previously known value is not overwritten"
                 found.append(Conflict(key=key, kind=CONFLICT_UNKNOWN_ACTUAL, detail=detail, expected=item["old_value"]))
                 continue
@@ -812,15 +876,26 @@ class ApplyEngine:
         except _STORE_ERRORS as error:
             message = "the result of the operation could not be recorded"
             done = StepOutcome(
-                index=step.index, operation=step.operation, status=STEP_DONE if executed else STEP_FAILED
+                index=step.index,
+                operation=step.operation,
+                status=STEP_DONE if executed else STEP_FAILED,
+                effect=None if executed else self._write_effect(data),
             )
             raise JournalWriteError(message, done) from error
         if not executed:
-            return StepOutcome(index=step.index, operation=step.operation, status=STEP_FAILED, message=detail)
+            return StepOutcome(
+                index=step.index,
+                operation=step.operation,
+                status=STEP_FAILED,
+                message=detail,
+                effect=self._write_effect(data),
+            )
         if step.operation == OPERATION_EXPORT_DEPLOYMENT:
             run.export_reference = data.reference
             return StepOutcome(index=step.index, operation=step.operation, status=STEP_DONE)
         verification, text = self._verify(step, items)
+        if verification is Verification.VERIFIED and step.operation == OPERATION_WRITE_START_SETTINGS:
+            run.written_at = self._clock()
         outcome = StepOutcome(
             index=step.index,
             operation=step.operation,
@@ -859,7 +934,14 @@ class ApplyEngine:
             return True, "", result.data, False
         code = result.functional_error or result.technical_error or result.status.value
         detail = sanitize_message(f"{code}: {result.message}", secrets)
-        return False, detail, None, result.status is OperationStatus.TIMED_OUT
+        return False, detail, result.data, result.status is OperationStatus.TIMED_OUT
+
+    @staticmethod
+    def _write_effect(data: Any) -> WriteEffect | None:
+        """The typed state a failed start-settings write carried; nothing else is taken from a failed result."""
+        if not isinstance(data, StartWriteResult):
+            return None
+        return WriteEffect(**data.model_dump(mode="json"))
 
     @staticmethod
     def _secret_for(items: dict[str, Record], address: str) -> str | None:
@@ -881,6 +963,9 @@ class ApplyEngine:
         """All steps verified: exactly one new Desired_State_Snapshot and "succeeded" (Requirement 43.13)."""
         record = assessment.record
         change_set_id = int(record["id"])
+        generations = self._generations_of(run)
+        if generations is None:
+            return self._emergency(change_set_id, run, "the time of the verified write is missing")
         try:
             with self._db.transaction():
                 latest = self._desired.latest()
@@ -891,6 +976,8 @@ class ApplyEngine:
                     base_revision=record["base_revision"],
                     change_set_id=change_set_id,
                 )
+                for key, written_at, target in generations:
+                    self._generations.add(change_set_id, key, written_at, target)
                 settings = SettingsRepository(self._db)
                 for item in assessment.items:
                     if item["logical_key"] in MANAGER_INTERNAL_KEYS:
@@ -918,6 +1005,40 @@ class ApplyEngine:
             message="all changes verified",
             run_id=run.run_id,
         )
+
+    def _generations_of(self, run: _Run) -> list[tuple[str, datetime, GenerationTarget]] | None:
+        """The generations T5 stores: the verified Written_State per start setting; None without a verified time."""
+        steps = [step for step in run.plan.steps if step.operation == OPERATION_WRITE_START_SETTINGS]
+        if not steps:
+            return []
+        if run.written_at is None:
+            return None
+        return [
+            (key, run.written_at, self._generation_target(key, step.expected[key]))
+            for step in steps
+            for key in step.logical_keys
+        ]
+
+    def _generation_target(self, key: str, expected: dict[str, Any]) -> GenerationTarget:
+        if not expected["present"]:
+            return GenerationTarget(present=False, value=None, value_source="never_set")
+        default = self._registry.lookup(key)[0].default
+        source = "explicit_default" if values_equal(default, expected["value"]) else "user_override"
+        return GenerationTarget(present=True, value=expected["value"], value_source=source)
+
+    def start_write_running(self) -> bool:
+        """Whether an Apply of this instance holds the lock and its plan writes start settings.
+
+        It stays true from the begin of the run until the run is concluded, also for a handler held in doubt.
+        """
+        for run in self._runs.running():
+            if run["instance"] != self._options.instance or run["kind"] != KIND_APPLY:
+                continue
+            plan = run["plan"]
+            steps = plan.get("steps", []) if isinstance(plan, dict) else []
+            if any(step.get("operation") == OPERATION_WRITE_START_SETTINGS for step in steps):
+                return True
+        return False
 
     def _payload_after(self, latest: Record | None, items: list[Record]) -> dict[str, Any]:
         applied = {item["logical_key"] for item in items}
@@ -1033,8 +1154,11 @@ class ApplyEngine:
             if self._applied(step, outcome, after)
         ]
         status = STATUS_PARTIAL if applied else STATUS_FAILED
+        affected = sorted({key for outcome in outcomes if outcome.effect for key in outcome.effect.affected_keys})
         reason = run.interrupted or next((o.message for o in outcomes if o.status == STEP_FAILED or o.message), "")
         message = f"{status}: {len(applied)} of {len(run.plan.steps)} steps applied; {reason}".strip("; ")
+        if affected:
+            message = f"{message}; {START_WRITE_RECOVERY.format(keys=', '.join(affected))}"
         try:
             with self._db.transaction():
                 self._log_raw(
@@ -1063,6 +1187,7 @@ class ApplyEngine:
             reconciliation_offer=True,
             message=message,
             run_id=run.run_id,
+            affected_keys=affected,
         )
 
     def _padded(self, run: _Run) -> list[StepOutcome]:
@@ -1079,12 +1204,35 @@ class ApplyEngine:
     def _applied(step: PlanStep, outcome: StepOutcome, after: ActualState) -> bool:
         if outcome.status in {STEP_DONE, STEP_VERIFIED}:
             return True
+        if outcome.effect is not None and outcome.effect.affected_keys:
+            return True
         if not step.expected:
             return False
+        if (
+            step.operation == OPERATION_WRITE_START_SETTINGS
+            and outcome.status == STEP_UNCONFIRMED
+            and ApplyEngine._start_prefix_written(step, after)
+        ):
+            return True
         return all(
-            after.values[key].known and values_equal(expected, after.values[key].value)
+            after.values[key].known and matches_expected(expected, after.values[key])
             for key, expected in step.expected.items()
         )
+
+    @staticmethod
+    def _start_prefix_written(step: PlanStep, after: ActualState) -> bool:
+        """A restart lost the write result: any start key that now differs from its baseline is a partial write."""
+        for key in step.logical_keys:
+            observed = after.values[key]
+            if not observed.known:
+                continue
+            if key in step.before:
+                changed = not observed.present or not values_equal(step.before[key], observed.value)
+            else:
+                changed = observed.present
+            if changed:
+                return True
+        return False
 
     def _emergency(self, change_set_id: int, run: _Run, message: str) -> ApplyOutcome:
         """A protocol write failed after a side effect: record the Apply as interrupted without audit (43.22)."""
@@ -1116,6 +1264,9 @@ class ApplyEngine:
         record = self._load(change_set_id)
         plan = ExecutionPlan.model_validate(run["plan"]) if run["plan"] else None
         if run["kind"] != KIND_APPLY or plan is None or record["status"] not in _RUNNING_STATES:
+            journal = self._run_entries(change_set_id, record["journal_id"] or "")
+            if run["kind"] == KIND_COMPENSATION and self._compensation_outcome_open(journal):
+                reason = f"{reason}; a compensation timed out and its outcome was never re-read"
             with self._db.transaction():
                 self._runs.finish(int(run["id"]), RUN_INTERRUPTED, reason)
                 self._audit.record(self._event(SYSTEM_ACTOR, "apply.recovery", f"interrupted: {reason}", change_set_id))
@@ -1128,9 +1279,21 @@ class ApplyEngine:
                 (self._journaled_outcome(step, entries) for step in plan.steps),
             )
         )
-        if any(entry["step"] == "hold" for entry in entries):
+        if any(entry["step"] == "hold" and entry["result"] == "operation_still_running" for entry in entries):
             reason = f"{reason}; an operation was still running after its timeout and may have written"
         self._conclude_failure(SYSTEM_ACTOR, record, _Run(int(run["id"]), journal_id, plan, outcomes, reason))
+
+    @staticmethod
+    def _compensation_outcome_open(entries: list[Record]) -> bool:
+        """Whether the latest compensation of the journal timed out and no later re-verification closed it."""
+        start = max(
+            (i for i, e in enumerate(entries) if e["step"] == "compensate" and e["result"] == STEP_PLANNED), default=-1
+        )
+        latest = entries[start + 1 :]
+        opened = [e for e in latest if e["step"] == "hold" and e["result"] == "compensation_outcome_open"]
+        return bool(opened) and not any(
+            e["step"] == "reverify" and e["operation"] == opened[-1]["operation"] for e in latest
+        )
 
     def _run_entries(self, change_set_id: int, journal_id: str) -> list[Record]:
         return [entry for entry in self._journal.entries(change_set_id) if entry["journal_id"] == journal_id]
@@ -1170,7 +1333,7 @@ class ApplyEngine:
         """Read under the Apply lock: a target no longer holding what the step wrote now belongs to another writer."""
         current = self._reader.read(step.logical_keys)
         return all(
-            current.values[key].known and values_equal(step.expected.get(key), current.values[key].value)
+            current.values[key].known and matches_expected(step.expected.get(key), current.values[key])
             for key in step.logical_keys
         )
 
@@ -1180,7 +1343,14 @@ class ApplyEngine:
         entries = self._run_entries(int(record["id"]), journal_id)
         return self._journaled_outcome(step, entries).status in {STEP_DONE, STEP_VERIFIED}
 
-    def _compensate_locked(self, actor: Actor, record: Record, plan: ExecutionPlan, step: PlanStep) -> StepOutcome:
+    def _compensate_locked(
+        self, actor: Actor, record: Record, plan: ExecutionPlan, step: PlanStep
+    ) -> tuple[StepOutcome, Callable[[], None] | None]:
+        """Run the compensation once; after a timeout the affected state is re-read once the handler has ended.
+
+        After a timeout the second value is a re-verification, run once the handler has ended and before the lock is
+        released; the returned outcome is not final until then.
+        """
         change_set_id = int(record["id"])
         journal_id = record["journal_id"] or ""
         compensation = step.compensation or {}
@@ -1216,7 +1386,52 @@ class ApplyEngine:
         except _STORE_ERRORS as error:
             message = "the result of the compensation could not be recorded"
             raise JournalWriteError(message) from error
-        return outcome
+        if result.status is not OperationStatus.TIMED_OUT:
+            return outcome, None
+        ref = _Ref(journal_id, change_set_id)
+        try:
+            self._log_raw(ref, "hold", label, "compensation_outcome_open")
+        except _STORE_ERRORS:
+            logger.warning("the open compensation outcome could not be journaled", exc_info=True)
+        outcome = outcome.model_copy(
+            update={"message": f"{outcome.message}; the outcome stays undetermined until the state was re-read"}
+        )
+
+        def deferred() -> StepOutcome:
+            try:
+                return self._reverified_compensation(ref, label, step, outcome)
+            except Exception:
+                try:
+                    self._log_raw(ref, "reverify", label, Verification.NOT_OBSERVABLE.value, "re-verification failed")
+                except _STORE_ERRORS:
+                    logger.warning("the failed re-verification could not be journaled", exc_info=True)
+                raise
+
+        return outcome, deferred
+
+    def _reverified_compensation(self, ref: _Ref, label: str, step: PlanStep, outcome: StepOutcome) -> StepOutcome:
+        """Re-read the compensated keys after a timed-out handler ended and journal the result separately."""
+        verification, text = Verification.NOT_OBSERVABLE, "the state could not be re-read after the timeout"
+        try:
+            current = self._reader.read(step.logical_keys)
+            observed = {key: current.values[key] for key in step.logical_keys}
+            if all(value.known for value in observed.values()):
+                restored = all(matches_expected(step.before.get(key), value) for key, value in observed.items())
+                verification = Verification.VERIFIED if restored else Verification.MISMATCH
+                text = (
+                    "the compensation took effect after the timeout"
+                    if restored
+                    else "the compensation did not take effect after the timeout"
+                )
+        except Exception:
+            logger.warning("re-reading the state after the compensation timeout failed", exc_info=True)
+        try:
+            error = None if verification is Verification.VERIFIED else text
+            self._log_raw(ref, "reverify", label, verification.value, error)
+        except _STORE_ERRORS:
+            logger.warning("the compensation re-verification could not be journaled", exc_info=True)
+        status = STEP_DONE if verification is Verification.VERIFIED else STEP_FAILED
+        return outcome.model_copy(update={"status": status, "verification": verification, "message": text})
 
     # AwaitingExternalApply
 
@@ -1351,6 +1566,7 @@ class ApplyEngine:
         if new_status not in TRANSITIONS.get(current, frozenset()):
             raise ApplyError("invalid_transition", f"transition from {current} to {new_status} is not allowed")
         self._change_sets.set_status(change_set_id, new_status, result=result, journal_id=journal_id)
+        logger.info("change set status change_set_id=%d from=%s to=%s", change_set_id, current, new_status)
 
     def _require(self, actor: Actor, permission: str, action: str, change_set_id: int | None = None) -> None:
         try:
@@ -1489,6 +1705,7 @@ class ApplyEngine:
         except ApplyRunBusyError:
             self._audit.record(self._event(actor, "apply.lock", "rejected: apply_busy", change_set_id))
             raise ApplyBusyError from None
+        logger.info("apply lock acquired change_set_id=%d kind=%s run_id=%d", change_set_id, kind, run_id)
         return run_id
 
     def _release(self, run_id: int, state: str, note: str | None) -> None:
@@ -1500,21 +1717,45 @@ class ApplyEngine:
         except sqlite3.Error:
             logger.exception("releasing the apply lock failed")
 
-    def _release_after_writers(self, run_id: int, state: str, note: str | None) -> None:
-        """Release the lock now if no writing handler runs, otherwise as soon as the last one has ended."""
-        if self._adapter.wait_for_writers(0):
-            self._release(run_id, state, note)
-            return
-        threading.Thread(
-            target=self._release_when_idle, args=(run_id, state, note), name=f"apply-release-{run_id}", daemon=True
-        ).start()
+    def _release_after_writers(
+        self, run_id: int, state: str, note: str | None, before_release: Callable[[], StepOutcome] | None = None
+    ) -> StepOutcome | None:
+        """Release the lock now if no writing handler runs, otherwise as soon as the last one has ended.
 
-    def _release_when_idle(self, run_id: int, state: str, note: str | None) -> None:
+        Returns the result of ``before_release`` when it ran synchronously.
+        """
+        if self._adapter.wait_for_writers(0):
+            result = None
+            try:
+                if before_release is not None:
+                    result = before_release()
+            except Exception:
+                logger.exception("the deferred re-verification failed; the lock is released")
+            finally:
+                self._release(run_id, state, note)
+            return result
+        threading.Thread(
+            target=self._release_when_idle,
+            args=(run_id, state, note, before_release),
+            name=f"apply-release-{run_id}",
+            daemon=True,
+        ).start()
+        return None
+
+    def _release_when_idle(
+        self, run_id: int, state: str, note: str | None, before_release: Callable[[], StepOutcome] | None = None
+    ) -> None:
         while not self._adapter.wait_for_writers(1.0):
             if self._stop.is_set():
                 return
         with self._counted():
-            self._release(run_id, state, note)
+            try:
+                if before_release is not None:
+                    before_release()
+            except Exception:
+                logger.exception("the deferred re-verification failed; the lock is released")
+            finally:
+                self._release(run_id, state, note)
 
     @contextmanager
     def _counted(self) -> Iterator[None]:

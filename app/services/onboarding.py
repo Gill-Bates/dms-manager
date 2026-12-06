@@ -39,6 +39,7 @@ from app.provisioning.service import ProvisioningError
 from app.security.crypto import CryptoError
 from app.security.dms_password_hash import Sha512CryptHasher
 from app.services.dms_start_writer import StartWriteError, install_certificate
+from app.services.host_hostname import suggested_hostname
 from app.services.onboarding_profile import assess_profile
 from app.services.onboarding_tls import TlsInput, TlsMode, assess_tls
 from app.services.pending_passwords import PendingPasswords
@@ -262,6 +263,10 @@ class OnboardingService:
         self._tls_dir = options.tls_dir
         return self
 
+    def suggested_hostname(self) -> str | None:
+        """The host name of this server as a pre-selection for the identity step; None when it gives no valid name."""
+        return suggested_hostname()
+
     def offer(self) -> Offer:
         """The wizard is offered only for a new or interrupted installation without a confirmed snapshot."""
         try:
@@ -292,15 +297,19 @@ class OnboardingService:
         with self._db.transaction():
             record = self._load()
             now = self._clock()
+            resumed = False
             if record is None or record["step"] is None:
                 record = self._new_record(principal, now)
             elif record["owner_id"] != principal.user_id:
                 if _lease(record) > now:
                     self._deny(principal, "onboarding.start", OnboardingErrorCode.SESSION_ACTIVE)
                 record = self._new_record(principal, now)
+            else:
+                resumed = True
             record = {**record, "lease_until": _iso(now + LEASE)}
             self._store(record)
-            self._record(principal, "onboarding.start", "success")
+            if not resumed:
+                self._record(principal, "onboarding.start", "success")
             return _progress(record)
 
     def progress(self, principal: Principal) -> Progress:
@@ -354,38 +363,43 @@ class OnboardingService:
         if assessment.problems:
             self._record(principal, "onboarding.tls", "rejected: invalid_input")
             raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the input is invalid", assessment.problems)
-        if data.mode is TlsMode.EXISTING:
-            self._take_over_certificate(principal, data)
+        install_error: StartWriteError | None = None
         with self._db.transaction():
             record = self._owned(principal, "onboarding.tls")
             self._require_between(record, principal, "onboarding.tls", OnboardingStep.TLS)
-            record = self._touch(
-                {
-                    **record,
-                    "step": OnboardingStep.PROFILE.value,
-                    "tls": {
-                        "mode": assessment.mode.value,
-                        "trust": assessment.trust.value,
-                        "production_ready": assessment.production_ready,
-                        "warnings": list(assessment.warnings),
-                        "fingerprint": assessment.fingerprint,
-                        "not_after": assessment.not_after.isoformat() if assessment.not_after else None,
-                    },
-                    "profile": None,
-                    "recovery": None,
-                }
-            )
-            self._record(principal, "onboarding.tls", "success")
-            return _progress(record)
+            if data.mode is TlsMode.EXISTING:
+                # The write transaction serializes the ownership check and the certificate write.
+                install_error = self._take_over_certificate(data)
+            if install_error is None:
+                record = self._touch(
+                    {
+                        **record,
+                        "step": OnboardingStep.PROFILE.value,
+                        "tls": {
+                            "mode": assessment.mode.value,
+                            "trust": assessment.trust.value,
+                            "production_ready": assessment.production_ready,
+                            "warnings": list(assessment.warnings),
+                            "fingerprint": assessment.fingerprint,
+                            "not_after": assessment.not_after.isoformat() if assessment.not_after else None,
+                        },
+                        "profile": None,
+                        "recovery": None,
+                    }
+                )
+                self._record(principal, "onboarding.tls", "success")
+                return _progress(record)
+        self._record(principal, "onboarding.tls", "rejected: install_failed")
+        problems = {"mode": f"the certificate could not be installed: {install_error}"}
+        raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the input is invalid", problems) from install_error
 
-    def _take_over_certificate(self, principal: Principal, data: TlsInput) -> None:
+    def _take_over_certificate(self, data: TlsInput) -> StartWriteError | None:
         """Write the validated pair into the TLS directory now; the database never holds the key."""
         try:
             install_certificate(self._tls_dir, data.certificate_pem, data.private_key_pem.get_secret_value())
         except StartWriteError as error:
-            self._record(principal, "onboarding.tls", "rejected: install_failed")
-            problems = {"mode": f"the certificate could not be installed: {error}"}
-            raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the input is invalid", problems) from error
+            return error
+        return None
 
     def submit_profile(self, principal: Principal) -> Progress:
         """Step 3: take over the secure minimal baseline; only a value the matrix proves unsupported refuses it."""
@@ -439,18 +453,14 @@ class OnboardingService:
         stamp = created.strftime("%Y%m%dT%H%M%SZ")
         return RecoveryPackage(f"dms-manager-recovery-{stamp}.json", json.dumps(content, indent=2).encode())
 
-    def confirm_recovery(self, principal: Principal, *, saved: bool) -> Progress:
-        """Complete the recovery step; it needs an export and the explicit statement that the file is stored safely."""
+    def confirm_recovery(self, principal: Principal) -> Progress:
+        """Complete the recovery step; it needs a prior export of the package."""
         self._gate(principal, "onboarding.recovery_confirm")
         record = self._owned_read(principal, "onboarding.recovery_confirm")
         if record["step"] != OnboardingStep.RECOVERY:
             self._deny(principal, "onboarding.recovery_confirm", OnboardingErrorCode.WRONG_STEP)
-        problems: dict[str, str] = {}
         if not (record.get("recovery") or {}).get("exported"):
-            problems["recovery_exported"] = "export the recovery package first"
-        if not saved:
-            problems["saved"] = "confirm that the recovery package is stored in a safe place"
-        if problems:
+            problems = {"recovery_exported": "export the recovery package first"}
             self._record(principal, "onboarding.recovery_confirm", "rejected: invalid_input")
             raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the input is invalid", problems)
         with self._db.transaction():

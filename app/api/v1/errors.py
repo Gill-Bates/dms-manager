@@ -62,6 +62,7 @@ _CONFLICT_CODES = frozenset(
         "stale_base_revision",
         "overlapping_key",
         "shared_dependency",
+        "unresolved_conflicts",
     }
 )
 _NOT_FOUND_CODES = frozenset({"change_set_not_found", "item_not_found", "snapshot_not_found", "backup_not_found"})

@@ -32,7 +32,8 @@
 		// "Try it out" runs with the session of the page, so state-changing calls carry the CSRF token.
 		requestInterceptor(request) {
 			request.credentials = "same-origin";
-			if (!SAFE_METHODS.test(request.method)) {
+			const target = new URL(request.url, window.location.href);
+			if (target.origin === window.location.origin && !SAFE_METHODS.test(request.method)) {
 				request.headers["X-CSRF-Token"] = csrfToken();
 			}
 			return request;

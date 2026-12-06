@@ -1,4 +1,10 @@
-<h2 align="center">DMS Manager</h2>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="app/static/img/dms-logo-white.svg">
+    <img src="app/static/img/dms-logo.svg" width="260 " alt="DMS Manager logo">
+  </picture>
+</p>
+<h1 align="center">Docker Mail Server Manager (DMSM)</h1>
 
 <p align="center">
   <b>Manage Docker Mailserver without touching its config files.</b> A lightweight web GUI and
@@ -8,7 +14,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/Python-3.14%2B-3776AB?logo=python&logoColor=white" alt="Python 3.14+">
-  <img src="https://img.shields.io/badge/Status-in%20development-orange" alt="Status: in development">
 </p>
 
 <p align="center">
@@ -26,8 +31,8 @@ DMS Manager sits next to an unmodified [Docker Mailserver](https://github.com/do
 Changes reach DMS through an apply engine and versioned DMS adapters.
 
 > [!NOTE]
-> Version 0.2.0 is in development. The Compose file in `docker/` starts the image
-> `docker.cirrio.de/dms-manager:0.2.0`; to build it yourself, see
+> DMS Manager is in development. The Compose file in `docker/` starts the image
+> `docker.cirrio.de/dms-manager:latest`; to build it yourself, see
 > [First Start](https://gill-bates.github.io/dms-manager/first-start/#build-the-image).
 
 ---

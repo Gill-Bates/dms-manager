@@ -15,6 +15,7 @@
   height: 0.875rem;
   object-fit: cover;
   border-radius: var(--radius-sm);
+  margin-inline-end: var(--space-1);
 }
 
 /* After a metadata-only source the address is already shown, so the metadata forms its own line below it. */

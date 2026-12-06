@@ -23,7 +23,7 @@ const THEMES = ["light", "dark"];
 const VOLATILE = (page) => [
 	page.locator(".app-footer"),
 	page.locator(".overview-meta, [data-actual-state-time]"),
-	page.locator("#card-mail-flow .overview-line").filter({ has: page.locator("dt", { hasText: /^Last 24 h$/ }) }).locator("dd"),
+	page.locator("#card-mail-flow .overview-foot-text").filter({ hasText: /^Last 24 h:/ }),
 ];
 
 /** Waits until fonts, images and finite animations are settled, so the first capture already shows the final render. */

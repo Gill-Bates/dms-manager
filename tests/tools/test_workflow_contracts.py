@@ -213,6 +213,44 @@ def test_private_package_access_is_defined_only_in_the_setup_action() -> None:
             assert "RELEASE_TOKEN" not in step.get("run", ""), step["name"]
 
 
+def test_private_package_credentials_are_scoped_to_the_locked_repository(tmp_path: Path) -> None:
+    action = _workflow_action("setup-python-env")
+    sync = next(step for step in action["runs"]["steps"] if step.get("name") == "Sync locked dependencies")
+    action_env = sync["env"]
+    assert action_env["GIT_CONFIG_COUNT"] == "3"
+    assert action_env["GIT_CONFIG_KEY_0"] == "credential.helper"
+    assert action_env["GIT_CONFIG_VALUE_0"] == ""
+    assert action_env["GIT_CONFIG_KEY_1"] == "credential.https://github.com/Gill-Bates/python-libraries.git.helper"
+    assert action_env["GIT_CONFIG_KEY_2"] == "credential.useHttpPath"
+    assert action_env["GIT_CONFIG_VALUE_2"] == "true"
+    assert "password=${RELEASE_TOKEN}" in action_env["GIT_CONFIG_VALUE_1"]
+
+    credential = "synthetic-action-token"
+    environment = {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "RELEASE_TOKEN": credential,
+        **{key: value for key, value in action_env.items() if key.startswith("GIT_CONFIG_")},
+    }
+    for host, repository, allowed in (
+        ("github.com", "Gill-Bates/python-libraries.git", True),
+        ("github.com", "another-owner/another-repository.git", False),
+        ("example.invalid", "Gill-Bates/python-libraries.git", False),
+    ):
+        result = subprocess.run(
+            ["/usr/bin/git", "credential", "fill"],
+            input=f"protocol=https\nhost={host}\npath={repository}\n\n",
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (f"password={credential}" in result.stdout.splitlines()) is allowed
+        assert (result.returncode == 0) is allowed
+
+
 def test_every_job_with_private_dependencies_uses_the_setup_action() -> None:
     jobs = _workflow("ci.yml")["jobs"]
     expected = {
@@ -262,6 +300,85 @@ def test_documentation_pushes_do_not_start_image_builds_or_image_scans() -> None
     assert trigger["push"]["paths"] == trigger["pull_request"]["paths"]
     assert not any(path.startswith("docs") for path in trigger["push"]["paths"])
     assert "branches" not in _workflow("docker-build.yml")[True]["push"]
+
+
+def test_security_scans_trigger_when_the_scanner_or_report_validator_changes() -> None:
+    trigger = _workflow("security.yml")[True]
+    required = {".dockerignore", ".github/actions/install-trivy/action.yml", "tools/trivy_report.py"}
+    assert required <= set(trigger["push"]["paths"])
+    assert trigger["push"]["paths"] == trigger["pull_request"]["paths"]
+
+
+def test_ci_filters_pushes_and_pull_requests_to_code_and_pipeline_inputs() -> None:
+    triggers = _workflow("ci.yml")[True]
+    paths = triggers["push"]["paths"]
+    assert paths == triggers["pull_request"]["paths"]
+    assert "pull_request" in triggers
+    assert "workflow_dispatch" in triggers
+    assert "workflow_call" in triggers
+
+    def matches(pattern: str, path: str) -> bool:
+        parts: list[str] = []
+        index = 0
+        while index < len(pattern):
+            if pattern[index : index + 2] == "**":
+                if index + 2 < len(pattern) and pattern[index + 2] == "/":
+                    parts.append("(?:.*/)?")
+                    index += 3
+                else:
+                    parts.append(".*")
+                    index += 2
+            elif pattern[index] == "*":
+                parts.append("[^/]*")
+                index += 1
+            else:
+                parts.append(re.escape(pattern[index]))
+                index += 1
+        return re.fullmatch("".join(parts), path) is not None
+
+    def should_run(event: str, changed_paths: list[str]) -> bool:
+        patterns = triggers[event]["paths"]
+        included = False
+        for path in changed_paths:
+            path_included = False
+            for pattern in patterns:
+                negative = pattern.startswith("!")
+                if matches(pattern.removeprefix("!"), path):
+                    path_included = not negative
+            included = included or path_included
+        return included
+
+    examples = {
+        "app/static/css/components.css": True,
+        "app/templates/base.html": True,
+        "tests/layout/browser/dashboard.spec.mjs": True,
+        "tools/browser_matrix.py": True,
+        ".github/workflows/ci.yml": True,
+        ".github/actions/setup-uv/action.yml": True,
+        "pyproject.toml": True,
+        "package-lock.json": True,
+        "DESIGN.md": True,
+        "docs/first-start.md": True,
+        "docker/docker-compose.yml": True,
+        ".agents/contracts/settings/settings-schema.json": True,
+        "app/docs/README.md": False,
+        "app/notes.txt": False,
+        "tests/README.md": False,
+        "tools/guide.md": False,
+        ".agents/reference/adr-004.md": False,
+        ".agents/reference/report.json": False,
+        "docs/features/mail-queue.md": False,
+        "docs/assets/metadata.yml": False,
+        ".gitignore": False,
+        ".dockerignore": False,
+        "docker/Dockerfile": False,
+        "README.md": False,
+        "CHANGELOG.md": False,
+    }
+    for event in ("push", "pull_request"):
+        for path, expected in examples.items():
+            assert should_run(event, [path]) is expected, (event, path)
+        assert should_run(event, ["docs/features/changes.md", "app/static/js/live.js"])
 
 
 WORKFLOWS = [path.name for path in _yaml_files(ROOT / ".github/workflows")]
@@ -613,7 +730,7 @@ PYTHON_JOBS = ["tests", "provisioning-root", "e2e", "dms-integration", "dms-back
 
 def test_version_and_lock_consistency_is_checked_before_every_python_job() -> None:
     jobs = _workflow("ci.yml")["jobs"]
-    manifest = _step("manifest", "Version matches uv.lock and the Compose image tags")
+    manifest = _step("manifest", "Version matches uv.lock")
     assert manifest["run"] == "python3 tools/check_version_consistency.py"
     assert "secrets." not in _steps_text("ci.yml", "manifest")
     assert "if" not in jobs["manifest"]

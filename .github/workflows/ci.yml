@@ -2,16 +2,98 @@
 # PR gate: Ruff, lock check, pytest, contracts, frontend lint and tests, Playwright, workflow lint and source scan.
 # Related workflows: docs-build.yml builds the documentation site, security.yml scans dependencies and the image,
 # docker-build.yml builds the multi-arch image. No step uses continue-on-error; every failure fails the run.
-name: ci
+name: Tests and quality checks
 run-name: ci-${{ github.run_number }}
 
 on:
   push:
     branches:
       - "**"
+    paths:
+      - .github/actions/**
+      - .github/workflows/**
+      - app/**/*.py
+      - app/**/*.js
+      - app/**/*.mjs
+      - app/**/*.css
+      - app/**/*.html
+      - app/**/*.json
+      - app/**/*.svg
+      - app/**/*.woff2
+      - tests/**/*.py
+      - tests/**/*.js
+      - tests/**/*.mjs
+      - tests/**/*.css
+      - tests/**/*.html
+      - tests/**/*.json
+      - tests/**/*.yaml
+      - tests/**/*.yml
+      - tests/**/*.sh
+      - tools/**/*.py
+      - tools/**/*.js
+      - tools/**/*.mjs
+      - tools/**/*.css
+      - tools/**/*.html
+      - tools/**/*.json
+      - tools/**/*.yaml
+      - tools/**/*.yml
+      - tools/**/*.sh
+      - .agents/contracts/**/*.json
+      - .agents/contracts/**/*.yaml
+      - .agents/contracts/**/*.yml
+      - pyproject.toml
+      - uv.lock
+      - package.json
+      - package-lock.json
+      - playwright.config.mjs
+      - DESIGN.md
+      - docs/first-start.md
+      - docker/docker-compose.yml
+      - setup.conf
   pull_request:
     branches:
       - main
+    paths:
+      - .github/actions/**
+      - .github/workflows/**
+      - app/**/*.py
+      - app/**/*.js
+      - app/**/*.mjs
+      - app/**/*.css
+      - app/**/*.html
+      - app/**/*.json
+      - app/**/*.svg
+      - app/**/*.woff2
+      - tests/**/*.py
+      - tests/**/*.js
+      - tests/**/*.mjs
+      - tests/**/*.css
+      - tests/**/*.html
+      - tests/**/*.json
+      - tests/**/*.yaml
+      - tests/**/*.yml
+      - tests/**/*.sh
+      - tools/**/*.py
+      - tools/**/*.js
+      - tools/**/*.mjs
+      - tools/**/*.css
+      - tools/**/*.html
+      - tools/**/*.json
+      - tools/**/*.yaml
+      - tools/**/*.yml
+      - tools/**/*.sh
+      - .agents/contracts/**/*.json
+      - .agents/contracts/**/*.yaml
+      - .agents/contracts/**/*.yml
+      - pyproject.toml
+      - uv.lock
+      - package.json
+      - package-lock.json
+      - playwright.config.mjs
+      - DESIGN.md
+      - docs/first-start.md
+      - docker/docker-compose.yml
+      - setup.conf
   workflow_dispatch:
   # A release workflow can call this as its gate.
   workflow_call:
@@ -66,7 +148,7 @@ jobs:
           echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
 
       # Needs no dependency and no secret; the Python jobs wait for it, so a stale lock stops the run here.
-      - name: Version matches uv.lock and the Compose image tags
+      - name: Version matches uv.lock
         shell: bash
         run: python3 tools/check_version_consistency.py
 
@@ -385,12 +467,22 @@ jobs:
           docker_skips="$(grep -cE '^SKIPPED.*(dms-manager:[0-9.]+ is not available|docker is not installed|docker compose plugin)' "$log" || true)"
           {
             echo "### Provisioning and deploy tests as root"
-            echo "skipped tests: ${skipped}"
-            echo "skipped because Docker or the local manager image is unavailable: ${docker_skips}"
+            echo
+            echo "- Skipped tests: ${skipped}"
+            echo "- Skipped because Docker or the local manager image is unavailable: ${docker_skips}"
+            if grep -q '^SKIPPED.*directory permissions are not enforced for this user' "$log"; then
+              echo
+              echo "Directory-permission skips are expected when root can bypass the permissions used by these tests. The skipped cases are not verified by this job."
+            fi
             if [ "$docker_skips" -gt 0 ]; then
+              echo
               echo "Docker capability evidence: NOT proven by this job (the image is not built here)."
             fi
+            echo
+            echo "Skipped test details:"
+            echo '```text'
             grep '^SKIPPED' "$log" || true
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
   frontend:

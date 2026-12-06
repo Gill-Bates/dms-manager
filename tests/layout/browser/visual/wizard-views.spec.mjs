@@ -74,7 +74,6 @@ for (const viewport of VIEWPORTS) {
 				await wizard(page).locator('form[aria-label="Mail server identity"] button[type="submit"]').click();
 				await expectStep(page, "tls");
 				await view("tls");
-				await page.locator("#tls-acknowledge_untrusted").check();
 				await wizard(page).locator('form[aria-label="TLS certificate"] button[type="submit"]').click();
 				await expectStep(page, "profile");
 				await view("profile");

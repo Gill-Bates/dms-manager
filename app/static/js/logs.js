@@ -10,6 +10,7 @@
 (function initializeLogs(root) {
 	const ROW_CAP = 500;
 	const ANNOUNCE_GAP_MS = 15000;
+	const REQUEST_TIMEOUT_MS = 10000;
 	const STATE_TEXT = {
 		Live: "Live updates on.",
 		Paused: "Live updates paused.",
@@ -198,6 +199,7 @@
 			isResuming: () => resuming,
 			dispose() {
 				disposed = true;
+				deps.cancelLoad?.();
 				unsubscribe();
 				unwatch();
 			},
@@ -211,6 +213,7 @@
 		return;
 	}
 	let active = null;
+	let activeLoadController = null;
 
 	// The scroll owner changes with the layout (page content on wide screens, the app shell on phones), so it is resolved on every use.
 	function ownerOf(list) {
@@ -336,7 +339,7 @@
 					root.location.assign(url);
 					return;
 				}
-				Promise.resolve(root.htmx.ajax("GET", url, { target: "#view-body", swap: "outerHTML" })).then(settle, settle);
+				Promise.resolve(root.htmx.ajax("GET", url, { target: "#log-results", swap: "outerHTML" })).then(settle, settle);
 			},
 			scrollToTop() {
 				// scrollIntoView would align a list taller than the viewport by its end and leave the follow position.
@@ -371,11 +374,21 @@
 				live ? live.subscribe(["logs.changed"], onHint, { resync: onResync }) : () => {},
 			load(after, peek) {
 				// Not htmx.ajax: its settle events would consume the focus key that a user request left for the page.
-				return root
-					.fetch(query(after, peek), { credentials: "same-origin", cache: "no-store", headers: { Accept: "text/html" } })
+				activeLoadController?.abort();
+				const controller = new root.AbortController();
+				activeLoadController = controller;
+				const timeout = root.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+				return root.fetch(query(after, peek), { credentials: "same-origin", cache: "no-store", headers: { Accept: "text/html" }, signal: controller.signal })
 					.then((response) => (response.ok ? response.text() : null))
-					.then((text) => (text === null ? null : readBatch(text)));
+					.then((text) => (text === null ? null : readBatch(text)))
+					.finally(() => {
+						root.clearTimeout(timeout);
+						if (activeLoadController === controller) {
+							activeLoadController = null;
+						}
+					});
 			},
+			cancelLoad: () => activeLoadController?.abort(),
 			now: () => Date.now(),
 			view,
 		});

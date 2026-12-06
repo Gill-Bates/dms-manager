@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import base64
 import socket
 import ssl
 import threading
@@ -51,7 +52,12 @@ NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
 DOMAIN = "example.org"
 SPF = "v=spf1 mx -all"
 DMARC = "v=DMARC1; p=reject"
-KEY = "MIIBIjANBgkq" + "A" * 20
+KEY = (
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyUxYVVJUTZdnLKPPfpp6M0BdYs+/jLfNiuXqVGEaOszJdUjl5CTxnr0xKzsq"
+    "uOvXtw9mfxRmKh9tpt/Qf+F0sV+YuyBMFcYnxA5AZNxiEkIkxInWbK0Puh6sXcFTKmSjvHQNFpu1eOtAtAzlyQx5kbqNtKoxrdpErpKm"
+    "48rxK0ovN/Ilne6Wv7EgLydxj3IM7ljrXa3SmZSbjNUBZPUYo34ldO9qEbjHTh8vYsM6QTo8zsCEgbo8PsJWwQdR0n6jGqoca5w3+X3w"
+    "UPG5ZJRE4AwmPJ+bV8JXg+UyqypHuS0KzhMXfcx4vo+yUZCE16Bvg9yzvHBO45bBIoBHAdFB0QIDAQAB"
+)
 
 
 class StubResolver:
@@ -224,6 +230,26 @@ def test_split_dkim_key_with_whitespace_matches_the_expected_key():
     assert by_record(check_dns(build(resolver)[0], EXPECTED))["DKIM"].status is CheckStatus.CORRECT
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        "v=DKIM1; p=AAAA",
+        "v=DKIM1; k=ed25519; p=AAAA",
+        "v=DKIM1; k=rsa; p=" + KEY[:-8] + "AAAA",
+        "v=DKIM1; k=other; p=" + KEY,
+    ],
+)
+def test_unusable_dkim_key_is_never_correct(record):
+    status, _, _, detail = evaluate_dkim(None, [record])
+    assert status is CheckStatus.DIVERGENT
+    assert detail == "malformed entry"
+
+
+def test_ed25519_dkim_key_is_correct():
+    key = base64.b64encode(bytes(range(32))).decode()
+    assert evaluate_dkim(None, [f"v=DKIM1; k=ed25519; p={key}"])[0] is CheckStatus.CORRECT
+
+
 def test_dkim_without_selector_cannot_be_queried():
     item = by_record(check_dns(build(full_dns())[0]))["DKIM"]
     assert item.status is CheckStatus.UNAVAILABLE
@@ -338,6 +364,16 @@ def test_tls_check_needs_permission_and_an_endpoint():
         service.check_tls(Actor("nobody"), DOMAIN, default_endpoints("mail.example.org"))
     with pytest.raises(DiagnosticsError):
         service.check_tls(ADMIN, DOMAIN, [])
+    assert probe.calls == []
+
+
+@pytest.mark.parametrize("port", [0, -1, 65536, 70000])
+def test_tls_check_rejects_a_port_outside_the_valid_range_before_any_probe(port):
+    probe = StubProbe({})
+    service, _ = build(probe=probe)
+    with pytest.raises(DiagnosticsError) as raised:
+        service.check_tls(ADMIN, DOMAIN, [TlsEndpoint("smtp", "mail.example.org", port, TlsMode.IMPLICIT)])
+    assert raised.value.code == "invalid_port"
     assert probe.calls == []
 
 

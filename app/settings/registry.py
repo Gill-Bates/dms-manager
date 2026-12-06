@@ -14,12 +14,13 @@ to the version-specific DMS_Adapter.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
+from app.metrics.retention import MIN_AGGREGATE_DAYS, MIN_RAW_DAYS
 from app.schemas.capabilities import Capability
 from app.schemas.domain import Address, RegexAliasTarget, SettingScalar
 
@@ -42,6 +43,10 @@ KEY_ALIAS_TARGETS = "alias.<alias>.targets"
 KEY_REGEX_ALIAS_TARGETS = "regex-alias.<pattern>.targets"
 KEY_METRICS_RAW_DAYS = "metrics.retention.raw_days"
 KEY_METRICS_AGGREGATE_DAYS = "metrics.retention.aggregate_days"
+KEY_MESSAGE_SIZE_LIMIT = "mail.message_size_limit"
+KEY_MAILBOX_SIZE_LIMIT = "mail.mailbox_size_limit"
+# LONG_MAX on a 64-bit platform, the upper bound postconf(5) documents for both size limits.
+_LONG_MAX = 9223372036854775807
 # Read by the Manager itself; an apply stores them without a DMS step.
 MANAGER_INTERNAL_KEYS = frozenset({KEY_METRICS_RAW_DAYS, KEY_METRICS_AGGREGATE_DAYS})
 _TEMPLATE_PLACEHOLDER = re.compile(r"<([a-z]+)>")
@@ -74,7 +79,17 @@ class ApplyClass(StrEnum):
     RUNTIME_CHANGE = "runtime_change"
     SERVICE_RELOAD = "service_reload"
     CONTAINER_RECREATE = "container_recreate"
+    MAIL_SERVER_RECREATE = "mail_server_recreate"
+    # Assigned to no key: a restart that applies a start setting needs integration proof first.
+    MAIL_SERVER_RESTART = "mail_server_restart"
     OPERATIONAL_ACTION = "operational_action"
+    UNSUPPORTED = "unsupported"
+
+
+class Restriction(StrEnum):
+    """Why a visible setting cannot be staged: the setup fixes it, or no verified path exists."""
+
+    PROFILE_FIXED = "profile_fixed"
     UNSUPPORTED = "unsupported"
 
 
@@ -120,6 +135,24 @@ class DependencyViolation(BaseModel):
     reason: str
 
 
+class Constraint(BaseModel):
+    """A relation between the values of several settings; ``keys`` is (mailbox limit, message limit)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["mailbox_zero_or_at_least_message"]
+    keys: tuple[str, str]
+    reason: str
+
+
+class ConstraintViolation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: str
+    keys: tuple[str, ...]
+    reason: str
+
+
 class SettingDefinition(BaseModel):
     """One managed setting; ``key`` is a Logical_Key or a template with ``<placeholder>`` segments."""
 
@@ -134,15 +167,23 @@ class SettingDefinition(BaseModel):
     maximum: int | None = None
     max_length: int | None = None
     dependencies: list[Dependency] = Field(default_factory=list)
+    constraints: list[Constraint] = Field(default_factory=list)
+    group: str | None = None
     required_permission: str = STAGE_PERMISSION
     sensitive: bool = False
     capabilities: list[Capability] = Field(default_factory=list)
     apply_class: ApplyClass
     readable_actual: bool
     min_dms_version: str = _MIN_DMS_VERSION
+    restriction: Restriction | None = None
+    restriction_reason: str | None = None
 
     @model_validator(mode="after")
     def _consistent(self) -> SettingDefinition:
+        if (self.restriction is None) != (self.restriction_reason is None):
+            raise ValueError(_RESTRICTION_REASON)
+        if (self.restriction is None) == (self.apply_class is ApplyClass.UNSUPPORTED):
+            raise ValueError(_RESTRICTION_CLASS)
         if self.type is SettingType.ENUM and not self.allowed_values:
             raise ValueError(_ENUM_WITHOUT_VALUES)
         if self.default is not None:
@@ -181,6 +222,8 @@ class SettingDefinition(BaseModel):
 
 
 _ENUM_WITHOUT_VALUES = "an enum setting needs allowed_values"
+_RESTRICTION_REASON = "a restriction and its reason belong together"
+_RESTRICTION_CLASS = "a restricted setting has the apply class unsupported, and only a restricted setting does"
 _ADDRESS_TARGET = TypeAdapter(Address)
 _REGEX_TARGET = TypeAdapter(RegexAliasTarget)
 # A regex alias target may also carry back-references; a plain alias target may not.
@@ -198,6 +241,10 @@ def _accepts(validators: tuple[TypeAdapter[str], ...], item: object) -> bool:
             continue
         return True
     return False
+
+
+def _is_number(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _expect[T](key: str, value: object, expected: type[T], description: str) -> T:
@@ -231,6 +278,10 @@ class SettingsRegistry:
             for definition in definitions
             if _TEMPLATE_PLACEHOLDER.search(definition.key)
         ]
+        self._constraints = tuple(c for definition in definitions for c in definition.constraints)
+        for constraint in self._constraints:
+            if any(key not in self._definitions or self._definitions[key].default is None for key in constraint.keys):
+                raise ValueError(_CONSTRAINT_KEYS)
 
     @property
     def definitions(self) -> tuple[SettingDefinition, ...]:
@@ -265,6 +316,27 @@ class SettingsRegistry:
                     )
         return violations
 
+    def check_constraints(self, values: Mapping[str, SettingScalar]) -> list[ConstraintViolation]:
+        """Report violated relations between the given values; a key without a value counts as its default."""
+        violations: list[ConstraintViolation] = []
+        for constraint in self._constraints:
+            if not any(key in values for key in constraint.keys):
+                continue
+            mailbox, message = (values.get(key, self._definitions[key].default) for key in constraint.keys)
+            # A value of another type is a validation error, reported by validate(), not a constraint.
+            if not (_is_number(mailbox) and _is_number(message)):
+                continue
+            if mailbox != 0 and not (message > 0 and mailbox >= message):
+                violations.append(
+                    ConstraintViolation(kind=constraint.kind, keys=constraint.keys, reason=constraint.reason)
+                )
+        return violations
+
+    def coupled_keys(self, keys: Iterable[str]) -> list[tuple[str, ...]]:
+        """The key groups of constraints that the given keys cover completely."""
+        present = set(keys)
+        return [constraint.keys for constraint in self._constraints if present.issuperset(constraint.keys)]
+
     def export_schema(self) -> dict[str, Any]:
         """Machine-readable form for ``settings/settings-schema.json`` (Requirement 10.5)."""
         return {
@@ -275,19 +347,61 @@ class SettingsRegistry:
 
 
 _DUPLICATE_KEYS = "duplicate setting keys"
+_CONSTRAINT_KEYS = "a constraint names only defined settings that have a default"
 _MISSING = object()
 
 
-def _service(name: str, purpose: str, *, default: bool, depends: list[Dependency] | None = None) -> SettingDefinition:
+FIXED_BY_PROFILE_REASON = "The setup fixes this service."
+_NOT_MANAGED_DKIM = "Needs OpenDKIM keys, which the manager does not manage."
+_NOT_MANAGED_FETCH = "The manager does not manage its configuration files."
+_NO_PORTS = "Compose does not publish its ports (decision E3)."
+_NO_CAPABILITY = "Compose does not grant the container the right it needs (decision E3)."
+
+
+_SERVICE_KEY = re.compile(r"services\.([a-z0-9_]+)\.enabled")
+
+
+def service_key(name: str) -> str:
+    """Logical key of the switch of the service ``name``."""
+    return f"services.{name}.enabled"
+
+
+def service_name(key: str) -> str | None:
+    """The service name when ``key`` is a service switch, else None."""
+    match = _SERVICE_KEY.fullmatch(key)
+    return match.group(1) if match else None
+
+
+def _service(
+    name: str,
+    description: str,
+    *,
+    default: bool,
+    changeable: bool = False,
+    restricted: tuple[Restriction, str] = (Restriction.PROFILE_FIXED, FIXED_BY_PROFILE_REASON),
+) -> SettingDefinition:
+    if changeable:
+        return SettingDefinition(
+            key=service_key(name),
+            type=SettingType.BOOLEAN,
+            description=description,
+            default=default,
+            capabilities=[Capability.START_SETTINGS],
+            apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+            readable_actual=False,
+            group="services",
+        )
     return SettingDefinition(
-        key=f"services.{name}.enabled",
+        key=service_key(name),
         type=SettingType.BOOLEAN,
-        description=f"Desired state of the {purpose} service.",
+        description=description,
         default=default,
-        dependencies=depends or [],
         capabilities=[Capability.SERVICE_PROFILE],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
+        apply_class=ApplyClass.UNSUPPORTED,
         readable_actual=False,
+        group="services",
+        restriction=restricted[0],
+        restriction_reason=restricted[1],
     )
 
 
@@ -299,21 +413,27 @@ def _requires_rspamd(key: str, reason: str) -> Dependency:
     )
 
 
+_UNSUPPORTED = Restriction.UNSUPPORTED
 SERVICE_DEFINITIONS: tuple[SettingDefinition, ...] = (
-    _service("rspamd", "Rspamd spam filter", default=True),
-    _service("opendkim", "OpenDKIM signing", default=False),
-    _service("opendmarc", "OpenDMARC verification", default=False),
-    _service("policyd_spf", "SPF policy", default=False),
+    _service("rspamd", "Spam filter", default=True),
+    _service("opendkim", "DKIM signing", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_DKIM)),
+    _service("opendmarc", "DMARC verification", default=False),
+    _service("policyd_spf", "SPF policy checks", default=False),
     _service("amavis", "Amavis content filter", default=False),
     _service("spamassassin", "SpamAssassin", default=False),
-    _service("postgrey", "Postgrey greylisting", default=False),
-    _service("clamav", "ClamAV virus scanner", default=False),
-    _service("fail2ban", "Fail2ban", default=False),
-    _service("imap", "IMAP access", default=True),
-    _service("pop3", "POP3 access", default=False),
-    _service("managesieve", "ManageSieve", default=False),
-    _service("fetchmail", "Fetchmail", default=False),
-    _service("getmail", "Getmail", default=False),
+    _service("postgrey", "Postgrey greylisting", default=False, changeable=True),
+    _service("clamav", "ClamAV virus scanner", default=False, changeable=True),
+    _service("fail2ban", "Fail2ban", default=False, restricted=(_UNSUPPORTED, _NO_CAPABILITY)),
+    _service(
+        "imap",
+        "IMAP access",
+        default=True,
+        restricted=(Restriction.PROFILE_FIXED, "IMAP stays active: the quota query and the health check use it."),
+    ),
+    _service("pop3", "POP3 access", default=False, restricted=(_UNSUPPORTED, _NO_PORTS)),
+    _service("managesieve", "Sieve filter management", default=False, restricted=(_UNSUPPORTED, _NO_PORTS)),
+    _service("fetchmail", "Remote mail fetching", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_FETCH)),
+    _service("getmail", "Remote mail fetching", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_FETCH)),
 )
 
 DEFINITIONS: tuple[SettingDefinition, ...] = (
@@ -337,8 +457,10 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
             ),
         ],
         capabilities=[Capability.SERVICE_PROFILE],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
+        apply_class=ApplyClass.UNSUPPORTED,
         readable_actual=False,
+        restriction=_UNSUPPORTED,
+        restriction_reason=_NOT_MANAGED_DKIM,
     ),
     SettingDefinition(
         key="spam.greylisting.enabled",
@@ -346,9 +468,10 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         description="Greylisting of unknown senders by the spam filter.",
         default=False,
         dependencies=[_requires_rspamd("spam.greylisting.enabled", "greylisting is a function of Rspamd")],
-        capabilities=[Capability.RSPAMD],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
-        readable_actual=True,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="spam",
     ),
     SettingDefinition(
         key="spam.learning.auto.enabled",
@@ -358,9 +481,51 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         ),
         default=False,
         dependencies=[_requires_rspamd("spam.learning.auto.enabled", "automatic learning is a function of Rspamd")],
-        capabilities=[Capability.RSPAMD],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
         readable_actual=False,
+        group="spam",
+    ),
+    SettingDefinition(
+        key=KEY_MESSAGE_SIZE_LIMIT,
+        type=SettingType.INTEGER,
+        description=(
+            "Maximum size of one message in bytes; 0 means no limit. The IMAP server applies the same value as its "
+            "quota message size, rounded down to whole 1000000 bytes; values below 1000000 give 0 there. Too small "
+            "a value loses bounce messages. The mail server accepts no mail while the free queue space is below 1.5 "
+            "times this limit."
+        ),
+        default=10240000,
+        minimum=0,
+        maximum=_LONG_MAX,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="delivery",
+    ),
+    SettingDefinition(
+        key=KEY_MAILBOX_SIZE_LIMIT,
+        type=SettingType.INTEGER,
+        description=(
+            "Default mailbox size in bytes; 0 means unlimited. With the IMAP server active it is the default quota "
+            "of every mailbox without its own quota entry, rounded down to whole 1000000 bytes. A mailbox with its "
+            "own quota entry keeps its own limit (DMS 17.0.0, gate SS-08). It must be 0 or at least the message size "
+            "limit. The effect on running mail is not observable, so an applied value stays unverified."
+        ),
+        default=0,
+        minimum=0,
+        maximum=_LONG_MAX,
+        constraints=[
+            Constraint(
+                kind="mailbox_zero_or_at_least_message",
+                keys=(KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT),
+                reason="the mailbox size limit must be 0 or at least the message size limit, which is then above 0",
+            )
+        ],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        readable_actual=False,
+        group="delivery",
     ),
     SettingDefinition(
         key=KEY_DOMAIN_EXISTS,
@@ -422,7 +587,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
             "applied at the next hourly maintenance."
         ),
         default=30,
-        minimum=30,
+        minimum=MIN_RAW_DAYS,
         maximum=366,
         required_permission="settings.manage",
         apply_class=ApplyClass.RUNTIME_CHANGE,
@@ -435,7 +600,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
             "Days the Manager keeps hourly and daily aggregates (1 y range); applied at the next hourly maintenance."
         ),
         default=366,
-        minimum=366,
+        minimum=MIN_AGGREGATE_DAYS,
         maximum=1830,
         required_permission="settings.manage",
         apply_class=ApplyClass.RUNTIME_CHANGE,

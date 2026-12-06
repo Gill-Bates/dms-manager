@@ -278,6 +278,23 @@ test("a lost stream starts no data timer and one reconnect causes exactly one re
 	assert.equal(resyncs, 1);
 	assert.deepEqual(env.dom, ["dms-live-sync"]);
 });
+
+test("an authentication loss on the first reconnected event skips the reconnect success path", async () => {
+	const env = createEnvironment();
+	const client = createLiveClient(env.deps);
+	const states = [];
+	let resyncs = 0;
+	client.onState((state) => states.push(state));
+	client.subscribe(["dashboard.changed"], () => {}, { resync: () => { resyncs += 1; } });
+	client.start();
+	env.sources[0].emit("system.heartbeat");
+	env.sources[0].fail();
+	await env.advance(1000);
+	env.sources[1].emit("system.auth-lost");
+	assert.equal(client.state(), "authentication-lost");
+	assert.equal(resyncs, 0);
+	assert.deepEqual(states, ["connected", "reconnecting", "authentication-lost"]);
+});
 test("a tab hidden while the stream is down is resynced once when it is visible again", async () => {
 	const env = createEnvironment();
 	const client = createLiveClient(env.deps);

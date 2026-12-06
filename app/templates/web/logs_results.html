@@ -1,0 +1,42 @@
+{% import "components/ui.html" as ui %}
+{% import "web/logs_rows.html" as rows %}
+{% set category_label = (categories | selectattr("0", "equalto", category) | first)[1] %}
+{% set announcement = "Logs, " ~ category_label ~ (", search " ~ query if query else "") ~ (", " ~ result.total ~ " lines, page " ~ page_number ~ " of " ~ pages if result else "") %}
+{% set newest_url = results_url %}
+<div id="log-results" data-swap-announce="{{ announcement|e }}">
+  {% if problem %}
+    {{ ui.problem_panel("Logs", problem) }}
+  {% elif result %}
+  <section data-logs-view data-category="{{ category|e }}" data-q="{{ query|e }}" data-event="{{ event_kind|e }}" data-range="{{ time_range|e }}" data-cursor="{{ cursor|e }}" data-tail-url="/ui/logs/tail" data-live="{{ 'true' if live else 'false' }}" data-tail-state="{{ tail_state|e }}" aria-labelledby="log-events-heading">
+    <h2 class="u-visually-hidden" id="log-events-heading">{{ category_label|e }} log events</h2>
+    {% if live %}
+    <div class="log-live" data-logs-live hidden>
+      <button class="ui-segmented-option log-live-toggle" type="button" aria-pressed="true" aria-label="Live updates" data-logs-toggle data-live-state="connecting"><span class="log-live-icon" aria-hidden="true"></span> <span data-logs-state>Connecting</span></button>
+      <button class="{{ ui.button_class('primary', 'compact') }}" type="button" data-logs-show hidden></button>
+      <p class="log-live-note text-muted" data-logs-capped hidden>Older events are on the history pages.</p>
+      <p class="u-visually-hidden" role="status" aria-live="polite" aria-atomic="true" data-logs-announce></p>
+    </div>
+    {% elif page_number > 1 %}
+    <p class="log-live-note text-muted">Live updates are shown on the newest page. <a href="{{ newest_url }}" hx-get="{{ newest_url }}" hx-target="#log-results" hx-swap="outerHTML" hx-push-url="true" hx-sync="#view-body:replace">Show the newest events</a></p>
+    {% elif tail_state == "unsupported" %}
+    <p class="log-live-note text-muted">Live updates are not supported by the current DMS Manager adapter.</p>
+    {% endif %}
+    {% if result.events %}
+    <ol class="log-list" aria-labelledby="log-events-heading" data-logs-list>
+      {% for event in result.events %}{{ rows.log_row(event) }}{% endfor %}
+    </ol>
+    {% else %}
+    <p class="empty-state" data-logs-empty>No log events match this selection.</p>
+    {% if live %}<ol class="log-list" aria-labelledby="log-events-heading" data-logs-list></ol>{% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
+  {% if result and not problem %}
+  <p class="text-muted" tabindex="-1" data-focus-fallback>{{ result.total|e }} lines{% if result.truncated %} (newest lines only, older lines not loaded){% endif %} · page {{ page_number|e }} of {{ pages|e }}</p>
+  <div class="button-row">
+    {% set page_url %}{{ newest_url }}&amp;page={% endset %}
+    {% if page_number > 1 %}{{ ui.link_button("Previous", page_url ~ (page_number - 1), data_focus_key="logs-page-previous", hx_get=page_url ~ (page_number - 1), hx_target="#log-results", hx_swap="outerHTML", hx_push_url="true", hx_sync="#view-body:replace") }}{% endif %}
+    {% if page_number < pages %}{{ ui.link_button("Next", page_url ~ (page_number + 1), data_focus_key="logs-page-next", hx_get=page_url ~ (page_number + 1), hx_target="#log-results", hx_swap="outerHTML", hx_push_url="true", hx_sync="#view-body:replace") }}{% endif %}
+  </div>
+  {% endif %}
+</div>

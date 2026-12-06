@@ -25,6 +25,8 @@ async def run_live_watch(
     interval: float = WATCH_SECONDS,
 ) -> None:
     """Observe every ``interval`` seconds and emit the events ``observe`` names."""
+    source = getattr(observe, "__qualname__", "observe")
+    logger.debug("live watch start source=%s interval=%ss", source, interval)
     while not stop.is_set():
         try:
             names = await asyncio.to_thread(observe)
@@ -32,6 +34,8 @@ async def run_live_watch(
             logger.exception("the live observation failed")
             names = ()
         if names:
+            logger.debug("live watch change source=%s names=%s", source, ",".join(names))
             emit(*names)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=interval)
+    logger.debug("live watch stop source=%s", source)

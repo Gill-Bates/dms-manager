@@ -8,10 +8,12 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 from types import SimpleNamespace
 
 from html_structure import template_environment
+from jinja2 import nodes
 from layout_css import TEMPLATES
 
 from app.services.staging import (
@@ -33,26 +35,48 @@ def test_dashboard_heroes_keep_unknown_states_critical_counts_and_raw_numbers() 
     env.filters["local_time"] = str
     view = env.get_template("web/dashboard_overview.html").module.view
 
-    def line(label: str, value: str | None, tone: str = "", href: str = "") -> SimpleNamespace:
+    def line(label: str, value: str | None) -> SimpleNamespace:
+        return SimpleNamespace(label=label, value=value, tone="", link=None)
+
+    def card(id_: str, lines: list, href: str, **extra: object) -> SimpleNamespace:
+        fields = {"headline": None, "summary": "", "facts": (), "status": "", "status_text": ""} | extra
         return SimpleNamespace(
-            label=label,
-            value=value,
-            tone=tone,
-            link=SimpleNamespace(href=href) if href else None,
+            id=id_,
+            title=f"{id_} <script>",
+            lines=lines,
+            quality=SimpleNamespace(value="unknown"),
+            link=SimpleNamespace(href=href),
+            **fields,
         )
 
     cards = [
-        ("system", [line("Service state", "Partially verified"), line("Core checks", None)], "/ui/system/services"),
-        ("mail-flow", [line("Queued", None), line("Deferred", None)], "/ui/queue"),
-        (
-            "open-issues",
-            [line("Pending changes", "0"), line("Failed checks", "2", "warning", "/ui/system/services")],
-            "/ui/changes",
+        card(
+            "system",
+            [line("Service state", "Partially verified"), line("Core checks", None)],
+            "/ui/system/services",
+            summary="Core checks: Unknown",
         ),
-        (
+        card(
+            "mail-flow",
+            [line("Queued", None), line("Deferred", None)],
+            "/ui/queue",
+            status="unsupported",
+            status_text="Traffic statistics are not available from this mail server.",
+        ),
+        card(
+            "open-issues",
+            [line("Pending changes", "0")],
+            "/ui/changes",
+            headline="3",
+            facts=("0 pending changes", "2 failed checks"),
+            status="failed",
+        ),
+        card(
             "mailboxes",
-            [line("Mailboxes", "1234"), line("Domains", "2"), line("Quota monitoring", "Unavailable")],
+            [line("Mailboxes", "1234"), line("Domains", "2")],
             "/ui/mailboxes",
+            status="unknown",
+            status_text="Storage usage is not read.",
         ),
     ]
     overview = SimpleNamespace(
@@ -62,35 +86,33 @@ def test_dashboard_heroes_keep_unknown_states_critical_counts_and_raw_numbers() 
         production="Not production ready.",
         simulated=False,
         action=None,
-        cards=[
-            SimpleNamespace(
-                id=id_,
-                title=f"{id_} <script>",
-                lines=lines,
-                quality=SimpleNamespace(value="unknown"),
-                link=SimpleNamespace(href=href),
-            )
-            for id_, lines, href in cards
-        ],
+        cards=cards,
+        gaps=[],
     )
-    for reason in ("Unknown", "Unavailable", "Unreadable", "Not checked yet"):
-        overview.gaps = [
-            SimpleNamespace(
-                code="traffic",
-                text=f"Mail traffic: {reason}",
-                link=SimpleNamespace(href="/ui/system"),
-            )
-        ]
-        html = view(overview, "2026-12-02T18:00:00Z")
-        assert html.count("ui-card-hero overview-card") == len(cards)
-        assert f"Traffic: {reason}" in html
-        assert "Failed checks: 2" in html
-        assert "Core checks: Unknown" in html
-        assert 'data-number="1234"' in html
-        assert 'data-number="Partially verified"' not in html
-        assert "<script>" not in html and "&lt;script&gt;" in html
-        assert "<details" not in html and "<table" not in html
-        assert 'href="/ui/mailboxes#quota"' in html
+    html = view(overview)
+    assert html.count("ui-card-hero overview-card") == len(cards)
+    assert "2 failed checks" in html and "0 pending changes" in html
+    assert "Core checks: Unknown" in html
+    assert 'data-number="1234"' in html and 'data-number="3"' in html
+    assert 'data-number="Partially verified"' not in html
+    assert "<script>" not in html and "&lt;script&gt;" in html
+    assert "<details" not in html and "<table" not in html
+    assert html.count("<a ") == len(cards)
+    assert "Not supported" not in html and "Failed" in html
+    assert "Storage usage is not read." not in html
+    mailboxes = html[html.index('id="card-mailboxes"') :]
+    assert "ui-status" not in mailboxes and "data-gap" not in mailboxes
+    assert 'aria-describedby="card-mailboxes-detail"' not in html
+    mail_flow = html[html.index('id="card-mail-flow"') :].split("</article>", 1)[0]
+    assert "ui-status" not in mail_flow and "data-gap" not in mail_flow
+    assert "statistics are not available" not in html
+    assert 'aria-describedby="card-mail-flow-detail"' not in html
+    open_issues = html[html.index('id="card-open-issues"') :].split("</article>", 1)[0]
+    assert open_issues.count('class="ui-status ') == 1
+    assert len(re.findall(r'class="ui-status ', html)) == 1
+    assert 'aria-describedby="card-system-detail"' not in html
+    assert re.search(r'id="card-open-issues-detail" hidden>\s*<li>0 pending changes</li>', html)
+    assert '<span class="overview-unknown">Unknown</span>' in html
 
 
 def test_status_badges_cover_staging_contract_states() -> None:
@@ -119,10 +141,10 @@ def test_status_badges_cover_staging_contract_states() -> None:
     }
 
     template = template_environment().from_string(
-        '{% import "components/ui.html" as ui %}{{ ui.status_badge(status, label) }}'
+        '{% import "components/ui.html" as ui %}{{ ui.status_badge(status) }}'
     )
-    for status, label in STATUS_LABELS.items():
-        rendered = template.render(status=status, label=label)
+    for status in STATUS_LABELS:
+        rendered = template.render(status=status)
         assert f"ui-status-{expected_variants[status]}" in rendered
         assert expected_labels[status] in rendered
 
@@ -183,3 +205,16 @@ def test_footer_writes_the_build_hash_with_a_leading_hash_sign_on_one_line() -> 
     shell = (TEMPLATES / "base.html").read_text(encoding="utf-8")
     assert '<span class="app-footer-build">#{{ build_hash }}</span>' in shell
     assert re.search(r'<span class="app-footer-line">.*?class="app-footer-link"', shell, re.DOTALL)
+
+
+def test_every_filter_and_test_a_template_uses_is_registered_in_the_production_environment() -> None:
+    importlib.import_module("app.web.views")
+    env = importlib.import_module("app.web.support").TEMPLATES.env
+    missing: set[str] = set()
+    for name in env.list_templates(extensions=["html"]):
+        tree = env.parse(env.loader.get_source(env, name)[0])
+        missing |= {
+            f"{name}: filter {node.name}" for node in tree.find_all(nodes.Filter) if node.name not in env.filters
+        }
+        missing |= {f"{name}: test {node.name}" for node in tree.find_all(nodes.Test) if node.name not in env.tests}
+    assert not missing

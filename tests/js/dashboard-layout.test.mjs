@@ -12,7 +12,7 @@ import vm from "node:vm";
 const SOURCE = readFileSync(new URL("../../app/static/js/dashboard-layout.js", import.meta.url), "utf8");
 const context = vm.createContext({});
 vm.runInContext(SOURCE, context);
-const { flow, GRID_COLUMNS } = context.DmsDashboardLayout;
+const { flow, flowGroups, GRID_COLUMNS } = context.DmsDashboardLayout;
 
 test("the flow wraps at 12 columns and hidden tiles take no space", () => {
 	const placed = flow([
@@ -53,6 +53,16 @@ test("a hidden tile does not raise the height of its row", () => {
 		{ id: "c", w: 12, h: 1 },
 	]);
 	assert.equal(placed[2].y, 1);
+});
+
+test("hero rows and dashboard tiles flow independently", () => {
+	const placed = flowGroups(
+		[{ id: "hero-a", w: 6, h: 1 }, { id: "hero-b", w: 6, h: 1 }],
+		[{ id: "tile-a", w: 6, h: 2 }, { id: "tile-b", w: 6, h: 1 }],
+	);
+	assert.deepEqual(JSON.parse(JSON.stringify(placed.map(({ id, x, y }) => [id, x, y]))), [
+		["hero-a", 0, 0], ["hero-b", 6, 0], ["tile-a", 0, 0], ["tile-b", 6, 0],
+	]);
 });
 
 // The arrangement of a saved layout runs in the module's browser code; a DOM and GridStack stub observes the final grid positions.

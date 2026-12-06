@@ -23,6 +23,7 @@ __pycache__/
 # Local environment files
 .env
 .env.*
+tests/layout/browser/zz-tmp-rules.spec.mjs
 # Git worktrees created by workflow runs
 /.worktrees/
 # Root-level stdout report from the integration-gate usage command

@@ -8,12 +8,16 @@
 # credential, refused writes, file/shm input, restart, recreate and network limitation. Prints PASS/FAIL lines.
 # Usage: tools/integration-gate/rspamd/run.sh   (needs docker, uv and root for the ownership checks of dms-prepare)
 
+set -o pipefail
+
 DEPENDENCIES=(docker uv curl)
-IMAGE="${DMS_IMAGE:-ghcr.io/docker-mailserver/docker-mailserver:17.0.0}"
+# shellcheck source=tools/integration-gate/resolve-digest.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../resolve-digest.sh"
+IMAGE=""
 WORK="" ; NET_MGMT="rspamd-proof-mgmt-$$" ; NET_OTHER="rspamd-proof-other-$$" ; NAME="rspamd-proof-$$"
 FAILED=0
 
-function usage() { printf 'Usage: %s\nRuns the live Rspamd proof; set DMS_IMAGE to override the pinned image.\n' "${0##*/}"; }
+function usage() { printf 'Usage: %s\nRuns the live Rspamd proof; DMS_IMAGE may override the image with a digest-pinned reference.\n' "${0##*/}"; }
 function check() { local name="$1"; shift; if "$@"; then printf 'PASS %s\n' "$name"; else printf 'FAIL %s\n' "$name"; FAILED=1; fi; }
 function cleanup() {
     docker rm -f "$NAME" >/dev/null 2>&1
@@ -48,10 +52,11 @@ function client() {
 function code() { local network="$1" address="$2" path="$3"; shift 3; client "$network" "$address" -o /dev/null -w '%{http_code}' "$@" "$path"; }
 # rspamadm_check <hash> <passphrase> <expected exit code>: rspamadm reads the passphrase from a tty only.
 function rspamadm_check() {
-    [[ "$1" == '$1$'* ]] || return 1
-    uv run --no-sync python - "$IMAGE" "$1" "$2" "$3" <<'PY'
+    [[ "$1" == "\$1\$"* ]] || return 1
+    uv run --no-sync python - "$IMAGE" "$1" "$3" 3<<<"$2" <<'PY'
 import os, pty, subprocess, sys
-image, stored, passphrase, expected = sys.argv[1:5]
+image, stored, expected = sys.argv[1:4]
+passphrase = os.fdopen(3).read().rstrip("\n")
 master, slave = pty.openpty()
 process = subprocess.Popen(["docker", "run", "-it", "--rm", "--entrypoint", "rspamadm", image, "pw", "-c", "-p", stored],
                            stdin=slave, stdout=slave, stderr=slave, close_fds=True)
@@ -77,16 +82,46 @@ function credential_checks() {
     check "stat-authenticated" test "$(code "$NET_MGMT" "$address" /stat -H @/header)" = 200
     check "stat-wrong-password" test "$(code "$NET_MGMT" "$address" /stat -H 'Password: wrong')" = 401
     check "stat-anonymous" test "$(code "$NET_MGMT" "$address" /stat)" = 401
-    check "privileged-action-refused" test "$(code "$NET_MGMT" "$address" /saveactions -H @/header --data '[]')" != 200
-    check "learn-refused" test "$(code "$NET_MGMT" "$address" /learnspam -H @/header --data x)" != 200
+    check "privileged-action-refused" is_http_rejection "$(code "$NET_MGMT" "$address" /saveactions -H @/header --data '[]')"
+    check "learn-refused" is_http_rejection "$(code "$NET_MGMT" "$address" /learnspam -H @/header --data x)"
     check "file-input-refused" test "$(code "$NET_MGMT" "$address" /checkv2 -H @/header -H 'File: /etc/passwd' --data x)" = 400
+}
+function is_http_rejection() { [[ "$1" =~ ^4[0-9]{2}$ ]]; }
+function network_isolation_check() {
+    local address="$1" isolated_code isolated_status other_address control_code control_status
+    isolated_code="$(code "$NET_OTHER" "$address" /stat -H @/header)"
+    isolated_status=$?
+    if ! docker network connect "$NET_OTHER" "$NAME" >/dev/null; then
+        return 1
+    fi
+    other_address="$(docker inspect "$NAME" --format "{{(index .NetworkSettings.Networks \"$NET_OTHER\").IPAddress}}")"
+    if [[ -z "$other_address" ]]; then
+        docker network disconnect "$NET_OTHER" "$NAME" >/dev/null 2>&1
+        return 1
+    fi
+    control_code="$(code "$NET_OTHER" "$other_address" /stat -H @/header)"
+    control_status=$?
+    docker network disconnect "$NET_OTHER" "$NAME" >/dev/null || return 1
+    [[ "$isolated_status" -ne 0 && "$isolated_code" == 000 && "$control_status" -eq 0 && "$control_code" == 200 ]]
 }
 function main() {
     [[ "${1:-}" == -h || "${1:-}" == --help ]] && { usage; return 0; }
     local tool; for tool in "${DEPENDENCIES[@]}"; do command -v "$tool" >/dev/null || { printf 'missing: %s\n' "$tool" >&2; return 2; }; done
-    WORK="$(mktemp -d)"; trap cleanup EXIT
+    local digest
+    digest="$(resolve_digest 17.0.0)" || return 2
+    if [[ -n "${DMS_IMAGE:-}" ]]; then
+        [[ "$DMS_IMAGE" == *@sha256:* ]] || { printf 'DMS_IMAGE must include an image digest\n' >&2; return 2; }
+        IMAGE="$DMS_IMAGE"
+    else
+        IMAGE="ghcr.io/docker-mailserver/docker-mailserver@$digest"
+    fi
+    printf 'Rspamd gate image: %s\n' "$IMAGE" >&2
+    WORK="$(mktemp -d)" || { printf 'could not create the Rspamd gate work directory\n' >&2; return 2; }
+    trap cleanup EXIT
     mkdir -p "$WORK"/{config,managed,secrets,tls}
-    printf 'user@example.test|{SHA512-CRYPT}$6$abcdefgh$IFuPyYjKB5W9g2X5gBYDZMYTdWuIh8NgtMqCU5lVfOKCsp0YQhrDdRBdD8hV8GQrWl3.0oE3bEkkNHQ0bKLZW1\n' >"$WORK/config/postfix-accounts.cf"
+    cat >"$WORK/config/postfix-accounts.cf" <<'ACCOUNT'
+user@example.test|{SHA512-CRYPT}$6$abcdefgh$IFuPyYjKB5W9g2X5gBYDZMYTdWuIh8NgtMqCU5lVfOKCsp0YQhrDdRBdD8hV8GQrWl3.0oE3bEkkNHQ0bKLZW1
+ACCOUNT
     docker network create --internal "$NET_MGMT" >/dev/null && docker network create "$NET_OTHER" >/dev/null || return 2
     check "prepare-creates-access" prepare_job
     printf 'Password: %s\n' "$(cat "$WORK/secrets/rspamd-controller-password")" >"$WORK/header"
@@ -94,7 +129,7 @@ function main() {
     start_dms; local address; address="$(wait_controller)" || { printf 'FAIL controller-up\n'; return 1; }
     credential_checks "$address"
     check "no-published-port" test -z "$(docker port "$NAME")"
-    check "other-network-cannot-reach" test "$(code "$NET_OTHER" "$address" /stat -H @/header)" != 200
+    check "other-network-cannot-reach" network_isolation_check "$address"
     docker restart -t 5 "$NAME" >/dev/null; if address="$(wait_controller)"; then check "restart-stat" test "$(code "$NET_MGMT" "$address" /stat -H @/header)" = 200; else printf 'FAIL restart-stat\n'; FAILED=1; fi
     docker rm -f "$NAME" >/dev/null; check "prepare-rerun-keeps-access" prepare_job
     check "credential-unchanged" test "$before" = "$(sha256sum "$WORK/secrets/rspamd-controller-password" "$WORK/managed/rspamd-custom-commands.conf")"

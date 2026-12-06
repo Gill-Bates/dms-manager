@@ -1,6 +1,16 @@
 {
   "description": "Version-independent business objects. Setting values are addressed by Logical_Keys; values that cannot be observed are Unknown.",
   "models": {
+    "Adoption": {
+      "description": "How far a written Start_Setting is adopted by the running mail server.",
+      "enum": [
+        "recreate_pending",
+        "applied_unverified",
+        "effective"
+      ],
+      "title": "Adoption",
+      "type": "string"
+    },
     "Alias": {
       "$defs": {
         "AliasKind": {
@@ -313,6 +323,17 @@
       ],
       "title": "SettingValue",
       "type": "object"
+    },
+    "ValueSource": {
+      "description": "Where the value of a Start_Setting comes from, derived from its value file.",
+      "enum": [
+        "never_set",
+        "explicit_default",
+        "user_override",
+        "profile_fixed"
+      ],
+      "title": "ValueSource",
+      "type": "string"
     }
   },
   "schema_version": 1,

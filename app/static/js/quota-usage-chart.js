@@ -10,6 +10,9 @@
 	const FETCH_TIMEOUT_MS = 10000;
 	const TILE_ID = "quota-usage";
 	const TILE_URL = `/ui/dashboard/tiles/${TILE_ID}`;
+	// While the first read is pending the tile asks again; the server settles the tile after `limit` attempts.
+	const DEFAULT_INTERVAL_MS = 5000;
+	const DEFAULT_LIMIT = 24;
 	const BINARY = 1024;
 	const UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
 	const FULL = 100;
@@ -112,9 +115,22 @@
 
 	const instances = new WeakMap();
 	const sequence = { value: 0 };
+	const pending = { attempt: 0, timer: null };
+	let activeRequest = null;
 
 	function token(name) {
 		return root.getComputedStyle(doc.documentElement).getPropertyValue(name).trim();
+	}
+
+	// Tokens are unresolved light-dark() values; the probe's computed color resolves them in the active scheme.
+	function color(name) {
+		const probe = doc.createElement("span");
+		probe.hidden = true;
+		probe.style.color = `var(${name})`;
+		doc.body.appendChild(probe);
+		const value = root.getComputedStyle(probe).color;
+		probe.remove();
+		return value;
 	}
 
 	function localize(scope) {
@@ -129,9 +145,9 @@
 		chart.$model = model;
 		chart.data.labels = model.labels;
 		chart.data.datasets[0].data = model.values;
-		chart.data.datasets[0].backgroundColor = model.levels.map((level) => token(LEVEL_COLORS[level] || LEVEL_COLORS.ok));
-		const text = token("--color-text-muted");
-		const grid = token("--color-divider");
+		chart.data.datasets[0].backgroundColor = model.levels.map((level) => color(LEVEL_COLORS[level] || LEVEL_COLORS.ok));
+		const text = color("--color-text-muted");
+		const grid = color("--color-divider");
 		chart.options.color = text;
 		chart.options.scales.x.ticks.color = text;
 		chart.options.scales.y.ticks.color = text;
@@ -198,6 +214,7 @@
 	}
 
 	function destroyIn(article) {
+		cancelRefresh();
 		for (const canvas of article.querySelectorAll("canvas")) {
 			const chart = root.Chart && root.Chart.getChart(canvas);
 			if (chart) {
@@ -233,16 +250,46 @@
 		initialize();
 	}
 
+	/** Asks again while the tile is pending: stops when the page is hidden, the state is final or the limit is used up. */
+	function schedulePending() {
+		root.clearTimeout(pending.timer);
+		const article = doc.getElementById(`tile-${TILE_ID}`);
+		const limit = Number(article?.dataset.pendingLimit) || DEFAULT_LIMIT;
+		if (!article || !article.hasAttribute("data-pending")) {
+			pending.attempt = 0;
+			return;
+		}
+		if (doc.hidden || pending.attempt >= limit) {
+			return;
+		}
+		const interval = Number(article.dataset.pendingInterval) || DEFAULT_INTERVAL_MS;
+		pending.timer = root.setTimeout(() => {
+			pending.attempt += 1;
+			refresh();
+		}, interval);
+	}
+
+	function cancelRefresh() {
+		if (activeRequest) {
+			activeRequest.controller.abort();
+			root.clearTimeout(activeRequest.timer);
+			activeRequest = null;
+		}
+	}
+
 	function refresh() {
+		cancelRefresh();
+		sequence.value += 1;
+		const current = sequence.value;
 		const article = doc.getElementById(`tile-${TILE_ID}`);
 		if (!article || article.closest("[hidden]")) {
 			return Promise.resolve();
 		}
-		sequence.value += 1;
-		const current = sequence.value;
 		const controller = new root.AbortController();
 		const timer = root.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-		return root.fetch(TILE_URL, { cache: "no-store", credentials: "same-origin", headers: { "HX-Request": "true" }, signal: controller.signal })
+		activeRequest = { controller, timer };
+		const url = pending.attempt > 0 ? `${TILE_URL}?pending=${pending.attempt}` : TILE_URL;
+		return root.fetch(url, { cache: "no-store", credentials: "same-origin", headers: { "HX-Request": "true" }, signal: controller.signal })
 			.then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status)))))
 			.then((html) => {
 				const fresh = new root.DOMParser().parseFromString(html, "text/html").querySelector(`#tile-${TILE_ID}`);
@@ -251,7 +298,13 @@
 				}
 			})
 			.catch(() => undefined)
-			.finally(() => root.clearTimeout(timer));
+			.finally(() => {
+				root.clearTimeout(timer);
+				if (activeRequest?.controller === controller) {
+					activeRequest = null;
+					schedulePending();
+				}
+			});
 	}
 
 	function startTiming() {
@@ -274,6 +327,7 @@
 
 	initialize();
 	startTiming();
+	schedulePending();
 	doc.body.addEventListener("htmx:load", initialize);
 	doc.addEventListener("visibilitychange", () => {
 		if (!doc.hidden) {
@@ -285,6 +339,10 @@
 	doc.addEventListener("htmx:beforeCleanupElement", (event) => {
 		const element = event.detail && event.detail.elt ? event.detail.elt : event.target;
 		if (element && element.nodeType === 1 && root.Chart) {
+			if (element.matches("[data-quota-chart]") || element.querySelector("[data-quota-chart]")) {
+				sequence.value += 1;
+				cancelRefresh();
+			}
 			const canvases = element.matches("canvas") ? [element] : [...element.querySelectorAll("canvas")];
 			for (const canvas of canvases) {
 				if (canvas.closest("[data-quota-chart]")) {

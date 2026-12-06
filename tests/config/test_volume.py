@@ -8,13 +8,21 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
+import hashlib
+import os
+import stat
 from pathlib import Path
 
 import pytest
 
+from app.adapters.registry import REAL_ADAPTERS
+from app.adapters.v17.start_set import PROFILE_FIXED_VARIABLES, START_VALUE_DIR, WIZARD_FIXED_VARIABLES
+from app.config import volume as volume_module
 from app.config.manager import ConflictError, UnsafeTargetError
 from app.config.volume import (
+    ABSENT_HASH,
     LOCK_NAME,
     ExternalChangeError,
     LockTimeoutError,
@@ -203,3 +211,321 @@ def test_a_file_changed_after_the_last_manager_write_is_listed_until_the_decisio
     with restarted.change_set(change_set):
         restarted.update(NAME, lambda text: text + "b\n")
     assert (root / NAME).read_text() == "a\nforeign\nb\n"
+
+
+def test_a_missing_file_is_journaled_as_absent_and_an_empty_file_is_not(
+    journaled: tuple[Path, ConfigSnapshotRepository, int], keyring: KeyRing
+) -> None:
+    root, snapshots, change_set = journaled
+    (root / "dovecot-quotas.cf").write_bytes(b"")
+    volume = _journaled_volume(root, snapshots, keyring)
+    with volume.change_set(change_set):
+        volume.update(NAME, lambda text: text + "a\n")
+        volume.update("dovecot-quotas.cf", lambda text: text + "q\n")
+    before = {row["file"]: row for row in snapshots.for_change_set(change_set)}
+    assert before[NAME]["content_sha256"] == ABSENT_HASH
+    assert before["dovecot-quotas.cf"]["content_sha256"] == hashlib.sha256(b"").hexdigest()
+
+
+def test_a_failed_creation_leaves_its_before_row_but_no_baseline(
+    journaled: tuple[Path, ConfigSnapshotRepository, int], keyring: KeyRing
+) -> None:
+    root, snapshots, change_set = journaled
+    volume = _journaled_volume(root, snapshots, keyring)
+
+    def racing(_text: str) -> str:
+        (root / NAME).write_text("foreign\n")
+        return "mine\n"
+
+    with volume.change_set(change_set), pytest.raises(ConflictError):
+        volume.update(NAME, racing)
+    assert snapshots.latest_for_file(NAME) is not None
+    assert snapshots.latest_for_file(NAME + "@after") is None
+    assert _journaled_volume(root, snapshots, keyring).external_changes() == []
+
+
+def test_a_removed_file_is_a_recorded_baseline_that_an_operator_can_adopt(
+    journaled: tuple[Path, ConfigSnapshotRepository, int], keyring: KeyRing
+) -> None:
+    root, snapshots, change_set = journaled
+    first = _journaled_volume(root, snapshots, keyring)
+    with first.change_set(change_set):
+        first.update(NAME, lambda text: text + "a\n")
+    (root / NAME).unlink()
+    restarted = _journaled_volume(root, snapshots, keyring)
+    assert [(change.name, change.found) for change in restarted.external_changes()] == [(NAME, ABSENT_HASH)]
+    assert restarted.accept_external_changes([NAME]) == [NAME]
+    latest = snapshots.latest_for_file(NAME + "@after")
+    assert latest is not None
+    assert latest["content_sha256"] == ABSENT_HASH
+    again = _journaled_volume(root, snapshots, keyring)
+    assert again.external_changes() == []
+    (root / NAME).write_text("foreign\n")
+    assert [change.recorded for change in again.external_changes()] == [ABSENT_HASH]
+    with again.change_set(change_set), pytest.raises(ExternalChangeError):
+        again.update(NAME, lambda text: text + "b\n")
+
+
+START = "start/RSPAMD_LEARN"
+
+
+def _start_volume(root: Path, **options: object) -> ManagedVolume:
+    return ManagedVolume(root, [NAME, START], **options)  # type: ignore[arg-type]
+
+
+def _start_dir(root: Path, mode: int = 0o755) -> Path:
+    directory = root / "start"
+    directory.mkdir()
+    directory.chmod(mode)
+    return directory
+
+
+def test_a_start_file_is_written_below_an_existing_directory_and_the_directory_is_never_created(
+    tmp_path: Path,
+) -> None:
+    volume = _start_volume(tmp_path)
+    assert volume.read_optional(START) is None
+    with pytest.raises(UnsafeTargetError):
+        volume.update(START, lambda _text: "1")
+    assert not (tmp_path / "start").exists()
+    directory = _start_dir(tmp_path)
+    volume.update(START, lambda _text: "1")
+    assert volume.read_optional(START) == "1"
+    assert [p.name for p in directory.iterdir()] == ["RSPAMD_LEARN"]
+    assert START not in volume.files
+
+
+@pytest.mark.parametrize(("before", "after"), [(0o600, 0o600), (0o640, 0o640), (0o644, 0o644), (0o400, 0o400)])
+def test_an_atomic_replace_keeps_a_restrictive_mode_and_a_new_hash_file_is_0600(
+    tmp_path: Path, before: int, after: int
+) -> None:
+    _start_dir(tmp_path)
+    target = tmp_path / START
+    target.write_text("old")
+    target.chmod(before)
+    volume = _start_volume(tmp_path)
+    volume.update(START, lambda _text: "new")
+    assert target.read_text() == "new"
+    assert stat.S_IMODE(target.stat().st_mode) == after
+    volume.update(NAME, lambda _text: "x\n")
+    assert stat.S_IMODE((tmp_path / NAME).stat().st_mode) == volume_module.PRIVATE_FILE_MODE
+
+
+@pytest.mark.parametrize(("before", "after"), [(0o644, 0o600), (0o600, 0o600), (0o400, 0o400)])
+def test_replacing_a_private_file_never_widens_it_beyond_0600(tmp_path: Path, before: int, after: int) -> None:
+    target = tmp_path / NAME
+    target.write_text("old\n")
+    target.chmod(before)
+    volume = _start_volume(tmp_path)
+    volume.update(NAME, lambda _text: "new\n")
+    assert target.read_text() == "new\n"
+    assert stat.S_IMODE(target.stat().st_mode) == after
+
+
+@pytest.mark.parametrize(
+    "case", ["linked-directory", "file-as-directory", "group-writable-directory", "fifo", "writable-file", "directory"]
+)
+def test_an_unsafe_start_path_is_refused_without_a_change(tmp_path: Path, case: str) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if case == "linked-directory":
+        (tmp_path / "start").symlink_to(outside)
+    elif case == "file-as-directory":
+        (tmp_path / "start").write_text("not a directory")
+    else:
+        directory = _start_dir(tmp_path, 0o775 if case == "group-writable-directory" else 0o755)
+        if case == "fifo":
+            os.mkfifo(directory / "RSPAMD_LEARN")
+        elif case == "directory":
+            (directory / "RSPAMD_LEARN").mkdir()
+        elif case == "writable-file":
+            (directory / "RSPAMD_LEARN").write_text("0")
+            (directory / "RSPAMD_LEARN").chmod(0o666)
+    volume = _start_volume(tmp_path)
+    with pytest.raises(UnsafeTargetError):
+        volume.update(START, lambda _text: "1")
+    with pytest.raises(UnsafeTargetError):
+        volume.read_optional(START) if case != "group-writable-directory" else volume.update(START, str)
+    assert not list(outside.iterdir())
+
+
+def test_one_lock_covers_a_batch_of_updates_and_removals(tmp_path: Path) -> None:
+    _start_dir(tmp_path)
+    volume = _start_volume(tmp_path, lock_timeout=0.2)
+    with volume.lock():
+        volume.update(START, lambda _text: "1")
+        volume.update(NAME, lambda _text: "a\n")
+        assert volume.remove(START) is True
+        assert volume.remove(START) is False
+    assert not (tmp_path / START).exists()
+    assert not list((tmp_path / "start").iterdir())
+    with (tmp_path / LOCK_NAME).open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        with pytest.raises(LockTimeoutError), volume.lock():
+            pass
+
+
+def test_a_removal_of_a_changed_file_keeps_the_foreign_content(tmp_path: Path) -> None:
+    _start_dir(tmp_path)
+    volume = _start_volume(tmp_path)
+    volume.update(START, lambda _text: "1")
+    (tmp_path / START).write_text("foreign")
+    (tmp_path / START).chmod(0o644)
+    with pytest.raises(ConflictError):
+        volume.remove(START)
+    assert (tmp_path / START).read_text() == "foreign"
+    assert not list((tmp_path / "start").glob(".mgr-*"))
+
+
+def test_a_removal_that_moves_foreign_content_aside_puts_it_back_or_keeps_it_reserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _start_dir(tmp_path)
+    target = directory / "RSPAMD_LEARN"
+    volume = _start_volume(tmp_path)
+    moves = []
+    real = volume_module.renameat2
+
+    def racing(old_fd: int, old: str, new_fd: int, new: str, flags: int) -> None:
+        if flags == volume_module.RENAME_NOREPLACE:
+            moves.append(new)
+            # A foreign writer replaces the file just before the move aside; for the put-back it takes the name.
+            if len(moves) == 1:
+                target.write_text("foreign")
+            elif taken:
+                target.write_text("someone else")
+        real(old_fd, old, new_fd, new, flags)
+
+    monkeypatch.setattr(volume_module, "renameat2", racing)
+    taken = False
+    volume.update(START, lambda _text: "1")
+    with pytest.raises(ConflictError):
+        volume.remove(START)
+    assert target.read_text() == "foreign"
+    assert not list(directory.glob(".mgr-*"))
+    moves.clear()
+    taken = True
+    target.write_text("1")
+    target.chmod(0o644)
+    volume = _start_volume(tmp_path)
+    volume.update(START, lambda _text: "1")
+    with pytest.raises(ConflictError, match="stays in"):
+        volume.remove(START)
+    assert target.read_text() == "someone else"
+    assert [p.read_text() for p in directory.glob(".mgr-*.rm")] == ["foreign"]
+
+
+def test_a_removal_is_journaled_and_restore_brings_the_file_back_with_a_compare_and_swap(
+    journaled: tuple[Path, ConfigSnapshotRepository, int], keyring: KeyRing
+) -> None:
+    root, snapshots, change_set = journaled
+    _start_dir(root)
+    journal = ConfigSnapshotJournal(snapshots, secret_files=[NAME], keyring=keyring)
+    volume = _start_volume(root, journal=journal)
+    (root / START).write_text("1")
+    (root / START).chmod(0o644)
+    with volume.change_set(change_set):
+        assert volume.remove(START) is True
+    assert snapshots.latest_for_file(START + "@after")["content_sha256"] == ABSENT_HASH  # type: ignore[index]
+    assert volume.restore(change_set, [START]) == [START]
+    assert (root / START).read_text() == "1"
+    assert volume.restore(change_set, [START]) == []
+    assert volume.external_changes() == []
+
+
+def test_restore_removes_a_file_that_was_absent_and_leaves_changed_content_alone(
+    journaled: tuple[Path, ConfigSnapshotRepository, int], keyring: KeyRing
+) -> None:
+    root, snapshots, change_set = journaled
+    _start_dir(root)
+    volume = _start_volume(root, journal=ConfigSnapshotJournal(snapshots, secret_files=[NAME], keyring=keyring))
+    with volume.change_set(change_set):
+        volume.update(START, lambda _text: "1")
+        volume.update(NAME, lambda _text: "a|{SHA512-CRYPT}$6$x$y\n")
+    (root / START).write_text("foreign")
+    (root / START).chmod(0o644)
+    with pytest.raises(ConflictError):
+        volume.restore(change_set, [START])
+    assert (root / START).read_text() == "foreign"
+    (root / START).write_text("1")
+    (root / START).chmod(0o644)
+    assert volume.restore(change_set, [START, NAME]) == [START, NAME]
+    assert not (root / START).exists()
+    assert not (root / NAME).exists()
+    assert volume.external_changes() == []
+
+
+@pytest.mark.parametrize("operation", ["read_optional", "update", "remove"])
+def test_a_symbolic_link_as_start_value_file_is_refused_and_its_target_stays(tmp_path: Path, operation: str) -> None:
+    directory = _start_dir(tmp_path)
+    secret = tmp_path / "secret"
+    secret.write_text("keep")
+    (directory / "RSPAMD_LEARN").symlink_to(secret)
+    volume = _start_volume(tmp_path)
+    arguments = (START, str) if operation == "update" else (START,)
+    with pytest.raises(UnsafeTargetError):
+        getattr(volume, operation)(*arguments)
+    assert secret.read_text() == "keep"
+    assert (directory / "RSPAMD_LEARN").is_symlink()
+
+
+def test_only_a_managed_start_variable_is_reachable_below_start(tmp_path: Path) -> None:
+    spec = REAL_ADAPTERS["17.0.0"]
+    directory = _start_dir(tmp_path)
+    volume = ManagedVolume(tmp_path, [NAME, *spec.start_files])
+    refused = [
+        "user-patches.sh",
+        "start/NOT_A_VARIABLE",
+        *(f"{START_VALUE_DIR}/{name}" for name in sorted(WIZARD_FIXED_VARIABLES | PROFILE_FIXED_VARIABLES)),
+    ]
+    for name in refused:
+        assert name not in spec.start_files
+        with pytest.raises(UnsafeTargetError):
+            volume.read_optional(name)
+        with pytest.raises(UnsafeTargetError):
+            volume.update(name, str)
+        with pytest.raises(UnsafeTargetError):
+            volume.remove(name)
+    assert list(directory.iterdir()) == []
+    volume.update(spec.start_files[0], lambda _text: "1")
+    assert volume.read_optional(spec.start_files[0]) == "1"
+
+
+def test_an_external_change_of_a_start_value_file_stops_update_and_removal_without_overwriting(
+    journaled: tuple[Path, ConfigSnapshotRepository, int], keyring: KeyRing
+) -> None:
+    root, snapshots, change_set = journaled
+    _start_dir(root)
+    journal = ConfigSnapshotJournal(snapshots, secret_files=[NAME], keyring=keyring)
+    first = _start_volume(root, journal=journal)
+    with first.change_set(change_set):
+        first.update(START, lambda _text: "1")
+    (root / START).write_text("0")
+    (root / START).chmod(0o644)
+    restarted = _start_volume(root, journal=journal)
+    with restarted.change_set(change_set):
+        with pytest.raises(ExternalChangeError):
+            restarted.update(START, lambda _text: "1")
+        with pytest.raises(ExternalChangeError):
+            restarted.remove(START)
+    assert (root / START).read_text() == "0"
+    assert not list((root / "start").glob(".mgr-*"))
+
+
+def test_a_failed_replacement_keeps_the_old_content_and_mode_and_leaves_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / NAME
+    target.write_text("old\n")
+    target.chmod(0o600)
+    volume = _start_volume(tmp_path)
+
+    def failing(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.EIO, "rename failed")
+
+    monkeypatch.setattr(volume_module, "renameat2", failing)
+    with pytest.raises(OSError, match="rename failed"):
+        volume.update(NAME, lambda _text: "new\n")
+    assert target.read_text() == "old\n"
+    assert stat.S_IMODE(target.stat().st_mode) == volume_module.PRIVATE_FILE_MODE
+    assert sorted(path.name for path in tmp_path.iterdir() if path.name.endswith(".tmp")) == []

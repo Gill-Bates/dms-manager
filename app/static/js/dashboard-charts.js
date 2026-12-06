@@ -10,7 +10,12 @@
 	const FETCH_TIMEOUT_MS = 10000;
 	const RANGES = ["24h", "7d", "30d", "90d", "1y"];
 	const DEFAULT_RANGE = "24h";
-	const SERIES_COLORS = ["--color-action-primary-bg", "--color-warning-fg"];
+	const SERIES_COLORS = ["--color-chart-series-1", "--color-chart-series-2", "--color-chart-series-3", "--color-chart-series-4"];
+	// Marker shapes and line patterns keep series distinct without relying on colour.
+	const POINT_STYLES = ["circle", "triangle", "rect", "rectRot", "cross", "star", "crossRot"];
+	const DASH_PATTERNS = [[], [6, 4], [2, 3], [10, 3, 2, 3]];
+	// Not in POINT_STYLES, so an incomplete point never looks like another series' marker.
+	const PARTIAL_POINT_STYLE = "rectRounded";
 
 	/**
 	 * Turns one time-series answer per metric into chart labels and datasets.
@@ -114,9 +119,40 @@
 
 	/** A second cue per series that survives greyscale: line pattern and marker shape (DMS-CHART-004). */
 	function seriesCue(index) {
-		return { borderDash: index % 2 === 0 ? [] : [6, 4], pointStyle: index % 2 === 0 ? "circle" : "triangle" };
+		return { borderDash: DASH_PATTERNS[index % DASH_PATTERNS.length], pointStyle: POINT_STYLES[index % POINT_STYLES.length] };
 	}
-	const api = { chartModel, summarize, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue };
+	/** Sum per series for the text alternative; a series without a valid value is unknown, one with gaps is a lower bound. */
+	function totalsText(model, labels) {
+		const parts = model.series.map((values, index) => {
+			const valid = values.filter((value) => typeof value === "number");
+			const label = labels[index] || `Series ${index + 1}`;
+			if (!valid.length) {
+				return `${label}: unknown`;
+			}
+			const sum = countLabel(valid.reduce((total, value) => total + value, 0));
+			return valid.length < values.length ? `${label}: at least ${sum}` : `${label}: ${sum}`;
+		});
+		return `Totals of the values shown: ${parts.join("; ")}.`;
+	}
+	/**
+	 * Resolves colour tokens to concrete colours of the active scheme. Tokens are light-dark() values that
+	 * getPropertyValue returns unresolved, so each one is read back as the computed color of a probe element.
+	 */
+	function resolveColors(doc, view, names) {
+		const probe = doc.createElement("span");
+		probe.hidden = true;
+		doc.body.appendChild(probe);
+		try {
+			return names.map((name) => {
+				probe.style.color = "";
+				probe.style.color = `var(${name})`;
+				return view.getComputedStyle(probe).color;
+			});
+		} finally {
+			probe.remove();
+		}
+	}
+	const api = { chartModel, summarize, totalsText, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue, resolveColors, PARTIAL_POINT_STYLE };
 	root.DmsDashboardCharts = api;
 	const doc = root.document;
 	if (!doc || !doc.body) {
@@ -125,7 +161,11 @@
 
 	const instances = new WeakMap();
 	const sequence = new WeakMap();
+	const requests = new WeakMap();
 	const selected = new Map();
+	function isVisible(container) {
+		return !container.closest("[hidden]") && container.getClientRects().length > 0;
+	}
 	function rangeOf(container) {
 		return validRange(selected.get(container.dataset.chartTile) || container.dataset.chartRange);
 	}
@@ -135,18 +175,18 @@
 	}
 
 	function applyTheme(chart) {
-		const text = token("--color-text-muted");
-		const grid = token("--color-divider");
+		const [text, grid, surface, strong, ...series] = resolveColors(doc, root, ["--color-text-muted", "--color-divider", "--color-surface", "--color-text", ...SERIES_COLORS]);
 		chart.options.color = text;
 		chart.options.scales.x.ticks.color = text;
 		chart.options.scales.y.ticks.color = text;
 		chart.options.scales.x.grid.color = grid;
 		chart.options.scales.y.grid.color = grid;
 		chart.data.datasets.forEach((dataset, index) => {
-			const color = token(SERIES_COLORS[index % SERIES_COLORS.length]);
+			const color = series[index % series.length];
 			dataset.borderColor = color;
 			dataset.backgroundColor = color;
 		});
+		Object.assign(chart.options.plugins.tooltip, { backgroundColor: surface, titleColor: strong, bodyColor: strong, borderColor: grid, borderWidth: 1 });
 	}
 	function isPartial(context) {
 
@@ -170,7 +210,7 @@
 					spanGaps: false,
 					tension: 0,
 					pointRadius: (context) => (isPartial(context) ? 5 : 2),
-					pointStyle: (context) => (isPartial(context) ? "rectRot" : seriesCue(index).pointStyle),
+					pointStyle: (context) => (isPartial(context) ? PARTIAL_POINT_STYLE : seriesCue(index).pointStyle),
 					borderDash: seriesCue(index).borderDash,
 					borderWidth: 2,
 				})),
@@ -209,26 +249,34 @@
 		return chart;
 	}
 
-	function fetchSeries(url, metric, range) {
-		const controller = new root.AbortController();
-		const timer = root.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+	function fetchSeries(url, metric, range, signal) {
 		const target = `${url}?metric=${encodeURIComponent(metric)}&range=${encodeURIComponent(range)}`;
-		return root.fetch(target, { cache: "no-store", credentials: "same-origin", signal: controller.signal })
-			.then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
-			.finally(() => root.clearTimeout(timer));
+		return root.fetch(target, { cache: "no-store", credentials: "same-origin", signal })
+			.then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))));
 	}
 
 	function refresh(container) {
 		const chart = instances.get(container);
-		if (!chart || container.closest("[hidden]")) {
+		if (!chart || !isVisible(container)) {
 			return Promise.resolve();
 		}
 		const config = readConfig(container);
 		const range = rangeOf(container);
+		const key = JSON.stringify([config.url, config.metrics, config.labels, range]);
 		const summary = container.querySelector("[data-chart-summary]");
+		const previous = requests.get(container);
+		if (previous && previous.key === key) {
+			previous.refreshAgain = true;
+			return previous.promise;
+		}
 		const current = (sequence.get(container) || 0) + 1;
+		previous?.controller.abort();
+		const controller = new root.AbortController();
+		const timer = root.setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+		const request = { controller, timer, key, refreshAgain: false, promise: null };
+		requests.set(container, request);
 		sequence.set(container, current);
-		return Promise.all(config.metrics.map((metric) => fetchSeries(config.url, metric, range)))
+		request.promise = Promise.all(config.metrics.map((metric) => fetchSeries(config.url, metric, range, controller.signal)))
 			.then((answers) => {
 				if (sequence.get(container) !== current) {
 					return;
@@ -245,15 +293,35 @@
 				// A chart without a single valid value collapses to its one-line summary instead of an empty plot.
 				const valid = model.series.some((values) => values.some((value) => value !== null));
 				container.toggleAttribute("data-chart-empty", !valid);
+				container.setAttribute("data-chart-ready", "");
 				if (summary) {
-					summary.textContent = valid ? summarize(model, range) : emptySummary(model, range);
+					const totals = valid && container.hasAttribute("data-chart-totals") ? ` ${totalsText(model, config.labels)}` : "";
+					summary.textContent = valid ? summarize(model, range) + totals : emptySummary(model, range);
 				}
 			})
 			.catch(() => {
-				if (summary && sequence.get(container) === current) {
-					summary.textContent = "The time series could not be loaded. It loads again with the next live update, range change or return to this tab.";
+				if (sequence.get(container) === current) {
+					chart.data.labels = [];
+					chart.data.datasets.forEach((dataset) => { dataset.data = []; });
+					chart.$stamps = [];
+					chart.$partial = [];
+					chart.update();
+					container.setAttribute("data-chart-empty", "");
+					if (summary) {
+						summary.textContent = "The time series could not be loaded. It loads again with the next live update, range change or return to this tab.";
+					}
+				}
+			})
+			.finally(() => {
+				root.clearTimeout(timer);
+				if (requests.get(container) === request) {
+					requests.delete(container);
+					if (request.refreshAgain && !container.closest("[hidden]")) {
+						refresh(container);
+					}
 				}
 			});
+		return request.promise;
 	}
 
 	function syncRangeButtons(container) {
@@ -296,6 +364,18 @@
 			}
 		}
 	}
+	function refreshShownTab(event) {
+		const panelId = event.target?.getAttribute("aria-controls");
+		const panel = panelId ? doc.getElementById(panelId) : null;
+		if (!panel) return;
+		for (const container of panel.querySelectorAll("[data-chart]")) {
+			const chart = instances.get(container);
+			if (chart) {
+				chart.resize();
+				refresh(container);
+			}
+		}
+	}
 
 	function startTiming() {
 		const live = root.DmsLive && root.DmsLive.client;
@@ -306,7 +386,8 @@
 
 	initialize();
 	startTiming();
-	doc.body.addEventListener("htmx:load", initialize);
+	doc.addEventListener("htmx:afterSettle", initialize);
+	doc.addEventListener("shown.bs.tab", refreshShownTab);
 	doc.addEventListener("visibilitychange", () => {
 		if (!doc.hidden) {
 			refreshAll();
@@ -331,7 +412,16 @@
 		}
 		const canvases = element.matches("canvas") ? [element] : [...element.querySelectorAll("canvas")];
 		for (const canvas of canvases) {
-			if (canvas.closest("[data-chart]")) {
+			const container = canvas.closest("[data-chart]");
+			if (container) {
+				const request = requests.get(container);
+				if (request) {
+					request.controller.abort();
+					root.clearTimeout(request.timer);
+					requests.delete(container);
+				}
+				// A late answer or the abort of that request must not update the destroyed chart.
+				sequence.set(container, (sequence.get(container) || 0) + 1);
 				const chart = root.Chart.getChart(canvas);
 				if (chart) {
 					chart.destroy();

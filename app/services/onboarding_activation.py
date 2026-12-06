@@ -28,7 +28,7 @@ from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import AuditEvent, DesiredStateRepository, SettingsRepository, utc_now
 from app.services.dms_start_writer import DmsStartWriter, StartPlan, StartWriteError, WriterDirectories
 from app.services.onboarding import OnboardingError, OnboardingStep
-from app.services.onboarding_progress import ActivationProgress, build_progress, ready_for_login
+from app.services.onboarding_progress import ActivationProgress, build_progress, ready_for_login, record_checks
 from app.services.onboarding_tls import TlsMode
 from app.services.onboarding_verification import (
     OBSERVABLE_VARIABLES,
@@ -161,6 +161,9 @@ class ActivationStatus:
     unknown: tuple[str, ...]
     message: str
     checks: tuple[Check, ...] = ()
+    hostname: str | None = None
+    mail_domain: str | None = None
+    tls_trusted: bool | None = None
 
 
 class LoginOutcome(StrEnum):
@@ -228,14 +231,15 @@ class ActivationService:
         self._auth = auth
         self._audit = audit
         self._onboarding = onboarding
+        self._snapshots = DesiredStateRepository(database, options.clock)
         self._writer = DmsStartWriter(
-            WriterDirectories(options.artifact_dir, options.tls_dir, options.manager_secrets_dir, options.config_dir)
+            WriterDirectories(options.artifact_dir, options.tls_dir, options.manager_secrets_dir, options.config_dir),
+            setup_completed=lambda: self._snapshots.latest() is not None,
         )
         self._staging = options.staging
         self._probe = options.probe
         self._options = options
         self._settings = SettingsRepository(database, options.clock)
-        self._snapshots = DesiredStateRepository(database, options.clock)
         self._login: tuple[str, str | None] | None = None
         self._measuring = threading.Lock()
 
@@ -279,6 +283,8 @@ class ActivationService:
                 "login_refused": False,
                 "self_signed": plan.self_signed,
                 "tls_trusted": bool(progress.tls and progress.tls.production_ready),
+                "hostname": None if progress.identity is None else progress.identity.hostname,
+                "mail_domain": None if progress.identity is None else progress.identity.mail_domain,
                 "not_measured": sorted(name.value for name in self._options.not_measured),
                 "authorized_by": _authorization(principal),
             }
@@ -559,7 +565,7 @@ class ActivationService:
             and record.get("state") != ActivationState.VERIFIED.value
             and not record.get("login_proven")
             and not in_memory
-            and ready_for_login(_record_checks(record))
+            and ready_for_login(record_checks(record))
         )
 
     def _measure(self, record: dict[str, Any]) -> dict[str, Any]:
@@ -617,6 +623,8 @@ class ActivationService:
         record = self._load()
         if record is None or record.get("state") in (None, ActivationState.NOT_ACTIVATED.value):
             self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
+        if self._snapshots.latest() is not None:
+            self._deny(principal, action, ActivationErrorCode.USE_CHANGE_SET)
         try:
             self._writer.remove_value_files()
         except (StartWriteError, OSError) as error:
@@ -761,7 +769,10 @@ class ActivationService:
             mismatches=tuple(record.get("mismatches", [])),
             unknown=tuple(record.get("unknown", [])),
             message=record.get("reason", ""),
-            checks=_record_checks(record),
+            checks=record_checks(record),
+            hostname=record.get("hostname"),
+            mail_domain=record.get("mail_domain"),
+            tls_trusted=record.get("tls_trusted"),
         )
 
     def _gate(self, principal: Principal, action: str, *, apply: bool) -> None:
@@ -810,12 +821,6 @@ def _login_outcome(evaluation: _Evaluation) -> LoginOutcome:
     if CheckName.AUTH_REJECTED.value in failed:
         return LoginOutcome.REJECTION_FAILED
     return LoginOutcome.LOGIN_ACCEPTED if record["login_proven"] else LoginOutcome.NOT_MEASURED
-
-
-def _record_checks(record: Mapping[str, Any]) -> tuple[Check, ...]:
-    return tuple(
-        Check(CheckName(item["name"]), CheckResult(item["result"]), item["detail"]) for item in record.get("checks", [])
-    )
 
 
 def _probe_interval(window: float, attempt: int) -> float:

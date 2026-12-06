@@ -135,7 +135,7 @@ def observe(service: ActivationService, principal: Principal) -> ActivationProgr
 def confirm(rig: Rig, tls: TlsInput | None = None) -> None:
     rig.onboarding.start(rig.admin)
     rig.onboarding.submit_identity(rig.admin, identity())
-    rig.onboarding.submit_tls(rig.admin, tls or TlsInput(mode=TlsMode.SELF_SIGNED, acknowledge_untrusted=True))
+    rig.onboarding.submit_tls(rig.admin, tls or TlsInput(mode=TlsMode.SELF_SIGNED))
     rig.onboarding.submit_profile(rig.admin)
     record = rig.onboarding._load()  # noqa: SLF001 - the recovery step needs the key ring, which is not under test here
     assert record is not None
@@ -424,8 +424,8 @@ def test_with_an_existing_snapshot_initial_provisioning_is_not_allowed(rig: Rig)
 
 def test_a_start_parameter_change_is_staged_as_a_change_set_and_applies_nothing(rig: Rig) -> None:
     seed_snapshot(rig)
-    view = rig.activation.stage_start_change(rig.admin, {"services.spamassassin.enabled": False})
-    assert [item.logical_key for item in view.items] == ["services.spamassassin.enabled"]
+    view = rig.activation.stage_start_change(rig.admin, {"services.clamav.enabled": True})
+    assert [item.logical_key for item in view.items] == ["services.clamav.enabled"]
     assert view.status == STATUS_STAGED
     assert not values_dir(rig).exists()
     assert audit_results(rig, "onboarding.activation.stage") == ["success"]
@@ -434,7 +434,7 @@ def test_a_start_parameter_change_is_staged_as_a_change_set_and_applies_nothing(
 def test_staging_a_start_change_needs_the_rights(rig: Rig) -> None:
     rig.world.add_user("viewer", Role.READ_ONLY.value)
     with pytest.raises(PermissionDeniedError):
-        rig.activation.stage_start_change(rig.world.login("viewer"), {"services.spamassassin.enabled": False})
+        rig.activation.stage_start_change(rig.world.login("viewer"), {"services.clamav.enabled": True})
 
 
 # --- deployment verification and recovery -------------------------------------------------------------------------
@@ -581,6 +581,17 @@ def test_restoring_removes_the_written_start_values(rig: Rig) -> None:
     assert status.restart_required is True
     assert audit_results(rig, "onboarding.activation.restore") == ["restored"]
     assert status.state is ActivationState.RESTORED
+
+
+def test_after_the_setup_is_completed_the_start_values_are_no_longer_removed(rig: Rig) -> None:
+    confirm(rig)
+    rig.activation.generate(rig.admin)
+    before = {path.name: path.read_text() for path in values_dir(rig).iterdir()}
+    seed_snapshot(rig)
+    with pytest.raises(ActivationError) as caught:
+        rig.activation.restore_previous(rig.admin)
+    assert caught.value.code is ActivationErrorCode.USE_CHANGE_SET
+    assert {path.name: path.read_text() for path in values_dir(rig).iterdir()} == before
 
 
 def test_restoring_needs_the_rights_and_a_generation(rig: Rig) -> None:

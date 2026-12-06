@@ -31,11 +31,9 @@ from app.provisioning.tls import CERT_FILE, KEY_FILE, CertificateError, chain_is
 
 CERTIFICATE = "certificate_pem"
 PRIVATE_KEY = "private_key_pem"
-ACKNOWLEDGE = "acknowledge_untrusted"
 _MAX_CERTIFICATE_CHARS = 65_536
 _MAX_KEY_CHARS = 16_384
 _MIN_RSA_BITS = 2048
-_SELF_SIGNED_ACK = "confirm that a self-signed certificate is for local tests only"
 
 
 class TlsMode(StrEnum):
@@ -59,7 +57,6 @@ class TlsInput(BaseModel):
     mode: TlsMode
     certificate_pem: str = ""
     private_key_pem: SecretStr = SecretStr("")
-    acknowledge_untrusted: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,8 +82,6 @@ def assess_tls(
         return _existing(data, hostname, moment, trust_cafile)
     problems = _unexpected_material(data)
     if data.mode is TlsMode.SELF_SIGNED:
-        if not data.acknowledge_untrusted:
-            problems[ACKNOWLEDGE] = _SELF_SIGNED_ACK
         warning = (
             "A self-signed certificate is not trusted by mail clients or other servers; use it for local tests "
             "and the setup phase only."
@@ -133,8 +128,6 @@ def _existing(data: TlsInput, hostname: str, moment: datetime, trust_cafile: Pat
     if info is not None and info.expires_soon and not info.expired:
         warnings.append(f"The certificate expires on {not_after.date().isoformat()}; renew it soon.")
     if chain[0].issuer == chain[0].subject:
-        if not data.acknowledge_untrusted:
-            problems[ACKNOWLEDGE] = _SELF_SIGNED_ACK
         warnings.append("The certificate is self-signed and not trusted by mail clients or other servers.")
         trust = TrustLevel.LOCAL_TEST_ONLY
     elif problems:

@@ -209,7 +209,9 @@ class BackupService:
         return path
 
     def restore_management_backup(self, artifact: Path, *, gate: Callable[[], None] | None = None) -> RestoreProtocol:
-        """Restore after checksum, compatibility, key and integrity checks; a failure changes nothing.
+        """Restore after checksum, compatibility, key and integrity checks; a failure before the swap changes nothing.
+
+        After the swap, a failed transfer of the security state leaves a partial restore (`restore_incomplete`).
 
         `gate` runs under the connection lock that is held through the safety backup and the swap;
         when it raises, nothing is replaced.

@@ -39,7 +39,7 @@ from app.services.diagnostics import DiagnosticsError
 from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSupportedError
 from app.services.drift import PERMISSION_DECIDE
 from app.services.ports import Actor, PermissionDeniedError
-from app.services.readiness import production_reasons
+from app.services.read_state import ReadState
 from app.services.staging import (
     PERMISSION_APPLY,
     PERMISSION_STAGE,
@@ -51,9 +51,9 @@ from app.services.staging import (
     ChangeSetView,
     StagingError,
 )
+from app.settings.registry import KEY_DOMAIN_EXISTS, template_value
 from app.web.change_text import group_changes
 from app.web.locale_format import local_number, local_time
-from app.web.readiness import readiness_view
 from app.web.text import ERROR_TEXT, audit_action, audit_result, display_text, error_text, version_lock_text
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).resolve().parent.parent / "templates")
@@ -63,7 +63,6 @@ TEMPLATES.env.globals["audit_result"] = audit_result
 TEMPLATES.env.filters["ui_error"] = error_text
 TEMPLATES.env.filters["local_time"] = local_time
 TEMPLATES.env.filters["local_number"] = local_number
-TEMPLATES.env.globals["production_reasons"] = production_reasons
 HOME_URL = BROWSER_HOME_URL
 LOGIN_URL = "/ui/login"
 REQUIRED_CHANGE_URL = "/ui/change-password"
@@ -83,12 +82,13 @@ NAVIGATION: tuple[tuple[str, str, str, str, str, bool], ...] = (
     ("domains", "Management", "Domains", "/ui/domains", "language", False),
     ("mailboxes", "", "Mailboxes", "/ui/mailboxes", "mail", False),
     ("aliases", "", "Aliases", "/ui/aliases", "alt_route", False),
-    ("antispam", "", "Antispam", "/ui/antispam", "shield", False),
+    ("antispam", "", "Anti-Spam", "/ui/antispam", "shield", False),
     ("queue", "", "Mail queue", "/ui/queue", "outbox", False),
     ("logs", "", "Logs", "/ui/logs", "receipt_long", False),
     ("changes", "", "Changes", "/ui/changes", "layers", False),
     ("system", "System", "System", "/ui/system", "monitor_heart", False),
     ("services", "", "Services (Preview)", "/ui/system/services", "dns", True),
+    ("mail-server", "", "Mail server", "/ui/system/mail-server", "tune", True),
     ("administration", "", "Administration", "/ui/administration", "admin_panel_settings", False),
 )
 
@@ -222,7 +222,7 @@ def pending_count(ctx: WebContext) -> int | None:
 def _visible(key: str, access: Access) -> bool:
     if key == "administration":
         return access.users or access.api_keys or access.settings or access.audit
-    if key in {"system", "services"}:
+    if key in {"system", "services", "mail-server"}:
         return access.view
     return True
 
@@ -271,8 +271,19 @@ def _prompt_session(principal: Principal) -> str:
     return hashlib.sha256(b"setup-prompt:" + (principal.session_id or "").encode()).hexdigest()[:16]
 
 
-def page(ctx: WebContext, template: str, *, title: str, active: str, **context: Any) -> HTMLResponse:
-    """A complete page in the layout shell; an HTMX request for the same URL gets the body fragment only."""
+def page(
+    ctx: WebContext,
+    template: str,
+    *,
+    title: str,
+    active: str,
+    partials: dict[str, str] | None = None,
+    **context: Any,
+) -> HTMLResponse:
+    """A complete page in the layout shell; an HTMX request for the same URL gets the body fragment only.
+
+    ``partials`` maps an HTMX target id to a template, so a region swap gets just that region.
+    """
     onboarding = ctx.services.onboarding
     setup_offered = onboarding is not None and onboarding.may_run(ctx.principal)
     values = {
@@ -284,13 +295,13 @@ def page(ctx: WebContext, template: str, *, title: str, active: str, **context: 
         "setup_offered": setup_offered,
         "setup_prompt": setup_offered and active != "setup",
         "setup_prompt_session": _prompt_session(ctx.principal),
-        "body_template": template,
         **context,
+        "body_template": template,
     }
-    if active == "setup":
-        values["readiness"] = readiness_view(ctx)
     if ctx.request.headers.get("HX-Request") and ctx.request.headers.get("HX-Target") == "view-body":
         return render(ctx, template, values)
+    if partials and ctx.request.headers.get("HX-Request") and ctx.request.headers.get("HX-Target") in partials:
+        return render(ctx, partials[ctx.request.headers["HX-Target"]], values)
     return render(ctx, "web/page.html", values)
 
 
@@ -340,7 +351,8 @@ def read_view[T](call: Callable[[], T]) -> tuple[T | None, Problem | None]:
         return None, Problem("unsupported", str(display_text(error.reason)), error.status)
     except DmsUnavailableError as error:
         locked = version_lock_text(error.code, error.detail)
-        return None, Problem("unavailable", locked or error.message or error.code, None)
+        state = ReadState.PENDING.badge_key if error.pending else "unavailable"
+        return None, Problem(state, locked or error.message or error.code, None)
     except PermissionDeniedError:
         return None, Problem("unavailable", _REASON_NO_PERMISSION, None)
 
@@ -402,7 +414,9 @@ def open_items(ctx: WebContext) -> dict[str, ChangeItemView]:
     if not ctx.access.view:
         return {}
     found: dict[str, ChangeItemView] = {}
-    for change_set in ctx.services.staging.list_change_sets(ctx.actor, OPEN_STATUSES):
+    # Conflicting changes are shown on the Changes page; here the viewer's own change wins, else the oldest set.
+    sets = ctx.services.staging.list_change_sets(ctx.actor, OPEN_STATUSES)
+    for change_set in sorted(sets, key=lambda c: (c.creator == ctx.actor.name, -c.id)):
         for item in change_set.items:
             found[item.logical_key] = item
     return found
@@ -431,3 +445,19 @@ def stage_value(ctx: WebContext, key: str, value: object) -> ChangeItemView:
 
 def stage_secret(ctx: WebContext, address: str, password: str) -> ChangeItemView:
     return ctx.services.staging.stage_password(ctx.actor, draft(ctx).id, address, password)
+
+
+def domain_options(ctx: WebContext) -> tuple[list[str], str | None]:
+    """The managed and newly staged domains without those staged for removal, or why none can be read."""
+    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor))
+    if view is None:
+        return [], None if problem is None else problem.reason
+    names = {item.name for item in view.data}
+    for key, item in open_items(ctx).items():
+        name = template_value(KEY_DOMAIN_EXISTS, key)
+        if name is not None:
+            if item.new_value is True:
+                names.add(name)
+            else:
+                names.discard(name)
+    return sorted(names), None

@@ -1,0 +1,190 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "start_settings"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation",
+      "version_unconfirmed"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-running-settings",
+  "parameters": {
+    "additionalProperties": false,
+    "description": "Logical_Keys of start settings.",
+    "properties": {
+      "keys": {
+        "description": "Logical_Keys",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 500,
+        "minItems": 1,
+        "title": "Keys",
+        "type": "array"
+      }
+    },
+    "required": [
+      "keys"
+    ],
+    "title": "StartKeysParams",
+    "type": "object"
+  },
+  "recreate_evidence": [],
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "RunningSettingReading": {
+        "description": "The value a running mail server reports for one start setting.",
+        "properties": {
+          "covers": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "What the observation proves and what it does not",
+            "title": "Covers"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Observed At"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Started At"
+          },
+          "state": {
+            "enum": [
+              "known",
+              "unknown",
+              "not_observable"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Value"
+          }
+        },
+        "required": [
+          "key",
+          "state"
+        ],
+        "title": "RunningSettingReading",
+        "type": "object"
+      }
+    },
+    "items": {
+      "$ref": "#/$defs/RunningSettingReading"
+    },
+    "type": "array"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Read the value the running mail server reports for start settings; a setting without a proven observation is not observable.",
+  "settings": {
+    "mail.mailbox_size_limit": {
+      "covers": null,
+      "observation": "none"
+    },
+    "mail.message_size_limit": {
+      "covers": "The largest single message the SMTP service accepts, as announced in its greeting; not a quota",
+      "observation": "ehlo_size"
+    },
+    "services.clamav.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "services.postgrey.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "spam.greylisting.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "spam.learning.auto.enabled": {
+      "covers": null,
+      "observation": "none"
+    }
+  },
+  "timeout_seconds": 30
+}

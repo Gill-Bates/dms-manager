@@ -17,10 +17,12 @@ function load() {
 	const document = { body, addEventListener() {}, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] };
 	const window = {
 		document,
+		location: { href: "https://manager.example/ui", origin: "https://manager.example" },
+		dmsCsrfToken: () => "test-token",
 		matchMedia: () => ({ matches: false, addEventListener() {} }),
 		dmsToast: { error: (title, text) => toasts.push({ title, text }) },
 	};
-	vm.runInNewContext(SOURCE, { document, window });
+	vm.runInNewContext(SOURCE, { document, window, URL });
 	return { handlers, toasts };
 }
 
@@ -40,6 +42,16 @@ test("a request failure of an unmarked control stays silent", () => {
 	const { handlers, toasts } = load();
 	handlers.get("htmx:sendError")(event(false));
 	assert.equal(toasts.length, 0);
+});
+
+test("HTMX adds the CSRF token only for same-origin request paths", () => {
+	const { handlers } = load();
+	const sameOrigin = { detail: { path: "/ui/settings", headers: {} } };
+	handlers.get("htmx:configRequest")(sameOrigin);
+	assert.equal(sameOrigin.detail.headers["X-CSRF-Token"], "test-token");
+	const crossOrigin = { detail: { path: "https://external.example/collect", headers: {} } };
+	handlers.get("htmx:configRequest")(crossOrigin);
+	assert.equal(crossOrigin.detail.headers["X-CSRF-Token"], undefined);
 });
 function fakeForm() {
 	const attrs = (initial) => {

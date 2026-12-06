@@ -18,13 +18,14 @@ const REPORT = "__dmsReportCsp";
 // Resource and htmx status logs repeat what the response and requestfailed events already record per URL.
 const RESOURCE_LOG = /^(Failed to load resource:|Response Status Error Code \d{3}\b)/;
 
-// The live-update stream stays open for the page's life and the favicon loads in the background;
-// leaving the page aborts both by design.
-const ABORTABLE_PATHS = new Set(["/ui/events", "/static/img/favicon.svg"]);
-// DMS-EX-003: a live-tail fetch that is still in flight when the page navigates is aborted by the browser.
-const NAVIGATION_ABORTABLE_PATHS = new Set(["/ui/logs/tail"]);
+// Firefox reports this exact abort when the live-update stream is closed.
+// DMS-EX-003: a live-tail fetch, the live stream or the favicon that is still in flight when the page navigates is aborted by the browser.
+const NAVIGATION_ABORTABLE_PATHS = new Set(["/ui/logs/tail", "/ui/events", "/static/img/favicon.svg"]);
 // DMS-EX-004: Firefox's own console error for a refused EventSource connection to the live stream.
 export const REFUSED_STREAM_CONSOLE = /^\[JavaScript Error: "Firefox can[’']t establish a connection to the server at https?:\/\/[^\s/"]+\/ui\/events\." \{file: "https?:\/\/[^\s/"]+\/static\/js\/live\.js" line: \d+\}\]$/;
+// DMS-EX-002: engines report a stream that live.js closes on persisted pagehide as a failed request.
+const PAGEHIDE_BINDING = "__dmsPagehide";
+const pagehideListeners = new WeakMap();
 const ABORT_TEXTS = new Set(["net::ERR_ABORTED", "NS_BINDING_ABORTED", "Load request cancelled"]);
 
 function requireUrlPart(urlPart) {
@@ -32,7 +33,7 @@ function requireUrlPart(urlPart) {
 	return urlPart;
 }
 
-function attachPage(page, state, scope) {
+function attachPage(page, state, scope, browserName) {
 	const guard = (handler) => (...args) => {
 		if (scope.closing) return;
 		try {
@@ -43,6 +44,19 @@ function attachPage(page, state, scope) {
 	};
 	const navigation = { count: 0 };
 	const startedAt = new WeakMap();
+	const streamObservedAt = new WeakMap();
+	const pagehideTimes = [];
+	// Only a stream request in flight at the page's persisted pagehide is tolerated; a later request is not released by it.
+	const streams = new Set();
+	const closedByPagehide = new WeakSet();
+	pagehideListeners.set(page, (pagehideTime) => {
+		if (!Number.isFinite(pagehideTime)) return;
+		pagehideTimes.push(pagehideTime);
+		for (const stream of streams) {
+			const observedAt = streamObservedAt.get(stream);
+			if (Number.isFinite(observedAt) && observedAt <= pagehideTime) closedByPagehide.add(stream);
+		}
+	});
 	// Engines differ in whether the abort or the navigation request is reported first, so an abort waits for a navigation that began after its request.
 	const navigated = () => {
 		navigation.count += 1;
@@ -50,7 +64,15 @@ function attachPage(page, state, scope) {
 	};
 	page.on("request", guard((request) => {
 		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigated();
-		else if (request.method() === "GET" && NAVIGATION_ABORTABLE_PATHS.has(new URL(request.url()).pathname)) startedAt.set(request, navigation.count);
+		else {
+			if (request.method() === "GET" && new URL(request.url()).pathname === "/ui/events") {
+				const observedAt = Date.now();
+				streams.add(request);
+				streamObservedAt.set(request, observedAt);
+				if (pagehideTimes.some((pagehideTime) => observedAt <= pagehideTime)) closedByPagehide.add(request);
+			}
+			if (request.method() === "GET" && NAVIGATION_ABORTABLE_PATHS.has(new URL(request.url()).pathname)) startedAt.set(request, navigation.count);
+		}
 	}));
 	page.on("framenavigated", guard((frame) => {
 		if (frame === page.mainFrame()) navigated();
@@ -69,12 +91,21 @@ function attachPage(page, state, scope) {
 		if (status < 400 || state.statuses.some((rule) => rule.status === status && url.includes(rule.urlPart))) return;
 		state.problems.push(`http ${status}: ${response.request().method()} ${url}`);
 	}));
+	page.on("requestfinished", guard((request) => streams.delete(request)));
 	page.on("requestfailed", guard((request) => {
 		const url = request.url();
 		const errorText = request.failure()?.errorText ?? "unknown";
-		// Firefox reports closing the live stream as NS_ERROR_ABORT (DMS-EX-002).
-		if (errorText === "NS_ERROR_ABORT" && new URL(url).pathname === "/ui/events") return;
-		if (ABORT_TEXTS.has(errorText) && ABORTABLE_PATHS.has(new URL(url).pathname)) return;
+		streams.delete(request);
+		const path = new URL(url).pathname;
+		if (browserName === "chromium" && errorText === "net::ERR_ABORTED" && closedByPagehide.has(request)) return;
+		if (
+			browserName === "webkit" &&
+			errorText === "Load request cancelled" &&
+			request.method() === "GET" &&
+			path === "/ui/events" &&
+			closedByPagehide.has(request)
+		) return;
+		if (browserName === "firefox" && errorText === "NS_ERROR_ABORT" && request.method() === "GET" && path === "/ui/events") return;
 		// Only an abort caused by a main-frame navigation is tolerated (DMS-EX-003); every other failure at this path is reported.
 		if (ABORT_TEXTS.has(errorText) && startedAt.has(request)) {
 			if (navigation.count <= startedAt.get(request)) {
@@ -88,7 +119,7 @@ function attachPage(page, state, scope) {
 }
 
 /** Reports CSP violations and page problems of every page of a context to the test's diagnostics. */
-async function instrument(context, diagnostics) {
+async function instrument(context, diagnostics, browserName) {
 	// Playwright captures a temporary screenshot when a context closes; WebKit injects an inline stylesheet for it that the page CSP refuses.
 	const scope = { closing: false };
 	const close = context.close.bind(context);
@@ -105,8 +136,15 @@ async function instrument(context, diagnostics) {
 			window[name](`${event.effectiveDirective} ${event.blockedURI}`);
 		});
 	}, REPORT);
-	context.on("page", (page) => attachPage(page, diagnostics, scope));
-	for (const page of context.pages()) attachPage(page, diagnostics, scope);
+	await context.exposeBinding(PAGEHIDE_BINDING, ({ page }, persisted, pagehideTime) => {
+		if (persisted) pagehideListeners.get(page)?.(pagehideTime);
+	});
+	await context.addInitScript((name) => window.addEventListener("pagehide", (event) => {
+		const pagehideTime = event.timeStamp >= performance.timeOrigin ? event.timeStamp : performance.timeOrigin + event.timeStamp;
+		window.__dmsPagehideHandled = window[name](event.persisted, pagehideTime);
+	}), PAGEHIDE_BINDING);
+	context.on("page", (page) => attachPage(page, diagnostics, scope, browserName));
+	for (const page of context.pages()) attachPage(page, diagnostics, scope, browserName);
 }
 export const test = base.extend({
 	// A spec that changes server state declares `test.use({ pristine: true })`: every test then starts from the baseline of the server.
@@ -149,17 +187,17 @@ export const test = base.extend({
 			},
 		});
 	},
-	context: async ({ context, diagnostics }, use) => {
-		await instrument(context, diagnostics);
+	context: async ({ context, diagnostics, browserName }, use) => {
+		await instrument(context, diagnostics, browserName);
 		await use(context);
 	},
 	// The one way to create an extra context: it carries the same diagnostics as `context`, the test's server and its stored session.
-	newContext: async ({ browser, baseURL, storageState, diagnostics }, use) => {
+	newContext: async ({ browser, browserName, baseURL, storageState, diagnostics }, use) => {
 		const created = [];
 		await use(async (options = {}) => {
 			const context = await browser.newContext({ baseURL, storageState, ...options });
 			created.push(context);
-			await instrument(context, diagnostics);
+			await instrument(context, diagnostics, browserName);
 			return context;
 		});
 		await Promise.all(created.map((context) => context.close()));

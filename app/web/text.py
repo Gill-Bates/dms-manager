@@ -46,7 +46,7 @@ DISPLAY_TEXT = {
     "removed": "Removed",
     "changed": "Changed",
     "awaiting_external_apply": "Awaiting external apply",
-    "unverified": "Not verified",
+    "unverified": "Unknown",
     "verified": "Verified",
     "not_feasible": "Not feasible",
     "unsupported": "Not supported",
@@ -54,22 +54,22 @@ DISPLAY_TEXT = {
     "correct": "Correct",
     "mismatch": "Mismatch",
     "missing": "Missing",
-    "timeout": "Timed out",
-    "not_observable": "Not observable",
-    "open": "Not validated",
+    "timeout": "Unknown",
+    "not_observable": "Unknown",
+    "open": "Unknown",
     "valid": "Valid",
     "invalid": "Invalid",
 }
 
 _VERSION_LOCK_PREFIX = "The mail server configuration is not read because "
-_VERSION_LOCK_RECHECK = " The version is checked again automatically; reload the page in a minute."
+_VERSION_LOCK_RECHECK = " The version is checked again automatically and this page updates once it is confirmed."
 _VERSION_LOCK_SYSTEM = " Check the mail server status on the System page."
 _VERSION_LOCK_NEUTRAL = "the mail server version is not confirmed." + _VERSION_LOCK_SYSTEM
 VERSION_UNCONFIRMED = "version_unconfirmed"
 # Keys are the LockState values of app/adapters/version_declaration.py.
 VERSION_LOCK_TEXT = {
-    "checking": "the mail server version is still being checked." + _VERSION_LOCK_RECHECK,
-    "unreachable": "the mail server could not be reached to confirm its version."
+    "checking": "the first check of the mail server version is running." + _VERSION_LOCK_RECHECK,
+    "unreachable": "the mail server is starting or not reachable, so its version cannot be confirmed."
     + _VERSION_LOCK_SYSTEM
     + _VERSION_LOCK_RECHECK,
     "check_failed": "the version check of the mail server failed unexpectedly." + _VERSION_LOCK_RECHECK,
@@ -96,6 +96,10 @@ ERROR_TEXT = {
         "The current mailboxes and aliases could not be read from the mail server, so nothing was staged. "
         "Check that the mail server is running on the System page, then try again."
     ),
+    "reset_not_supported": "This setting has no stored value to reset.",
+    "reset_not_editable": "A reset has no value to edit. Remove it and stage a value instead.",
+    "profile_fixed_setting": "This setting is fixed by the setup and cannot be reset.",
+    "unchanged": "This setting already uses the DMS default.",
     "sensitive_setting": "This setting holds a secret and cannot be staged here. Use its dedicated form instead.",
     "operation_not_stageable": "This change cannot be staged directly. Use the form for the object instead.",
     "unknown_operation": "This operation is not supported. Reload the page and try again.",
@@ -105,12 +109,18 @@ ERROR_TEXT = {
     "invalid_value": "The setting value is invalid.",
     "invalid_address": "Enter a valid mail address.",
     "domain_not_managed": "The address belongs to a domain that is not managed.",
-    "domain_has_dependents": "Remove the domain's mailboxes and aliases first.",
+    "domain_has_dependents": (
+        "A domain can only be removed together with all of its mailboxes and aliases in the same change set."
+    ),
     "duplicate_address": "The address already exists.",
     "mailbox_not_found": "Create the mailbox before changing its attributes.",
     "alias_not_found": "The alias does not exist.",
     "alias_loop": "The alias would create a forwarding loop.",
     "regex_invalid": "The alias pattern is not a valid supported regular expression.",
+    "unresolved_conflicts": (
+        "These changes conflict with another change set or an outdated configuration, so they cannot be reviewed or "
+        "applied yet. Resolve the conflicts shown on the Changes page first."
+    ),
     "status_conflict": "The change set cannot be edited in its current state.",
     "change_set_not_found": "The change set does not exist.",
     "item_not_found": "The staged change does not exist in this change set.",
@@ -152,24 +162,24 @@ AUDIT_ACTION_TEXT = {
     "login": "Sign in",
     "theme.preference.update": "Theme preference updated",
     "changeset.stage": "Stage change",
+    "changeset.stage_domain_removal": "Stage domain removal",
 }
 
 # Keys are `ui.status_badge` statuses chosen for their tone; refusals never use a success tone.
 _AUDIT_RESULT_BADGE = {
-    "success": ("success", "Success"),
-    "failed": ("failed", "Failed"),
-    "rejected": ("deviating", "Rejected"),
-    "denied": ("failed", "Denied"),
-    "locked": ("failed", "Locked"),
-    "started": ("pending", "Started"),
-    "pending": ("pending", "Pending"),
+    "success": "success",
+    "failed": "failed",
+    "rejected": "rejected",
+    "denied": "denied",
+    "locked": "locked",
+    "started": "started",
+    "pending": "pending",
 }
 
 
 @dataclass(frozen=True, slots=True)
 class AuditResult:
     status: str
-    label: str
     reason: str
     explanation: str | None
 
@@ -180,10 +190,10 @@ def audit_action(code: object) -> str | None:
 
 
 def audit_result(value: object) -> AuditResult:
-    """Badge status, label and known reason explanation for a stored `result` such as `rejected: <code>`."""
+    """Badge status key and known reason explanation for a stored `result` such as `rejected: <code>`."""
     raw = "" if value is None else str(value)
     outcome, _, reason = raw.partition(": ")
     badge = _AUDIT_RESULT_BADGE.get(outcome)
     if badge is None:
-        return AuditResult("unknown", raw or "Unknown", "", None)
-    return AuditResult(badge[0], badge[1], reason, ERROR_TEXT.get(reason) if reason else None)
+        return AuditResult("unknown", raw, None)
+    return AuditResult(badge, reason, ERROR_TEXT.get(reason) if reason else None)

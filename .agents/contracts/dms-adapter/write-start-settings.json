@@ -1,0 +1,195 @@
+{
+  "apply_class": "mail_server_recreate",
+  "capabilities": [
+    "start_settings"
+  ],
+  "classification": "configuration",
+  "compensating_actions": [
+    {
+      "condition": "a write failed after it changed at least one stored value",
+      "operation": "restore-start-settings",
+      "safe": true
+    }
+  ],
+  "errors": {
+    "functional": [
+      "setting_not_managed",
+      "invalid_value",
+      "external_change",
+      "unsafe_target"
+    ],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation",
+      "version_unconfirmed"
+    ]
+  },
+  "idempotent": false,
+  "min_dms_version": "17",
+  "name": "write-start-settings",
+  "parameters": {
+    "$defs": {
+      "ResetMarker": {
+        "additionalProperties": false,
+        "description": "A start setting value of ``{\"reset\": true}``: remove the value so the mail server applies its own default.",
+        "properties": {
+          "reset": {
+            "const": true,
+            "title": "Reset",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reset"
+        ],
+        "title": "ResetMarker",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "expected_before": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": "Logical_Key to the stored text the Apply observed before; null for a missing value",
+        "title": "Expected Before",
+        "type": "object"
+      },
+      "order": {
+        "description": "Logical_Keys in write order",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 50,
+        "minItems": 1,
+        "title": "Order",
+        "type": "array"
+      },
+      "settings": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/ResetMarker"
+            }
+          ]
+        },
+        "description": "Logical_Key to target value or reset",
+        "maxProperties": 50,
+        "minProperties": 1,
+        "title": "Settings",
+        "type": "object"
+      }
+    },
+    "required": [
+      "settings",
+      "expected_before",
+      "order"
+    ],
+    "title": "WriteStartSettingsParams",
+    "type": "object"
+  },
+  "required_role": "administrator",
+  "result": {
+    "$defs": {
+      "StartWriteState": {
+        "description": "State of the start values after ``write-start-settings``, read back from the volume.",
+        "enum": [
+          "applied",
+          "unchanged",
+          "rolled_back",
+          "residual",
+          "unclear"
+        ],
+        "title": "StartWriteState",
+        "type": "string"
+      }
+    },
+    "description": "Keys by what happened to their stored value; a failed write carries it as the typed state of the failure.",
+    "properties": {
+      "removed": {
+        "description": "a stored value was removed (reset)",
+        "items": {
+          "type": "string"
+        },
+        "title": "Removed",
+        "type": "array"
+      },
+      "residual": {
+        "description": "still hold the change of this run",
+        "items": {
+          "type": "string"
+        },
+        "title": "Residual",
+        "type": "array"
+      },
+      "rolled_back": {
+        "description": "written, then confirmed back at the old state",
+        "items": {
+          "type": "string"
+        },
+        "title": "Rolled Back",
+        "type": "array"
+      },
+      "state": {
+        "$ref": "#/$defs/StartWriteState"
+      },
+      "unclear": {
+        "description": "neither the old nor the new state was found",
+        "items": {
+          "type": "string"
+        },
+        "title": "Unclear",
+        "type": "array"
+      },
+      "written": {
+        "description": "a value was stored",
+        "items": {
+          "type": "string"
+        },
+        "title": "Written",
+        "type": "array"
+      }
+    },
+    "required": [
+      "state"
+    ],
+    "title": "StartWriteResult",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution",
+    "runs only on behalf of the Apply_Engine inside a confirmed apply",
+    "secrets and target hashes never appear in results, errors or logs",
+    "changes only the managed start settings of the Settings_Registry",
+    "values are validated against the registry and the shell-safe character set before any write"
+  ],
+  "semantics": "Store or remove the value files of start settings in the given order, compared with the state observed before. A failed write restores the files it changed where their state proves them to be its own and reports the state read back.",
+  "timeout_seconds": 30
+}

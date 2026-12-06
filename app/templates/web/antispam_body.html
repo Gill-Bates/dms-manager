@@ -1,32 +1,40 @@
 {% import "components/ui.html" as ui %}
-{% macro setting_card(ui, setting, access, rspamd_state) %}
+{% macro setting_tile(ui, setting, access) %}
 {% set setting_id = setting.key|replace(".", "-") %}
 <section class="panel" aria-labelledby="{{ setting_id }}-title">
-  <h2 id="{{ setting_id }}-title">{{ setting.label|e }}</h2>
+  <h2 id="{{ setting_id }}-title">{{ setting.label|e }}{% if setting.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</h2>
   <p class="text-muted">{{ setting.hint|e }}</p>
   {% set availability = setting.availability %}
-  {% set blocked = availability is not none and availability.status.value == "unsupported" %}
+  {% set blocked = setting.blocked %}
   {% if blocked %}
-  <p id="{{ setting_id }}-availability">{{ ui.status_badge("unsupported", "Cannot be changed") }}
+  <p id="{{ setting_id }}-availability">{{ ui.status_badge("unsupported") }}
     {{ availability.reason|e }}</p>
   {% endif %}
-  <p>Last approved: {{ ("Yes" if setting.approved else "No") if setting.approved is not none else "Default" }}
-    {% if setting.staged is not none %}· {{ ui.status_badge("pending", "staged: " ~ ("Yes" if setting.staged else "No")) }}{% endif %}</p>
-  {% if access.stage and rspamd_state != "inactive" %}
-  <form class="form-panel" hx-post="/ui/antispam/settings" hx-target="#view-body" hx-swap="outerHTML" aria-label="{{ setting.label|e }} stage">
-    <input type="hidden" name="key" value="{{ setting.key|e }}">
-    {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
-    {{ ui.binary_switch("New value for " ~ setting.label, "value", checked=(selected_value == true), id_prefix=setting_id, disabled=blocked) }}
-    <div class="button-row">{{ ui.stage_button(kind="default", disabled=blocked, aria_describedby=(setting_id ~ "-availability") if blocked else none) }}</div>
-  </form>
+  {% if setting.problem and not setting.editable %}
+  <p>{{ ui.status_badge(setting.problem.state) }} {{ setting.problem.reason|e }}</p>
+  {% endif %}
+  {% if access.stage and setting.editable %}
+  {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
+  {{ ui.binary_switch(setting.switch_label or ("Enable " ~ setting.label), setting.key, checked=(selected_value == true), field_id=setting_id ~ "-value", disabled=blocked) }}
   {% endif %}
 </section>
 {% endmacro %}
+{#- One form and one Stage changes button per area; a disabled button points at the first blocked tile. -#}
+{% macro setting_area(ui, area, label, tiles, access) %}
+{% set stageable = access.stage and tiles|selectattr("editable")|list|length > 0 %}
+{% set open_tiles = tiles|selectattr("editable")|rejectattr("blocked")|list %}
+{% set blocked_tile = tiles|selectattr("editable")|selectattr("blocked")|first %}
+{% call ui.settings_area_form("/ui/antispam/" ~ area, label, "antispam-" ~ area ~ "-form", stageable=stageable, disabled=(open_tiles|length == 0), describedby=((blocked_tile.key|replace(".", "-") ~ "-availability") if blocked_tile and open_tiles|length == 0 else none)) %}
+  {% for setting in tiles %}
+    {{ setting_tile(ui, setting, access) }}
+  {% endfor %}
+{% endcall %}
+{% endmacro %}
 <div id="view-body" class="view-body">
-  {{ ui.page_heading("Antispam", "Rspamd statistics, settings, training and filter rules.") }}
+  {{ ui.page_heading("Anti-Spam", "Rspamd statistics, filtering and training.") }}
   {% if rspamd_state == "inactive" %}
   <section class="panel unsupported-panel" aria-labelledby="rspamd-off-title">
-    <h2 id="rspamd-off-title">Antispam {{ ui.status_badge("unavailable", "Unavailable") }}</h2>
+    <h2 id="rspamd-off-title">Anti-Spam {{ ui.status_badge("unavailable") }}</h2>
     <p><strong>unavailable: Rspamd is disabled</strong></p>
     <p>Rspamd is disabled in the DMS container. Enable it before using statistics, settings or training.</p>
   </section>
@@ -34,44 +42,39 @@
 
   {% set antispam_tabs = [("antispam-filtering", "Filtering", "filter_alt"), ("antispam-learning", "Learning", "school")] %}
   {% if rspamd_state != "inactive" %}
-  {% set antispam_tabs = [("antispam-statistics", "Statistics", "query_stats")] + antispam_tabs %}
+  {% set antispam_tabs = [("antispam-statistics", "Statistics", "query_stats")] + antispam_tabs + [("antispam-rules", "Rules", "rule")] %}
   {% endif %}
-  {{ ui.tabs("antispam-tabs", "Antispam topics", antispam_tabs) }}
+  {{ ui.tabs("antispam-tabs", "Anti-Spam topics", antispam_tabs) }}
   <div class="tab-content ui-tab-content">
   {% if rspamd_state != "inactive" %}
   {% call ui.tab_panel("antispam-statistics", active=True) %}
   <section class="panel" aria-labelledby="stats-title">
     <h2 id="stats-title">Rspamd statistics</h2>
-    {% if rspamd_state == "unknown" %}<p>{{ ui.status_badge("unknown", "Service status unknown") }}</p>{% endif %}
-    {% if stats_problem %}
-      {{ ui.problem_panel("Statistics", stats_problem) }}
-    {% elif statistics %}
-      {% call ui.grid(["Metric", "Value"], "Spam filter statistics") %}
-        <tr><th scope="row">Scanned messages</th><td>{{ (statistics.data.scanned if statistics.data.scanned is not none else "Unknown")|e }}</td></tr>
-        {% for action, count in statistics.data.actions.items() %}<tr><th scope="row">Action {{ action|e }}</th><td>{{ count|e }}</td></tr>{% endfor %}
-      {% endcall %}
-    {% endif %}
+    {% if rspamd_state == "unknown" %}<p>Service status: {% if rspamd_pending %}{{ ui.pending_slot() }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</p>{% endif %}
+    <div class="tile-chart" data-chart data-chart-url="/api/v1/metrics/timeseries" data-chart-range="{{ history_range }}" data-chart-tile="antispam-statistics" data-chart-metrics="spam.scanned,spam.action.reject,spam.action.soft_reject,spam.action.rewrite_subject,spam.action.add_header,spam.action.greylist,spam.action.no_action" data-chart-labels="Scanned messages,Action reject,Action soft reject,Action rewrite subject,Action add header,Action greylist,Action no action">
+      {% set span = "per hour, last 30 days" if history_range == "30d" else "per 5 minutes, last 24 hours" %}
+      <p class="tile-caption">Messages {{ span }}.{% if history_range != "30d" %} The 30-day history is kept only while a mail server is connected.{% endif %}</p>
+      <div class="tile-chart-frame"><canvas id="chart-antispam-statistics" role="img" aria-label="Rspamd statistics: scanned messages and actions {{ span }}"></canvas></div>
+    </div>
   </section>
   {% endcall %}
   {% endif %}
 
   {% call ui.tab_panel("antispam-filtering", active=(rspamd_state == "inactive")) %}
-  {% for setting in settings if setting.key == "spam.greylisting.enabled" %}
-    {{ setting_card(ui, setting, access, rspamd_state) }}
-  {% endfor %}
-  {% if rspamd_state != "inactive" %}
-    {{ ui.unsupported("Allow lists, block lists and scores", "Not supported by the current DMS Manager adapter.", "unsupported") }}
-    {% if filter_problem %}{{ ui.unsupported("Filter rules", filter_problem.reason, filter_problem.state) }}{% endif %}
-  {% endif %}
+  {{ setting_area(ui, "filtering", "Filtering settings", areas.filtering, access) }}
   {% endcall %}
 
   {% call ui.tab_panel("antispam-learning") %}
-  {% for setting in settings if setting.key == "spam.learning.auto.enabled" %}
-    {{ setting_card(ui, setting, access, rspamd_state) }}
-  {% endfor %}
+  {{ setting_area(ui, "learning", "Learning settings", areas.learning, access) }}
   {% if rspamd_state != "inactive" %}
     <p class="text-muted">Manual Bayes training is not available in DMS Manager.</p>
   {% endif %}
   {% endcall %}
+  {% if rspamd_state != "inactive" %}
+  {% call ui.tab_panel("antispam-rules") %}
+    {{ ui.unsupported("Allow lists, block lists and scores", "Not supported by the current DMS Manager adapter.", "unsupported") }}
+    {% if filter_problem %}{{ ui.unsupported("Filter rules", filter_problem.reason, filter_problem.state) }}{% endif %}
+  {% endcall %}
+  {% endif %}
   </div>
 </div>

@@ -168,15 +168,27 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 		}
 		return { left, top, right, bottom };
 	}
-	const boxes = controls.map((element) => ({ element, box: visibleBox(element) })).filter(({ box }) => box.right > box.left && box.bottom > box.top);
+	// An inline control that wraps over several lines (a link in a sentence) is drawn in one box per line; its union box would overlap its neighbours.
+	function fragmentsOf(element, box) {
+		if (styleOf(element).display !== "inline") return [box];
+		const lines = [...element.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+		if (lines.length < 2) return [box];
+		return lines.map((rect) => ({ left: Math.max(rect.left, box.left), top: Math.max(rect.top, box.top), right: Math.min(rect.right, box.right), bottom: Math.min(rect.bottom, box.bottom) }));
+	}
+	const boxes = controls.map((element) => ({ element, box: visibleBox(element) })).filter(({ box }) => box.right > box.left && box.bottom > box.top)
+		.map((entry) => ({ ...entry, fragments: fragmentsOf(entry.element, entry.box) }));
 	for (let first = 0; first < boxes.length; first += 1) {
 		for (let second = first + 1; second < boxes.length; second += 1) {
 			const a = boxes[first];
 			const b = boxes[second];
 			if (a.element.contains(b.element) || b.element.contains(a.element)) continue;
-			const width = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
-			const height = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
-			if (width > overlapMin && height > overlapMin) note("controls-overlap", a.element, `overlaps ${describe(b.element)} by ${Math.round(width)} x ${Math.round(height)} px`);
+			for (const left of a.fragments) {
+				for (const right of b.fragments) {
+					const width = Math.min(left.right, right.right) - Math.max(left.left, right.left);
+					const height = Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top);
+					if (width > overlapMin && height > overlapMin) note("controls-overlap", a.element, `overlaps ${describe(b.element)} by ${Math.round(width)} x ${Math.round(height)} px`);
+				}
+			}
 		}
 	}
 	for (const element of controls) {

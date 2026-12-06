@@ -1,15 +1,36 @@
 {% import "components/ui.html" as ui %}
+{% import "components/pending_refresh.html" as refresh %}
+{% set access_labels = {"changeable": "Changeable", "fixed": "Fixed", "unsupported": "Not supported"} %}
+{% set adoption_labels = {"recreate_pending": "Recreate pending", "applied_unverified": "Applied, not verified", "effective": "Effective"} %}
 <div id="view-body" class="view-body">
-  {% call ui.page_heading("System → Services", "Service profile for the DMS container.") %}{{ ui.status_badge("concept-preview") }}{% endcall %}
-  <p class="text-muted">Preview: this view is not connected to a real DMS container. It cannot start, stop or toggle services. Service-profile changes require change sets and remain unverified until the gate passes.</p>
-  {% call ui.grid(["Service", "Description", "Default", "State"], "Service profile") %}
-    {% for item in definitions %}
+  {{ ui.page_heading("System → Services", "Service switches of the mail server.") }}
+  <p class="text-muted">Written is the value in the start files, Running the check of the service in the running container. A changed value takes effect when the mail server is recreated; Unknown means the state could not be read.</p>
+  {% if profile_problem %}
+  {{ ui.problem_panel("Service switches", profile_problem) }}
+  {% elif not entries %}
+  <div class="empty-state">No service switches can be shown for your role.</div>
+  {% else %}
+  <div id="services-running"{% if services_pending %} {{ refresh.attrs("/ui/system/services", services_attempt) }} hx-select="#services-running"{% endif %}>
+  {% call ui.grid(["Service", "Description", "Default", "Written", "Running", "Access"], "Service switches") %}
+    {% for item in entries %}
     <tr>
-      <th scope="row">{{ item.name|e }}</th>
-      <td>{{ item.description|e }}</td>
-      <td>{{ "Enabled" if item.default else "Disabled" }}</td>
-      <td>{{ ui.service_state(service_states.get(item.name)) }}</td>
+      <th scope="row" class="u-nowrap">{{ item.name|e }}{% if item.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}{% if item.conflicting %}<br><small><a href="/ui/changes">{{ conflict_label|e }}: open changes disagree</a></small>{% endif %}</th>
+      <td class="u-keep-words">{{ item.description|e }}</td>
+      <td class="u-nowrap">{{ ui.status_badge("enabled" if item.default else "disabled") }}</td>
+      <td class="u-keep-words">
+        {% if item.written.state.value == "known" %}{{ ui.status_badge("enabled" if item.written.value else "disabled") }}
+        {% elif item.written.state.value == "not_set" %}{{ ui.tag("Not set") }}<br><small class="text-muted">The default applies.</small>{% else %}{{ ui.status_badge("unknown") }}{% endif %}
+        {% if item.adoption %}<br><small class="text-muted">{{ adoption_labels.get(item.adoption.value, "")|e }}</small>{% endif %}
+      </td>
+      <td class="u-nowrap">{{ ui.service_state(service_states.get(item.name), item.name in services_pending) }}</td>
+      <td class="u-keep-words">
+        {% if item.access.value == "fixed" and not item.reason %}Fixed by the setup{% else %}{{ access_labels.get(item.access.value, "")|e }}{% endif %}
+        {% if item.access.value == "changeable" and access.stage %}<p><a href="/ui/antispam">Change on Anti-Spam</a></p>{% endif %}
+        {% if item.reason %}<br><small class="text-muted">{{ item.reason|e }}</small>{% endif %}
+      </td>
     </tr>
     {% endfor %}
   {% endcall %}
+  </div>
+  {% endif %}
 </div>

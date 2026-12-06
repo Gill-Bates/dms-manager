@@ -55,8 +55,8 @@
 /* Activation progress: the server measures each check; the page only shows the contract. */
 .activation-heading { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 
-/* Spinner: decorative progress ring; the heading names the state. */
-.activation-spinner {
+/* Spinner: decorative ring on the running check; its state label names the state. */
+.activation-spinner:not([hidden]) {
   display: inline-block;
   flex: none;
   width: var(--space-5);
@@ -92,6 +92,8 @@
   color: var(--color-neutral-fg);
 }
 .activation-marker .material-icons { font-size: var(--font-size-section-title); }
+.activation-item[data-running] [data-item-icon] { display: none; }
+.activation-current:not([hidden]) { margin: 0; font-weight: var(--font-weight-semibold); }
 .activation-item-text { display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
 .activation-item-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); font-weight: var(--font-weight-semibold); }
 .activation-item-detail:not([hidden]) { font-size: var(--font-size-meta); }
@@ -104,9 +106,6 @@
 .activation-item[data-state="failed"] { color: var(--color-text); }
 .activation-item[data-state="failed"] .activation-marker { color: var(--color-danger-fg); }
 .activation-error:not([hidden]) { display: grid; gap: var(--space-2); overflow-wrap: anywhere; }
-.activation-footer { margin: 0; }
-.activation-states { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-4); margin: 0; }
-.activation-states dd { margin: 0; overflow-wrap: anywhere; }
 .activation-done:not([hidden]) { display: grid; gap: var(--space-3); }
 .wizard textarea { font-family: var(--font-mono); max-width: 100%; }
 
@@ -124,7 +123,7 @@
   .wizard-step:not([data-state="current"]) .wizard-step-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .wizard-step[data-state="current"] { flex: 1 1 12rem; }
   .wizard-actions .ui-button { flex: 1 1 8rem; }
-  .wizard-overview, .activation-states { grid-template-columns: minmax(0, 1fr); }
+  .wizard-overview { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (forced-colors: active) {

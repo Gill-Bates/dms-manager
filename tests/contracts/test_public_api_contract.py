@@ -113,3 +113,13 @@ def test_the_openapi_export_is_reproducible() -> None:
     first = contract_export.dumps(contract_export.openapi_document())
 
     assert first == contract_export.dumps(contract_export.openapi_document())
+
+
+def test_the_openapi_document_lists_the_mail_server_routes_and_the_recreate_apply_classes() -> None:
+    document = contract_export.openapi_document()
+    schemas = document["components"]["schemas"]
+
+    assert {"/api/v1/mail-server/settings", "/api/v1/mail-server/adoption"} <= set(document["paths"])
+    assert "post" in document["paths"]["/api/v1/mail-server/adoption/report-recreated"]
+    assert {"mail_server_recreate", "mail_server_restart"} <= set(schemas["ApplyClass"]["enum"])
+    assert {"value", "reset_to_default"} <= set(schemas["StageChange"]["properties"])

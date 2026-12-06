@@ -30,7 +30,15 @@ TIMEOUT = 5.0
 SHORT_DEADLINE = 0.6
 SLACK = 2.0
 TWO_CONNECTIONS = 2
+RESOLUTION_DEADLINE = 0.05
+RESOLUTION_SLACK = 0.5
+QUEUE_OVERFLOW_SLACK = 0.1
 _BLACK_HOLE = ("2001:db8::1", 1, 0, 0)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_log_state() -> None:
+    net_connect.flaky_log.clear()
 
 
 class _Unanswered:
@@ -168,6 +176,59 @@ def test_only_dead_addresses_end_at_the_overall_deadline(
     assert len(black_holed_ipv6) == len(resolve())
 
 
+def test_name_resolution_is_included_in_the_connection_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolving = threading.Event()
+    release = threading.Event()
+    original = socket.getaddrinfo
+
+    def slow_resolution(*args: object) -> list[tuple]:
+        resolving.set()
+        release.wait(2)
+        return original(*args)
+
+    monkeypatch.setattr(net_connect, "_getaddrinfo", slow_resolution)
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            net_connect.create_connection(("127.0.0.1", 1), timeout=RESOLUTION_DEADLINE)
+        assert resolving.wait(1)
+        assert time.monotonic() - started < RESOLUTION_SLACK
+        assert net_connect.close_resolver(timeout=0.01) is False
+    finally:
+        release.set()
+        assert net_connect.close_resolver(timeout=1)
+
+
+def test_a_hung_resolution_uses_one_worker_and_a_bounded_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolving = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def slow_resolution(host: str, port: int, *_args: object) -> list[tuple]:
+        calls.append(host)
+        if host == "host-0":
+            resolving.set()
+            release.wait(2)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    monkeypatch.setattr(net_connect, "_getaddrinfo", slow_resolution)
+    try:
+        with pytest.raises(TimeoutError):
+            net_connect.create_connection(("host-0", 1), timeout=0.02)
+        assert resolving.wait(1)
+        for index in range(1, net_connect.RESOLUTION_QUEUE_SIZE + 1):
+            with pytest.raises(TimeoutError):
+                net_connect.create_connection((f"host-{index}", 1), timeout=0.001)
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="queue is full"):
+            net_connect.create_connection(("overflow", 1), timeout=1)
+        assert time.monotonic() - started < QUEUE_OVERFLOW_SLACK
+        assert calls == ["host-0"]
+    finally:
+        release.set()
+        assert net_connect.close_resolver(timeout=1)
+
+
 def test_a_refusal_leaves_a_pending_attempt_running_until_the_deadline(
     black_holed_ipv6: list[_Unanswered],
 ) -> None:
@@ -243,3 +304,53 @@ def test_the_quota_reader_skips_a_black_holed_address(black_holed_ipv6: list[_Un
     assert connected.is_set()
     assert elapsed < TIMEOUT / 4
     assert len(black_holed_ipv6) == 1
+
+
+def test_the_probe_and_the_connect_log_their_steps_without_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with _serve(_Imap) as imap_port, _serve(_Greeting) as smtp_port:
+        monkeypatch.setattr(version_declaration, "IMAP_PORT", imap_port)
+        monkeypatch.setattr(version_declaration, "SMTP_PORT", smtp_port)
+        with caplog.at_level("DEBUG", logger="app.adapters"):
+            NetworkBehaviourProbe("localhost", timeout=TIMEOUT)()
+    text = caplog.text
+    assert "version probe start protocol=imap host=localhost" in text
+    assert "net_connect resolved host=localhost" in text
+    assert "net_connect connected host=localhost" in text
+    assert "version probe ok protocol=smtp" in text
+    assert "connect_ms=" in text
+    assert "WARNING" not in text
+
+
+def test_a_refused_connect_is_debug_first_and_one_warning_on_the_third_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    port = _closed_port()
+    with caplog.at_level("DEBUG", logger="app.adapters.net_connect"):
+        for _ in range(3):
+            with pytest.raises(ConnectionRefusedError):
+                net_connect.create_connection(("127.0.0.1", port), TIMEOUT)
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "net_connect failed host=127.0.0.1" in warnings[0]
+    assert "repeated=3" in warnings[0]
+
+
+def test_end_conversation_sends_the_goodbye_and_survives_a_silent_peer() -> None:
+    client, server = socket.socketpair()
+    with client, server:
+        server.sendall(b"221 bye\r\n")
+        net_connect.end_conversation(client, b"QUIT\r\n", wait=0.2)
+        assert server.recv(16) == b"QUIT\r\n"
+        net_connect.end_conversation(client, b"QUIT\r\n", wait=0.05)
+
+
+def test_race_opens_no_socket_once_the_clock_passed_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[tuple] = []
+    monkeypatch.setattr(net_connect.time, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(net_connect, "_start", lambda info, *_args: started.append(info))
+    trace = net_connect._Trace("host", 1, 0.0)  # noqa: SLF001
+    with pytest.raises(TimeoutError):
+        net_connect._race([("a",), ("b",)], 1.0, None, trace)  # noqa: SLF001
+    assert started == []

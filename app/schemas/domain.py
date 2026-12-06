@@ -16,7 +16,7 @@ import re
 from enum import StrEnum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 
 from app.schemas.regex import check_alias_pattern
 
@@ -160,6 +160,23 @@ class DkimState(StrEnum):
     UNKNOWN = "unknown"
 
 
+class ValueSource(StrEnum):
+    """Where the value of a Start_Setting comes from, derived from its value file."""
+
+    NEVER_SET = "never_set"
+    EXPLICIT_DEFAULT = "explicit_default"
+    USER_OVERRIDE = "user_override"
+    PROFILE_FIXED = "profile_fixed"
+
+
+class Adoption(StrEnum):
+    """How far a written Start_Setting is adopted by the running mail server."""
+
+    RECREATE_PENDING = "recreate_pending"
+    APPLIED_UNVERIFIED = "applied_unverified"
+    EFFECTIVE = "effective"
+
+
 class DkimStatus(CanonicalModelBase):
     """DKIM state of a domain; only the public fingerprint is part of the model, never private key material."""
 
@@ -170,6 +187,7 @@ class DkimStatus(CanonicalModelBase):
 
 
 MODELS: tuple[type[CanonicalModelBase], ...] = (SettingValue, Domain, Quota, Mailbox, Alias, DkimStatus)
+ENUMS: tuple[type[StrEnum], ...] = (ValueSource, Adoption)
 
 
 def export_canonical_model() -> dict[str, Any]:
@@ -181,5 +199,8 @@ def export_canonical_model() -> dict[str, Any]:
             "Version-independent business objects. Setting values are addressed by Logical_Keys; "
             "values that cannot be observed are Unknown."
         ),
-        "models": {model.__name__: model.model_json_schema() for model in MODELS},
+        "models": {
+            **{model.__name__: model.model_json_schema() for model in MODELS},
+            **{enum.__name__: TypeAdapter(enum).json_schema() for enum in ENUMS},
+        },
     }

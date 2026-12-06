@@ -8,7 +8,10 @@
 
 from __future__ import annotations
 
+import importlib
 import json
+import logging
+import pkgutil
 import re
 from datetime import UTC, datetime, timedelta, timezone
 from http import HTTPStatus
@@ -17,6 +20,8 @@ from urllib.parse import urlencode
 
 import pytest
 from fastapi.testclient import TestClient
+from gillbates_geoip import GeoIPConfig, GeoIPUnavailableError, LogSink
+from gillbates_geoip import GeoIPDatabases as PinnedGeoIPDatabases
 
 from app import __version__
 from app.adapters.base import Availability
@@ -32,6 +37,7 @@ from app.services.dms_views import DmsUnavailableError
 from app.services.ip_enrichment import MAX_LOOKUP_IPS, IpEnrichment
 from app.services.mail_objects import PasswordPolicy
 from app.services.theme_preference import ThemeChoice
+from app.web import views as web_views
 from app.web.locale_format import local_number, local_time
 from tests.api.support import FORM, LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
 
@@ -65,6 +71,9 @@ def world() -> ApiWorld:
 
 PAGE_ACCEPT = {"Accept": "text/html,application/xhtml+xml"}
 EXPECTED_ENRICHED_ADDRESSES = 3
+EXPECTED_GEOIP_DATABASES = 2
+EXPECTED_UNSUPPORTED_RULE_PANELS = 2
+GEOIP_DOWNLOAD_HOST = "github.com"
 GOOGLE_ASN = 15169
 
 
@@ -99,25 +108,34 @@ def test_pages_need_a_session(world: ApiWorld) -> None:
 
 
 def test_ip_enrichment_is_authenticated_bounded_to_literal_ips_and_keeps_ipv6_keys(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     database_calls: list[str] = []
     updater_starts: list[object] = []
+    log_sinks: list[LogSink] = []
 
     class Updater:
         def stop(self) -> None:
             pass
 
     class Databases:
-        def __init__(self, _config: object) -> None:
+        def __init__(self, _config: object, *, log: LogSink) -> None:
             self.calls = database_calls
+            self.log = log
+            log_sinks.append(log)
 
         def lookup(self, ip: str) -> dict[str, str | int | None]:
+            self.log.info("City DB not found at /cache/GeoLite2-City.mmdb")
+            self.log.info("ASN DB not found at /cache/GeoLite2-ASN.mmdb")
             self.calls.append(ip)
             return {"city": None, "country": "US" if ":" not in ip else None, "asn": GOOGLE_ASN, "provider": "Google"}
 
+        def signature(self, _kind: str) -> tuple[int, int, int]:
+            return (1, 1, 1)
+
         def start_auto_update(self, **kwargs: object) -> Updater:
             updater_starts.append(kwargs)
+            self.log.info("City DB updated at /cache/GeoLite2-City.mmdb")
             return Updater()
 
         def close(self) -> None:
@@ -132,24 +150,95 @@ def test_ip_enrichment_is_authenticated_bounded_to_literal_ips_and_keeps_ipv6_ke
     assert denied.headers["location"] == "/ui/login"
 
     browser = Browser(world)
-    answer = browser.client.post(
-        "/ui/ip-enrichment",
-        json={"ips": ["8.8.8.8", "8.8.8.8", "8.8.8.8:53", "localhost", "10.0.0.1", "2001:4860:4860:0:0:0:0:8888"]},
-        headers={"Origin": ORIGIN, CSRF_HEADER: browser.client.cookies.get("dms_csrf", "")},
-    )
+    with caplog.at_level(logging.DEBUG, logger="app.services.ip_enrichment"):
+        answer = browser.client.post(
+            "/ui/ip-enrichment",
+            json={"ips": ["8.8.8.8", "8.8.8.8", "8.8.8.8:53", "localhost", "10.0.0.1", "2001:4860:4860:0:0:0:0:8888"]},
+            headers={"Origin": ORIGIN, CSRF_HEADER: browser.client.cookies.get("dms_csrf", "")},
+        )
     assert answer.status_code == HTTPStatus.OK
     assert database_calls == ["8.8.8.8", "2001:4860:4860::8888"]
     data = answer.json()["data"]
-    assert data["8.8.8.8"] == {"city": None, "country": "US", "asn": GOOGLE_ASN, "provider": "Google", "global": True}
+    assert data["8.8.8.8"] == {
+        "city": None,
+        "country": "US",
+        "asn": GOOGLE_ASN,
+        "provider": "Google",
+        "global": True,
+        "pending": False,
+    }
     assert data["10.0.0.1"]["global"] is False
     assert data["2001:4860:4860:0:0:0:0:8888"]["asn"] == GOOGLE_ASN
     assert "localhost" not in data and "8.8.8.8:53" not in data
     assert len(data) == EXPECTED_ENRICHED_ADDRESSES
+    app_records = [record for record in caplog.records if record.name == "app.services.ip_enrichment"]
+    cache_misses = [record for record in app_records if "DB not found at /cache/" in record.message]
+    assert {record.levelno for record in cache_misses} == {logging.DEBUG}
+    assert any(
+        record.levelno == logging.INFO and record.message == "City DB updated at /cache/GeoLite2-City.mmdb"
+        for record in app_records
+    )
+    assert len(log_sinks) == 1
     enrichment.close()
     closed = enrichment.lookup_many(["8.8.4.4"])
     assert len(updater_starts) == 1, "a closed enrichment must not start a new updater"
     assert "8.8.4.4" not in database_calls, "a closed enrichment must not touch the closed database"
     assert closed["8.8.4.4"] == {"city": None, "country": None, "asn": None, "provider": None, "global": True}
+
+
+def test_pinned_geoip_cache_misses_are_debug_and_failed_bootstrap_stays_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    log_sinks: list[LogSink] = []
+
+    class SinkCapture:
+        def __init__(self, _config: object, *, log: LogSink) -> None:
+            log_sinks.append(log)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("app.services.ip_enrichment.GeoIPDatabases", SinkCapture)
+    enrichment = IpEnrichment()
+    try:
+        log_sink = log_sinks[0]
+    finally:
+        enrichment.close()
+
+    resolver_calls: list[str] = []
+
+    def offline_resolver(host: str) -> list[str]:
+        resolver_calls.append(host)
+        message = "network disabled by the test"
+        raise OSError(message)
+
+    databases = PinnedGeoIPDatabases(
+        GeoIPConfig(directory=tmp_path / "geoip", min_city_size=1, min_asn_size=1, max_attempts=1),
+        log=log_sink,
+        resolver=offline_resolver,
+    )
+    try:
+        with caplog.at_level(logging.DEBUG, logger="app.services.ip_enrichment"):
+            databases.lookup("8.8.8.8")
+            before_ensure = [record for record in caplog.records if record.name == "app.services.ip_enrichment"]
+            assert not any(record.levelno >= logging.WARNING for record in before_ensure)
+            with pytest.raises(GeoIPUnavailableError):
+                databases.ensure()
+    finally:
+        databases.close()
+
+    records = [record for record in caplog.records if record.name == "app.services.ip_enrichment"]
+    cache_misses = [record for record in records if "DB not found at " in record.message]
+    assert len(cache_misses) == EXPECTED_GEOIP_DATABASES
+    assert {record.levelno for record in cache_misses} == {logging.DEBUG}
+    assert resolver_calls == [GEOIP_DOWNLOAD_HOST] * EXPECTED_GEOIP_DATABASES
+    assert any(
+        record.levelno == logging.ERROR and "download failed after 1 attempts" in record.message for record in records
+    )
+    assert any(
+        record.levelno == logging.WARNING and "GeoIP City DB unavailable" in record.message for record in records
+    )
+    assert any(record.levelno == logging.WARNING and "GeoIP ASN DB unavailable" in record.message for record in records)
 
 
 def test_the_browser_batches_ip_lookups_within_the_server_limit() -> None:
@@ -191,14 +280,15 @@ def test_audit_results_render_as_display_text_without_changing_stored_rows(world
     for label in ("Sign in", "Theme preference updated", "Stage change"):
         assert label in text
     assert '<code class="audit-code">custom.thing</code>' in text
-    assert '<span class="ui-status ui-status-danger">\n    <span>Locked</span>' in text
-    assert '<span class="ui-status ui-status-warning">\n    <span>Rejected</span>' in text
-    assert '<span class="ui-status ui-status-success">\n    <span>Success</span>' in text
-    assert '<span class="ui-status ui-status-danger">\n    <span>Denied</span>' in text
-    assert '<span class="ui-status ui-status-warning">\n    <span>Started</span>' in text
-    assert '<span class="ui-status ui-status-neutral">\n    <span>mystery&lt;i&gt;</span>' in text
-    assert text.count("ui-status-success") == text.count("<span>Success</span>")
-    assert "Remove the domain&#39;s mailboxes and aliases first." in text
+    assert '<span class="ui-status ui-status-danger"><span>Locked</span>' in text
+    assert '<span class="ui-status ui-status-danger"><span>Rejected</span>' in text
+    assert '<span class="ui-status ui-status-success"><span>Successful</span>' in text
+    assert '<span class="ui-status ui-status-danger"><span>Denied</span>' in text
+    assert '<span class="ui-status ui-status-warning"><span>Started</span>' in text
+    assert '<span class="ui-status ui-status-neutral"><span>Unknown</span>' in text
+    assert "mystery&lt;i&gt;" in text
+    assert text.count("ui-status-success") == text.count("<span>Successful</span>")
+    assert "A domain can only be removed together with all of its mailboxes and aliases in the same change set." in text
     assert '<code class="audit-code">domain_has_dependents</code>' in text
     assert '<code class="audit-code">unknown_reason_code</code>' in text
     assert "&lt;b&gt;setting.key&lt;/b&gt;" in text
@@ -236,7 +326,7 @@ def test_every_view_renders_with_navigation_and_one_offline_indicator(world: Api
     assert answer.text.index('class="app-topbar"') < answer.text.index("DMS offline") < answer.text.index("<main")
     assert "Simulated" not in answer.text
     assert "simulated adapter" not in answer.text
-    for label in ("Domains", "Mailboxes", "Aliases", "Antispam", "Mail queue", "Logs", "System", "Administration"):
+    for label in ("Domains", "Mailboxes", "Aliases", "Anti-Spam", "Mail queue", "Logs", "System", "Administration"):
         assert label in answer.text
 
 
@@ -299,6 +389,19 @@ def test_domain_form_asks_for_the_postmaster_password_with_its_assets(world: Api
         assert 'id="domain-add" hx-post="/ui/domains/add"' in body
         assert "postmaster@&lt;domain&gt; is staged" in body
         assert f'name="password" type="password" required minlength="{PasswordPolicy.min_length}"' in body
+        # One joined row in this order: input, Copy, Show/Hide, Generate.
+        group = body[body.index('class="ui-input-group"') :]
+        order = [
+            group.index(marker)
+            for marker in (
+                'id="domain-postmaster-password"',
+                "data-password-copy=",
+                "data-password-toggle=",
+                "data-password-generate=",
+            )
+        ]
+        assert order == sorted(order)
+        assert 'autocomplete="new-password"' in group
 
 
 def test_staging_errors_are_shown_as_fragment_notice(world: ApiWorld) -> None:
@@ -321,7 +424,7 @@ def test_mailbox_removal_needs_the_address_and_names_the_mail_data(world: ApiWor
     assert world.rows("SELECT * FROM change_items") == []
     accepted = browser.post("/ui/mailboxes/remove", address="anna@example.org", confirm_address="anna@example.org")
     assert accepted.status_code == HTTPStatus.OK
-    assert "Removal staged</span>" in accepted.text
+    assert "Removal" in accepted.text and ">Staged</span>" in accepted.text
 
 
 def test_mailbox_creation_never_shows_the_password(world: ApiWorld) -> None:
@@ -331,7 +434,7 @@ def test_mailbox_creation_never_shows_the_password(world: ApiWorld) -> None:
     assert answer.status_code == HTTPStatus.OK
     assert marker not in answer.text
     assert marker not in browser.get("/ui/mailboxes").text
-    assert "Creation staged" in browser.get("/ui/mailboxes").text
+    assert ">Staged</span>" in browser.get("/ui/mailboxes").text
 
 
 def test_controls_without_permission_are_not_rendered_and_actions_are_refused(world: ApiWorld) -> None:
@@ -366,11 +469,44 @@ def test_antispam_states_when_rspamd_is_disabled(world: ApiWorld) -> None:
     assert 'id="stats-title"' not in page
 
 
+def test_the_antispam_chart_asks_only_for_ranges_the_timeseries_api_serves(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    browser = Browser(world)
+    page = browser.get("/ui/antispam").text
+    chart = re.search(r'<div class="tile-chart"[^>]*data-chart-tile="antispam-statistics"[^>]*>', page)
+    assert chart is not None
+    range_ = re.search(r'data-chart-range="([^"]+)"', chart.group(0))
+    metrics = re.search(r'data-chart-metrics="([^"]+)"', chart.group(0))
+    assert range_ is not None and metrics is not None
+    for metric in metrics.group(1).split(","):
+        answer = browser.get(f"/api/v1/metrics/timeseries?metric={metric}&range={range_.group(1)}")
+        assert answer.status_code == HTTPStatus.OK, (metric, range_.group(1), answer.text)
+
+
 def test_antispam_lists_unsupported_functions_with_reason(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "active"
     page = Browser(world).get("/ui/antispam").text
-    assert "Filter rules" in page
-    assert "Not supported by the current DMS Manager adapter." in page
+    assert 'id="antispam-rules-tab"' in page
+    assert 'id="antispam-rules-pane"' in page
+    rules = re.search(r'<section[^>]*id="antispam-rules-pane".*?</section>\s*(?=</div>)', page, re.DOTALL)
+    assert rules is not None
+    panel = rules.group(0)
+    assert panel.count("unsupported-panel") == EXPECTED_UNSUPPORTED_RULE_PANELS
+    assert 'aria-label="Allow lists, block lists and scores"' in panel
+    assert 'aria-label="Filter rules"' in panel
+    assert "Not supported by the current DMS Manager adapter." in panel
+    assert "Filter rules: no integration path has been verified" in panel
+    assert panel.count("ui-status-neutral") == EXPECTED_UNSUPPORTED_RULE_PANELS
+    assert "Not supported" in panel
+    assert "unsupported-panel" not in page.replace(panel, "")
+
+
+def test_antispam_rules_tab_is_absent_when_rspamd_is_disabled(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "inactive"
+    world.refresh()
+    page = Browser(world).get("/ui/antispam").text
+    assert "antispam-rules" not in page
+    assert 'aria-label="Filter rules"' not in page
 
 
 def test_antispam_setting_is_staged_with_the_learning_warning(world: ApiWorld) -> None:
@@ -379,10 +515,13 @@ def test_antispam_setting_is_staged_with_the_learning_warning(world: ApiWorld) -
     assert "shared learning database" in browser.get("/ui/antispam").text
     answer = browser.post("/ui/antispam/settings", key="spam.greylisting.enabled", value="true")
     assert answer.status_code == HTTPStatus.OK
-    assert "staged: Yes" in answer.text
+    title = re.search(r'<h2 id="spam-greylisting-enabled-title">(.*?)</h2>', answer.text, re.DOTALL)
+    assert title is not None and "<span>Staged</span>" in title.group(1)
+    assert re.search(r'id="spam-greylisting-enabled-value"[^>]* checked', answer.text)
+    assert "Staged value" not in answer.text and "Last approved" not in answer.text
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
     assert toast["kind"] == "success"
-    assert "spam.greylisting.enabled is staged; DMS remains unchanged until apply" in toast["text"]
+    assert toast["text"] == "Setting spam.greylisting.enabled change staged."
     assert "remains unchanged until apply" not in answer.text
 
 
@@ -441,7 +580,7 @@ def test_queue_page_marks_old_counts_as_stale(world: ApiWorld, monkeypatch: pyte
     assert 'data-queue-state="stale"' in html
     assert 'data-queue-stale="true"' in html
     assert _figures(html)["total"] == "3"
-    assert "Outdated" in html
+    assert "<span>Unknown</span>" in html
     assert old.strftime("%Y-%m-%dT%H:%M") not in html
 
 
@@ -489,10 +628,234 @@ def test_brand_link_leads_to_the_start_page_it_names(world: ApiWorld) -> None:
     assert brand is not None and brand.group(1) == "/ui/dashboard"
 
 
-def test_services_subview_is_a_concept_preview(world: ApiWorld) -> None:
+def _service_row(page: str, name: str) -> str:
+    match = re.search(rf'<tr>\s*<th scope="row"[^>]*>{name}\b.*?</tr>', page, re.DOTALL)
+    assert match is not None, name
+    return re.sub(r"\s+", " ", match.group(0))
+
+
+def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_text(world: ApiWorld) -> None:
     page = Browser(world).get("/ui/system/services").text
-    assert "Preview" in page
-    assert "not connected to a real DMS container" in page
+    assert "not connected to a real DMS container" not in page
+    assert ">Preview<" not in page
+    rspamd = _service_row(page, "rspamd")
+    assert "Spam filter" in rspamd and "Desired state" not in rspamd
+    assert rspamd.count("Fixed by the setup") == 1 and "The setup fixes this service" not in rspamd
+    assert "Value source" not in page and "Set to the default" not in page
+    assert rspamd.endswith("Fixed by the setup </td> </tr>")
+    assert "Not supported" in _service_row(page, "pop3")
+    assert "Compose does not publish its ports" in _service_row(page, "pop3")
+    assert "Changeable" in _service_row(page, "clamav")
+    assert "IMAP stays active" in _service_row(page, "imap")
+
+
+def test_services_page_reports_the_written_state_without_assuming_defaults(world: ApiWorld) -> None:
+    world.adapter.state.start_values["ENABLE_CLAMAV"] = "1"
+    world.adapter.state.wizard_files.pop("ENABLE_RSPAMD", None)
+    page = Browser(world).get("/ui/system/services").text
+    clamav = _service_row(page, "clamav")
+    assert "Enabled" in clamav and "Changed from the default" not in clamav
+    rspamd = _service_row(page, "rspamd")
+    assert rspamd.endswith("Fixed by the setup </td> </tr>") and "Unknown" in rspamd
+    postgrey = _service_row(page, "postgrey")
+    assert "Not set" in postgrey and "The default applies." in postgrey
+
+
+def test_services_page_shows_default_written_and_running_as_badges_in_every_row(world: ApiWorld) -> None:
+    world.adapter.state.start_values["ENABLE_CLAMAV"] = "1"
+    page = Browser(world).get("/ui/system/services").text
+    table = page.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+    rows = re.findall(r"<tr>.*?</tr>", table, re.DOTALL)
+    assert rows
+    for row in rows:
+        cells = re.findall(r"<td\b.*?</td>", row, re.DOTALL)
+        for index in (1, 2, 3):
+            assert 'class="ui-status ' in cells[index], (index, re.sub(r"\s+", " ", cells[index]))
+    assert 'ui-status-success"><span>Enabled' in _service_row(page, "clamav").replace("\n", "")
+
+
+def test_services_page_has_no_staging_controls_and_points_changeable_rows_to_anti_spam(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/system/services").text
+    assert "Change a service switch" not in page
+    assert "<form" not in page.split("<main", 1)[1]
+    assert 'href="/ui/antispam">Change on Anti-Spam</a>' in _service_row(page, "clamav")
+    assert "Change on Anti-Spam" not in _service_row(page, "rspamd")
+    viewer = Browser(world, "viewer").get("/ui/system/services").text
+    assert "Changeable" in _service_row(viewer, "clamav")
+    assert "Change on Anti-Spam" not in viewer
+    assert Browser(world).post(
+        "/ui/system/services/stage", key="services.clamav.enabled", value="true"
+    ).status_code == (HTTPStatus.NOT_FOUND)
+
+
+def test_antispam_filtering_tab_offers_the_changeable_service_switches(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    page = Browser(world).get("/ui/antispam").text
+    forms = re.findall(r"<form\b[^>]*>.*?</form>", page, re.DOTALL)
+    assert [re.search(r'aria-label="([^"]+)"', form).group(1) for form in forms if "/ui/antispam/" in form] == [
+        "Filtering settings",
+        "Learning settings",
+    ]
+    filtering = next(form for form in forms if 'aria-label="Filtering settings"' in form)
+    assert 'hx-post="/ui/antispam/filtering"' in filtering
+    assert filtering.count("Stage changes") == 1
+    for key in ("services.postgrey.enabled", "services.clamav.enabled", "spam.greylisting.enabled"):
+        assert f'name="{key}" value="true"' in filtering
+    assert 'for="services-postgrey-enabled-value"' in page and "Enable Postgrey greylisting" in page
+    assert 'for="services-clamav-enabled-value"' in page and "Enable ClamAV virus scanning" in page
+    viewer = Browser(world, "viewer").get("/ui/antispam").text
+    assert "Enable ClamAV virus scanning" not in viewer and "Enable Postgrey greylisting" not in viewer
+    assert "Virus scanning" in viewer
+
+
+def test_antispam_service_switches_stay_available_while_rspamd_is_disabled(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "inactive"
+    world.refresh()
+    page = Browser(world).get("/ui/antispam").text
+    assert "Enable ClamAV virus scanning" in page and "Enable Postgrey greylisting" in page
+    assert "Enable Greylisting" not in page
+
+
+def test_antispam_stages_a_service_switch_and_marks_it_on_both_pages(world: ApiWorld) -> None:
+    browser = Browser(world)
+    answer = browser.post("/ui/antispam/settings", key="services.clamav.enabled", value="true")
+    assert answer.status_code == HTTPStatus.OK
+    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == "Service ClamAV change staged."
+    title = re.search(r'<h2 id="services-clamav-enabled-title">(.*?)</h2>', answer.text, re.DOTALL)
+    assert title is not None and "<span>Staged</span>" in title.group(1)
+    assert re.search(r'id="services-clamav-enabled-value"[^>]* checked', answer.text)
+    assert "Staged" in _service_row(browser.get("/ui/system/services").text, "clamav")
+    items = world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor)[0].items
+    assert [(i.logical_key, i.new_value) for i in items] == [("services.clamav.enabled", True)]
+
+
+def test_services_page_marks_a_switch_staged_in_several_open_change_sets_and_prefers_the_own_value(
+    world: ApiWorld,
+) -> None:
+    operator, root = Browser(world, "operator"), Browser(world)
+    assert (
+        operator.post("/ui/antispam/settings", key="services.clamav.enabled", value="true").status_code == HTTPStatus.OK
+    )
+    assert root.post("/ui/antispam/settings", key="services.clamav.enabled", value="false").status_code == HTTPStatus.OK
+    for browser in (operator, root):
+        row = _service_row(browser.get("/ui/system/services").text, "clamav")
+        assert 'href="/ui/changes">Overlapping change' in row
+    assert "Overlapping change" not in _service_row(root.get("/ui/system/services").text, "postgrey")
+    profile = world.app.state.mail_server.service_profile
+    for name, expected in (("operator", True), ("root", False)):
+        actor = world.services.auth.login(name, LOGIN).principal.actor
+        entry = next(e for e in profile.profile(actor).entries if e.key == "services.clamav.enabled")
+        assert (entry.conflicting, entry.staged) == (True, expected)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("services.rspamd.enabled", "false"),
+        ("services.imap.enabled", "false"),
+        ("services.pop3.enabled", "true"),
+        ("services.fail2ban.enabled", "true"),
+        ("services.clamav.enabled", "maybe"),
+        ("nonsense", "true"),
+    ],
+)
+def test_antispam_refuses_fixed_unsupported_and_malformed_service_switches(
+    world: ApiWorld, key: str, value: str
+) -> None:
+    refused = Browser(world).post("/ui/antispam/settings", key=key, value=value)
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor) == []
+
+
+def test_antispam_refuses_staging_a_service_switch_for_a_read_only_user(world: ApiWorld) -> None:
+    refused = Browser(world, "viewer").post("/ui/antispam/settings", key="services.clamav.enabled", value="true")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor) == []
+
+
+def _staged_items(world: ApiWorld) -> list[tuple[str, object]]:
+    sets = world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor)
+    return [(item.logical_key, item.new_value) for change_set in sets for item in change_set.items]
+
+
+def test_the_filtering_area_stages_only_the_changed_settings_in_one_submit(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    browser = Browser(world)
+    answer = browser.post(
+        "/ui/antispam/filtering",
+        **{
+            "spam.greylisting.enabled": "false",
+            "services.clamav.enabled": "true",
+            "services.postgrey.enabled": "false",
+        },
+    )
+    assert answer.status_code == HTTPStatus.OK
+    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == "1 change staged."
+    assert _staged_items(world) == [("services.clamav.enabled", True)]
+    repeated = browser.post("/ui/antispam/filtering", **{"services.clamav.enabled": "true"})
+    assert json.loads(repeated.headers["HX-Trigger"])["dms-toast"]["text"] == "No changes to stage."
+    assert _staged_items(world) == [("services.clamav.enabled", True)]
+
+
+def test_the_filtering_area_stages_several_changes_with_one_notice(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    answer = Browser(world).post(
+        "/ui/antispam/filtering",
+        **{
+            "spam.greylisting.enabled": "true",
+            "services.clamav.enabled": "true",
+            "services.postgrey.enabled": "true",
+        },
+    )
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert toast["text"] == "3 changes staged."
+    assert sorted(key for key, _ in _staged_items(world)) == [
+        "services.clamav.enabled",
+        "services.postgrey.enabled",
+        "spam.greylisting.enabled",
+    ]
+
+
+def test_an_unchanged_area_form_stages_nothing(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    answer = Browser(world).post("/ui/antispam/learning", **{"spam.learning.auto.enabled": "false"})
+    assert answer.status_code == HTTPStatus.OK
+    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == "No changes to stage."
+    assert _staged_items(world) == []
+
+
+def test_a_refused_key_does_not_hide_the_keys_staged_in_the_same_submit(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    answer = Browser(world).post(
+        "/ui/antispam/filtering", **{"services.clamav.enabled": "true", "spam.greylisting.enabled": "maybe"}
+    )
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert answer.status_code == HTTPStatus.OK
+    assert toast["text"].startswith("1 change staged. Greylisting")
+    assert _staged_items(world) == [("services.clamav.enabled", True)]
+    refused = Browser(world).post("/ui/antispam/filtering", **{"spam.greylisting.enabled": "maybe"})
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+def test_a_blocked_tile_is_disabled_and_not_staged_by_the_area_form(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    world.adapter.set_capability(Capability.START_SETTINGS, Availability.UNAVAILABLE)
+    world.services.detector.detect()
+    world.refresh()
+    browser = Browser(world)
+    page = browser.get("/ui/antispam").text
+    assert re.search(r'<input[^>]*id="spam-greylisting-enabled-value"[^>]* disabled', page)
+    answer = browser.post("/ui/antispam/filtering", **{"spam.greylisting.enabled": "true"})
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "spam.greylisting.enabled" not in [key for key, _ in _staged_items(world)]
+
+
+def test_the_area_form_refuses_a_read_only_user_and_an_unknown_area(world: ApiWorld) -> None:
+    viewer = Browser(world, "viewer")
+    refused = viewer.post("/ui/antispam/filtering", **{"services.clamav.enabled": "true"})
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _staged_items(world) == []
+    assert Browser(world).post("/ui/antispam/nonsense", key="x").status_code == HTTPStatus.NOT_FOUND
 
 
 def test_administration_creates_a_user_with_reauthentication(world: ApiWorld) -> None:
@@ -608,11 +971,11 @@ def test_antispam_shows_the_availability_of_each_setting_and_disables_an_unsuppo
     page = Browser(world).get("/ui/antispam").text
     assert 'id="spam-greylisting-enabled-availability"' not in page
 
-    world.adapter.set_capability(Capability.RSPAMD, Availability.UNAVAILABLE)
+    world.adapter.set_capability(Capability.START_SETTINGS, Availability.UNAVAILABLE)
     world.services.detector.detect()
     world.refresh()
     blocked = Browser(world).get("/ui/antispam").text
-    assert "Cannot be changed" in blocked
+    assert "<span>Not supported</span>" in blocked
     assert 'aria-describedby="spam-greylisting-enabled-availability"' in blocked
 
 
@@ -627,3 +990,29 @@ def test_staged_alias_is_announced_as_a_toast_and_not_rendered_inline(world: Api
     assert triggers["dms-toast"]["kind"] == "success"
     assert triggers["dms-toast"]["title"] == "Staged"
     assert "ui-notification-success" not in answer.text
+
+
+def test_every_writing_view_route_refuses_a_signed_in_request_without_the_csrf_token(world: ApiWorld) -> None:
+    modules = [
+        importlib.import_module(f"{web_views.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(web_views.__path__)
+    ]
+    paths = sorted(
+        {
+            "/ui" + route.path
+            for module in modules
+            if hasattr(module, "router")
+            for route in module.router.routes
+            if route.methods & {"POST", "PUT", "PATCH", "DELETE"}
+        }
+    )
+    assert "/ui/changes/deviations/adopt" in paths
+    browser = Browser(world)
+    for path in paths:
+        concrete = path.replace("{change_set_id}", "1").replace("{group}", "x").replace("{area}", "x")
+        for headers in (
+            {"Origin": ORIGIN},
+            {"Origin": "https://evil.example", CSRF_HEADER: browser.client.cookies.get("dms_csrf", "")},
+        ):
+            refused = browser.client.post(concrete, headers=headers)
+            assert (concrete, refused.status_code) == (concrete, HTTPStatus.FORBIDDEN)

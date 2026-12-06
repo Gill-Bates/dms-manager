@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from app.services.tiles import MAX_TILE_HEIGHT, TILE_IDS, TILES, Placement
+from app.services.tiles import HERO_IDS, LAYOUT_IDS, MAX_TILE_HEIGHT, Placement, default_layout
 
 HEIGHT_CHOICES = tuple(range(1, MAX_TILE_HEIGHT + 1))
 
@@ -28,7 +28,7 @@ class Entry:
 
 def ordered(placements: Sequence[Placement]) -> list[Placement]:
     """Reading order of a layout: rows first, then columns; a hidden tile sorts before the tile that took its slot."""
-    index = {tile_id: position for position, tile_id in enumerate(TILE_IDS)}
+    index = {tile_id: position for position, tile_id in enumerate(LAYOUT_IDS)}
     return sorted(placements, key=lambda item: (item.y, item.x, 0 if item.hidden else 1, index.get(item.id, 0)))
 
 
@@ -37,7 +37,9 @@ def entries_of(placements: Sequence[Placement]) -> list[Entry]:
 
 
 def default_entries() -> list[Entry]:
-    return [
-        Entry(tile.id, tile.default.w, tile.default.h, tile.default.hidden, tile.default.x, tile.default.y)
-        for tile in TILES
-    ]
+    return [Entry(item.id, item.w, item.h, item.hidden, item.x, item.y) for item in default_layout()]
+
+
+def hero_entries(entries: Sequence[Entry]) -> list[Entry]:
+    """The hero cards of a layout in the order of the hero row."""
+    return [entry for entry in entries if entry.id in HERO_IDS]

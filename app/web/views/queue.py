@@ -18,7 +18,7 @@ from app.web.support import Ctx, page, read_view
 
 router = APIRouter()
 BODY = "web/queue_body.html"
-PAGE_STYLES = ["/static/css/queue.css"]
+PAGE_STYLES = ["/static/css/tiles.css", "/static/css/queue.css"]
 PAGE_SCRIPTS = ["/static/js/queue.js"]
 
 

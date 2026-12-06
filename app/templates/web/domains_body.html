@@ -1,5 +1,23 @@
 {% import "components/ui.html" as ui %}
 {% set check_map = {"correct": "ok", "mismatch": "deviating", "missing": "missing", "timeout": "timeout", "unavailable": "unavailable"} %}
+{% macro dns_warning_block(warnings, record=None, domain="", cached=False) %}
+  {% set shown = warnings|selectattr("record", "equalto", record)|list if record else warnings %}
+  {% if shown %}
+  <section aria-labelledby="dns-findings-title" data-dns-warnings>
+    <h3 id="dns-findings-title">DNS findings from the last lookup</h3>
+    <ul>{% for item in shown %}<li><strong>{{ item.record|e }}:</strong> {{ item.text|e }}</li>{% endfor %}</ul>
+  </section>
+  {% elif domain and not cached %}
+  <p class="text-muted" data-dns-not-looked-up>No lookup result is cached for {{ domain|e }} yet. Use <em>Look up</em> to fetch the published records; nothing is queried while this page loads.</p>
+  {% endif %}
+{% endmacro %}
+{% macro lookup_form(domain) %}
+  {% if domain %}
+  <form id="dns-lookup" hx-post="/ui/domains/dns-refresh" hx-target="#view-body" hx-swap="outerHTML" data-dns-lookup>
+    <input type="hidden" name="domain" value="{{ domain|e }}">
+  </form>
+  {% endif %}
+{% endmacro %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {% set domain_tabs = [("domain-overview", "Domains", "language")] %}
@@ -16,126 +34,69 @@
   {% call ui.grid(["Domain", "DKIM", "SPF", "Change", "Actions"], "Managed domains", empty=(not rows and not created), empty_message="No domains.") %}
     {% for row in rows %}
     <tr>
-      <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} {{ ui.status_badge("pending", "not yet effective in DMS") }}{% endif %}</th>
-      <td>{% if row.dkim_not_queried %}{{ ui.status_badge("unknown", "DKIM: not queried") }}{% elif row.dkim %}{{ ui.status_badge({"present": "ok", "absent": "missing"}.get(row.dkim, "unknown"), "DKIM: " ~ row.dkim) }}{% else %}{{ ui.status_badge("unsupported") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}{% if not row.not_in_dms %}<br>{{ ui.status_badge(row.dkim_dns[0], "DNS: " ~ row.dkim_dns[1]) }}{% endif %}</td>
-      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ ui.status_badge(row.spf_dns[0], "SPF: " ~ row.spf_dns[1]) }}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
-      <td>{% if row.removal_staged %}{{ ui.status_badge("pending", "Removal staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
+      <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} <span class="text-muted">Not yet effective in DMS</span> {{ ui.status_badge("pending") }}{% endif %}</th>
+      <td>Key {% if row.dkim_not_queried %}<span title="The DKIM key of this domain was not read; the list reads a limited number of domains." data-dkim-not-read>{{ ui.status_badge("unknown") }}</span>{% elif row.dkim %}{{ ui.status_badge({"present": "correct", "absent": "missing"}.get(row.dkim, "unknown")) }}{% elif row.dkim_problem == "analyzing" %}{{ ui.pending_slot() }}{% else %}{{ ui.status_badge(row.dkim_problem or "unknown") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}{% if not row.not_in_dms %}<br>DNS {{ ui.status_badge(row.dkim_dns) }}{% endif %}</td>
+      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}DNS {{ ui.status_badge(row.spf_dns) }}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
+      <td>{% if row.removal_staged %}Removal {{ ui.status_badge("staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
       <td>
-        {% if access.stage and not row.removal_staged %}
-        <form hx-post="/ui/domains/remove" hx-target="#view-body" hx-swap="outerHTML">
-          <input type="hidden" name="domain" value="{{ row.name|e }}">
-          {{ ui.button("Stage removal", kind="danger", type="submit", size="compact", aria_label="Stage removal of domain " ~ row.name) }}
-        </form>
+        <div class="button-row">
+        {% if access.stage and not row.removal_staged and row.removal_plan %}
+        {{ ui.dialog_open("remove-domain-dialog-" ~ loop.index, "Remove", kind="danger", size="compact", icon="delete", icon_only=True, aria_label="Remove domain " ~ row.name ~ " with its mailboxes and aliases") }}
         {% endif %}
         {% if access.operate and not row.not_in_dms %}
         <form hx-post="/ui/domains/dns-refresh" hx-target="#view-body" hx-swap="outerHTML">
           <input type="hidden" name="domain" value="{{ row.name|e }}">
-          {{ ui.button("Check DNS", type="submit", size="compact", aria_label="Check DNS records (SPF and DKIM) of " ~ row.name) }}
+          {{ ui.button("Check DNS", type="submit", size="compact", icon="sticky_note_2", icon_only=True, aria_label="Check DNS records (SPF and DKIM) of " ~ row.name) }}
         </form>
         {% endif %}
+        </div>
       </td>
     </tr>
     {% endfor %}
     {% for name in created %}
-    <tr><th scope="row">{{ name|e }}</th><td>–</td><td>–</td><td>{{ ui.status_badge("pending", "Staged") }}</td><td></td></tr>
+    <tr><th scope="row">{{ name|e }}</th><td>–</td><td>–</td><td>{{ ui.status_badge("staged") }}</td><td></td></tr>
     {% endfor %}
   {% endcall %}
   {% endif %}
 
   {% if access.stage %}
+  {% for row in rows %}{% if row.removal_plan and not row.removal_staged %}
+  {% set plan = row.removal_plan %}{% set dialog_index = loop.index %}
+  {% call ui.dialog("remove-domain-dialog-" ~ dialog_index, "Remove domain", intent="critical", size="compact") %}
+    <form hx-post="/ui/domains/remove" hx-target="#view-body" hx-swap="outerHTML">
+      <div class="ui-modal-body">
+        <input type="hidden" name="domain" value="{{ plan.domain|e }}">
+        <p>The domain <strong>{{ plan.domain|e }}</strong> will be staged for removal together with its <strong>{{ plan.mailboxes|length }} {{ "mailbox" if plan.mailboxes|length == 1 else "mailboxes" }}</strong> and <strong>{{ plan.aliases|length }} {{ "alias" if plan.aliases|length == 1 else "aliases" }}</strong>.</p>
+        <p><strong>Mail data:</strong> The mailbox data is removed from the DMS when the changes are applied and cannot be undone after apply. DMS remains unchanged until then.</p>
+        {% if plan.regex_aliases %}
+        <p>Regular-expression aliases are not removed because their scope cannot be derived safely. Review them yourself:</p>
+        <ul>{% for source in plan.regex_aliases[:max_named] %}<li class="u-mono">{{ source|e }}</li>{% endfor %}{% if plan.regex_aliases|length > max_named %}<li>and {{ plan.regex_aliases|length - max_named }} more</li>{% endif %}</ul>
+        {% endif %}
+        {% if plan.forwarders %}
+        <p>Aliases of other domains that forward to these addresses stay and will have no target. Review them:</p>
+        <ul>{% for source in plan.forwarders[:max_named] %}<li class="u-mono">{{ source|e }}</li>{% endfor %}{% if plan.forwarders|length > max_named %}<li>and {{ plan.forwarders|length - max_named }} more</li>{% endif %}</ul>
+        {% endif %}
+        {{ ui.field("Enter the domain name to confirm", "confirm_domain", required=True, id_prefix="remove-domain-" ~ dialog_index, autocomplete="off") }}
+      </div>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Stage removal", kind="danger", type="submit") }}</footer>
+    </form>
+  {% endcall %}
+  {% endif %}{% endfor %}
   {% call ui.form_dialog("domain-add-dialog", "Create domain", "/ui/domains/add", "domain-add") %}
     {{ ui.field("Domain", "domain", required=True, id_prefix="add", hint="DMS knows no empty domain: the mailbox postmaster@<domain> is staged with it unless it already exists. DMS changes only after review and apply.", autocomplete="off") }}
-    <div class="ui-field">
-      <label for="domain-postmaster-password">Postmaster password <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span></label>
-      <div class="mailbox-password">
-        {{ ui.button("Generate", data_password_generate="domain-postmaster-password", hidden=True) }}
-        <input class="ui-input" id="domain-postmaster-password" name="password" type="password" required minlength="{{ min_password|e }}" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="domain-postmaster-password-hint">
-        {{ ui.button("Show password", data_password_toggle="domain-postmaster-password", aria_pressed="false", aria_controls="domain-postmaster-password", hidden=True) }}
-      </div>
-      <small id="domain-postmaster-password-hint" class="text-muted">For the mailbox postmaster@&lt;domain&gt;; at least {{ min_password|e }} characters with 3 of: uppercase, lowercase, digit, special character; no common password. Ignored when postmaster already exists. Note it before submitting: only the hash is staged.</small>
-      <span class="u-visually-hidden" role="status" data-password-status></span>
-    </div>
+    {{ ui.password_field("Postmaster password", "password", "domain-postmaster-password", min_length=min_password, hint="For the mailbox postmaster@<domain>; " ~ password_rules ~ ". Ignored when postmaster already exists. Note it before submitting: only the hash is staged.") }}
   {% endcall %}
   {% endif %}
   {% endcall %}
 
   {% if access.operate %}
+  <datalist id="domain-names">{% for name in domain_names %}<option value="{{ name|e }}">{% endfor %}</datalist>
   {% call ui.tab_panel("domain-dkim") %}
-  <section class="panel" aria-labelledby="dkim-title">
-    <h2 id="dkim-title">DKIM verification</h2>
-    <p class="text-muted">Look up the published key at &lt;selector&gt;._domainkey.&lt;domain&gt; and compare its public key with the expected record. A DNS match does not prove that DMS signs mail.</p>
-    {% call ui.hx_form("/ui/domains/dkim-check", "DKIM check", "dkim-check") %}
-      {{ ui.field("Domain", "domain", required=True, id_prefix="dkim") }}
-      {{ ui.field("Selector", "selector", required=True, id_prefix="dkim", hint="For example mail.", autocomplete="off") }}
-      {{ ui.field("Expected record", "record", id_prefix="dkim", hint="Optional: v=DKIM1; k=rsa; p=... Without it, any well-formed record passes.", autocomplete="off") }}
-      <div class="button-row">{{ ui.button("Verify", type="submit") }}</div>
-    {% endcall %}
-    {% if dkim_report %}
-    {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "DKIM check results for " ~ dkim_report.domain) %}
-      {% for item in dkim_report.items if item.record == "DKIM" %}
-      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
-      {% endfor %}
-    {% endcall %}
-    {% endif %}
-  </section>
-  {% if access.settings %}
-  <section class="panel" aria-labelledby="dkim-generate-title">
-    <h2 id="dkim-generate-title">DKIM key staging</h2>
-    <p class="text-muted">Generate an RSA 2048 key into the manager's staging directory and publish its public key as a DNS TXT record. A staged key is not installed for Rspamd and does not sign mail; DKIM signing stays inactive. An existing staged or installed key for the same selector is never replaced.</p>
-    {% call ui.hx_form("/ui/domains/dkim-generate", "Generate DKIM key", "dkim-generate") %}
-      {{ ui.field("Domain", "domain", required=True, id_prefix="dkim-generate", autocomplete="off") }}
-      {{ ui.field("Selector", "selector", required=True, id_prefix="dkim-generate", hint="One DNS label, for example mail.", autocomplete="off") }}
-      <div class="button-row">{{ ui.button("Generate key", type="submit") }}</div>
-    {% endcall %}
-    {% if dkim_generated %}
-    <div class="ui-notification ui-notification-warning" role="status" data-dkim-staged>
-      <p><strong>Key generated in staging only. Not installed. DKIM signing is not active.</strong></p>
-      {% if dkim_generated.active_selectors %}
-      <p data-dkim-active-selector>Currently active selector: <span class="u-mono">{{ dkim_generated.active_selectors|join(", ")|e }}</span> (from the productive selector map). Signing has not switched to the staged selector <span class="u-mono">{{ dkim_generated.selector|e }}</span>.</p>
-      {% endif %}
-      <p>Publish this public key for the staged selector <span class="u-mono">{{ dkim_generated.selector|e }}</span> as a DNS TXT record. A published record does not activate DKIM signing.</p>
-      <div class="ui-field">
-        <label for="dkim-record-name">TXT record name</label>
-        <input class="ui-input u-mono" id="dkim-record-name" type="text" readonly value="{{ dkim_generated.record_name|e }}">
-        {{ ui.button("Copy name", size="compact", data_copy_text="dkim-record-name", hidden=True) }}
-      </div>
-      <div class="ui-field">
-        <label for="dkim-record-value">TXT record value</label>
-        <textarea class="ui-input u-mono" id="dkim-record-value" rows="5" readonly>{{ dkim_generated.record_value|e }}</textarea>
-        {{ ui.button("Copy value", size="compact", data_copy_text="dkim-record-value", hidden=True) }}
-      </div>
-      <span class="u-visually-hidden" role="status" data-copy-status></span>
-    </div>
-    {% endif %}
-  </section>
-  {% endif %}
+  {% include "web/domains_dkim.html" %}
   {% endcall %}
 
   {% call ui.tab_panel("domain-spf") %}
-  <section class="panel" aria-labelledby="spf-title">
-    <h2 id="spf-title">SPF</h2>
-    <p class="text-muted">Compose a record to publish as a TXT record at the domain apex, then verify what DNS serves. Nothing is stored or published by the manager.</p>
-    {% call ui.hx_form("/ui/domains/spf-build", "Compose SPF record", "spf-build") %}
-      <div class="ui-field"><label><input type="checkbox" name="use_mx" value="1" checked> Authorize the MX hosts of the domain</label></div>
-      {{ ui.field("Include hosts", "includes", id_prefix="spf", hint="Optional; separate hosts with spaces, for example spf.example.net.", autocomplete="off") }}
-      {{ ui.field("IP addresses or networks", "addresses", id_prefix="spf", hint="Optional; separate with spaces.", autocomplete="off") }}
-      {{ ui.select_field("Policy", "policy", spf_policies, id_prefix="spf") }}
-      <div class="button-row">{{ ui.button("Compose", type="submit") }}</div>
-    {% endcall %}
-    {% if spf_built %}<p>Record to publish: <code class="u-mono" data-ip-enrichment>{{ spf_built|e }}</code></p>{% endif %}
-    {% call ui.hx_form("/ui/domains/spf-check", "SPF check", "spf-check") %}
-      {{ ui.field("Domain", "domain", required=True, id_prefix="spf-verify") }}
-      {{ ui.field("Expected record", "record", id_prefix="spf-verify", value=spf_built or "", hint="Optional; without it, any well-formed record passes.", autocomplete="off") }}
-      <div class="button-row">{{ ui.button("Verify", type="submit") }}</div>
-    {% endcall %}
-    {% if spf_report %}
-    {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "SPF check results for " ~ spf_report.domain) %}
-      {% for item in spf_report.items if item.record == "SPF" %}
-      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
-      {% endfor %}
-    {% endcall %}
-    {% endif %}
-  </section>
+  {% include "web/domains_spf.html" %}
   {% endcall %}
 
   {% call ui.tab_panel("domain-dns") %}
@@ -143,16 +104,21 @@
     <h2 id="dns-title">DNS check</h2>
     <p class="text-muted">Query MX, SPF, DKIM and DMARC through DNS.</p>
     {% call ui.hx_form("/ui/domains/dns-check", "DNS check", "dns-check") %}
-      {{ ui.field("Domain", "domain", required=True, id_prefix="dns") }}
-      {{ ui.field("Expected MX hosts", "mx_hosts", id_prefix="dns", hint="Optional; separate hosts with spaces.") }}
-      {{ ui.field("Expected SPF record", "spf", id_prefix="dns") }}
-      {{ ui.field("Expected DMARC record", "dmarc", id_prefix="dns") }}
-      <div class="button-row">{{ ui.button("Check", type="submit") }}</div>
+      {{ ui.field("Domain", "domain", value=prefill.get("domain", ""), required=True, id_prefix="dns", list="domain-names") }}
+      {{ ui.field("Expected MX hosts", "mx_hosts", value=prefill.get("mx_hosts", ""), id_prefix="dns", hint=("Prefilled with the mail host of the setup." if prefill.get("mx_hosts") else "Optional; separate hosts with spaces.")) }}
+      {{ ui.field("Expected SPF record", "spf", value=prefill.get("dns_spf", ""), id_prefix="dns", hint=("Prefilled from the published record; edit it to expect something else." if prefill.get("dns_spf") else None)) }}
+      {{ ui.field("Expected DMARC record", "dmarc", value=prefill.get("dns_dmarc", ""), id_prefix="dns", hint=("Prefilled from the published record; edit it to expect something else." if prefill.get("dns_dmarc") else None)) }}
+      <div class="button-row">
+        {{ ui.button("Check", type="submit") }}
+        {% if prefill.get("domain") %}{{ ui.button("Look up", type="submit", form="dns-lookup") }}{% endif %}
+      </div>
     {% endcall %}
+    {{ lookup_form(prefill.get("domain")) }}
+    {{ dns_warning_block(dns_warnings, None, prefill.get("domain", ""), cached=dns_checked) }}
     {% if dns_report %}
     {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "DNS check results for " ~ dns_report.domain) %}
       {% for item in dns_report.items %}
-      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
+      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown')) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
       {% endfor %}
     {% endcall %}
     {% endif %}
@@ -173,7 +139,7 @@
     {% if tls_report %}
     {% call ui.grid(["Service", "Endpoint", "Status", "Valid until", "Days", "Hostname"], "TLS check results for " ~ tls_report.domain) %}
       {% for item in tls_report.items %}
-      <tr><th scope="row">{{ item.service|e }}</th><td class="u-mono"><span data-ip-enrichment>{{ item.host|e }}</span>:{{ item.port|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown'), item.status.value) }}</td><td>{{ item.not_after|local_time }}</td><td>{{ item.days_remaining|local_number }}</td><td>{{ ("matches" if item.hostname_match else "does not match") if item.hostname_match is not none else "–" }}</td></tr>
+      <tr><th scope="row">{{ item.service|e }}</th><td class="u-mono"><span data-ip-enrichment>{{ item.host|e }}</span>:{{ item.port|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown')) }}</td><td>{{ item.not_after|local_time }}</td><td>{{ item.days_remaining|local_number }}</td><td>{{ ("matches" if item.hostname_match else "does not match") if item.hostname_match is not none else "–" }}</td></tr>
       {% endfor %}
     {% endcall %}
     {% endif %}

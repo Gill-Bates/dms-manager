@@ -1,6 +1,6 @@
 # .github/workflows/security.yml
 # Vulnerability scans for the Python dependencies, the Node dev dependencies and the container image.
-name: security
+name: Dependency and image security scans
 run-name: security-${{ github.run_number }}
 
 on:
@@ -13,7 +13,10 @@ on:
       - package.json
       - package-lock.json
       - docker/Dockerfile
+      - .dockerignore
       - .github/workflows/security.yml
+      - .github/actions/install-trivy/action.yml
+      - tools/trivy_report.py
   pull_request:
     branches:
       - main
@@ -23,7 +26,10 @@ on:
       - package.json
       - package-lock.json
       - docker/Dockerfile
+      - .dockerignore
       - .github/workflows/security.yml
+      - .github/actions/install-trivy/action.yml
+      - tools/trivy_report.py
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:

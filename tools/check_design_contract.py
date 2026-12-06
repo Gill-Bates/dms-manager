@@ -76,7 +76,7 @@ _SPACING_PROPERTY = re.compile(
 _RADIUS_PROPERTY = re.compile(r"^border(?:-(?:top|bottom|start|end)-(?:left|right|start|end))?-radius$")
 _KEYWORDS = frozenset({"inherit", "initial", "unset", "revert", "auto", "none", "normal"})
 _FONT_KEYWORDS = frozenset({"inherit", "initial", "unset"})
-_ALLOWED_SHADOW = re.compile(r"^var\(--shadow-(?:panel|overlay)\)$")
+_ALLOWED_SHADOW = re.compile(r"^var\(--shadow-(?:panel|overlay|control|badge)\)$")
 _SHARED_CLASS = re.compile(
     r"^(?:ui-[\w-]+|ju-tabs|nav-link|nav-pills|nav-item|panel|table-wrap|chart-panel|form-panel"
     r"|empty-state|key-value|page-heading|tile)$"
@@ -113,7 +113,8 @@ _UI_CLASS = re.compile(r"(?<![\w./-])ui-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])(?!\.(?
 _BAD_VARIANT_NAME = re.compile(r"--|-(?:sm|lg|xs|md|xl)$")
 _REQUIRED_TOKEN = re.compile(r"`(--[a-z0-9-]+)`")
 _FILE_REFERENCE = re.compile(r"`([\w./-]+/[\w./-]+\.(?:py|mjs|js|css|html|md|yml|toml|sh|json))`")
-_RULE_DEFINITION = re.compile(r"^\s*-?\s*\*\*DMS-([A-Z0-9]+-\d{3})|^\|\s*DMS-(EX-\d{3})\s*\|")
+_RULE_DEFINITION = re.compile(r"^\s*-?\s*\*\*DMS-([A-Z0-9]+-\d{3}[A-Za-z0-9-]*)|^\|\s*DMS-(EX-\d{3}[A-Za-z0-9-]*)\s*\|")
+_RULE_ID = re.compile(r"^[A-Z0-9]+-\d{3}$")
 _HEADING = re.compile(r"^(#{2,3})\s+(\d+(?:\.\d+)?)\s")
 _SIZE_VALUE = re.compile(r"^\s*(\d*\.?\d+)(rem|px)\b")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -601,7 +602,7 @@ def _literal_problems(decl: Decl, caption: float | None) -> list[tuple[str, str]
     elif name == "z-index" and not tokenized and lowered != "auto":
         problems.append(("DMS-ELEV-002", f"literal z-index {where}, use a --z-* token"))
     elif name == "box-shadow" and lowered not in {"none", *_FONT_KEYWORDS} and not _ALLOWED_SHADOW.match(lowered):
-        problems.append(("DMS-ELEV-001", f"box-shadow {where} must be none or a --shadow-panel/--shadow-overlay token"))
+        problems.append(("DMS-ELEV-001", f"box-shadow {where} must be none or a --shadow-* elevation token"))
     return problems
 
 
@@ -898,6 +899,11 @@ def check_templates(project: Project) -> list[Finding]:
 def check_registry(project: Project) -> list[Finding]:
     found = []
     ids = project.design.rule_ids()
+    found.extend(
+        Finding("GATE-MAP", "DESIGN.md", line, f"DMS-{rule} has an invalid rule ID; expected DMS-<AREA>-<nnn>")
+        for rule, line in ids.items()
+        if not _RULE_ID.fullmatch(rule)
+    )
     found.extend(
         Finding("GATE-MAP", "DESIGN.md", line, f"DMS-{rule} has no classification in tools/check_design_contract.py")
         for rule, line in ids.items()

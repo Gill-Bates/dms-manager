@@ -39,6 +39,9 @@ CODE_MISSING_CREDENTIAL = "missing_credential"
 CODE_NO_BACKUP = "management_backup_unavailable"
 CODE_UNREADABLE_STATE = "actual_state_unreadable"
 CODE_EXPORT_INVALID = "export_invalid"
+CODE_CONSTRAINT = "constraint_violated"
+CODE_NO_SAFE_ORDER = "no_safe_write_order"
+CODE_COUPLED_UNPROVEN = "coupled_start_batch_unproven"
 
 
 class Verification(StrEnum):
@@ -64,10 +67,11 @@ class Finding(ModelBase):
 
 
 class SplitOffer(ModelBase):
-    """The split offered for a mixed Change_Set (Requirement 43.16)."""
+    """The split offered for a mixed Change_Set (Requirement 43.16, 3.9)."""
 
     container_recreate_keys: list[str]
     other_keys: list[str]
+    mail_server_recreate_keys: list[str] = Field(default_factory=list)
     message: str
 
 
@@ -97,6 +101,15 @@ class PlanStep(ModelBase):
     compensation: dict[str, Any] | None = None
 
 
+class OperatorStep(ModelBase):
+    """A step the operator runs after the apply; the manager never executes it (Requirement 3.2)."""
+
+    kind: str
+    working_directory: str
+    command: str
+    note: str
+
+
 class ExecutionPlan(ModelBase):
     """The deterministic plan an Apply confirmation is bound to (Requirement 43.6, 43.7, 43.21)."""
 
@@ -108,6 +121,7 @@ class ExecutionPlan(ModelBase):
     apply_classes: list[str]
     affected_components: list[str]
     recreations: list[str]
+    operator_steps: list[OperatorStep] = Field(default_factory=list)
     interruption_expected: bool
     requires_management_backup: bool
     last_verified_dms_backup: str | None = None
@@ -149,12 +163,29 @@ class ApplyConfirmation(ModelBase):
     risk_acknowledged: bool = False
 
 
+class WriteEffect(ModelBase):
+    """What a failed start-settings write left on the volume per Logical_Key, as the adapter read it back."""
+
+    state: str
+    written: list[str] = Field(default_factory=list)
+    removed: list[str] = Field(default_factory=list)
+    rolled_back: list[str] = Field(default_factory=list)
+    residual: list[str] = Field(default_factory=list)
+    unclear: list[str] = Field(default_factory=list)
+
+    @property
+    def affected_keys(self) -> list[str]:
+        """The keys whose stored value may differ from before the run: still changed, or not provably restored."""
+        return sorted({*self.residual, *self.unclear})
+
+
 class StepOutcome(ModelBase):
     index: int
     operation: str
     status: str
     verification: Verification = Verification.NOT_RUN
     message: str = ""
+    effect: WriteEffect | None = None
 
 
 class ApplyOutcome(ModelBase):
@@ -167,6 +198,7 @@ class ApplyOutcome(ModelBase):
     message: str = ""
     run_id: int | None = None
     deployment_export: DeploymentExport | None = None
+    affected_keys: list[str] = Field(default_factory=list)
 
 
 class ApplyHistory(ModelBase):

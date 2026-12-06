@@ -138,7 +138,6 @@ export async function submitIdentity(page, overrides) {
 export async function passIdentityAndTls(page) {
 	await submitIdentity(page);
 	await expectStep(page, "tls");
-	await page.locator("#tls-acknowledge_untrusted").check();
 	await wizard(page).locator('form[aria-label="TLS certificate"] button[type="submit"]').click();
 	await expectStep(page, "profile");
 }
@@ -148,14 +147,15 @@ export async function passProfile(page) {
 }
 export async function passRecovery(page) {
 	const exportButton = page.locator('[data-recovery-export] button[type="submit"]');
+	const proceed = wizard(page).locator('form[aria-label="Confirm the recovery package"] button[type="submit"]');
+	await expect(proceed).toBeDisabled();
 	const [download] = await Promise.all([
 		page.waitForEvent("download"),
 		exportButton.click(),
 	]);
 	expect(download.suggestedFilename()).toMatch(/\.json$/);
 	await expect(page.locator("[data-recovery-state]")).toContainText("was exported");
-	await page.locator("#recovery-saved").check();
-	await wizard(page).locator('form[aria-label="Confirm the recovery package"] button[type="submit"]').click();
+	await proceed.click();
 	await expectStep(page, "summary");
 }
 export async function reachSummary(page) {

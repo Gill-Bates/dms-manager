@@ -70,7 +70,7 @@
     "reports": "DMS-TOK-007"
   },
   "DMS-EXC-001": {
-    "append": "Agreed by the user on 2026-12-02 for `/ui/events` only|-",
+    "append": "Agreed by the user on 2026-12-02 for Firefox and Chromium; extended by the user on 2026-12-06 only for WebKit `Load request cancelled` when the fixture marks that exact request open at persisted `pagehide`|-",
     "file": "DESIGN.md",
     "mode": "replace"
   },
@@ -79,7 +79,7 @@
     "file": "app/static/css/login.css"
   },
   "DMS-EXC-006": {
-    "append": "Until Firefox no longer reports this abort on stream closure|2000-01-01",
+    "append": "Until the listed browsers no longer report this abort on stream closure|2000-01-01",
     "file": "DESIGN.md",
     "mode": "replace"
   },

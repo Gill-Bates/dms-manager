@@ -303,3 +303,30 @@ def test_a_black_holed_ipv6_address_does_not_cost_the_greeting_its_timeout(
     assert time.monotonic() - started < timeout / 4
     assert (seen.variables["OVERRIDE_HOSTNAME"], seen.smtp) == (HOSTNAME, True)
     assert len(black_holed_ipv6) == 1
+
+
+def test_the_greeting_read_ends_with_quit_and_not_with_a_lost_connection() -> None:
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    received: list[bytes] = []
+
+    def serve() -> None:
+        client, _ = server.accept()
+        with client:
+            client.sendall(f"220 {HOSTNAME} ESMTP\r\n".encode())
+            received.append(client.recv(64))
+            client.sendall(b"221 bye\r\n")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        endpoints = ProbeEndpoints("127.0.0.1", smtp_port=server.getsockname()[1], timeout=PROBE_TIMEOUT)
+        seen = SocketDeploymentProbe(endpoints, FakeTls(CERT), FakeLogin(good=True))(
+            ProbeTarget(HOSTNAME, ADDRESS, None)
+        )
+        assert (seen.variables["OVERRIDE_HOSTNAME"], seen.smtp) == (HOSTNAME.lower(), True)
+    finally:
+        thread.join(5)
+        server.close()
+    assert received == [b"QUIT\r\n"]

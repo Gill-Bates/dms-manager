@@ -15,7 +15,7 @@ const NAME_WAIT_MS = 1000;
 
 test.use({ viewport: { width: 1280, height: 900 } });
 
-const FORM_VIEWS = ["/ui/domains", "/ui/mailboxes", "/ui/aliases", "/ui/logs", "/ui/administration"];
+const FORM_VIEWS = ["/ui/domains", "/ui/mailboxes", "/ui/aliases", "/ui/aliases/new", "/ui/logs", "/ui/administration"];
 
 const CONTROLS = "main input:not([type=hidden]), main select, main textarea, main button";
 
@@ -76,21 +76,55 @@ test("native validation opens the first invalid field tab, including nested tabs
 	await page.locator("#create-local-part").fill("account");
 	await page.locator("#create-domain-trigger").click();
 	await page.getByRole("option", { name: "example.org" }).click();
+	await page.locator("#create-password").fill("A-sufficiently-long-password-1");
 	await page.getByRole("tab", { name: "Mailbox settings" }).click();
+	await page.locator("#create-quota_mib").fill("-1");
+	await page.getByRole("tab", { name: "Address" }).click();
 	await page.locator("#mailbox-create").getByRole("button", { name: "Stage changes", exact: true }).click();
 	await expect(page.locator("#mailbox-settings-tab")).toHaveAttribute("aria-selected", "true");
-	await expect(page.locator("#create-password")).toBeFocused();
+	await expect(page.locator("#create-quota_mib")).toBeFocused();
 
-	await page.goto("/ui/aliases");
-	await page.locator("#alias-set-open").click();
+	await page.goto("/ui/aliases/new");
 	await page.getByRole("tab", { name: "Recipients" }).click();
-	await page.locator("#alias-set button[type=submit]").click();
+	await page.locator("#alias-create").getByRole("button", { name: "Stage changes", exact: true }).click();
 	await expect(page.locator("#alias-address-tab")).toHaveAttribute("aria-selected", "true");
-	await expect(page.locator("#alias-source")).toBeFocused();
-
-	await page.locator("#alias-source").fill("info@example.org");
+	await expect(page.locator("#alias-local-part")).toBeFocused();
+	await page.locator("#alias-local-part").fill("info");
+	await page.locator("#alias-domain-trigger").click();
+	await page.getByRole("option", { name: "example.org" }).click();
 	await page.getByRole("tab", { name: "Recipients" }).click();
-	await page.locator("#alias-set button[type=submit]").click();
+	await page.locator("#alias-create").getByRole("button", { name: "Stage changes", exact: true }).click();
+	await expect(page.locator("#alias-recipients-tab")).toHaveAttribute("aria-selected", "true");
+	await expect(page.locator("#alias-targets")).toBeFocused();
+});
+
+test("restoring a nested tab deep link keeps the selected child in the URL after transitions", async ({ page }) => {
+	await page.goto("/ui/administration#admin-user-create");
+	await expect(page.locator("#admin-users-tab")).toHaveAttribute("aria-selected", "true");
+	await expect(page.locator("#admin-user-create-tab")).toHaveAttribute("aria-selected", "true");
+	await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("#admin-user-create");
+});
+
+test("a required field in a hidden tab opens its tab when submitting from the first tab", async ({ page }) => {
+	await page.goto("/ui/mailboxes/new");
+	await page.locator("#create-local-part").fill("account");
+	await page.locator("#create-domain-trigger").click();
+	await page.getByRole("option", { name: "example.org" }).click();
+	await page.locator("#create-password").fill("A-sufficiently-long-password-1");
+	await page.getByRole("tab", { name: "Mailbox settings" }).click();
+	await page.locator("#create-quota_mib").fill("-1");
+	await page.getByRole("tab", { name: "Address" }).click();
+	await expect(page.locator("#mailbox-address-tab")).toHaveAttribute("aria-selected", "true");
+	await page.locator("#mailbox-create").getByRole("button", { name: "Stage changes", exact: true }).click();
+	await expect(page.locator("#mailbox-settings-tab")).toHaveAttribute("aria-selected", "true");
+	await expect(page.locator("#create-quota_mib")).toBeFocused();
+
+	await page.goto("/ui/aliases/new");
+	await page.locator("#alias-local-part").fill("info");
+	await page.locator("#alias-domain-trigger").click();
+	await page.getByRole("option", { name: "example.org" }).click();
+	await expect(page.locator("#alias-address-tab")).toHaveAttribute("aria-selected", "true");
+	await page.locator("#alias-create").getByRole("button", { name: "Stage changes", exact: true }).click();
 	await expect(page.locator("#alias-recipients-tab")).toHaveAttribute("aria-selected", "true");
 	await expect(page.locator("#alias-targets")).toBeFocused();
 });
@@ -101,7 +135,6 @@ test("a refused input is announced as an error toast and the form keeps its plac
 	await page.locator("#create-local-part").fill("no,address");
 	await page.locator("#create-domain-trigger").click();
 	await page.getByRole("option", { name: "example.org" }).click();
-	await page.getByRole("tab", { name: "Mailbox settings" }).click();
 	await page.locator("#create-password").fill("A-sufficiently-long-password-1");
 	await page.locator("#mailbox-create").getByRole("button", { name: "Stage changes", exact: true }).click();
 	const toast = page.locator("[data-toast-alert] .ui-notification-error");
@@ -188,3 +221,114 @@ test("a value that cannot be shown carries its state and no number", async ({ pa
 	}
 });
 
+
+async function openDomainDialog(page) {
+	await page.goto("/ui/domains");
+	await page.getByRole("tab", { name: "Domains", exact: true }).click();
+	await page.locator("#domain-add-open").click();
+	return page.locator("#domain-add");
+}
+test("a new-password field is one joined row: input, Copy, Show/Hide, Generate", async ({ page }) => {
+	const form = await openDomainDialog(page);
+	const input = form.locator("#domain-postmaster-password");
+	const buttons = ["Copy to clipboard", "Show password", "Generate password"].map((name) => form.getByRole("button", { name }));
+	const VERTICAL_TOLERANCE_PX = 2;
+	const OVERLAP_TOLERANCE_PX = 1.5;
+	for (const width of [1280, 375]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const button of buttons) {
+			await expect(button).toBeVisible();
+		}
+		// One synchronous read of all rectangles, polled until the dialog's opening animation has settled.
+		const rects = () => page.evaluate(([inputId, ...names]) => {
+			const read = (element) => {
+				const { x, y, width, height } = element.getBoundingClientRect();
+				return { x, y, width, height };
+			};
+			const group = document.getElementById(inputId);
+			return [read(group), ...names.map((name) => read(document.querySelector(`[aria-label="${name}"]`)))];
+		}, ["domain-postmaster-password", "Copy to clipboard", "Show password", "Generate password"]);
+		await expect.poll(async () => {
+			const [field, ...boxes] = await rects();
+			return Math.max(...boxes.map((box) => Math.abs((box.y + box.height / 2) - (field.y + field.height / 2))));
+		}, { message: `${width}px: same row` }).toBeLessThanOrEqual(VERTICAL_TOLERANCE_PX);
+		const [field, ...boxes] = await rects();
+		let previousEnd = field.x + field.width;
+		for (const box of boxes) {
+			expect(Math.abs(box.height - field.height), `${width}px: same height`).toBeLessThanOrEqual(VERTICAL_TOLERANCE_PX);
+			expect(box.x, `${width}px: in order, joined`).toBeGreaterThanOrEqual(previousEnd - OVERLAP_TOLERANCE_PX);
+			expect(box.x, `${width}px: no gap`).toBeLessThanOrEqual(previousEnd + OVERLAP_TOLERANCE_PX);
+			previousEnd = box.x + box.width;
+		}
+		expect(previousEnd, `${width}px: inside the viewport`).toBeLessThanOrEqual(width);
+	}
+	await input.focus();
+	for (const button of buttons) {
+		await page.keyboard.press("Tab");
+		await expect(button).toBeFocused();
+	}
+	await form.getByRole("button", { name: "Show password" }).click();
+	await expect(form.getByRole("button", { name: "Hide password" })).toHaveAttribute("aria-pressed", "true");
+	await expect(input).toHaveAttribute("type", "text");
+});
+test("the copy button copies the password while it is hidden, announces it and refuses an empty field", async ({ page, context, browserName }) => {
+	if (browserName === "chromium") {
+		await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	}
+	const form = await openDomainDialog(page);
+	const input = form.locator("#domain-postmaster-password");
+	const status = form.locator("[data-password-status]");
+	const copy = form.getByRole("button", { name: "Copy to clipboard" });
+	await copy.click();
+	await expect(status).toHaveText("Nothing to copy.");
+	await form.getByRole("button", { name: "Generate password" }).click();
+	const secret = await input.inputValue();
+	await copy.click();
+	await expect(status).toHaveText("Password copied.");
+	await expect(input).toHaveAttribute("type", "password");
+	if (browserName === "chromium") {
+		expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(secret);
+	} else {
+		// Only Chromium can grant clipboard-read; the other engines assert the announcement of a successful write.
+		test.info().annotations.push({ type: "clipboard", description: `${browserName}: clipboard content not read back` });
+	}
+});
+test("fields for a current or confirming password get no copy and no generate button", async ({ page }) => {
+	await page.goto("/ui/administration");
+	await expect(page.locator("#user-password")).toHaveCount(1);
+	await expect(page.locator("#user-password").locator("xpath=..").locator("[data-password-copy]")).toHaveCount(1);
+	const current = page.locator('input[autocomplete="current-password"]');
+	expect(await current.count()).toBeGreaterThan(0);
+	await expect(page.locator('.ui-input-group:has(input[autocomplete="current-password"])')).toHaveCount(0);
+});
+const CHEVRON_MIN_EDGE_PX = 10;
+const CHEVRON_MIN_PADDING_PX = 32;
+test("a single-value select draws its chevron clear of the right edge and keeps its text out from under it", async ({ page }) => {
+	const targets = [["/ui/logs", "#log-event"], ["/ui/logs", "#log-range"], ["/ui/administration", "#user-role"]];
+	for (const width of [1280, 375]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const [href, selector] of targets) {
+			await page.goto(href);
+			const measured = await page.locator(selector).evaluate((select) => {
+				const style = getComputedStyle(select);
+				// Computed background-position-x is a list such as "calc(100% - 28px), calc(100% - 12px)".
+				const edges = style.backgroundPositionX.split(",").map((part) => Number(/-\s*([\d.]+)px/.exec(part)?.[1]));
+				return {
+					appearance: style.appearance,
+					padding: Number.parseFloat(style.paddingRight),
+					nearestEdge: Math.min(...edges),
+					layers: edges.length,
+					repeat: style.backgroundRepeat,
+					overflow: select.scrollWidth - select.clientWidth,
+				};
+			});
+			const label = `${width}px ${selector}`;
+			expect(measured.appearance, `${label}: native arrow replaced`).toBe("none");
+			expect(measured.layers, `${label}: chevron drawn`).toBe(2);
+			expect(measured.nearestEdge, `${label}: chevron distance from the edge`).toBeGreaterThanOrEqual(CHEVRON_MIN_EDGE_PX);
+			expect(measured.padding, `${label}: text clears the chevron`).toBeGreaterThanOrEqual(CHEVRON_MIN_PADDING_PX);
+			expect(measured.repeat, `${label}: no repeat`).toMatch(/^no-repeat(, no-repeat)?$/);
+			expect(measured.overflow, `${label}: no clipping`).toBeLessThanOrEqual(0);
+		}
+	}
+});

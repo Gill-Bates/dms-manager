@@ -132,8 +132,18 @@
   min-height: var(--tile-chart-min-height, 12rem);
 }
 
+/* The Anti-Spam statistics page has room for a plot twice the default frame height; short viewports cap it. */
+.tile-chart[data-chart-tile="antispam-statistics"] {
+  --tile-chart-min-height: min(24rem, 60dvh);
+}
+
 .tile-chart[data-chart-empty] .tile-chart-frame {
   display: none;
+}
+
+/* Until the first answer arrives the empty plot stays invisible but keeps its height, so nothing flashes or jumps. */
+.tile-chart[data-chart]:not([data-chart-ready]) .tile-chart-frame {
+  visibility: hidden;
 }
 
 .arrange-list {
@@ -150,6 +160,24 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
+}
+
+.arrange-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.arrange-move {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.arrange-move[hidden] {
+  display: none;
 }
 
 .arrange-row + .arrange-row {
@@ -362,11 +390,29 @@
   max-width: 100%;
 }
 
+.overview-cards[hidden],
+.overview-card[hidden] {
+  display: none;
+}
+
 .overview-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
   gap: var(--space-3);
   margin: 0 0 var(--space-4);
+}
+
+/* The one secondary line: a short summary and, only off the normal state, one badge that wraps below it. */
+.overview-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin-block-start: auto;
+}
+
+.overview-sub-badge {
+  display: inline-flex;
 }
 
 /* Four cards fill one row or a 2 x 2 grid; a 3 + 1 split would look arbitrary. */

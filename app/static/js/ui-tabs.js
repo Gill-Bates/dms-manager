@@ -7,6 +7,7 @@
 (function initializeTabs() {
 	const STORAGE_PREFIX = "dms-ui-tab:";
 	const invalidForms = new WeakSet();
+	const restoringButtons = new WeakSet();
 	let restoringTabs = false;
 
 	function buttonsFor(strip) {
@@ -30,13 +31,13 @@
 	}
 
 	// Walks the panel ancestry, not the tablist ancestry: a sub-tablist may sit outside its parent panel.
-	function activateParents(element) {
+	function activateParents(element, restoring = false) {
 		let panel = element.closest(".ui-tab-panel");
 		while (panel) {
 			const button = buttonForPanel(panel);
 			const strip = button?.closest("[data-ui-tabs]");
 			if (!button || !strip) return;
-			if (button !== activeButton(strip)) activate(button);
+			if (button !== activeButton(strip)) activate(button, restoring);
 			panel = panel.parentElement?.closest(".ui-tab-panel");
 		}
 	}
@@ -82,8 +83,10 @@
 		button.scrollIntoView({ block: "nearest", inline: "nearest" });
 	}
 
-	function activate(button) {
+	function activate(button, restoring = false) {
+		if (restoring) restoringButtons.add(button);
 		window.bootstrap.Tab.getOrCreateInstance(button).show();
+		if (restoring && !button.classList.contains("active")) restoringButtons.delete(button);
 	}
 
 	function restore(strip) {
@@ -97,10 +100,10 @@
 			?? buttons.find((button) => tabIdFor(button) === storedId(strip))
 			?? activeButton(strip)
 			?? buttons[0];
-		if (wanted !== activeButton(strip)) activate(wanted);
+		if (wanted !== activeButton(strip)) activate(wanted, true);
 		if (hashButton) {
 			const pane = document.getElementById(paneIdFor(hashButton));
-			if (pane) activateParents(pane);
+			if (pane) activateParents(pane, true);
 		}
 	}
 
@@ -119,6 +122,10 @@
 	document.addEventListener("shown.bs.tab", (event) => {
 		syncOwnedGroups();
 		const strip = event.target.closest("[data-ui-tabs]");
+		if (restoringButtons.has(event.target)) {
+			restoringButtons.delete(event.target);
+			return;
+		}
 		if (strip && !restoringTabs) persist(strip, event.target);
 	});
 

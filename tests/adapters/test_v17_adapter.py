@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import logging
 import socket
 import ssl
 import threading
@@ -29,11 +30,20 @@ from app.adapters.base import (
     OperationExecutor,
     TechnicalError,
 )
-from app.adapters.contract import OperationStatus, Role, ServiceObservation, ServiceRole, VersionResult
+from app.adapters.contract import (
+    OperationStatus,
+    Role,
+    ServiceObservation,
+    ServiceRole,
+    StartWriteState,
+    VersionResult,
+)
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
 from app.adapters.v17 import MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile, service_probe
 from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources
+from app.adapters.v17.start_probe import MESSAGE_SIZE_KEY, RunningObservation
+from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
 from app.adapters.version_declaration import (
     PENDING_REASON,
     REVIEWED_RELEASES,
@@ -41,6 +51,7 @@ from app.adapters.version_declaration import (
     ProbeReadings,
     VersionAttestation,
 )
+from app.config.manager import UnsafeTargetError
 from app.config.volume import ManagedVolume
 from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.connection import Database
@@ -170,14 +181,35 @@ def test_alias_kinds_are_written_listed_read_back_and_deleted(root: Path) -> Non
     assert (root / "postfix-regexp.cf").read_text() == ""
 
 
-def test_a_local_alias_name_without_domain_is_a_controlled_error_for_domains_and_aliases(root: Path) -> None:
-    (root / "postfix-virtual.cf").write_text("sales destination@example.test\n")
+def test_local_alias_names_without_domain_are_skipped_and_the_valid_aliases_stay_listed(
+    root: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    virtual = "sales destination@example.test\ninfo@example.test a@example.test\n@other.test catch@example.test\n"
+    (root / "postfix-virtual.cf").write_text(virtual)
+    (root / "postfix-regexp.cf").write_text("/^x@example\\.test$/ a@example.test\n")
     adapter = _adapter(root)
 
-    for operation in ("list-domains", "list-aliases"):
-        result = _call(adapter, operation)
-        assert result.status is OperationStatus.FAILED
-        assert result.technical_error == "unexpected_response"
+    assert [d.name for d in _ok(adapter, "list-domains")] == ["example.test", "other.test"]
+    with caplog.at_level(logging.WARNING):
+        aliases = _ok(adapter, "list-aliases")
+    assert [(a.kind.value, a.source) for a in aliases] == [
+        ("address", "info@example.test"),
+        ("catch_all", "@other.test"),
+        ("regex", "^x@example\\.test$"),
+    ]
+    assert "1 local alias name(s)" in caplog.text
+    assert "sales" in caplog.text
+    assert (root / "postfix-virtual.cf").read_text() == virtual
+
+
+def test_a_file_with_only_local_alias_names_lists_no_alias(root: Path, caplog: pytest.LogCaptureFixture) -> None:
+    (root / "postfix-virtual.cf").write_text("sales destination@example.test\nsupport other@example.test\n")
+    adapter = _adapter(root)
+
+    with caplog.at_level(logging.WARNING):
+        assert _ok(adapter, "list-aliases") == []
+    assert "2 local alias name(s)" in caplog.text
+    assert (root / "postfix-virtual.cf").read_text() == "sales destination@example.test\nsupport other@example.test\n"
 
 
 def test_a_regex_alias_with_back_references_is_listed_unchanged(root: Path) -> None:
@@ -229,6 +261,19 @@ def test_a_transitive_alias_loop_is_refused_and_leaves_the_file_unchanged(root: 
     result = _call(adapter, "set-alias", source="a@example.test", targets=["c@example.test"])
     assert result.functional_error == "alias_loop"
     assert adapter.read_state(["alias.a@example.test.targets"]) == before
+
+
+def test_a_self_alias_is_a_loop_but_a_catch_all_never_closes_one(root: Path) -> None:
+    adapter = _adapter(root)
+    before = {p.name: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    result = _call(adapter, "set-alias", source="a@example.test", targets=["a@example.test"])
+    assert result.functional_error == "alias_loop"
+    assert {p.name: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+
+    _ok(adapter, "set-alias", source="@example.test", kind="catch_all", targets=["b@example.test"])
+    _ok(adapter, "set-alias", source="b@example.test", targets=["c@example.test"])
+    aliases = {a.source: a.targets for a in _ok(adapter, "list-aliases")}
+    assert aliases == {"@example.test": ["b@example.test"], "b@example.test": ["c@example.test"]}
 
 
 def test_read_state_reports_the_files_and_unknown_for_a_credential(root: Path) -> None:
@@ -796,3 +841,306 @@ def test_page_reads_trigger_no_network_probe_until_a_fresh_check_is_asked_for(tm
     assert background["rspamd"] <= 1
     adapter.refresh_version()
     assert counts["version"] == background["version"] + 1
+
+
+MESSAGE = "mail.message_size_limit"
+MAILBOX = "mail.mailbox_size_limit"
+GREYLIST = "spam.greylisting.enabled"
+START_FILES = tuple(f"{START_VALUE_DIR}/{name}" for name in MANAGED_START_VARIABLES)
+
+
+class _FailingVolume(ManagedVolume):
+    """Fails the update of one file, with ``error`` and after leaving ``foreign`` text behind if given.
+
+    ``restore_fails`` also keeps the compensation from working.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        fail_on: str,
+        restore_fails: bool = False,
+        error: Exception | None = None,
+        foreign: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._fail_on = fail_on
+        self._restore_fails = restore_fails
+        self._error = error or OSError(5, "disk error")
+        self._foreign = foreign
+
+    def update(self, name: str, change: Callable[[str], str]) -> None:
+        if name == self._fail_on:
+            if self._foreign is not None:
+                super().update(name, lambda _current: self._foreign or "")
+            raise self._error
+        super().update(name, change)
+
+    def restore(self, change_set_id: int, names: Any) -> list[str]:
+        if self._restore_fails:
+            raise OSError(5, "disk error")
+        return super().restore(change_set_id, names)
+
+
+def _start_adapter(
+    root: Path, database: Database, keyring: KeyRing, volume_class: type[ManagedVolume] = ManagedVolume, **options: Any
+) -> DmsAdapterV17:
+    (root / START_VALUE_DIR).mkdir(mode=0o755)
+    journal = ConfigSnapshotJournal(ConfigSnapshotRepository(database), secret_files=SECRET_FILES, keyring=keyring)
+    volume_options = {
+        key: options.pop(key) for key in ("fail_on", "restore_fails", "error", "foreign") if key in options
+    }
+    volume = volume_class(root, (*MANAGED_FILES, *START_FILES), journal=journal, **volume_options)
+    return DmsAdapterV17(volume, version=lambda: CONFIRMED, **options)
+
+
+def _put_start_file(root: Path, name: str, text: str) -> None:
+    path = root / "start" / name
+    path.write_text(text)
+    path.chmod(0o644)
+
+
+def _start_call(adapter: DmsAdapterV17, database: Database, name: str, **parameters: Any) -> Any:
+    change_set = ChangeSetRepository(database).create("op", None)
+    grant = ApplyGrant(change_set_id=change_set, plan_id="plan-1")
+    return adapter.run_operation(
+        OperationCall(operation=name, parameters=parameters, role=Role.ADMINISTRATOR, grant=grant)
+    )
+
+
+def _write(adapter: DmsAdapterV17, database: Database, settings: dict[str, Any], before: dict[str, Any]) -> Any:
+    order = list(settings)
+    return _start_call(
+        adapter, database, "write-start-settings", settings=settings, expected_before=before, order=order
+    )
+
+
+def test_start_settings_are_written_read_and_reset_through_their_value_files(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(root, database, keyring)
+    written = _write(adapter, database, {MESSAGE: 5_000_000, GREYLIST: True}, {MESSAGE: None, GREYLIST: None})
+    assert written.status is OperationStatus.SUCCEEDED
+    assert (written.data.state, written.data.written, written.data.removed) == (
+        StartWriteState.APPLIED,
+        [MESSAGE, GREYLIST],
+        [],
+    )
+    assert (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").read_text() == "5000000"
+    assert (root / "start/RSPAMD_GREYLISTING").read_text() == "1"
+    _put_start_file(root, "POSTFIX_MAILBOX_SIZE_LIMIT", "abc")
+    readings = _ok(adapter, "read-start-settings", keys=[MESSAGE, GREYLIST, MAILBOX, "mailbox.a@example.test.quota"])
+    assert [(r.key, r.state, r.value, r.value_source, r.error) for r in readings] == [
+        (MESSAGE, "known", 5_000_000, "user_override", None),
+        (GREYLIST, "known", True, "user_override", None),
+        (MAILBOX, "unknown", None, None, "invalid_value_file"),
+        ("mailbox.a@example.test.quota", "unknown", None, None, "setting_not_managed"),
+    ]
+    reset = _write(adapter, database, {GREYLIST: {"reset": True}}, {GREYLIST: "1"})
+    assert (reset.data.state, reset.data.removed) == (StartWriteState.APPLIED, [GREYLIST])
+    assert not (root / "start/RSPAMD_GREYLISTING").exists()
+    never_set = _ok(adapter, "read-start-settings", keys=[GREYLIST])[0]
+    assert (never_set.state, never_set.value, never_set.value_source) == ("known", None, "never_set")
+
+
+def test_a_start_write_refuses_a_changed_base_and_invalid_input_without_writing(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(root, database, keyring)
+    _put_start_file(root, "RSPAMD_GREYLISTING", "1")
+    changed = _write(adapter, database, {MESSAGE: 5_000_000, GREYLIST: False}, {MESSAGE: None, GREYLIST: "0"})
+    assert (changed.status, changed.functional_error) == (OperationStatus.FAILED, "external_change")
+    assert changed.data.state is StartWriteState.UNCHANGED
+    invalid = _write(adapter, database, {MESSAGE: -1}, {MESSAGE: None})
+    assert invalid.functional_error == "invalid_value"
+    unmanaged = _write(adapter, database, {"services.rspamd.enabled": True}, {"services.rspamd.enabled": None})
+    assert unmanaged.functional_error == "setting_not_managed"
+    assert not (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists()
+    assert (root / "start/RSPAMD_GREYLISTING").read_text() == "1"
+
+
+@pytest.mark.parametrize(
+    ("restore_fails", "state"), [(False, StartWriteState.ROLLED_BACK), (True, StartWriteState.RESIDUAL)]
+)
+def test_a_failed_start_write_restores_in_reverse_and_reports_the_state_read_back(
+    root: Path, database: Database, keyring: KeyRing, restore_fails: bool, state: StartWriteState
+) -> None:
+    adapter = _start_adapter(
+        root, database, keyring, _FailingVolume, fail_on="start/RSPAMD_GREYLISTING", restore_fails=restore_fails
+    )
+    result = _write(adapter, database, {MESSAGE: 5_000_000, GREYLIST: True}, {MESSAGE: None, GREYLIST: None})
+    assert (result.status, result.technical_error) == (OperationStatus.FAILED, "unexpected_response")
+    assert result.data.state is state
+    assert result.data.written == [MESSAGE]
+    expected = (
+        {"rolled_back": [MESSAGE], "residual": []} if not restore_fails else {"rolled_back": [], "residual": [MESSAGE]}
+    )
+    assert (result.data.rolled_back, result.data.residual) == (expected["rolled_back"], expected["residual"])
+    assert (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists() is restore_fails
+    assert not (root / "start/RSPAMD_GREYLISTING").exists()
+
+
+def test_running_settings_come_from_the_ehlo_reader_and_are_otherwise_not_observable(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    now = datetime.now(UTC)
+    observation = RunningObservation(MESSAGE_SIZE_KEY, "known", 5_000_000, now, now, "ehlo_size")
+    adapter = _start_adapter(root, database, keyring, sources=V17Sources(running=lambda: observation))
+    readings = {r.key: r for r in _ok(adapter, "read-running-settings", keys=[MESSAGE, MAILBOX])}
+    assert (readings[MESSAGE].state, readings[MESSAGE].value, readings[MESSAGE].source) == (
+        "known",
+        5_000_000,
+        "ehlo_size",
+    )
+    assert readings[MESSAGE].covers
+    assert (readings[MAILBOX].state, readings[MAILBOX].value) == ("not_observable", None)
+    unwired = _adapter(root)
+    assert _ok(unwired, "read-running-settings", keys=[MESSAGE])[0].state == "not_observable"
+
+
+def test_start_settings_translate_to_a_value_file_and_back_and_stay_locked_without_a_confirmed_version(
+    root: Path,
+) -> None:
+    adapter = _adapter(root)
+    for key, value, name in [
+        (MESSAGE, 5_000_000, "POSTFIX_MESSAGE_SIZE_LIMIT"),
+        (GREYLIST, True, "RSPAMD_GREYLISTING"),
+    ]:
+        representation = adapter.to_dms(key, value)
+        assert (representation.target, representation.name) == ("file:start", name)
+        assert adapter.from_dms(key, representation).value == value
+    foreign = DmsRepr(target="file:start", name="RSPAMD_LEARN", value="1")
+    assert adapter.from_dms(GREYLIST, foreign).state is ObservationState.UNKNOWN
+    assert adapter.from_dms(MESSAGE, adapter.to_dms(MESSAGE, 1).model_copy(update={"value": "007"})).state is (
+        ObservationState.UNKNOWN
+    )
+    assert {o.capability: o.state for o in adapter.detect_capabilities()}[Capability.START_SETTINGS] is (
+        Availability.AVAILABLE
+    )
+    locked = _adapter(root, VersionResult(version="17.0.0", confirmed=False))
+    assert {o.capability: o.state for o in locked.detect_capabilities()}[Capability.START_SETTINGS] is (
+        Availability.UNKNOWN
+    )
+    params = {"settings": {GREYLIST: True}, "expected_before": {GREYLIST: None}, "order": [GREYLIST]}
+    assert _call(locked, "write-start-settings", **params).status is OperationStatus.UNSUPPORTED
+    assert _call(locked, "read-start-settings", keys=[GREYLIST]).technical_error == "version_unconfirmed"
+
+
+def test_a_failed_start_write_puts_a_stored_value_back_and_removes_a_value_that_was_missing(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(root, database, keyring, _FailingVolume, fail_on="start/RSPAMD_GREYLISTING")
+    _put_start_file(root, "POSTFIX_MAILBOX_SIZE_LIMIT", "1000000")
+    settings = {MESSAGE: 5_000_000, MAILBOX: 6_000_000, GREYLIST: True}
+    result = _write(adapter, database, settings, {MESSAGE: None, MAILBOX: "1000000", GREYLIST: None})
+    assert result.technical_error == "unexpected_response"
+    assert (result.data.state, result.data.rolled_back, result.data.residual) == (
+        StartWriteState.ROLLED_BACK,
+        [MESSAGE, MAILBOX],
+        [],
+    )
+    assert not (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists()
+    assert (root / "start/POSTFIX_MAILBOX_SIZE_LIMIT").read_text() == "1000000"
+
+
+def test_a_failed_start_write_that_leaves_foreign_text_is_unclear_when_it_cannot_be_restored(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(
+        root, database, keyring, _FailingVolume, fail_on="start/RSPAMD_GREYLISTING", restore_fails=True, foreign="7"
+    )
+    result = _write(adapter, database, {MESSAGE: 5_000_000, GREYLIST: True}, {MESSAGE: None, GREYLIST: None})
+    assert (result.status, result.technical_error) == (OperationStatus.FAILED, "unexpected_response")
+    assert (result.data.state, result.data.residual, result.data.unclear) == (
+        StartWriteState.UNCLEAR,
+        [MESSAGE],
+        [GREYLIST],
+    )
+    assert (root / "start/RSPAMD_GREYLISTING").read_text() == "7"
+
+
+def test_a_start_target_that_becomes_unsafe_during_the_write_is_reported_with_the_state_read_back(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(
+        root,
+        database,
+        keyring,
+        _FailingVolume,
+        fail_on="start/RSPAMD_GREYLISTING",
+        error=UnsafeTargetError("start/RSPAMD_GREYLISTING is a symlink"),
+    )
+    result = _write(adapter, database, {MESSAGE: 5_000_000, GREYLIST: True}, {MESSAGE: None, GREYLIST: None})
+    assert (result.status, result.functional_error) == (OperationStatus.FAILED, "unsafe_target")
+    assert (result.data.state, result.data.rolled_back) == (StartWriteState.ROLLED_BACK, [MESSAGE])
+    assert not (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists()
+
+
+def test_an_unsafe_or_unreadable_start_file_is_unknown_and_refuses_a_write_before_any_change(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(root, database, keyring)
+    (root / "outside").write_text("1")
+    (root / "start/RSPAMD_GREYLISTING").symlink_to(root / "outside")
+    _put_start_file(root, "RSPAMD_LEARN", "")
+    (root / "start/POSTFIX_MAILBOX_SIZE_LIMIT").write_bytes(b"\xff\xfe")
+    (root / "start/POSTFIX_MAILBOX_SIZE_LIMIT").chmod(0o644)
+    _put_start_file(root, "POSTFIX_MESSAGE_SIZE_LIMIT", "007")
+    readings = _ok(adapter, "read-start-settings", keys=[GREYLIST, "spam.learning.auto.enabled", MAILBOX, MESSAGE])
+    assert [(r.state, r.value, r.error) for r in readings] == [
+        ("unknown", None, "unsafe_target"),
+        ("unknown", None, "invalid_value_file"),
+        ("unknown", None, "invalid_value_file"),
+        ("unknown", None, "invalid_value_file"),
+    ]
+    refused = _write(adapter, database, {GREYLIST: True}, {GREYLIST: None})
+    assert (refused.functional_error, refused.data.state) == ("unsafe_target", StartWriteState.UNCHANGED)
+
+
+def test_restoring_start_settings_puts_back_what_the_apply_wrote_and_leaves_a_foreign_change(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(root, database, keyring)
+    grant = ApplyGrant(change_set_id=ChangeSetRepository(database).create("op", None), plan_id="plan-1")
+
+    def call(name: str, **parameters: Any) -> Any:
+        return adapter.run_operation(
+            OperationCall(operation=name, parameters=parameters, role=Role.ADMINISTRATOR, grant=grant)
+        )
+
+    settings = {MESSAGE: 5_000_000, GREYLIST: True}
+    written = call(
+        "write-start-settings", settings=settings, expected_before={MESSAGE: None, GREYLIST: None}, order=list(settings)
+    )
+    assert written.status is OperationStatus.SUCCEEDED
+    (root / "start/RSPAMD_GREYLISTING").write_text("0")
+    restored = call("restore-start-settings", keys=[MESSAGE, GREYLIST])
+    assert (restored.status, restored.functional_error) == (OperationStatus.FAILED, "external_change")
+    assert (restored.data.state, restored.data.rolled_back, restored.data.unclear) == (
+        StartWriteState.UNCLEAR,
+        [MESSAGE],
+        [GREYLIST],
+    )
+    assert not (root / "start/POSTFIX_MESSAGE_SIZE_LIMIT").exists()
+    assert (root / "start/RSPAMD_GREYLISTING").read_text() == "0"
+    assert call("restore-start-settings", keys=["services.rspamd.enabled"]).functional_error == "setting_not_managed"
+
+
+def test_a_fixed_service_switch_reads_from_the_value_file_the_wizard_wrote_and_cannot_be_written(
+    root: Path, database: Database, keyring: KeyRing
+) -> None:
+    adapter = _start_adapter(root, database, keyring, sources=V17Sources(profile=StartProfile(root)))
+    rspamd, pop3 = "services.rspamd.enabled", "services.pop3.enabled"
+    assert [(r.state, r.error) for r in _ok(adapter, "read-start-settings", keys=[rspamd, pop3])] == [
+        ("unknown", "value_file_unavailable"),
+        ("unknown", "value_file_unavailable"),
+    ]
+    _put_start_file(root, "ENABLE_RSPAMD", "1")
+    _put_start_file(root, "ENABLE_POP3", "yes")
+    first, second = _ok(adapter, "read-start-settings", keys=[rspamd, pop3])
+    assert (first.state, first.value, first.value_source) == ("known", True, "profile_fixed")
+    assert (second.state, second.error) == ("unknown", "value_file_unavailable")
+    refused = _write(adapter, database, {rspamd: False}, {rspamd: "1"})
+    assert refused.functional_error == "setting_not_managed"
+    assert (root / "start/ENABLE_RSPAMD").read_text() == "1"

@@ -152,7 +152,7 @@ def _answers(browser: Browser, hostname: str, domain: str, password: str) -> Non
         "postmaster_password": password,
     }
     browser.step("identity", "POST", "/ui/setup/identity", identity)
-    browser.step("tls", "POST", "/ui/setup/tls", {"mode": "self_signed", "acknowledge_untrusted": "on"})
+    browser.step("tls", "POST", "/ui/setup/tls", {"mode": "self_signed"})
     browser.step("profile", "POST", "/ui/setup/profile")
     browser.step("recovery-export", "POST", "/ui/setup/recovery/export")
     browser.step("recovery-confirm", "POST", "/ui/setup/recovery/confirm", {"saved": "on"})

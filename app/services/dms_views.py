@@ -24,6 +24,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from app.adapters.base import (
+    DETAIL_LOADING,
     Availability,
     DmsAdapter,
     ExecutionNotPermittedError,
@@ -39,6 +40,7 @@ from app.adapters.contract import (
     Role,
     operation,
 )
+from app.adapters.version_declaration import LockState
 from app.auth.roles import PERMISSION_OPERATIONAL_ACTION
 from app.schemas.capabilities import Capability
 from app.services.ports import Actor, PermissionChecker
@@ -54,7 +56,11 @@ _SENSITIVE_KEY = (
     r"[\w.-]{0,40}"
     r"|pass|pwd"
 )
-_SECRET_PAIR = re.compile(rf'(?i)\b({_SENSITIVE_KEY})("?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|\S+)')
+_SECRET_PAIR = re.compile(
+    rf"""(?i)\b({_SENSITIVE_KEY})(["'`]?\s*[=:]\s*)"""
+    r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`|["'`].*|\S+)"""
+)
+_URL_CREDENTIALS = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{0,20}://[^\s/:@]{1,64}:)[^/@\r\n]{1,256}@")
 _CRYPT_HASH = re.compile(r"\$[0-9A-Za-z_-]+\$[^\s]+")
 _AUTH_PAYLOAD = re.compile(
     r"(?i)\b(AUTH\s+(?:PLAIN|LOGIN)\s+|Authorization:\s*(?:Bearer|Basic|Token|Digest|Negotiate|NTLM)\s+)\S+"
@@ -85,6 +91,9 @@ class NotSupportedError(Exception):
         self.reason = reason
 
 
+VERSION_UNCONFIRMED_CODE = "version_unconfirmed"
+
+
 class DmsUnavailableError(Exception):
     """The adapter failed technically or in time; ``code`` is the contract's error code, ``detail`` its sub-state."""
 
@@ -93,6 +102,13 @@ class DmsUnavailableError(Exception):
         self.code = code
         self.message = message
         self.detail = detail
+
+    @property
+    def pending(self) -> bool:
+        """True while the first read or the first version check has not finished; any other failure is final."""
+        return self.detail == DETAIL_LOADING or (
+            self.code == VERSION_UNCONFIRMED_CODE and self.detail == LockState.CHECKING.value
+        )
 
 
 @dataclass(frozen=True)
@@ -140,12 +156,15 @@ class LogPage:
 def mask_secrets(line: str) -> str:
     """Remove passwords, hashes and authentication payloads from a log line (Requirement 21.5)."""
     masked = _SECRET_PAIR.sub(lambda match: f"{match.group(1)}{match.group(2)}{_masked_value(match.group(3))}", line)
+    masked = _URL_CREDENTIALS.sub(lambda match: f"{match.group(1)}{_MASK}@", masked)
     masked = _AUTH_PAYLOAD.sub(lambda match: f"{match.group(1)}{_MASK}", masked)
     return _CRYPT_HASH.sub(_MASK, masked)
 
 
 def _masked_value(value: str) -> str:
-    return f'"{_MASK}"' if value.startswith('"') else _MASK
+    # A closed quote keeps its quotes; an unterminated one hides everything to the end of the line.
+    quote = value[0] if len(value) > 1 and value[0] in "\"'`" and value[-1] == value[0] else ""
+    return f"{quote}{_MASK}{quote}"
 
 
 def _queue_reading(state: QueueReadingState, reason: QueueUnknownReason | None = None) -> QueueReading:
@@ -193,6 +212,7 @@ class DmsViewService:
         self._evidence = {entry.id: entry.evidence for entry in matrix.functions}
         self._clock = clock
         self._queue_lock = threading.Lock()
+        self._queue_refresh_lock = threading.Lock()
         self._queue_read_at: datetime | None = None
         self._queue_reading: QueueReading | None = None
         self._queue_last_good: datetime | None = None
@@ -248,21 +268,43 @@ class DmsViewService:
         self._permissions.require(actor, PERMISSION_VIEW)
         now = self._clock()
         with self._queue_lock:
-            fresh = (
-                self._queue_read_at is not None and (now - self._queue_read_at).total_seconds() < _QUEUE_CACHE_SECONDS
-            )
-            if not fresh or self._queue_reading is None:
-                self._queue_reading = self._read_queue(self._adapter_role(actor))
-                self._queue_read_at = now
-                measured = self._queue_reading.measured_at
-                if measured is not None:
-                    self._queue_last_good = measured
-                # The watcher compares against what requests served, so a change back to an older value counts.
-                self._queue_seen = _queue_fingerprint(
-                    self._queue_status(self._queue_reading, self._queue_last_good, now)
-                )
+            known = self._queue_reading is not None
+            fresh = known and self._queue_is_fresh(now)
+        if not fresh:
+            # Without any stored reading the caller has to wait; otherwise it serves the stored one.
+            self._refresh_queue(self._adapter_role(actor), wait=not known)
+        with self._queue_lock:
             reading, last_good = self._queue_reading, self._queue_last_good
-        return self._queue_status(reading, last_good, now)
+        return self._queue_status(reading or _queue_reading(QueueReadingState.UNKNOWN), last_good, now)
+
+    def _queue_is_fresh(self, now: datetime) -> bool:
+        return self._queue_read_at is not None and (now - self._queue_read_at).total_seconds() < _QUEUE_CACHE_SECONDS
+
+    def _refresh_queue(self, role: Role, *, wait: bool, force: bool = False) -> tuple[Any, ...] | None:
+        """Read the adapter outside the cache lock; refreshes are serialized so an older read cannot win.
+
+        Returns the fingerprint served before this refresh.
+        """
+        if not self._queue_refresh_lock.acquire(blocking=wait):
+            return None
+        try:
+            now = self._clock()
+            if not force:
+                with self._queue_lock:
+                    if self._queue_reading is not None and self._queue_is_fresh(now):
+                        return None
+            reading = self._read_queue(role)
+            with self._queue_lock:
+                previous = self._queue_seen
+                self._queue_reading = reading
+                self._queue_read_at = now
+                if reading.measured_at is not None:
+                    self._queue_last_good = reading.measured_at
+                # The watcher compares against what requests served, so a change back to an older value counts.
+                self._queue_seen = _queue_fingerprint(self._queue_status(reading, self._queue_last_good, now))
+            return previous
+        finally:
+            self._queue_refresh_lock.release()
 
     def forget_queue_reading(self) -> None:
         """Drops the cached queue reading so the next call asks the adapter again (simulated test server)."""
@@ -275,15 +317,9 @@ class DmsViewService:
         The first call only takes the baseline. It refreshes the cached queue reading, so the request path
         reuses it instead of asking DMS again.
         """
-        now = self._clock()
+        previous_queue = self._refresh_queue(Role.READ_ONLY, wait=True, force=True)
         with self._queue_lock:
-            previous_queue = self._queue_seen
-            self._queue_reading = self._read_queue(Role.READ_ONLY)
-            self._queue_read_at = now
-            if self._queue_reading.measured_at is not None:
-                self._queue_last_good = self._queue_reading.measured_at
-            queue = _queue_fingerprint(self._queue_status(self._queue_reading, self._queue_last_good, now))
-            self._queue_seen = queue
+            queue = self._queue_seen
         services = self._service_fingerprint()
         previous_services, self._services_seen = self._services_seen, services
         names: list[str] = []

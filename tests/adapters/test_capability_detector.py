@@ -375,6 +375,67 @@ def test_a_failing_refresh_found_by_a_poll_replaces_a_confirmed_result() -> None
     assert (renewed.writes_enabled, renewed.version_confirmed) == (False, False)
 
 
+def test_a_poll_at_an_unchanged_version_notices_a_capability_going_unavailable() -> None:
+    capability = next(iter(Capability))
+
+    def observed(state: Availability) -> list[CapabilityObservation]:
+        return [CapabilityObservation(capability=capability, state=state, basis=EvidenceBasis.STATUS_QUERY)]
+
+    adapter = FakeAdapter(VersionResult(version=TESTED_VERSION, confirmed=True), observed(Availability.AVAILABLE))
+    detector = CapabilityDetector(adapter, MATRIX)
+    assert detector.detect().capabilities[capability].state is Availability.AVAILABLE
+    assert detector.poll() is None
+    adapter.observations = observed(Availability.UNAVAILABLE)
+    renewed = detector.poll()
+    assert renewed is not None
+    assert renewed.capabilities[capability].state is Availability.UNAVAILABLE
+    assert detector.poll() is None
+
+
+def test_a_poll_follows_a_changed_lock_reason_at_otherwise_stable_observations() -> None:
+    class Lockable(FakeAdapter):
+        lock: str | None = None
+
+        def version_lock_reason(self) -> str | None:
+            return self.lock
+
+    adapter = Lockable(VersionResult(version=TESTED_VERSION, confirmed=True))
+    detector = CapabilityDetector(adapter, MATRIX)
+    assert detector.detect().writes_enabled is True
+    assert detector.poll() is None
+    adapter.lock = "locked by the adapter"
+    locked = detector.poll()
+    assert locked is not None
+    assert (locked.writes_enabled, locked.reason) == (False, "locked by the adapter")
+    assert detector.poll() is None
+    adapter.lock = None
+    released = detector.poll()
+    assert released is not None
+    assert released.writes_enabled is True
+    assert detector.poll() is None
+
+
+def test_a_failed_record_is_retried_by_the_next_poll(database: Database) -> None:
+    class FailingOnce(CapabilityRepository):
+        failures = 1
+
+        def record(self, version: str, compat_status: str, capabilities: object) -> int:
+            if self.failures:
+                self.failures -= 1
+                message = "database is locked"
+                raise RuntimeError(message)
+            return super().record(version, compat_status, capabilities)
+
+    repository = FailingOnce(database)
+    detector = CapabilityDetector(SimulatedDmsAdapter(), MATRIX, repository)
+    with pytest.raises(RuntimeError, match="database is locked"):
+        detector.detect()
+    assert repository.latest() is None
+    assert detector.poll() is not None
+    assert repository.latest() is not None
+    assert detector.poll() is None
+
+
 def test_an_error_while_deriving_the_lock_reason_counts_as_locked_with_a_reason() -> None:
     class Broken(FakeAdapter):
         def version_lock_reason(self) -> str | None:
@@ -384,3 +445,22 @@ def test_an_error_while_deriving_the_lock_reason_counts_as_locked_with_a_reason(
     result = CapabilityDetector(Broken(VersionResult(version=TESTED_VERSION, confirmed=True)), MATRIX).detect()
     assert result.writes_enabled is False
     assert result.reason
+
+
+def test_detect_and_poll_log_their_summary_and_a_failing_adapter_stays_debug_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = FakeAdapter(version=RuntimeError("secret-token-123"))
+    detector = CapabilityDetector(adapter, MATRIX)
+    with caplog.at_level("DEBUG", logger="app.adapters.capability_detector"):
+        detector.detect()
+        detector.poll()
+    assert "detector detect start" in caplog.text
+    assert "detector detect done version=None confirmed=False" in caplog.text
+    assert "detector poll tick changed=False" in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_log_state() -> None:
+    detector_module.flaky_log.clear()

@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Check that the project version in pyproject.toml matches uv.lock and the Compose image tags."""
+"""Check that uv.lock records the pyproject.toml version and the release Compose file runs the manager image."""
 
 from __future__ import annotations
 
@@ -24,10 +24,8 @@ _ANCHOR = re.compile(r"^x-[\w-]+:\s*&([\w-]+)\s+(.+)$", re.MULTILINE)
 _MANAGER_REF = re.compile(r"(?:[\w.-]+(?::\d+)?/)*dms-manager:[^\s]+")
 # The release file runs the manager image in two services (the one-shot preparation job and the manager).
 _MANAGER_SERVICES = 2
-# The release Compose file must pin the manager image; the other files may use a dev build.
+# The image tag is free (end users may follow `latest`); only pyproject.toml carries the version.
 _RELEASE_COMPOSE = "docker-compose.yml"
-# Tags of local development builds are not release versions.
-_DEV_TAGS = frozenset({"dev", "latest"})
 
 
 def project_version(pyproject: Path) -> tuple[str, str]:
@@ -75,7 +73,7 @@ def manager_services(compose: Path) -> list[str]:
 
 
 def problems(root: Path = ROOT) -> list[str]:
-    """Every place whose version differs from the one in pyproject.toml."""
+    """A stale uv.lock version and a release Compose file that does not run the manager image."""
     name, version = project_version(root / "pyproject.toml")
     found = []
     locked = locked_version(root / "uv.lock", name)
@@ -83,15 +81,9 @@ def problems(root: Path = ROOT) -> list[str]:
         found.append(f"uv.lock records {name} {locked}, pyproject.toml declares {version}; run `uv lock`")
     release = root / "docker" / _RELEASE_COMPOSE
     if not release.is_file() or not compose_tags(release):
-        found.append(f"{release.relative_to(root)} names no dms-manager image tag to compare with {version}")
+        found.append(f"{release.relative_to(root)} names no dms-manager image")
     elif len(manager_services(release)) < _MANAGER_SERVICES:
         found.append(f"{release.relative_to(root)} must run the dms-manager image in both manager services")
-    found.extend(
-        f"{compose.relative_to(root)} uses image tag {tag}, pyproject.toml declares {version}"
-        for compose in sorted((root / "docker").glob("docker-compose*.yml"))
-        for tag in compose_tags(compose)
-        if tag != version and not (compose.name != _RELEASE_COMPOSE and tag in _DEV_TAGS)
-    )
     return found
 
 
@@ -100,7 +92,7 @@ def main() -> int:
     for line in found:
         print(f"::error::{line}")
     if not found:
-        print(f"Version {project_version(ROOT / 'pyproject.toml')[1]} is consistent in uv.lock and the Compose files.")
+        print(f"Version {project_version(ROOT / 'pyproject.toml')[1]} is consistent in uv.lock.")
     return 1 if found else 0
 
 

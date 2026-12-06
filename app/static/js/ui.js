@@ -15,6 +15,15 @@
 
 	// The session cookie is HttpOnly; the token cookie is readable on purpose (double submit).
 	doc.body.addEventListener("htmx:configRequest", (event) => {
+		let target;
+		try {
+			target = new URL(event.detail.path, root.location.href);
+		} catch {
+			return;
+		}
+		if (target.origin !== root.location.origin) {
+			return;
+		}
 		const token = root.dmsCsrfToken?.() ?? "";
 		if (token) {
 			event.detail.headers["X-CSRF-Token"] = token;

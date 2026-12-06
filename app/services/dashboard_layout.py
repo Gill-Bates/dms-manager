@@ -22,6 +22,9 @@ from app.db.sqlite.repositories import AuditEvent, DashboardLayoutRepository
 from app.services.ports import Actor, AuditSink
 from app.services.tiles import (
     GRID_COLUMNS,
+    HERO_IDS,
+    HERO_WIDGETS,
+    LAYOUT_IDS,
     LAYOUT_VERSION,
     MAX_TILE_HEIGHT,
     OPTIONAL_TILE_IDS,
@@ -94,20 +97,30 @@ def _overlap(first: Placement, second: Placement) -> bool:
     )
 
 
-def _validate_body(layout: object) -> tuple[Placement, ...]:
+def _validate_body(layout: object, *, version_1: bool = False) -> tuple[Placement, ...]:
     if not isinstance(layout, list):
         message = "layout is not a list"
         raise LayoutInvalidError(message)
     placements = tuple(_placement(entry) for entry in layout)
     ids = [placement.id for placement in placements]
-    if len(set(ids)) != len(ids) or set(ids) != set(TILE_IDS):
+    if len(set(ids)) != len(ids) or set(ids) != set(TILE_IDS if version_1 else LAYOUT_IDS):
         message = "tile ids are unknown, duplicated or missing"
         raise LayoutInvalidError(message)
-    shown = [placement for placement in placements if not placement.hidden]
-    for index, first in enumerate(shown):
-        if any(_overlap(first, second) for second in shown[index + 1 :]):
-            message = f"{first.id}: tiles overlap"
-            raise LayoutInvalidError(message)
+    shown = [item for item in placements if not item.hidden]
+    # The hero row and the tile grid are separate areas, so only tiles of the same area can overlap.
+    groups = [shown]
+    if not version_1:
+        for hero in HERO_WIDGETS:
+            placement = next(item for item in placements if item.id == hero.id)
+            if (placement.w, placement.h) != (hero.default.w, hero.default.h):
+                message = f"{hero.id}: a hero card has a fixed size"
+                raise LayoutInvalidError(message)
+        groups = [[item for item in shown if item.id in HERO_IDS], [item for item in shown if item.id not in HERO_IDS]]
+    for group in groups:
+        for index, first in enumerate(group):
+            if any(_overlap(first, second) for second in group[index + 1 :]):
+                message = f"{first.id}: tiles overlap"
+                raise LayoutInvalidError(message)
     return placements
 
 
@@ -129,38 +142,71 @@ def migrate_v1_layout(layout: object) -> list[dict[str, object]]:
     A version 1 layout is validated first. One that still holds the version 1 positions of the optional tiles was
     never arranged by the user and becomes the version 2 standard layout, where those tiles are hidden.
     """
-    by_id = {placement.id: placement for placement in _validate_body(layout)}
+    by_id = {placement.id: placement for placement in _validate_body(layout, version_1=True)}
     arranged = any(
         (by_id[tile_id].x, by_id[tile_id].y, by_id[tile_id].w, by_id[tile_id].h, by_id[tile_id].hidden) != original
         for tile_id, original in _V1_OPTIONAL_PLACEMENTS.items()
     )
     if not arranged:
         return [asdict(placement) for placement in default_layout()]
-    return [asdict(by_id[tile.id] if tile.id in OPTIONAL_TILE_IDS else tile.default) for tile in TILES]
+    return [asdict(by_id[item.id] if item.id in OPTIONAL_TILE_IDS else item) for item in default_layout()]
 
 
 def with_core_tiles(layout: object) -> object:
-    """The GUI arranges only the optional tiles; a missing core tile keeps its hidden default placement."""
-    if not isinstance(layout, list) or not all(isinstance(entry, Mapping) for entry in layout):
+    """The GUI arranges the heroes and the optional tiles; a missing core tile keeps its hidden default placement."""
+    if not isinstance(layout, list) or not all(
+        isinstance(entry, Mapping) and isinstance(entry.get("id"), str) for entry in layout
+    ):
         return layout
     present = {entry.get("id") for entry in layout}
-    added = [asdict(tile.default) for tile in TILES if tile.id not in present and tile.id not in OPTIONAL_TILE_IDS]
+    selectable = {*OPTIONAL_TILE_IDS, *HERO_IDS}
+    added = [asdict(tile.default) for tile in TILES if tile.id not in present and tile.id not in selectable]
     return [*layout, *added]
 
 
-def complete_stored_layout(layout: object) -> object:
-    """A stored layout that predates newer tiles gets them appended; core cards stay hidden, optional tiles show."""
-    if not isinstance(layout, list) or not all(isinstance(entry, Mapping) for entry in layout):
-        return layout
-    present = {entry.get("id") for entry in layout}
-    missing = [tile for tile in TILES if tile.id not in present]
+def _hero_row(layout: list[Mapping[str, object]]) -> int:
+    """First free row of the hero row, below every hero a stored layout already holds."""
     bottoms = [
         entry["y"] + entry["h"]
         for entry in layout
-        if _integer(entry.get("y")) and _integer(entry.get("h")) and not entry.get("hidden")
+        if entry.get("id") in HERO_IDS and _integer(entry.get("y")) and _integer(entry.get("h"))
+    ]
+    return max(bottoms, default=0)
+
+
+def complete_stored_layout(layout: object, *, with_heroes: bool = True) -> object:
+    """A stored layout that predates newer tiles gets them appended; core cards stay hidden, selectable tiles show.
+
+    A layout without a hero card predates them: its ``mailboxes`` entry was a hidden core placeholder, not a choice.
+    """
+    if not isinstance(layout, list) or not all(
+        isinstance(entry, Mapping) and isinstance(entry.get("id"), str) for entry in layout
+    ):
+        return layout
+    if with_heroes and all(entry.get("id") not in HERO_IDS or entry.get("id") == "mailboxes" for entry in layout):
+        layout = [entry for entry in layout if entry.get("id") != "mailboxes"]
+    present = {entry.get("id") for entry in layout}
+    added: list[dict[str, object]] = []
+    if with_heroes:
+        missing_heroes = [hero for hero in HERO_WIDGETS if hero.id not in present]
+        hero_row = _hero_row(layout)
+        for hero in missing_heroes:
+            standard = len(missing_heroes) == len(HERO_WIDGETS)
+            added.append(
+                asdict(hero.default if standard else Placement(hero.id, 0, hero_row, hero.default.w, hero.default.h))
+            )
+            hero_row += hero.default.h
+    selectable = HERO_IDS if with_heroes else ()
+    missing = [tile for tile in TILES if tile.id not in present and tile.id not in selectable]
+    bottoms = [
+        entry["y"] + entry["h"]
+        for entry in layout
+        if entry.get("id") not in HERO_IDS
+        and _integer(entry.get("y"))
+        and _integer(entry.get("h"))
+        and not entry.get("hidden")
     ]
     row = max(bottoms, default=0)
-    added = []
     for tile in missing:
         hidden = tile.id not in OPTIONAL_TILE_IDS
         added.append({"id": tile.id, "x": 0, "y": row, "w": tile.default.w, "h": tile.default.h, "hidden": hidden})
@@ -191,7 +237,8 @@ class DashboardLayoutService:
             return ResolvedLayout(default_layout(), is_default=True)
         if record is None:
             return ResolvedLayout(default_layout(), is_default=True)
-        version, layout = record["version"], complete_stored_layout(record["layout"])
+        version = record["version"]
+        layout = complete_stored_layout(record["layout"], with_heroes=version != _V1_VERSION)
         if _integer(version) and version == _V1_VERSION:
             try:
                 version, layout = LAYOUT_VERSION, migrate_v1_layout(layout)

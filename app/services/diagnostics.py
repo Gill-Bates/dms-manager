@@ -25,6 +25,7 @@ from enum import StrEnum
 
 from app.auth.roles import PERMISSION_OPERATIONAL_ACTION
 from app.db.sqlite.repositories import AuditEvent
+from app.services.dkim_record import key_usable, parse_tags, public_key
 from app.services.dns_resolver import DnsQueryError, DnsResolver, DnsTimeoutError, MxRecord
 from app.services.ports import Actor, AuditSink, PermissionChecker
 from app.services.tls_probe import CertificateInfo, TlsMode, TlsProbe, TlsProbeError, TlsTimeoutError
@@ -47,11 +48,11 @@ _SPF_TERM = re.compile(
     r"|[a-z][a-z0-9_.-]*=\S*",
     re.IGNORECASE,
 )
-_DKIM_KEY = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 _DMARC_POLICIES = frozenset({"none", "quarantine", "reject"})
 _MALFORMED = "malformed entry"
 _WORKERS = 4
 _MAX_ENDPOINTS = 8
+_MAX_PORT = 65535
 _DEADLINE_GRACE_SECONDS = 2.0
 _NO_ANSWER = "no answer within the time limit"
 
@@ -164,38 +165,25 @@ def hostname_matches(host: str, names: Iterable[str]) -> bool:
     return False
 
 
-def _tags(record: str) -> dict[str, str]:
-    tags: dict[str, str] = {}
-    for part in record.split(";"):
-        key, separator, value = part.partition("=")
-        if separator:
-            tags.setdefault(key.strip().lower(), value.strip())
-    return tags
-
-
-def _squash(text: str) -> str:
-    return "".join(text.split())
-
-
 def _spf_well_formed(record: str) -> bool:
     version, *terms = record.split()
     return version.lower() == _SPF_PREFIX and all(_SPF_TERM.fullmatch(term) for term in terms)
 
 
-def _dkim_key_well_formed(key: str) -> bool:
-    return len(key) % 4 == 0 and _DKIM_KEY.fullmatch(key) is not None
+def _dkim_key_well_formed(record: str) -> bool:
+    return key_usable(record)
 
 
 def _dkim_well_formed(record: str) -> bool:
     first_key, _, first_value = record.split(";", 1)[0].partition("=")
-    if "v" in _tags(record) and (first_key.strip().lower() != "v" or first_value.strip().lower() != "dkim1"):
+    if "v" in parse_tags(record) and (first_key.strip().lower() != "v" or first_value.strip().lower() != "dkim1"):
         return False
-    return _dkim_key_well_formed(_squash(_tags(record).get("p", "")))
+    return _dkim_key_well_formed(record)
 
 
 def _dmarc_well_formed(record: str) -> bool:
     first_key, _, first_value = record.split(";", 1)[0].partition("=")
-    policy = _tags(record).get("p")
+    policy = parse_tags(record).get("p")
     return (
         first_key.strip().lower() == "v"
         and first_value.strip() == "DMARC1"
@@ -242,12 +230,12 @@ def evaluate_dkim(expected: str | None, texts: Sequence[str]) -> Verdict:
     if len(records) > 1:
         return CheckStatus.DIVERGENT, expected, " | ".join(records), "multiple DKIM records"
     actual = records[0].strip()
-    key = _squash(_tags(actual).get("p", ""))
+    key = public_key(actual)
     if not key:
         return CheckStatus.DIVERGENT, expected, actual, "key empty (revoked)"
     if not _dkim_well_formed(actual):
         return CheckStatus.DIVERGENT, expected, actual, _MALFORMED
-    if expected is None or _squash(_tags(expected).get("p", "")) == key:
+    if expected is None or public_key(expected) == key:
         return CheckStatus.CORRECT, expected, actual, ""
     return CheckStatus.DIVERGENT, expected, actual, ""
 
@@ -259,14 +247,14 @@ def evaluate_dmarc(expected: str | None, texts: Sequence[str]) -> Verdict:
     if len(records) > 1:
         return CheckStatus.DIVERGENT, expected, " | ".join(records), "multiple DMARC records"
     actual = records[0].strip()
-    found = _tags(actual)
+    found = parse_tags(actual)
     if "p" not in found:
         return CheckStatus.DIVERGENT, expected, actual, "policy (p) missing"
     if not _dmarc_well_formed(actual):
         return CheckStatus.DIVERGENT, expected, actual, _MALFORMED
     if expected is None:
         return CheckStatus.CORRECT, None, actual, ""
-    wanted = _tags(expected)
+    wanted = parse_tags(expected)
     matches = all(found.get(tag, "").lower() == value.lower() for tag, value in wanted.items())
     return (CheckStatus.CORRECT if matches else CheckStatus.DIVERGENT), expected, actual, ""
 
@@ -341,6 +329,8 @@ class DiagnosticsService:
             raise DiagnosticsError("too_many_endpoints", f"At most {_MAX_ENDPOINTS} endpoints can be checked at once.")
         for endpoint in endpoints:
             _valid_domain(endpoint.host)
+            if not 1 <= endpoint.port <= _MAX_PORT:
+                raise DiagnosticsError("invalid_port", "The port must be between 1 and 65535.")
         self._authorize(actor)
         items = self._run(
             [

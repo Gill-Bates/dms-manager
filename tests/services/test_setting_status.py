@@ -17,7 +17,7 @@ from app.adapters.simulated import SimulatedDmsAdapter
 from app.apply.preflight import needed_capabilities
 from app.schemas.capabilities import Capability
 from app.services.setting_status import SettingAvailability, setting_status, setting_statuses
-from app.settings.registry import default_registry
+from app.settings.registry import Restriction, default_registry
 
 REGISTRY = default_registry()
 
@@ -106,7 +106,8 @@ def test_no_setting_needs_a_read_only_capability_to_be_written() -> None:
     assert offenders == {}
 
 
-def test_the_dkim_engine_stays_blocked_by_its_write_path_not_by_the_read_capability() -> None:
+def test_the_dkim_engine_is_unsupported_and_needs_no_write_capability() -> None:
     definition = REGISTRY.lookup("dkim.signing.engine")[0]
 
-    assert needed_capabilities(definition) == [Capability.SERVICE_PROFILE, Capability.DEPLOYMENT_EXPORT]
+    assert needed_capabilities(definition) == [Capability.SERVICE_PROFILE]
+    assert definition.restriction is Restriction.UNSUPPORTED

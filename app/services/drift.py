@@ -41,6 +41,7 @@ from app.db.sqlite.repositories import (
     Record,
     utc_now,
 )
+from app.logging_throttle import EscalatingLog
 from app.services.actual_snapshot import ActualSnapshotStore
 from app.services.actual_state import (
     SOURCE_INVENTORY,
@@ -65,9 +66,12 @@ from app.settings.registry import (
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
     SettingsRegistry,
+    service_key,
+    service_name,
 )
 
 logger = logging.getLogger(__name__)
+flaky_log = EscalatingLog(logger)
 
 PERMISSION_DECIDE = "reconciliation.decide"
 TRIGGER_START = "start"
@@ -101,6 +105,10 @@ UNOBSERVABLE_RECREATION = "dms-container.recreation"
 DEFAULT_INTERVAL = timedelta(minutes=15)
 DEFAULT_MIN_VIEW_AGE = timedelta(minutes=1)
 DEFAULT_POLL_EVERY = timedelta(minutes=1)
+# Pause before the next attempt after an incomplete reading, in seconds; the last step repeats.
+RETRY_DELAYS = (3.0, 5.0, 10.0, 30.0)
+# Attempts while the version lock is clear; a locked mail server is retried until the lock clears.
+MAX_UNLOCKED_RETRIES = 6
 
 
 @runtime_checkable
@@ -110,6 +118,15 @@ class ExternalChangeSource(Protocol):
     def external_changes(self) -> list[Any]: ...
 
     def accept_external_changes(self, names: list[str]) -> list[str]: ...
+
+
+@dataclass(frozen=True)
+class _Observation:
+    """A DMS reading taken before the write transaction, bound to the desired revision it was read for."""
+
+    revision: int | None
+    actual: ActualState
+    applies: tuple[int, tuple[int, ...]]
 
 
 class DriftError(Exception):
@@ -266,6 +283,7 @@ class DriftService:
         self._latest_report: DriftReport | None = None
         self._snapshot = self._options.snapshot
         self._seen_external: frozenset[str] | None = None
+        self._incomplete_reads = 0
 
     def is_initialized(self) -> bool:
         """Without a Desired_State_Snapshot the state is "not initialized" and DMS writes stay locked (41.14)."""
@@ -303,17 +321,25 @@ class DriftService:
         trigger: str | None = TRIGGER_START
         while True:
             await asyncio.to_thread(self._round, trigger, restart_detected)
+            wait = self.next_wait()
+            logger.debug(
+                "drift next round in_s=%.0f incomplete_reads=%d backoff=%s",
+                wait,
+                self._incomplete_reads,
+                "yes" if self._incomplete_reads else "no",
+            )
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=self._options.poll_every.total_seconds())
+                await asyncio.wait_for(stop.wait(), timeout=wait)
             if stop.is_set():
                 return
             trigger = None
 
     def _round(self, trigger: str | None, restart_detected: Callable[[], bool]) -> None:
+        logger.debug("drift round start trigger=%s incomplete_reads=%d", trigger or "poll", self._incomplete_reads)
         try:
             if trigger is not None:
                 self.run_trigger(trigger)
-            elif restart_detected():
+            elif self._retry_delay() is not None or restart_detected():
                 self.run_trigger(TRIGGER_RESTART)
             elif self._external_changed():
                 self.run_trigger(TRIGGER_EXTERNAL)
@@ -321,6 +347,32 @@ class DriftService:
                 self.background_tick()
         except Exception:
             logger.exception("drift check round failed")
+
+    def next_wait(self) -> float:
+        """Seconds until the next round: a short backoff while the last reading was incomplete, else ``poll_every``."""
+        poll = self._options.poll_every.total_seconds()
+        delay = self._retry_delay()
+        return poll if delay is None else min(poll, delay)
+
+    def _retry_delay(self) -> float | None:
+        """The backoff step after an incomplete reading; None once it is complete or retrying would be futile.
+
+        A reading made while the version lock is set fails at once and is retried until the lock clears, so
+        recovery never waits for the 15 minute interval; with a clear lock the attempts are bounded.
+        """
+        attempts = self._incomplete_reads
+        if attempts == 0:
+            return None
+        if attempts > MAX_UNLOCKED_RETRIES and not self._version_locked():
+            return None
+        return RETRY_DELAYS[min(attempts, len(RETRY_DELAYS)) - 1]
+
+    def _version_locked(self) -> bool:
+        try:
+            return not self._adapter.detect_version().confirmed
+        except Exception:
+            logger.warning("reading the version lock failed", exc_info=True)
+            return True
 
     def _external_changed(self) -> bool:
         """True when the managed files that differ from the last manager write changed since the last check."""
@@ -430,10 +482,15 @@ class DriftService:
         text = reason.strip()
         accepted: list[str] = []
 
-        def work() -> Deviation:
+        def observe() -> _Observation:
             if not text:
                 raise DriftError("reason_required", "Keep_Drift requires a reason")
-            report = self._check(TRIGGER_RECONCILIATION)
+            self._refuse_while_applying()
+            return self._observe()
+
+        def work(observed: _Observation) -> Deviation:
+            self._refuse_while_applying()
+            report = self._check(TRIGGER_RECONCILIATION, observed)
             item = next((i for i in report.configuration_drift + report.operational_drift if i.key == key), None)
             if item is None:
                 raise DriftError("no_drift", f"there is no drift for {key}")
@@ -448,6 +505,7 @@ class DriftService:
                 actor,
                 "drift.keep",
                 work,
+                observe=observe,
                 context=_ActContext(target=key, after_commit=lambda: self._accept_volume_changes(accepted)),
             )
 
@@ -459,10 +517,13 @@ class DriftService:
         With ``change_set_id`` the values go into that editable change set of ``actor``; else a new one is opened.
         """
 
-        def work() -> RestoreResult:
+        def observe() -> _Observation:
             if not self.is_initialized():
                 raise DriftError("not_initialized", "without a Desired_State_Snapshot there is nothing to restore")
-            report = self._check(TRIGGER_RECONCILIATION)
+            return self._observe()
+
+        def work(observed: _Observation) -> RestoreResult:
+            report = self._check(TRIGGER_RECONCILIATION, observed)
             wanted = None if keys is None else set(keys)
             candidates, skipped = self._restore_candidates(report, wanted)
             if not candidates:
@@ -482,13 +543,36 @@ class DriftService:
 
         # Match check's lock order; the outer transaction makes staging and its audit atomic.
         with self._busy:
-            return self._act(actor, "drift.restore", work)
+            return self._act(actor, "drift.restore", work, observe=observe)
 
-    def _check(self, trigger: str) -> DriftReport:
+    def _observe(self) -> _Observation:
+        """Read DMS and refresh the snapshot; runs outside every write transaction."""
         latest = self._desired.latest()
-        previous = self._drift.latest_check(complete_only=True)
+        applies = self._apply_marker()
         actual = self._read(latest)
         self._remember(actual)
+        return _Observation(_revision(latest), actual, applies)
+
+    def _apply_marker(self) -> tuple[int, tuple[int, ...]]:
+        """Newest apply run id and the running ones: a failed apply changes DMS without a new revision."""
+        row = self._db.query_one("SELECT COALESCE(MAX(id), 0) AS newest FROM apply_runs")
+        return int(row["newest"]) if row else 0, tuple(int(run["id"]) for run in self._runs.running())
+
+    def _require_current(self, observed: _Observation, latest: Record | None) -> None:
+        if observed.revision != _revision(latest) or observed.applies != self._apply_marker():
+            raise DriftError("state_changed", "the desired state changed while DMS was read; check again")
+
+    def _check(self, trigger: str, observed: _Observation | None = None) -> DriftReport:
+        latest = self._desired.latest()
+        previous = self._drift.latest_check(complete_only=True)
+        logger.debug("drift check start trigger=%s initialized=%s", trigger, latest is not None)
+        if observed is None:
+            observed = self._observe()
+        else:
+            self._require_current(observed, latest)
+        actual = observed.actual
+        self._incomplete_reads = 0 if actual.complete else self._incomplete_reads + 1
+        self._log_read(trigger, actual)
         checked_at = actual.read_at.isoformat()
         report = DriftReport(
             checked_at=checked_at,
@@ -518,6 +602,26 @@ class DriftService:
         )
         self._publish(report, len(configuration) + len(operational))
         return report
+
+    def _log_read(self, trigger: str, actual: ActualState) -> None:
+        """Log what one reading found; an incomplete reading is flaky and escalates only on repetition."""
+        if actual.complete:
+            logger.debug("drift read complete trigger=%s values=%d", trigger, len(actual.values))
+            flaky_log.success("drift-read", "drift read trigger=%s", trigger)
+            return
+        verdict = flaky_log.verdict("drift-read")
+        if not logger.isEnabledFor(verdict.level):
+            return
+        unknown = actual.unknown_keys()
+        logger.log(
+            verdict.level,
+            "drift read incomplete trigger=%s unknown=%d keys=%s attempt=%d%s",
+            trigger,
+            len(unknown),
+            ",".join(sorted({key.split("[", 1)[0] for key in unknown})[:5]),
+            self._incomplete_reads,
+            verdict.suffix,
+        )
 
     def _publish(self, report: DriftReport, count: int) -> None:
         self._drift.record_check(report.trigger, report.revision, complete=report.complete, drift_count=count)
@@ -599,17 +703,17 @@ class DriftService:
 
     def _operational_drift(self, desired: dict[str, Any], check: _Check) -> list[DriftItem]:
         """A service wanted active but reported not operational, whatever its variable says (Requirement 44.2)."""
-        wanted = {key.split(".")[1] for key, value in desired.items() if key.startswith("services.") and value is True}
+        wanted = {name for key, value in desired.items() if (name := service_name(key)) and value is True}
         if not wanted:
             return []
         result = self._adapter.run_operation(OperationCall(operation="read-service-status", role=Role.READ_ONLY))
         if result.status is not OperationStatus.SUCCEEDED:
-            check.unknown.extend(f"services.{name}.enabled" for name in sorted(wanted))
+            check.unknown.extend(service_key(name) for name in sorted(wanted))
             return []
         states = {entry.service: entry.state for entry in result.data}
         items = []
         for name in sorted(wanted):
-            key = f"services.{name}.enabled"
+            key = service_key(name)
             state = states.get(name, "unknown")
             if state == "unknown":
                 check.unknown.append(key)
@@ -687,13 +791,14 @@ class DriftService:
             if self._confirmation_digest(actual, changes) != digest:
                 raise DriftError("state_changed", "the actual state has changed since it was displayed; check again")
 
-        def work() -> TakeoverResult:
-            return self._write_snapshot(actor, origin, accepted, confirmed)
+        def work(observed: _Observation) -> TakeoverResult:
+            return self._write_snapshot(actor, origin, accepted, confirmed, observed)
 
         return self._act(
             actor,
             f"drift.{origin}",
             work,
+            observe=lambda: self._observe_takeover(origin),
             context=_ActContext(after_commit=lambda: self._accept_volume_changes(accepted)),
         )
 
@@ -717,9 +822,16 @@ class DriftService:
             if any(not self._created_by_setup(key, allowed) for key in _inventory_keys(actual)):
                 raise DriftError("foreign_configuration", "the mail server holds objects the setup did not create")
 
-        def work() -> TakeoverResult:
+        def observe() -> _Observation:
             try:
-                return self._write_snapshot(actor, ORIGIN_BOOTSTRAP, accepted, eligible)
+                return self._observe_takeover(ORIGIN_BOOTSTRAP)
+            except DriftError as error:
+                error.audited = False  # a refusal that adopted nothing leaves no audit entry
+                raise
+
+        def work(observed: _Observation) -> TakeoverResult:
+            try:
+                return self._write_snapshot(actor, ORIGIN_BOOTSTRAP, accepted, eligible, observed)
             except DriftError as error:
                 error.audited = False  # a refusal that adopted nothing leaves no audit entry
                 raise
@@ -729,6 +841,7 @@ class DriftService:
                 actor,
                 f"drift.{ORIGIN_BOOTSTRAP}",
                 work,
+                observe=observe,
                 context=_ActContext(
                     target="onboarding",
                     after_commit=lambda: self._accept_volume_changes(accepted),
@@ -743,14 +856,11 @@ class DriftService:
         definition, placeholders = self._registry.lookup(key)
         return definition.key in {KEY_MAILBOX_EXISTS, KEY_MAILBOX_QUOTA} and placeholders["address"] in mailboxes
 
-    def _write_snapshot(
-        self,
-        actor: Actor,
-        origin: str,
-        accepted: list[str],
-        admit: Callable[[ActualState, list[Any]], None],
-    ) -> TakeoverResult:
-        """The body both takeovers share; ``admit`` refuses the freshly read state before anything is written."""
+    def _refuse_while_applying(self) -> None:
+        if self._runs.running():
+            raise DriftError("apply_running", "no drift is kept while an apply is running")
+
+    def _takeover_guard(self, origin: str) -> Record | None:
         latest = self._desired.latest()
         if origin == ORIGIN_BOOTSTRAP and latest is not None:
             raise DriftError("already_initialized", "a Desired_State_Snapshot already exists")
@@ -758,8 +868,24 @@ class DriftService:
             raise DriftError("not_initialized", "Adopt requires an existing Desired_State_Snapshot")
         if self._runs.running():
             raise DriftError("apply_running", "no state is taken over while an apply is running")
-        actual = self._read(latest)
-        self._remember(actual)
+        return latest
+
+    def _observe_takeover(self, origin: str) -> _Observation:
+        self._takeover_guard(origin)
+        return self._observe()
+
+    def _write_snapshot(
+        self,
+        actor: Actor,
+        origin: str,
+        accepted: list[str],
+        admit: Callable[[ActualState, list[Any]], None],
+        observed: _Observation,
+    ) -> TakeoverResult:
+        """The body both takeovers share; ``admit`` refuses the state read before the transaction."""
+        latest = self._takeover_guard(origin)
+        self._require_current(observed, latest)
+        actual = observed.actual
         if not actual.complete:
             raise DriftError("actual_incomplete", "the actual state is not fully readable")
         changes = self._external_changes()
@@ -773,16 +899,24 @@ class DriftService:
         self,
         actor: Actor,
         action: str,
-        work: Callable[[], Any],
+        work: Callable[..., Any],
         *,
+        observe: Callable[[], _Observation] | None = None,
         context: _ActContext = _ActContext(),
     ) -> Any:
-        """Permission, one transaction and the audit entry of the same transaction (Requirement 26.6)."""
+        """Permission, one transaction and the audit entry of the same transaction (Requirement 26.6).
+
+        ``observe`` reads DMS before the transaction opens and hands its result to ``work``.
+        """
         try:
+            observed = None
+            if observe is not None:
+                self._permissions.require(actor, PERMISSION_DECIDE)
+                observed = observe()
             with self._db.transaction():
                 # Checked under the write lock, so a revocation committed meanwhile is honoured.
                 self._permissions.require(actor, PERMISSION_DECIDE)
-                outcome = work()
+                outcome = work() if observed is None else work(observed)
                 audit_actor = context.recorder or actor.name
                 result = "success" if context.recorder is None else f"success; authorized by {actor.name}"
                 self._audit.record(

@@ -9,6 +9,14 @@
   "conflicted": "Changes not applied",
   "awaiting_external_apply": "Saved, not effective yet"
 } %}
+{% macro technical_details(history, result) %}
+      <dl class="key-value">
+        <dt>Journal</dt><dd class="u-mono">{{ history.journal_id or "not created yet" }}</dd>
+        <dt>Run</dt><dd>{{ history.run_state or "No run" }}{% if history.started_at %}, started {{ history.started_at|local_time }}{% endif %}{% if history.finished_at %}, finished {{ history.finished_at|local_time }}{% endif %}</dd>
+        {% if result %}<dt>Result</dt><dd>{{ result|ui_text }}</dd>{% endif %}
+      </dl>
+      {% if history.plan %}{{ cart.plan_table(history.plan) }}{% endif %}
+{% endmacro %}
 <div id="changes-results" class="view-body" hx-get="/ui/changes/results" hx-trigger="dms-apply-progress from:body, dms-changes-pending from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
   {% if results %}
   {% for entry in results.entries %}
@@ -16,13 +24,13 @@
   {% set change_set = run.change_set %}
   {% set status = change_set.status %}
   <section class="panel" aria-labelledby="result-{{ change_set.id }}-title" id="changes-result-{{ change_set.id }}">
-    <h2 id="result-{{ change_set.id }}-title">{{ titles.get(status, "Changes") }} {{ ui.status_badge(status, change_set.status_label) }}</h2>
+    <h2 id="result-{{ change_set.id }}-title">{{ titles.get(status, "Changes") }} {{ ui.status_badge(status) }}</h2>
     <p class="text-muted">Staged by {{ change_set.creator }}, last update {{ change_set.updated_at|local_time }}.</p>
 
     {% if status == "applying" %}
     <p role="status">{{ run.steps_done }} of {{ run.steps_total }} steps are done. This view updates as the steps finish.</p>
     {% elif status == "succeeded" %}
-    <p>{% if run.all_verified %}Every change was applied and checked against the mail server.{% else %}The changes were applied. A change marked as not verified cannot be read back from the mail server.{% endif %}</p>
+    <p>{% if run.all_verified %}Every change was applied and checked against the mail server.{% else %}The changes were applied. A change marked as unknown cannot be read back from the mail server.{% endif %}</p>
     {% elif status == "partial" %}
     <p>Some changes reached the mail server and others did not. The apply stopped and is not repeated automatically. Nothing was undone automatically either.</p>
     {% elif status == "failed" %}
@@ -38,7 +46,7 @@
 
     {% call ui.grid(["Change", "Result"], "Result of the changes by " ~ change_set.creator ~ " (" ~ change_set.id ~ ")", empty=not run.operations, empty_message="No changes are recorded for this run.") %}
       {% for operation in run.operations %}
-      <tr><th scope="row">{{ operation.title }}</th><td>{{ ui.status_badge(operation.status, operation.label) }}</td></tr>
+      <tr><th scope="row">{{ operation.title }}</th><td>{{ ui.status_badge(operation.status) }}</td></tr>
       {% endfor %}
     {% endcall %}
 
@@ -84,12 +92,7 @@
     {% if run.history.journal_id or change_set.result %}
     <details class="ui-disclosure">
       <summary>Technical details</summary>
-      <dl class="key-value">
-        <dt>Journal</dt><dd class="u-mono">{{ run.history.journal_id or "not created yet" }}</dd>
-        <dt>Run</dt><dd>{{ run.history.run_state or "No run" }}{% if run.history.started_at %}, started {{ run.history.started_at|local_time }}{% endif %}{% if run.history.finished_at %}, finished {{ run.history.finished_at|local_time }}{% endif %}</dd>
-        {% if change_set.result %}<dt>Result</dt><dd>{{ change_set.result|ui_text }}</dd>{% endif %}
-      </dl>
-      {% if run.history.plan %}{{ cart.plan_table(run.history.plan) }}{% endif %}
+      {{ technical_details(run.history, change_set.result) }}
     </details>
     {% endif %}
   </section>
@@ -98,13 +101,14 @@
   {% if results.history %}
   <section class="panel" aria-labelledby="changes-history-title" id="changes-history">
     <h2 id="changes-history-title">Recent changes</h2>
-    {% call ui.grid(["Finished", "Staged by", "Changes", "Result"], "Finished changes, newest first") %}
+    {% call ui.grid(["Finished", "Staged by", "Changes", "Result"], "Finished changes, newest first", compact=True, fill="Changes") %}
       {% for row in results.history %}
       <tr>
         <td>{{ row.change_set.updated_at|local_time }}</td>
         <td>{{ row.change_set.creator }}</td>
-        <td><details class="ui-disclosure"><summary>{{ row.titles|length }} change{{ "" if row.titles|length == 1 else "s" }}</summary><ul class="list-unstyled">{% for title in row.titles %}<li>{{ title }}</li>{% endfor %}</ul></details></td>
-        <td>{{ ui.status_badge(row.change_set.status, row.change_set.status_label) }}</td>
+        <td class="ui-cell-fill"><details class="ui-disclosure"><summary>{{ row.titles|length }} change{{ "" if row.titles|length == 1 else "s" }}</summary><ul class="list-unstyled">{% for title in row.titles %}<li>{{ title }}</li>{% endfor %}</ul>
+          {% if row.history %}{{ technical_details(row.history, row.change_set.result) }}{% endif %}</details></td>
+        <td>{{ ui.status_badge(row.change_set.status) }}</td>
       </tr>
       {% endfor %}
     {% endcall %}

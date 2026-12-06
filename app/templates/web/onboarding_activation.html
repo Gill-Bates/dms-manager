@@ -4,10 +4,9 @@
 <section class="wizard-card ui-card activation" aria-labelledby="wizard-heading" data-activation-panel{% if activation_started %} data-activation-started{% endif %}>
   <header class="wizard-card-header">
     <div class="activation-heading">
-      {% if activation_started %}<span class="activation-spinner" aria-hidden="true" data-activation-spinner></span>{% endif %}
       <h2 id="wizard-heading" tabindex="-1" data-wizard-focus data-activation-title>{% if activation_started %}Checks in progress...{% else %}Ready to set up the mail server{% endif %}</h2>
     </div>
-    <p class="text-muted" data-activation-summary>{% if activation_started %}Setting up your mail server. Checks run automatically.{% else %}The setup input is confirmed, but the configuration is not written yet.{% endif %}</p>
+    <p class="text-muted" data-activation-summary>{% if activation_started %}Setting up your mail server. Checks run automatically. The mail server restarts on its own; this can take about a minute.{% else %}The setup input is confirmed, but the configuration is not written yet.{% endif %}</p>
   </header>
   {% if login_needed %}
   <section class="ui-card ui-card-compact" aria-labelledby="login-prompt-heading" data-login-prompt>
@@ -27,7 +26,9 @@
   </div>
   <div class="button-row wizard-actions">{{ ui.button("Set up and start the mail server", kind="primary", type="button", data_activate=true) }}</div>
   {% endif %}
+  <p class="activation-current" data-activation-current hidden></p>
   <p class="u-visually-hidden" role="status" data-activation-live></p>
+  {% if activation_started %}<span class="activation-spinner" aria-hidden="true" data-activation-spinner hidden></span>{% endif %}
   <ol class="activation-checklist" aria-label="Setup checks" data-activation-checklist{% if not activation_started %} hidden{% endif %}>
     {% for name, label in items %}
     <li class="activation-item" data-item="{{ name }}" data-state="pending">
@@ -42,7 +43,7 @@
   <div class="ui-notification ui-notification-warning" data-activation-connection hidden>
     <strong class="ui-notification-title">Status unavailable</strong>
     <span class="ui-notification-text" data-connection-text></span>
-    <button type="button" class="btn btn-secondary" data-activation-reload hidden>Reload status</button>
+    {{ ui.button("Reload status", type="button", data_activation_reload=true, hidden=true) }}
   </div>
   <div class="ui-notification ui-notification-error activation-error" role="alert" data-activation-failure hidden>
     <strong class="ui-notification-title" data-error-cause></strong>
@@ -54,14 +55,7 @@
     </details>
     <div class="button-row" data-activation-retry-row hidden>{{ ui.button("Try again", kind="primary", type="button", data_activation_retry=true) }}</div>
   </div>
-  <p class="text-muted activation-footer" data-activation-footer{% if not activation_started %} hidden{% endif %}>The mail server may restart during setup. Checks will continue automatically.</p>
   <div class="activation-done" data-activation-done hidden>
-    <h3 class="ui-card-title">Setup complete</h3>
-    <dl class="activation-states">
-      <dt>Mail server running</dt><dd data-state-running>Not yet measured</dd>
-      <dt>Ready for public production</dt><dd data-state-production>Not yet measured</dd>
-    </dl>
-    <ul class="wizard-warning-list" data-activation-notes></ul>
     <div class="button-row">{{ ui.link_button("Go to the dashboard", "/ui/dashboard", kind="primary", data_activation_dashboard=true) }}</div>
   </div>
 </section>

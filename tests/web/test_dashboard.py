@@ -17,14 +17,19 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.adapters.base import Availability
+from app.adapters.contract import ServiceObservation
 from app.auth.roles import Role
 from app.db.sqlite.repositories import DriftRepository
+from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
 from app.schemas.capabilities import Capability
 from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
 from app.services.readiness import assess
-from app.services.tiles import LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILES, Placement, TileKind
+from app.services.tiles import HERO_IDS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILES, Placement, TileKind, default_layout
 from app.web import arrangement
 from app.web.support import MAX_FORM_FIELDS, TEMPLATES
+from app.web.views import antispam, system
+from app.web.views.antispam import _rspamd_read
+from app.web.views.system import _pending_services
 from tests.api.support import ORIGIN, ApiWorld, build_world
 from tests.services.test_dashboard_overview import CHECKED_AT, OBSERVED, tiles_of
 from tests.web.test_views import CREDENTIAL, Browser
@@ -146,19 +151,91 @@ def test_differences_tile_links_the_changes_page(world: ApiWorld) -> None:
     assert "Not checked yet" in answer
 
 
-def test_widget_editor_is_integrated_and_offers_only_add_and_remove(world: ApiWorld) -> None:
+def test_widget_editor_is_integrated_and_offers_add_remove_move_and_width(world: ApiWorld) -> None:
     html = Browser(world).get("/ui/dashboard").text
     form = html[html.index('id="arrange-form"') :]
     assert '<dialog class="ui-modal dashboard-widgets ui-modal-compact" id="dashboard-widgets"' in html
     assert "data-dashboard-pointer-hint hidden" in html
-    assert 'id="visible-mailboxes"' not in form
-    for tile_id in OPTIONAL_TILE_IDS:
+    for tile_id in (*HERO_IDS, *OPTIONAL_TILE_IDS):
         assert f'id="visible-{tile_id}"' in form
-    for removed in ("Layout controls", "data-arrange-width", "data-arrange-height", "data-arrange-move"):
+    for removed in ("Layout controls", "data-arrange-height"):
         assert removed not in form
+    for tile_id in (*HERO_IDS, *OPTIONAL_TILE_IDS):
+        row = form[form.index(f'data-arrange-row="{tile_id}"') :].split("</li>")[0]
+        assert row.count("data-arrange-move=") == len(("up", "down"))
+        assert row.count("data-arrange-width=") == (0 if tile_id in HERO_IDS else len(("narrower", "wider")))
     assert "Done" in html
     assert "Reset layout" in html
     assert f'data-layout-version="{LAYOUT_VERSION}"' in form
+
+
+def _save_layout(browser: Browser, layout: list[dict]) -> None:
+    answer = browser.client.put(
+        "/api/v1/me/dashboard-layout",
+        json={"version": LAYOUT_VERSION, "layout": layout},
+        headers={"Origin": ORIGIN, CSRF_HEADER: browser.client.cookies.get(CSRF_COOKIE, "")},
+    )
+    assert answer.status_code == HTTPStatus.OK
+
+
+def _hero_layout(**changes: dict) -> list[dict]:
+    layout = [dataclasses.asdict(item) for item in default_layout()]
+    for entry in layout:
+        entry.update(changes.get(entry["id"], {}))
+    return layout
+
+
+def test_the_hero_cards_are_listed_first_in_the_widget_editor_with_their_titles(world: ApiWorld) -> None:
+    html = Browser(world).get("/ui/dashboard").text
+    form = html[html.index('id="arrange-form"') :]
+    rows = re.findall(r'data-arrange-row="([^"]+)"', form)
+    assert rows[:4] == list(HERO_IDS)
+    assert re.findall(r'aria-label="Remove widget: ([^"]+)"', form)[:4] == [
+        "System status",
+        "Mail flow",
+        "Open issues",
+        "Mailboxes",
+    ]
+
+
+def test_a_saved_hero_order_and_visibility_shape_the_overview_and_its_fragment(world: ApiWorld) -> None:
+    browser = Browser(world)
+    _save_layout(
+        browser,
+        _hero_layout(
+            **{"mailboxes": {"x": 0}, "system": {"x": 3}, "mail-flow": {"x": 9, "hidden": True}},
+        ),
+    )
+    for html in (
+        _overview_html(browser.get("/ui/dashboard").text),
+        browser.get("/ui/dashboard/overview", **{"HX-Request": "true"}).text,
+    ):
+        assert re.findall(r'data-card="([^"]+)"', html) == ["mailboxes", "system", "open-issues", "mail-flow"]
+        assert not re.search(r'<section class="overview-cards"[^>]*\shidden', html)
+        assert re.findall(r'<article[^>]*data-card="([^"]+)"[^>]*\shidden', html) == ["mail-flow"]
+
+
+def test_hiding_all_hero_cards_leaves_a_hidden_row_and_a_working_page(world: ApiWorld) -> None:
+    browser = Browser(world)
+    _save_layout(browser, _hero_layout(**{hero_id: {"hidden": True} for hero_id in HERO_IDS}))
+    answer = browser.get("/ui/dashboard")
+    assert answer.status_code == HTTPStatus.OK
+    assert re.search(r'<section class="overview-cards"[^>]*\shidden>', answer.text)
+    assert answer.text.count('id="visible-system"') == 1
+    assert "Add widget: System status" in answer.text
+    assert browser.get("/ui/dashboard/overview", **{"HX-Request": "true"}).status_code == HTTPStatus.OK
+
+
+def test_an_unknown_hero_id_is_refused_by_the_layout_api(world: ApiWorld) -> None:
+    browser = Browser(world)
+    layout = _hero_layout()
+    layout[0]["id"] = "hero-x"
+    answer = browser.client.put(
+        "/api/v1/me/dashboard-layout",
+        json={"version": LAYOUT_VERSION, "layout": layout},
+        headers={"Origin": ORIGIN, CSRF_HEADER: browser.client.cookies.get(CSRF_COOKIE, "")},
+    )
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
 
 def test_ordered_keeps_a_hidden_tile_before_the_tile_that_took_its_slot() -> None:
@@ -296,7 +373,6 @@ def test_default_dashboard_on_a_partial_state_is_partially_verified_with_one_act
     assert "Available" not in html
     assert not any(marker in overview for marker in GREEN_MARKERS)
     assert "Source:" not in html
-    assert "ui-status" not in overview
     assert re.findall(r'data-card="([^"]+)"', overview) == [
         "system",
         "mail-flow",
@@ -308,13 +384,17 @@ def test_default_dashboard_on_a_partial_state_is_partially_verified_with_one_act
     assert "readiness-banner" not in html
 
 
-def test_default_dashboard_lists_data_gaps_with_links_to_the_fix(world: ApiWorld) -> None:
+def test_default_dashboard_states_data_gaps_in_plain_words_without_a_second_link(world: ApiWorld) -> None:
     html = Browser(world).get("/ui/dashboard").text
-    gaps = re.findall(r"<a [^>]*data-gap=\"[^\"]+\"[^>]*>.*?</a>", html, re.DOTALL)
-    assert gaps
-    assert "Some data is not available yet" not in html
-    assert all(re.search(r'href="/ui/[^"]+"', gap) for gap in gaps)
-    assert 'href="/ui/mailboxes#quota"' in html
+    overview = _overview_html(html)
+    flow = overview[overview.index('id="card-mail-flow"') :].split("</article>", 1)[0]
+    assert "ui-status" not in flow and "data-gap" not in flow and "overview-sub-badge" not in flow
+    assert "statistics are not available from this mail server" not in overview
+    assert 'aria-describedby="card-mail-flow-detail"' not in flow
+    assert not re.search(r'data-gap="quota"|Storage usage is not read', overview)
+    assert not re.search(r"<a [^>]*>(?:(?!</a>).)*<a ", overview, re.DOTALL)
+    assert overview.count("<a ") == len(re.findall(r'data-card="', overview))
+    assert not re.search(r"Quota: |Traffic: |Spam: |Unreadable", overview)
     assert not re.search(r"data-gap=[^>]*>[^<]*(could not be read|DMS 17)", html)
 
 
@@ -332,7 +412,7 @@ def test_a_healthy_overview_is_the_only_green_state_and_asks_for_no_action() -> 
         tiles_of(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(12, 7)
     )
     macro = TEMPLATES.env.get_template("web/dashboard_overview.html").module.view
-    html = macro(overview, CHECKED_AT)
+    html = macro(overview)
     assert 'data-overview-state="healthy"' in html
     assert "<span data-overview-label>Healthy</span>" in html
     assert "ui-button-primary" not in html
@@ -370,3 +450,156 @@ def test_the_last_successful_check_is_the_latest_complete_drift_check_only(world
     drift.record_check("test", None, complete=False, drift_count=0)
     expected = world.services.database.query_one("SELECT checked_at FROM drift_checks WHERE id = ?", (ok_id,))
     assert dashboard.last_successful_check() == expected["checked_at"]
+
+
+def _visible_text(html: str) -> str:
+    return re.sub(r"<[^>]+>", " ", re.sub(r'<span class="material-icons[^>]*>[^<]*</span>', "", html))
+
+
+def _service_check_pending(world: ApiWorld, pending: bool) -> None:
+    world.services.dashboard.service_status_pending = lambda: pending  # type: ignore[method-assign]
+
+
+def test_the_service_tile_says_analyzing_only_while_the_first_check_runs_and_asks_again(world: ApiWorld) -> None:
+    _service_check_pending(world, True)
+    html = Browser(world).get("/ui/dashboard/tiles/dms-status", **{"HX-Request": "true"}).text
+    tag = _tag(html, 'id="tile-dms-status"')
+    assert "Analyzing" in _visible_text(html)
+    assert "hourglass_empty" in html
+    assert "confirmed" not in html
+    assert 'hx-get="/ui/dashboard/tiles/dms-status?pending=1"' in tag
+    assert "dms-dashboard-changed from:body" in tag
+    assert tag.count("aria-live") == 1
+
+
+def test_the_service_tile_shows_the_result_once_the_check_is_final(world: ApiWorld) -> None:
+    _service_check_pending(world, False)
+    html = Browser(world).get("/ui/dashboard/tiles/dms-status", **{"HX-Request": "true"}).text
+    assert "Analyzing" not in _visible_text(html)
+    assert "hourglass_empty" not in html
+    assert "data-pending-refresh" not in html
+    assert "confirmed" in html
+
+
+def test_the_service_tile_stops_asking_at_the_refresh_limit_and_never_stays_analyzing(world: ApiWorld) -> None:
+    _service_check_pending(world, True)
+    browser = Browser(world)
+    assert "pending=24" in browser.get("/ui/dashboard/tiles/dms-status?pending=23", **{"HX-Request": "true"}).text
+    last = browser.get("/ui/dashboard/tiles/dms-status?pending=24", **{"HX-Request": "true"}).text
+    assert "Analyzing" not in _visible_text(last)
+    assert "data-pending-refresh" not in last
+
+
+def test_the_system_card_reads_analyzing_while_the_first_check_runs_and_settles_after_the_limit(
+    world: ApiWorld,
+) -> None:
+    _service_check_pending(world, True)
+    browser = Browser(world)
+    waiting = browser.get("/ui/dashboard/overview", **{"HX-Request": "true"}).text
+    assert "Analyzing" in _visible_text(waiting)
+    assert 'hx-get="/ui/dashboard/overview?pending=1"' in waiting
+    assert "Core checks are being read" in waiting
+    settled = browser.get("/ui/dashboard/overview?pending=24", **{"HX-Request": "true"}).text
+    assert "data-pending-refresh" not in settled
+    assert "Core checks are being read" not in settled
+    _service_check_pending(world, False)
+    final = browser.get("/ui/dashboard/overview", **{"HX-Request": "true"}).text
+    assert "Core checks are being read" not in final
+    assert "hourglass_empty" not in final
+
+
+def test_the_tile_api_keeps_state_and_value_while_the_service_check_is_pending(world: ApiWorld) -> None:
+    _service_check_pending(world, True)
+    tile = {item["id"]: item for item in world.signed_in().get("/dashboard/tiles").json()["items"]}["dms-status"]
+    assert tile["state"] != "unknown"
+    assert tile["value"] is not None
+    assert "pending" not in tile
+
+
+def _unavailable(name: str, observation) -> object:
+    return SimpleNamespace(service=name, observation=observation)
+
+
+def test_only_a_service_with_an_unfinished_first_check_counts_as_pending() -> None:
+    states = SimpleNamespace(
+        data=[
+            _unavailable("smtp", ServiceObservation.UNAVAILABLE),
+            _unavailable("imap", ServiceObservation.CHECKED),
+            _unavailable("opendkim", ServiceObservation.DISABLED),
+            _unavailable("clamav", ServiceObservation.NOT_OBSERVABLE),
+        ]
+    )
+
+    def ctx(pending: bool) -> SimpleNamespace:
+        dashboard = SimpleNamespace(service_status_pending=lambda: pending)
+        return SimpleNamespace(services=SimpleNamespace(dashboard=dashboard))
+
+    assert _pending_services(ctx(True), states, 0) == {"smtp"}
+    assert _pending_services(ctx(False), states, 0) == frozenset()
+    assert _pending_services(ctx(True), states, 24) == frozenset()
+    assert _pending_services(ctx(True), None, 0) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("path", "marker"), [("/ui/system", "system-service-states"), ("/ui/system/services", "services-running")]
+)
+def test_the_service_pages_show_analyzing_in_a_container_that_refreshes_itself(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str, marker: str
+) -> None:
+    world.services.detector.detect()
+    monkeypatch.setattr(
+        system, "_pending_services", lambda _ctx, states, _attempt: frozenset(i.service for i in states.data)
+    )
+    html = Browser(world).get(path).text
+    container = _tag(html, f'id="{marker}"')
+    assert f'hx-get="{path}?pending=1"' in container
+    assert f'hx-select="#{marker}"' in container
+    assert container.count("aria-live") == 1
+    assert "Analyzing" in _visible_text(html)
+    monkeypatch.undo()
+    final = Browser(world).get(path).text
+    assert "data-pending-refresh" not in final
+    assert "hourglass_empty" not in final
+
+
+def test_the_dms_version_says_analyzing_only_until_the_first_detection_finished(world: ApiWorld) -> None:
+    pending = Browser(world).get("/ui/system").text
+    assert "data-pending-page" in pending
+    assert "Analyzing" in _visible_text(pending)
+    assert pending.count("hourglass_empty") == 1
+    world.services.detector.detect()
+    final = Browser(world).get("/ui/system").text
+    assert "data-pending-page" not in final
+    assert "Analyzing" not in _visible_text(final)
+    assert "hourglass_empty" not in final
+
+
+def test_the_rspamd_state_is_analyzing_only_while_its_first_service_check_runs() -> None:
+    def ctx(observation: ServiceObservation | None, pending: bool, state: str = "unknown") -> SimpleNamespace:
+        data = [] if observation is None else [SimpleNamespace(service="rspamd", state=state, observation=observation)]
+        views = SimpleNamespace(service_status=lambda _actor: SimpleNamespace(data=data))
+        dashboard = SimpleNamespace(service_status_pending=lambda: pending)
+        return SimpleNamespace(actor=None, services=SimpleNamespace(views=views, dashboard=dashboard))
+
+    assert _rspamd_read(ctx(ServiceObservation.UNAVAILABLE, True)) == ("unknown", True)
+    assert _rspamd_read(ctx(ServiceObservation.UNAVAILABLE, False)) == ("unknown", False)
+    assert _rspamd_read(ctx(ServiceObservation.NOT_OBSERVABLE, True)) == ("unknown", False)
+    assert _rspamd_read(ctx(ServiceObservation.DISABLED, True, "inactive")) == ("inactive", False)
+    assert _rspamd_read(ctx(None, True)) == ("unknown", False)
+
+
+def test_the_antispam_page_shows_analyzing_for_a_pending_rspamd_and_unknown_after_a_failed_read(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(antispam, "_rspamd_read", lambda _ctx: ("unknown", True))
+    pending = Browser(world).get("/ui/antispam").text
+    assert "data-pending-page" in pending
+    assert pending.count("hourglass_empty") == 1
+    monkeypatch.setattr(antispam, "_rspamd_read", lambda _ctx: ("unknown", False))
+    failed = Browser(world).get("/ui/antispam").text
+    assert "data-pending-page" not in failed
+    assert "hourglass_empty" not in failed
+    assert "Unknown" in _visible_text(failed)
+    monkeypatch.setattr(antispam, "_rspamd_read", lambda _ctx: ("inactive", False))
+    inactive = Browser(world).get("/ui/antispam").text
+    assert "hourglass_empty" not in inactive

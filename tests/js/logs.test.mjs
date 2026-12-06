@@ -268,6 +268,8 @@ test("a disposed tail releases its subscription and starts no request", async ()
 	assert.deepEqual(env.shown, []);
 });
 
-test("the script starts no timer and its markup contract has no refresh trigger", () => {
-	assert.doesNotMatch(SOURCE, /\bsetInterval\b|\bsetTimeout\b|hx-trigger/);
+test("the script uses a bounded fetch timeout and has no periodic refresh trigger", () => {
+	assert.match(SOURCE, /REQUEST_TIMEOUT_MS = 10000/);
+	assert.match(SOURCE, /setTimeout\(\(\) => controller\.abort\(\), REQUEST_TIMEOUT_MS\)/);
+	assert.doesNotMatch(SOURCE, /\bsetInterval\b|hx-trigger/);
 });

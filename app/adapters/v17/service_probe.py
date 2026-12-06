@@ -14,13 +14,16 @@ an outage; a timeout, a reset, a TLS error or an unexpected answer stays unknown
 from __future__ import annotations
 
 import contextlib
+import functools
 import http
 import http.client
 import imaplib
+import logging
 import os
 import smtplib
 import ssl
 import stat
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -29,8 +32,10 @@ from pathlib import Path
 
 from app.adapters import net_connect
 from app.adapters.v17.definitions import SERVICE_ENV
+from app.adapters.v17.start_probe import EhloConversation, ehlo_verdict
 from app.adapters.v17.start_set import START_VALUE_DIR
 from app.adapters.version_declaration import HELO_NAME
+from app.logging_throttle import EscalatingLog
 
 SMTP_PORT = 25
 EHLO_OK = 250
@@ -56,6 +61,49 @@ class ServiceCheck:
 
 
 type Clock = Callable[[], datetime]
+
+
+logger = logging.getLogger(__name__)
+flaky_log = EscalatingLog(logger)
+
+
+def _logged[**P](probe: Callable[P, tuple[str, str]]) -> Callable[P, tuple[str, str]]:
+    """Log every service probe: start, outcome and duration; a probe that does not answer is flaky."""
+    name = probe.__name__
+
+    @functools.wraps(probe)
+    def run(*args: P.args, **kwargs: P.kwargs) -> tuple[str, str]:
+        host = args[0] if args else kwargs.get("host")
+        port = kwargs.get("port", args[1] if len(args) > 1 else "default")
+        started = time.monotonic()
+        logger.debug("service probe start probe=%s host=%s port=%s", name, host, port)
+        state, detail = probe(*args, **kwargs)
+        duration_ms = (time.monotonic() - started) * 1000
+        key = f"service-probe:{name}:{host}:{port}"
+        if state == ACTIVE:
+            if not flaky_log.success(key, "service probe %s host=%s port=%s", name, host, port):
+                logger.debug(
+                    "service probe done probe=%s host=%s port=%s state=%s duration_ms=%d",
+                    name,
+                    host,
+                    port,
+                    state,
+                    duration_ms,
+                )
+        else:
+            flaky_log.failure(
+                key,
+                "service probe failed probe=%s host=%s port=%s state=%s detail=%s duration_ms=%d",
+                name,
+                host,
+                port,
+                state,
+                detail,
+                duration_ms,
+            )
+        return state, detail
+
+    return run
 
 
 def _now() -> datetime:
@@ -94,10 +142,32 @@ def _smtp_like(host: str, port: int, *, timeout: float, require_starttls: bool) 
     return ACTIVE, "220 greeting, EHLO 250 and STARTTLS handshake" if require_starttls else "220 greeting and EHLO 250"
 
 
-def check_smtp(host: str, *, port: int = SMTP_PORT, timeout: float = SMTP_TIMEOUT) -> tuple[str, str]:
+def _smtp_shared(conversation: EhloConversation) -> tuple[str, str]:
+    """The port 25 verdict from the conversation the start probe reads too, so one connection serves both."""
+    try:
+        data = conversation.read()
+    except ConnectionRefusedError:
+        return INACTIVE, "Connection refused"
+    except (OSError, ValueError) as error:
+        return _unknown(error, conversation.timeout)
+    failure = ehlo_verdict(data)
+    return (ACTIVE, "220 greeting and EHLO 250") if failure is None else (UNKNOWN, failure)
+
+
+@_logged
+def check_smtp(
+    host: str,
+    *,
+    port: int = SMTP_PORT,
+    timeout: float = SMTP_TIMEOUT,
+    conversation: EhloConversation | None = None,
+) -> tuple[str, str]:
+    if conversation is not None:
+        return _smtp_shared(conversation)
     return _smtp_like(host, port, timeout=timeout, require_starttls=False)
 
 
+@_logged
 def check_submission(host: str, *, port: int = SUBMISSION_PORT, timeout: float = SERVICE_TIMEOUT) -> tuple[str, str]:
     return _smtp_like(host, port, timeout=timeout, require_starttls=True)
 
@@ -110,6 +180,7 @@ def _liveness_context() -> ssl.SSLContext:
     return context
 
 
+@_logged
 def check_imaps(host: str, *, port: int = IMAPS_PORT, timeout: float = SERVICE_TIMEOUT) -> tuple[str, str]:
     try:
         client = net_connect.IMAP4TLS(host, port, ssl_context=_liveness_context(), timeout=timeout)
@@ -127,6 +198,7 @@ def check_imaps(host: str, *, port: int = IMAPS_PORT, timeout: float = SERVICE_T
     return UNKNOWN, "Unexpected IMAP welcome"
 
 
+@_logged
 def check_rspamd_ping(host: str, port: int, *, timeout: float = SERVICE_TIMEOUT) -> tuple[str, str]:
     connection = net_connect.HTTPConnection(host, port, timeout=timeout)
     try:
@@ -144,8 +216,13 @@ def check_rspamd_ping(host: str, port: int, *, timeout: float = SERVICE_TIMEOUT)
     return UNKNOWN, f"Unexpected ping answer {response.status}"
 
 
+def has_failure(checks: Mapping[str, ServiceCheck]) -> bool:
+    """Whether any check of a probe round is not active; the cache probes such a round again sooner."""
+    return any(check.state != ACTIVE for check in checks.values())
+
+
 class StartProfile:
-    """The enabled/disabled switches the manager wrote into the start value files; None when not readable."""
+    """Service switches fixed at setup in the start value files, never written by the manager; None if unreadable."""
 
     def __init__(self, managed_dir: Path) -> None:
         self._directory = managed_dir / START_VALUE_DIR
@@ -178,7 +255,9 @@ class MailServiceProbe:
         *,
         rspamd: tuple[str, int],
         clock: Clock = _now,
+        conversation: EhloConversation | None = None,
     ) -> None:
+        self._conversation = conversation
         self._host = host
         self._profile = profile
         self._rspamd = rspamd
@@ -186,7 +265,7 @@ class MailServiceProbe:
 
     def __call__(self) -> Mapping[str, ServiceCheck]:
         checks: dict[str, Callable[[], tuple[str, str]]] = {
-            "smtp": lambda: check_smtp(self._host),
+            "smtp": lambda: check_smtp(self._host, conversation=self._conversation),
             "submission": lambda: check_submission(self._host),
         }
         if self._profile.enabled(_IMAP_VARIABLE) is not False:

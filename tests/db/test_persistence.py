@@ -28,17 +28,20 @@ from app.db.sqlite.repositories import (
     DashboardLayoutRepository,
     DesiredStateRepository,
     ExecutionJournalRepository,
+    GenerationTarget,
     JournalEntry,
     LoginAttemptRepository,
     MetricSample,
     MetricSampleRepository,
     SessionRepository,
     SettingsRepository,
+    StartGenerationRepository,
     ThemePreferenceRepository,
     UserRepository,
 )
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
+SIZE = 52428800
 PRIVATE_MODE = 0o600
 OPEN_MODE = 0o644
 EXPECTED_AUDIT_ROWS = 2
@@ -260,6 +263,63 @@ def test_change_set_status_is_constrained_and_items_keep_values(database: Databa
     assert (stored["status"], stored["validation_status"]) == ("in_review", "ok")
     assert change_sets.items(identifier)[0]["new_value"] == "2G"
     assert [row["id"] for row in change_sets.list_all("in_review")] == [identifier]
+
+
+def test_change_items_store_their_kind_and_a_reset_carries_no_value(database: Database) -> None:
+    change_sets = ChangeSetRepository(database)
+    identifier = change_sets.create("op", None)
+    plain = change_sets.add_item(identifier, "mail.message_size_limit", 1, 2, "mail_server_recreate")
+    reset = change_sets.add_reset_item(identifier, "mail.mailbox_size_limit", 5, "mail_server_recreate")
+
+    items = {item["id"]: item for item in change_sets.items(identifier)}
+    assert (items[plain]["kind"], items[plain]["new_value"]) == ("set", 2)
+    assert (items[reset]["kind"], items[reset]["old_value"], items[reset]["new_value"]) == ("reset", 5, None)
+    with pytest.raises(sqlite3.IntegrityError):
+        database.execute("UPDATE change_items SET kind = 'remove' WHERE id = ?", (plain,))
+
+
+def test_start_generations_keep_the_target_state_and_the_latest_per_key(database: Database) -> None:
+    change_sets = ChangeSetRepository(database)
+    generations = StartGenerationRepository(database)
+    first, second = change_sets.create("op", None), change_sets.create("op", None)
+    written = NOW + timedelta(minutes=1)
+    size, greylisting = "mail.message_size_limit", "spam.greylisting.enabled"
+    generations.add(first, size, written, GenerationTarget(present=True, value=SIZE, value_source="user_override"))
+    generations.add(first, greylisting, written, GenerationTarget(True, False, "explicit_default"))
+    generations.add(second, size, written, GenerationTarget(present=False, value=None, value_source="never_set"))
+
+    latest = generations.latest_per_key()
+    assert set(latest) == {size, greylisting}
+    assert (latest[size]["change_set_id"], latest[size]["present"], latest[size]["value"]) == (second, False, None)
+    assert latest[greylisting]["value"] is False
+    stored = generations.for_change_set(first)[0]
+    assert (stored["written_at"], stored["value"]) == (written.isoformat(), SIZE)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        GenerationTarget(present=True, value=None, value_source="user_override"),  # a present value needs a value
+        GenerationTarget(present=False, value=1, value_source="never_set"),  # an absent file carries no value
+        GenerationTarget(present=False, value=None, value_source="user_override"),  # absence is always never_set
+        GenerationTarget(present=True, value=1, value_source="never_set"),  # a present value is never never_set
+        GenerationTarget(present=True, value=1, value_source="profile_fixed"),  # not a Start_Setting target
+    ],
+)
+def test_start_generations_reject_inconsistent_target_states(database: Database, target: GenerationTarget) -> None:
+    change_set_id = ChangeSetRepository(database).create("op", None)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        StartGenerationRepository(database).add(change_set_id, "mail.message_size_limit", NOW, target)
+
+
+def test_a_start_generation_is_unique_per_change_set_and_key(database: Database) -> None:
+    change_set_id = ChangeSetRepository(database).create("op", None)
+    generations = StartGenerationRepository(database)
+    generations.add(change_set_id, "k", NOW, GenerationTarget(True, 1, "user_override"))
+
+    with pytest.raises(sqlite3.IntegrityError):
+        generations.add(change_set_id, "k", NOW, GenerationTarget(True, 2, "user_override"))
 
 
 def test_users_keys_sessions_and_settings(database: Database) -> None:

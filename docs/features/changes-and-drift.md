@@ -7,7 +7,7 @@ The counter in the top bar shows how many changes are staged and opens *Changes*
 
 ## Stage changes
 
-Changes made in *Domains*, *Mailboxes*, *Aliases* and *Antispam* are staged in your own change set. Staging
+Changes made in *Domains*, *Mailboxes*, *Aliases* and *Anti-Spam* are staged in your own change set. Staging
 changes only the manager's own database; DMS stays unchanged until the changes are applied. A password is hashed
 immediately, and no page shows it again.
 
@@ -43,7 +43,8 @@ in your changes and are applied one after the other, each with its own confirmat
 | --- | --- |
 | `runtime_change` | Takes effect at once, for example domains, mailboxes, aliases and the metrics retention. |
 | `service_reload` | A service reloads its configuration. |
-| `container_recreate` | The DMS container has to be recreated, see [Settings that need a restart](#settings-that-need-a-restart). |
+| `mail_server_recreate` | A start setting: you recreate the mail server container yourself, see [Settings that need a restart](#settings-that-need-a-restart). |
+| `container_recreate` | The DMS container is recreated outside DMS Manager with an export of the change. No setting of the current list uses this class. |
 | `operational_action` | A single action such as a DNS or TLS check. |
 | `unsupported` | No proven way to write the setting. |
 
@@ -55,25 +56,39 @@ the result of every change as a labelled badge.
 | Result | Meaning and next step |
 | --- | --- |
 | Applying changes | The apply runs; the page shows how many steps are done. |
-| Changes applied | Every change was applied. A change marked as not verified cannot be read back from the mail server. |
+| Changes applied | Shown only when the apply is not fully verified: every change was applied, but a change marked as unknown cannot be read back from the mail server. |
 | Changes partly applied | Some changes reached the mail server, others did not. Use *Check again*, review the differences and stage the missing changes again. |
 | Changes not applied | No change could be confirmed on the mail server. Use *Check again* and stage the changes again. |
 | Changes not applied, with *Update to the latest state* | The saved configuration changed after the review, so the changes were not confirmed. *Update to the latest state* moves your changes onto it; then review and apply again. |
-| Saved, not effective yet | Waits for the external apply, see [Settings that need a restart](#settings-that-need-a-restart). |
+| Saved, not effective yet | Waits for the external apply of an export, see [Settings that need a restart](#settings-that-need-a-restart). |
 
 An apply is not transactional: nothing is repeated or undone automatically. *Check again* only reads the mail
-server and compares it with the changes; it executes nothing. *Recent changes* lists the finished change sets,
-newest first.
+server and compares it with the changes; it executes nothing. An apply in which every change was applied and
+verified against the mail server shows only a short confirmation and no result box. Every other outcome keeps the box
+with the result of each change. *Recent changes* lists the finished change sets, newest first; open a row to see the
+journal, the run times and the execution plan of a succeeded run.
 
 ### Settings that need a restart
 
-The service switches (`services.<name>.enabled`), the DKIM signing engine (`dkim.signing.engine`), greylisting and
-automatic spam learning have the apply class `container_recreate`. Their apply does not write to DMS. It ends in
-*Saved, not effective yet*: the mail server keeps running with the old settings until the DMS container is
-recreated outside DMS Manager. Holders of `changeset.apply` see the export with its reference, the environment
-file, the Compose override and the instructions. After you have applied the export and recreated the container,
-*Check the running configuration* compares the running configuration with the changes; only then they count as
-applied.
+Settings fall into three groups by how they take effect:
+
+| Group | Settings | Effect |
+| --- | --- | --- |
+| Normal | Domains, mailboxes, aliases, quotas, metrics retention | The apply takes effect at once. |
+| Mail server recreate | Start settings: message and mailbox size limits, greylisting, automatic spam learning and the Postgrey and ClamAV switches | The apply writes the start files. The mail server uses them only after you recreate its container. |
+| Container recreate | Settings that need an export for a recreation outside DMS Manager | The apply writes nothing to DMS; the export is applied outside the manager. |
+
+For a start setting, the review names the part *Start settings* and expects an interruption of the mail services.
+After the apply has finished, recreate the mail server container with
+`docker compose up -d --force-recreate mailserver` in the `docker/` directory; `docker compose restart` does not apply
+start settings. The [Mail server settings](mail-server-settings.md) page shows each setting as *Recreate_Pending*,
+*Effective* or *Applied_Unverified* until you have done so.
+
+An apply of the container recreate class ends in *Saved, not effective yet*: the mail server keeps running with the old
+settings until the DMS container is recreated outside DMS Manager. Holders of `changeset.apply` see the export with
+its reference, the environment file, the Compose override and the instructions. After you have applied the export and
+recreated the container, *Check the running configuration* compares the running configuration with the changes; only
+then they count as applied.
 
 ## Starting point
 

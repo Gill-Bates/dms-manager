@@ -2,8 +2,8 @@
 {% set labels = {"identity": "Mail server identity", "tls": "TLS certificate", "profile": "Mail server baseline", "recovery": "Recovery package", "summary": "Summary", "confirmed": "Confirmed"} %}
 {% set hints = {"identity": "Host name, mail domain and postmaster account.", "tls": "How clients will trust this server.", "profile": "Secure minimal start configuration.", "recovery": "Export and store the backup key.", "summary": "Review everything before you confirm.", "confirmed": "Start the mail server and check it."} %}
 {% set cancel_attrs = {"hx_post": "/ui/setup/cancel", "hx_target": "#wizard-step", "hx_swap": "outerHTML", "hx_confirm": "Discard the entered setup data?", "hx_disabled_elt": "this"} %}
-{% macro actions(label) %}
-<div class="button-row wizard-actions">{{ ui.button(label, kind="primary", type="submit") }}{{ ui.button("Cancel setup", type="button", **cancel_attrs) }}</div>
+{% macro actions(label, disabled=False) %}
+<div class="button-row wizard-actions">{{ ui.button(label, kind="primary", type="submit", disabled=disabled) }}{{ ui.button("Cancel setup", type="button", **cancel_attrs) }}</div>
 {% endmacro %}
 {% macro card_header(title) %}
 <header class="wizard-card-header">
@@ -58,17 +58,17 @@
     {{ card_header("Mail server identity") }}
     <p>Enter the real host name and mail domain. Proposals are only suggestions; placeholder names such as example.org are refused.</p>
     {% call ui.hx_form("/ui/setup/identity", "Mail server identity", "wizard-identity", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
-      {{ ui.field("Host name (FQDN)", "hostname", value=values.get("hostname", ""), required=True, id_prefix="identity", error=errors.get("hostname"), hint="For example mail.company.tld; it must resolve to this server.", autocomplete="off", autocapitalize="none", spellcheck="false", data_suggest_source=true) }}
+      {{ ui.field("Host name (FQDN)", "hostname", value=values.get("hostname", ""), required=True, id_prefix="identity", error=errors.get("hostname"), hint="For example mail.company.tld; it must resolve to this server." ~ (" Suggested from the host name of this server; change it if the mail server should use another name." if hostname_suggested else ""), autocomplete="off", autocapitalize="none", spellcheck="false", data_suggest_source=true) }}
       {{ ui.field("Mail domain", "mail_domain", value=values.get("mail_domain", ""), required=True, id_prefix="identity", error=errors.get("mail_domain"), hint="The domain of your mail addresses.", autocomplete="off", autocapitalize="none", spellcheck="false", data_suggest_domain=true) }}
       {{ ui.field("Postmaster address", "postmaster_address", value=values.get("postmaster_address", ""), required=True, id_prefix="identity", error=errors.get("postmaster_address"), hint="Must be postmaster@ followed by the mail domain.", autocomplete="off", autocapitalize="none", spellcheck="false", data_suggest_postmaster=true) }}
-      {{ ui.field("Postmaster password", "postmaster_password", input_type="password", required=True, id_prefix="identity", error=errors.get("postmaster_password"), hint="It is stored only as a salted hash.", autocomplete="new-password") }}
+      {{ ui.password_field("Postmaster password", "postmaster_password", "identity-postmaster_password", error=errors.get("postmaster_password"), hint="It is stored only as a salted hash.") }}
       {{ actions("Continue") }}
     {% endcall %}
   </section>
   {% elif view == "tls" %}
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
     {{ card_header("TLS certificate") }}
-    <div class="ui-notification ui-notification-warning" role="note"><strong class="ui-notification-title">Local test versus production.</strong> <span class="ui-notification-text">A self-signed certificate is for local testing only: mail clients and other mail servers will not trust it. For production use a certificate from a public authority, provided here or by your own certificate management.</span></div>
+    <p class="text-muted">A self-signed certificate is for local testing only: mail clients and other mail servers will not trust it. For production use a certificate from a public authority, provided here or by your own certificate management.</p>
     {% call ui.hx_form("/ui/setup/tls", "TLS certificate", "wizard-tls", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
       {% set mode = values.get("mode", "self_signed") %}
       <fieldset class="wizard-modes"{% if errors.get("mode") %} aria-describedby="tls-mode-error"{% endif %}>
@@ -84,11 +84,6 @@
         {{ ui.textarea_field("Certificate chain (PEM)", "certificate_pem", id_prefix="tls", rows=6, hint="Leaf certificate first, then the intermediates.", spellcheck="false", autocomplete="off", error=errors.get("certificate_pem")) }}
         {{ ui.textarea_field("Private key (PEM, unencrypted)", "private_key_pem", id_prefix="tls", rows=6, hint="Validated, then written to the certificates directory with mode 0600. It is never kept in the database.", spellcheck="false", autocomplete="off", error=errors.get("private_key_pem")) }}
       </div>
-      <div class="ui-field ui-check">
-        <input class="ui-checkbox" type="checkbox" id="tls-acknowledge_untrusted" name="acknowledge_untrusted" value="1"{% if values.get("acknowledge_untrusted") %} checked{% endif %}{% if errors.get("acknowledge_untrusted") %} aria-invalid="true" aria-describedby="tls-acknowledge_untrusted-error"{% endif %}>
-        <label for="tls-acknowledge_untrusted">I understand that a certificate that is not publicly trusted is not suitable for production.</label>
-        {% if errors.get("acknowledge_untrusted") %}<small id="tls-acknowledge_untrusted-error" class="ui-status ui-status-danger">{{ errors.get("acknowledge_untrusted") }}</small>{% endif %}
-      </div>
       {{ actions("Continue") }}
     {% endcall %}
     {% if progress.tls %}<p class="text-muted">Stored choice: {{ progress.tls.mode|replace("_", " ") }}, trust: {{ progress.tls.trust|replace("_", " ") }}.</p>{% endif %}
@@ -98,9 +93,9 @@
     {{ card_header("Mail server baseline") }}
     <p>A secure, minimal configuration will be applied automatically. Optional features can be enabled later in Settings.</p>
     <dl class="wizard-overview">
-      <dt>SMTP, IMAP and TLS</dt><dd>Enabled</dd>
-      <dt>Rspamd spam protection</dt><dd>Enabled</dd>
-      <dt>Optional services</dt><dd>Disabled</dd>
+      <dt>SMTP, IMAP and TLS</dt><dd>{{ ui.status_badge("enabled") }}</dd>
+      <dt>Rspamd spam protection</dt><dd>{{ ui.status_badge("enabled") }}</dd>
+      <dt>Optional services</dt><dd>{{ ui.status_badge("disabled") }}</dd>
     </dl>
     <p class="text-muted">The profile is maintained for Docker Mailserver {{ dms_version|e }}. You can review individual settings after setup.</p>
     {% call ui.hx_form("/ui/setup/profile", "Mail server baseline", "wizard-profile", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
@@ -112,20 +107,15 @@
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
     {{ card_header("Recovery package") }}
     <div class="ui-notification ui-notification-warning" role="note"><strong class="ui-notification-title">Store this file safely and outside this server.</strong> <span class="ui-notification-text">It contains the backup key. Without it an encrypted backup cannot be restored, and anyone who holds it can read your backups.</span></div>
-    <h3 class="ui-card-title">1. Export the package</h3>
+    <h3 class="ui-card-title">Export the package</h3>
     <form class="form-panel" id="wizard-recovery-export" method="post" action="/ui/setup/recovery/export" data-recovery-export aria-label="Export the recovery package">
       <div class="button-row">{{ ui.button("Export recovery package", type="submit", icon="download") }}</div>
       <p class="text-muted" data-recovery-state role="status">{% if progress.recovery_exported %}The package was exported. Export it again if the download failed.{% else %}Not exported yet.{% endif %}</p>
       <noscript><p class="ui-status ui-status-danger">The export needs JavaScript.</p></noscript>
     </form>
-    <h3 class="ui-card-title">2. Confirm that it is stored</h3>
     {% call ui.hx_form("/ui/setup/recovery/confirm", "Confirm the recovery package", "wizard-recovery-confirm", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
-      <div class="ui-field ui-check">
-        <input class="ui-checkbox" type="checkbox" id="recovery-saved" name="saved" value="1"{% if errors.get("saved") or errors.get("recovery_exported") %} aria-invalid="true" aria-describedby="recovery-saved-error"{% endif %}>
-        <label for="recovery-saved">The recovery package is stored in a safe place.</label>
-        {% if errors.get("saved") or errors.get("recovery_exported") %}<small id="recovery-saved-error" class="ui-status ui-status-danger">{{ errors.get("saved") or errors.get("recovery_exported") }}</small>{% endif %}
-      </div>
-      {{ actions("Continue") }}
+      {% if errors.get("recovery_exported") %}<p class="ui-status ui-status-danger" role="alert">{{ errors.get("recovery_exported") }}</p>{% endif %}
+      {{ actions("Continue", disabled=not progress.recovery_exported) }}
     {% endcall %}
   </section>
   {% elif view == "summary" %}
@@ -142,18 +132,12 @@
     <h3 class="ui-card-title">Checks</h3>
     <ul class="wizard-checks">
       {% for label, passed in summary_checks %}
-      <li>{{ ui.status_badge("verified" if passed else "not_run", "Passed" if passed else "Not done yet") }} {{ label }}</li>
+      <li>{{ ui.status_badge("verified" if passed else "not_run") }} {{ label }}</li>
       {% endfor %}
     </ul>
     <h3 class="ui-card-title">Security warnings</h3>
     <ul class="wizard-warning-list">
       {% for text in summary_warnings %}<li>{{ text|e }}</li>{% endfor %}
-    </ul>
-    <h3 class="ui-card-title">What happens next</h3>
-    <ul>
-      <li>The manager writes the start configuration for the mail server: host name, domain, TLS certificate and the postmaster account with your password.</li>
-      <li>The mail server picks it up on its next automatic restart. This can take about a minute; no host command is needed.</li>
-      <li>The manager then checks the running services. The setup is complete only when those checks pass.</li>
     </ul>
     <div class="ui-notification ui-notification-error" role="alert" data-activate-error hidden>
       <strong class="ui-notification-title" data-problem-cause></strong>

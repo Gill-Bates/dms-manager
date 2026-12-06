@@ -49,10 +49,13 @@ from app.adapters.contract import (
     VersionResult,
 )
 from app.adapters.registry import ADAPTER_FACTORIES
+from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.v17 import MANAGED_FILES, DmsAdapterV17
+from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
 from app.config.volume import ManagedVolume
 from app.schemas.domain import ObservationState
 from app.settings.registry import ApplyClass, default_registry
+from tests.legacy_registry import legacy_registry
 from tests.strategies import addresses, domains, keys_for, values_for
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -91,8 +94,18 @@ VALID_PARAMETERS: dict[str, st.SearchStrategy[dict[str, Any]]] = {
     "delete-alias": st.fixed_dictionaries({"source": addresses}),
     "set-quota-target": st.fixed_dictionaries({"address": addresses, "limit_bytes": LIMITS}),
     "export-deployment": st.fixed_dictionaries(
-        {"settings": st.fixed_dictionaries({"spam.greylisting.enabled": st.booleans()})}
+        {"settings": st.fixed_dictionaries({"services.opendmarc.enabled": st.booleans()})}
     ),
+    "write-start-settings": st.just(
+        {
+            "settings": {"mail.message_size_limit": 5_000_000, "spam.greylisting.enabled": {"reset": True}},
+            "expected_before": {"mail.message_size_limit": None, "spam.greylisting.enabled": "1"},
+            "order": ["mail.message_size_limit", "spam.greylisting.enabled"],
+        }
+    ),
+    "restore-start-settings": st.just({"keys": ["mail.message_size_limit"]}),
+    "read-start-settings": st.just({"keys": ["mail.message_size_limit"]}),
+    "read-running-settings": st.just({"keys": ["mail.message_size_limit"]}),
     "read-quota-usage": st.fixed_dictionaries({"address": addresses}),
     "list-queue": st.just({}),
     "train-spam": st.fixed_dictionaries({"address": addresses, "verdict": st.sampled_from(["spam", "ham"])}),
@@ -484,20 +497,92 @@ def test_property_2_values_written_by_operations_read_back_through_read_state(
         ("set-alias", {"source": source, "targets": targets}),
     ]
     if name != V17:
-        calls.append(("export-deployment", {"settings": {"spam.greylisting.enabled": flag}}))
+        # No default-registry setting is a Container_Recreate setting any more; the export path needs the legacy one.
+        exporter = SimulatedDmsAdapter(registry=legacy_registry())
+        call = call_for(
+            next(op for op in OPERATIONS if op.name == "export-deployment"),
+            {"settings": {"services.opendmarc.enabled": flag}},
+        )
+        assert exporter.run_operation(call).status is OperationStatus.SUCCEEDED
     for operation_name, parameters in calls:
         answer = adapter.run_operation(call_for(next(op for op in OPERATIONS if op.name == operation_name), parameters))
         assert answer.status is OperationStatus.SUCCEEDED
     alias_key = f"alias.{source}.targets"
     keys = [f"mailbox.{address}.quota", f"mailbox.{address}.exists", alias_key]
-    if name != V17:
-        keys.append("spam.greylisting.enabled")
     values = adapter.read_state(keys)
     assert values[alias_key].value == targets
     assert values[f"mailbox.{address}.quota"].value == limit
     assert values[f"mailbox.{address}.exists"].value is True
+
+
+START_VARIABLES = list(MANAGED_START_VARIABLES.values())
+
+
+def _start_adapter_of(name: str) -> tuple[Any, Path | None]:
     if name != V17:
-        assert values["spam.greylisting.enabled"].value is flag
+        return ADAPTER_FACTORIES[name](), None
+    root = Path(tempfile.mkdtemp(prefix="dms-v17-start-"))
+    _VOLUMES.append(root)
+    (root / START_VALUE_DIR).mkdir(mode=0o755)
+    files = (*MANAGED_FILES, *(f"{START_VALUE_DIR}/{variable.name}" for variable in START_VARIABLES))
+    version = VersionResult(version="17.0.0", confirmed=True)
+    return DmsAdapterV17(ManagedVolume(root, files), version=lambda: version), root
+
+
+def _run_start(adapter: Any, operation: str, parameters: dict[str, Any]) -> Any:
+    return adapter.run_operation(call_for(next(op for op in OPERATIONS if op.name == operation), parameters))
+
+
+def test_property_2_start_variables_map_to_distinct_value_files() -> None:
+    names = {v.name for v in START_VARIABLES}
+    assert len(names) == len({v.logical_key for v in START_VARIABLES}) == len(START_VARIABLES)
+    assert all(v.name == v.name.upper() and "/" not in v.name for v in START_VARIABLES)
+
+
+@pytest.mark.parametrize("name", PROPERTY_2_NAMES)
+@pytest.mark.parametrize("variable", START_VARIABLES, ids=lambda variable: variable.logical_key)
+@EXAMPLES
+@given(data=st.data())
+def test_property_2_start_values_round_trip_through_the_translation_and_the_value_file_text(
+    name: str, variable: Any, data: st.DataObject
+) -> None:
+    definition, _ = REGISTRY.lookup(variable.logical_key)
+    value = data.draw(values_for(definition))
+    adapter, root = _start_adapter_of(name)
+    key = variable.logical_key
+    representation = adapter.to_dms(key, value)
+    assert (representation.target, representation.name) == ("file:start", variable.name)
+    assert variable.decode(variable.encode(value)) == value
+    assert representation.value == variable.encode(value)
+    back = adapter.from_dms(key, representation)
+    assert (back.state, back.value) == (ObservationState.KNOWN, value)
+    # The Apply's own operations store exactly the translated text and read it back as the value.
+    written = _run_start(
+        adapter, "write-start-settings", {"settings": {key: value}, "expected_before": {key: None}, "order": [key]}
+    )
+    assert written.status is OperationStatus.SUCCEEDED
+    stored = (
+        (root / START_VALUE_DIR / variable.name).read_text()
+        if root is not None
+        else adapter.state.start_values[variable.name]
+    )
+    assert stored == representation.value
+    reading = _run_start(adapter, "read-start-settings", {"keys": [key]}).data[0]
+    assert (reading.state, reading.value) == ("known", value)
+
+
+@pytest.mark.parametrize("variable", START_VARIABLES, ids=lambda variable: variable.logical_key)
+@EXAMPLES
+@given(data=st.data())
+def test_property_2_the_simulated_adapter_translates_start_values_like_the_v17_adapter(
+    variable: Any, data: st.DataObject
+) -> None:
+    definition, _ = REGISTRY.lookup(variable.logical_key)
+    value = data.draw(values_for(definition))
+    key = variable.logical_key
+    simulated, _ = _start_adapter_of("simulated")
+    v17, _ = _start_adapter_of(V17)
+    assert simulated.to_dms(key, value) == v17.to_dms(key, value)
 
 
 @pytest.mark.parametrize("name", ADAPTER_NAMES)

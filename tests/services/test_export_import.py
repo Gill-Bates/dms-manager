@@ -40,6 +40,7 @@ from app.services.export_import import (
     mailbox_key,
 )
 from app.services.ports import Actor, PermissionDeniedError
+from app.services.staging import StagingError
 from tests.api.support import LOGIN, fast_options
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -222,6 +223,25 @@ def test_existing_objects_are_read_again_and_only_differences_are_staged() -> No
     assert same.changes == []
     assert same.document == one_mailbox(quota=1024).normalized()
     assert len(rows(setup, CHANGE_SETS)) == 1
+
+
+def test_a_refused_key_leaves_no_key_of_its_object_in_the_change_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    setup = build()
+    staging = setup.services.staging
+    original = staging.stage_change
+
+    def refuse_quota(actor: Actor, change_set_id: int, key: str, value: object) -> Any:
+        if key.endswith(".quota"):
+            raise StagingError("refused", "quota refused")
+        return original(actor, change_set_id, key, value)
+
+    monkeypatch.setattr(staging, "stage_change", refuse_quota)
+    plan = setup.services.transfer.import_dms_objects(setup.actor, one_mailbox(quota=2048))
+
+    assert plan.rejected == {"mailbox.carol@alpha.example.org.quota": "quota refused"}
+    assert plan.changes == []
+    assert plan.change_set_id is None
+    assert rows(setup, "SELECT * FROM change_items") == []
 
 
 def test_an_empty_domain_is_imported_as_a_manager_entity() -> None:

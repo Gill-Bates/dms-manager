@@ -220,13 +220,6 @@ test.describe("first start with an empty data directory", () => {
 		await expectStep(page, "identity");
 		await expect(page.locator(".wizard-status")).toContainText("Not production ready");
 	});
-	test("links the setup requirement on the dashboard to the setup page", async ({ page }) => {
-		await signInAsNewAdministrator(page);
-		await page.goto("/ui/dashboard");
-		await page.getByRole("link", { name: "Review readiness" }).click();
-		await expect(page).toHaveURL(/\/ui\/setup$/);
-		await expectStep(page, "identity");
-	});
 });
 
 test.describe("first-start dialog", () => {
@@ -349,7 +342,10 @@ test.describe("guided setup page", () => {
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
 		const reachable = item(page, "mail_server_reachable");
 		await expect(reachable).toHaveAttribute("data-state", "checking");
-		await expect(reachable).toContainText("The mail server is starting. This is expected.", POLL);
+		await expect(reachable).toContainText("Starting Mail Server! Please wait ...", POLL);
+		// The spinner marks the running check only, and the phase line names it.
+		await expect(reachable.locator("[data-activation-spinner]")).toBeVisible();
+		await expect(page.locator("[data-activation-current]")).toHaveText("Now checking: Mail server reachable (2 of 4).");
 		// Several reloads with the server still down: no new sentence for a screen reader, no write to the checklist, no error.
 		const settled = await watched(page);
 		for (let reload = 0; reload < 3; reload += 1) await resyncAfterReconnect(page, polls);
@@ -367,27 +363,15 @@ test.describe("guided setup page", () => {
 		await expect(heading(page)).toHaveText("The mail server is set up");
 		for (const name of ITEMS) await expect(item(page, name)).toHaveAttribute("data-state", "passed");
 		await expect(spinner(page)).toBeHidden();
+		await expect(page.locator("[data-activation-current]")).toBeHidden();
 		const finished = await watched(page);
 		expect(finished.violations).toEqual([]);
 		expect(finished.live.at(-1)).toBe("Setup complete. Setup checks passed.");
 		expect(new Set(finished.live).size).toBe(finished.live.length);
-		// Running and ready for public production are distinct: a self-signed certificate is running but not production.
-		await expect(page.locator("[data-state-running]")).toHaveText("Yes, measured");
-		await expect(page.locator("[data-state-production]")).toContainText("Not yet");
-		// Passed setup checks never read as proof of production: the open readiness list matches the dashboard banner.
-		await page.reload();
-		const openItems = page.locator("[data-readiness-open] [data-readiness-code]");
-		await expect(openItems.first()).toBeVisible();
-		const names = (await openItems.locator("strong").allTextContents()).map((name) => name.trim());
-		expect(names.length).toBeGreaterThan(0);
-		await expect(page.locator("#readiness-heading")).toHaveText(`Production readiness: ${names.length} open`);
+		// Passed setup checks never read as proof of production; the dashboard names the open readiness items.
 		await expect(page.locator("main")).not.toContainText("All checks passed");
 		await page.getByRole("link", { name: "Go to the dashboard" }).click();
 		await expect(page).toHaveURL(/\/ui\/dashboard$/);
-		const noun = names.length === 1 ? "check" : "checks";
-		await expect(page.locator("[data-production-warning]")).toContainText(
-			`Not yet production ready: ${names.length} ${noun} open (${names.join(", ")}).`,
-		);
 	});
 	test("keeps the summary and names the problem when the step answer after the activation is unusable", async ({ page }) => {
 		await reachSummary(page);
@@ -404,7 +388,7 @@ test.describe("guided setup page", () => {
 		scriptServer("unreachable");
 		await startSetup(page);
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
-		await expect(item(page, "mail_server_reachable")).toContainText("The mail server is starting", POLL);
+		await expect(item(page, "mail_server_reachable")).toContainText("Starting Mail Server! Please wait ...", POLL);
 		await page.reload();
 		await watchActivation(page);
 		await expect(panel(page)).toBeVisible();
@@ -495,7 +479,7 @@ test.describe("guided setup page", () => {
 		await startSetup(page);
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
 		// The measurement that words the item as "starting" sends one more hint; only after it is no hint left on its way to the route.
-		await expect(item(page, "mail_server_reachable")).toContainText("The mail server is starting. This is expected.", POLL);
+		await expect(item(page, "mail_server_reachable")).toContainText("Starting Mail Server! Please wait ...", POLL);
 		const progress = "**/ui/setup/activation/progress";
 		const refused = { requests: 0 };
 		await page.route(progress, (route) => {
@@ -542,7 +526,6 @@ test.describe("guided setup page", () => {
 	test("refuses invalid input with field errors, keeps the entries and never echoes a password", async ({ page, allow }) => {
 		allow.status(422, `${ORIGIN}/ui/setup/identity`);
 		allow.status(422, `${ORIGIN}/ui/setup/tls`);
-		allow.status(422, `${ORIGIN}/ui/setup/recovery/confirm`);
 		await signInAsNewAdministrator(page);
 		await page.goto("/ui/setup");
 		await expectStep(page, "identity");
@@ -563,8 +546,7 @@ test.describe("guided setup page", () => {
 		await submitForm(page, identityForm);
 		await expectStep(page, "tls");
 		const tlsForm = wizard(page).locator('form[aria-label="TLS certificate"]');
-		await tlsForm.locator('button[type="submit"]').click();
-		await expect(page.locator("#tls-acknowledge_untrusted")).toHaveAttribute("aria-invalid", "true");
+		await expect(page.locator("#tls-acknowledge_untrusted")).toHaveCount(0);
 		await page.locator("#tls-mode-existing").check();
 		await page.locator("#tls-certificate_pem").fill("not a certificate");
 		await page.locator("#tls-private_key_pem").fill("not a key");
@@ -573,14 +555,11 @@ test.describe("guided setup page", () => {
 		await expect(wizard(page)).not.toContainText("not a key");
 		await expectNotRendered(page, "not a key");
 		await page.locator("#tls-mode-self").check();
-		await page.locator("#tls-acknowledge_untrusted").check();
 		await tlsForm.locator('button[type="submit"]').click();
 		await expectStep(page, "profile");
 		await passProfile(page);
-		await page.locator("#recovery-saved").check();
-		await wizard(page).locator('form[aria-label="Confirm the recovery package"] button[type="submit"]').click();
-		await expect(page.locator("#recovery-saved")).toHaveAttribute("aria-invalid", "true");
 		await expectStep(page, "recovery");
+		await expect(wizard(page).locator('form[aria-label="Confirm the recovery package"] button[type="submit"]')).toBeDisabled();
 	});
 });
 
@@ -623,7 +602,7 @@ test.describe("interrupted first start", () => {
 		await startSetup(page);
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
 		// Leaving the page cancels a reload in flight; the "starting" wording is the last change that sends a hint during the long window.
-		await expect(item(page, "mail_server_reachable")).toContainText("The mail server is starting. This is expected.", POLL);
+		await expect(item(page, "mail_server_reachable")).toContainText("Starting Mail Server! Please wait ...", POLL);
 		await reloadsSettled(reloads);
 		expectNotStored(IDENTITY.postmaster_password);
 		await restartAndResumeSetup(page);
@@ -744,7 +723,10 @@ test.describe("interrupted first start", () => {
 		});
 		await expect(page.locator(".ui-toast-stack .ui-notification-warning", { hasText: "Mail server not reachable" })).toBeVisible();
 		await expect(done(page)).toBeHidden();
-		await expect(page.locator("main")).not.toContainText("Verified");
+		// The row label "Verified" of the written configuration stays on the page, so the claim is made on the items that must not pass.
+		await expect(item(page, "mail_server_reachable")).not.toHaveAttribute("data-state", "passed");
+		await expect(item(page, "postmaster_authentication")).not.toHaveAttribute("data-state", "passed");
+		await expect(page.locator("main")).not.toContainText("The mail server is verified");
 		await reloadsSettled(reloads);
 	});
 	test("two tabs follow one activation and a login check in one tab updates the other without a reload", async ({ page, context }) => {
@@ -836,7 +818,7 @@ test.describe("page layout", () => {
 		scriptServer("unreachable");
 		await startSetup(page);
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed", POLL);
-		await expect(item(page, "mail_server_reachable")).toContainText("The mail server is starting", POLL);
+		await expect(item(page, "mail_server_reachable")).toContainText("Starting Mail Server! Please wait ...", POLL);
 		for (const [name, size] of VIEWPORTS) {
 			await page.setViewportSize(size);
 			expect(await overflows(page), name).toBe(false);

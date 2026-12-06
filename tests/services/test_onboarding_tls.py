@@ -95,10 +95,8 @@ def ca_file(tmp_path: Path, authority: Issued) -> Path:
 # --- self-signed: local test only ------------------------------------------------------------------------------
 
 
-def test_self_signed_is_local_test_only_and_needs_the_acknowledgement() -> None:
-    refused = assess_tls(TlsInput(mode=TlsMode.SELF_SIGNED), HOSTNAME, now=NOW)
-    assert "acknowledge_untrusted" in refused.problems
-    accepted = assess_tls(TlsInput(mode=TlsMode.SELF_SIGNED, acknowledge_untrusted=True), HOSTNAME, now=NOW)
+def test_self_signed_is_accepted_as_local_test_only_with_a_warning() -> None:
+    accepted = assess_tls(TlsInput(mode=TlsMode.SELF_SIGNED), HOSTNAME, now=NOW)
     assert accepted.problems == {}
     assert accepted.trust is TrustLevel.LOCAL_TEST_ONLY
     assert accepted.production_ready is False
@@ -106,7 +104,7 @@ def test_self_signed_is_local_test_only_and_needs_the_acknowledgement() -> None:
 
 
 def test_self_signed_input_carries_no_certificate_material() -> None:
-    data = TlsInput(mode=TlsMode.SELF_SIGNED, acknowledge_untrusted=True, certificate_pem="x")
+    data = TlsInput(mode=TlsMode.SELF_SIGNED, certificate_pem="x")
     assessment = assess_tls(data, HOSTNAME, now=NOW)
     assert "certificate_pem" in assessment.problems
 
@@ -143,10 +141,10 @@ def test_a_self_signed_certificate_in_existing_mode_is_local_test_only() -> None
     cert, key = generate_self_signed(HOSTNAME, now=NOW)
     data = TlsInput(mode=TlsMode.EXISTING, certificate_pem=cert.decode(), private_key_pem=key.decode())
     result = assess_tls(data, HOSTNAME, now=NOW)
-    assert "acknowledge_untrusted" in result.problems
-    acknowledged = assess_tls(data.model_copy(update={"acknowledge_untrusted": True}), HOSTNAME, now=NOW)
-    assert acknowledged.problems == {}
-    assert acknowledged.trust is TrustLevel.LOCAL_TEST_ONLY
+    assert result.problems == {}
+    assert result.trust is TrustLevel.LOCAL_TEST_ONLY
+    assert result.production_ready is False
+    assert any("self-signed" in warning for warning in result.warnings)
 
 
 # --- existing certificate: negative ----------------------------------------------------------------------------

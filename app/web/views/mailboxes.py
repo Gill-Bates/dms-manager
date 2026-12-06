@@ -10,15 +10,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from http import HTTPStatus
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from app.services.dashboard import TileView, settle_tile
 from app.services.mail_objects import PasswordPolicy
 from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
+from app.services.read_state import REFRESH_LIMIT
 from app.settings.registry import (
-    KEY_DOMAIN_EXISTS,
     KEY_MAILBOX_CREDENTIAL,
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
@@ -31,6 +32,7 @@ from app.web.support import (
     FormValues,
     as_toast,
     attempt,
+    domain_options,
     first,
     fragment,
     open_items,
@@ -44,12 +46,20 @@ from app.web.support import (
 router = APIRouter()
 BODY = "web/mailboxes_body.html"
 NEW_BODY = "web/mailbox_new_body.html"
+QUOTA_FRAGMENT = "web/mailboxes_quota_fragment.html"
 LIST_URL = "/ui/mailboxes"
 NEW_ASSETS = {
     "page_styles": ["/static/css/mailbox-create.css"],
     "page_scripts": ["/static/js/mailbox-create.js"],
 }
 MIB = 1024 * 1024
+
+
+def _quota_tile(ctx: Ctx, attempt: int = 0) -> TileView | None:
+    """The quota tile; once the bounded refresh is used up a still pending read shows as unknown, never Analyzing."""
+    tiles, _ = read_view(lambda: ctx.services.dashboard.tiles(ctx.actor))
+    tile = next((item for item in tiles or () if item.id == QUOTA_TILE_ID), None)
+    return None if tile is None else settle_tile(tile, attempt)
 
 
 def _context(ctx: Ctx) -> dict[str, Any]:
@@ -79,14 +89,14 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         and item.new_value is True
         and address not in known
     )
-    tiles, _ = read_view(lambda: ctx.services.dashboard.tiles(ctx.actor))
-    quota_tile = next((tile for tile in tiles or () if tile.id == QUOTA_TILE_ID), None)
+    quota_tile = _quota_tile(ctx)
     return {
         "rows": rows,
         "created": created,
         "problem": problem,
         "status": None if view is None else view.status,
         "quota_tile": quota_tile,
+        "min_password": PasswordPolicy.min_length,
     }
 
 
@@ -109,30 +119,28 @@ def show(ctx: Ctx) -> HTMLResponse:
     return page(ctx, BODY, title="Mailboxes", active="mailboxes", **_context(ctx))
 
 
+@router.get("/mailboxes/quota-usage")
+def quota_usage(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
+    """The Quota monitoring panel as an HTMX fragment for the bounded refresh while a first read is pending."""
+    tile = _quota_tile(ctx, pending)
+    if tile is None:
+        raise HTTPException(HTTPStatus.NOT_FOUND, "Quota monitoring is not available.")
+    return fragment(ctx, QUOTA_FRAGMENT, quota_tile=tile, quota_attempt=pending)
+
+
 def _answer(ctx: Ctx, work: Callable[[], str], title: str, field: str = "") -> HTMLResponse:
     notice = attempt(work, title, field)
     return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=as_toast(notice), **_context(ctx))
 
 
-def _domain_options(ctx: Ctx) -> tuple[list[str], str | None]:
-    """The managed and newly staged domains without those staged for removal, or why none can be read."""
-    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor))
-    if view is None:
-        return [], None if problem is None else problem.reason
-    names = {item.name for item in view.data}
-    for key, item in open_items(ctx).items():
-        name = template_value(KEY_DOMAIN_EXISTS, key)
-        if name is not None:
-            if item.new_value is True:
-                names.add(name)
-            else:
-                names.discard(name)
-    return sorted(names), None
-
-
 def _new_context(ctx: Ctx) -> dict[str, Any]:
-    domains, domain_problem = _domain_options(ctx)
-    return {"domains": domains, "domain_problem": domain_problem, "min_password": PasswordPolicy.min_length}
+    domains, domain_problem = domain_options(ctx)
+    return {
+        "domains": domains,
+        "domain_problem": domain_problem,
+        "min_password": PasswordPolicy.min_length,
+        "password_rules": PasswordPolicy.requirements(),
+    }
 
 
 @router.get("/mailboxes/new")
@@ -156,7 +164,6 @@ def _submitted_address(values: dict[str, list[str]]) -> str:
 
 
 def stage_creation(ctx: Ctx, address: str, password: str, quota: int | None) -> None:
-    # The password goes last: its in-memory copy is remembered right after its own commit and cannot be rolled back.
     with ctx.services.staging.atomic_changes():
         stage_value(ctx, logical_key(KEY_MAILBOX_EXISTS, address), True)
         if quota is not None:
@@ -170,7 +177,7 @@ def create(ctx: Ctx, values: FormValues) -> HTMLResponse:
         address = _submitted_address(values)
         quota = _quota_bytes(first(values, "quota_mib"))
         stage_creation(ctx, address, raw_value(values, "password"), quota)
-        return f"Creation of mailbox {address} is staged; DMS remains unchanged until apply."
+        return f"Creation of mailbox {address} staged."
 
     notice = attempt(work, "Staged", "local_part")
     staged = notice.kind == "success"
@@ -188,7 +195,7 @@ def quota(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         limit = _quota_bytes(first(values, "quota_mib"))
         stage_value(ctx, logical_key(KEY_MAILBOX_QUOTA, address), 0 if limit is None else limit)
-        return f"The quota for {address} is staged."
+        return f"Quota change for {address} staged."
 
     return _answer(ctx, work, "Staged", "quota_mib")
 
@@ -199,7 +206,7 @@ def password(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     def work() -> str:
         stage_secret(ctx, address, raw_value(values, "password"))
-        return f"The password change for {address} is staged; the password is never displayed."
+        return f"Password change for {address} staged."
 
     return _answer(ctx, work, "Staged", "password")
 
@@ -214,6 +221,6 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
             message = "Enter the mailbox address to confirm."
             raise ValueError(message)
         stage_value(ctx, logical_key(KEY_MAILBOX_EXISTS, address), False)
-        return f"Removal of mailbox {address} is staged; review and apply determine what happens to its mail data."
+        return f"Removal of mailbox {address} staged. Mail data is handled in the review."
 
     return _answer(ctx, work, "Staged", "confirm_address")

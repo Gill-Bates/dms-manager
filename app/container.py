@@ -165,40 +165,58 @@ class Services:
     def shutdown(self, *, timeout: float = 30.0) -> bool:
         """Stop a running Apply after its current operation and close SQLite; True when nothing was still running."""
         if self.metric_store is not None:
-            self.metric_store.finalize_shutdown()
+            try:
+                self.metric_store.finalize_shutdown()
+            except BaseException:
+                try:
+                    self.engine.shutdown(timeout=timeout, close_database=True)
+                except Exception:
+                    logger.exception("apply engine shutdown failed while metric finalization was already failing")
+                raise
         return self.engine.shutdown(timeout=timeout, close_database=True)
 
     async def run_sampler(self, stop: asyncio.Event) -> None:
+        logger.debug("metrics sampler loop start")
         await self.sampler.run(stop)
+        logger.debug("metrics sampler loop stop")
 
     async def run_detection(self) -> None:
         """The first detection of version and capabilities; writing stays locked until it has finished."""
+        logger.debug("first capability detection start")
         try:
             await asyncio.to_thread(self.detector.detect)
         except Exception:
             logger.exception("the first capability detection failed")
+        else:
+            logger.debug("first capability detection done")
 
     async def run_live_watch(self, stop: asyncio.Event) -> None:
         """Observe queue and services once for all browsers and announce changes over the event stream."""
         emit = self.notifications.emit
+        logger.debug("live watch loops start")
         await asyncio.gather(
             run_live_watch(self.views.observe_live, emit, stop),
             run_live_watch(self.log_tail.observe, emit, stop, interval=LOG_TAIL_SECONDS),
         )
+        logger.debug("live watch loops stop")
 
     async def run_activation_monitor(self, stop: asyncio.Event) -> None:
         """Continue an authorized activation and announce each visible progress change."""
         activation = self.activation
         if activation is None:
+            logger.debug("activation monitor not started: no activation service")
             return
+        logger.debug("activation monitor loop start")
         while not stop.is_set():
             try:
                 if await asyncio.to_thread(activation.advance):
+                    logger.debug("activation progress changed")
                     self.notifications.emit(ACTIVATION_EVENT)
             except Exception:
                 logger.exception("activation monitor tick failed")
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), ACTIVATION_MONITOR_SECONDS)
+        logger.debug("activation monitor loop stop")
 
     async def run_drift(self, stop: asyncio.Event) -> None:
         """The drift check at start, on its interval and after a detected restart or version change."""
@@ -342,7 +360,7 @@ def build_services(
         theme_preferences=ThemePreferenceService(database, audit_log),
         views=views,
         dashboard=DashboardService(DashboardDependencies(database, cached, loaded, views, auth), options.sampler),
-        timeseries=TimeseriesService(database, cached, auth, options.sampler),
+        timeseries=TimeseriesService(database, cached, auth, options.sampler, clock=options.clock),
         sampler=sampler,
         compatibility=CompatibilityService(loaded),
         diagnostics=parts.diagnostics
@@ -370,6 +388,12 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
     The migration needs an encrypted backup first (Requirement 41.3), so a missing or malformed key stops the start.
     """
     environ = with_internal_defaults(environ)
+    check_database_setting(environ)
+    config_dir = environ.get(CONFIG_DIR_ENV, "").strip()
+    managed_dir = environ.get(MANAGED_DIR_ENV, "").strip()
+    if config_dir and not managed_dir:
+        message = f"{CONFIG_DIR_ENV} is set but {MANAGED_DIR_ENV} is missing"
+        raise StartupError(message)
     path = environ[DATABASE_ENV]
     try:
         keyring = load_keyring(environ)
@@ -398,7 +422,6 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         metric_store = MetricStore(Path(path).parent / TSDB_DIRECTORY)
         services.use_metric_store(metric_store)
         backup.attach_metrics(metric_store)
-    config_dir = environ.get(CONFIG_DIR_ENV, "").strip()
     dkim_root = environ.get(MANAGED_DIR_ENV, "").strip()
     services.dkim_managed_dir = Path(dkim_root) if dkim_root else None
     services.dkim_config_dir = Path(config_dir) if config_dir else None
@@ -407,29 +430,27 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         services.onboarding = OnboardingService(
             database, services.auth, services.audit_log, lambda: config_state(Path(config_dir))
         ).with_options(OnboardingOptions(key_ring=lambda: keyring, tls_dir=_optional_path(environ, TLS_DIR_ENV)))
-        managed_dir = environ.get(MANAGED_DIR_ENV, "").strip()
-        if managed_dir:
-            services.activation = ActivationService(
-                database,
-                services.auth,
-                services.audit_log,
-                services.onboarding,
-                ActivationOptions(
-                    artifact_dir=Path(managed_dir),
-                    staging=services.staging,
-                    deployment_probe=_deployment_probe(environ),
-                    not_measured=_NOT_MEASURED,
-                    endpoint=environ.get(DMS_HOST_ENV, "").strip() or "the mail server",
-                    declared_version=SHIPPED_RELEASE.version,
-                    declared_digest=SHIPPED_RELEASE.digest,
-                    tls_dir=_optional_path(environ, TLS_DIR_ENV),
-                    manager_secrets_dir=_optional_path(environ, SECRETS_DIR_ENV),
-                    config_dir=Path(config_dir),
-                    on_verified=lambda actor, address, recorder: create_starting_point(
-                        services.drift, actor, address, recorder
-                    ),
+        services.activation = ActivationService(
+            database,
+            services.auth,
+            services.audit_log,
+            services.onboarding,
+            ActivationOptions(
+                artifact_dir=Path(managed_dir),
+                staging=services.staging,
+                deployment_probe=_deployment_probe(environ),
+                not_measured=_NOT_MEASURED,
+                endpoint=environ.get(DMS_HOST_ENV, "").strip() or "the mail server",
+                declared_version=SHIPPED_RELEASE.version,
+                declared_digest=SHIPPED_RELEASE.digest,
+                tls_dir=_optional_path(environ, TLS_DIR_ENV),
+                manager_secrets_dir=_optional_path(environ, SECRETS_DIR_ENV),
+                config_dir=Path(config_dir),
+                on_verified=lambda actor, address, recorder: create_starting_point(
+                    services.drift, actor, address, recorder
                 ),
-            )
+            ),
+        )
     quota_config = config_from_environment(environ)
     if productive and quota_config is not None:
         services.quota_usage = ImapQuotaUsageReader(
@@ -471,6 +492,9 @@ def check_database_setting(environ: Mapping[str, str]) -> None:
     """Refuse a database setting that is present but blank instead of starting without the Management_API."""
     if DATABASE_ENV in environ and not environ[DATABASE_ENV].strip():
         message = f"{DATABASE_ENV} is set but empty: name the database file or remove the variable"
+        raise StartupError(message)
+    if environ.get(DATABASE_ENV, "").strip() == ":memory:":
+        message = f"{DATABASE_ENV} must name a persistent database file, not ':memory:'"
         raise StartupError(message)
 
 

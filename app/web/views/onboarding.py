@@ -31,7 +31,6 @@ from app.services.onboarding_profile import assess_profile
 from app.services.onboarding_progress import ItemState
 from app.services.onboarding_tls import TlsInput, TlsMode
 from app.services.ports import PermissionDeniedError
-from app.web.forms import confirmation
 from app.web.support import TOAST_TRIGGER, Ctx, FormValues, Notice, first, page, raw_value, render
 from app.web.text import error_text
 
@@ -47,13 +46,6 @@ STEP = "web/onboarding_step.html"
 _STEPS = tuple(OnboardingStep)
 _PAGE_STYLES = ["/static/css/onboarding.css"]
 _PAGE_SCRIPTS = ["/static/js/onboarding.js"]
-
-
-def _flag(values: dict[str, list[str]], name: str) -> bool:
-    try:
-        return confirmation(values, name)
-    except ValueError:
-        return False
 
 
 def _service(ctx: Ctx) -> OnboardingService | None:
@@ -135,11 +127,19 @@ def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any
         "reason": None,
         "owner": None,
         "login_needed": False,
+        "hostname_suggested": False,
     }
     if progress is not None and progress.step is OnboardingStep.PROFILE:
         context["dms_version"] = SHIPPED_RELEASE.version
     if progress is not None and progress.step in {OnboardingStep.SUMMARY, OnboardingStep.CONFIRMED}:
         context |= _summary(ctx, progress)
+    service = _service(ctx)
+    # A posted form (even with an emptied field) and a saved identity win over the suggestion.
+    if context["view"] == "identity" and service is not None and "values" not in extra and not progress.identity:
+        suggestion = service.suggested_hostname()
+        if suggestion:
+            context["values"] = {"hostname": suggestion}
+            context["hostname_suggested"] = True
     state = _activation_state(ctx)
     started = state not in (None, ActivationState.NOT_ACTIVATED)
     context["activation_started"] = started
@@ -159,7 +159,10 @@ def _summary(ctx: Ctx, progress: Progress) -> dict[str, Any]:
         warnings.append("TLS is not publicly trusted: mail clients and other servers will warn or refuse.")
     if tls is not None:
         warnings.extend(tls.warnings)
-    warnings.append("DNS records (MX, SPF, DKIM, DMARC, PTR) are not checked by this wizard.")
+    warnings.append(
+        "DNS records (MX, SPF, DKIM, DMARC) are not checked by this wizard; the dashboard looks them up after "
+        "the setup. PTR is not checked."
+    )
     checks = [
         ("Identity inputs validated", True),
         ("TLS input validated", tls is not None),
@@ -288,7 +291,7 @@ def identity(ctx: Ctx, values: FormValues) -> HTMLResponse:
 @router.post("/setup/tls")
 def tls(ctx: Ctx, values: FormValues) -> HTMLResponse:
     mode = first(values, "mode")
-    kept = {"values": {"mode": mode, "acknowledge_untrusted": _flag(values, "acknowledge_untrusted")}}
+    kept = {"values": {"mode": mode}}
 
     def work(service: OnboardingService) -> Progress:
         try:
@@ -296,7 +299,6 @@ def tls(ctx: Ctx, values: FormValues) -> HTMLResponse:
                 mode=TlsMode(mode),
                 certificate_pem=raw_value(values, "certificate_pem"),
                 private_key_pem=raw_value(values, "private_key_pem"),
-                acknowledge_untrusted=kept["values"]["acknowledge_untrusted"],
             )
         except (ValueError, ValidationError) as error:
             problems = {"mode": "choose one of the TLS modes"}
@@ -332,8 +334,8 @@ def export_recovery(ctx: Ctx) -> Response:
 
 
 @router.post("/setup/recovery/confirm")
-def confirm_recovery(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    return _act(ctx, lambda service: service.confirm_recovery(ctx.principal, saved=_flag(values, "saved")))
+def confirm_recovery(ctx: Ctx) -> HTMLResponse:
+    return _act(ctx, lambda service: service.confirm_recovery(ctx.principal))
 
 
 def _problem_payload(cause: str, value: str, correction: str) -> dict[str, str]:

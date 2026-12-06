@@ -36,6 +36,7 @@ from app.services.staging import PERMISSION_VIEW
 from app.services.tiles import REASON_NOT_VERIFIED, REASON_NOT_WIRED, REASON_SIMULATED, TileState
 
 REASON_NO_CAPABILITY = REASON_NOT_VERIFIED
+REASON_NO_SIMULATED_COUNTER = "Unavailable: the simulated adapter has no counter for this metric"
 # range -> (tier, bucket label, bucket length, span); at most 720 points, below MAX_POINTS.
 RANGES: dict[str, tuple[str, str, timedelta, timedelta]] = {
     "24h": (TIER_RAW, "5m", timedelta(minutes=5), timedelta(hours=24)),
@@ -80,6 +81,8 @@ class TimeseriesService:
         now = self._clock()
         capabilities = set(_BY_NAME[metric].capabilities)
         simulated = bool(self._adapter.simulated)
+        if simulated and _BY_NAME[metric].live_only:
+            return self._unavailable(metric, range_, REASON_NO_SIMULATED_COUNTER)
         if not simulated and not hasattr(self._adapter, "read_live_counters"):
             return self._unavailable(metric, range_, REASON_NOT_WIRED)
         if not capabilities & available_capabilities(self._adapter.detect_capabilities()):

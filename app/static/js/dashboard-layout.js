@@ -33,7 +33,11 @@
 		});
 	}
 
-	root.DmsDashboardLayout = { flow, GRID_COLUMNS };
+	function flowGroups(heroEntries, tileEntries) {
+		return [...flow(heroEntries), ...flow(tileEntries)];
+	}
+
+	root.DmsDashboardLayout = { flow, flowGroups, GRID_COLUMNS };
 	const doc = root.document;
 	if (!doc || !doc.body) {
 		return;
@@ -65,6 +69,18 @@
 		h: Number(slot.dataset.defaultH),
 		hidden: slot.dataset.defaultHidden === "true",
 	}]));
+	// The hero cards sit in their own row above the grid; they are shown, hidden and ordered, never resized.
+	const heroRows = [...editor.querySelectorAll("[data-arrange-hero]")];
+	const heroOrder = heroRows.map((row) => row.dataset.arrangeRow);
+	const heroDefaults = new Map(heroRows.map((row) => [row.dataset.arrangeRow, {
+		id: row.dataset.arrangeRow,
+		x: Number(row.dataset.defaultX),
+		y: Number(row.dataset.defaultY),
+		w: Number(row.dataset.w),
+		h: Number(row.dataset.h),
+		hidden: false,
+	}]));
+	let heroDraft = new Map();
 	let grid;
 	let savedLayout = [];
 	let draft = new Map();
@@ -122,6 +138,45 @@
 		return [...draft.values()].sort(compare).map((entry) => ({ ...entry }));
 	}
 
+	function heroList() {
+		const byHeroOrder = (a, b) => a.y - b.y || a.x - b.x || heroOrder.indexOf(a.id) - heroOrder.indexOf(b.id);
+		return [...heroDraft.values()].sort(byHeroOrder).map((entry) => ({ ...entry }));
+	}
+
+	function fullLayout() {
+		return [...heroList(), ...orderedLayout()];
+	}
+
+	function normalizeHeroes(entries) {
+		const normalized = new Map(heroOrder.map((id) => [id, { ...heroDefaults.get(id) }]));
+		for (const candidate of entries) {
+			const base = normalized.get(candidate.id);
+			if (base && [candidate.x, candidate.y].every(Number.isInteger) && candidate.x >= 0 && candidate.y >= 0) {
+				base.x = candidate.x;
+				base.y = candidate.y;
+				base.hidden = Boolean(candidate.hidden);
+			}
+		}
+		return normalized;
+	}
+
+	// The overview fragment is swapped by HTMX, so the cards are looked up again on every call.
+	function renderHeroes() {
+		const row = doc.getElementById("overview-cards");
+		if (!row || heroDraft.size === 0) {
+			return;
+		}
+		const list = heroList();
+		for (const entry of list) {
+			const card = row.querySelector(`[data-card="${entry.id}"]`);
+			if (card) {
+				card.hidden = entry.hidden;
+				row.append(card);
+			}
+		}
+		row.hidden = list.every((entry) => entry.hidden);
+	}
+
 	function visualPosition(entry) {
 		return { x: entry.x, y: entry.y, w: entry.w, h: entry.h };
 	}
@@ -162,6 +217,8 @@
 			base.hidden = Boolean(candidate.hidden);
 		}
 		draft = normalized;
+		heroDraft = normalizeHeroes(entries);
+		renderHeroes();
 		const placement = resolvePlacement([...draft.values()].filter((entry) => !entry.hidden));
 		applyingLayout = true;
 		grid.batchUpdate();
@@ -326,16 +383,16 @@
 		for (const handle of gridElement.querySelectorAll("[data-dashboard-drag-handle]")) {
 			handle.hidden = !pointerEditing;
 		}
-		widgetDialog.querySelector("[data-dashboard-pointer-hint]").hidden = pointerEditing;
+		widgetDialog.querySelector("[data-dashboard-pointer-hint]").hidden = !pointerEditing;
 		if (editing) {
-			announce(pointerEditing ? "Drag a tile by its grip to move it and drag its lower right corner to resize it." : "Tiles can be arranged on wider screens. Use Edit widgets to add or remove tiles.");
+			announce(pointerEditing ? "Drag a tile by its grip to move it and drag its lower right corner to resize it. Edit widgets offers the same with buttons." : "Use Edit widgets to move, resize, add or remove tiles.");
 		}
 	}
 
 	function refreshEditor() {
 		const rowById = new Map([...editor.querySelectorAll("[data-arrange-row]")].map((row) => [row.dataset.arrangeRow, row]));
 		let position = editor.firstElementChild;
-		for (const entry of orderedLayout()) {
+		for (const entry of [...heroList(), ...orderedLayout()]) {
 			const row = rowById.get(entry.id);
 			if (!row) {
 				continue;
@@ -346,11 +403,96 @@
 			}
 			position = row.nextElementSibling;
 		}
+		syncArrangeControls();
+	}
+
+	// Position and width bounds of the keyboard controls; a hidden widget is not part of the flow.
+	function syncArrangeControls() {
+		const groups = [heroList(), orderedLayout()].map((list) => list.filter((entry) => !entry.hidden));
+		for (const row of editor.querySelectorAll("[data-arrange-row]")) {
+			const id = row.dataset.arrangeRow;
+			const entry = heroDraft.get(id) ?? draft.get(id);
+			const group = groups[heroDraft.has(id) ? 0 : 1];
+			const index = group.findIndex((candidate) => candidate.id === id);
+			const shown = index >= 0;
+			const limit = (name, delta, disabled) => {
+				const button = row.querySelector(`[data-arrange-${name}="${delta}"]`);
+				if (button) {
+					button.disabled = disabled;
+				}
+			};
+			limit("move", -1, !shown || index === 0);
+			limit("move", 1, !shown || index === group.length - 1);
+			limit("width", -1, !shown || entry.w <= 1);
+			limit("width", 1, !shown || entry.w >= GRID_COLUMNS);
+		}
+	}
+
+	function arrangeStatus(id) {
+		const heroes = heroDraft.has(id);
+		const group = (heroes ? heroList() : orderedLayout()).filter((entry) => !entry.hidden);
+		const entry = group.find((candidate) => candidate.id === id);
+		const title = editor.querySelector(`[data-arrange-row="${id}"] .arrange-title`).textContent.trim();
+		const place = `position ${group.indexOf(entry) + 1} of ${group.length}`;
+		return `${title}: ${place}${heroes ? "" : `, width ${entry.w} of ${GRID_COLUMNS}`}. Select Done to save the layout.`;
+	}
+
+	// Moving a row or disabling its button at a bound must not drop keyboard focus.
+	function applyArrangement(id, entries, button) {
+		resetRequested = false;
+		applyLayout(entries);
+		let target = button;
+		if (button.disabled) {
+			const name = button.hasAttribute("data-arrange-move") ? "move" : "width";
+			target = button.closest("[data-arrange-row]").querySelector(`[data-arrange-${name}]:not(:disabled)`) ?? button.closest("[data-arrange-row]").querySelector("[data-arrange-visible]");
+		}
+		target.focus();
+		const live = widgetDialog.querySelector("[data-arrange-status]");
+		live.textContent = arrangeStatus(id);
+	}
+
+	function moveTile(button, delta) {
+		syncDraftFromGrid();
+		const id = button.closest("[data-arrange-row]").dataset.arrangeRow;
+		if (heroDraft.has(id)) {
+			const list = heroList().filter((entry) => !entry.hidden);
+			const index = list.findIndex((entry) => entry.id === id);
+			const other = list[index + delta];
+			if (!other) {
+				return;
+			}
+			const mine = heroDraft.get(id);
+			const theirs = heroDraft.get(other.id);
+			heroDraft.set(id, { ...mine, x: theirs.x, y: theirs.y });
+			heroDraft.set(other.id, { ...theirs, x: mine.x, y: mine.y });
+			applyArrangement(id, fullLayout(), button);
+			return;
+		}
+		const all = orderedLayout();
+		const visible = all.filter((entry) => !entry.hidden);
+		const index = visible.findIndex((entry) => entry.id === id);
+		if (index < 0 || !visible[index + delta]) {
+			return;
+		}
+		[visible[index], visible[index + delta]] = [visible[index + delta], visible[index]];
+		applyArrangement(id, [...heroList(), ...flow(visible), ...all.filter((entry) => entry.hidden)], button);
+	}
+
+	function resizeTile(button, delta) {
+		syncDraftFromGrid();
+		const id = button.closest("[data-arrange-row]").dataset.arrangeRow;
+		const entry = draft.get(id);
+		const w = entry ? Math.min(GRID_COLUMNS, Math.max(1, entry.w + delta)) : 0;
+		if (!entry || entry.hidden || w === entry.w) {
+			return;
+		}
+		draft.set(id, { ...entry, w, x: Math.min(entry.x, GRID_COLUMNS - w) });
+		applyArrangement(id, fullLayout(), button);
 	}
 
 	function setVisibleControl(button, visible) {
 		button.checked = visible;
-		button.setAttribute("aria-pressed", String(visible));
+		button.dataset.visible = String(visible);
 		button.classList.toggle("ui-button-primary", !visible);
 		button.textContent = visible ? "Remove" : "Add";
 		const title = button.closest("[data-arrange-row]").querySelector(".arrange-title").textContent.trim();
@@ -381,7 +523,7 @@
 	}
 
 	function defaultLayout() {
-		return tileOrder.map((id) => ({ ...defaults.get(id) }));
+		return [...heroOrder, ...tileOrder].map((id) => ({ ...(heroDefaults.get(id) ?? defaults.get(id)) }));
 	}
 
 	function resetDraft() {
@@ -392,7 +534,7 @@
 
 	function currentLayout() {
 		syncDraftFromGrid();
-		return tileOrder.map((id) => ({ ...draft.get(id) }));
+		return [...heroList(), ...tileOrder.map((id) => ({ ...draft.get(id) }))];
 	}
 
 	async function saveLayout() {
@@ -452,24 +594,32 @@
 
 	function visibilityChanged(checkbox) {
 		const row = checkbox.closest("[data-arrange-row]");
-		const old = draft.get(row.dataset.arrangeRow);
+		const id = row.dataset.arrangeRow;
+		const old = heroDraft.get(id) ?? draft.get(id);
 		if (!old) {
 			return;
 		}
-		draft.set(old.id, { ...old, hidden: !checkbox.checked });
-		applyLayout(orderedLayout());
+		(heroDraft.has(id) ? heroDraft : draft).set(id, { ...old, hidden: !checkbox.checked });
+		applyLayout(fullLayout());
 		announce(`${row.querySelector(".arrange-title").textContent.trim()} updated. Select Done to save the layout.`);
 	}
 
 	function initialize() {
-		savedLayout = slots.map((slot) => ({
+		savedLayout = [...heroRows.map((row) => ({
+			id: row.dataset.arrangeRow,
+			x: Number(row.dataset.x),
+			y: Number(row.dataset.y),
+			w: Number(row.dataset.w),
+			h: Number(row.dataset.h),
+			hidden: row.hasAttribute("data-hidden"),
+		})), ...slots.map((slot) => ({
 			id: slot.dataset.tileSlot,
 			x: Number(slot.getAttribute("gs-x")),
 			y: Number(slot.getAttribute("gs-y")),
 			w: Number(slot.getAttribute("gs-w")),
 			h: Number(slot.getAttribute("gs-h")),
 			hidden: slot.hasAttribute("hidden"),
-		}));
+		}))];
 		for (const slot of slots) {
 			slot.hidden = false;
 		}
@@ -556,7 +706,20 @@
 				visible.checked = !visible.checked;
 				visibilityChanged(visible);
 			}
+			const move = event.target.closest("[data-arrange-move]");
+			if (move && editing) {
+				moveTile(move, Number(move.dataset.arrangeMove));
+			}
+			const width = event.target.closest("[data-arrange-width]");
+			if (width && editing) {
+				resizeTile(width, Number(width.dataset.arrangeWidth));
+			}
 		});
+		for (const controls of editor.querySelectorAll("[data-arrange-controls]")) {
+			controls.hidden = false;
+		}
+		widgetDialog.querySelector("[data-arrange-help]").hidden = false;
+		doc.addEventListener("htmx:afterSwap", renderHeroes);
 		doc.addEventListener("keydown", (event) => {
 			if (!editing || event.key !== "Escape" || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || widgetDialog.open || event.target.closest?.("input, select, textarea, [contenteditable]")) {
 				return;
@@ -569,20 +732,28 @@
 	// Without GridStack the widget dialog is the only editor and every change is saved at once.
 	function initializeWithoutGrid() {
 		widgetButton.hidden = false;
+		heroDraft = normalizeHeroes(heroRows.map((row) => ({
+			id: row.dataset.arrangeRow,
+			x: Number(row.dataset.x),
+			y: Number(row.dataset.y),
+			hidden: row.hasAttribute("data-hidden"),
+		})));
 		for (const button of editor.querySelectorAll("[data-arrange-visible]")) {
-			setVisibleControl(button, button.getAttribute("aria-pressed") === "true");
+			setVisibleControl(button, button.dataset.visible === "true");
 		}
 		let saveInFlight = false;
 		let saveQueued = false;
 		const unsavedNotice = doc.querySelector("[data-dashboard-unsaved]");
 		function collectRows() {
-			const rows = [...editor.querySelectorAll("[data-arrange-row]")];
-			return flow(rows.map((row) => ({
+			const entries = [...editor.querySelectorAll("[data-arrange-row]")].map((row) => ({
 				id: row.dataset.arrangeRow,
-				w: Number(byId.get(row.dataset.arrangeRow).getAttribute("gs-w")),
-				h: Number(byId.get(row.dataset.arrangeRow).getAttribute("gs-h")),
+				w: Number(row.dataset.w ?? byId.get(row.dataset.arrangeRow).getAttribute("gs-w")),
+				h: Number(row.dataset.h ?? byId.get(row.dataset.arrangeRow).getAttribute("gs-h")),
 				hidden: !row.querySelector("[data-arrange-visible]").checked,
-			})));
+			}));
+			const heroes = entries.filter((entry) => heroOrder.includes(entry.id));
+			const tiles = entries.filter((entry) => !heroOrder.includes(entry.id));
+			return flowGroups(heroes, tiles);
 		}
 		function markUnsaved(unsaved) {
 			editor.dataset.saveState = unsaved ? "unsaved" : "saved";
@@ -624,8 +795,13 @@
 						return;
 					}
 					for (const entry of layout) {
-						byId.get(entry.id).hidden = entry.hidden;
+						if (heroDraft.has(entry.id)) {
+							heroDraft.set(entry.id, { ...heroDraft.get(entry.id), x: entry.x, y: entry.y, hidden: entry.hidden });
+						} else {
+							byId.get(entry.id).hidden = entry.hidden;
+						}
 					}
+					renderHeroes();
 					markUnsaved(false);
 					announce("Dashboard layout saved.");
 				} while (saveQueued);
@@ -633,13 +809,75 @@
 				saveInFlight = false;
 			}
 		}
+		const rowWidth = (row) => Number(row.dataset.w ?? byId.get(row.dataset.arrangeRow).getAttribute("gs-w"));
+		const shownRows = (row) => [...editor.querySelectorAll("[data-arrange-row]")]
+			.filter((candidate) => candidate.hasAttribute("data-arrange-hero") === row.hasAttribute("data-arrange-hero") && candidate.querySelector("[data-arrange-visible]").checked);
+		function syncRowControls() {
+			for (const row of editor.querySelectorAll("[data-arrange-row]")) {
+				const group = shownRows(row);
+				const index = group.indexOf(row);
+				const limit = (name, delta, disabled) => {
+					const button = row.querySelector(`[data-arrange-${name}="${delta}"]`);
+					if (button) {
+						button.disabled = disabled;
+					}
+				};
+				limit("move", -1, index <= 0);
+				limit("move", 1, index < 0 || index === group.length - 1);
+				limit("width", -1, index < 0 || rowWidth(row) <= 1);
+				limit("width", 1, index < 0 || rowWidth(row) >= GRID_COLUMNS);
+			}
+		}
+		function arrangeRow(button, name, delta) {
+			const row = button.closest("[data-arrange-row]");
+			const group = shownRows(row);
+			const index = group.indexOf(row);
+			if (name === "move") {
+				const other = group[index + delta];
+				if (!other) {
+					return;
+				}
+				if (delta < 0) {
+					other.before(row);
+				} else {
+					other.after(row);
+				}
+			} else {
+				const w = Math.min(GRID_COLUMNS, Math.max(1, rowWidth(row) + delta));
+				if (w === rowWidth(row)) {
+					return;
+				}
+				row.dataset.w = String(w);
+			}
+			syncRowControls();
+			const place = shownRows(row);
+			const title = row.querySelector(".arrange-title").textContent.trim();
+			const width = row.hasAttribute("data-arrange-hero") ? "" : `, width ${rowWidth(row)} of ${GRID_COLUMNS}`;
+			widgetDialog.querySelector("[data-arrange-status]").textContent = `${title}: position ${place.indexOf(row) + 1} of ${place.length}${width}.`;
+			(button.disabled ? row.querySelector(`[data-arrange-${name}]:not(:disabled)`) ?? row.querySelector("[data-arrange-visible]") : button).focus();
+			void saveRows();
+		}
 		editor.addEventListener("click", (event) => {
 			const visible = event.target.closest("[data-arrange-visible]");
 			if (visible) {
 				setVisibleControl(visible, !visible.checked);
+				syncRowControls();
 				void saveRows();
 			}
+			const move = event.target.closest("[data-arrange-move]");
+			if (move) {
+				arrangeRow(move, "move", Number(move.dataset.arrangeMove));
+			}
+			const width = event.target.closest("[data-arrange-width]");
+			if (width) {
+				arrangeRow(width, "width", Number(width.dataset.arrangeWidth));
+			}
 		});
+		for (const controls of editor.querySelectorAll("[data-arrange-controls]")) {
+			controls.hidden = false;
+		}
+		syncRowControls();
+		doc.addEventListener("htmx:afterSwap", renderHeroes);
 	}
 
 	if (root.GridStack) {

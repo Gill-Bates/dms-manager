@@ -25,8 +25,9 @@ nav = [
   ] },
   { "Features" = [
       { "Changes and drift" = "features/changes-and-drift.md" },
+      { "Mail server settings" = "features/mail-server-settings.md" },
       { "Domains, mailboxes and aliases" = "features/mail-objects.md" },
-      { "Antispam and logs" = "features/antispam-logs.md" },
+      { "Anti-Spam and logs" = "features/antispam-logs.md" },
       { "IP geolocation" = "features/ip-geolocation.md" },
       { "Backup & update" = "features/backup-restore.md" },
       { "Dashboard metrics" = "features/dashboard-metrics.md" },
@@ -37,6 +38,7 @@ nav = [
       { "Environment variables" = "configuration/environment.md" },
       { "Reverse proxy" = "configuration/reverse-proxy.md" },
       { "DMS version" = "configuration/dms-version.md" },
+      { "Release notes" = "configuration/release-notes.md" },
   ] },
   { "Security" = [
       { "Overview" = "security/overview.md" },

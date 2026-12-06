@@ -29,20 +29,9 @@
         </div>
       </div>
     </fieldset>
+    {{ ui.password_field("Password", "password", "create-password", min_length=min_password, hint=password_rules|capitalize ~ ". Note it before submitting: only the hash is staged.") }}
     {% endcall %}
     {% call ui.tab_panel("mailbox-settings") %}
-    <div class="ui-field">
-      <label for="create-password">Password <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span></label>
-      <div class="mailbox-password">
-        <button class="ui-button" type="button" data-password-generate="create-password" hidden>Generate</button>
-        <div class="mailbox-password-input">
-          <input class="ui-input" id="create-password" name="password" type="password" required minlength="{{ min_password|e }}" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="create-password-hint">
-        </div>
-        <button class="ui-button" type="button" data-password-toggle="create-password" aria-pressed="false" aria-controls="create-password" hidden>Show password</button>
-      </div>
-      <small id="create-password-hint" class="text-muted">At least {{ min_password|e }} characters with 3 of: uppercase, lowercase, digit, special character; no common password. Note it before submitting: only the hash is staged.</small>
-      <span class="u-visually-hidden" role="status" data-password-status></span>
-    </div>
     {{ ui.field("Quota in MiB", "quota_mib", input_type="number", id_prefix="create", min="0", hint="Empty or 0: unlimited.") }}
     {% endcall %}
     </div>

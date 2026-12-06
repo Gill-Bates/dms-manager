@@ -192,13 +192,15 @@
 
 		function onMessage(type, data) {
 			armHeartbeat();
+			if (type === "system.auth-lost") {
+				authLost();
+				return;
+			}
 			if (state !== "connected") {
 				onConnected();
 			}
 			if (type === "system.resync") {
 				resyncAll();
-			} else if (type === "system.auth-lost") {
-				authLost();
 			} else if (type !== "system.heartbeat") {
 				deliver(type, data);
 			}

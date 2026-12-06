@@ -10,13 +10,24 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StringConstraints,
+    model_validator,
+)
 
 from app.adapters.contract import QueueReadingState, QueueUnknownReason, ServiceState
-from app.schemas.domain import Address, Alias, DkimStatus, Domain, DomainName, Mailbox
+from app.schemas.domain import Address, Adoption, Alias, DkimStatus, Domain, DomainName, Mailbox, ValueSource
 from app.services.dms_views import CapabilityStatus
+from app.services.setting_status import SettingAvailability
 from app.services.theme_preference import ThemeChoice
 from app.services.tls_probe import TlsMode
+from app.settings.registry import ApplyClass
 
 Name = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 Secret = Annotated[str, StringConstraints(min_length=1, max_length=256)]
@@ -266,8 +277,19 @@ class AuditList(BaseModel):
 
 
 class StageChange(Body):
+    """Exactly one of `value` and `reset_to_default`; a reset is no `null` value (Requirement 4.7)."""
+
     key: Annotated[str, StringConstraints(min_length=1, max_length=600)]
-    value: Any
+    value: Any = None
+    reset_to_default: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def _one_alternative(self) -> StageChange:
+        has_value = "value" in self.model_fields_set
+        if has_value == (self.reset_to_default is not None):
+            message = "send exactly one of 'value' and 'reset_to_default'"
+            raise ValueError(message)
+        return self
 
 
 class StagePassword(Body):
@@ -353,3 +375,18 @@ class RestoreBackupResponse(BaseModel):
 class TrainBody(Body):
     address: Address
     verdict: Literal["spam", "ham"]
+
+
+class SettingStatusView(BaseModel):
+    """Availability of one setting; a start setting adds group, Value_Source and adoption state (Requirement 4.2)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    key: str
+    status: SettingAvailability
+    reason: str
+    capabilities: list[str]
+    apply_class: ApplyClass
+    group: str | None = None
+    value_source: ValueSource | None = None
+    adoption: Adoption | None = None

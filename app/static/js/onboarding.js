@@ -27,7 +27,11 @@
 		const checked = root.querySelector("input[name='mode']:checked");
 		const existing = root.querySelector("[data-tls-existing]");
 		if (existing) {
-			existing.hidden = !checked || checked.value !== "existing";
+			const active = Boolean(checked && checked.value === "existing");
+			existing.hidden = !active;
+			for (const field of existing.querySelectorAll("input, select, textarea, button")) {
+				field.disabled = !active;
+			}
 		}
 	}
 
@@ -101,12 +105,17 @@
 
 	function showAnswer(html) {
 		const root = wizard();
-		root.outerHTML = html;
-		const next = wizard();
-		window.htmx?.process(next);
-		syncTlsFields(next);
-		focusStep(next);
-		mount(next);
+		const next = new DOMParser().parseFromString(html, "text/html").querySelector(WIZARD);
+		if (!root || !next) {
+			return false;
+		}
+		const imported = doc.importNode(next, true);
+		root.replaceWith(imported);
+		window.htmx?.process(imported);
+		syncTlsFields(imported);
+		focusStep(imported);
+		mount(imported);
+		return true;
 	}
 
 	// The package is a file, not a fragment: fetch it with the CSRF header and hand it to the browser as a download.
@@ -131,9 +140,15 @@
 		if (response.ok) {
 			download(await response.blob(), filenameOf(response));
 			state.textContent = "The package was exported. Export it again if the download failed.";
+			const proceed = wizard()?.querySelector("#wizard-recovery-confirm button[type='submit']");
+			if (proceed) {
+				proceed.disabled = false;
+			}
 			return;
 		}
-		showAnswer(await response.text());
+		if (!showAnswer(await response.text())) {
+			state.textContent = "The export was refused or could not be completed. Your setup data remains on this page.";
+		}
 	});
 
 	const REQUEST_TIMEOUT_MS = 10_000;
@@ -143,12 +158,12 @@
 		pending: { label: "Pending", icon: "radio_button_unchecked" },
 		waiting: { label: "Checking", icon: "more_horiz" },
 		checking: { label: "Checking", icon: "more_horiz" },
-		passed: { label: "Passed", icon: "check_circle" },
+		passed: { label: "Verified", icon: "check_circle" },
 		action_required: { label: "Action required", icon: "priority_high" },
 		failed: { label: "Failed", icon: "close" },
 	};
 	const PHASE_TEXT = {
-		checking: ["Checks in progress...", "Setting up your mail server. Checks run automatically."],
+		checking: ["Checks in progress...", "Setting up your mail server. Checks run automatically. The mail server restarts on its own; this can take about a minute."],
 		succeeded: ["The mail server is set up", "Setup checks passed."],
 		action_required: ["Action required", "The setup needs your attention."],
 	};
@@ -195,23 +210,8 @@
 		box.querySelector("[data-activation-retry-row]").hidden = !(error.retry_sensible && progress.retryable);
 	}
 
-	function fillDone(panel, progress) {
-		setText(panel, "[data-state-running]", progress.mail_server_running ? "Yes, measured" : "No");
-		setText(
-			panel,
-			"[data-state-production]",
-			progress.production_ready ? "Yes" : `Not yet: ${progress.production_blockers.join(" ") || "not measured"}`,
-		);
-		const notes = panel.querySelector("[data-activation-notes]");
-		notes.replaceChildren(...[...progress.advisories, ...progress.not_measured.map((name) => `Not measured: ${name}`)].map((text) => {
-			const item = doc.createElement("li");
-			item.textContent = text;
-			return item;
-		}));
-	}
-
 	// Screen readers hear one sentence per real change of the server's state marker, never an unchanged reload.
-	function announce(panel, progress) {
+	function announce(panel, progress, current) {
 		const passed = progress.items.filter((item) => item.state === "passed").length;
 		let text;
 		if (progress.phase === "succeeded") {
@@ -221,7 +221,7 @@
 		} else if (progress.phase === "action_required") {
 			text = "The setup stopped. Action required.";
 		} else {
-			text = `Checks in progress. ${passed} of ${progress.items.length} checks passed.`;
+			text = `Checks in progress. ${passed} of ${progress.items.length} checks passed. ${current}`.trim();
 		}
 		const live = panel.querySelector("[data-activation-live]");
 		if (live.textContent !== text) {
@@ -239,7 +239,27 @@
 		if (text !== null) {
 			setText(box, "[data-connection-text]", text);
 		}
-		panel.querySelector("[data-activation-spinner]").hidden = text !== null || panel.dataset.phase !== "checking";
+		panel.querySelector("[data-activation-spinner]").hidden = text !== null || !panel.querySelector("[data-item][data-running]");
+	}
+
+	// The spinner marks only the check the server reports as running, so it never stands in for the checklist.
+	function showRunning(panel, progress) {
+		const running = progress.phase === "checking" ? progress.items.find((item) => ["checking", "waiting"].includes(item.state)) : undefined;
+		for (const row of panel.querySelectorAll("[data-item][data-running]")) {
+			delete row.dataset.running;
+		}
+		const row = running && panel.querySelector(`[data-item="${running.name}"]`);
+		const spinner = panel.querySelector("[data-activation-spinner]");
+		if (row) {
+			row.dataset.running = "true";
+			row.querySelector(".activation-marker").append(spinner);
+		}
+		spinner.hidden = !row;
+		const current = panel.querySelector("[data-activation-current]");
+		const position = running ? progress.items.indexOf(running) + 1 : 0;
+		current.textContent = running ? `Now checking: ${running.label} (${position} of ${progress.items.length}).` : "";
+		current.hidden = !running;
+		return current.textContent;
 	}
 
 	// A usable step answer is a 200 whose markup carries the wizard root; anything else must never replace the page.
@@ -280,11 +300,7 @@
 		setText(panel, "[data-activation-title]", progress.timed_out || progress.error ? "The setup stopped" : title);
 		setText(panel, "[data-activation-summary]", progress.login_needed ? progress.message : progress.error ? "The setup could not finish." : summary);
 		panel.querySelector("[data-activation-done]").hidden = !progress.finished;
-		panel.querySelector("[data-activation-footer]").hidden = progress.phase !== "checking";
-		if (progress.finished) {
-			fillDone(panel, progress);
-		}
-		announce(panel, progress);
+		announce(panel, progress, showRunning(panel, progress));
 	}
 
 	// Only a changed state marker re-renders; an unchanged reload leaves the DOM, the focus and the live region alone.
@@ -294,7 +310,6 @@
 			panel.dataset.version = progress.version;
 			render(panel, progress);
 		}
-		panel.querySelector("[data-activation-spinner]").hidden = progress.phase !== "checking";
 		await syncPrompt(panel, progress);
 	}
 

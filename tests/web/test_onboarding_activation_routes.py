@@ -99,38 +99,16 @@ def test_after_the_primary_action_the_page_is_the_guided_progress(world: ApiWorl
             assert f'data-item="{item}"' in page
         assert "Checks in progress..." in page
         assert "Show technical details" in page
-        assert "Mail server running" in page
-        assert "Ready for public production" in page
         assert 'href="/ui/dashboard"' in page
         assert "data-activate>" not in page
         for abolished in ("reported_applied", "activate-dms", "I ran the activation command", "Restore previous"):
             assert abolished not in page
-    full = browser.get(SETUP).text
-    assert 'id="readiness"' in full
-    assert "Production readiness: " in full
-    assert 'data-readiness-code="tls"' in full
-    assert 'data-readiness-code="dns"' in full
-    assert 'id="readiness"' not in browser.get(f"{SETUP}/step").text
 
 
 def _hints(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     emitted: list[str] = []
     monkeypatch.setattr(world.services.notifications, "emit", lambda *names: emitted.extend(names))
     return emitted
-
-
-def test_the_readiness_block_is_on_the_setup_page_in_the_first_start_state_and_apart_from_the_setup_checks(
-    world: ApiWorld,
-) -> None:
-    browser = Browser(world)
-    full = browser.get(SETUP).text
-    assert "data-activation-panel" not in full
-    assert 'id="readiness"' in full
-    assert "Production readiness: " in full
-    assert 'data-readiness-code="tls"' in full
-    assert 'data-readiness-code="dns"' in full
-    assert "Not production ready" in full
-    assert 'id="readiness"' not in browser.get(f"{SETUP}/step").text
 
 
 def test_activating_announces_one_hint_and_a_repeated_activation_announces_nothing(

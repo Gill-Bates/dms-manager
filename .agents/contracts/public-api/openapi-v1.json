@@ -67,6 +67,163 @@
         "title": "AdapterAssessment",
         "type": "object"
       },
+      "Adoption": {
+        "description": "How far a written Start_Setting is adopted by the running mail server.",
+        "enum": [
+          "recreate_pending",
+          "applied_unverified",
+          "effective"
+        ],
+        "title": "Adoption",
+        "type": "string"
+      },
+      "AdoptionSummary": {
+        "additionalProperties": false,
+        "description": "The shared read case behind the Web_GUI and the REST API (Requirement 4.3).",
+        "properties": {
+          "differing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Differing",
+            "type": "array"
+          },
+          "last_written_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Written At"
+          },
+          "operator_step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperatorStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recreate_evidence": {
+            "title": "Recreate Evidence",
+            "type": "null"
+          },
+          "reported_recreate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportedRecreate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settings": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AdoptionView"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Settings",
+            "type": "object"
+          },
+          "writing": {
+            "title": "Writing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "writing",
+          "settings",
+          "differing",
+          "operator_step",
+          "last_written_at",
+          "reported_recreate"
+        ],
+        "title": "AdoptionSummary",
+        "type": "object"
+      },
+      "AdoptionView": {
+        "additionalProperties": false,
+        "properties": {
+          "covers": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "operator_step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperatorStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/Adoption"
+          },
+          "written_at": {
+            "format": "date-time",
+            "title": "Written At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "state",
+          "generation",
+          "written_at",
+          "observed_at",
+          "covers",
+          "note",
+          "operator_step"
+        ],
+        "title": "AdoptionView",
+        "type": "object"
+      },
       "AffectedFunction": {
         "additionalProperties": false,
         "properties": {
@@ -423,79 +580,19 @@
         "title": "ApiKeyView",
         "type": "object"
       },
-      "ApplyOutcome": {
-        "additionalProperties": false,
-        "properties": {
-          "change_set_id": {
-            "title": "Change Set Id",
-            "type": "integer"
-          },
-          "deployment_export": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeploymentExport"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "journal_id": {
-            "title": "Journal Id",
-            "type": "string"
-          },
-          "message": {
-            "default": "",
-            "title": "Message",
-            "type": "string"
-          },
-          "reconciliation_offer": {
-            "default": false,
-            "title": "Reconciliation Offer",
-            "type": "boolean"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
-          },
-          "snapshot_revision": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Snapshot Revision"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "steps": {
-            "items": {
-              "$ref": "#/components/schemas/StepOutcome"
-            },
-            "title": "Steps",
-            "type": "array"
-          }
-        },
-        "required": [
-          "change_set_id",
-          "status",
-          "journal_id",
-          "steps"
+      "ApplyClass": {
+        "description": "How a setting or operation takes effect (Requirement 45.1).",
+        "enum": [
+          "runtime_change",
+          "service_reload",
+          "container_recreate",
+          "mail_server_recreate",
+          "mail_server_restart",
+          "operational_action",
+          "unsupported"
         ],
-        "title": "ApplyOutcome",
-        "type": "object"
+        "title": "ApplyClass",
+        "type": "string"
       },
       "AuditEntry": {
         "properties": {
@@ -837,7 +934,8 @@
           "config_state_read",
           "config_change_detection",
           "deployment_export",
-          "deployment_state_read"
+          "deployment_state_read",
+          "start_settings"
         ],
         "title": "Capability",
         "type": "string"
@@ -933,6 +1031,15 @@
         "title": "CapabilityStatus",
         "type": "object"
       },
+      "ChangeItemKind": {
+        "description": "Whether an item sets a value or resets the setting to the DMS default (Requirement 4.7).",
+        "enum": [
+          "set",
+          "reset"
+        ],
+        "title": "ChangeItemKind",
+        "type": "string"
+      },
       "ChangeItemView": {
         "additionalProperties": false,
         "description": "A staged change as shown to users; a sensitive value is never part of it.",
@@ -944,6 +1051,10 @@
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChangeItemKind",
+            "default": "set"
           },
           "logical_key": {
             "title": "Logical Key",
@@ -1259,6 +1370,28 @@
               }
             ],
             "title": "Other Change Set Id"
+          },
+          "other_creator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Other Creator"
+          },
+          "related_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Related Key"
           }
         },
         "required": [
@@ -2117,126 +2250,6 @@
         "title": "EvidenceBasis",
         "type": "string"
       },
-      "ExecutionPlan": {
-        "additionalProperties": false,
-        "description": "The deterministic plan an Apply confirmation is bound to (Requirement 43.6, 43.7, 43.21).",
-        "properties": {
-          "adapter_state": {
-            "additionalProperties": true,
-            "title": "Adapter State",
-            "type": "object"
-          },
-          "affected_components": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Affected Components",
-            "type": "array"
-          },
-          "apply_classes": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Apply Classes",
-            "type": "array"
-          },
-          "base_revision": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Base Revision"
-          },
-          "change_set_id": {
-            "title": "Change Set Id",
-            "type": "integer"
-          },
-          "content_digest": {
-            "title": "Content Digest",
-            "type": "string"
-          },
-          "interruption_expected": {
-            "title": "Interruption Expected",
-            "type": "boolean"
-          },
-          "last_verified_dms_backup": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Verified Dms Backup"
-          },
-          "notes": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Notes",
-            "type": "array"
-          },
-          "plan_id": {
-            "title": "Plan Id",
-            "type": "string"
-          },
-          "recreations": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Recreations",
-            "type": "array"
-          },
-          "requires_management_backup": {
-            "title": "Requires Management Backup",
-            "type": "boolean"
-          },
-          "requires_risk_confirmation": {
-            "title": "Requires Risk Confirmation",
-            "type": "boolean"
-          },
-          "risk_reasons": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Risk Reasons",
-            "type": "array"
-          },
-          "simulated": {
-            "title": "Simulated",
-            "type": "boolean"
-          },
-          "steps": {
-            "items": {
-              "$ref": "#/components/schemas/PlanStep"
-            },
-            "title": "Steps",
-            "type": "array"
-          }
-        },
-        "required": [
-          "plan_id",
-          "change_set_id",
-          "content_digest",
-          "base_revision",
-          "steps",
-          "apply_classes",
-          "affected_components",
-          "recreations",
-          "interruption_expected",
-          "requires_management_backup",
-          "requires_risk_confirmation",
-          "adapter_state",
-          "simulated"
-        ],
-        "title": "ExecutionPlan",
-        "type": "object"
-      },
       "ExportDocument": {
         "additionalProperties": false,
         "properties": {
@@ -2781,6 +2794,130 @@
         "title": "MailQueueResponse",
         "type": "object"
       },
+      "MailServerGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/MailServerSetting"
+            },
+            "title": "Settings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "group",
+          "settings"
+        ],
+        "title": "MailServerGroup",
+        "type": "object"
+      },
+      "MailServerSetting": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Values"
+          },
+          "apply_class": {
+            "$ref": "#/components/schemas/ApplyClass"
+          },
+          "default": {
+            "title": "Default"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum"
+          },
+          "minimum": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum"
+          },
+          "sensitive": {
+            "default": false,
+            "title": "Sensitive",
+            "type": "boolean"
+          },
+          "states": {
+            "$ref": "#/components/schemas/SettingStates"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SettingType"
+          }
+        },
+        "required": [
+          "key",
+          "group",
+          "type",
+          "description",
+          "apply_class",
+          "states"
+        ],
+        "title": "MailServerSetting",
+        "type": "object"
+      },
+      "MailServerSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/MailServerGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "writing": {
+            "title": "Writing",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "writing",
+          "groups"
+        ],
+        "title": "MailServerSettings",
+        "type": "object"
+      },
       "Mailbox": {
         "additionalProperties": false,
         "description": "A mailbox; its password is never part of the model, only a change request carries a target hash.",
@@ -3054,6 +3191,36 @@
         "title": "OperationStatus",
         "type": "string"
       },
+      "OperatorStep": {
+        "additionalProperties": false,
+        "description": "A step the operator runs after the apply; the manager never executes it (Requirement 3.2).",
+        "properties": {
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "working_directory": {
+            "title": "Working Directory",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "working_directory",
+          "command",
+          "note"
+        ],
+        "title": "OperatorStep",
+        "type": "object"
+      },
       "PasswordChange": {
         "additionalProperties": false,
         "properties": {
@@ -3081,92 +3248,6 @@
           "new_password"
         ],
         "title": "PasswordChange",
-        "type": "object"
-      },
-      "PlanStep": {
-        "additionalProperties": false,
-        "description": "One adapter operation of the plan; secrets never appear here, only the names of secret parameters.",
-        "properties": {
-          "apply_class": {
-            "title": "Apply Class",
-            "type": "string"
-          },
-          "before": {
-            "additionalProperties": true,
-            "title": "Before",
-            "type": "object"
-          },
-          "compensation": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Compensation"
-          },
-          "components": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Components",
-            "type": "array"
-          },
-          "credential_address": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Credential Address"
-          },
-          "expected": {
-            "additionalProperties": true,
-            "title": "Expected",
-            "type": "object"
-          },
-          "index": {
-            "title": "Index",
-            "type": "integer"
-          },
-          "logical_keys": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Logical Keys",
-            "type": "array"
-          },
-          "operation": {
-            "title": "Operation",
-            "type": "string"
-          },
-          "parameters": {
-            "additionalProperties": true,
-            "title": "Parameters",
-            "type": "object"
-          },
-          "secret_parameters": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Secret Parameters",
-            "type": "array"
-          }
-        },
-        "required": [
-          "index",
-          "operation",
-          "logical_keys",
-          "apply_class",
-          "parameters"
-        ],
-        "title": "PlanStep",
         "type": "object"
       },
       "PlannedChange": {
@@ -3229,6 +3310,350 @@
           "apply_classes"
         ],
         "title": "PreflightResult",
+        "type": "object"
+      },
+      "PublicApplyOutcome": {
+        "additionalProperties": false,
+        "description": "The Apply answer with the operator steps the manager only shows (Requirement 3.2).",
+        "properties": {
+          "affected_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Affected Keys",
+            "type": "array"
+          },
+          "change_set_id": {
+            "title": "Change Set Id",
+            "type": "integer"
+          },
+          "deployment_export": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeploymentExport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "journal_id": {
+            "title": "Journal Id",
+            "type": "string"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          },
+          "operator_steps": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorStep"
+            },
+            "title": "Operator Steps",
+            "type": "array"
+          },
+          "reconciliation_offer": {
+            "default": false,
+            "title": "Reconciliation Offer",
+            "type": "boolean"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "snapshot_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Revision"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/StepOutcome"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "change_set_id",
+          "status",
+          "journal_id",
+          "steps"
+        ],
+        "title": "PublicApplyOutcome",
+        "type": "object"
+      },
+      "PublicPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter_state": {
+            "additionalProperties": true,
+            "title": "Adapter State",
+            "type": "object"
+          },
+          "affected_components": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Affected Components",
+            "type": "array"
+          },
+          "apply_classes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Apply Classes",
+            "type": "array"
+          },
+          "base_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Revision"
+          },
+          "change_set_id": {
+            "title": "Change Set Id",
+            "type": "integer"
+          },
+          "content_digest": {
+            "title": "Content Digest",
+            "type": "string"
+          },
+          "interruption_expected": {
+            "title": "Interruption Expected",
+            "type": "boolean"
+          },
+          "last_verified_dms_backup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Verified Dms Backup"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "operator_steps": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorStep"
+            },
+            "title": "Operator Steps",
+            "type": "array"
+          },
+          "plan_id": {
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "recreations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Recreations",
+            "type": "array"
+          },
+          "requires_management_backup": {
+            "title": "Requires Management Backup",
+            "type": "boolean"
+          },
+          "requires_risk_confirmation": {
+            "title": "Requires Risk Confirmation",
+            "type": "boolean"
+          },
+          "risk_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Risk Reasons",
+            "type": "array"
+          },
+          "simulated": {
+            "title": "Simulated",
+            "type": "boolean"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/PublicPlanStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan_id",
+          "change_set_id",
+          "content_digest",
+          "base_revision",
+          "steps",
+          "apply_classes",
+          "affected_components",
+          "recreations",
+          "operator_steps",
+          "interruption_expected",
+          "requires_management_backup",
+          "requires_risk_confirmation",
+          "risk_reasons",
+          "adapter_state",
+          "simulated",
+          "notes"
+        ],
+        "title": "PublicPlan",
+        "type": "object"
+      },
+      "PublicPlanStep": {
+        "additionalProperties": false,
+        "description": "A plan step without internal operation parameters or compensation parameters.",
+        "properties": {
+          "apply_class": {
+            "title": "Apply Class",
+            "type": "string"
+          },
+          "before": {
+            "additionalProperties": true,
+            "title": "Before",
+            "type": "object"
+          },
+          "compensable": {
+            "default": false,
+            "title": "Compensable",
+            "type": "boolean"
+          },
+          "components": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Components",
+            "type": "array"
+          },
+          "credential_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Address"
+          },
+          "expected": {
+            "additionalProperties": true,
+            "title": "Expected",
+            "type": "object"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "logical_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Logical Keys",
+            "type": "array"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "title": "Parameters",
+            "type": "object"
+          },
+          "secret_parameters": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Secret Parameters",
+            "type": "array"
+          }
+        },
+        "required": [
+          "index",
+          "operation",
+          "logical_keys",
+          "apply_class"
+        ],
+        "title": "PublicPlanStep",
+        "type": "object"
+      },
+      "PublicReview": {
+        "additionalProperties": false,
+        "properties": {
+          "change_set": {
+            "$ref": "#/components/schemas/ChangeSetView"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/Conflict"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreflightResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "change_set",
+          "ready",
+          "plan",
+          "preflight",
+          "conflicts"
+        ],
+        "title": "PublicReview",
         "type": "object"
       },
       "QueueReadingState": {
@@ -3398,6 +3823,31 @@
         "title": "QuotaUsageResponse",
         "type": "object"
       },
+      "ReportedRecreate": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "note": {
+            "default": "reported by the operator, not proven",
+            "title": "Note",
+            "type": "string"
+          },
+          "reported_at": {
+            "format": "date-time",
+            "title": "Reported At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor",
+          "reported_at"
+        ],
+        "title": "ReportedRecreate",
+        "type": "object"
+      },
       "RequiredPasswordChange": {
         "additionalProperties": false,
         "properties": {
@@ -3557,54 +4007,6 @@
           "skipped"
         ],
         "title": "RestoreResult",
-        "type": "object"
-      },
-      "ReviewPackage": {
-        "additionalProperties": false,
-        "description": "What the Review phase shows: the plan, the Preflight result and conflicts.",
-        "properties": {
-          "change_set": {
-            "$ref": "#/components/schemas/ChangeSetView"
-          },
-          "conflicts": {
-            "items": {
-              "$ref": "#/components/schemas/Conflict"
-            },
-            "title": "Conflicts",
-            "type": "array"
-          },
-          "plan": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ExecutionPlan"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "preflight": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PreflightResult"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "ready": {
-            "title": "Ready",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "change_set",
-          "ready",
-          "plan",
-          "preflight"
-        ],
-        "title": "ReviewPackage",
         "type": "object"
       },
       "RoleList": {
@@ -3795,40 +4197,130 @@
         "title": "SettingAvailability",
         "type": "string"
       },
-      "SettingState": {
+      "SettingStates": {
         "additionalProperties": false,
+        "description": "The separate states of one setting (Requirement 4.2); nothing is derived from another one.",
         "properties": {
-          "change_set_id": {
+          "adoption": {
             "anyOf": [
               {
-                "type": "integer"
+                "$ref": "#/components/schemas/AdoptionView"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Change Set Id"
+            ]
           },
-          "label": {
-            "title": "Label",
-            "type": "string"
+          "desired": {
+            "$ref": "#/components/schemas/StateValue"
           },
-          "value": {
-            "title": "Value"
+          "running": {
+            "$ref": "#/components/schemas/StateValue"
+          },
+          "staged": {
+            "items": {
+              "$ref": "#/components/schemas/StagedValue"
+            },
+            "title": "Staged",
+            "type": "array"
+          },
+          "value_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValueSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "written": {
+            "$ref": "#/components/schemas/StateValue"
           }
         },
         "required": [
-          "label"
+          "desired",
+          "staged",
+          "written",
+          "running",
+          "adoption",
+          "value_source"
         ],
-        "title": "SettingState",
+        "title": "SettingStates",
         "type": "object"
       },
-      "SettingStatus": {
+      "SettingStatesView": {
         "additionalProperties": false,
         "properties": {
-          "apply_class": {
-            "title": "Apply Class",
+          "adoption": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdoptionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desired": {
+            "$ref": "#/components/schemas/StateValue"
+          },
+          "key": {
+            "title": "Key",
             "type": "string"
+          },
+          "running": {
+            "$ref": "#/components/schemas/StateValue"
+          },
+          "staged": {
+            "items": {
+              "$ref": "#/components/schemas/StagedValue"
+            },
+            "title": "Staged",
+            "type": "array"
+          },
+          "value_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValueSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "written": {
+            "$ref": "#/components/schemas/StateValue"
+          }
+        },
+        "required": [
+          "desired",
+          "staged",
+          "written",
+          "running",
+          "adoption",
+          "value_source",
+          "key"
+        ],
+        "title": "SettingStatesView",
+        "type": "object"
+      },
+      "SettingStatusView": {
+        "additionalProperties": false,
+        "description": "Availability of one setting; a start setting adds group, Value_Source and adoption state (Requirement 4.2).",
+        "properties": {
+          "adoption": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Adoption"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "apply_class": {
+            "$ref": "#/components/schemas/ApplyClass"
           },
           "capabilities": {
             "items": {
@@ -3836,6 +4328,17 @@
             },
             "title": "Capabilities",
             "type": "array"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
           },
           "key": {
             "title": "Key",
@@ -3847,6 +4350,16 @@
           },
           "status": {
             "$ref": "#/components/schemas/SettingAvailability"
+          },
+          "value_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValueSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -3856,8 +4369,19 @@
           "capabilities",
           "apply_class"
         ],
-        "title": "SettingStatus",
+        "title": "SettingStatusView",
         "type": "object"
+      },
+      "SettingType": {
+        "enum": [
+          "boolean",
+          "integer",
+          "enum",
+          "string",
+          "string_list"
+        ],
+        "title": "SettingType",
+        "type": "string"
       },
       "SpamStatisticsResponse": {
         "properties": {
@@ -3905,13 +4429,20 @@
       },
       "SplitOffer": {
         "additionalProperties": false,
-        "description": "The split offered for a mixed Change_Set (Requirement 43.16).",
+        "description": "The split offered for a mixed Change_Set (Requirement 43.16, 3.9).",
         "properties": {
           "container_recreate_keys": {
             "items": {
               "type": "string"
             },
             "title": "Container Recreate Keys",
+            "type": "array"
+          },
+          "mail_server_recreate_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Mail Server Recreate Keys",
             "type": "array"
           },
           "message": {
@@ -3936,6 +4467,7 @@
       },
       "StageChange": {
         "additionalProperties": false,
+        "description": "Exactly one of `value` and `reset_to_default`; a reset is no `null` value (Requirement 4.7).",
         "properties": {
           "key": {
             "maxLength": 600,
@@ -3943,13 +4475,24 @@
             "title": "Key",
             "type": "string"
           },
+          "reset_to_default": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset To Default"
+          },
           "value": {
             "title": "Value"
           }
         },
         "required": [
-          "key",
-          "value"
+          "key"
         ],
         "title": "StageChange",
         "type": "object"
@@ -3977,6 +4520,44 @@
         "title": "StagePassword",
         "type": "object"
       },
+      "StagedValue": {
+        "additionalProperties": false,
+        "properties": {
+          "change_set_id": {
+            "title": "Change Set Id",
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChangeItemKind"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "change_set_id",
+          "label",
+          "kind"
+        ],
+        "title": "StagedValue",
+        "type": "object"
+      },
+      "StateKind": {
+        "description": "How a single state of a setting is known; a missing value is never shown as a value.",
+        "enum": [
+          "known",
+          "not_set",
+          "unknown",
+          "not_observable",
+          "not_applicable"
+        ],
+        "title": "StateKind",
+        "type": "string"
+      },
       "StateMigration": {
         "additionalProperties": false,
         "properties": {
@@ -4003,6 +4584,45 @@
           "basis"
         ],
         "title": "StateMigration",
+        "type": "object"
+      },
+      "StateValue": {
+        "additionalProperties": false,
+        "properties": {
+          "covers": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "state": {
+            "$ref": "#/components/schemas/StateKind"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "StateValue",
         "type": "object"
       },
       "StateView": {
@@ -4039,6 +4659,16 @@
       "StepOutcome": {
         "additionalProperties": false,
         "properties": {
+          "effect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WriteEffect"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "index": {
             "title": "Index",
             "type": "integer"
@@ -4679,6 +5309,17 @@
         "title": "UserView",
         "type": "object"
       },
+      "ValueSource": {
+        "description": "Where the value of a Start_Setting comes from, derived from its value file.",
+        "enum": [
+          "never_set",
+          "explicit_default",
+          "user_override",
+          "profile_fixed"
+        ],
+        "title": "ValueSource",
+        "type": "string"
+      },
       "Verification": {
         "description": "Result of verifying one step against the Actual_State (Requirement 43.11).",
         "enum": [
@@ -4689,6 +5330,56 @@
         ],
         "title": "Verification",
         "type": "string"
+      },
+      "WriteEffect": {
+        "additionalProperties": false,
+        "description": "What a failed start-settings write left on the volume per Logical_Key, as the adapter read it back.",
+        "properties": {
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          },
+          "residual": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Residual",
+            "type": "array"
+          },
+          "rolled_back": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rolled Back",
+            "type": "array"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "unclear": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unclear",
+            "type": "array"
+          },
+          "written": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "WriteEffect",
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -4707,7 +5398,7 @@
   "info": {
     "description": "Management_API of the DMS Manager. While the simulated adapter answers, every answer that comes from or acts on DMS is marked simulated (field `simulated` and header `X-DMS-Simulated`); answers of a real adapter carry no such mark. Functions without a proven integration path answer 501.",
     "title": "DMS Manager",
-    "version": "0.2.0"
+    "version": "0.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -6185,7 +6876,7 @@
     },
     "/api/v1/change-sets/{change_set_id}/apply": {
       "post": {
-        "description": "The confirmation names the content digest, base revision and plan of the review; a difference voids it.",
+        "description": "The confirmation names the content digest, base revision and plan of the review; a difference voids it.\n\nAfter a verified apply the answer lists the operator steps; the manager shows them and never runs them.",
         "operationId": "apply_api_v1_change_sets__change_set_id__apply_post",
         "parameters": [
           {
@@ -6213,7 +6904,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApplyOutcome"
+                  "$ref": "#/components/schemas/PublicApplyOutcome"
                 }
               }
             },
@@ -6377,7 +7068,7 @@
     },
     "/api/v1/change-sets/{change_set_id}/changes": {
       "post": {
-        "description": "Stage the change of one Logical_Key; DMS stays untouched.",
+        "description": "Stage the value or, with `reset_to_default`, the removal of the value of one Logical_Key; DMS stays untouched.",
         "operationId": "stage_api_v1_change_sets__change_set_id__changes_post",
         "parameters": [
           {
@@ -6991,7 +7682,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApplyOutcome"
+                  "$ref": "#/components/schemas/PublicApplyOutcome"
                 }
               }
             },
@@ -7274,7 +7965,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReviewPackage"
+                  "$ref": "#/components/schemas/PublicReview"
                 }
               }
             },
@@ -9381,6 +10072,246 @@
         ]
       }
     },
+    "/api/v1/mail-server/adoption": {
+      "get": {
+        "description": "Recreate_Pending and Applied_Unverified per key and the operator step; no recreation is ever claimed.",
+        "operationId": "adoption_api_v1_mail_server_adoption_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdoptionSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not authenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Permission, CSRF token or re-authentication missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict: duplicate address, stale base revision, busy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request violates the schema or a validation rule"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "A required initial password change is pending"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Adoption of the written start settings",
+        "tags": [
+          "mail-server"
+        ]
+      }
+    },
+    "/api/v1/mail-server/adoption/report-recreated": {
+      "post": {
+        "description": "Logged as reported by the operator, not proven; no state changes.",
+        "operationId": "report_recreated_api_v1_mail_server_adoption_report_recreated_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportedRecreate"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not authenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Permission, CSRF token or re-authentication missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict: duplicate address, stale base revision, busy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request violates the schema or a validation rule"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "A required initial password change is pending"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Record that the operator recreated the mail server",
+        "tags": [
+          "mail-server"
+        ]
+      }
+    },
+    "/api/v1/mail-server/settings": {
+      "get": {
+        "description": "Definitions and the separate states of every start setting; integer values are decimal strings.",
+        "operationId": "settings_api_v1_mail_server_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailServerSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not authenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Permission, CSRF token or re-authentication missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict: duplicate address, stale base revision, busy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request violates the schema or a validation rule"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "A required initial password change is pending"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Mail server settings by group",
+        "tags": [
+          "mail-server"
+        ]
+      }
+    },
     "/api/v1/mailboxes": {
       "get": {
         "description": "Mailboxes with their target quota; passwords are never part of an answer.",
@@ -10641,7 +11572,7 @@
     },
     "/api/v1/settings/status": {
       "get": {
-        "description": "Per setting: available, restricted, unsupported or unknown, with reason; the preflight stays binding.",
+        "description": "Per setting: available, restricted, unsupported or unknown, with reason; the preflight stays binding.\n\nA start setting adds its group, Value_Source and adoption state.",
         "operationId": "settings_status_api_v1_settings_status_get",
         "responses": {
           "200": {
@@ -10649,7 +11580,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/SettingStatus"
+                    "$ref": "#/components/schemas/SettingStatusView"
                   },
                   "title": "Response Settings Status Api V1 Settings Status Get",
                   "type": "array"
@@ -10725,7 +11656,7 @@
     },
     "/api/v1/settings/{key}/states": {
       "get": {
-        "description": "Last approved and staged values of one Logical_Key.",
+        "description": "Desired, staged, written and running value, adoption state and Value_Source, each on its own.",
         "operationId": "setting_states_api_v1_settings__key__states_get",
         "parameters": [
           {
@@ -10743,11 +11674,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/SettingState"
-                  },
-                  "title": "Response Setting States Api V1 Settings  Key  States Get",
-                  "type": "array"
+                  "$ref": "#/components/schemas/SettingStatesView"
                 }
               }
             },
@@ -11596,6 +12523,10 @@
     {
       "description": "Staging, review and apply of configuration changes.",
       "name": "change-sets"
+    },
+    {
+      "description": "Mail server settings, their states and the adoption of written values.",
+      "name": "mail-server"
     },
     {
       "description": "Drift detection and manual reconciliation.",

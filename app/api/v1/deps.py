@@ -12,6 +12,8 @@ route can never skip it (Requirement 8.2, 23.5).
 
 from __future__ import annotations
 
+import threading
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Annotated
 
@@ -23,10 +25,24 @@ from app.auth.cookies import SESSION_COOKIE
 from app.auth.service import Principal
 from app.container import Services
 from app.services.ports import Actor
+from app.services.service_profile import ServiceProfileDependencies, ServiceProfileService
+from app.services.start_adoption import (
+    AdoptionDependencies,
+    MailServerDependencies,
+    MailServerSettingsService,
+    StartAdoptionService,
+)
 
 _session_scheme = APIKeyCookie(name=SESSION_COOKIE, auto_error=False, scheme_name="session")
 _key_scheme = HTTPBearer(auto_error=False, scheme_name="api_key", description="API key, sent as a bearer token")
 NOT_AUTHENTICATED = "Authentication required."
+
+
+@dataclass(frozen=True)
+class MailServer:
+    adoption: StartAdoptionService
+    settings: MailServerSettingsService
+    service_profile: ServiceProfileService
 
 
 def get_services(request: Request) -> Services:
@@ -35,6 +51,37 @@ def get_services(request: Request) -> Services:
 
 
 ServicesDep = Annotated[Services, Depends(get_services)]
+
+_mail_server_lock = threading.Lock()
+
+
+def get_mail_server(request: Request, services: ServicesDep) -> MailServer:
+    """The adoption service and the shared read case of the mail server settings, built once per application."""
+    with _mail_server_lock:
+        existing: MailServer | None = getattr(request.app.state, "mail_server", None)
+        if existing is None:
+            registry = services.staging.registry
+            adoption = StartAdoptionService(
+                AdoptionDependencies(
+                    database=services.database,
+                    registry=registry,
+                    adapter=services.adapter,
+                    permissions=services.auth,
+                    audit=services.audit_log,
+                    writing=services.engine.start_write_running,
+                )
+            )
+            settings = MailServerSettingsService(
+                MailServerDependencies(registry, services.staging, adoption, services.auth)
+            )
+            profile = ServiceProfileService(
+                ServiceProfileDependencies(registry, services.staging, adoption, services.auth)
+            )
+            existing = request.app.state.mail_server = MailServer(adoption, settings, profile)
+        return existing
+
+
+MailServerDep = Annotated[MailServer, Depends(get_mail_server)]
 
 
 def client_ip(request: Request) -> str | None:

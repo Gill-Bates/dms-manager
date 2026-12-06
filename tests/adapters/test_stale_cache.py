@@ -140,3 +140,80 @@ def test_the_service_probe_and_the_rspamd_wrapper_call_the_source_only_in_the_ba
     assert rspamd.statistics().scanned == THREE
     assert rspamd.refresh().scanned == THREE
     assert len(stat_calls) == TWO
+
+
+def test_a_failing_service_probe_is_read_again_after_ten_then_twenty_then_thirty_seconds() -> None:
+    clock, results = _Clock(), []
+    states = iter(["down", "down", "down", "up", "up"])
+
+    def probe() -> dict[str, str]:
+        results.append(clock.now)
+        return {"smtp": next(states)}
+
+    cache = CachedServiceProbe(
+        probe,
+        ttl=30.0,
+        retry_steps=(10.0, 20.0),
+        is_failed=lambda checks: checks["smtp"] != "up",
+        monotonic=clock,
+    )
+    for moment in (0.0, 5.0, 10.0, 25.0, 30.0, 59.0, 60.0, 89.0, 90.0):
+        clock.now = moment
+        cache()
+        _wait(lambda: not any(t.name == "stale-cache-refresh" for t in threading.enumerate()))
+    assert results == [0.0, 10.0, 30.0, 60.0, 90.0]
+
+
+def test_refresh_returns_its_own_result_despite_a_following_failed_background_read() -> None:
+    first_done, second_started = threading.Event(), threading.Event()
+    outcomes: list[object] = ["fresh", TechnicalError("interface_unreachable", "down")]
+    cache = StaleCache(lambda: _next(outcomes), pending=lambda: "pending", ttl=0.0)
+    original = cache._read  # noqa: SLF001
+
+    def read_then_let_another_finish(*, background: bool = False):
+        result = original(background=background)
+        if not background:
+            first_done.set()
+            second_started.wait(2.0)
+        return result
+
+    cache._read = read_then_let_another_finish  # noqa: SLF001
+    result: list[str] = []
+    worker = threading.Thread(target=lambda: result.append(cache.refresh()))
+    worker.start()
+    assert first_done.wait(2.0)
+    assert isinstance(original()[1], TechnicalError)
+    second_started.set()
+    worker.join(2.0)
+    assert result == ["fresh"]
+
+
+def _next(outcomes: list[object]) -> str:
+    outcome = outcomes.pop(0)
+    if isinstance(outcome, Exception):
+        raise outcome
+    return str(outcome)
+
+
+class ProbeDownError(Exception):
+    pass
+
+
+def test_the_service_probe_is_pending_until_its_first_read_finished_even_when_that_read_fails() -> None:
+    release = threading.Event()
+
+    def failing() -> dict[str, str]:
+        release.wait(2)
+        raise ProbeDownError
+
+    probe = CachedServiceProbe(failing)
+    assert probe.pending
+    assert probe() == {}
+    assert probe.pending
+    release.set()
+    _wait(lambda: not probe.pending)
+    with pytest.raises(ProbeDownError):
+        probe()
+    ok = CachedServiceProbe(lambda: {"imap": "active"})
+    ok()
+    _wait(lambda: not ok.pending)

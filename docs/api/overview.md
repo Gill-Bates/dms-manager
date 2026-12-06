@@ -55,13 +55,17 @@ Every error answers with this JSON body and the same value in the response heade
 ```
 
 `details` appears only where it helps, for example the list of invalid fields for `validation_error`.
+For `unresolved_conflicts`, `details.conflicts` lists each conflict with the other change set that
+causes it: `kind` (`overlapping_key`, `shared_dependency` or `stale_base_revision`), `key`, `related_key`
+and `other_change_set_id`. A caller without the permission to view change sets gets only `kind` and
+`count` for each kind. Setting values never appear.
 
 | Status | Typical codes | Meaning |
 | --- | --- | --- |
 | 401 | `unauthenticated` | No valid session or API key. |
 | 403 | `forbidden`, `csrf_failed`, `reauth_required` | Missing permission, failed CSRF check, or a password confirmation is required. See [Troubleshooting](../troubleshooting.md). |
 | 404 | `not_found` | Unknown path or object. |
-| 409 | `duplicate_address`, `stale_base_revision`, `apply_busy` | Conflict with the current state. |
+| 409 | `duplicate_address`, `stale_base_revision`, `unresolved_conflicts`, `apply_busy` | Conflict with the current state. `unresolved_conflicts`: a change set with open conflicts cannot enter review or be applied. |
 | 413 | | Request body above the limit. See [Environment variables](../configuration/environment.md#server-and-storage). |
 | 422 | `validation_error` | The request violates the schema or a validation rule. |
 | 428 | `password_change_required` | The initial password must be changed first. |

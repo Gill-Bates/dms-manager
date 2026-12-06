@@ -12,6 +12,10 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from pydantic import TypeAdapter, ValidationError
 
 from app.provisioning.inputs import check_dns_name
@@ -35,6 +39,35 @@ def test_validate_pair_rejects_wrong_san_mismatch_and_expiry() -> None:
         validate_pair(cert_pem, generate_self_signed(HOST)[1], HOST)
     info = validate_pair(cert_pem, key_pem, HOST, now=datetime.now(UTC) + timedelta(days=400))
     assert info.expired
+    assert info.self_signed
+
+
+def test_self_signed_needs_a_signature_by_the_own_key_not_only_a_matching_name() -> None:
+    issuer = ec.generate_private_key(ec.SECP256R1())
+    leaf = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, HOST)])
+    moment = datetime.now(UTC)
+
+    def issue(issuer_name: x509.Name) -> bytes:
+        certificate = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(issuer_name)
+            .public_key(leaf.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(moment - timedelta(minutes=1))
+            .not_valid_after(moment + timedelta(days=30))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), critical=False)
+            .sign(issuer, hashes.SHA256())
+        )
+        return certificate.public_bytes(serialization.Encoding.PEM)
+
+    key_pem = leaf.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")])
+    assert not validate_pair(issue(name), key_pem, HOST).self_signed
+    assert not validate_pair(issue(ca_name), key_pem, HOST).self_signed
 
 
 @pytest.mark.parametrize(

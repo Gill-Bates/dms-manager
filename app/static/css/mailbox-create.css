@@ -83,17 +83,6 @@
   }
 }
 
-.mailbox-password {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.mailbox-password-input {
-  flex: 1 1 12rem;
-  min-width: 0;
-}
-
 @media (width <= 30rem) {
   .mailbox-address {
     grid-template-columns: minmax(0, 1fr) auto;

@@ -19,6 +19,7 @@ from app.auth.roles import Role
 from app.services.dashboard_layout import complete_stored_layout, validate_layout
 from app.services.quota_tile import quota_tile
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
+from app.services.read_state import REASON_REFRESH_EXHAUSTED, REFRESH_LIMIT
 from app.services.tiles import LAYOUT_VERSION, TILES, TileState, default_layout
 from tests.api.support import ApiWorld, build_world
 from tests.web.test_views import Browser
@@ -86,6 +87,16 @@ def test_rows_are_sorted_by_percent_descending_and_unlimited_and_unknown_follow(
     assert 'data-quota-count="4"' in html
 
 
+def test_a_stale_snapshot_keeps_its_values_but_is_marked_outdated(world: ApiWorld) -> None:
+    snapshot = QuotaUsageSnapshot(
+        OBSERVED, (MailboxQuotaUsage("low@example.org", 1, 10, "ok"),), True, None, stale_since=OBSERVED
+    )
+    html = _tile(world, FakeSource(snapshot))
+    assert _rows(html) == ["low@example.org"]
+    assert "data-quota-stale" in html
+    assert OBSERVED.isoformat() in html
+
+
 def test_every_row_kind_gets_its_level(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_snapshot(*MIXED)))
     levels = dict(re.findall(r'data-address="([^"]+)" data-level="([^"]+)"', html))
@@ -116,7 +127,7 @@ def test_unlimited_shows_used_bytes_only_and_unknown_is_never_zero_percent(world
     assert "data-ratio" not in free
     assert "No limit" in free
     unread = re.search(r'<tr data-quota-row data-address="unread@example.org".*?</tr>', html, re.DOTALL).group(0)
-    assert "Unreadable" in unread
+    assert "Unknown" in unread
     assert "data-used" not in unread
     assert "data-ratio" not in unread
     assert "0 %" not in unread
@@ -257,3 +268,149 @@ def test_the_dashboard_quota_card_links_to_the_quota_section(world: ApiWorld) ->
     html = Browser(world).get("/ui/dashboard").text
     card = html[html.index('id="card-mailboxes"') :]
     assert 'href="/ui/mailboxes#quota"' in card[: card.index("</article>")]
+
+
+MAILBOXES_QUOTA_URL = "/ui/mailboxes/quota-usage"
+EMPTY_CELLS = 3
+
+
+def _loading() -> QuotaUsageSnapshot:
+    return QuotaUsageSnapshot(OBSERVED, (), False, imap_quota.REASON_LOADING, pending=True)
+
+
+def _reading(*rows: MailboxQuotaUsage) -> QuotaUsageSnapshot:
+    return QuotaUsageSnapshot(OBSERVED, rows, True, None, pending=True)
+
+
+PENDING_ROWS = (
+    MailboxQuotaUsage("read@example.org", GIB // 10, GIB, "ok"),
+    MailboxQuotaUsage("fresh@example.org", None, None, "pending"),
+)
+
+
+def _row(html: str, address: str) -> str:
+    return re.search(rf'<tr data-quota-row data-address="{re.escape(address)}".*?</tr>', html, re.DOTALL).group(0)
+
+
+def _visible(html: str) -> str:
+    return re.sub(r"<[^>]+>", " ", re.sub(r'<span class="material-icons[^>]*>[^<]*</span>', "", html))
+
+
+def test_the_first_read_shows_analyzing_instead_of_unavailable_and_asks_again(world: ApiWorld) -> None:
+    html = _tile(world, FakeSource(_loading()))
+    assert "data-tile-pending" in html
+    assert "Analyzing" in _visible(html)
+    assert "Quota usage is being read in the background" in html
+    assert 'data-pending data-pending-interval="5000" data-pending-limit="24"' in html
+    assert "data-tile-reason-kind" not in html
+
+
+def test_a_pending_row_shows_analyzing_with_dashes_and_the_reader_rows_keep_their_values(world: ApiWorld) -> None:
+    html = _tile(world, FakeSource(_reading(*PENDING_ROWS)))
+    fresh = _row(html, "fresh@example.org")
+    assert 'data-read="pending"' in fresh
+    assert "Analyzing" in _visible(fresh)
+    assert fresh.count("–") == EMPTY_CELLS
+    assert "data-used" not in fresh
+    read = _row(html, "read@example.org")
+    assert "Analyzing" not in _visible(read)
+    assert "data-bytes" in read
+    assert "data-pending " in html
+
+
+def test_a_row_that_was_read_and_failed_is_unknown_with_its_reason_never_analyzing(world: ApiWorld) -> None:
+    failed = (MailboxQuotaUsage("fresh@example.org", None, None, "unknown", imap_quota.ROW_NOT_YET_KNOWN),)
+    html = _tile(world, FakeSource(_snapshot(*failed)))
+    row = _row(html, "fresh@example.org")
+    assert "Unknown" in _visible(row)
+    assert "Analyzing" not in _visible(row)
+    assert imap_quota.ROW_NOT_YET_KNOWN in row
+    assert 'title="Mailbox not yet known to the mail server"' in row
+    assert "data-pending" not in html
+
+
+def test_a_finished_read_replaces_analyzing_with_the_values(world: ApiWorld) -> None:
+    html = _tile(world, FakeSource(_snapshot(*MIXED)))
+    assert "Analyzing" not in _visible(html)
+    assert "data-pending" not in html
+    assert "hourglass_empty" not in html
+
+
+@pytest.mark.parametrize(
+    "reason", [imap_quota.REASON_NOT_PROVISIONED, imap_quota.REASON_LOGIN, "quota access is not configured"]
+)
+def test_a_permanent_or_failed_quota_source_is_never_analyzing(world: ApiWorld, reason: str) -> None:
+    html = _tile(world, FakeSource(_snapshot(available=False, reason=reason)))
+    assert "Analyzing" not in _visible(html)
+    assert "data-pending" not in html
+
+
+def test_the_tile_settles_as_unavailable_with_a_reason_after_the_last_refresh(world: ApiWorld) -> None:
+    world.services.dashboard.use_quota_usage(FakeSource(_loading()))
+    browser = Browser(world)
+    waiting = browser.get(f"{TILE_URL}?pending={REFRESH_LIMIT - 1}").text
+    assert "Analyzing" in _visible(waiting)
+    settled = browser.get(f"{TILE_URL}?pending={REFRESH_LIMIT}").text
+    assert "Analyzing" not in _visible(settled)
+    assert "data-pending" not in settled
+    assert REASON_REFRESH_EXHAUSTED in settled
+
+
+def test_pending_rows_settle_as_unknown_with_a_reason_after_the_last_refresh(world: ApiWorld) -> None:
+    world.services.dashboard.use_quota_usage(FakeSource(_reading(*PENDING_ROWS)))
+    row = _row(Browser(world).get(f"{TILE_URL}?pending={REFRESH_LIMIT}").text, "fresh@example.org")
+    assert "Analyzing" not in _visible(row)
+    assert "Unknown" in _visible(row)
+    assert REASON_REFRESH_EXHAUSTED in row
+
+
+def test_the_refresh_counter_is_bounded(world: ApiWorld) -> None:
+    world.services.dashboard.use_quota_usage(FakeSource(_loading()))
+    browser = Browser(world)
+    assert browser.get(f"{TILE_URL}?pending={REFRESH_LIMIT + 1}").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert browser.get(f"{MAILBOXES_QUOTA_URL}?pending=-1").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+def test_the_mailboxes_panel_refreshes_itself_only_while_pending_and_only_on_its_container(world: ApiWorld) -> None:
+    html = _mailboxes(world, FakeSource(_reading(*PENDING_ROWS)))
+    section = html[html.index('id="quota"') :]
+    section = section[: section.index("</section>")]
+    opening = section[: section.index(">")]
+    assert 'hx-get="/ui/mailboxes/quota-usage?pending=1"' in opening
+    assert 'hx-trigger="load delay:5s, dms-pending-resume"' in opening
+    assert 'aria-live="polite"' in opening
+    assert section.count("aria-live") == 1
+    assert "Analyzing" in _visible(_row(section, "fresh@example.org"))
+    done = _mailboxes(world, FakeSource(_snapshot(*MIXED)))
+    assert "data-pending-refresh" not in done
+    assert "aria-live" not in done[done.index('id="quota"') : done.index("</section>", done.index('id="quota"'))]
+
+
+def test_the_mailboxes_fragment_counts_up_and_stops_at_the_limit(world: ApiWorld) -> None:
+    world.services.dashboard.use_quota_usage(FakeSource(_reading(*PENDING_ROWS)))
+    browser = Browser(world)
+    middle = browser.get(f"{MAILBOXES_QUOTA_URL}?pending=3").text
+    assert 'hx-get="/ui/mailboxes/quota-usage?pending=4"' in middle
+    last = browser.get(f"{MAILBOXES_QUOTA_URL}?pending={REFRESH_LIMIT}").text
+    assert "data-pending-refresh" not in last
+    assert "Analyzing" not in _visible(last)
+    assert REASON_REFRESH_EXHAUSTED in last
+
+
+def test_the_api_keeps_its_representation_while_the_web_shows_analyzing(world: ApiWorld) -> None:
+    world.services.dashboard.use_quota_usage(FakeSource(_reading(*PENDING_ROWS)))
+    api = world.signed_in()
+    tile = {item["id"]: item for item in api.get("/dashboard/tiles").json()["items"]}["quota-usage"]
+    rows = {row["address"]: row for row in tile["value"]["rows"]}
+    assert rows["fresh@example.org"] == {
+        "address": "fresh@example.org",
+        "used_bytes": None,
+        "limit_bytes": None,
+        "ratio": None,
+        "level": "unknown",
+    }
+    assert "pending" not in tile
+    world.services.dashboard.use_quota_usage(FakeSource(_loading()))
+    loading = {item["id"]: item for item in api.get("/dashboard/tiles").json()["items"]}["quota-usage"]
+    assert (loading["state"], loading["value"]) == ("unavailable", None)
+    assert loading["reason"] == imap_quota.REASON_LOADING

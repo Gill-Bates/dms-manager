@@ -1,0 +1,26 @@
+/* Mail server settings: one option area per topic group (tile grid and Stage button from components.css), stacked. */
+.mail-server-groups {
+  display: grid;
+  gap: var(--space-5);
+  margin: var(--space-4) 0;
+}
+
+.mail-server-group {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.mail-server-setting {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.mail-server-group h2,
+.mail-server-setting h3,
+.mail-server-setting dd,
+.mail-server-setting p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

@@ -98,6 +98,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     services: Services = app.state.services
     try:
         await asyncio.to_thread(services.start)
+        # The GeoIP files live on tmpfs, so every container start downloads them again.
+        await asyncio.to_thread(app.state.ip_enrichment.start)
         stop = asyncio.Event()
         sampler = _watched(asyncio.create_task(services.run_sampler(stop), name="sampler"))
         drift = _watched(asyncio.create_task(services.run_drift(stop), name="drift check"))

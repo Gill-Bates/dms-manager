@@ -73,6 +73,15 @@ def test_grid_has_caption_column_headers_and_its_own_empty_state() -> None:
     assert region.has("tabindex")
 
 
+def test_compact_grid_adds_the_density_class_and_marks_the_fill_column() -> None:
+    document = parse('{% call ui.grid(["A", "B"], "Title", compact=True, fill="B") %}{% endcall %}')
+    assert "ui-table-compact" in document.one("table").classes
+    headers = document.find_all("th")
+    assert ["ui-cell-fill" in header.classes for header in headers] == [False, True]
+    plain = parse('{% call ui.grid(["A"], "Title") %}{% endcall %}')
+    assert "ui-table-compact" not in plain.one("table").classes
+
+
 def test_dialog_is_a_native_modal_with_an_accessible_name() -> None:
     document = parse('{% call ui.dialog("confirm", "Remove") %}<p>x</p>{% endcall %}')
     dialog = document.one("dialog")
@@ -253,6 +262,26 @@ def test_form_dialog_is_a_modal_with_close_controls_and_an_error_slot() -> None:
         "submit"
     ]
     assert document.one("p").text == "fields"
+
+
+def test_an_icon_only_button_keeps_its_label_as_name_and_tooltip() -> None:
+    document = parse(
+        '{{ ui.button("Stage removal", kind="danger", icon="delete", icon_only=True) }}'
+        '{{ ui.button("Check DNS", icon="sticky_note_2", icon_only=True, aria_label="Check DNS of a.example") }}'
+        '{{ ui.dialog_open("d", "Remove", kind="danger", icon="delete", icon_only=True) }}'
+        '{{ ui.link_button("Edit", "/ui/x", icon="edit", icon_only=True) }}'
+    )
+    removal, dns, opener = document.find_all("button")
+    [link] = document.find_all("a")
+    assert (link.get("aria-label"), link.get("title"), link.get("href")) == ("Edit", "Edit", "/ui/x")
+    assert (opener.get("aria-label"), opener.get("title"), opener.get("data-dialog-open")) == ("Remove", "Remove", "d")
+    assert (removal.get("aria-label"), removal.get("title")) == ("Stage removal", "Stage removal")
+    assert (dns.get("aria-label"), dns.get("title")) == ("Check DNS of a.example", "Check DNS")
+    for button in (removal, dns, opener, link):
+        assert "ui-button-icon" in button.classes
+        [icon] = button.children
+        assert (icon.tag, icon.get("aria-hidden")) == ("span", "true")
+        assert "material-icons" in icon.classes
 
 
 def test_every_add_or_create_button_leads_with_a_decorative_plus_icon() -> None:

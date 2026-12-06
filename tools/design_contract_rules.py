@@ -80,7 +80,13 @@ RULES: dict[str, tuple[str, str]] = {
     "BTN-006": ("B", "plus icon on add and create buttons; macro and browser layer"),
     "FORM-001": ("B", "field anatomy: macro tests"),
     "FORM-002": ("A", "page selectors must not size controls"),
+    "FORM-005": ("B", "select chevron geometry in forms.spec.mjs"),
     "FORM-003": ("M", "form notice region"),
+    "FORM-004": ("B", "password field anatomy: macro and view tests, forms.spec.mjs"),
+    "AREA-001": (
+        "B",
+        "option area: view tests (one form, changed keys only) and changes.spec.mjs (grid columns, Stage position)",
+    ),
     "CARD-001": (
         "P",
         "reported as DMS-PAGE-002: page stylesheets must not define card frames; the shared frame is review",
@@ -93,6 +99,10 @@ RULES: dict[str, tuple[str, str]] = {
     "KPI-002": ("B", "unknown values"),
     "TABLE-001": ("B", "table structure"),
     "STATUS-001": ("B", "status badge"),
+    "STATUS-002": (
+        "B",
+        "one status vocabulary, Analyzing pending state: T-BADGE test_badge_vocabulary.py, test_read_state.py",
+    ),
     "NOTE-001": ("B", "notification"),
     "TOAST-001": ("B", "toast timing and regions: T-JS toast; mobile stacking and reachability: PW responsive"),
     "SEG-001": ("B", "segmented control"),
@@ -199,6 +209,8 @@ RULES: dict[str, tuple[str, str]] = {
     "TABLE-003": ("B", "data-table states: macro tests"),
     "TABLE-004": ("P", ".ui-table th reads --font-size-label; tabular numbers are manual MP-1"),
     "TABLE-005": ("M", "intended, not implemented: no check"),
+    "TABLE-006": ("B", "compact record table: macro tests and browser row height"),
+    "TABLE-007": ("B", "one box in the normal Changes states: panel count in the web test and the browser spec"),
     "CHART-007": ("B", "chart anatomy: dashboard.spec.mjs, quota-usage.spec.mjs, dashboard-charts.test.mjs"),
     "CHART-008": ("B", "chart states and range switch: dashboard.spec.mjs, dashboard-charts.test.mjs"),
     "DASH-001": ("B", "dashboard anatomy: dashboard.spec.mjs"),

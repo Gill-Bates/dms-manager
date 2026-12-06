@@ -143,8 +143,9 @@ test.describe("Operator overview", () => {
 		}
 		await expect(page.locator("article[data-tile]:visible")).toHaveCount(0);
 		await expect(page.locator("#dashboard-overview canvas, #dashboard-overview table")).toHaveCount(0);
-		await expect(page.locator('#card-mailboxes a[href="/ui/mailboxes#quota"]').first()).toBeVisible();
-		await expect(page.locator("#dashboard-overview .ui-status")).toHaveCount(0);
+		// The demo quota snapshot has a mailbox near its limit, so the tile opens the quota section.
+		await expect(page.locator('#card-mailboxes a[href="/ui/mailboxes#quota"]')).toBeVisible();
+		await expect(page.locator("#dashboard-overview .ui-status-success, #dashboard-overview .ui-status-danger")).toHaveCount(0);
 		await expect(page.locator("main")).not.toContainText(/Available\b/);
 		await expect(page.locator("main")).not.toContainText(/read-only|readonly/i);
 		await shoot(page, "healthy", "desktop");
@@ -159,10 +160,14 @@ test.describe("Operator overview", () => {
 		await expect(header).not.toContainText("Verification pending");
 		await expect(header.locator("a.ui-card-hero-link")).toHaveAttribute("href", "/ui/system/services");
 		await expect(page.locator("#card-system")).toContainText("Core checks: Unknown");
-		await expect(page.locator("#card-mail-flow [data-overview-gaps]")).toBeVisible();
-		for (const gap of await page.locator("[data-overview-gaps] a[data-gap]").all()) {
-			await expect(gap).toHaveAttribute("href", /^\/ui\//);
-		}
+		await expect(page.locator("#card-mail-flow .overview-sub")).toHaveCount(1);
+		await expect(page.locator("#card-mail-flow .ui-status")).toHaveCount(0);
+		await expect(page.locator("#card-mail-flow [data-gap], #card-mail-flow [data-overview-gaps]")).toHaveCount(0);
+		await expect(page.locator("#card-mail-flow")).not.toContainText("statistics are not available");
+		await expect(page.locator("#card-mail-flow-detail")).toHaveCount(0);
+		await expect(page.locator("#card-mailboxes .overview-sub .ui-status")).toHaveCount(0);
+		await expect(page.locator("#card-mailboxes [data-gap]")).toHaveCount(0);
+		await expect(page.locator("#dashboard-overview .overview-card a")).toHaveCount(CARDS.length);
 		expect(await greenElements(page)).toEqual([]);
 		await expect(page.locator("#dashboard-overview canvas, #dashboard-overview table, article[data-tile]:visible, .tile-placeholder:visible")).toHaveCount(0);
 		await expect(page.locator("main")).not.toContainText(/Available\b/);
@@ -237,7 +242,7 @@ test.describe("Mail server status", () => {
 		await expect(header).toHaveAttribute("data-overview-state", "partially_verified");
 		await expect(header.locator("[data-overview-label]")).toHaveText("Partially verified");
 		await expect(page.locator("#card-system")).toContainText("Core checks: 2 of 3 confirmed");
-		await expect(page.locator("#card-open-issues")).not.toContainText("Rspamd down");
+		await expect(page.locator("#card-open-issues")).not.toContainText("Rspamd is down");
 		expect(await greenElements(page)).toEqual([]);
 	});
 	test("a proven failed core check is degraded", async ({ page, request }) => {
@@ -250,7 +255,7 @@ test.describe("Mail server status", () => {
 	test("a failed Rspamd is reported separately and does not turn healthy core checks into an outage", async ({ page, request }) => {
 		const header = await open(page, request, "rspamd-failed");
 		await expect(header).toHaveAttribute("data-overview-state", "healthy");
-		await expect(page.locator("#card-open-issues")).toContainText("Rspamd down");
+		await expect(page.locator("#card-open-issues")).toContainText("Rspamd is down");
 		await expect(page.locator("#card-system")).toContainText("Core checks: 3 of 3 confirmed");
 	});
 	test("an outdated successful check no longer counts as a current proof", async ({ page, request }) => {
@@ -270,7 +275,7 @@ test.describe("Mail server status", () => {
 		await expect(page.locator('li[data-service="opendkim"]')).toHaveAttribute("data-condition", "disabled");
 		await expect(page.locator('li[data-service="opendkim"]')).toContainText("Disabled");
 		await expect(page.locator('li[data-service="fail2ban"]')).toHaveAttribute("data-condition", "not_observable");
-		await expect(page.locator('li[data-service="fail2ban"]')).toContainText("Not observable");
+		await expect(page.locator('li[data-service="fail2ban"]')).toContainText("Unknown");
 		await expect(page.locator('li[data-service="smtp"]')).toHaveAttribute("data-condition", "active");
 	});
 	test("an unreadable service source is partially verified, never verification pending", async ({ page, request }) => {
@@ -285,8 +290,8 @@ test.describe("overview and tile fragments", () => {
 	});
 	test("the overview refreshes over HTMX and shows a new pending change", async ({ page }) => {
 		await page.goto("/ui/dashboard");
-		const value = page.locator('#card-open-issues .overview-line:has(dt:text-is("Pending changes")) dd');
-		await expect(value).toHaveText("0");
+		const value = page.locator("#card-open-issues-detail li").first();
+		await expect(value).toHaveText("0 pending changes");
 		const headers = await unsafeHeaders(page.context());
 		const created = await (await page.request.post("/api/v1/change-sets", { headers })).json();
 		try {
@@ -298,12 +303,12 @@ test.describe("overview and tile fragments", () => {
 			const fragment = page.waitForRequest((request) => request.url().endsWith("/ui/dashboard/overview"));
 			await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed")));
 			expect((await fragment).headers()["hx-request"]).toBe("true");
-			await expect(value).toContainText("1");
+			await expect(value).toHaveText("1 pending change");
 		} finally {
 			await page.request.delete(`/api/v1/change-sets/${created.id}`, { headers });
 		}
 		await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed")));
-		await expect(value).toHaveText("0");
+		await expect(value).toHaveText("0 pending changes");
 	});
 	test("the overview and the optional tiles refresh on the live events and run no timer of their own", async ({ page }) => {
 		await showOptional(page, ["spam-rate"]);
@@ -353,7 +358,7 @@ test.describe("chart tile", () => {
 		await page.emulateMedia({ colorScheme: "light" });
 		await page.goto("/ui/dashboard");
 		await chartReady(page);
-		// The colour tokens are light-dark() expressions that only resolve when the canvas is drawn, so a redraw is the observable.
+		// The chart copies resolved token colours into its options, so a theme change is observable only as a redraw.
 		await page.evaluate((selector) => {
 			const chart = window.Chart.getChart(document.querySelector(selector));
 			window.__themeRedraws = 0;
@@ -367,6 +372,40 @@ test.describe("chart tile", () => {
 		await page.emulateMedia({ colorScheme: "dark" });
 		await expect.poll(() => page.evaluate(() => window.__themeRedraws)).toBeGreaterThan(0);
 		expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("system");
+	});
+	test("draws series, grid and tooltip in the resolved token colours of the light and the dark theme", async ({ page }) => {
+		const read = () => page.evaluate((selector) => {
+			const chart = window.Chart.getChart(document.querySelector(selector));
+			const probe = document.createElement("span");
+			document.body.appendChild(probe);
+			const resolve = (name) => {
+				probe.style.color = `var(${name})`;
+				return getComputedStyle(probe).color;
+			};
+			const tokens = { series: resolve("--color-chart-series-1"), grid: resolve("--color-divider"), surface: resolve("--color-surface") };
+			probe.remove();
+			const drawn = { series: chart.data.datasets[0].borderColor, grid: chart.options.scales.y.grid.color, surface: chart.options.plugins.tooltip.backgroundColor };
+			return { tokens, drawn };
+		}, CHART);
+		const seen = [];
+		for (const scheme of ["light", "dark"]) {
+			await page.emulateMedia({ colorScheme: scheme });
+			if (!seen.length) {
+				await page.goto("/ui/dashboard");
+				await chartReady(page);
+			}
+			await expect.poll(async () => {
+				const { tokens, drawn } = await read();
+				return JSON.stringify(drawn) === JSON.stringify(tokens) ? drawn : null;
+			}).not.toBeNull();
+			const { drawn } = await read();
+			for (const value of Object.values(drawn)) {
+				expect(value).toMatch(/^(rgb|color|oklch|lab)\(/);
+				expect(value).not.toContain("light-dark(");
+			}
+			seen.push(drawn.series);
+		}
+		expect(seen[0]).not.toBe(seen[1]);
 	});
 	test("destroys the chart instance when HTMX removes its fragment", async ({ page }) => {
 		await page.goto("/ui/dashboard");
@@ -439,6 +478,24 @@ test.describe("chart tile", () => {
 		await expect(chart).toHaveAttribute("data-chart-empty", "");
 		await expect(chart.locator(".tile-chart-frame")).toBeHidden();
 		await expect(chart.locator("[data-chart-summary]")).toContainText("No valid measurements");
+	});
+});
+test.describe("Anti-Spam statistics chart", () => {
+	const FRAME = '[data-chart-tile="antispam-statistics"] .tile-chart-frame';
+	const READY = '[data-chart-tile="antispam-statistics"][data-chart-ready]';
+	test("the plot frame is 384 px high at 1280 px and the chart fills it", async ({ page }) => {
+		await page.goto("/ui/antispam");
+		await expect(page.locator(READY)).toBeVisible();
+		const frame = await page.locator(FRAME).evaluate((element) => element.getBoundingClientRect().height);
+		expect(Math.abs(frame - 384)).toBeLessThanOrEqual(2);
+		const canvas = await page.locator("#chart-antispam-statistics").evaluate((element) => element.getBoundingClientRect().height);
+		expect(Math.abs(canvas - frame)).toBeLessThanOrEqual(2);
+	});
+	test("the chart does not overflow sideways at 375 px", async ({ page }) => {
+		await page.setViewportSize({ width: 375, height: 800 });
+		await page.goto("/ui/antispam");
+		await expect(page.locator(READY)).toBeVisible();
+		expect(await overflowsHorizontally(page)).toBe(false);
 	});
 });
 test.describe("optional tiles without data", () => {
@@ -538,7 +595,7 @@ test.describe("Edit dashboard", () => {
 		await page.locator("[data-dashboard-widgets]").click();
 		await expect(page.locator("#dashboard-widgets")).toBeVisible();
 	}
-	test("keeps header and core cards fixed and offers the three optional tiles, hidden by default", async ({ page }) => {
+	test("offers the four hero cards, shown, and the three optional tiles, hidden by default", async ({ page }) => {
 		await resetLayout(page);
 		await page.goto("/ui/dashboard");
 		await page.locator("[data-dashboard-edit]").click();
@@ -546,9 +603,12 @@ test.describe("Edit dashboard", () => {
 		await expect(page.locator("#dashboard-overview [data-dashboard-drag-handle], #dashboard-overview .ui-resizable-se")).toHaveCount(0);
 		await expect(page.locator("[data-tile-slot]:visible")).toHaveCount(0);
 		await page.locator("[data-dashboard-widgets]").click();
-		await expect(page.locator("[data-arrange-row]")).toHaveCount(OPTIONAL.length);
+		await expect(page.locator("[data-arrange-row]")).toHaveCount(CARDS.length + OPTIONAL.length);
+		for (const id of CARDS) {
+			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("data-visible", "true");
+		}
 		for (const id of OPTIONAL) {
-			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("aria-pressed", "false");
+			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("data-visible", "false");
 		}
 		await expect(page.locator("#dashboard-overview")).toBeVisible();
 		await expect(page.locator(".overview-card")).toHaveCount(CARDS.length);
@@ -566,13 +626,39 @@ test.describe("Edit dashboard", () => {
 		await expect.poll(async () => (await storedLayout(page)).is_default).toBe(false);
 		const stored = (await storedLayout(page)).layout;
 		expect(stored.find((entry) => entry.id === "traffic-24h").hidden).toBe(false);
-		for (const id of ["mailboxes", "queue", "dms-status", "pending-changes", "drift"]) {
+		for (const id of ["queue", "dms-status", "pending-changes", "drift"]) {
 			expect(stored.find((entry) => entry.id === id).hidden, id).toBe(true);
 		}
 		await page.reload();
 		await expect(page.locator('[data-tile-slot="traffic-24h"]')).toBeVisible();
 		await expect(page.locator('[data-tile-slot="spam-rate"]')).toBeHidden();
 		await chartReady(page);
+	});
+	test("hides and shows a hero card, saves with Done and keeps the choice after a reload", async ({ page }) => {
+		const shownCards = () => page.locator(".overview-card:visible").evaluateAll((cards) => cards.map((card) => card.dataset.card));
+		await resetLayout(page);
+		await openWidgets(page);
+		await page.locator("#visible-open-issues").click();
+		await expect(page.locator("#card-open-issues")).toBeHidden();
+		expect(await shownCards()).toEqual(["system", "mail-flow", "mailboxes"]);
+		await page.keyboard.press("Escape");
+		await page.locator("[data-dashboard-done]").click();
+		await expect.poll(async () => (await storedLayout(page)).is_default).toBe(false);
+		await page.reload();
+		expect(await shownCards()).toEqual(["system", "mail-flow", "mailboxes"]);
+		await page.locator("[data-dashboard-edit]").click();
+		await page.locator("[data-dashboard-widgets]").click();
+		await expect(page.locator("#visible-open-issues")).toHaveAttribute("data-visible", "false");
+		await page.locator("#visible-open-issues").click();
+		await expect(page.locator("#card-open-issues")).toBeVisible();
+		for (const id of CARDS) {
+			await page.locator(`#visible-${id}`).click();
+		}
+		await expect(page.locator(".overview-card:visible")).toHaveCount(0);
+		await expect(page.locator("#overview-cards")).toBeHidden();
+		await page.keyboard.press("Escape");
+		await page.locator("[data-dashboard-cancel]").click();
+		expect(await shownCards()).toEqual(["system", "mail-flow", "mailboxes"]);
 	});
 	test("pointer drag and resize persist after Done", async ({ page }) => {
 		const reports = [];
@@ -736,10 +822,13 @@ test.describe("Edit dashboard", () => {
 		const handle = await page.locator('[data-tile-slot="spam-rate"] [data-dashboard-drag-handle]').boundingBox();
 		await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
 		await page.mouse.down();
+		// The footer sits below the scrolling content area; the auto-scroll needs the dragged tile to overlap that area's lower edge.
+		const area = await page.locator("main").boundingBox();
+		const edge = area.y + area.height - 8;
 		let nudge = 0;
 		await expect.poll(async () => {
 			nudge = 1 - nudge;
-			await page.mouse.move(handle.x + handle.width / 2 + nudge, 590, { steps: 4 });
+			await page.mouse.move(handle.x + handle.width / 2 + nudge, edge, { steps: 4 });
 			return scrolled();
 		}).toBeGreaterThan(reached);
 		await page.mouse.up();
@@ -784,6 +873,91 @@ test.describe("Edit dashboard", () => {
 		await expect(page.locator('[data-tile-slot="quota-usage"]')).toBeHidden();
 		await expect(page.locator('[data-tile-slot="traffic-24h"]')).toBeVisible();
 	});
+	test("a widget visibility button is operated by keyboard and exposes its state as an action name", async ({ page }) => {
+		await resetLayout(page);
+		await page.goto("/ui/dashboard");
+		await page.locator("[data-dashboard-edit]").click();
+		await page.locator("[data-dashboard-widgets]").click();
+		const toggle = page.locator(`#visible-${OPTIONAL[0]}`);
+		await expect(toggle).not.toHaveAttribute("aria-pressed", /.*/);
+		await expect(toggle).toHaveAccessibleName(/^Add widget: /);
+		await toggle.focus();
+		await page.keyboard.press("Enter");
+		await expect(toggle).toHaveAccessibleName(/^Remove widget: /);
+		await expect(toggle).toHaveText("Remove");
+		await expect(toggle).toBeFocused();
+		await page.keyboard.press("Space");
+		await expect(toggle).toHaveAccessibleName(/^Add widget: /);
+		await expect(toggle).toHaveAttribute("data-visible", "false");
+	});
+	test.describe("keyboard arrangement", () => {
+		const shownOrder = (page) => page.locator('[data-arrange-row]:not([data-arrange-hero]):has([data-visible="true"][data-arrange-visible])')
+			.evaluateAll((rows) => rows.map((row) => row.dataset.arrangeRow));
+		const width = (page, id) => page.locator(`[data-tile-slot="${id}"]`).evaluate((slot) => slot.gridstackNode.w);
+		const control = (page, id, kind, delta) => page.locator(`[data-arrange-row="${id}"] [data-arrange-${kind}="${delta}"]`);
+		async function openArrangement(page) {
+			await resetLayout(page);
+			await showOptional(page, ["spam-rate", "traffic-24h"]);
+			await page.setViewportSize({ width: 1920, height: 1080 });
+			await openWidgets(page);
+		}
+		test("moves and resizes a tile with the keyboard, announces it and respects the bounds", async ({ page }) => {
+			await openArrangement(page);
+			const [first, second] = await shownOrder(page);
+			const widthBefore = await width(page, second);
+			const up = control(page, second, "move", -1);
+			await expect(control(page, first, "move", -1)).toBeDisabled();
+			await expect(control(page, second, "move", 1)).toBeDisabled();
+			await up.focus();
+			await page.keyboard.press("Enter");
+			await expect.poll(() => shownOrder(page)).toEqual([second, first]);
+			await expect(page.locator("[data-arrange-status]")).toHaveText(/position 1 of 2, width \d+ of 12/);
+			await expect(up).toBeDisabled();
+			await expect(control(page, second, "move", 1)).toBeFocused();
+			const wider = control(page, second, "width", 1);
+			await wider.focus();
+			await page.keyboard.press("Space");
+			await expect.poll(() => width(page, second)).toBe(Math.min(12, widthBefore + 1));
+			await expect(page.locator("[data-arrange-status]")).toHaveText(new RegExp(`width ${Math.min(12, widthBefore + 1)} of 12`));
+			const narrower = control(page, second, "width", -1);
+			for (let step = 0; step < 12 && await narrower.isEnabled(); step += 1) {
+				await narrower.click();
+			}
+			await expect(narrower).toBeDisabled();
+			expect(await width(page, second)).toBe(1);
+			await expect(control(page, second, "width", 1)).toBeFocused();
+			for (let step = 0; step < 12 && await wider.isEnabled(); step += 1) {
+				await wider.click();
+			}
+			await expect(wider).toBeDisabled();
+			expect(await width(page, second)).toBe(12);
+			await page.keyboard.press("Escape");
+			await page.locator("[data-dashboard-cancel]").click();
+			expect(await width(page, second)).toBe(widthBefore);
+			await page.locator("[data-dashboard-edit]").click();
+			await page.locator("[data-dashboard-widgets]").click();
+			expect(await shownOrder(page)).toEqual([first, second]);
+		});
+		test("Done saves a keyboard arrangement and it survives a reload", async ({ page }) => {
+			await openArrangement(page);
+			const [first, second] = await shownOrder(page);
+			const widthBefore = await width(page, second);
+			await control(page, second, "move", -1).click();
+			await control(page, second, "width", widthBefore < 12 ? 1 : -1).click();
+			await page.keyboard.press("Escape");
+			await page.locator("[data-dashboard-done]").click();
+			const target = widthBefore < 12 ? widthBefore + 1 : widthBefore - 1;
+			await expect.poll(async () => (await storedLayout(page)).layout.find((entry) => entry.id === second).w).toBe(target);
+			await page.reload();
+			await expect(page.locator("[data-dashboard-edit]")).toBeVisible();
+			const placed = (await storedLayout(page)).layout.filter((entry) => [first, second].includes(entry.id) && !entry.hidden)
+				.sort((a, b) => a.y - b.y || a.x - b.x).map((entry) => entry.id);
+			expect(placed).toEqual([second, first]);
+			await page.locator("[data-dashboard-edit]").click();
+			await page.locator("[data-dashboard-widgets]").click();
+			expect(await shownOrder(page)).toEqual([second, first]);
+		});
+	});
 	test("Cancel discards the unsaved change", async ({ page }) => {
 		await resetLayout(page);
 		await openWidgets(page);
@@ -798,11 +972,11 @@ test.describe("Edit dashboard", () => {
 		await resetLayout(page);
 		await showOptional(page);
 		await openWidgets(page);
-		await expect(page.locator("#visible-quota-usage")).toHaveAttribute("aria-pressed", "true");
+		await expect(page.locator("#visible-quota-usage")).toHaveAttribute("data-visible", "true");
 		await page.keyboard.press("Escape");
 		await page.locator("[data-dashboard-reset]").click();
 		await page.locator("[data-dashboard-widgets]").click();
-		await expect(page.locator("#visible-quota-usage")).toHaveAttribute("aria-pressed", "false");
+		await expect(page.locator("#visible-quota-usage")).toHaveAttribute("data-visible", "false");
 		await expect(page.locator('[data-tile-slot="quota-usage"]')).toBeHidden();
 	});
 });
@@ -876,7 +1050,7 @@ test.describe("without GridStack", () => {
 		await page.goto("/ui/dashboard");
 		await page.locator("[data-dashboard-widgets]").click();
 		const toggle = page.locator(`#visible-${first}`);
-		const hiddenAfterFirstClick = (await toggle.getAttribute("aria-pressed")) === "true";
+		const hiddenAfterFirstClick = (await toggle.getAttribute("data-visible")) === "true";
 		await toggle.click();
 		await expect.poll(() => bodies.length).toBe(1);
 		await toggle.click();
@@ -894,6 +1068,34 @@ test.describe("without GridStack", () => {
 		failNext = false;
 		await toggle.click();
 		await expect(page.locator("[data-dashboard-unsaved]")).toBeHidden();
+	});
+	test("moves and resizes a tile with the keyboard and saves each step", async ({ page }) => {
+		await resetLayout(page);
+		await showOptional(page, ["spam-rate", "traffic-24h"]);
+		await page.goto("/ui/dashboard");
+		await page.locator("[data-dashboard-widgets]").click();
+		const shown = () => page.locator('[data-arrange-row]:not([data-arrange-hero]):has([data-visible="true"][data-arrange-visible])')
+			.evaluateAll((rows) => rows.map((row) => row.dataset.arrangeRow));
+		const [first, second] = await shown();
+		const control = (id, kind, delta) => page.locator(`[data-arrange-row="${id}"] [data-arrange-${kind}="${delta}"]`);
+		await expect(control(first, "move", -1)).toBeDisabled();
+		await control(second, "move", -1).focus();
+		await page.keyboard.press("Enter");
+		await expect.poll(shown).toEqual([second, first]);
+		await expect(page.locator("[data-arrange-status]")).toHaveText(/position 1 of 2, width \d+ of 12/);
+		await expect(control(second, "move", -1)).toBeDisabled();
+		await expect(control(second, "move", 1)).toBeFocused();
+		const narrower = control(second, "width", -1);
+		for (let step = 0; step < 12 && await narrower.isEnabled(); step += 1) {
+			await narrower.click();
+		}
+		await expect(narrower).toBeDisabled();
+		await expect(control(second, "width", 1)).toBeFocused();
+		await expect(page.locator("[data-arrange-status]")).toHaveText(/width 1 of 12/);
+		await expect.poll(async () => (await storedLayout(page)).layout.find((entry) => entry.id === second).w).toBe(1);
+		const placed = (await storedLayout(page)).layout.filter((entry) => [first, second].includes(entry.id) && !entry.hidden)
+			.sort((a, b) => a.y - b.y || a.x - b.x).map((entry) => entry.id);
+		expect(placed).toEqual([second, first]);
 	});
 	test("a widget control is available without GridStack", async ({ page }) => {
 		await page.goto("/ui/dashboard");
@@ -999,7 +1201,7 @@ for (const spec of RANGE_LOCALES) {
 			expect(chart.data[GAP_INDEX]).toBeNull();
 			expect(chart.data[MIXED_INDEX]).toBeNull();
 			expect(chart.spanGaps).toBe(false);
-			expect(chart.styles[PARTIAL_INDEX]).toBe("rectRot");
+			expect(chart.styles[PARTIAL_INDEX]).toBe("rectRounded");
 			expect(chart.styles[0]).toBe("circle");
 			await expect(page.locator("#tile-traffic-24h [data-chart-summary]")).toContainText("incomplete measurements");
 			await expect(page.locator("#tile-traffic-24h [data-chart-summary]")).toContainText("several sources");

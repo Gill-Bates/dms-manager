@@ -327,7 +327,7 @@ def test_a_credential_that_vanishes_replaces_the_cached_snapshot_in_the_backgrou
     reader = ImapQuotaUsageReader(config, lambda: list(server.quotas), lambda: clock[0], background=True)
     reader.read()
     deadline = datetime.now(UTC) + timedelta(seconds=5)
-    while not reader.read().available and datetime.now(UTC) < deadline:
+    while ((read := reader.read()).pending or not read.available) and datetime.now(UTC) < deadline:
         time.sleep(0.005)
     assert reader.read().available
     master_file.unlink()
@@ -336,6 +336,40 @@ def test_a_credential_that_vanishes_replaces_the_cached_snapshot_in_the_backgrou
         time.sleep(0.005)
     assert reader.read().reason == imap_quota.REASON_NOT_PROVISIONED
     assert not reader.read().available
+
+
+def test_failed_background_refreshes_keep_the_last_measurement_but_mark_it_stale(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    master_file = write_credential(tmp_path / "s", pki[0])
+    clock = [START]
+    broken = [False]
+
+    def addresses() -> list[str]:
+        if broken[0]:
+            raise RuntimeError
+        return list(server.quotas)
+
+    config = ImapQuotaConfig(master_file, "127.0.0.1", server.port, HOSTNAME, timeout=3, tls_dir=master_file.parent)
+    reader = ImapQuotaUsageReader(config, addresses, lambda: clock[0], background=True)
+    deadline = datetime.now(UTC) + timedelta(seconds=5)
+    reader.read()
+    while ((read := reader.read()).pending or not read.available) and datetime.now(UTC) < deadline:
+        time.sleep(0.005)
+    good = reader.read()
+    assert good.available
+    assert good.stale_since is None
+    broken[0] = True
+    for step in (61, 122, 183):
+        clock[0] = START + timedelta(seconds=step)
+        while reader.read().stale_since is None and datetime.now(UTC) < deadline:
+            time.sleep(0.005)
+        shown = reader.read()
+        assert shown.stale_since == START
+        assert shown.observed_at == START
+        assert shown.mailboxes == good.mailboxes
+        assert shown.available
 
 
 def test_a_finished_background_read_announces_a_changed_view_once_and_never_a_bare_timestamp(
@@ -378,7 +412,9 @@ def test_an_uninterpretable_quota_answer_is_unknown_not_unlimited(
     server = server_factory({"a@mail-test.org": answer})
     snapshot = make_reader(server, write_credential(tmp_path / "s", pki[0]), list(server.quotas)).read()
     assert snapshot.available is True
-    assert snapshot.mailboxes == (MailboxQuotaUsage("a@mail-test.org", None, None, "unknown"),)
+    assert snapshot.mailboxes == (
+        MailboxQuotaUsage("a@mail-test.org", None, None, "unknown", imap_quota.ROW_NOT_UNDERSTOOD),
+    )
 
 
 def test_a_well_formed_answer_without_a_storage_resource_stays_unlimited(
@@ -483,7 +519,7 @@ def test_a_background_read_answers_loading_at_once_and_collects_off_the_caller_t
     assert reader.read().reason == imap_quota.REASON_LOADING
     release.set()
     deadline = datetime.now(UTC) + timedelta(seconds=2)
-    while not reader.read().available and datetime.now(UTC) < deadline:
+    while ((read := reader.read()).pending or not read.available) and datetime.now(UTC) < deadline:
         time.sleep(0.005)
     assert reader.read().available
     assert len(listed) == 1
@@ -541,8 +577,59 @@ def test_an_unreadable_trust_anchor_fails_closed(tmp_path: Path, server_factory)
     assert "LOGIN" not in server.verbs
 
 
+def _private_ca_reader(
+    tmp_path: Path, private_ca, *, explicit: bool, bundle_preamble: bytes = b""
+) -> tuple[FakeImap, ImapQuotaUsageReader]:
+    pki = private_ca(HOSTNAME)
+    server = FakeImap(pki.leaf + pki.ca, pki.leaf_key, tmp_path, {"a@mail-test.org": b"(STORAGE 1 10)"})
+    master_file = write_credential(tmp_path / "s", pki.leaf + pki.ca)
+    ca_file = tmp_path / "private-ca.pem"
+    ca_file.write_bytes(bundle_preamble + pki.ca)
+    config = ImapQuotaConfig(
+        master_file,
+        "127.0.0.1",
+        server.port,
+        HOSTNAME,
+        timeout=3,
+        tls_dir=master_file.parent,
+        explicit_ca_file=ca_file if explicit else None,
+    )
+    return server, ImapQuotaUsageReader(config, lambda: list(server.quotas), lambda: START)
+
+
+@pytest.mark.parametrize("bundle_preamble", [b"", "# Autorité racine privée\n".encode()])
+def test_a_private_ca_chain_is_trusted_through_the_explicit_ca_file(
+    tmp_path: Path, private_ca, bundle_preamble: bytes
+) -> None:
+    server, reader = _private_ca_reader(tmp_path, private_ca, explicit=True, bundle_preamble=bundle_preamble)
+    try:
+        assert reader.read().available is True
+    finally:
+        server.close()
+
+
+def test_a_private_ca_chain_without_an_explicit_ca_file_is_not_trusted(tmp_path: Path, private_ca) -> None:
+    server, reader = _private_ca_reader(tmp_path, private_ca, explicit=False)
+    try:
+        snapshot = reader.read()
+        assert (snapshot.available, snapshot.reason) == (False, imap_quota.REASON_TLS)
+        assert "LOGIN" not in server.verbs
+    finally:
+        server.close()
+
+
+def test_the_explicit_ca_file_comes_from_the_environment() -> None:
+    environ = {"DMS_MANAGER_QUOTA_MASTER_FILE": "/srv/m.json", "DMS_MANAGER_IMAP_CA_FILE": "/srv/ca.pem"}
+    config = config_from_environment(environ)
+    assert config is not None
+    assert config.explicit_ca_file == Path("/srv/ca.pem")
+
+
 def test_certificate_and_hostname_verification_are_mandatory(
-    tmp_path: Path, pki: tuple[bytes, bytes], server_factory, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    pki: tuple[bytes, bytes],
+    server_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     contexts: list[ssl.SSLContext] = []
     create = ssl.create_default_context
@@ -564,3 +651,89 @@ def test_an_explicit_override_wins_over_the_wizard_hostname(tmp_path: Path) -> N
     config = ImapQuotaConfig(tmp_path / "m.json", tls_hostname="override.example.org", managed_dir=managed)
     assert config.certificate_hostname() == "override.example.org"
     assert ImapQuotaConfig(tmp_path / "m.json", managed_dir=managed).certificate_hostname() == "wizard.example.org"
+
+
+def test_a_failed_mailbox_row_says_why_it_is_unknown(tmp_path: Path, pki: tuple[bytes, bytes], server_factory) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)", "b@mail-test.org": FAIL})
+    addresses = ["a@mail-test.org", "b@mail-test.org", "fresh@mail-test.org"]
+    snapshot = make_reader(server, write_credential(tmp_path / "s", pki[0]), addresses).read()
+    reasons = {box.address: box.reason for box in snapshot.mailboxes}
+    assert reasons == {
+        "a@mail-test.org": None,
+        "b@mail-test.org": imap_quota.ROW_QUERY_FAILED,
+        "fresh@mail-test.org": imap_quota.ROW_NOT_YET_KNOWN,
+    }
+    assert snapshot.pending is False
+
+
+def test_the_first_background_read_is_pending_per_row_until_it_finishes(
+    tmp_path: Path,
+    pki: tuple[bytes, bytes],
+    server_factory,
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)", "b@mail-test.org": b"(STORAGE 2 10)"})
+    master_file = write_credential(tmp_path / "s", pki[0])
+    config = ImapQuotaConfig(master_file, "127.0.0.1", server.port, HOSTNAME, timeout=3, tls_dir=master_file.parent)
+    gate, second_started = threading.Event(), threading.Event()
+
+    class SlowSecond(ImapQuotaUsageReader):
+        def _read_mailbox(self, context, credential, address, hostname):
+            if address == "b@mail-test.org":
+                second_started.set()
+                assert gate.wait(5)
+            return super()._read_mailbox(context, credential, address, hostname)
+
+    reader = SlowSecond(config, lambda: list(server.quotas), lambda: START, background=True)
+    placeholder = reader.read()
+    assert placeholder.pending is True
+    assert placeholder.available is False
+    assert placeholder.reason == imap_quota.REASON_LOADING
+    assert second_started.wait(5)
+    partial = reader.read()
+    assert partial.pending is True
+    assert {box.address: box.state for box in partial.mailboxes} == {
+        "a@mail-test.org": "ok",
+        "b@mail-test.org": "pending",
+    }
+    gate.set()
+    deadline = datetime.now(UTC) + timedelta(seconds=5)
+    while reader.read().pending and datetime.now(UTC) < deadline:
+        time.sleep(0.005)
+    final = reader.read()
+    assert final.pending is False
+    assert [box.state for box in final.mailboxes] == ["ok", "ok"]
+
+
+def test_a_failed_first_background_read_is_final_and_never_stays_pending(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    master_file = write_credential(tmp_path / "s", pki[0])
+    config = ImapQuotaConfig(master_file, "127.0.0.1", server.port, HOSTNAME, timeout=3, tls_dir=master_file.parent)
+
+    def addresses() -> list[str]:
+        raise RuntimeError
+
+    reader = ImapQuotaUsageReader(config, addresses, lambda: START, background=True)
+    assert reader.read().pending is True
+    deadline = datetime.now(UTC) + timedelta(seconds=5)
+    while reader.read().pending and datetime.now(UTC) < deadline:
+        time.sleep(0.005)
+    failed = reader.read()
+    assert failed.pending is False
+    assert failed.available is False
+    assert failed.reason == imap_quota.REASON_READ_FAILED
+
+
+def test_a_permanent_gap_is_not_pending(tmp_path: Path, server_factory) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
+    missing = tmp_path / "none" / "quota-master.json"
+    config = ImapQuotaConfig(missing, "127.0.0.1", server.port, HOSTNAME, timeout=3)
+    reader = ImapQuotaUsageReader(config, lambda: ["a@mail-test.org"], lambda: START, background=True)
+    reader.read()
+    deadline = datetime.now(UTC) + timedelta(seconds=5)
+    while reader.read().pending and datetime.now(UTC) < deadline:
+        time.sleep(0.005)
+    final = reader.read()
+    assert final.reason == imap_quota.REASON_NOT_PROVISIONED
+    assert final.pending is False

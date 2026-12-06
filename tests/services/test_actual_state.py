@@ -13,11 +13,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.adapters.contract import OperationStatus
-from app.schemas.domain import AliasKind, ObservationState
+from app.adapters.contract import OperationStatus, StartSettingReading
+from app.schemas.domain import AliasKind, ObservationState, ValueSource
 from app.services.actual_state import (
     SOURCE_INVENTORY,
+    SOURCE_NONE,
     SOURCE_RUNNING,
+    SOURCE_WRITTEN,
     ActualState,
     ActualStateReader,
     Observed,
@@ -82,3 +84,79 @@ def test_persisted_keys_keep_their_spelling() -> None:
     assert mailbox_key(BOX, "exists") == f"mailbox.{BOX}.exists"
     assert alias_key(AliasKind.REGEX, "^x$") == "regex-alias.^x$.targets"
     assert alias_key(AliasKind.ADDRESS, "x@example.test") == "alias.x@example.test.targets"
+
+
+GREYLISTING = "spam.greylisting.enabled"
+
+
+class _StartAdapter:
+    simulated = True
+
+    def __init__(self, readings: list[StartSettingReading] | None, status: OperationStatus) -> None:
+        self._result = SimpleNamespace(status=status, data=readings)
+        self.calls: list[object] = []
+
+    def run_operation(self, call: object) -> SimpleNamespace:
+        self.calls.append(call)
+        return self._result
+
+
+def _written(
+    readings: list[StartSettingReading] | None, status: OperationStatus = OperationStatus.SUCCEEDED
+) -> ActualState:
+    reader = ActualStateReader(_StartAdapter(readings, status), default_registry(), clock=lambda: NOW)
+    return reader.read([GREYLISTING])
+
+
+def test_a_missing_start_value_file_is_a_known_absence_not_a_value_and_not_unknown() -> None:
+    missing = StartSettingReading(key=GREYLISTING, state="known", value_source=ValueSource.NEVER_SET)
+
+    state = _written([missing])
+
+    observed = state.values[GREYLISTING]
+    assert (observed.state, observed.value, observed.source, observed.present) == (
+        ObservationState.KNOWN,
+        None,
+        SOURCE_WRITTEN,
+        False,
+    )
+    assert state.known() == {}
+    assert state.absent_keys() == [GREYLISTING]
+    assert state.unknown_keys() == []
+    assert state.complete
+
+
+def test_a_stored_start_value_is_present_and_the_digest_tells_absence_from_it() -> None:
+    stored = StartSettingReading(key=GREYLISTING, state="known", value=True, value_source=ValueSource.USER_OVERRIDE)
+    missing = StartSettingReading(key=GREYLISTING, state="known", value_source=ValueSource.NEVER_SET)
+
+    state = _written([stored])
+
+    assert state.values[GREYLISTING] == Observed(ObservationState.KNOWN, True, SOURCE_WRITTEN)
+    assert state.known() == {GREYLISTING: True}
+    assert state.digest() != _written([missing]).digest()
+
+
+def test_an_invalid_start_value_file_stays_unknown() -> None:
+    invalid = StartSettingReading(key=GREYLISTING, state="unknown", error="invalid_value_file")
+
+    state = _written([invalid])
+
+    assert state.values[GREYLISTING] == Observed(ObservationState.UNKNOWN, source=SOURCE_WRITTEN)
+    assert state.unknown_keys() == [GREYLISTING]
+
+
+@pytest.mark.parametrize(
+    ("status", "state", "complete"),
+    [
+        (OperationStatus.UNSUPPORTED, ObservationState.NOT_OBSERVABLE, True),
+        (OperationStatus.FAILED, ObservationState.UNKNOWN, False),
+    ],
+)
+def test_an_unreadable_written_channel_never_becomes_an_absence(
+    status: OperationStatus, state: ObservationState, complete: bool
+) -> None:
+    result = _written(None, status)
+
+    assert result.values[GREYLISTING] == Observed(state, source=SOURCE_NONE)
+    assert result.complete is complete

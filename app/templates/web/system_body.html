@@ -1,4 +1,5 @@
 {% import "components/ui.html" as ui %}
+{% import "components/pending_refresh.html" as refresh %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {{ ui.page_heading("System", "DMS version, service health, resources, compatibility and backups.") }}
@@ -7,9 +8,9 @@
     {% call ui.grid(["Property", "Value"], "Versions") %}
       <tr><th scope="row">DMS Manager</th><td>{{ app_version|e }}</td></tr>
       {% if detection %}
-      <tr><th scope="row">DMS version</th><td>{{ (detection.version or "unknown")|e }} {% if detection.version_confirmed %}{{ ui.status_badge("verified", "confirmed") }}{% else %}{{ ui.status_badge("unknown", "not confirmed") }}{% endif %}</td></tr>
+      <tr><th scope="row">DMS version</th><td>{% if detection_pending %}{{ ui.pending_slot() }}{% else %}{{ (detection.version or "unknown")|e }} {% if detection.version_confirmed %}{{ ui.status_badge("verified") }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}{% endif %}</td></tr>
       <tr><th scope="row">Compatibility</th><td>{{ detection.status.value|ui_text|e }}</td></tr>
-      <tr><th scope="row">Configuration writes</th><td>{{ ui.status_badge("active" if detection.writes_enabled else "disabled", "Enabled" if detection.writes_enabled else "Blocked") }} {{ detection.reason|ui_text|e }}</td></tr>
+      <tr><th scope="row">Configuration writes</th><td>{{ ui.status_badge("enabled" if detection.writes_enabled else "disabled") }} {{ detection.reason|ui_text|e }}</td></tr>
       {% endif %}
     {% endcall %}
   </section>
@@ -18,9 +19,11 @@
     {% if problem %}
       {{ ui.problem_panel("Service health", problem) }}
     {% else %}
+    <div id="system-service-states"{% if services_pending %} {{ refresh.attrs("/ui/system", services_attempt, also="") }} hx-select="#system-service-states"{% endif %}>
     {% call ui.grid(["Service", "State"], "Service status", empty=(not service_states)) %}
-      {% for name, state in service_states.items() %}<tr><th scope="row">{{ name|e }}</th><td>{{ ui.service_state(state) }}</td></tr>{% endfor %}
+      {% for name, state in service_states.items() %}<tr><th scope="row">{{ name|e }}</th><td>{{ ui.service_state(state, name in services_pending) }}</td></tr>{% endfor %}
     {% endcall %}
+    </div>
     {% endif %}
     <p><a href="/ui/system/services">System → Services (Preview)</a></p>
   </section>
@@ -42,12 +45,12 @@
       </form>
       {% endif %}
     {% else %}
-      <p>{{ ui.status_badge("unavailable", "Not configured") }} No backup directory and encryption key are configured.</p>
+      <p>{{ ui.status_badge("missing") }} No backup directory and encryption key are configured.</p>
     {% endif %}
   </section>
   <section class="panel" aria-labelledby="coverage-title">
     <h2 id="coverage-title">Backup coverage</h2>
-    <p>Recovery coverage of the mail server: {{ ui.status_badge("unavailable", backup_coverage.recovery_coverage) }} Only the data below is saved; the rest needs an operator procedure.</p>
+    <p>Recovery coverage of the mail server: {% if backup_coverage.recovery_coverage == "partial" %}{{ ui.tag("Partial", "warning") }}{% else %}{{ ui.status_badge("unknown" if backup_coverage.recovery_coverage == "unverified" else backup_coverage.recovery_coverage) }}{% endif %} Only the data below is saved; the rest needs an operator procedure.</p>
     <h3>Management app (saved)</h3>
     <p>{{ backup_coverage.app_included | join(", ") }}</p>
     <h3>DMS configuration (saved by the DMS backup)</h3>
