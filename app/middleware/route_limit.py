@@ -22,7 +22,7 @@ import time
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 
 from app.client_address import client_bucket
 from app.middleware.rate_limit import (
@@ -65,6 +65,11 @@ def parse_limit(spec: str) -> RateRule:
         message = f"invalid rate limit {spec!r}; expected 'N/second|minute|hour'"
         raise ValueError(message)
     return RateRule(int(match.group(1)), float(_UNITS[match.group(2)]))
+
+
+def reset_route_limits(app: FastAPI) -> None:
+    """Forget every route window of `app` (test isolation for a test that exceeds a budget on purpose)."""
+    getattr(app.state, _STATE_ATTRIBUTE, {}).clear()
 
 
 def rate_limit(spec: str, *, clock: Callable[[], float] = time.monotonic) -> Callable[[Request], Awaitable[None]]:

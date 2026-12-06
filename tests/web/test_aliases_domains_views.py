@@ -279,8 +279,7 @@ def test_the_alias_and_mailbox_lists_explain_the_version_lock(
 
 
 STAGED_NOTICE = (
-    "Key generated in staging only. This key is not installed and is not used for signing. "
-    "Existing active selectors remain unchanged."
+    "Publish this TXT record, then check it. The key is staged only: it is not installed and does not sign mail."
 )
 
 
@@ -649,6 +648,111 @@ def test_an_unknown_state_with_a_staged_key_offers_no_second_generator(
     assert 'data-dkim-state="unknown"' in panel
     assert 'hx-post="/ui/domains/dkim-generate"' not in panel
     assert "data-dkim-staged-record" in panel
+
+
+def _in_order(panel: str, *markers: str) -> None:
+    """Every marker occurs, and in the given order."""
+    positions = [panel.index(marker) for marker in markers]
+    assert positions == sorted(positions), list(zip(markers, positions, strict=True))
+
+
+def _stage(world: ApiWorld) -> Browser:
+    browser = Browser(world)
+    assert browser.post("/ui/domains/dkim-generate", domain="example.org", selector="mail").status_code == HTTPStatus.OK
+    return browser
+
+
+def test_a_staged_key_with_a_missing_record_leads_with_staged_then_the_record_then_the_dns_check(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = _stage(dkim_world)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(browser)
+    _in_order(
+        panel,
+        "ui-status-",
+        STAGED_NOTICE,
+        'id="dkim-record-name"',
+        'id="dkim-record-value"',
+        "data-dkim-result",
+        'id="dkim-recheck"',
+        "data-dkim-details",
+        "data-dkim-expected",
+        "data-dkim-generator-disclosure",
+    )
+    assert panel.index(">Staged<") < panel.index(">Missing<")
+    assert panel.count('id="dkim-record-value"') == 1
+    assert panel.count('data-copy-text="dkim-record-value"') == 1
+    assert "ui-notification" not in panel
+    assert '<details class="ui-disclosure" data-dkim-details>' in panel
+    assert "v=DKIM1; k=rsa; p=MII" in panel.split("data-dkim-expected", 1)[1]
+    assert "PRIVATE KEY" not in panel
+
+
+def test_a_correct_record_without_a_staged_key_has_no_publishing_block_and_claims_only_the_check(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
+    panel = _dkim_panel(Browser(dkim_world))
+    _in_order(panel, "DNS check", ">Correct<", 'id="dkim-recheck"', "data-dkim-details", "data-dkim-published")
+    assert ">Staged<" not in panel
+    assert "dkim-record-name" not in panel
+    assert "A DNS match does not prove that DMS signs mail." in panel
+
+
+def test_a_mismatch_keeps_the_message_visible_before_the_record_details(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = _stage(dkim_world)
+    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
+    panel = _dkim_panel(browser)
+    _in_order(
+        panel,
+        'id="dkim-record-value"',
+        ">Mismatch<",
+        "The published key differs from the staged key.",
+        "data-dkim-details",
+        "data-dkim-published",
+        "data-dkim-expected",
+    )
+    assert "data-dkim-details" in panel.split("The published key differs from the staged key.", 1)[1]
+
+
+def test_an_unknown_state_shows_the_uncertainty_before_the_collapsed_generator(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dkim_cache(monkeypatch, CheckStatus.TIMEOUT)
+    panel = _dkim_panel(Browser(dkim_world))
+    _in_order(
+        panel,
+        "DNS check",
+        "the state is unknown",
+        'id="dkim-recheck"',
+        "data-dkim-details",
+        "data-dkim-generator-disclosure",
+    )
+    assert "dkim-record-name" not in panel
+
+
+def test_without_a_key_anywhere_the_generator_is_the_main_action_without_an_alarm(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(Browser(dkim_world))
+    _in_order(panel, "No DKIM key is published", 'hx-post="/ui/domains/dkim-generate"')
+    assert "ui-status-danger" not in panel
+    assert "ui-notification" not in panel
+    assert "data-dkim-details" not in panel
+
+
+def test_the_analyzing_state_shows_the_running_check_before_the_details(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
+    monkeypatch.setattr(domains, "DNS_REFRESHER", type("R", (), {"request": lambda *_: True})())
+    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
+    panel = _dkim_panel(Browser(dkim_world))
+    _in_order(panel, "DNS check", "Analyzing", 'id="dkim-recheck"', "data-dkim-details")
 
 
 def test_an_operator_sees_the_evaluation_but_cannot_generate_a_key(

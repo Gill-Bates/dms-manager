@@ -77,7 +77,9 @@ def test_stage_three_settings_are_start_settings_with_the_dms_defaults() -> None
     assert REGISTRY.lookup("smtp.postscreen.action")[0].allowed_values == ["enforce", "drop", "ignore"]
     with pytest.raises(SettingValueError):
         REGISTRY.validate("tls.level", "old")
-    only_rspamd = REGISTRY.check_dependencies({"spam.check_authenticated.enabled": True, "services.rspamd.enabled": False})
+    only_rspamd = REGISTRY.check_dependencies(
+        {"spam.check_authenticated.enabled": True, "services.rspamd.enabled": False}
+    )
     assert [(v.key, v.requires_key) for v in only_rspamd] == [
         ("spam.check_authenticated.enabled", "services.rspamd.enabled")
     ]

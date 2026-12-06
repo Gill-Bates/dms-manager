@@ -5,7 +5,7 @@
 
 // The shared fixture must catch each error class. Each test asserts the count and kind of what was recorded
 // before `diagnostics.drain()` hands the findings over, so an additional unexpected problem fails the test.
-import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
+import { REFUSED_STREAM_CONSOLE, diagnosticsTest, expect, test } from "./fixtures.mjs";
 
 /**
  * Waits for the required problems, asserts that every recorded one is expected and each kind stays within its count, then drains them.
@@ -301,4 +301,10 @@ test.describe("an aborted event stream", () => {
 		});
 		await expectRecorded(diagnostics, [[/^request failed: GET \S+\/ui\/events\?probe=refused \(net::ERR_CONNECTION_REFUSED\)$/], [/^http 503: GET \S+\/ui\/events\?probe=unavailable$/]]);
 	});
+});
+// The sign-in setup runs on this base in the shared worker pool, so it must record and must not depend on the single-worker guard.
+diagnosticsTest("the setup base records page errors without the serial-run guard", async ({ page, diagnostics }) => {
+	await page.goto("/ui/login");
+	await page.evaluate(() => setTimeout(() => { throw new Error("provoked setup error"); }, 0));
+	await expectRecorded(diagnostics, [[/^pageerror: provoked setup error$/]]);
 });

@@ -9,6 +9,9 @@ import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, chartPointsReady, resetDashboardLayout, showOptionalTiles } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
+test.afterEach(async ({ page }) => {
+	await resetDashboardLayout(page);
+});
 
 const CHART = "#chart-quota-usage";
 const TILE = "#tile-quota-usage";
@@ -107,7 +110,41 @@ test("the chart is sorted descending and refreshes through chart.update() on the
 	await expect.poll(() => page.evaluate(() => window.__quotaUpdates)).toBeGreaterThan(0);
 	expect(await canvas.evaluate((element, selector) => element === document.querySelector(selector), CHART)).toBe(true);
 	await expect(page.locator(`${TILE} [data-quota-data] table`)).toBeAttached();
-	await resetDashboardLayout(page);
+});
+
+test("a real pointer over the first bar shows the tooltip inside the canvas and the viewport", async ({ page }) => {
+	await showOptionalTiles(page, ["quota-usage"]);
+	await page.goto("/ui/dashboard");
+	await chartReady(page);
+	await page.locator(CHART).scrollIntoViewIfNeeded();
+	const point = await page.evaluate((selector) => {
+		const canvas = document.querySelector(selector);
+		const center = window.Chart.getChart(canvas).getDatasetMeta(0).data[0].getCenterPoint();
+		const box = canvas.getBoundingClientRect();
+		return { x: box.left + center.x, y: box.top + center.y };
+	}, CHART);
+	await page.mouse.move(point.x - 20, point.y);
+	await page.mouse.move(point.x, point.y);
+	const tooltip = () => page.evaluate((selector) => {
+		const canvas = document.querySelector(selector);
+		const { tooltip: shown } = window.Chart.getChart(canvas);
+		const box = canvas.getBoundingClientRect();
+		return {
+			opacity: shown.opacity,
+			line: shown.body?.[0]?.lines[0] ?? "",
+			inCanvas: shown.x >= 0 && shown.y >= 0 && shown.x + shown.width <= box.width && shown.y + shown.height <= box.height,
+			inViewport: box.left + shown.x >= 0 && box.top + shown.y >= 0
+				&& box.left + shown.x + shown.width <= window.innerWidth && box.top + shown.y + shown.height <= window.innerHeight,
+		};
+	}, CHART);
+	await expect.poll(async () => (await tooltip()).opacity).toBe(1);
+	const shown = await tooltip();
+	expect(shown.line).not.toBe("");
+	expect(shown.inCanvas).toBe(true);
+	expect(shown.inViewport).toBe(true);
+	await page.mouse.move(2, 2);
+	await expect.poll(async () => (await tooltip()).opacity).toBe(0);
+	expect(await tooltipLine(page)).toBe(shown.line);
 });
 
 test("quota monitoring is its own tab on the Mailboxes page and the Create mailbox button belongs to the Mailboxes tab", async ({ page }) => {
@@ -160,7 +197,6 @@ test("a pending first read shows Analyzing per row and the dashboard tile fills 
 		await expect(page.locator(`${TILE} [data-address="anna@example.org"] td`).nth(0)).not.toHaveText("–");
 	} finally {
 		await holdQuotaRead(request, "ready");
-		await resetDashboardLayout(page);
 	}
 });
 

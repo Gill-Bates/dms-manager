@@ -505,7 +505,9 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         ),
         default=False,
         dependencies=[
-            _requires_rspamd("spam.check_authenticated.enabled", "checking authenticated senders is a function of Rspamd")
+            _requires_rspamd(
+                "spam.check_authenticated.enabled", "checking authenticated senders is a function of Rspamd"
+            )
         ],
         capabilities=[Capability.START_SETTINGS],
         apply_class=ApplyClass.MAIL_SERVER_RECREATE,

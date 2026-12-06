@@ -538,3 +538,31 @@ def test_a_refused_stream_is_logged_with_its_reason(caplog: pytest.LogCaptureFix
         answer = client.get("/ui/events")
     assert answer.status_code == HTTPStatus.UNAUTHORIZED
     assert "event stream refused reason=not authenticated" in [r.getMessage() for r in caplog.records]
+
+
+def test_stream_201_is_refused_and_a_closed_stream_frees_its_slot(caplog: pytest.LogCaptureFixture) -> None:
+    async def scenario() -> tuple[bool, bool, bool]:
+        bus = EventBus()
+        streams = [bus.subscribe() for _ in range(events.MAX_OPEN_STREAMS)]
+        assert all(streams)
+        refused = bus.subscribe() is None
+        streams[0].close()
+        reopened = bus.subscribe()
+        return refused, reopened is not None, len(bus) == events.MAX_OPEN_STREAMS
+
+    with caplog.at_level(logging.WARNING, logger="app.api.events"):
+        assert asyncio.run(scenario()) == (True, True, True)
+    assert [r.getMessage() for r in caplog.records] == ["event stream refused; open stream cap reached cap=200"]
+
+
+def test_a_stream_start_at_the_cap_answers_503_with_retry_after() -> None:
+    world = build_world()
+    api = world.signed_in()
+    world.app.state.event_bus = EventBus(max_streams=0)
+    try:
+        answer = api.client.get("/ui/events")
+    finally:
+        api.client.close()
+        world.services.shutdown()
+    assert answer.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+    assert answer.headers["retry-after"] == "10"

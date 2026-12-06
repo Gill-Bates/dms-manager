@@ -26,13 +26,14 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from app.api.v1.deps import NOT_AUTHENTICATED, client_ip
 from app.auth.cookies import SESSION_COOKIE
+from app.middleware.route_limit import rate_limit
 
 _log = logging.getLogger(__name__)
 
@@ -42,6 +43,10 @@ HEARTBEAT_SECONDS = 15.0
 SESSION_RECHECK_SECONDS = 10.0
 RECONNECT_HINT_MS = 3000
 QUEUE_LIMIT = 100
+# Process-wide cap of open streams; a stream start is also budgeted per client (fetchly routes/events.py).
+MAX_OPEN_STREAMS = 200
+STREAM_START_LIMIT = "30/minute"
+REFUSAL_LOG_INTERVAL_SECONDS = 60.0
 # Hints that only sessions with an extra permission may receive; the frame itself carries no content.
 RESTRICTED_EVENTS = frozenset({"logs.changed", "onboarding.activation"})
 _HEADERS = {
@@ -113,20 +118,32 @@ class Subscription:
 class EventBus:
     """In-process fan-out; ``publish`` may be called from any thread."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_streams: int = MAX_OPEN_STREAMS) -> None:
         self._subscriptions: set[Subscription] = set()
+        self._max_streams = max_streams
         self._closed = False
         self._lock = threading.Lock()
+        self._last_full_log = -REFUSAL_LOG_INTERVAL_SECONDS
 
     def subscribe(self) -> Subscription | None:
-        """A subscription bound to the running loop; ``None`` after ``close``."""
+        """A subscription bound to the running loop; ``None`` after ``close`` or at the open-stream cap."""
         loop = asyncio.get_running_loop()
         with self._lock:
             if self._closed:
                 return None
-            subscription = Subscription(self, loop)
-            self._subscriptions.add(subscription)
-            count = len(self._subscriptions)
+            full = len(self._subscriptions) >= self._max_streams
+            now = time.monotonic()
+            announce = full and now - self._last_full_log >= REFUSAL_LOG_INTERVAL_SECONDS
+            if announce:
+                self._last_full_log = now
+            if not full:
+                subscription = Subscription(self, loop)
+                self._subscriptions.add(subscription)
+                count = len(self._subscriptions)
+        if full:
+            if announce:
+                _log.warning("event stream refused; open stream cap reached cap=%d", self._max_streams)
+            return None
         _log.debug("event stream subscribed subscribers=%d", count)
         return subscription
 
@@ -283,7 +300,7 @@ class _SubscribedStream(StreamingResponse):
             self._subscription.close()
 
 
-@router.get("", response_model=None)
+@router.get("", response_model=None, dependencies=[Depends(rate_limit(STREAM_START_LIMIT))])
 async def events(request: Request) -> StreamingResponse | JSONResponse:
     """Open the event stream for the signed-in session."""
     identity = await run_in_threadpool(_identity, request)

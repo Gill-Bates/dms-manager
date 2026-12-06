@@ -58,7 +58,9 @@ CANDIDATE_TEXT = st.one_of(
     st.text(alphabet="0123456789'&\\|/ \n$`;+_-", max_size=22),
     st.integers(-5, 2**64).map(str),
     st.sampled_from([str(LONG_MAX), str(LONG_MAX + 1), "0", "00", "01", "1", "-0"]),
-    st.sampled_from(["modern", "intermediate", "enforce", "drop", "ignore", "Modern", "old", "enforce ", "drop|ignore"]),
+    st.sampled_from(
+        ["modern", "intermediate", "enforce", "drop", "ignore", "Modern", "old", "enforce ", "drop|ignore"]
+    ),
 )
 SIZE_VALUE = st.one_of(st.integers(0, 6), st.sampled_from([10240000, 10240001, LONG_MAX]))
 SCALAR_BY_KEY = {

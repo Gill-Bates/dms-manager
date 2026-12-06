@@ -25,8 +25,10 @@ The manager logs one line that names the cause and exits.
 | --- | --- | --- |
 | HTTP 403 `csrf_failed` on sign-in or on every change, behind a proxy | The proxy is not trusted, so the manager sees `http` while the browser sends an `https` origin. | [Reverse proxy](configuration/reverse-proxy.md#origin-check-behind-tls) |
 | HTTP 403 `csrf_failed`, message `the Origin header is missing` | A session cookie was sent without an `Origin` header, for example by a script. | Use an API key, see [API authentication](api/authentication.md). |
-| HTTP 429 `rate_limited` | The request limit of the endpoint group is reached. | Wait for the seconds in `Retry-After`, or raise the limit: [Rate limiting](security/rate-limiting.md). |
-| HTTP 429 `too many failed attempts; try again later` | Five failed sign-ins within 15 minutes. | Wait for the time in `Retry-After`. |
+| HTTP 429 `rate_limited` | The limit of the endpoint group or the [budget of the route](security/rate-limiting.md#route-budgets) is reached, or the client table is full. | Wait for the seconds in `Retry-After`. A group limit can be raised: [Rate limiting](security/rate-limiting.md). |
+| HTTP 429 for every user behind a proxy; log warning `... carries X-Forwarded-For or Forwarded, but the peer is not trusted` | The proxy is not in `DMS_MANAGER_TRUSTED_PROXIES`, so all users share its address and its budget. | [Reverse proxy](configuration/reverse-proxy.md#warning-about-an-unlisted-proxy) |
+| HTTP 503 `Retry-After: 10` on `/ui/events`; log `event stream refused; open stream cap reached` | 200 live update streams are open. | Close browser tabs, or wait: [Rate limiting](security/rate-limiting.md#live-update-stream). |
+| HTTP 429 `too many failed attempts; try again later` | Five failed sign-ins within 15 minutes. | Wait for the time in `Retry-After`. A private source address locks only the account. |
 | HTTP 428 `password_change_required` | The account still has its initial password. | Change the password in the GUI, see [First start](first-start.md#initial-administrator). |
 | HTTP 401 with an API key | The key is invalid, expired or disabled. | Create a new key, see [API authentication](api/authentication.md#create-and-manage-keys). |
 | HTTP 413 | The request body is larger than the limit (1 MiB by default). | Send less data, or raise `DMS_MANAGER_MAX_BODY_BYTES`. |

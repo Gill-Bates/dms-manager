@@ -168,18 +168,8 @@ async function instrument(context, diagnostics, browserName) {
 	context.on("page", (page) => attachPage(page, diagnostics, scope, browserName));
 	for (const page of context.pages()) attachPage(page, diagnostics, scope, browserName);
 }
-export const test = base.extend({
-	// A spec that changes server state declares `test.use({ pristine: true })`: every test then starts from the baseline of the server.
-	pristine: [false, { option: true }],
-	resetState: [async ({ pristine, request }, use) => {
-		if (pristine) await resetServerState(request);
-		await use();
-	}, { auto: true }],
-	// The specs share one in-memory server per engine and change its state (queue, quota, services, accounts), so they run one after another.
-	serialRun: [async ({ browserName }, use, testInfo) => {
-		if (testInfo.config.workers !== 1) throw new Error(`The browser specs change shared server state and need --workers=1 (got ${testInfo.config.workers}, ${browserName})`);
-		await use();
-	}, { auto: true }],
+// The diagnostics alone, for the sign-in setup that runs in the shared worker pool and must not need the single-worker rule.
+export const diagnosticsTest = base.extend({
 	// `problems` is readable so the fixture's own negative specs can assert the reason, then call `drain()`.
 	diagnostics: async ({ browserName }, use) => {
 		const state = {
@@ -224,6 +214,19 @@ export const test = base.extend({
 		});
 		await Promise.all(created.map((context) => context.close()));
 	},
+});
+export const test = diagnosticsTest.extend({
+	// A spec that changes server state declares `test.use({ pristine: true })`: every test then starts from the baseline of the server.
+	pristine: [false, { option: true }],
+	resetState: [async ({ pristine, request }, use) => {
+		if (pristine) await resetServerState(request);
+		await use();
+	}, { auto: true }],
+	// The specs share one in-memory server per engine and change its state (queue, quota, services, accounts), so they run one after another.
+	serialRun: [async ({ browserName }, use, testInfo) => {
+		if (testInfo.config.workers !== 1) throw new Error(`The browser specs change shared server state and need --workers=1 (got ${testInfo.config.workers}, ${browserName})`);
+		await use();
+	}, { auto: true }],
 });
 const freePort = () => new Promise((resolve, reject) => {
 	const probe = createServer();

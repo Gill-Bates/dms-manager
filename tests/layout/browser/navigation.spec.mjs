@@ -161,12 +161,12 @@ test.describe("page-ready helpers", () => {
 /** Stages the ClamAV switch on the Anti-Spam filtering tab as the signed-in actor of the page. */
 async function stageClamav(page) {
 	await visit(page, "/ui/antispam");
+	await expect(page.locator('[data-chart-tile="antispam-statistics"][data-chart-ready]')).toBeVisible();
 	await page.getByRole("tab", { name: "Filtering" }).click();
 	const form = page.getByRole("form", { name: "Filtering settings", exact: true });
 	await form.getByRole("switch", { name: "Enable ClamAV virus scanning" }).check();
 	await form.getByRole("button", { name: "Stage changes" }).click();
 	await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "1 change staged." }).last()).toBeVisible();
-	await page.waitForLoadState("networkidle");
 }
 
 test.describe("conflicting service switches", () => {

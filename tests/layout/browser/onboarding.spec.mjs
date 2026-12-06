@@ -748,6 +748,14 @@ test.describe("interrupted first start", () => {
 	});
 });
 
+test("a failed server start reports the captured server output", async () => {
+	await stopServer();
+	// An unusable PYTHONPATH makes the server fail at its first import, before it binds the port.
+	flow.server = startServer({ PYTHONPATH: path.join(flow.root, "missing") });
+	const message = await waitUntilServing().then(() => "", (error) => error.message);
+	expect(message).toContain("ended before it served /health");
+	expect(message).toMatch(/server log:\n[\s\S]*(ModuleNotFoundError|ImportError)/);
+});
 test.describe("existing installation", () => {
 	test.beforeEach(async () => {
 		await stopServer();

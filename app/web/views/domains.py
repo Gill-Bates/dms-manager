@@ -12,12 +12,13 @@ from collections.abc import Callable
 from http import HTTPStatus
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import TypeAdapter, ValidationError
 
 from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import AuditEvent
+from app.middleware.route_limit import RATE_LIMIT_HEAVY, RATE_LIMIT_OUTBOUND, rate_limit
 from app.schemas.domain import DomainName
 from app.services.diagnostics import DnsExpectations, DnsReport
 from app.services.dkim_keygen import (
@@ -387,7 +388,7 @@ def _verify(ctx: Ctx, values: FormValues, key: str, expectations: DnsExpectation
     return fragment(ctx, BODY, notice, toast=True, **{key: report.get("dns")}, **_context(ctx, domain))
 
 
-@router.post("/domains/dns-refresh")
+@router.post("/domains/dns-refresh", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def dns_refresh(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Row action: look up SPF and DKIM of one domain and cache the result for the table."""
     domain = first(values, "domain").lower()
@@ -450,7 +451,7 @@ def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
     return render(ctx, template, {**context, "domain_options": _options(names)})
 
 
-@router.post("/domains/dkim-recheck")
+@router.post("/domains/dkim-recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def dkim_recheck(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _recheck(ctx, values, "DKIM")
 
@@ -461,7 +462,7 @@ def dkim_state(ctx: Ctx, domain: str = "", wait: Annotated[int, Query(ge=0, le=M
     return _panel(ctx, DKIM_PANEL, domain, wait)
 
 
-@router.post("/domains/spf-recheck")
+@router.post("/domains/spf-recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def spf_recheck(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _recheck(ctx, values, "SPF")
 
@@ -472,7 +473,7 @@ def spf_state(ctx: Ctx, domain: str = "", wait: Annotated[int, Query(ge=0, le=MA
     return _panel(ctx, SPF_PANEL, domain, wait)
 
 
-@router.post("/domains/spf-build")
+@router.post("/domains/spf-build", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def spf_build(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Compose the recommended SPF TXT value; nothing is stored or published."""
     built: dict[str, Any] = {}
@@ -572,7 +573,7 @@ def _dkim_generate(ctx: Ctx, domain: str, selector: str) -> StagedKey:
     return staged
 
 
-@router.post("/domains/dkim-generate")
+@router.post("/domains/dkim-generate", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
 def dkim_generate(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Explicit Administrator action: stage an RSA 2048 key and show only its public DNS TXT record."""
     generated: dict[str, StagedKey] = {}

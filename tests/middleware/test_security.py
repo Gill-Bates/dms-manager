@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from app.api import events as events_api
 from app.api.csp_report import MAX_REPORT_BYTES
 from app.api.v1 import changes as changes_api
 from app.api.v1 import drift as drift_api
@@ -43,6 +44,7 @@ from app.web.views import domains as domains_view
 from app.web.views import ip_enrichment as ip_enrichment_view
 from app.web.views import onboarding as onboarding_view
 from app.web.views import system as system_view
+from tests.api.support import build_world
 
 KEY = "k8Qz3vN7xW1bT5mY9pL2cD6hJ4sR0aFe"
 ORIGIN = "http://testserver"
@@ -825,6 +827,23 @@ def test_every_listed_route_carries_its_budget() -> None:
     found = route_budgets()
     for key, spec in API_BUDGETS.items():
         assert found.get(key) == spec, key
+
+
+def test_the_event_stream_start_carries_its_budget_and_refuses_the_31st_start_per_client() -> None:
+    route = next(r for r in events_api.router.routes if isinstance(r, APIRoute) and r.path == "/ui/events")
+    assert [getattr(dep.dependency, SPEC_ATTRIBUTE, None) for dep in route.dependencies] == ["30/minute"]
+    world = build_world()
+    api = world.signed_in()
+    world.app.state.event_bus.close()
+    try:
+        answers = [api.client.get("/ui/events") for _ in range(31)]
+    finally:
+        api.client.close()
+        world.services.shutdown()
+    assert {a.status_code for a in answers[:30]} == {HTTPStatus.SERVICE_UNAVAILABLE}
+    assert answers[30].status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert answers[30].json()["code"] == "rate_limited"
+    assert 1 <= int(answers[30].headers["retry-after"]) <= int(rate_limit.MAX_RETRY_AFTER_SECONDS)
 
 
 def test_a_mutating_route_in_a_budgeted_module_needs_a_budget_or_an_exemption() -> None:

@@ -11,7 +11,7 @@
 // State: read-only pages plus the signed-in user's stored theme and dashboard layout, which reset after each test on the worker's own server.
 import { addProbes, auditScales, collectComponents, followsToken, probeElement, removeProbes, resolveTokens } from "./design-measure.mjs";
 import { expect, isolatedTest as test } from "../fixtures.mjs";
-import { VIEWS, animationsSettled, resetDashboardLayout, resetTheme, setTheme, showOptionalTiles } from "../support.mjs";
+import { VIEWS, animationsSettled, resetDashboardLayout, resetTheme, setTheme, settled, showOptionalTiles, visit } from "../support.mjs";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 // A survey visits 14 pages and opens every dialog; the scenario budget follows that work instead of raising the global timeout.
@@ -92,11 +92,13 @@ async function survey(page, groups, { dialogs = false, tiles = false, pages = PA
 	};
 	if (tiles) await showOptionalTiles(page);
 	for (const href of pages) {
-		await page.goto(href);
+		await visit(page, href);
 		await expect(page.locator("main#main-content")).toBeVisible();
 		await page.evaluate(() => document.fonts.ready);
 		if (href === "/ui/dashboard") await expect(page.locator(".overview-card").first()).toBeVisible();
 		if (href === "/ui/dashboard" && tiles) await expect(page.locator("#dashboard-grid .tile").first()).toBeVisible();
+		// Charts finished loading (data-chart-ready or -empty) and no live refresh runs before the geometry is measured.
+		await settled(page);
 		await animationsSettled(page);
 		await take(href);
 		if (!dialogs) continue;
@@ -367,7 +369,7 @@ test("DMS-SPACE-001, DMS-SIZE-003, DMS-TYPE-001, DMS-ELEV-001: no element uses a
 	await showOptionalTiles(page);
 	const log = findingsLog();
 	for (const href of PAGES) {
-		await page.goto(href);
+		await visit(page, href);
 		await expect(page.locator("main#main-content")).toBeVisible();
 		await page.evaluate(() => document.fonts.ready);
 		await animationsSettled(page);

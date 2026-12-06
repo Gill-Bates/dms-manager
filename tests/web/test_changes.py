@@ -26,6 +26,7 @@ from app.container import ServiceParts
 from app.db.sqlite.connection import Database
 from app.db.sqlite.schema import initialize_schema
 from app.metrics.tsdb import MetricStore
+from app.middleware.route_limit import reset_route_limits
 from app.security.crypto import EncryptionKey, KeyRing
 from app.services.backup import BackupConfig, BackupService
 from app.services.drift import TRIGGER_VIEW, BaselinePreview
@@ -835,6 +836,7 @@ def test_the_history_is_newest_first_bounded_and_skips_a_cart_that_was_only_remo
     browser = Browser(world)
     browser.take_over()
     for number in range(HISTORY_ROWS + 2):
+        reset_route_limits(world.app)  # more confirms than the 10/minute budget
         browser.stage_quota(number + 2)
         assert (
             browser.post(f"/ui/changes/{number + 1}/confirm", **browser.review(number + 1)).status_code == HTTPStatus.OK

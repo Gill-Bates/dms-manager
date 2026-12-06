@@ -30,6 +30,7 @@ export const STEP_HEADINGS = {
 };
 
 // One flow per worker process; the specs share it through this object.
+const LOG_TAIL_CHARS = 4000;
 export const flow = { root: undefined, server: undefined, adminName: undefined };
 
 export function startServer(extraEnv = {}) {
@@ -46,13 +47,15 @@ export function startServer(extraEnv = {}) {
 			DMS_MANAGER_E2E_GRACE_SECONDS: "4",
 			...extraEnv,
 		},
-		stdio: "ignore",
+		stdio: ["ignore", "pipe", "pipe"],
 		// A process group of its own, so the stop reaches the Python process behind the uv wrapper.
 		detached: true,
 	});
-	const state = { gone: false, error: null };
+	const state = { gone: false, error: null, log: "" };
+	// The pipes are consumed so the server never blocks; only a failed start prints the tail.
+	for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { state.log = (state.log + chunk).slice(-LOG_TAIL_CHARS); });
 	const exited = new Promise((resolve) => {
-		child.once("exit", () => {
+		child.once("close", () => {
 			state.gone = true;
 			resolve();
 		});
@@ -65,16 +68,23 @@ export function startServer(extraEnv = {}) {
 	return { child, exited, state };
 }
 
+const serverLog = (state) => (state.log ? `\nserver log:\n${state.log}` : "");
 export async function waitUntilServing() {
 	const { exited, state } = flow.server;
 	// A server that is already gone never answers: the race ends with that cause at once instead of at the poll timeout.
 	const gone = exited.then(() => {
-		throw new Error(`The test server ended before it served /health${state.error ? `: ${state.error.message}` : ""}`);
+		throw new Error(`The test server ended before it served /health${state.error ? `: ${state.error.message}` : ""}${serverLog(state)}`);
 	});
 	const serving = expect
 		.poll(async () => (await fetch(`${ORIGIN}/health`).catch(() => null))?.status ?? 0, { timeout: HEALTH_TIMEOUT_MS })
 		.toBe(200);
-	await Promise.race([serving, gone]);
+	try {
+		await Promise.race([serving, gone]);
+	} catch (error) {
+		// A poll timeout of a server that is still running needs its output too; the exit path already carries it.
+		if (state.gone) throw error;
+		throw new Error(`${error.message}${serverLog(state)}`, { cause: error });
+	}
 }
 
 export async function stopServer() {
