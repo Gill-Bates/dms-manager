@@ -128,6 +128,8 @@ function attachPage(page, state, scope, browserName) {
 		// Only an abort caused by a main-frame navigation is tolerated (DMS-EX-003); every other failure at this path is reported.
 		if (ABORT_TEXTS.has(errorText) && startedAt.has(request)) {
 			if (navigation.count <= startedAt.get(request)) {
+				// A test that names the URL with allow.requestFailure expects this abort, for example a deliberate server restart.
+				if (state.failures.some((urlPart) => url.includes(urlPart))) return;
 				const problem = `request failed: ${request.method()} ${url} (${errorText})`;
 				if (browserName === "chromium") state.problems.push(problem);
 				else state.pending.push({ navigation, startedAt: startedAt.get(request), activity, problem });
@@ -228,20 +230,27 @@ export const test = diagnosticsTest.extend({
 		await use();
 	}, { auto: true }],
 });
-const freePort = () => new Promise((resolve, reject) => {
-	const probe = createServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const { port } = probe.address();
-		probe.close(() => resolve(port));
-	});
-});
+/** Reserves `count` distinct free ports: every probe stays open until all are known, so no two calls can return the same port. */
+const freePorts = async (count) => {
+	const probes = [];
+	try {
+		for (let index = 0; index < count; index += 1) {
+			probes.push(await new Promise((resolve, reject) => {
+				const probe = createServer();
+				probe.once("error", reject);
+				probe.listen(0, "127.0.0.1", () => resolve(probe));
+			}));
+		}
+		return probes.map((probe) => probe.address().port);
+	} finally {
+		await Promise.all(probes.map((probe) => new Promise((resolve) => probe.close(resolve))));
+	}
+};
 const READY_TIMEOUT_MS = 60_000;
 const STOP_TIMEOUT_MS = 5_000;
 /** Starts a test server on free ports with its own in-memory state; the log tail explains a failed start. */
 async function startOwnServer() {
-	const port = await freePort();
-	const controlPort = await freePort();
+	const [port, controlPort] = await freePorts(2);
 	const server = { port, controlPort, baseUrl: `http://127.0.0.1:${port}`, controlUrl: `http://127.0.0.1:${controlPort}` };
 	let log = "";
 	const child = spawn("uv", ["run", "--no-sync", "python", "tests/layout/browser/server.py"], {

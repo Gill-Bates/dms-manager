@@ -82,6 +82,14 @@ test("an aborted event-stream request follows only the Firefox close exception",
 	}
 });
 
+test("an aborted event-stream request that allow.requestFailure names is not reported", async ({ page, diagnostics, allow }) => {
+	allow.requestFailure("/ui/events?probe=allowed-abort");
+	await page.route("**/ui/events?probe=allowed-abort", (route) => route.abort("aborted"));
+	const failed = page.waitForEvent("requestfailed");
+	await page.evaluate(() => fetch("/ui/events?probe=allowed-abort").catch(() => undefined));
+	await failed;
+	expect([...diagnostics.pending.map((entry) => entry.problem), ...diagnostics.problems]).toEqual([]);
+});
 test("a WebKit stream abort is tolerated only when that request was open at persisted pagehide", async ({ page, diagnostics, browserName }) => {
 	test.skip(browserName !== "webkit", "This checks WebKit's Load request cancelled diagnostic.");
 	const initialFailed = new Promise((resolve) => {

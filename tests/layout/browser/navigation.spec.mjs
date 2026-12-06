@@ -5,7 +5,7 @@
 
 // Navigation, landmarks and the DMS offline indicator of the Web_GUI (Requirements 31.1, 31.2, 49.1, 33.4, 50.11).
 import { expect, test } from "./fixtures.mjs";
-import { TEXT, VIEWS, WIDTHS, chartPointsReady, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
+import { CONTROL_URL, TEXT, VIEWS, WIDTHS, chartPointsReady, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -81,23 +81,94 @@ function serviceRow(page, name) {
 	return page.locator("main tr", { has: page.locator("th", { hasText: name }) });
 }
 
+/** Opens the Details disclosure of one service row and returns the row; the closed disclosure is not in the accessibility tree. */
+async function openServiceDetails(page, name) {
+	const row = serviceRow(page, name);
+	await row.locator("details > summary").click();
+	await expect(row.locator("details")).toHaveAttribute("open", "");
+	return row;
+}
+
 test("the services view lists every switch with its access and the queue page renders", async ({ page }) => {
 	await page.goto("/ui/system/services");
 	await expect(page.locator("main h1")).toHaveText("System → Services");
 	await expect(page.locator("main")).not.toContainText(/Preview|not connected to a real DMS/);
-	await expect(page.locator("main .ui-table thead th")).toHaveText(["Service", "Description", "Default", "Written", "Running", "Access"]);
-	await expect(serviceRow(page, "clamav")).toContainText("Changeable");
-	await expect(serviceRow(page, "rspamd")).toContainText("Fixed by the setup");
-	await expect(serviceRow(page, "imap")).toContainText(/Fixed\s+IMAP stays active/);
-	await expect(serviceRow(page, "pop3")).toContainText("Not supported");
+	await expect(page.locator("main .ui-table thead th")).toHaveText(["Service", "Running", "Last check", "Details"]);
+	const clamav = await openServiceDetails(page, "clamav");
+	await expect(clamav).toContainText("Changeable");
+	await expect(await openServiceDetails(page, "rspamd")).toContainText("Fixed by the setup");
+	const imap = await openServiceDetails(page, "imap");
+	await expect(imap).toContainText(/Fixed\s+IMAP stays active/);
+	await expect(await openServiceDetails(page, "pop3")).toContainText("Not supported");
 	// The page only reads the switches; changeable ones link to the settings page that stages them.
 	await expect(page.locator("main form")).toHaveCount(0);
 	await expect(page.getByRole("switch")).toHaveCount(0);
-	await expect(serviceRow(page, "clamav").getByRole("link", { name: "Change on Anti-Spam" })).toHaveAttribute("href", "/ui/antispam");
-	await expect(serviceRow(page, "imap").getByRole("link")).toHaveCount(0);
+	await expect(clamav.getByRole("link", { name: "Change on Anti-Spam" })).toHaveAttribute("href", "/ui/antispam");
+	await expect(imap.getByRole("link")).toHaveCount(0);
 	await page.goto("/ui/queue");
 	await expect(page.locator("main h1")).toHaveText("Mail queue");
 	await expect(page.locator("[data-queue-page]")).toBeVisible();
+});
+
+// The server observes DMS every 10 seconds and pushes a change over the event stream.
+const PUSH_TIMEOUT = 25_000;
+const SCENARIO_TIMEOUT_MS = 90_000;
+
+/** The status badge of the Running column. */
+const running = (row) => row.locator("td").first().locator(".ui-status");
+
+async function setServiceCheck(request, checked) {
+	const answer = await request.post(`${CONTROL_URL}/external/services?checked=${checked}`);
+	expect(answer.ok()).toBe(true);
+}
+
+/** Records the table fragment requests and every dms-live-sync of the page. */
+async function recordServiceReloads(page) {
+	const fragments = [];
+	page.on("request", (request) => {
+		if (new URL(request.url()).pathname === "/ui/system/services" && request.headers()["hx-request"] === "true") fragments.push(request.url());
+	});
+	await page.addInitScript(() => {
+		window.__liveSyncs = 0;
+		document.addEventListener("dms-live-sync", () => { window.__liveSyncs += 1; });
+	});
+	return fragments;
+}
+
+test.describe("the services table follows the event stream", () => {
+	test.use({ pristine: true });
+	test("a state change reaches the table without a reload", async ({ page, request }) => {
+		await setServiceCheck(request, "fresh");
+		const fragments = await recordServiceReloads(page);
+		await page.goto("/ui/system/services");
+		await page.evaluate(() => { window.__sameDocument = true; });
+		const rspamd = serviceRow(page, "rspamd");
+		await expect(running(rspamd)).toHaveText("Active");
+		await setServiceCheck(request, "stale");
+		await expect(running(rspamd)).toHaveText("Unknown", { timeout: PUSH_TIMEOUT });
+		await expect(page.locator("[data-services-summary] [data-count='active']")).toHaveText("0");
+		expect(await page.evaluate(() => window.__sameDocument), "the page was reloaded").toBe(true);
+		expect(fragments.length).toBeGreaterThan(0);
+	});
+	test("a lost stream changes nothing and the restored stream reloads the table once", async ({ page, request }) => {
+		test.setTimeout(SCENARIO_TIMEOUT_MS);
+		await setServiceCheck(request, "fresh");
+		const fragments = await recordServiceReloads(page);
+		// An ended 200 event stream, as in changes.spec.mjs: engines differ in how they report a refused stream.
+		await page.route("**/ui/events", (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body: "" }));
+		await page.goto("/ui/system/services");
+		await expect(page.locator("#live-status")).toHaveAttribute("data-state", "reconnecting");
+		const rspamd = serviceRow(page, "rspamd");
+		await expect(running(rspamd)).toHaveText("Active");
+		await setServiceCheck(request, "stale");
+		// No timer stands in for the stream while it is down.
+		expect(fragments).toEqual([]);
+		await expect(running(rspamd)).toHaveText("Active");
+		await page.unroute("**/ui/events");
+		await expect(page.locator("#live-status")).toHaveAttribute("data-state", "connected");
+		await expect(running(rspamd)).toHaveText("Unknown");
+		expect(await page.evaluate(() => window.__liveSyncs), "one resync per reconnect").toBe(1);
+	});
 });
 
 test.describe("staging a service switch", () => {
@@ -116,7 +187,7 @@ test.describe("staging a service switch", () => {
 		await expect(page.locator("#services-clamav-enabled-title")).toContainText("Staged");
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
 		await page.goto("/ui/system/services");
-		await expect(serviceRow(page, "clamav")).toContainText("Staged");
+		await expect(await openServiceDetails(page, "clamav")).toContainText("Staged");
 	});
 });
 test.describe("page-ready helpers", () => {
@@ -175,7 +246,7 @@ test.describe("conflicting service switches", () => {
 		const hint = serviceRow(page, "clamav").getByRole("link", { name: /Overlapping change: open changes disagree/ });
 		await stageClamav(page);
 		await visit(page, "/ui/system/services");
-		await expect(serviceRow(page, "clamav")).toContainText("Staged");
+		await expect(await openServiceDetails(page, "clamav")).toContainText("Staged");
 		await expect(hint).toHaveCount(0);
 		const context = await newContext({ storageState: { cookies: [], origins: [] } });
 		const operator = await context.newPage();
@@ -184,10 +255,12 @@ test.describe("conflicting service switches", () => {
 		const answer = await operator.request.post("/ui/antispam/settings", { headers: await unsafeHeaders(context), form: { key: "services.clamav.enabled", value: "false" } });
 		expect(answer.ok(), `operator staging: ${answer.status()}`).toBe(true);
 		await visit(page, "/ui/system/services");
+		const clamav = await openServiceDetails(page, "clamav");
 		await expect(hint).toHaveCount(1);
 		await expect(hint).toHaveAttribute("href", "/ui/changes");
-		await expect(serviceRow(page, "clamav").locator("th")).not.toContainText(/enabled|disabled|true|false/i);
-		await expect(serviceRow(page, "rspamd").getByRole("link", { name: /open changes disagree/ })).toHaveCount(0);
+		await expect(clamav.locator("th")).not.toContainText(/enabled|disabled|true|false/i);
+		const rspamd = await openServiceDetails(page, "rspamd");
+		await expect(rspamd.getByRole("link", { name: /open changes disagree/ })).toHaveCount(0);
 	});
 });
 

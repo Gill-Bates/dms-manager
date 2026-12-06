@@ -100,11 +100,17 @@ test("the DKIM tab evaluates the key itself, fills the domain and keeps the gene
 	const domain = panel.getByRole("combobox", { name: "Domain" });
 	const first = await domain.inputValue();
 	expect(first).not.toBe("");
+	// The record name sits in the "Record details" disclosure, which is closed on every load of the tab.
+	const details = panel.locator("details[data-dkim-details]");
+	await expect(details).not.toHaveAttribute("open", "");
+	await expect(panel.getByText(`mail._domainkey.${first}`, { exact: true })).toBeHidden();
+	await details.getByText("Record details", { exact: true }).click();
 	await expect(panel.getByText(`mail._domainkey.${first}`, { exact: true })).toBeVisible();
 	const other = (await domain.evaluate((select) => [...select.options].map((option) => option.value))).find((value) => value !== first);
 	await domain.selectOption(other);
-	await expect(panel.getByText(`mail._domainkey.${other}`, { exact: true })).toBeVisible();
 	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveValue(other);
+	await details.getByText("Record details", { exact: true }).click();
+	await expect(panel.getByText(`mail._domainkey.${other}`, { exact: true })).toBeVisible();
 	// The test server runs simulated, so DNS is never queried on load: the state is stated as unknown, not as a missing key.
 	await expect(panel.locator("[data-dkim-result]")).toContainText("Unknown");
 	await expect(panel.getByRole("button", { name: "Check again" })).toBeVisible();
@@ -150,23 +156,22 @@ test("the SPF tab evaluates the record itself, fills the domain and keeps the bu
 	await expect(panel.locator("[data-spf-built]")).toContainText("v=spf1 mx ~all");
 	await expect(panel.locator("[data-spf-built]")).toContainText(other);
 });
+// The row actions of the Domains list stay on one line in the Actions cell; the table scrolls inside its container on a phone.
 for (const width of [1280, 375]) {
-	test(`the DNS check and Look up buttons share one row at ${width}px and the lookup keeps its own form`, async ({ page }) => {
+	test(`the row actions of a managed domain share one line at ${width}px and Check DNS posts its own domain`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
 		await page.goto("/ui/domains");
-		await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DNS check", exact: true }).click();
-		const panel = page.getByRole("tabpanel", { name: "DNS check", exact: true });
-		const check = panel.getByRole("button", { name: "Check", exact: true });
-		const lookup = panel.getByRole("button", { name: "Look up", exact: true });
+		const row = page.getByRole("table", { name: "Managed domains" }).getByRole("row").filter({ has: page.getByRole("button", { name: /^Remove domain / }) }).filter({ has: page.getByRole("button", { name: /^Check DNS records / }) }).first();
+		const remove = row.getByRole("button", { name: /^Remove domain / });
+		const check = row.getByRole("button", { name: /^Check DNS records \(SPF and DKIM\) of / });
+		await expect(remove).toBeVisible();
 		await expect(check).toBeVisible();
-		await expect(lookup).toBeVisible();
-		const [a, b] = [await check.boundingBox(), await lookup.boundingBox()];
+		const [a, b] = [await remove.boundingBox(), await check.boundingBox()];
 		expect(Math.abs(a.y - b.y)).toBeLessThan(2);
 		expect(b.x).toBeGreaterThan(a.x + a.width - 1);
-		expect(b.x + b.width).toBeLessThanOrEqual(width);
-		// The lookup posts through its own form, not through the check form it sits next to.
-		expect(await lookup.evaluate((button) => button.form?.matches("[data-dns-lookup]"))).toBe(true);
-		expect(await check.evaluate((button) => button.form?.id)).toBe("dns-check");
+		const name = await row.getByRole("rowheader").innerText();
+		expect(await check.evaluate((button) => new FormData(button.form).get("domain"))).toBe(name.split("\n")[0].trim());
+		expect(await check.evaluate((button) => button.form?.getAttribute("hx-post"))).toBe("/ui/domains/dns-refresh");
 	});
 }
 test("tables are exposed with a name and column headers, and status words stay readable text", async ({ page }) => {

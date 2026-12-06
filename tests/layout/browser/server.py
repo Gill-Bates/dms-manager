@@ -268,6 +268,11 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 prototype.services.views.forget_queue_reading()
                 prototype.services.drift.refresh_snapshot()
                 self._answer(HTTPStatus.OK, {"sources": mode})
+            elif url.path == "/external/services" and query.get("checked") in {"fresh", "stale"}:
+                # One fixed measurement time; otherwise the simulation stamps every read and announces a change every round.
+                age = STALE_AFTER if query["checked"] == "stale" else timedelta(0)
+                adapter.state.service_checked_at = datetime.now(UTC) - age
+                self._answer(HTTPStatus.OK, {"services": query["checked"]})
             elif url.path == "/external/inventory" and query.get("mode") in {"readable", "unreadable"}:
                 vars(adapter).pop("run_operation", None)
                 if query["mode"] == "unreadable":

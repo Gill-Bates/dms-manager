@@ -456,16 +456,33 @@ for (const [width, columns] of [[1280, 2], [375, 1]]) {
 }
 
 // DMS-TABLE-004: a data table column wraps between words, never inside a word, at a normal desktop width.
-test("the services table breaks no word and keeps the Default cell on one line at 1280 px", async ({ page }) => {
+test("the services table breaks no word and keeps the Default line of an opened row on one line at 1280 px", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: HEIGHT });
 	await page.goto("/ui/system/services");
 	const table = page.locator("main .ui-table");
 	await expect(table.locator("tbody tr").first()).toBeVisible();
-	await expect(table.locator("thead th")).toHaveText(["Service", "Description", "Default", "Written", "Running", "Access"]);
+	await expect(table.locator("thead th")).toHaveText(["Service", "Running", "Last check", "Details"]);
+	const summaries = table.locator("tbody details > summary");
+	const count = await summaries.count();
+	expect(count).toBeGreaterThan(0);
+	for (let index = 0; index < count; index += 1) await summaries.nth(index).click();
+	await expect(table.locator("tbody details[open]")).toHaveCount(count);
 	const measured = await table.evaluate((element) => {
-		const cells = [...element.querySelectorAll("tbody th, tbody td")];
+		const lineTops = (root) => {
+			const tops = [];
+			const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				for (const match of node.data.matchAll(/\S+/g)) {
+					const range = document.createRange();
+					range.setStart(node, match.index);
+					range.setEnd(node, match.index + match[0].length);
+					tops.push(...[...range.getClientRects()].map((rect) => rect.top));
+				}
+			}
+			return tops;
+		};
 		const brokenWords = [];
-		for (const cell of cells) {
+		for (const cell of element.querySelectorAll("tbody th, tbody td")) {
 			const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
 			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
 				for (const match of node.data.matchAll(/\S+/g)) {
@@ -476,30 +493,19 @@ test("the services table breaks no word and keeps the Default cell on one line a
 				}
 			}
 		}
-		const column = [...element.querySelectorAll("thead th")].findIndex((header) => header.textContent.trim() === "Default");
-		const defaults = [...element.querySelectorAll("tbody tr")].map((row) => {
-			const cell = row.children[column];
-			const tops = [];
-			const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-				for (const match of node.data.matchAll(/\S+/g)) {
-					const range = document.createRange();
-					range.setStart(node, match.index);
-					range.setEnd(node, match.index + match[0].length);
-					tops.push(...[...range.getClientRects()].map((rect) => rect.top));
-				}
-			}
-			const singleLine = tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 1;
-			return { fits: cell.scrollWidth <= cell.clientWidth + 1, singleLine };
-		});
+		const defaults = [...element.querySelectorAll("tbody details li")]
+			.filter((item) => item.querySelector("strong")?.textContent.trim() === "Default:")
+			.map((item) => {
+				const tops = lineTops(item);
+				return { fits: item.scrollWidth <= item.clientWidth + 1, singleLine: tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 1 };
+			});
 		return { brokenWords, defaults, scrolls: element.parentElement.scrollWidth > element.parentElement.clientWidth + 1 };
 	});
 	expect(measured.brokenWords).toEqual([]);
 	expect(measured.defaults.length).toBeGreaterThan(0);
-	for (const cell of measured.defaults) expect(cell).toEqual({ fits: true, singleLine: true });
+	for (const line of measured.defaults) expect(line).toEqual({ fits: true, singleLine: true });
 	expect(measured.scrolls).toBe(false);
 });
-
 test("the services table scrolls inside its container at 375 px instead of widening the page", async ({ page }) => {
 	await page.setViewportSize({ width: 375, height: HEIGHT });
 	await page.goto("/ui/system/services");
