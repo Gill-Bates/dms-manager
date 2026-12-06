@@ -56,6 +56,7 @@ from app.services.backup_actions import BackupActions
 from app.services.compatibility import CompatibilityService
 from app.services.dashboard import DashboardDependencies, DashboardService
 from app.services.dashboard_layout import DashboardLayoutService
+from app.services.data_retention import DataRetentionService
 from app.services.deployment_probe import SMTP_PORT, ProbeEndpoints, SocketDeploymentProbe
 from app.services.diagnostics import DiagnosticsDependencies, DiagnosticsService
 from app.services.dms_views import DmsViewService
@@ -135,6 +136,7 @@ class Services:
     notifications: ChangeNotifications
     snapshot: ActualSnapshotStore
     log_tail: LogTailService
+    data_retention: DataRetentionService
     bootstrap_password_file: Path | None = None
     quota_usage: QuotaUsageSource | None = None
     onboarding: OnboardingService | None = None
@@ -149,6 +151,7 @@ class Services:
         import_metric_samples(self.database, store)
         self.metric_store = store
         self.sampler.attach_store(store)
+        self.data_retention.attach_store(store)
         self.timeseries.attach_store(store)
         self.dashboard.use_metric_store(store)
 
@@ -381,6 +384,7 @@ def build_services(
         notifications=notifications,
         snapshot=snapshot,
         log_tail=LogTailService(dms, views, options.clock),
+        data_retention=DataRetentionService(database, auth, audit_log, options.clock),
         bootstrap_password_file=bootstrap_password_file,
     )
 

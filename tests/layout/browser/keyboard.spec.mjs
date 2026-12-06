@@ -13,46 +13,111 @@ import { resetTheme, setTheme } from "./support.mjs";
 const MIN_INDICATOR_PX = 2;
 const MIN_INDICATOR_CONTRAST = 3;
 const COVER_WAIT_MS = 1500;
-const STOPS = 60;
-const MIN_STOPS = 10;
-
+// The walk is bounded by the stops the page offers plus this margin; reaching the bound without a closed cycle is an error.
+const STEP_MARGIN = 20;
 test.use({ viewport: { width: 1280, height: 900 } });
 test.afterEach(async ({ page }) => {
 	await resetTheme(page);
 });
-
+// Marks the stops the page should offer and returns their number; a radio group counts once.
+function collectExpectedStops() {
+	const selector = "a[href], area[href], button, input:not([type=hidden]), select, textarea, summary, iframe, [tabindex], [contenteditable]:not([contenteditable=false])";
+	const groups = new Set();
+	const expected = [...document.querySelectorAll(selector)].filter((element) => {
+		if (element.disabled || element.tabIndex < 0 || element.closest("[inert]") || !element.checkVisibility({ visibilityProperty: true })) return false;
+		if (element.localName === "summary" && element.parentElement?.querySelector(":scope > summary") !== element) return false;
+		if (element.type === "radio" && element.name) {
+			const members = [...element.form?.elements ?? document.querySelectorAll("input[type=radio]")].filter((member) => member.type === "radio" && member.name === element.name);
+			const owner = members.find((member) => member.checked) ?? members[0];
+			if (owner !== element || groups.has(element.name)) return false;
+			groups.add(element.name);
+		}
+		return true;
+	});
+	window.__dmsTab = { seen: [], expected };
+	return expected.length;
+}
+function visitFocus() {
+	const active = document.activeElement;
+	const { seen } = window.__dmsTab;
+	if (active === document.body || active === document.documentElement) return { kind: "body", count: seen.length };
+	const index = seen.indexOf(active);
+	if (index >= 0) return { kind: "repeat", index, count: seen.length };
+	seen.push(active);
+	return { kind: "new", count: seen.length };
+}
+function describeMissed() {
+	const { seen, expected } = window.__dmsTab;
+	return expected.filter((element) => !seen.includes(element)).map((element) => `${element.localName} ${(element.getAttribute("aria-label") || element.textContent || element.id).trim().slice(0, 40)}`);
+}
+/** Tabs through the page until the focus returns to the first stop and judges every stop; an unclosed walk or a missed stop is an issue. */
+async function walkTabOrder(page) {
+	const expected = await page.evaluate(collectExpectedStops);
+	const maxSteps = expected + STEP_MARGIN;
+	const issues = [];
+	let closed = false;
+	let previous = "";
+	for (let step = 0; step < maxSteps && !closed; step += 1) {
+		await page.keyboard.press("Tab");
+		let visit = await page.evaluate(visitFocus);
+		if (visit.kind === "body") {
+			// The end of a document hands the focus to the browser; the next Tab must wrap to the first stop.
+			await page.keyboard.press("Tab");
+			visit = await page.evaluate(visitFocus);
+			if (visit.kind === "repeat" && visit.index === 0) closed = true;
+			else issues.push(`focus left the page after stop ${step} (${previous}) and the next Tab did not return to the first stop`);
+			break;
+		}
+		if (visit.kind === "repeat") {
+			if (visit.index === 0) closed = true;
+			else issues.push(`stop ${step}: focus came back to stop ${visit.index} before the first stop`);
+			break;
+		}
+		// A scroll into view may still be running; only a persistent cover counts.
+		await expect.poll(async () => (await page.evaluate(measureFocus)).covered, { timeout: COVER_WAIT_MS }).toBe(false).catch(() => {});
+		const focus = await page.evaluate(measureFocus);
+		const name = `stop ${step}: ${focus.tag} ${focus.label}`;
+		previous = name;
+		if (!focus.rendered) issues.push(`${name}: not rendered`);
+		else if (!focus.best) issues.push(`${name}: no visible indicator (outline or box-shadow ring)`);
+		else {
+			if (focus.best.width < MIN_INDICATOR_PX) issues.push(`${name}: indicator ${focus.best.width}px thick`);
+			if (!(focus.best.ratio >= MIN_INDICATOR_CONTRAST)) issues.push(`${name}: indicator contrast ${focus.best.ratio?.toFixed(2)}:1`);
+		}
+		if (focus.covered) issues.push(`${name}: covered by ${focus.coveredBy}`);
+	}
+	if (!closed && !issues.some((issue) => issue.startsWith("focus "))) issues.push(`the Tab walk did not close within ${maxSteps} steps (${expected} stops expected)`);
+	if (closed) for (const missed of await page.evaluate(describeMissed)) issues.push(`never reached by Tab: ${missed}`);
+	return { issues, expected };
+}
 for (const theme of ["light", "dark"]) {
 	for (const href of ["/ui/dashboard", "/ui/mailboxes", "/ui/changes"]) {
 		test(`every keyboard stop of ${href} shows a perceivable, uncovered focus indicator in the ${theme} theme`, async ({ page }) => {
 			await page.goto(href);
 			await setTheme(page, theme);
 			await page.goto(href);
-			const seen = new Set();
-			const issues = [];
-			for (let stop = 0; stop < STOPS; stop += 1) {
-				await page.keyboard.press("Tab");
-				if (await page.evaluate(() => document.activeElement === document.body)) {
-					break;
-				}
-				// A scroll into view may still be running; only a persistent cover counts.
-				await expect.poll(async () => (await page.evaluate(measureFocus)).covered, { timeout: COVER_WAIT_MS }).toBe(false).catch(() => {});
-				const focus = await page.evaluate(measureFocus);
-				const name = `stop ${stop}: ${focus.tag} ${focus.label}`;
-				if (!focus.rendered) issues.push(`${name}: not rendered`);
-				else if (!focus.best) issues.push(`${name}: no visible indicator (outline or box-shadow ring)`);
-				else {
-					if (focus.best.width < MIN_INDICATOR_PX) issues.push(`${name}: indicator ${focus.best.width}px thick`);
-					if (!(focus.best.ratio >= MIN_INDICATOR_CONTRAST)) issues.push(`${name}: indicator contrast ${focus.best.ratio?.toFixed(2)}:1`);
-				}
-				if (focus.covered) issues.push(`${name}: covered by ${focus.coveredBy}`);
-				seen.add(`${focus.tag}:${focus.label}`);
-			}
+			const { issues, expected } = await walkTabOrder(page);
 			expect(issues).toEqual([]);
-			expect(seen.size).toBeGreaterThan(MIN_STOPS);
+			expect(expected).toBeGreaterThan(0);
 		});
 	}
 }
-
+const MANY_BUTTONS = 70;
+const DEFECTIVE_STOP = 65;
+const buttons = (extra) => Array.from({ length: MANY_BUTTONS }, (_, index) => `<button id="b${index}" ${extra(index)}>Button ${index}</button>`).join("");
+test("the Tab walk judges stops beyond the sixtieth", async ({ page }) => {
+	await page.setContent(`<style>button:focus{outline:3px solid #000}#b${DEFECTIVE_STOP}:focus{outline:none;box-shadow:none}</style>${buttons(() => "")}`);
+	const { issues } = await walkTabOrder(page);
+	expect(issues).toHaveLength(1);
+	expect(issues[0]).toContain(`stop ${DEFECTIVE_STOP}: button Button ${DEFECTIVE_STOP}: no visible indicator`);
+});
+test("the Tab walk reports a focus loss before the cycle is closed", async ({ page }) => {
+	await page.setContent(`<style>button:focus{outline:3px solid #000}</style>${buttons((index) => (index === 30 ? 'onfocus="this.blur()"' : ""))}`);
+	const { issues } = await walkTabOrder(page);
+	// Engines resume after the lost focus differently: a walk that does not return to the first stop, or one that skips the remaining stops.
+	expect(issues.length).toBeGreaterThan(0);
+	expect(issues.every((issue) => /^(focus left the page after stop|never reached by Tab: )/.test(issue))).toBe(true);
+});
 test("the tab order starts with the skip link and then the navigation", async ({ page }) => {
 	await page.goto("/ui/domains");
 	await page.keyboard.press("Tab");

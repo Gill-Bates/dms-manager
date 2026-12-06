@@ -3,6 +3,7 @@
   {{ ui.notice(notice) }}
   {% call ui.page_heading("Administration", "Users, roles, API keys, security and system settings.") %}{% endcall %}
   {% set admin_tabs = [("admin-users", "Users", "people"), ("admin-access", "Access", "admin_panel_settings"), ("admin-security", "Security", "lock")] %}
+  {% if access.settings %}{% set admin_tabs = admin_tabs + [("admin-data", "Data", "storage")] %}{% endif %}
   {% if access.audit %}{% set admin_tabs = admin_tabs + [("admin-activity", "Activity", "history")] %}{% endif %}
   {% set user_tabs = [("admin-user-list", "User list", "people")] %}
   {% if access.users %}{% set user_tabs = user_tabs + [("admin-user-create", "Create user", "person_add"), ("admin-user-role", "Change role", "manage_accounts")] %}{% endif %}
@@ -116,6 +117,58 @@
     {% endif %}
   </section>
   {% endcall %}
+  {% if access.settings %}
+  {% call ui.tab_panel("admin-data") %}
+  {% if data_problem %}
+  <section class="panel" aria-labelledby="data-title">
+    <h2 id="data-title">Data retention and reset</h2>
+    {{ ui.unsupported("Stored data", data_problem.reason, data_problem.state) }}
+  </section>
+  {% else %}
+  <section class="panel" aria-labelledby="data-metrics-title">
+    <h2 id="data-metrics-title">Dashboard metrics</h2>
+    <p>Stored: {{ (data.metrics_size or "unknown")|e }}{% if data.metrics_files is not none %} in {{ data.metrics_files|e }} files{% endif %}. Kept for {{ data.metrics_days|e }} days.</p>
+    {% call ui.hx_form("/ui/administration/data/retention", "Dashboard metrics retention", "data-metrics-retention") %}
+      <input type="hidden" name="target" value="dashboard_metrics">
+      {{ ui.select_field("Retention", "days", data.metric_steps, value=data.metrics_days|string, id_prefix="data-metrics", hint="Shorter than 30 days is not offered: the dashboard reads a 30 day range.") }}
+      <div class="button-row">{{ ui.button("Apply retention", kind="primary", type="submit") }}</div>
+    {% endcall %}
+    <div class="button-row">{{ ui.dialog_open("data-reset-dialog", "Reset dashboard metrics", kind="danger", data_fill_target="dashboard_metrics", data_fill_label="dashboard metrics") }}</div>
+  </section>
+  <section class="panel" aria-labelledby="data-geoip-title">
+    <h2 id="data-geoip-title">IP geolocation databases</h2>
+    {% if data.geoip_known %}
+    <p>City database: {{ (data.geoip.get("city") or "not downloaded")|e }}. ASN database: {{ (data.geoip.get("asn") or "not downloaded")|e }}.</p>
+    {% else %}
+    <p>The size of the databases is unknown.</p>
+    {% endif %}
+    <p class="text-muted">The databases are refreshed automatically. A reset deletes both files and downloads them again.</p>
+    <div class="button-row">{{ ui.dialog_open("data-reset-dialog", "Reset geolocation databases", kind="danger", data_fill_target="ip_geolocation", data_fill_label="IP geolocation databases") }}</div>
+  </section>
+  <section class="panel" aria-labelledby="data-attempts-title">
+    <h2 id="data-attempts-title">Login attempts</h2>
+    <p>Stored: {{ (data.attempts if data.attempts is not none else "unknown")|e }} attempts. Kept for {{ data.attempt_days|e }} days.</p>
+    {% call ui.hx_form("/ui/administration/data/retention", "Login attempts retention", "data-attempts-retention") %}
+      <input type="hidden" name="target" value="login_attempts">
+      {{ ui.select_field("Retention", "days", data.steps, value=data.attempt_days|string, id_prefix="data-attempts") }}
+      <div class="button-row">{{ ui.button("Apply retention", kind="primary", type="submit") }}</div>
+    {% endcall %}
+    <div class="button-row">{{ ui.dialog_open("data-reset-dialog", "Reset login attempts", kind="danger", data_fill_target="login_attempts", data_fill_label="login attempts") }}</div>
+  </section>
+  {% call ui.dialog("data-reset-dialog", "Reset stored data", intent="confirm", size="compact") %}
+    <form hx-post="/ui/administration/data/reset" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']">
+      <div class="ui-modal-body">
+        <input type="hidden" name="target">
+        <input type="hidden" name="confirm" value="yes">
+        <p>All stored <strong data-fill-text="label"></strong> are deleted. The audit log and all other data stay as they are.</p>
+        {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="data-reset", autocomplete="current-password") }}
+      </div>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Reset", kind="danger", type="submit") }}</footer>
+    </form>
+  {% endcall %}
+  {% endif %}
+  {% endcall %}
+  {% endif %}
   {% if access.audit %}
   {% call ui.tab_panel("admin-activity") %}
   <section class="panel" aria-labelledby="audit-title">

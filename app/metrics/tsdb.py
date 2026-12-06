@@ -304,6 +304,19 @@ class MetricStore:
             shutil.rmtree(prev, ignore_errors=True)
         return len(names)
 
+    def clear(self) -> int:
+        """Delete every series file and keep the takeover marker, so a reset is not re-imported; returns the count."""
+        removed = 0
+        with self.exclusive():
+            self._settle_replace()
+            self._settle_reclaim()
+            for path in self._series_files():
+                if path.name != IMPORTED_MARKER:
+                    path.unlink(missing_ok=True)
+                    removed += 1
+            self._fsync_path(self._dir)
+        return removed
+
     def _sync_file(self, marker: Path) -> None:
         """Create ``marker`` and make it and its directory entry durable."""
         with marker.open("a") as handle:

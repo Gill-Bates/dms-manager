@@ -16,6 +16,8 @@ from collections.abc import Iterable
 from gillbates_geoip import GeoIPConfig, GeoIPDatabases, LogSink
 
 MAX_LOOKUP_IPS = 100
+# The file names the library keeps below its directory; the default configuration pins no path.
+DATABASE_FILES = ("GeoLite2-City.mmdb", "GeoLite2-ASN.mmdb")
 MAX_IP_LITERAL_LENGTH = 64
 _LOGGER = logging.getLogger(__name__)
 _CACHE_MISS_PREFIXES = ("City DB not found at ", "ASN DB not found at ")
@@ -96,6 +98,35 @@ class IpEnrichment:
         with self._lock:
             if self._updater is None and not self._closed:
                 self._updater = self._databases.start_auto_update(initial_delay=0)
+
+    def status(self) -> dict[str, dict[str, int] | None]:
+        """Size in bytes and modification time (epoch seconds) of the City and ASN files; None while one is absent."""
+        found: dict[str, dict[str, int] | None] = {}
+        for kind in ("city", "asn"):
+            stamp = self._databases.signature(kind)
+            found[kind] = None if stamp is None else {"modified": stamp[0] // 1_000_000_000, "bytes": stamp[2]}
+        return found
+
+    def reset(self) -> int:
+        """Delete both database files and download them again in the background; returns how many files went."""
+        with self._lock:
+            if self._closed:
+                return 0
+            updater, self._updater = self._updater, None
+        if updater is not None:
+            updater.stop()
+        removed = 0
+        directory = self._databases.config.resolved_directory()
+        for name in DATABASE_FILES:
+            try:
+                (directory / name).unlink()
+            except FileNotFoundError:
+                continue
+            removed += 1
+        self._databases.close()
+        self._databases.clear_caches()
+        self.start()
+        return removed
 
     def _ready(self) -> bool:
         return self._databases.signature("city") is not None and self._databases.signature("asn") is not None

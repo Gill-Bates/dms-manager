@@ -24,6 +24,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from . import __version__
 from .api import csp_report, events, health
 from .api import v1 as api_v1
+from .client_address import PeerRecorderMiddleware
 from .container import DATABASE_ENV, Services, build_services_from_environment, check_database_setting
 from .middleware.body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
 from .middleware.csrf import CsrfMiddleware
@@ -70,6 +71,8 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
     app.state.services = services
     app.state.owns_services = owned
     app.state.ip_enrichment = IpEnrichment()
+    if services is not None:
+        services.data_retention.attach_geoip(app.state.ip_enrichment)
     app.state.event_bus = events.EventBus()
     if services is not None:
         bus = app.state.event_bus
@@ -172,6 +175,7 @@ def _add_middleware(app: FastAPI, env: Mapping[str, str], session_key: bytes) ->
         raise StartupError(str(error)) from error
     app.add_middleware(SecurityHeadersMiddleware, report_uri=CSP_REPORT_PATH)
     app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=_trusted_proxies(env))
+    app.add_middleware(PeerRecorderMiddleware)
 
 
 def _trusted_proxies(env: Mapping[str, str]) -> list[str]:

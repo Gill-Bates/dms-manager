@@ -453,13 +453,124 @@ def test_the_window_slides() -> None:
     assert limiter.check("a", "api") == pytest.approx(4)
 
 
-def test_the_tracked_clients_stay_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_full_client_table_refuses_new_clients_and_keeps_live_counters(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rate_limit, "MAX_TRACKED_KEYS", TRACK_LIMIT)
     ticker = Ticker()
-    limiter = SlidingWindowLimiter({"api": RateRule(5, 60)}, ticker)
-    for index in range(500):
+    limiter = SlidingWindowLimiter({"api": RateRule(2, 60)}, ticker)
+    assert limiter.check("active", "api") is None
+    assert limiter.check("active", "api") is None
+    for index in range(TRACK_LIMIT - 1):
         limiter.check(f"client-{index}", "api")
-    assert limiter.tracked_keys() <= TRACK_LIMIT + TRACK_LIMIT // 10 + 1
+    for index in range(500):
+        with pytest.raises(rate_limit.CapacityExhaustedError) as full:
+            limiter.check(f"flood-{index}", "api")
+        assert 1 <= full.value.retry_after <= rate_limit.MAX_RETRY_AFTER_SECONDS
+    assert limiter.tracked_keys() == TRACK_LIMIT
+    assert limiter.check("active", "api") == pytest.approx(60)  # the counter survived and still refuses
+    ticker.now += 61
+    assert limiter.check("flood-0", "api") is None  # expired counters are swept, then a new client fits
+
+
+def test_the_sweep_of_a_full_table_runs_at_most_once_per_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rate_limit, "MAX_TRACKED_KEYS", TRACK_LIMIT)
+    ticker = Ticker()
+    limiter = SlidingWindowLimiter({"api": RateRule(2, 0.5)}, ticker)
+    for index in range(TRACK_LIMIT):
+        limiter.check(f"client-{index}", "api")
+    ticker.now += 0.6  # all expired, but the table was never swept: the first full-table check sweeps
+    assert limiter.check("new-1", "api") is None
+    for index in range(TRACK_LIMIT - 1):
+        assert limiter.check(f"again-{index}", "api") is None
+    ticker.now += 0.6  # expired again, yet less than a second since the sweep
+    with pytest.raises(rate_limit.CapacityExhaustedError):
+        limiter.check("new-2", "api")
+    ticker.now += 0.5
+    assert limiter.check("new-2", "api") is None
+
+
+def test_a_full_client_table_answers_429_with_a_capped_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rate_limit, "MAX_TRACKED_KEYS", TRACK_LIMIT)
+    app = build({"DMS_MANAGER_RATE_LIMIT_LOGIN": "2/3600"})
+    with TestClient(app, client=("198.51.100.1", 1000)) as active:
+        assert active.post("/login").status_code == HTTPStatus.OK
+        for index in range(TRACK_LIMIT):
+            with TestClient(app, client=(f"203.0.113.{index}", 1000)) as other:
+                other.get("/health")
+        flooded = active.get("/page")  # a new (client, group) pair while the table is full
+        assert flooded.status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert 1 <= int(flooded.headers["retry-after"]) <= int(rate_limit.MAX_RETRY_AFTER_SECONDS)
+        assert active.post("/login").status_code == HTTPStatus.OK  # the live login counter was not reset
+        assert active.post("/login").status_code == HTTPStatus.TOO_MANY_REQUESTS  # and still refuses over budget
+
+
+def test_an_internal_limiter_error_answers_429_and_is_logged_once_per_minute(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(self: SlidingWindowLimiter, client: str, group: str) -> float | None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(SlidingWindowLimiter, "check", broken)
+    ticker = Ticker()
+    middleware = rate_limit.RateLimitMiddleware(object(), clock=ticker)  # type: ignore[arg-type]
+    with caplog.at_level(logging.ERROR, logger=rate_limit.__name__):
+        assert middleware._wait_for("198.51.100.1", "api") is not None
+        assert middleware._wait_for("198.51.100.1", "api") is not None
+        ticker.now += 30
+        assert middleware._wait_for("198.51.100.1", "api") is not None
+        assert len(caplog.records) == 1
+        ticker.now += 31
+        assert middleware._wait_for("198.51.100.1", "api") is not None
+        assert len(caplog.records) == 2
+    app = build()
+    with TestClient(app) as client:
+        assert client.get("/page").status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+
+def test_two_addresses_of_one_ipv6_prefix_share_a_budget() -> None:
+    app = build({"DMS_MANAGER_RATE_LIMIT_API": "1/60"})
+    with (
+        TestClient(app, client=("2001:db8:1:2::1", 1000)) as first,
+        TestClient(app, client=("2001:db8:1:2:ffff::9", 1000)) as same_prefix,
+        TestClient(app, client=("2001:db8:1:3::1", 1000)) as other_prefix,
+    ):
+        assert first.post("/api/v1/echo").status_code == HTTPStatus.OK
+        assert same_prefix.post("/api/v1/echo").status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert other_prefix.post("/api/v1/echo").status_code == HTTPStatus.OK
+
+
+def test_an_ipv4_mapped_address_shares_the_budget_of_its_ipv4_form() -> None:
+    app = build({"DMS_MANAGER_RATE_LIMIT_API": "1/60"})
+    with TestClient(app, client=("::ffff:192.0.2.1", 1000)) as mapped, TestClient(app, client=("192.0.2.1", 1000)) as plain:
+        assert mapped.post("/api/v1/echo").status_code == HTTPStatus.OK
+        assert plain.post("/api/v1/echo").status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+
+@pytest.mark.parametrize("header", ["X-Forwarded-For", "Forwarded"])
+def test_an_untrusted_private_peer_with_proxy_headers_is_warned_about_once(
+    caplog: pytest.LogCaptureFixture, header: str
+) -> None:
+    value = "203.0.113.7" if header == "X-Forwarded-For" else "for=203.0.113.7"
+    with caplog.at_level(logging.WARNING, logger=rate_limit.__name__):
+        with TestClient(build(), client=("172.18.0.1", 50000)) as client:
+            client.get("/page")  # no header: no warning
+            assert not caplog.records
+            for _ in range(3):
+                client.get("/page", headers={header: value})
+            # the header is never trusted: the budget stays that of the peer
+            assert client.get("/connection", headers={header: value}).json()["client"] == "172.18.0.1"
+    warnings = [record for record in caplog.records if TRUSTED_PROXIES_ENV in record.getMessage()]
+    assert len(warnings) == 1
+    assert "172.18.0.1" in warnings[0].getMessage()
+
+
+def test_a_trusted_proxy_or_a_public_peer_triggers_no_proxy_warning(caplog: pytest.LogCaptureFixture) -> None:
+    headers = {"X-Forwarded-For": "10.1.2.3"}
+    with caplog.at_level(logging.WARNING, logger=rate_limit.__name__):
+        with TestClient(build({TRUSTED_PROXIES_ENV: "172.18.0.1"}), client=("172.18.0.1", 50000)) as proxied:
+            proxied.get("/page", headers=headers)
+        with TestClient(build(), client=("203.0.113.9", 50000)) as public:
+            public.get("/page", headers=headers)
+    assert not caplog.records
 
 
 @pytest.mark.parametrize(

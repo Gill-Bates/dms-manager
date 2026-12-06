@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from app.services.ip_enrichment import IpEnrichment
+from app.services.ip_enrichment import DATABASE_FILES, IpEnrichment
 
 
 class _UpdaterStartError(RuntimeError):
@@ -41,6 +43,9 @@ class _Databases:
 
     def close(self) -> None:
         self.closed = True
+
+    def clear_caches(self) -> None:
+        self.cleared = True
 
 
 def _service(databases: _Databases) -> IpEnrichment:
@@ -77,3 +82,18 @@ def test_public_lookup_is_pending_until_both_databases_exist() -> None:
     assert service.lookup_many(["8.8.8.8"])["8.8.8.8"]["pending"] is True
     databases.files = {"city", "asn"}
     assert service.lookup_many(["8.8.8.8"])["8.8.8.8"]["pending"] is False
+
+
+def test_reset_deletes_both_files_and_downloads_them_again(tmp_path: Path) -> None:
+    databases = _Databases(start_fails=False)
+    databases.config = SimpleNamespace(resolved_directory=lambda: tmp_path)
+    for name in DATABASE_FILES:
+        (tmp_path / name).write_bytes(b"x")
+    service = _service(databases)
+    service._updater = _Updater()
+    assert service.reset() == len(DATABASE_FILES)
+    assert not any((tmp_path / name).exists() for name in DATABASE_FILES)
+    assert databases.closed
+    assert databases.cleared
+    assert service._updater is not None
+    assert service.reset() == 0

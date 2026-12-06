@@ -173,7 +173,8 @@ test.describe("modal scroll lock", () => {
 
 test.describe("modal scroll lock under emulated touch", () => {
 	test.use({ viewport: { width: 390, height: 600 }, hasTouch: true, isMobile: true });
-	// The touch gesture comes from the Chromium DevTools protocol; this is emulated touch, not proof for real iOS Safari, which needs a device.
+	// Emulated touch through the Chromium DevTools protocol, not real iOS Safari (which needs a device). Chromium also chains a swipe over a modal away from the page,
+	// so this pins the observable result rather than the CSS lock alone.
 	test("DMS-SCROLL-004, -007: an emulated touch swipe does not move the page behind a dialog (Chromium only, not real iOS Safari)", async ({ page, browserName }) => {
 		test.skip(browserName !== "chromium", "Touch swipes are emulated through the Chromium DevTools protocol only; real iOS Safari stays unmeasured");
 		const { owner, before } = await scrolledDomainsPage(page, ".app-shell");
@@ -201,7 +202,6 @@ test.describe("modal scroll lock under emulated touch", () => {
 		}));
 		await page.locator("#domain-add-open").evaluate((element) => element.click());
 		await expect(page.locator("#domain-add-dialog")).toBeVisible();
-		await page.evaluate(() => { document.querySelector(".app-shell").style.setProperty("overflow", "auto", "important"); });
 		await swipe();
 		expect(await owner.evaluate((element) => element.scrollTop)).toBe(rest);
 	});

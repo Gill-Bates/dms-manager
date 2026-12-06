@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -46,6 +47,16 @@ def _item(record: str, status: CheckStatus) -> DnsCheckItem:
 def test_only_a_found_record_maps_to_ok(status: CheckStatus, kind: str) -> None:
     assert display_status(_item("SPF", status)) == kind
     assert display_status(None) == "unknown"
+
+
+def test_the_default_cache_keeps_a_lookup_for_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = DnsStatusCache()
+    cache.store(DnsReport("example.org", (_item("SPF", CheckStatus.CORRECT),)))
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now + 23 * 3600)
+    assert cache.get("example.org") is not None
+    monkeypatch.setattr(time, "monotonic", lambda: now + 25 * 3600)
+    assert cache.get("example.org") is None
 
 
 def test_cache_serves_stored_spf_and_dkim_and_expires() -> None:

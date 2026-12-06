@@ -13,15 +13,19 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   list those that mention the domain or deliver to it. Aliases of other domains that forward to removed
   addresses stay and are listed as well. Apply removes aliases and mailboxes before the domain. A change set that
   removes a domain without all its mailboxes and aliases is still rejected by the preflight check.
-- *DNS check* and *TLS check* test the DNS records and the certificates of a domain. They need the permission
-  `operational_action.execute`.
-- The page shows the DKIM state of each domain.
-- The SPF and DNS check forms are prefilled and never query DNS while the page loads. The domain is the first
-  managed domain (a list offers the others). The SPF builder starts from the cached published SPF record when it
-  parses. The DNS check starts from the mail host of the setup and the cached published SPF and DMARC records.
-  *Look up* fetches the published records; findings (missing, mismatch, `+all`, more than 10 SPF lookups, key differs
-  from the staged key, lookup failed) appear as warnings. A DNS match does not mean that DMS signs mail or that the
+- The domain list shows one row per domain with the columns *Domain*, *DNS*, *DKIM*, *SPF*, *TLS*, *Change* and
+  *Actions*. *DNS* is the MX record, which must name the mail host of the setup. *DKIM* and *SPF* are the published
+  records. *TLS* is the certificate trust assessed during the setup; it is the same for every domain. The
+  states use the common words *Correct*, *Missing* and *Mismatch*. The manager looks the records up in the
+  background and keeps the answer for 24 hours; until the first answer arrives the cell shows *Analyzing*. A lookup
+  that failed or timed out, and a value that was never assessed, show *Unknown*, never *Correct*. The row action
+  *Check DNS* looks up one domain again. Looking up DNS needs the permission `operational_action.execute`; without it
+  the cells show *Unknown* until a lookup was made by someone who has it.
+- Findings of the last lookup (missing, mismatch, `+all`, more than 10 SPF lookups, key differs from the staged key,
+  lookup failed) appear as warnings below the list. A DNS match does not mean that DMS signs mail or that the
   installation is production ready.
+- The SPF builder starts from the cached published SPF record when it parses. The page never queries DNS while it
+  loads.
 - The *DKIM* tab works for one domain at a time. The domain is preselected: the first managed domain, or the one chosen
   in the domain list (shown only when there are several). The manager looks up the key itself at
   `<selector>._domainkey.<domain>`. The selector comes from a staged key, else from the selector DMS reports, else it

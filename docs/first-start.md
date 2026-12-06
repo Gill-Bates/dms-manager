@@ -152,7 +152,7 @@ page cannot read the status, it says so instead of showing an endless spinner. T
     After the setup the manager looks up the MX, SPF, DKIM and DMARC records of the mail domain in the background
     and caches the answer. DNS counts as passed only when all four are correct; a missing or deviating record, and a lookup that is
     pending, failed or timed out, keep it open. Publish the
-    records, then run the DNS check on the Domains page to refresh the result. The reverse DNS (PTR) record is not
+    records, then use *Check DNS* in the row of the domain on the Domains page to refresh the result. The reverse DNS (PTR) record is not
     checked. The Docker healthcheck only says that a process answers.
 
 Later changes are staged and applied on the Changes page, not through the setup page, see [Changes and drift](features/changes-and-drift.md).
@@ -202,7 +202,7 @@ manager keeps `cap_drop: ALL`.
 === "external"
     An externally managed special case: the manager does not install, check or renew the certificate. You place
     `fullchain.pem` and `privkey.pem` in `mailserver/certs` for the host name of the wizard before the mail server
-    starts, and you renew them. The TLS check of the page then judges what DMS presents.
+    starts, and you renew them. The *TLS* column of the Domains page then shows the trust assessed in the setup.
 A publicly trusted certificate needs a domain you control and an ACME client of your choice that writes into
 `mailserver/certs`.
 

@@ -19,6 +19,7 @@ needs no slow hash, the slow PBKDF2 is for passwords.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import secrets
 from collections.abc import Callable
@@ -48,6 +49,7 @@ from app.auth.roles import (
     Role,
     parse_role,
 )
+from app.client_address import client_bucket, is_private_ipv4
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import (
     ApiKeyRepository,
@@ -67,12 +69,14 @@ API_KEY_PREFIX = "dmsk_"
 API_KEY_ACTOR_PREFIX = "apikey:"
 SETTING_ROLE_PERMISSIONS = "auth.role_permissions"
 SETTING_SESSION_MINUTES = "session.lifetime_minutes"
+SETTING_LOGIN_ATTEMPT_DAYS = "retention.login_attempts.days"
 MIN_SESSION_MINUTES = 5
 MAX_SESSION_MINUTES = 24 * 60
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}")
 _RESERVED_NAMES = frozenset({"system", "anonymous"})
 _MAX_LABEL = 100
 _ACCOUNT_KEY_LENGTH = 128
+LOG = logging.getLogger(__name__)
 _INVALID_CREDENTIALS = "name or password is wrong"
 
 
@@ -210,6 +214,7 @@ class AuthService:
             with self._db.transaction():
                 for key in keys:
                     self._attempts.record(key, success=False)
+                self._record_failure(keys, source_ip)
                 self._audit.record(self._event_for_login(user, "failed", source_ip))
             raise AuthError(AuthErrorCode.INVALID_CREDENTIALS, _INVALID_CREDENTIALS)
         token = secrets.token_urlsafe(32)
@@ -229,13 +234,21 @@ class AuthService:
                 self._sessions.create(_digest(token), int(user["id"]), expires_at)
                 if needs_rehash(user["pwd_hash"], self._options.passwords):
                     self._users.update(int(user["id"]), pwd_hash=hash_password(password, self._options.passwords))
-                self._attempts.purge_before(now - 3 * self._options.lockout_window)
+                self._attempts.purge_before(now - self._attempt_horizon())
                 self._sessions.delete_expired()
                 self._audit.record(self._event_for_login(user, "success", source_ip))
         if refusal is not None:
             raise refusal
         principal = self._principal_of(user, source_ip, _digest(token))
         return LoginResult(token, principal, expires_at)
+
+    def _attempt_horizon(self) -> timedelta:
+        """How long login attempts stay: the longer of the lockout look-back and the configured retention."""
+        horizon = 3 * self._options.lockout_window
+        days = self._settings.get(SETTING_LOGIN_ATTEMPT_DAYS)
+        if isinstance(days, int) and not isinstance(days, bool) and days > 0:
+            horizon = max(horizon, timedelta(days=days))
+        return horizon
 
     def _login_refusal(
         self, verified: Record, current: Record | None, keys: tuple[str, ...], source_ip: str | None
@@ -250,6 +263,7 @@ class AuthService:
         if current is None or not current["active"] or current["pwd_hash"] != verified["pwd_hash"]:
             for key in keys:
                 self._attempts.record(key, success=False)
+            self._record_failure(keys, source_ip)
             self._audit.record(self._event_for_login(verified, "failed", source_ip))
             return AuthError(AuthErrorCode.INVALID_CREDENTIALS, _INVALID_CREDENTIALS)
         return None
@@ -267,7 +281,8 @@ class AuthService:
         self._refuse_when_locked(keys, now, source_ip)
         verify_password("", self._dummy)
         with self._db.transaction():
-            self._attempts.record(keys[1], success=False)
+            for key in keys[1:]:
+                self._attempts.record(key, success=False)
             self._audit.record(AuditEvent("anonymous", "login", "rejected: honeypot", None, source_ip))
         raise AuthError(AuthErrorCode.INVALID_CREDENTIALS, _INVALID_CREDENTIALS)
 
@@ -696,6 +711,7 @@ class AuthService:
             if not verified and locked_now is None:
                 for key in keys:
                     self._attempts.record(key, success=False)
+                self._record_failure(keys, principal.source_ip)
         if locked_now is not None:
             message = "too many failed attempts"
             error = AuthError(AuthErrorCode.LOCKED, message, retry_after=locked_now - self._clock())
@@ -841,9 +857,21 @@ class AuthService:
         return self._options.session_lifetime
 
     @staticmethod
-    def _attempt_keys(name: str, source_ip: str | None) -> tuple[str, str]:
-        account = name.strip().casefold()[:_ACCOUNT_KEY_LENGTH]
-        return f"account:{account}", f"ip:{source_ip or 'unknown'}"
+    def _attempt_keys(name: str, source_ip: str | None) -> tuple[str, ...]:
+        """The account key and, unless the source is a private IPv4 address, the bucketed source key.
+
+        A private source is typically a shared NAT or an unlisted reverse proxy, where an IP lock would
+        shut out every other user; only the account is then counted.
+        """
+        account = f"account:{name.strip().casefold()[:_ACCOUNT_KEY_LENGTH]}"
+        if is_private_ipv4(source_ip):
+            return (account,)
+        return account, f"ip:{client_bucket(source_ip)}"
+
+    @staticmethod
+    def _record_failure(keys: tuple[str, ...], source_ip: str | None) -> None:
+        if len(keys) == 1:
+            LOG.info("login failure counted for the account only: source=%s private=true", source_ip)
 
     def _refuse_when_locked(self, keys: tuple[str, ...], now: datetime, source_ip: str | None) -> None:
         locked = self._locked_until(keys, now)

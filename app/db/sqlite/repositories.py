@@ -623,6 +623,12 @@ class LoginAttemptRepository(Repository):
     def purge_before(self, moment: datetime) -> int:
         return self._db.execute("DELETE FROM login_attempts WHERE ts < ?", (_iso(moment),)).rowcount
 
+    def count(self) -> int:
+        return int(self._db.query_one("SELECT COUNT(*) AS n FROM login_attempts")["n"])
+
+    def clear(self) -> int:
+        return self._db.execute("DELETE FROM login_attempts").rowcount
+
 
 class CapabilityRepository(Repository):
     def record(self, version: str, compat_status: str, capabilities: Any) -> int:
@@ -716,3 +722,6 @@ class MetricSampleRepository(Repository):
 
     def purge_before(self, moment: datetime) -> int:
         return self._db.execute("DELETE FROM metric_samples WHERE bucket_ts < ?", (_iso(moment),)).rowcount
+
+    def clear(self) -> int:
+        return self._db.execute("DELETE FROM metric_samples").rowcount
