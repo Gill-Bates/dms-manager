@@ -199,7 +199,6 @@
 			isResuming: () => resuming,
 			dispose() {
 				disposed = true;
-				deps.cancelLoad?.();
 				unsubscribe();
 				unwatch();
 			},
@@ -213,7 +212,6 @@
 		return;
 	}
 	let active = null;
-	let activeLoadController = null;
 
 	// The scroll owner changes with the layout (page content on wide screens, the app shell on phones), so it is resolved on every use.
 	function ownerOf(list) {
@@ -374,21 +372,16 @@
 				live ? live.subscribe(["logs.changed"], onHint, { resync: onResync }) : () => {},
 			load(after, peek) {
 				// Not htmx.ajax: its settle events would consume the focus key that a user request left for the page.
-				activeLoadController?.abort();
+				// A disposed tail lets its last fetch finish; only the request timeout aborts.
 				const controller = new root.AbortController();
-				activeLoadController = controller;
 				const timeout = root.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 				return root.fetch(query(after, peek), { credentials: "same-origin", cache: "no-store", headers: { Accept: "text/html" }, signal: controller.signal })
 					.then((response) => (response.ok ? response.text() : null))
 					.then((text) => (text === null ? null : readBatch(text)))
 					.finally(() => {
 						root.clearTimeout(timeout);
-						if (activeLoadController === controller) {
-							activeLoadController = null;
-						}
 					});
 			},
-			cancelLoad: () => activeLoadController?.abort(),
 			now: () => Date.now(),
 			view,
 		});

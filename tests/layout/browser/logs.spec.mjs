@@ -5,7 +5,7 @@
 
 // Keyboard operation of the Logs view: category links, search and pagination replace the view through HTMX and must
 // keep the keyboard focus on the matching control (or the result summary) and announce the new result.
-import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
+import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, resetTheme, setTheme } from "./support.mjs";
 // The spec changes the simulated log lines; each test starts from the server baseline.
 test.use({ pristine: true });
@@ -353,7 +353,7 @@ test("a failed tail fetch shows Update failed as text and the next success retur
 	expect(problems).toContainEqual(expect.stringMatching(/^http 500: GET \S+\/ui\/logs\/tail\?/));
 	expect(problems.every((problem) => /^http 500: GET \S+\/ui\/logs\/tail\?/.test(problem))).toBe(true);
 });
-test("a lost stream shows Reconnecting, requests nothing meanwhile and catches up without duplicates", async ({ page, request, diagnostics, allow, browserName }) => {
+test("a lost stream shows Reconnecting, requests nothing meanwhile and catches up without duplicates", async ({ page, request, diagnostics }) => {
 	const tails = tailRequests(page);
 	await openLive(page, request, "smtp", 21);
 	await settle(page, request, "smtp", 22);
@@ -361,10 +361,10 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	let attempts = 0;
 	await page.route("**/ui/events", (route) => {
 		attempts += 1;
-		return route.fulfill({ status: 503, body: "unavailable" });
+		return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
 	});
-	const refusedStream = browserName === "firefox" ? allow.console(REFUSED_STREAM_CONSOLE, "/ui/events") : null;
 	// A persisted pagehide closes the stream as a cache entry does; the lines below arrive while no stream is open.
+	// Each reconnect gets an ended stream, which every engine reports as a lost stream without a failed request.
 	await transition(page, "pagehide", true);
 	await seedEvents(request, "smtp", 25);
 	await transition(page, "pageshow", true);
@@ -374,7 +374,6 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	await expect(rows(page)).toHaveCount(22);
 	await page.unroute("**/ui/events");
 	await expect(page.locator(STATE)).toHaveText("Live");
-	refusedStream?.end();
 	await expect(row(page, 24)).toBeVisible();
 	await expect(rows(page)).toHaveCount(25);
 	for (const added of [22, 23, 24]) await expect(row(page, added)).toHaveCount(1);
@@ -382,9 +381,7 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	const eventUrl = new URL("/ui/events", page.url()).href;
 	const abort = problems.find((problem) => problem.startsWith(`request failed: GET ${eventUrl} `));
 	if (abort) expect(abort).toMatch(BROWSER_ABORT);
-	const responses = problems.filter((problem) => /^http 503: GET \S+\/ui\/events$/.test(problem));
-	expect(responses.length).toBeGreaterThanOrEqual(2);
-	expect(problems).toHaveLength(responses.length + Number(Boolean(abort)));
+	expect(problems).toHaveLength(Number(Boolean(abort)));
 });
 
 test("a connected page sends no request of its own while timers run", async ({ page, request }) => {

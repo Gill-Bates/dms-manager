@@ -7,7 +7,7 @@
 // deviations of the mail server and their decisions (Requirements 33.9, 32.13, 49). Each scenario starts from the
 // baseline of the server.
 import AxeBuilder from "@axe-core/playwright";
-import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
+import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
@@ -454,16 +454,13 @@ test("a change staged in one tab reaches the cart and the counter of another tab
 	await expect(page.locator(BADGE)).toHaveText("1");
 	await other.close();
 });
-test("a lost stream is shown, cannot be mistaken for live data and the cart resyncs once after the reconnect", async ({ page, context, allow, browserName }) => {
+test("a lost stream is shown, cannot be mistaken for live data and the cart resyncs once after the reconnect", async ({ page, context }) => {
 	test.setTimeout(SCENARIO_TIMEOUT_MS);
-	// The provoked failure is exactly this refused stream; Firefox itself also logs it as a console error (DMS-EX-004).
-	allow.status(503, "/ui/events");
-	const refusedStream = browserName === "firefox" ? allow.console(REFUSED_STREAM_CONSOLE, "/ui/events") : null;
 	const fragments = [];
 	page.on("request", (request) => {
 		if (new URL(request.url()).pathname === "/ui/changes/cart") fragments.push(request.url());
 	});
-	await page.route("**/ui/events", (route) => route.fulfill({ status: 503, body: "" }));
+	await page.route("**/ui/events", (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body: "" }));
 	await visit(page, "/ui/changes");
 	const status = page.locator("#live-status");
 	await expect(status).toBeVisible();
@@ -478,7 +475,6 @@ test("a lost stream is shown, cannot be mistaken for live data and the cart resy
 	expect(fragments).toEqual([]);
 	await page.unroute("**/ui/events");
 	await expect(status).toHaveAttribute("data-state", "connected");
-	refusedStream?.end();
 	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
 	await expect(page.locator(BADGE)).toHaveText("1");
 	expect(fragments).toHaveLength(1);

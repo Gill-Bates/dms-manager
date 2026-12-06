@@ -790,26 +790,41 @@ def test_cached_dns_findings_are_warnings_and_a_failed_lookup_is_never_green(
     assert "No SPF record found at example.org" in findings
 
 
-def test_an_empty_cache_says_nothing_was_looked_up_and_queries_no_dns(dkim_world: ApiWorld) -> None:
-    page = Browser(dkim_world).get("/ui/domains").text
-    assert "data-dns-not-looked-up" in page
-    assert "data-dns-warnings" not in page
-
-
-def test_the_look_up_button_sits_in_the_check_row_and_posts_through_its_own_form(dkim_world: ApiWorld) -> None:
-    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
-    form = page.split('id="dns-check"', 1)[1].split("</form>", 1)[0]
-    row = form.split('<div class="button-row">', 1)[1]
-    assert row.index(">Check<") < row.index(">Look up<")
-    assert 'form="dns-lookup"' in row
-    lookup = page.split('id="dns-lookup"', 1)[1].split("</form>", 1)[0]
-    assert 'hx-post="/ui/domains/dns-refresh"' in page.split('id="dns-lookup"', 1)[1][:200]
-    assert 'name="domain"' in lookup
-
-
-def test_a_successful_cached_lookup_does_not_claim_that_no_result_is_cached(
+def test_the_domains_list_shows_cached_dns_dkim_spf_and_tls_status_without_the_old_check_tabs(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _cache_with(
+        monkeypatch,
+        mx=(CheckStatus.CORRECT, "10 mail.example.org"),
+        spf=(CheckStatus.MISSING, None),
+        dkim=(CheckStatus.DIVERGENT, PUBLISHED),
+    )
+    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    header = page.split("<thead", 1)[1].split("</thead>", 1)[0]
+    assert [word for word in ("Domain", "DNS", "DKIM", "SPF", "TLS", "Change", "Actions") if f">{word}<" in header] == [
+        "Domain",
+        "DNS",
+        "DKIM",
+        "SPF",
+        "TLS",
+        "Change",
+        "Actions",
+    ]
+    row = page.split("<tbody", 1)[1].split("</tr>", 1)[0]
+    assert all(word in row for word in ("Correct", "Missing", "Mismatch"))
+    assert "domain-dns" not in page
+    assert "domain-tls" not in page
+
+
+def test_an_uncached_lookup_is_analyzing_for_an_operator_and_unknown_for_a_viewer(dkim_world: ApiWorld) -> None:
+    operator_row = Browser(dkim_world).get("/ui/domains").text.split("<tbody", 1)[1].split("</tr>", 1)[0]
+    assert "Analyzing" in operator_row
+    viewer_row = Browser(dkim_world, "viewer").get("/ui/domains").text.split("<tbody", 1)[1].split("</tr>", 1)[0]
+    assert "Analyzing" not in viewer_row
+    assert "Unknown" in viewer_row
+
+
+def test_a_successful_cached_lookup_raises_no_findings(dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     _cache_with(
         monkeypatch,
         spf=(CheckStatus.CORRECT, "v=spf1 mx -all"),
@@ -817,7 +832,6 @@ def test_a_successful_cached_lookup_does_not_claim_that_no_result_is_cached(
         dmarc=(CheckStatus.CORRECT, "v=DMARC1; p=quarantine"),
     )
     page = Browser(dkim_world).get("/ui/domains").text
-    assert "data-dns-not-looked-up" not in page
     assert "data-dns-warnings" not in page
 
 
@@ -832,7 +846,7 @@ def _spf_cache(
 def _spf_panel(browser: Browser, path: str = "/ui/domains") -> str:
     """The SPF tab of the page, unescaped."""
     page = html.unescape(browser.get(path).text)
-    return page.split('id="spf-panel"', 1)[1].split('id="domain-dns-pane"', 1)[0]
+    return page.split('id="spf-panel"', 1)[1]
 
 
 def test_a_published_spf_record_is_found_by_the_server_judged_and_prefills_the_builder_behind_a_disclosure(

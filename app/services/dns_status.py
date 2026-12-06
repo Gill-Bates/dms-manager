@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 # MX, SPF, DKIM and DMARC are checked; PTR is not (the resolver has no reverse lookup).
 READINESS_RECORDS = ("MX", "SPF", "DKIM", "DMARC")
 RETRY_SECONDS = 60.0
+# Domain checks run in the background and stay valid for a day; "Check DNS" refreshes one domain on demand.
+CACHE_TTL_SECONDS = 24 * 60 * 60.0
 
 
 @dataclass(frozen=True)
@@ -65,10 +67,18 @@ def display_status(item: DnsCheckItem | None) -> str:
             return "unknown"
 
 
+def mx_display(item: DnsCheckItem | None, mail_host: str = "") -> str:
+    """Status key of the cached MX lookup; an answer that does not name the mail host is a mismatch."""
+    key = display_status(item)
+    if key == "correct" and mail_host and _mx_text(item, mail_host) is not None:
+        return "mismatch"
+    return key
+
+
 class DnsStatusCache:
     """Bounded cache filled by explicit checks and background refreshes, without blocking page rendering."""
 
-    def __init__(self, *, ttl_seconds: float = 900.0, max_entries: int = 256) -> None:
+    def __init__(self, *, ttl_seconds: float = CACHE_TTL_SECONDS, max_entries: int = 256) -> None:
         self._ttl = ttl_seconds
         self._max = max_entries
         self._entries: OrderedDict[str, DnsDomainStatus] = OrderedDict()

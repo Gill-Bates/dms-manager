@@ -1,28 +1,20 @@
 {% import "components/ui.html" as ui %}
-{% set check_map = {"correct": "ok", "mismatch": "deviating", "missing": "missing", "timeout": "timeout", "unavailable": "unavailable"} %}
-{% macro dns_warning_block(warnings, record=None, domain="", cached=False) %}
-  {% set shown = warnings|selectattr("record", "equalto", record)|list if record else warnings %}
-  {% if shown %}
+{% macro dns_warning_block(warnings) %}
+  {% if warnings %}
   <section aria-labelledby="dns-findings-title" data-dns-warnings>
     <h3 id="dns-findings-title">DNS findings from the last lookup</h3>
-    <ul>{% for item in shown %}<li><strong>{{ item.record|e }}:</strong> {{ item.text|e }}</li>{% endfor %}</ul>
+    <ul>{% for item in warnings %}<li><strong>{{ item.record|e }}:</strong> {{ item.text|e }}</li>{% endfor %}</ul>
   </section>
-  {% elif domain and not cached %}
-  <p class="text-muted" data-dns-not-looked-up>No lookup result is cached for {{ domain|e }} yet. Use <em>Look up</em> to fetch the published records; nothing is queried while this page loads.</p>
   {% endif %}
 {% endmacro %}
-{% macro lookup_form(domain) %}
-  {% if domain %}
-  <form id="dns-lookup" hx-post="/ui/domains/dns-refresh" hx-target="#view-body" hx-swap="outerHTML" data-dns-lookup>
-    <input type="hidden" name="domain" value="{{ domain|e }}">
-  </form>
-  {% endif %}
+{% macro check_cell(row, key) %}
+  {%- if row.lookup_pending -%}{{ ui.pending_slot() }}{%- else -%}{{ ui.status_badge(row[key]) }}{%- endif -%}
 {% endmacro %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {% set domain_tabs = [("domain-overview", "Domains", "language")] %}
-  {% if access.operate %}{% set domain_tabs = domain_tabs + [("domain-dkim", "DKIM", "vpn_key"), ("domain-spf", "SPF", "alternate_email"), ("domain-dns", "DNS check", "dns"), ("domain-tls", "TLS check", "verified_user")] %}{% endif %}
-  {% call ui.page_heading("Domains", "Domains, DKIM status, DNS and TLS checks.", tabs=ui.tabs("domain-tabs", "Domain management", domain_tabs)) %}
+  {% if access.operate %}{% set domain_tabs = domain_tabs + [("domain-dkim", "DKIM", "vpn_key"), ("domain-spf", "SPF", "alternate_email")] %}{% endif %}
+  {% call ui.page_heading("Domains", "Domains with their DNS, DKIM, SPF and TLS status.", tabs=ui.tabs("domain-tabs", "Domain management", domain_tabs)) %}
     {% if access.stage %}{{ ui.dialog_open("domain-add-dialog", "Create domain", kind="primary", id="domain-add-open") }}{% endif %}
   {% endcall %}
   <div class="tab-content ui-tab-content">
@@ -31,12 +23,14 @@
   {% if problem %}
     {{ ui.problem_panel("Domain list", problem) }}
   {% else %}
-  {% call ui.grid(["Domain", "DKIM", "SPF", "Change", "Actions"], "Managed domains", empty=(not rows and not created), empty_message="No domains.") %}
+  {% call ui.grid(["Domain", "DNS", "DKIM", "SPF", "TLS", "Change", "Actions"], "Managed domains", empty=(not rows and not created), empty_message="No domains.") %}
     {% for row in rows %}
     <tr>
       <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} <span class="text-muted">Not yet effective in DMS</span> {{ ui.status_badge("pending") }}{% endif %}</th>
-      <td>Key {% if row.dkim_not_queried %}<span title="The DKIM key of this domain was not read; the list reads a limited number of domains." data-dkim-not-read>{{ ui.status_badge("unknown") }}</span>{% elif row.dkim %}{{ ui.status_badge({"present": "correct", "absent": "missing"}.get(row.dkim, "unknown")) }}{% elif row.dkim_problem == "analyzing" %}{{ ui.pending_slot() }}{% else %}{{ ui.status_badge(row.dkim_problem or "unknown") }}{% endif %}{% if row.selector %} <span class="u-mono">{{ row.selector|e }}</span>{% endif %}{% if not row.not_in_dms %}<br>DNS {{ ui.status_badge(row.dkim_dns) }}{% endif %}</td>
-      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}DNS {{ ui.status_badge(row.spf_dns) }}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
+      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ check_cell(row, "dns") }}{% endif %}</td>
+      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ check_cell(row, "dkim_dns") }}{% if row.selector %} <span class="u-mono text-muted">{{ row.selector|e }}</span>{% endif %}{% if row.dkim_not_queried %} <span class="text-muted" title="The DKIM key of this domain was not read; the list reads a limited number of domains." data-dkim-not-read>Key not read</span>{% endif %}{% endif %}</td>
+      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ check_cell(row, "spf_dns") }}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
+      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ ui.status_badge(row.tls) }}{% endif %}</td>
       <td>{% if row.removal_staged %}Removal {{ ui.status_badge("staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
       <td>
         <div class="button-row">
@@ -54,10 +48,11 @@
     </tr>
     {% endfor %}
     {% for name in created %}
-    <tr><th scope="row">{{ name|e }}</th><td>–</td><td>–</td><td>{{ ui.status_badge("staged") }}</td><td></td></tr>
+    <tr><th scope="row">{{ name|e }}</th><td>–</td><td>–</td><td>–</td><td>–</td><td>{{ ui.status_badge("staged") }}</td><td></td></tr>
     {% endfor %}
   {% endcall %}
   {% endif %}
+  {{ dns_warning_block(dns_warnings) }}
 
   {% if access.stage %}
   {% for row in rows %}{% if row.removal_plan and not row.removal_staged %}
@@ -90,7 +85,6 @@
   {% endcall %}
 
   {% if access.operate %}
-  <datalist id="domain-names">{% for name in domain_names %}<option value="{{ name|e }}">{% endfor %}</datalist>
   {% call ui.tab_panel("domain-dkim") %}
   {% include "web/domains_dkim.html" %}
   {% endcall %}
@@ -99,52 +93,6 @@
   {% include "web/domains_spf.html" %}
   {% endcall %}
 
-  {% call ui.tab_panel("domain-dns") %}
-  <section class="panel" aria-labelledby="dns-title">
-    <h2 id="dns-title">DNS check</h2>
-    <p class="text-muted">Query MX, SPF, DKIM and DMARC through DNS.</p>
-    {% call ui.hx_form("/ui/domains/dns-check", "DNS check", "dns-check") %}
-      {{ ui.field("Domain", "domain", value=prefill.get("domain", ""), required=True, id_prefix="dns", list="domain-names") }}
-      {{ ui.field("Expected MX hosts", "mx_hosts", value=prefill.get("mx_hosts", ""), id_prefix="dns", hint=("Prefilled with the mail host of the setup." if prefill.get("mx_hosts") else "Optional; separate hosts with spaces.")) }}
-      {{ ui.field("Expected SPF record", "spf", value=prefill.get("dns_spf", ""), id_prefix="dns", hint=("Prefilled from the published record; edit it to expect something else." if prefill.get("dns_spf") else None)) }}
-      {{ ui.field("Expected DMARC record", "dmarc", value=prefill.get("dns_dmarc", ""), id_prefix="dns", hint=("Prefilled from the published record; edit it to expect something else." if prefill.get("dns_dmarc") else None)) }}
-      <div class="button-row">
-        {{ ui.button("Check", type="submit") }}
-        {% if prefill.get("domain") %}{{ ui.button("Look up", type="submit", form="dns-lookup") }}{% endif %}
-      </div>
-    {% endcall %}
-    {{ lookup_form(prefill.get("domain")) }}
-    {{ dns_warning_block(dns_warnings, None, prefill.get("domain", ""), cached=dns_checked) }}
-    {% if dns_report %}
-    {% call ui.grid(["Record", "Name", "Status", "Expected", "Actual"], "DNS check results for " ~ dns_report.domain) %}
-      {% for item in dns_report.items %}
-      <tr><th scope="row">{{ item.record|e }}</th><td class="u-mono">{{ item.name|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown')) }}</td><td class="u-mono"><span data-ip-enrichment>{{ (item.expected or "–")|e }}</span></td><td class="u-mono"><span data-ip-enrichment>{{ (item.actual or "–")|e }}</span></td></tr>
-      {% endfor %}
-    {% endcall %}
-    {% endif %}
-  </section>
-  {% endcall %}
-
-  {% call ui.tab_panel("domain-tls") %}
-  <section class="panel" aria-labelledby="tls-title">
-    <h2 id="tls-title">TLS check</h2>
-    {% call ui.hx_form("/ui/domains/tls-check", "TLS check", "tls-check") %}
-      {{ ui.field("Domain", "domain", required=True, id_prefix="tls") }}
-      {{ ui.field("Service", "service", value="smtp", id_prefix="tls") }}
-      {{ ui.field("Host", "host", required=True, id_prefix="tls") }}
-      {{ ui.field("Port", "port", value="465", input_type="number", required=True, id_prefix="tls") }}
-      {{ ui.select_field("Mode", "mode", [("implicit", "Implicit TLS"), ("smtp-starttls", "SMTP STARTTLS"), ("imap-starttls", "IMAP STARTTLS")], id_prefix="tls") }}
-      <div class="button-row">{{ ui.button("Check", type="submit") }}</div>
-    {% endcall %}
-    {% if tls_report %}
-    {% call ui.grid(["Service", "Endpoint", "Status", "Valid until", "Days", "Hostname"], "TLS check results for " ~ tls_report.domain) %}
-      {% for item in tls_report.items %}
-      <tr><th scope="row">{{ item.service|e }}</th><td class="u-mono"><span data-ip-enrichment>{{ item.host|e }}</span>:{{ item.port|e }}</td><td>{{ ui.status_badge(check_map.get(item.status.value, 'unknown')) }}</td><td>{{ item.not_after|local_time }}</td><td>{{ item.days_remaining|local_number }}</td><td>{{ ("matches" if item.hostname_match else "does not match") if item.hostname_match is not none else "–" }}</td></tr>
-      {% endfor %}
-    {% endcall %}
-    {% endif %}
-  </section>
-  {% endcall %}
   {% endif %}
   </div>
 </div>
