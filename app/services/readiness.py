@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from app.adapters.version_declaration import LockState
+from app.services.read_state import BADGE_KEY_PENDING
 
 
 class Level(StrEnum):
@@ -245,7 +246,7 @@ def connection(facts: ReadinessFacts) -> DmsConnection:
     if facts.version_confirmed is False and facts.version_lock != LockState.UNREACHABLE.value:
         if facts.version_lock == LockState.CHECKING.value:
             return _signal(
-                facts, ConnectionState.VERSION_CHECKING, TITLE_VERSION_NOT_CONFIRMED, "analyzing", version_unknown
+                facts, ConnectionState.VERSION_CHECKING, TITLE_VERSION_NOT_CONFIRMED, BADGE_KEY_PENDING, version_unknown
             )
         return _signal(
             facts, ConnectionState.VERSION_NOT_CONFIRMED, TITLE_VERSION_NOT_CONFIRMED, "unknown", version_failed
@@ -253,7 +254,7 @@ def connection(facts: ReadinessFacts) -> DmsConnection:
     if facts.version_confirmed is False or facts.dms_reachable is False:
         return _signal(facts, ConnectionState.NOT_CONNECTED, TITLE_NOT_CONNECTED, "unavailable", dms_failed)
     if facts.dms_pending:
-        return _signal(facts, ConnectionState.PENDING, TITLE_PENDING, "analyzing", dms_unknown)
+        return _signal(facts, ConnectionState.PENDING, TITLE_PENDING, BADGE_KEY_PENDING, dms_unknown)
     return DmsConnection(ConnectionState.CONNECTED)
 
 

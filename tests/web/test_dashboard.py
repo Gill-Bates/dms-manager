@@ -18,12 +18,14 @@ from fastapi.testclient import TestClient
 
 from app.adapters.base import Availability
 from app.adapters.contract import ServiceObservation
+from app.adapters.version_declaration import LockState
 from app.auth.roles import Role
 from app.db.sqlite.repositories import DriftRepository
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
 from app.schemas.capabilities import Capability
 from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
-from app.services.readiness import assess
+from app.services.dms_views import DmsUnavailableError
+from app.services.readiness import ReadinessFacts, assess, connection
 from app.services.tiles import HERO_IDS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILES, Placement, TileKind, default_layout
 from app.web import arrangement
 from app.web.support import MAX_FORM_FIELDS, TEMPLATES
@@ -657,3 +659,88 @@ def test_the_antispam_page_shows_analyzing_for_a_pending_rspamd_and_unknown_afte
     monkeypatch.setattr(antispam, "_rspamd_read", lambda _ctx: ("inactive", False))
     inactive = Browser(world).get("/ui/antispam").text
     assert "hourglass_empty" not in inactive
+
+
+def _signal(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, *, setup_offered: bool = False, **facts: object
+) -> ReadinessFacts:
+    """Makes Readiness report this connection; any dashboard read through the tiles then fails the test."""
+    signal = connection(ReadinessFacts(setup_offered=setup_offered, **facts))
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+
+    def unread(_actor: object) -> list[object]:
+        raise AssertionError("the dashboard read the tiles although the mail server is not connected")
+
+    monkeypatch.setattr(world.services.dashboard, "tiles", unread)
+    return signal
+
+
+NOT_CONNECTED_CASES = [
+    ({"dms_reachable": False}, "Mail server not connected", "Unavailable", False),
+    (
+        {"version_confirmed": False, "version_lock": LockState.CHECK_FAILED},
+        "Mail server version not confirmed",
+        "Unknown",
+        True,
+    ),
+    (
+        {"version_confirmed": False, "version_lock": LockState.CHECKING},
+        "Mail server version not confirmed",
+        "Analyzing",
+        False,
+    ),
+    ({"dms_pending": True}, "Mail server is being read", "Analyzing", False),
+    ({"adapter_selected": False}, "No adapter for this mail server", "Failed", True),
+]
+
+
+@pytest.mark.parametrize(("facts", "title", "badge", "setup"), NOT_CONNECTED_CASES)
+def test_a_dashboard_without_a_connected_mail_server_is_the_one_notice_and_no_card_or_tile(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, facts: dict[str, object], title: str, badge: str, setup: bool
+) -> None:
+    signal = _signal(world, monkeypatch, setup_offered=setup, **facts)
+    html = Browser(world).get("/ui/dashboard").text
+    panel = html[html.index("<section class=\"panel unsupported-panel\"") :]
+    panel = panel[: panel.index("</section>")]
+    assert f'aria-label="{title}"' in panel
+    assert signal.reason in panel
+    assert badge in _visible_text(panel)
+    assert ("Analyzing" in panel) is (badge == "Analyzing")
+    assert ("data-pending-page" in panel) is (badge == "Analyzing")
+    assert f'href="{"/ui/setup" if setup else "/ui/system/services"}">{signal.next_step}</a>' in html
+    assert not re.search(r"data-card=|data-tile-slot=|id=\"dashboard-grid\"|dashboard-overview", html)
+    assert "Not supported" not in _visible_text(html)
+    assert "Start setup" not in html
+
+
+@pytest.mark.parametrize("path", ["/ui/dashboard/overview", "/ui/dashboard/tiles/queue"])
+def test_the_dashboard_fragments_answer_503_with_the_readiness_reason_when_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    signal = _signal(world, monkeypatch, dms_reachable=False)
+    answer = Browser(world).client.get(path, headers={"HX-Request": "true"})
+    assert answer.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+    assert signal.reason in answer.text
+    assert "permission" not in answer.text
+
+
+@pytest.mark.parametrize("path", ["/ui/dashboard", "/ui/dashboard/overview", "/ui/dashboard/tiles/queue"])
+def test_a_failed_read_with_a_confirmed_version_is_the_unknown_of_the_dashboard_not_the_notice(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    def failing(_actor: object) -> list[object]:
+        raise DmsUnavailableError("read_failed", "The tile values could not be read", "failed")
+
+    monkeypatch.setattr(world.services.dashboard, "tiles", failing)
+    answer = Browser(world).client.get(path, headers={"HX-Request": "true"})
+    text = _visible_text(answer.text)
+    assert "Mail server not connected" not in text
+    if path == "/ui/dashboard":
+        assert answer.status_code == HTTPStatus.OK
+        assert "Unknown" in text
+        assert "The tile values could not be read" in text
+        assert "Unavailable" not in text
+    else:
+        assert answer.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert "The tile values could not be read" in answer.text
+        assert "permission" not in answer.text

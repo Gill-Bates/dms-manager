@@ -30,7 +30,9 @@
 {% endmacro %}
 {% set ov = dkim_overview %}
 <div id="dkim-panel" data-dkim-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/dkim-state", ov.domain, dkim_wait, ov.state.value) }}{% endif %}>
-{% if not ov %}
+{% if not connection.connected %}
+  <div id="dkim-connection-notice">{{ ui.connection_notice(connection) }}</div>
+{% elif not ov %}
   <section class="panel" aria-labelledby="dkim-title">
     <h2 id="dkim-title">DKIM</h2>
     <p class="text-muted" data-dkim-no-domain>No managed domain yet. Create a domain first, then its DKIM key is checked here.</p>
@@ -48,7 +50,7 @@
     <div{% if dkim_generated %} role="status" data-dkim-staged{% else %} data-dkim-staged-record{% endif %}>
       <p data-dkim-prepared>Key prepared, not yet published in DNS.</p>
       {% if ov.local_key_type %}
-      <p data-dkim-local-key>Prepared key: {{ ov.local_key_type|e }}{% if ov.local_key_bits %}, {{ ov.local_key_bits|e }} bits{% else %}, length unreadable{% endif %}.</p>
+      <p data-dkim-local-key>Prepared key: {{ ov.local_key_type|e }}{% if ov.local_key_bits %}, {{ ov.local_key_bits|e }} bits{% else %}, length unknown{% endif %}.</p>
       {% endif %}
       {% if ov.provenance %}
       <p class="text-muted" data-dkim-origin="{{ ov.provenance.origin|e }}">{% if ov.provenance.origin == "proven" %}Generated with this manager's DKIM generator{% if ov.provenance.actor %} by {{ ov.provenance.actor|e }}{% endif %}{% if ov.provenance.when %} on {{ ov.provenance.when|local_time }}{% endif %}, according to the audit trail.{% elif ov.provenance.origin == "unproven" %}Origin not proven: the audit trail has no generation entry for this selector, so who prepared the key and when is unknown.{% elif ov.provenance.origin == "restricted" %}Origin not shown: reading the audit trail needs the audit permission.{% else %}Origin unknown: the audit trail could not be read.{% endif %}</p>
@@ -75,9 +77,9 @@
         <dt>Selector</dt><dd class="u-mono">{{ ov.selector|e }} <span class="text-muted">({{ {"staged": "from the prepared key", "active": "reported by DMS", "default": "default selector"}[ov.selector_source] }})</span></dd>
         {% if ov.published %}
         <dt>Published record</dt><dd><code class="u-mono" data-dkim-published>{{ ov.published|e }}</code></dd>
-        <dt>Published key</dt><dd data-dkim-key>{% if ov.key_type %}{{ ov.key_type|e }}{% if ov.key_bits %}, {{ ov.key_bits|e }} bits{% endif %}{% else %}unreadable{% endif %}</dd>
+        <dt>Published key</dt><dd data-dkim-key>{% if ov.key_type %}{{ ov.key_type|e }}{% if ov.key_bits %}, {{ ov.key_bits|e }} bits{% endif %}{% else %}unknown{% endif %}</dd>
         {% if ov.local_key_type %}
-        <dt>Prepared key</dt><dd data-dkim-local-key-detail>{{ ov.local_key_type|e }}{% if ov.local_key_bits %}, {{ ov.local_key_bits|e }} bits{% else %}, length unreadable{% endif %}</dd>
+        <dt>Prepared key</dt><dd data-dkim-local-key-detail>{{ ov.local_key_type|e }}{% if ov.local_key_bits %}, {{ ov.local_key_bits|e }} bits{% else %}, length unknown{% endif %}</dd>
         {% endif %}
         {% endif %}
         {% if ov.expected %}

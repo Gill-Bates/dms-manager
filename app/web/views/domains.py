@@ -59,12 +59,13 @@ from app.services.mail_objects import PasswordPolicy
 from app.services.onboarding_activation import ActivationError, ActivationStatus
 from app.services.ports import PermissionDeniedError
 from app.services.spf_overview import SpfOverview, build_spf_overview
-from app.services.staging import POSTMASTER, ChangeItemView, StagingError
+from app.services.staging import DMS_NOT_CONNECTED, POSTMASTER, ChangeItemView, StagingError
 from app.settings.registry import KEY_DOMAIN_EXISTS, KEY_MAILBOX_EXISTS, logical_key, template_value
 from app.web.support import (
     Ctx,
     FieldError,
     FormValues,
+    Problem,
     as_toast,
     attempt,
     draft,
@@ -131,9 +132,27 @@ def _removal_staged(staged: dict[str, ChangeItemView], name: str) -> bool:
     return item is not None and item.new_value is False
 
 
+def _read_error(problem: Problem | None) -> Problem | None:
+    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
+    if problem is None or problem.state != "unavailable":
+        return problem
+    return Problem("unknown", problem.reason, problem.status)
+
+
+def _require_connected(ctx: Ctx) -> None:
+    """Refuse an action that needs the DMS domain list while the DMS is not connected, with the Readiness reason."""
+    signal = ctx.services.dms_connection()
+    if not signal.connected:
+        raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
+
+
 def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = True) -> dict[str, Any]:
     """The page context; ``domain`` and ``selector`` select what the DKIM tab shows, ``lookup`` allows a refresh."""
-    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor))
+    connection = ctx.services.dms_connection()
+    view, problem = (None, None)
+    if connection.connected:
+        view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor), ctx.services.dms_connection)
+        problem = _read_error(problem)
     staged = open_items(ctx)
     names = [] if view is None else sorted(item.name for item in view.data)
     rows = []
@@ -166,7 +185,8 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
     for name in sorted(requested):
         target = _dkim_subject(ctx, name, next(row["selector"] for row in rows if row["name"] == name), "")
         DNS_REFRESHER.request(name, lambda target=target: _dkim_lookup(ctx, target))
-    manager_only = [] if not ctx.access.view else [d for d in ctx.services.staging.manager_domains() if d not in names]
+    listed = ctx.access.view and connection.connected
+    manager_only = [d for d in ctx.services.staging.manager_domains() if d not in names] if listed else []
     for name in manager_only:
         removal = _removal_staged(staged, name)
         rows.append({"name": name, "dkim": None, "selector": None, "removal_staged": removal, "not_in_dms": True})
@@ -176,12 +196,14 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
     created = sorted(
         domain
         for key, item in staged.items()
-        if item.new_value is True
+        if connection.connected
+        and item.new_value is True
         and (domain := template_value(KEY_DOMAIN_EXISTS, key)) is not None
         and domain not in names
         and domain not in manager_only
     )
     return {
+        "connection": connection,
         "rows": rows,
         "created": created,
         "problem": problem,
@@ -366,13 +388,17 @@ def _stage_creation(ctx: Ctx, domain: str, password: str) -> str:
 
 
 def _respond(ctx: Ctx, work: Callable[[], str], field: str = "domain") -> HTMLResponse:
-    notice = attempt(work, "Staged", field)
+    notice = attempt(work, "Staged", field, ctx.services.dms_connection)
     return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=as_toast(notice), **_context(ctx))
 
 
 @router.post("/domains/add")
 def add(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    return _respond(ctx, lambda: _stage_creation(ctx, first(values, "domain").lower(), raw_value(values, "password")))
+    def work() -> str:
+        _require_connected(ctx)
+        return _stage_creation(ctx, first(values, "domain").lower(), raw_value(values, "password"))
+
+    return _respond(ctx, work)
 
 
 @router.post("/domains/remove")
@@ -381,6 +407,7 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
     domain = first(values, "domain").strip().lower()
 
     def work() -> str:
+        _require_connected(ctx)
         if first(values, "confirm_domain").strip().lower() != domain:
             message = "Enter the domain name to confirm."
             raise FieldError(message, "confirm_domain")
@@ -420,12 +447,13 @@ def _verify(ctx: Ctx, values: FormValues, key: str, expectations: DnsExpectation
     report: dict[str, Any] = {}
 
     def work() -> str:
+        _require_connected(ctx)
         result = ctx.services.diagnostics.check_dns(ctx.actor, first(values, "domain").lower(), expectations)
         DNS_CACHE.store(result)
         report["dns"] = result
         return f"{label} check completed for {result.domain}."
 
-    notice = attempt(work, f"{label} check")
+    notice = attempt(work, f"{label} check", connection=ctx.services.dms_connection)
     domain = first(values, "domain")
     return fragment(ctx, BODY, notice, toast=True, **{key: report.get("dns")}, **_context(ctx, domain))
 
@@ -461,6 +489,7 @@ def _recheck(ctx: Ctx, values: FormValues, label: str) -> HTMLResponse:
     """Look up the published records again; the selector and the expected DKIM record are composed by the server."""
 
     def work() -> str:
+        _require_connected(ctx)
         name, dms_selector, _ = _managed_domain(ctx, first(values, "domain"))
         target = _dkim_subject(ctx, name, dms_selector, "")
         expectations = DnsExpectations(dkim_selector=target.selector, dkim_record=target.staged_record)
@@ -468,7 +497,7 @@ def _recheck(ctx: Ctx, values: FormValues, label: str) -> HTMLResponse:
         DNS_CACHE.store(result)
         return f"{label} check completed for {result.domain}."
 
-    notice = attempt(work, f"{label} check")
+    notice = attempt(work, f"{label} check", connection=ctx.services.dms_connection)
     return fragment(ctx, BODY, notice, toast=True, **_context(ctx, first(values, "domain")))
 
 
@@ -476,6 +505,10 @@ def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
     """One panel alone, polled while the background lookup of the published record is pending."""
     if not ctx.access.operate:
         raise HTTPException(HTTPStatus.FORBIDDEN, "You do not have permission to check DNS.")
+    connection = ctx.services.dms_connection()
+    if not connection.connected:
+        key = {DKIM_PANEL: "dkim_overview", DMARC_PANEL: "dmarc_overview"}.get(template, "spf_overview")
+        return render(ctx, template, {"connection": connection, key: None, "domain_options": []})
     try:
         name, dms_selector, names = _managed_domain(ctx, domain)
     except ValueError:
@@ -636,9 +669,10 @@ def dkim_generate(ctx: Ctx, values: FormValues) -> HTMLResponse:
     generated: dict[str, StagedKey] = {}
 
     def work() -> str:
+        _require_connected(ctx)
         generated["key"] = _dkim_generate(ctx, first(values, "domain"), first(values, "selector"))
         return DKIM_STAGED_NOTICE
 
-    notice = attempt(work, "DKIM key")
+    notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
     context = _context(ctx, first(values, "domain"), first(values, "selector"), lookup="key" not in generated)
     return fragment(ctx, BODY, notice, toast=as_toast(notice), dkim_generated=generated.get("key"), **context)

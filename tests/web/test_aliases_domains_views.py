@@ -31,12 +31,13 @@ from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations,
 from app.services.dms_views import DmsUnavailableError
 from app.services.dns_status import DnsStatusCache
 from app.services.mail_objects import InventoryUnavailableError
+from app.services.readiness import ReadinessFacts, connection
 from app.services.read_state import REASON_REFRESH_EXHAUSTED
 from app.services.staging import StagingError
 from app.web.text import ERROR_TEXT, version_lock_text
 from app.web.views import domains
 from tests.api.support import FORM, LOGIN, ORIGIN, ApiWorld, build_world
-from tests.web.test_views import CREDENTIAL, Browser
+from tests.web.test_views import CREDENTIAL, NOT_CONNECTED_CASES, Browser, _without_connection
 
 
 @pytest.fixture
@@ -250,8 +251,12 @@ def test_the_domain_list_explains_each_version_lock_state_in_plain_words(
         assert "data-pending-page" in page
         assert REASON_REFRESH_EXHAUSTED in page
     else:
-        assert "Unavailable" in page
+        # A read failure with a confirmed version is this page's Unknown, not the not-connected notice.
+        assert "<span>Unknown</span>" in page
+        assert "Unavailable" not in page
         assert "Analyzing" not in page
+        assert "Mail server not connected" not in page
+        assert "domains-connection-notice" not in page
         assert "hourglass_empty" not in page
         assert "data-pending-page" not in page
 
@@ -1651,3 +1656,116 @@ def test_a_domain_removal_without_its_objects_in_the_change_set_is_still_refused
     with pytest.raises(StagingError) as refused:
         world.services.staging.stage_change(actor, change_set.id, "domain.example.org.exists", False)
     assert refused.value.code == "domain_has_dependents"
+
+
+_TAB_PATHS = {
+    "dkim": "/ui/domains/dkim-state?domain=example.org",
+    "spf": "/ui/domains/spf-state?domain=example.org",
+    "dmarc": "/ui/domains/dmarc-state?domain=example.org",
+}
+_MIXED_WORDS = ("Not supported", "Unreadable", "No managed domain yet", "Domain list", "Not ready to save")
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_domains_page_shows_the_shared_notice_in_every_tab_when_the_dms_is_not_connected(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    world = build_world(mailboxes={"postmaster@example.org": None})
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = Browser(world).get("/ui/domains").text
+    for notice_id in ("domains", "dkim", "spf", "dmarc"):
+        notice = page[page.index(f'id="{notice_id}-connection-notice"') :].split("</section>")[0]
+        assert f'aria-label="{title}"' in notice
+        assert f"<span>{badge}</span>" in notice
+        assert html.escape(reason, quote=False) in notice
+        assert 'href="/ui/system/services"' in notice
+    assert "example.org" not in page
+    for word in _MIXED_WORDS:
+        assert word not in page
+
+
+def test_the_domains_notice_offers_the_setup_link_while_the_setup_is_offered(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = build_world(mailboxes={"postmaster@example.org": None})
+    signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    notice = Browser(world).get("/ui/domains").text.split('id="domains-connection-notice"', 1)[1]
+    assert 'href="/ui/setup"' in notice.split("</section>")[0] + notice.split("</section>")[1][:200]
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_create_domain_is_disabled_with_the_reason_and_the_server_refuses_a_post(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    world = build_world(mailboxes={"postmaster@example.org": None})
+    reason, _title, _badge = _without_connection(world, monkeypatch, case)
+    browser = Browser(world)
+    page = browser.get("/ui/domains").text
+    button = page[page.index('id="domain-add-open"') :].split(">", 1)[0]
+    assert "disabled" in button
+    assert 'aria-describedby="domains-connection-notice"' in button
+    assert 'aria-label="Create domain"' in button or ">Create domain<" in page
+    assert 'id="domain-add-dialog"' not in page
+    answer = browser.post("/ui/domains/add", domain="new.example", password=CREDENTIAL)
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert toast["kind"] == "error"
+    assert toast["text"] == ERROR_TEXT["dms_not_connected"]
+    assert _keys(world) == []
+    removal = browser.post("/ui/domains/remove", domain="example.org", confirm_domain="example.org")
+    assert removal.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _keys(world) == []
+    assert reason
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_domain_checks_and_the_key_generator_refuse_without_a_connection(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    _without_connection(dkim_world, monkeypatch, case)
+    browser = Browser(dkim_world)
+    for path, fields in (
+        ("/ui/domains/dkim-generate", {"domain": "example.org", "selector": "mail"}),
+        ("/ui/domains/dkim-recheck", {"domain": "example.org"}),
+        ("/ui/domains/spf-recheck", {"domain": "example.org"}),
+        ("/ui/domains/dmarc-recheck", {"domain": "example.org"}),
+        ("/ui/domains/dns-refresh", {"domain": "example.org"}),
+    ):
+        answer = browser.post(path, **fields)
+        assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
+        assert _toast_of(answer)["text"] == ERROR_TEXT["dms_not_connected"], path
+    assert not _staging(dkim_world).exists()
+
+
+@pytest.mark.parametrize("tab", _TAB_PATHS)
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_polled_tab_panels_show_the_notice_without_a_connection(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch, tab: str, case: str
+) -> None:
+    reason, title, badge = _without_connection(dkim_world, monkeypatch, case)
+    answer = Browser(dkim_world).get(_TAB_PATHS[tab], **{"HX-Request": "true"})
+    assert answer.status_code == HTTPStatus.OK
+    assert f'id="{tab}-connection-notice"' in answer.text
+    assert f'aria-label="{title}"' in answer.text
+    assert f"<span>{badge}</span>" in answer.text
+    assert html.escape(reason, quote=False) in answer.text
+    assert "hx-get" not in answer.text.split(f'id="{tab}-panel"', 1)[1].split(">", 1)[0]
+
+
+def test_a_connected_dms_shows_the_domains_page_without_a_notice_and_with_the_create_button_enabled() -> None:
+    page = Browser(build_world(mailboxes={"postmaster@example.org": None})).get("/ui/domains").text
+    assert "connection-notice" not in page
+    button = page[page.index('id="domain-add-open"') :].split(">", 1)[0]
+    assert "disabled" not in button
+    assert "aria-describedby" not in button
+    assert "example.org" in page
+
+
+def test_a_read_only_user_sees_the_notice_and_no_write_control_without_a_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = build_world(mailboxes={"postmaster@example.org": None}, users={"viewer": Role.READ_ONLY})
+    _without_connection(world, monkeypatch, "not_connected")
+    page = Browser(world, "viewer").get("/ui/domains").text
+    assert 'id="domains-connection-notice"' in page
+    assert "domain-add-open" not in page
+    assert "dkim-connection-notice" not in page

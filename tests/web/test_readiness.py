@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
@@ -28,7 +29,7 @@ from app.services.dms_connection import observe_connection
 from app.services.dms_views import DmsUnavailableError, NotSupportedError
 from app.services.dns_status import DnsStatusCache
 from app.services.onboarding_activation import ActivationState, ActivationStatus
-from app.services.readiness import ConnectionState, ReadinessFacts
+from app.services.readiness import ConnectionState, ReadinessFacts, connection
 from app.web import readiness as web_readiness
 from app.web.support import attempt, read_view
 from tests.api.support import ORIGIN, ApiWorld, build_world
@@ -101,21 +102,18 @@ def test_the_missing_dms_state_stays_on_the_dashboard_of_an_existing_installatio
     assert "DMS could not be read" not in Browser(world).get(PAGE).text
 
 
-def test_the_failure_card_of_the_dashboard_links_to_the_setup_while_it_is_offered(
+def test_the_dashboard_notice_links_to_the_setup_while_it_is_offered_and_to_the_services_otherwise(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def down(_actor: object) -> list[object]:
-        raise DmsUnavailableError(
-            "version_unconfirmed", "DMS version not confirmed; the configuration is not read", "unconfirmed"
-        )
-
-    monkeypatch.setattr(world.services.dashboard, "tiles", down)
-    attach(world, "fresh")
-    card = Browser(world).get("/ui/dashboard").text
-    assert "the mail server version is not confirmed" in card
-    assert "play_circle</span> Start setup</a>" in card
-    attach(world, "existing")
-    assert "play_circle</span> Start setup</a>" not in Browser(world).get("/ui/dashboard").text
+    facts = ReadinessFacts(version_confirmed=False, version_lock="check_failed")
+    for offered, href in ((True, "/ui/setup"), (False, "/ui/system/services")):
+        signal = connection(replace(facts, setup_offered=offered))
+        monkeypatch.setattr(world.services, "dms_connection", lambda signal=signal: signal)
+        page = Browser(world).get("/ui/dashboard").text
+        assert signal.reason in page
+        assert f'href="{href}">{signal.next_step}</a>' in page
+        assert "Start setup" not in page
+        assert "data-card=" not in page
 
 
 def test_the_readiness_facts_read_the_environment_the_app_was_created_with(

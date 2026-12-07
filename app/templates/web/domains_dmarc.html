@@ -27,7 +27,9 @@
 {% endmacro %}
 {% set ov = dmarc_overview %}
 <div id="dmarc-panel" data-dmarc-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/dmarc-state", ov.domain, dmarc_wait, ov.state.value) }}{% endif %}>
-{% if not ov %}
+{% if not connection.connected %}
+  <div id="dmarc-connection-notice">{{ ui.connection_notice(connection) }}</div>
+{% elif not ov %}
   <section class="panel" aria-labelledby="dmarc-title">
     <h2 id="dmarc-title">DMARC</h2>
     <p class="text-muted" data-dmarc-no-domain>No managed domain yet. Create a domain first, then its DMARC record is checked here.</p>

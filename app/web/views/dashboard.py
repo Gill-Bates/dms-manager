@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
@@ -18,15 +18,17 @@ from fastapi.responses import HTMLResponse
 from app.services.dashboard import TileView, settle_tile
 from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
 from app.services.read_state import REFRESH_LIMIT
+from app.services.readiness import DmsConnection
 from app.services.tiles import HERO_WIDGETS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
 from app.web import arrangement
 from app.web import readiness as web_readiness
-from app.web.support import Ctx, fragment, page, read_view
+from app.web.support import Ctx, Problem, fragment, page, read_view
 
 router = APIRouter()
 BODY = "web/dashboard_body.html"
 TILE = "web/dashboard_tile.html"
 OVERVIEW = "web/dashboard_overview_fragment.html"
+_NO_PERMISSION = "You do not have permission to view the dashboard."
 PAGE_STYLES = ("/static/vendor/gridstack/gridstack.min.css", "/static/css/tiles.css")
 PAGE_SCRIPTS = (
     "/static/vendor/gridstack/gridstack-all.js",
@@ -37,9 +39,29 @@ PAGE_SCRIPTS = (
 )
 
 
-def _tile_views(ctx: Ctx) -> tuple[dict[str, TileView], Any]:
-    views, problem = read_view(lambda: ctx.services.dashboard.tiles(ctx.actor))
-    return {tile.id: tile for tile in views or ()}, problem
+def _read_error(ctx: Ctx, problem: Problem | None) -> Problem | None:
+    """With a connected DMS a failed read is this page's *Unknown*; *Unavailable* is the connection notice."""
+    if problem is None or problem.state != "unavailable" or not ctx.access.view:
+        return problem
+    return Problem("unknown", problem.reason, problem.status)
+
+
+def _tile_views(ctx: Ctx) -> tuple[dict[str, TileView], Problem | None]:
+    views, problem = read_view(lambda: ctx.services.dashboard.tiles(ctx.actor), ctx.services.dms_connection)
+    return {tile.id: tile for tile in views or ()}, _read_error(ctx, problem)
+
+
+def _connection(ctx: Ctx) -> DmsConnection | None:
+    """The Readiness signal; None for a role that may not view, whose answer stays the permission refusal."""
+    return ctx.services.dms_connection() if ctx.access.view else None
+
+
+def _refuse_read(ctx: Ctx, connection: DmsConnection | None, problem: Problem | None) -> NoReturn:
+    """The fragment answer for a dashboard that cannot be read: the Readiness reason, never a permission text."""
+    if connection is None:
+        raise HTTPException(HTTPStatus.FORBIDDEN, _NO_PERMISSION)
+    reason = problem.reason if problem is not None and connection.connected else connection.reason
+    raise HTTPException(HTTPStatus.SERVICE_UNAVAILABLE, reason)
 
 
 def _entries(ctx: Ctx) -> tuple[list[arrangement.Entry], bool]:
@@ -66,13 +88,16 @@ def _overview(ctx: Ctx, tiles: dict[str, TileView], problem: Any) -> tuple[Any, 
 
 
 def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) -> dict[str, Any]:
-    tiles, problem = _tile_views(ctx)
+    connection = _connection(ctx)
+    # Not connected: the notice is the whole answer, so no card or tile can carry a second state word.
+    missing = connection is not None and not connection.connected
+    tiles, problem = ({}, None) if missing else _tile_views(ctx)
     items = [
         {"tile": tiles[entry.id], "entry": entry}
         for entry in entries
         if entry.id in tiles and entry.id in OPTIONAL_TILE_IDS
     ]
-    overview, _ = _overview(ctx, tiles, problem)
+    overview = None if missing else _overview(ctx, tiles, problem)[0]
     hero_titles = {hero.id: hero.title for hero in HERO_WIDGETS}
     heroes = arrangement.hero_entries(entries)
     return {
@@ -82,6 +107,7 @@ def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) ->
         "hero_items": [{"tile": {"id": hero.id, "title": hero_titles[hero.id]}, "entry": hero} for hero in heroes],
         "item_defaults": {entry.id: entry for entry in arrangement.default_entries()},
         "problem": problem,
+        "connection": connection,
         "is_default": is_default,
         "height_choices": arrangement.HEIGHT_CHOICES,
         "page_styles": PAGE_STYLES,
@@ -99,11 +125,14 @@ def show(ctx: Ctx) -> HTMLResponse:
 @router.get("/dashboard/overview")
 def overview_fragment(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
     """Header and core cards as an HTMX fragment, so the page time and the card values stay current."""
+    connection = _connection(ctx)
+    if connection is None or not connection.connected:
+        _refuse_read(ctx, connection, None)
     tiles, problem = _tile_views(ctx)
     tiles = {tile_id: settle_tile(view, pending) for tile_id, view in tiles.items()}
     overview, _ = _overview(ctx, tiles, problem)
     if overview is None:
-        raise HTTPException(HTTPStatus.SERVICE_UNAVAILABLE, "The dashboard could not be read.")
+        _refuse_read(ctx, connection, problem)
     entries, _ = _entries(ctx)
     return fragment(
         ctx,
@@ -122,9 +151,12 @@ def tile(ctx: Ctx, tile_id: str, pending: Annotated[int, Query(ge=0, le=REFRESH_
     """
     if tile_id not in TILE_IDS:
         raise HTTPException(HTTPStatus.NOT_FOUND, "Unknown widget.")
-    tiles, _problem = _tile_views(ctx)
+    connection = _connection(ctx)
+    if connection is None or not connection.connected:
+        _refuse_read(ctx, connection, None)
+    tiles, problem = _tile_views(ctx)
+    if tile_id not in tiles:
+        _refuse_read(ctx, connection, problem)
     entries, _ = _entries(ctx)
     entry = next(item for item in entries if item.id == tile_id)
-    if tile_id not in tiles:
-        raise HTTPException(HTTPStatus.FORBIDDEN, "You do not have permission to view this widget.")
     return fragment(ctx, TILE, item={"tile": settle_tile(tiles[tile_id], pending), "entry": entry, "attempt": pending})

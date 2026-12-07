@@ -45,7 +45,8 @@ The rest of this section describes the page for an adapter that provides log acc
   losing events. After an interrupted connection the list catches up once. The list keeps at most 500 rows; a screen
   reader gets a short summary at most every 15 seconds.
 - Reading the log requires the permission to view logs and the Operator role of the adapter, as for the API.
-- Without log access the page shows *Not supported* with its reason; a missing or unreadable log source is shown as *Unavailable* or *Unreadable*. None of them is shown as an empty list.
+- Without log access the adapter genuinely lacks, the page shows *Not supported* with its reason. A missing or unreadable log source of a connected mail server is shown as *Unknown* with its reason. None of them is shown as an empty list.
+- While the mail server is not connected, its version is not confirmed or no adapter fits, the page does not read the log. It shows the shared notice of the connection (for example *Mail server not connected* with *Unavailable*), the reason from the readiness check and the link to the next step.
 
 ## Services
 

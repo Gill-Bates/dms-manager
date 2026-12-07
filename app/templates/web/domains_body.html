@@ -15,12 +15,14 @@
   {% set domain_tabs = [("domain-overview", "Domains", "language")] %}
   {% if access.operate %}{% set domain_tabs = domain_tabs + [("domain-dkim", "DKIM", "vpn_key"), ("domain-spf", "SPF", "alternate_email"), ("domain-dmarc", "DMARC", "policy")] %}{% endif %}
   {% call ui.page_heading("Domains", "Domains with their DNS, DKIM, SPF and TLS status.", tabs=ui.tabs("domain-tabs", "Domain management", domain_tabs)) %}
-    {% if access.stage %}{{ ui.dialog_open("domain-add-dialog", "Create domain", kind="primary", id="domain-add-open") }}{% endif %}
+    {% if access.stage %}{{ ui.dialog_open("domain-add-dialog", "Create domain", kind="primary", id="domain-add-open", disabled=not connection.connected, aria_describedby=("domains-connection-notice" if not connection.connected else none)) }}{% endif %}
   {% endcall %}
   <div class="tab-content ui-tab-content">
   {% call ui.tab_panel("domain-overview", active=True) %}
   {{ ui.actual_as_of(actual_as_of) }}
-  {% if problem %}
+  {% if not connection.connected %}
+    <div id="domains-connection-notice">{{ ui.connection_notice(connection) }}</div>
+  {% elif problem %}
     {{ ui.problem_panel("Domain list", problem) }}
   {% else %}
   {% call ui.grid(["Domain", "DNS", "DKIM", "SPF", "TLS", "Actions"], "Managed domains", empty=(not rows and not created), empty_message="No domains.") %}
