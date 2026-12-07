@@ -579,6 +579,28 @@ test.describe("guided setup page", () => {
 		await expectStep(page, "recovery");
 		await expect(wizard(page).locator('form[aria-label="Confirm the recovery package"] button[type="submit"]')).toBeDisabled();
 	});
+	test("the postmaster password has a closed requirements panel, Generate, and opens the panel when refused", async ({ page, allow }) => {
+		allow.status(422, `${ORIGIN}/ui/setup/identity`);
+		await signInAsNewAdministrator(page);
+		await page.goto("/ui/setup");
+		await expectStep(page, "identity");
+		const identityForm = wizard(page).locator('form[aria-label="Mail server identity"]');
+		const input = page.locator("#identity-postmaster_password");
+		const panel = identityForm.locator("[data-password-requirements]");
+		await expect(panel).not.toHaveAttribute("open", "");
+		await expect(panel.locator("[data-req-summary]")).toHaveText("Password requirements");
+		const copy = identityForm.getByRole("button", { name: "Copy", exact: true });
+		await expect(copy).toBeHidden();
+		await identityForm.getByRole("button", { name: "Generate", exact: true }).click();
+		await expect(input).toHaveValue(/\S{16}/);
+		await expect(copy).toBeVisible();
+		await expect(panel.locator("[data-req-summary]")).toHaveText("All requirements met");
+		await expect(panel).not.toHaveAttribute("open", "");
+		await fillIdentity(page, { hostname: "mail.example.org", mail_domain: "example.org", postmaster_password: "" });
+		await submitForm(page, identityForm);
+		await expect(page.locator("#identity-postmaster_password")).toHaveAttribute("aria-invalid", "true");
+		await expect(identityForm.locator("[data-password-requirements]")).toHaveAttribute("open", "");
+	});
 });
 
 test.describe("cancel and resume", () => {
@@ -787,7 +809,7 @@ test.describe("existing installation", () => {
 		await expect(page.getByRole("heading", { name: "Setup is not available" })).toBeVisible();
 		await expect(page.locator("#identity-hostname")).toHaveCount(0);
 		await page.goto("/ui/dashboard");
-		await expect(page.getByRole("link", { name: "Open setup" })).toHaveCount(0);
+		await expect(page.getByRole("link", { name: "Start setup" })).toHaveCount(0);
 		await expect(page.locator('.app-nav a[href="/ui/setup"]')).toHaveCount(0);
 		await expect(page.locator("#setup-prompt")).toHaveCount(0);
 	});

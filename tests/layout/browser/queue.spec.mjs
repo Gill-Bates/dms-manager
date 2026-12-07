@@ -3,8 +3,8 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// Mail queue monitoring: the /ui/queue page and the dashboard tile show counts, their meaning and the time of the
-// last measurement, and keep 0, Unknown, Unsupported and an outdated reading apart. The simulated adapter is driven
+// Mail queue monitoring: the /ui/queue page and the dashboard tile show counts and their meaning, and keep 0,
+// Unknown, Unsupported and an outdated reading apart; the page shows no measurement time, only the tile does. The simulated adapter is driven
 // through the test server's /external/queue control request; the page offers no way to change the queue.
 import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, overflowsHorizontally, overviewValue, setTheme } from "./support.mjs";
@@ -36,7 +36,7 @@ test.afterEach(async ({ request }) => {
 	await setQueue(request, "counts=0,0,0,0");
 });
 
-test("a known queue shows every figure with its description and the time of the last measurement", async ({ page, request }) => {
+test("a known queue shows every figure with its description and no measurement time", async ({ page, request }) => {
 	await setQueue(request, `counts=${COUNTS}`);
 	await page.goto("/ui/queue");
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "known");
@@ -114,17 +114,28 @@ test("the figures follow a queue change pushed by the server without a reload", 
 });
 
 test("only queue state changes are announced, not every refreshed count", async ({ page, request }) => {
-	await setQueue(request, "counts=0,0,0,0");
+	await setQueue(request, `counts=${COUNTS}`);
 	await page.goto("/ui/queue");
 	const announcement = page.locator(`${PAGE} [data-queue-announcement]`);
-	await expect(announcement).toContainText("Queue empty");
+	await expect(announcement).toContainText("Messages waiting");
 
-	await setQueue(request, `counts=${COUNTS}`);
-	await expect(announcement).toContainText("Messages waiting", { timeout: PUSH_TIMEOUT });
+	// Count the announcement's own mutations: a rewrite of the same text still changes the node.
+	await page.evaluate(() => {
+		window.announcementMutations = 0;
+		new MutationObserver((records) => {
+			window.announcementMutations += records.length;
+		}).observe(document.querySelector("[data-queue-announcement]"), { childList: true, characterData: true, subtree: true });
+	});
+	const mutations = () => page.evaluate(() => window.announcementMutations);
 
 	await setQueue(request, "counts=8,4,3,1");
 	await expect(figure(page, "total").locator("[data-queue-value]")).toHaveText("8", { timeout: PUSH_TIMEOUT });
-	await expect(announcement).toContainText("Messages waiting");
+	expect(await mutations()).toBe(0);
+
+	await setQueue(request, "counts=0,0,0,0");
+	await expect(announcement).toHaveText("Queue empty.", { timeout: PUSH_TIMEOUT });
+	// Exactly one: the count-only push before it must not have added a second.
+	expect(await mutations()).toBe(1);
 });
 
 test.describe("dashboard mail-flow card", () => {

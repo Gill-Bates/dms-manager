@@ -94,8 +94,31 @@ async function signInPending(page, request) {
 	await expect(page).toHaveURL(/\/ui\/change-password$/);
 }
 
+/** The Show/Hide toggle lies inside the border box of its input (Requirement 2.1) and toggles the masking. */
+async function expectToggleInside(page, id) {
+	const input = page.locator(`#${id}`);
+	const toggle = page.locator(`[data-password-toggle="${id}"]`);
+	await expect(toggle).toBeVisible();
+	await expect.poll(async () => {
+		const [field, button] = await Promise.all([input.boundingBox(), toggle.boundingBox()]);
+		return button.x >= field.x && button.x + button.width <= field.x + field.width + 1 && button.y >= field.y - 1 && button.y + button.height <= field.y + field.height + 1;
+	}, { message: `${id}: toggle inside the input` }).toBe(true);
+	await toggle.click();
+	await expect(input).toHaveAttribute("type", "text");
+	await expect(toggle).toHaveAccessibleName("Hide password");
+	await toggle.click();
+	await expect(input).toHaveAttribute("type", "password");
+}
+
 for (const theme of ["light", "dark"]) {
-	test(`required password change shows both fields and the checklist in the ${theme} theme`, async ({ page, request }) => {
+	test(`the login password field has its toggle inside the field in the ${theme} theme`, async ({ page }) => {
+		await page.goto("/ui/login");
+		await setTheme(page, theme);
+		await expect(page.locator("#password")).toHaveAttribute("autocomplete", "current-password");
+		await expectToggleInside(page, "password");
+		await expect(page.locator("[data-password-requirements], [data-password-generate], [data-password-copy]")).toHaveCount(0);
+	});
+	test(`required password change shows both fields with the toggle inside and a closed panel in the ${theme} theme`, async ({ page, request }) => {
 		await watchCsp(page);
 		await signInPending(page, request);
 		await setTheme(page, theme);
@@ -104,29 +127,52 @@ for (const theme of ["light", "dark"]) {
 		await expect(page.locator("#confirm_password")).toHaveAttribute("autocomplete", "new-password");
 		await expect(page.getByLabel("New password", { exact: true })).toBeVisible();
 		await expect(page.getByLabel("Confirm new password")).toBeVisible();
+		await expectToggleInside(page, "new_password");
+		await expectToggleInside(page, "confirm_password");
+		const panel = page.locator("#change-password-form [data-password-requirements]");
+		await expect(panel).toHaveCount(1);
+		await expect(panel).not.toHaveAttribute("open", "");
+		await expect(panel.locator("[data-req-summary]")).toHaveText("Password requirements");
+		await expect(page.locator("#confirm_password").locator("xpath=ancestor::*[@data-password-field]").locator("small.text-muted")).toHaveCount(0);
 		await page.locator("#new_password").fill("abc");
 		await expect(page.locator("#new_password-requirements [data-req='length']")).toHaveAttribute("data-state", "invalid");
 		await expect(page.locator("#new_password-requirements [data-req='lower']")).toHaveAttribute("data-state", "valid");
+		await expect(panel.locator("[data-req-summary]")).toHaveText("1 of 3 requirements met");
 		await page.locator("#new_password").fill(NEW_PASSWORD);
 		await expect(page.locator("#new_password-requirements [data-req='strength']")).toHaveAttribute("data-state", "valid");
-		await expect(page.locator("#new_password-strength")).toHaveAttribute("data-level", "6");
+		await expect(panel.locator("[data-req-summary]")).toHaveText("All requirements met");
+		await expect(panel).not.toHaveAttribute("open", "");
 		expect(await overflowsHorizontally(page)).toBe(false);
 		expect(await cspViolations(page)).toEqual([]);
 		await reportScreenshot(page, { path: `.agents/reports/login/change-password-${theme}.png`, fullPage: true });
 	});
 }
 
-test("Generate on the required password change fills both fields and keeps one row", async ({ page, request }) => {
+test("a refused new password opens the requirements panel and focuses the invalid field", async ({ page, request, allow }) => {
+	allow.status(422, "/ui/change-password");
 	await signInPending(page, request);
-	const input = await page.locator("#new_password").boundingBox();
-	const generate = await page.getByRole("button", { name: "Generate password" }).boundingBox();
-	expect(Math.abs(input.y + input.height / 2 - (generate.y + generate.height / 2))).toBeLessThanOrEqual(2);
-	await page.getByRole("button", { name: "Generate password" }).click();
+	await page.locator("#new_password").fill("password123");
+	await page.locator("#confirm_password").fill("password123");
+	await page.locator("#confirm_password").press("Enter");
+	const input = page.locator("#new_password");
+	await expect(input).toHaveAttribute("aria-invalid", "true");
+	await expect(input).toBeFocused();
+	await expect(page.locator("#new_password-error")).toBeVisible();
+	await expect(page.locator("#change-password-form [data-password-requirements]")).toHaveAttribute("open", "");
+	await expect(input).toHaveAttribute("aria-describedby", /new_password-requirements.*new_password-error/);
+});
+
+test("Generate on the required password change fills both fields and offers Copy", async ({ page, request }) => {
+	await signInPending(page, request);
+	const form = page.locator("#change-password-form");
+	const copy = form.getByRole("button", { name: "Copy", exact: true });
+	await expect(copy).toBeHidden();
+	await form.getByRole("button", { name: "Generate", exact: true }).click();
 	const generated = await page.locator("#new_password").inputValue();
 	expect(generated).not.toBe("");
 	await expect(page.locator("#confirm_password")).toHaveValue(generated);
 	await expect(page.locator("#confirm_password-error")).toBeHidden();
-	await expect(page.locator("#confirm_password").locator("xpath=ancestor::form").getByRole("button", { name: "Copy to clipboard" })).toHaveCount(1);
+	await expect(copy).toBeVisible();
 });
 test("a mismatching confirmation is flagged at once and blocks the submit", async ({ page, request }) => {
 	await signInPending(page, request);
