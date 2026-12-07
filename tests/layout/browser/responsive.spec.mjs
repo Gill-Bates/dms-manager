@@ -462,6 +462,28 @@ for (const [width, columns] of [[1280, 2], [375, 1]]) {
 	});
 }
 
+// DMS-AREA-001: the four About tiles form a 2 x 2 grid on a desktop width and stack in one column on a phone.
+for (const [width, columns] of [[1280, 2], [375, 1]]) {
+	test(`the About tiles use ${columns} column(s) at ${width} px without overflow`, async ({ page }) => {
+		await page.setViewportSize({ width, height: HEIGHT });
+		await page.goto("/ui/about");
+		const tiles = page.locator("main .tile-grid > .panel, #view-body .tile-grid > .panel");
+		await expect(tiles).toHaveCount(4);
+		await expect(tiles.first()).toBeVisible();
+		const boxes = await tiles.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()).map(({ left, top, width: w }) => ({ left, top, width: w })));
+		const lefts = new Set(boxes.map((box) => Math.round(box.left)));
+		const tops = new Set(boxes.map((box) => Math.round(box.top)));
+		expect(lefts.size, "distinct columns").toBe(columns);
+		expect(tops.size, "distinct rows").toBe(4 / columns);
+		if (columns === 2) {
+			expect(Math.abs(boxes[0].top - boxes[1].top), "first row shares a top").toBeLessThanOrEqual(1);
+			expect(Math.abs(boxes[2].top - boxes[3].top), "second row shares a top").toBeLessThanOrEqual(1);
+			expect(Math.abs(boxes[0].left - boxes[2].left), "columns line up").toBeLessThanOrEqual(1);
+		}
+		expect(await overflowsHorizontally(page)).toBe(false);
+	});
+}
+
 // DMS-TABLE-004: a data table column wraps between words, never inside a word, at a normal desktop width.
 test("the services table breaks no word and keeps the Default line of an opened row on one line at 1280 px", async ({ page, request }) => {
 	// One fixed measurement time: a live reload of the table would close the disclosures this case opens.

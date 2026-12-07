@@ -466,7 +466,9 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
     ]
     if drift is None or not drift.get("checked"):
         lines.append(
-            Line("Differences", "Unknown (not checked yet)", Link("Review differences", "/ui/changes#changes-deviations"))
+            Line(
+                "Differences", "Unknown (not checked yet)", Link("Review differences", "/ui/changes#changes-deviations")
+            )
         )
     else:
         count = drift["drift_count"]

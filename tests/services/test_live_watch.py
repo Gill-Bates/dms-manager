@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Coroutine
 
 import pytest
 
@@ -85,7 +86,11 @@ def test_a_failing_loop_cancels_and_awaits_the_other_loop(monkeypatch: pytest.Mo
             state.append("awaited")
 
     loops = iter([sibling, failing])
-    monkeypatch.setattr("app.container.run_live_watch", lambda *args, **kwargs: next(loops)(*args, **kwargs))
+
+    def next_loop(*args: object, **kwargs: object) -> Coroutine[None, None, None]:
+        return next(loops)(*args, **kwargs)
+
+    monkeypatch.setattr("app.container.run_live_watch", next_loop)
 
     async def run() -> None:
         await asyncio.wait_for(services.run_live_watch(asyncio.Event()), timeout=5)
