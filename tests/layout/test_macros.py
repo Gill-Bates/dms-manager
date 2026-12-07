@@ -409,6 +409,14 @@ def test_secret_entry_fields_have_a_toggle_only() -> None:
         assert document.find_all("input")[0].get("aria-describedby") is None
 
 
+def test_a_new_password_field_without_generate_keeps_toggle_and_panel() -> None:
+    document = parse('{{ ui.password_field("New", "new", "pw", generate=False) }}')
+    assert document.find_all("button", **{"data-password-toggle": "pw"})
+    for absent in ("data-password-generate", "data-password-copy"):
+        assert document.find_all("button", **{absent: True}) == []
+    assert document.find_all("details")
+
+
 def test_a_field_error_opens_the_panel_and_is_referenced_in_order() -> None:
     document = parse('{{ ui.password_field("Password", "password", "pw", error="Too short", hint="Note it.") }}')
     assert document.one("details").has("open")

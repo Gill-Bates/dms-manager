@@ -58,6 +58,9 @@ def test_page_asks_for_the_new_password_twice(pending: tuple[ApiWorld, Browser])
     assert "<script>" not in page.text
     assert "pw-strength" not in page.text
     assert page.text.count("data-password-requirements") == 1
+    # The forced change offers neither a generated password nor a sign-out; the user sets the password by hand.
+    for absent in ("data-password-generate", "data-password-copy", "/ui/logout", "Sign out"):
+        assert absent not in page.text
 
 
 def test_the_confirmation_field_has_no_hint_and_keeps_its_error_reference(pending: tuple[ApiWorld, Browser]) -> None:

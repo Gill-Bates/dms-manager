@@ -132,6 +132,8 @@ def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any
     if progress is not None and progress.step in {OnboardingStep.SUMMARY, OnboardingStep.CONFIRMED}:
         context |= _summary(ctx, progress)
     service = _service(ctx)
+    if context["view"] == "version" and service is not None:
+        context["version_check"] = service.version_check()
     # A posted form (even with an emptied field) and a saved identity win over the suggestion.
     if context["view"] == "identity" and service is not None and "values" not in extra and not progress.identity:
         suggestion = service.suggested_hostname()
@@ -251,6 +253,11 @@ def show(ctx: Ctx) -> HTMLResponse:
 @router.get("/setup/step")
 def step(ctx: Ctx) -> HTMLResponse:
     return _act(ctx, lambda service: _current(ctx, service))
+
+
+@router.post("/setup/version")
+def version(ctx: Ctx) -> HTMLResponse:
+    return _act(ctx, lambda service: service.submit_version(ctx.principal))
 
 
 @router.post("/setup/identity")

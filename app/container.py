@@ -33,7 +33,7 @@ from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.adapters.registry import build_real_adapter
 from app.adapters.simulated import CounterQueryError, CounterSnapshot, SimulatedDmsAdapter
 from app.adapters.v17.logcursor import SqliteCursorStore
-from app.adapters.version_declaration import SHIPPED_RELEASE
+from app.adapters.version_declaration import SHIPPED_RELEASE, declaration_from_environment
 from app.apply.engine import DEFAULT_HANDLER_END_WAIT, ApplyDependencies, ApplyEngine, ApplyOptions
 from app.apply.verify import LoginVerification
 from app.audit.service import AuditLog, AuditService
@@ -462,7 +462,13 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         # Without a readable config root the wizard is not offered (fail closed).
         services.onboarding = OnboardingService(
             database, services.auth, services.audit_log, lambda: config_state(Path(config_dir))
-        ).with_options(OnboardingOptions(key_ring=lambda: keyring, tls_dir=_optional_path(environ, TLS_DIR_ENV)))
+        ).with_options(
+            OnboardingOptions(
+                key_ring=lambda: keyring,
+                tls_dir=_optional_path(environ, TLS_DIR_ENV),
+                declaration=lambda: declaration_from_environment(environ),
+            )
+        )
         services.activation = ActivationService(
             database,
             services.auth,

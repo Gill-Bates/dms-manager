@@ -886,6 +886,7 @@ UNBUDGETED_MUTATING_ROUTES = {
     ("app.web.views.changes", "POST", "/changes/starting-point"),
     ("app.web.views.domains", "POST", "/domains/add"),
     ("app.web.views.domains", "POST", "/domains/remove"),
+    ("app.web.views.onboarding", "POST", "/setup/version"),
     ("app.web.views.onboarding", "POST", "/setup/identity"),
     ("app.web.views.onboarding", "POST", "/setup/tls"),
     ("app.web.views.onboarding", "POST", "/setup/profile"),

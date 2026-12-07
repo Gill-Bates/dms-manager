@@ -48,6 +48,8 @@
 .wizard-overview { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-4); margin: 0; }
 .wizard-overview dd { margin: 0; overflow-wrap: anywhere; }
 .wizard-checks { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }
+.wizard-checks li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: center; gap: var(--space-3); }
+.wizard-checks .ui-status { justify-self: start; }
 
 .wizard-actions { margin-top: var(--space-3); padding-block: var(--space-3); border-top: 1px solid var(--color-divider); }
 

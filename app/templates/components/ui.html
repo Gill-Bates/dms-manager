@@ -113,9 +113,9 @@
 
 {% import "components/password.html" as password %}
 {#- Every password input (DMS-FORM-004): Show/Hide inside the field; purpose "new" adds Generate, Copy and the requirements panel,
-    "current" and "confirm" only ask for a secret. Toggle and actions stay hidden until password-field.js runs. -#}
+    "current" and "confirm" only ask for a secret; generate=False drops Generate and Copy. Toggle and actions stay hidden until password-field.js runs. -#}
 {#- Optional: mark=False drops the required marker, extra_ids/error_slot/autofocus/enterkeyhint serve forms with their own live checks, confirm_id lets Generate fill the confirmation field too, and a call block renders content under the hint. -#}
-{% macro password_field(label, name, control_id, purpose="new", hint=None, error=None, required=True, min_length=None, max_length=None, size=None, mark=True, extra_ids=None, error_slot=False, autofocus=False, enterkeyhint=None, confirm_id=None, id_prefix=None, maxlength=None, invalid=False) -%}
+{% macro password_field(label, name, control_id, purpose="new", generate=True, hint=None, error=None, required=True, min_length=None, max_length=None, size=None, mark=True, extra_ids=None, error_slot=False, autofocus=False, enterkeyhint=None, confirm_id=None, id_prefix=None, maxlength=None, invalid=False) -%}
   {% autoescape true %}
   {#- Jinja has no raise; calling the undefined lookup fails the render with this text in the UndefinedError. -#}
   {% if purpose not in ["new", "current", "confirm"] %}{{ {}["password_field purpose must be new, current or confirm, got " ~ purpose]() }}{% endif %}
@@ -133,7 +133,7 @@
       <input class="ui-input pw-control{% if size in ['compact', 'large'] %} ui-input-{{ size }}{% endif %}" id="{{ control_id|e }}" name="{{ name|e }}" type="password"{% if required %} required{% endif %}{% if min_length %} minlength="{{ min_length|e }}"{% endif %}{% if max_length %} maxlength="{{ max_length|e }}"{% endif %}{% if enterkeyhint %} enterkeyhint="{{ enterkeyhint|e }}"{% endif %}{% if autofocus %} autofocus{% endif %} autocomplete="{{ 'current-password' if purpose == 'current' else 'new-password' }}" autocapitalize="none" autocorrect="off" spellcheck="false"{% if is_new %} data-lpignore="true" data-1p-ignore="true"{% endif %}{% if error or invalid %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described|e }}"{% endif %}>
       <button class="pw-visibility" type="button" data-password-toggle="{{ control_id|e }}" title="Show password" aria-label="Show password" aria-pressed="false" aria-controls="{{ control_id|e }}" hidden><span class="material-icons" aria-hidden="true">visibility</span></button>
     </div>
-    {% if is_new %}
+    {% if is_new and generate %}
     <div class="pw-actions" hidden>
       <button class="{{ button_class('ghost', 'compact') }}" type="button" data-password-generate="{{ control_id|e }}"{% if confirm_id %} data-password-confirm="{{ confirm_id|e }}"{% endif %}><span class="material-icons" aria-hidden="true">autorenew</span> Generate</button>
       <button class="{{ button_class('ghost', 'compact') }}" type="button" data-password-copy="{{ control_id|e }}" hidden><span class="material-icons" aria-hidden="true">content_copy</span> Copy</button>

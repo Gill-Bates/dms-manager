@@ -61,6 +61,7 @@ def rig(tmp_path: Path) -> Rig:
 
 def to_tls(rig: Rig) -> None:
     rig.service.start(rig.admin)
+    rig.service.submit_version(rig.admin)
     rig.service.submit_identity(rig.admin, identity())
 
 

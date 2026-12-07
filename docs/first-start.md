@@ -84,22 +84,28 @@ The page *Setup* is a guided page. It is offered only while no DMS configuration
 confirmed. On an existing installation it does not appear. Only one administrator works on the setup at a time;
 another one can take it over after the 30-minute lease ran out, or at once with their password.
 
-1. Identity: FQDN of the mail server, first mail domain and the postmaster password. The postmaster address is
+1. DMS version: a check without input. It shows the DMS version and image digest of this release, the version
+   declared for the deployment, and whether this manager has an adapter for it (*Correct* or *Failed*). The running
+   container is *Unknown*: it is declared, not measured, because the mail server does not run before the wizard has
+   written its start files; the checks after the activation confirm or refute the pair. When no adapter exists for
+   the declared version, *Continue* stays disabled and the manager refuses the next step. Otherwise *Continue* is
+   the only action; there is no checkbox.
+2. Identity: FQDN of the mail server, first mail domain and the postmaster password. The postmaster address is
    fixed as `postmaster@<domain>`, shown read-only and never entered. Placeholder names such as `example.com` or
    `localhost` are rejected. These values are entered here and nowhere else. The password is stored only as a hash. The host name field is pre-filled from
    `/etc/hostname` of the server (mounted read-only into the manager) when that file holds a valid fully qualified
    name; a short name or an unreadable file gives no suggestion. You can change or clear the value; what you submit
    is what is stored.
-2. TLS: `self-signed` (local test only), `existing` (your own certificate, checked for chain, host name, validity and
+3. TLS: `self-signed` (local test only), `existing` (your own certificate, checked for chain, host name, validity and
    key) or `external` (you manage TLS, nothing is checked). Only a certificate that a public root trusts counts as
    production ready.
-3. Mail server baseline: a read-only step. The manager applies a secure, minimal configuration for the DMS version of
+4. Mail server baseline: a read-only step. The manager applies a secure, minimal configuration for the DMS version of
    the release: SMTP, IMAP, TLS and Rspamd spam protection are enabled; optional services (ManageSieve, greylisting,
    automatic spam learning, ClamAV, POP3 and the others) stay disabled. You change them later on the
    [Mail server settings](features/mail-server-settings.md) page; nothing needs your acknowledgement here.
-4. Recovery package: export the backup key and the recovery data and store the file outside the server. *Continue*
+5. Recovery package: export the backup key and the recovery data and store the file outside the server. *Continue*
    becomes available only after the export.
-5. Summary: review the entered values, the checks and the security warnings. The one primary action is *Set up and start the mail server*.
+6. Summary: review the entered values, the checks and the security warnings. The one primary action is *Set up and start the mail server*.
 
 The primary action writes the configuration and then shows *Checks in progress...* with a checklist: configuration
 written, mail server reachable, TLS and configuration, postmaster authentication. The checks run by themselves in this

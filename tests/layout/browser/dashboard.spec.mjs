@@ -9,7 +9,7 @@
 // The report screenshots of both states are attached to every run.
 import { expect, test } from "./fixtures.mjs";
 import {
-	CONTROL_URL, OPTIONAL_TILES, chartPointsReady, cspViolations, layoutIssues, overflowsHorizontally, reportScreenshot, resetDashboardLayout, setTheme, showOptionalTiles, unsafeHeaders, watchCsp,
+	CONTROL_URL, DASHBOARD_LAYOUT_VERSION, OPTIONAL_TILES, chartPointsReady, cspViolations, layoutIssues, overflowsHorizontally, reportScreenshot, resetDashboardLayout, setTheme, showOptionalTiles, unsafeHeaders, watchCsp,
 } from "./support.mjs";
 // The spec changes server state (accounts, queue, sources, stored layout); each test starts from the server baseline.
 test.use({ pristine: true });
@@ -496,6 +496,51 @@ test.describe("Anti-Spam statistics chart", () => {
 		await page.goto("/ui/antispam");
 		await expect(page.locator(READY)).toBeVisible();
 		expect(await overflowsHorizontally(page)).toBe(false);
+	});
+});
+test.describe("Services widget", () => {
+	const TILE = "#tile-dms-status";
+	test.afterEach(async ({ page, request }) => {
+		await setSources(request, "normal");
+		await resetLayout(page);
+	});
+	async function showWidget(page) {
+		const headers = await unsafeHeaders(page.context());
+		const { layout } = await (await page.request.get("/api/v1/me/dashboard-layout")).json();
+		const next = layout.map((entry) => (entry.id === "dms-status" ? { ...entry, hidden: false } : entry));
+		const answer = await page.request.put("/api/v1/me/dashboard-layout", { headers, data: { version: DASHBOARD_LAYOUT_VERSION, layout: next } });
+		expect(answer.ok()).toBe(true);
+	}
+	const bodyClipped = (page) => page.locator(`${TILE} .tile-body`).evaluate((body) => body.scrollHeight > body.clientHeight + 1);
+	for (const width of [1280, 375]) {
+		test(`one line when healthy, a labelled list for one affected service, nothing clipped or overflowing at ${width} px`, async ({ page, request }) => {
+			await page.setViewportSize({ width, height: 900 });
+			await showWidget(page);
+			await setSources(request, "healthy");
+			await page.goto("/ui/dashboard");
+			await expect(page.locator(`${TILE} [data-services-state]`)).toHaveAttribute("data-services-state", "healthy");
+			await expect(page.locator(`${TILE} .tile-service-scroll`)).toHaveCount(0);
+			expect(await bodyClipped(page)).toBe(false);
+			const healthyHeight = (await page.locator(TILE).boundingBox()).height;
+			await setSources(request, "core-failed");
+			await page.reload();
+			await expect(page.locator(`${TILE} [data-services-state]`)).toHaveAttribute("data-services-state", "affected");
+			const region = page.getByRole("region", { name: "Affected services" });
+			await expect(region).toHaveAttribute("tabindex", "0");
+			await expect(region.locator("li[data-service]")).toHaveCount(1);
+			await expect(region.locator('li[data-service="submission"] a')).toHaveAttribute("href", "/ui/system/services#service-submission");
+			expect(await bodyClipped(page)).toBe(false);
+			expect((await page.locator(TILE).boundingBox()).height, "the affected list fits the tile").toBeGreaterThanOrEqual(healthyHeight - 1);
+			expect(await overflowsHorizontally(page)).toBe(false);
+		});
+	}
+	test("an affected service links to its row on the Services page", async ({ page, request }) => {
+		await showWidget(page);
+		await setSources(request, "core-failed");
+		await page.goto("/ui/dashboard");
+		await page.locator(`${TILE} li[data-service="submission"] a`).click();
+		await expect(page).toHaveURL(/\/ui\/system\/services#service-submission$/);
+		await expect(page.locator("#service-submission")).toBeVisible();
 	});
 });
 test.describe("optional tiles without data", () => {

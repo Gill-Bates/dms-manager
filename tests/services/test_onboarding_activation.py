@@ -134,6 +134,7 @@ def observe(service: ActivationService, principal: Principal) -> ActivationProgr
 
 def confirm(rig: Rig, tls: TlsInput | None = None) -> None:
     rig.onboarding.start(rig.admin)
+    rig.onboarding.submit_version(rig.admin)
     rig.onboarding.submit_identity(rig.admin, identity())
     rig.onboarding.submit_tls(rig.admin, tls or TlsInput(mode=TlsMode.SELF_SIGNED))
     rig.onboarding.submit_profile(rig.admin)

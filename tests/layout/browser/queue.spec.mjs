@@ -81,7 +81,7 @@ test("0, Unknown, Unsupported and an outdated reading are four different present
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "stale");
 	await expect(pageState(page)).toHaveAttribute("data-queue-stale", "true");
 	await expect(total).toHaveText(FIGURES.total);
-	await expect(total).toHaveAttribute("aria-describedby", "queue-state-badge");
+	await expect(total).not.toHaveAttribute("aria-describedby");
 	await expect(badge).toHaveText("Unknown");
 });
 

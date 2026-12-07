@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from app.adapters.capability_matrix import load_matrix
+from app.adapters.registry import real_adapter_spec
+from app.adapters.version_declaration import SHIPPED_RELEASE, Declaration, LockState, declaration_lock
 from app.auth.passwords import PasswordPolicyError, check_password_policy
 from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import (
@@ -68,6 +70,7 @@ _MAX_PASSWORD = 256
 
 
 class OnboardingStep(StrEnum):
+    VERSION = "version"
     IDENTITY = "identity"
     TLS = "tls"
     PROFILE = "profile"
@@ -136,6 +139,10 @@ class IdentitySummary:
     postmaster_password_set: bool = True
 
 
+def _shipped_declaration() -> Declaration:
+    return Declaration(SHIPPED_RELEASE.version, SHIPPED_RELEASE.digest)
+
+
 @dataclass(frozen=True)
 class OnboardingOptions:
     """Optional collaborators: the key source of the recovery package, the matrix and a trust anchor for tests."""
@@ -144,6 +151,19 @@ class OnboardingOptions:
     matrix: Callable[[], CapabilityMatrix] = load_matrix
     tls_trust_cafile: Path | None = None
     tls_dir: Path | None = None
+    declaration: Callable[[], Declaration] = _shipped_declaration
+
+
+@dataclass(frozen=True)
+class VersionCheck:
+    """Step 1: what the manager knows about the DMS release; the running container is never measured here."""
+
+    expected_version: str
+    expected_digest: str
+    declared_version: str
+    declared_digest: str
+    supported: bool
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -243,6 +263,7 @@ class OnboardingService:
         self._matrix: Callable[[], CapabilityMatrix] = load_matrix
         self._trust_cafile: Path | None = None
         self._tls_dir: Path | None = None
+        self._declaration: Callable[[], Declaration] = _shipped_declaration
         self._db = database
         self._auth = auth
         self._audit = audit
@@ -260,7 +281,26 @@ class OnboardingService:
         self._matrix = options.matrix
         self._trust_cafile = options.tls_trust_cafile
         self._tls_dir = options.tls_dir
+        self._declaration = options.declaration
         return self
+
+    def version_check(self) -> VersionCheck:
+        """Whether this manager has an adapter for the declared DMS release; reads no container and no secret."""
+        declaration = self._declaration()
+        lock = declaration_lock(declaration, None)
+        reason: str | None = None
+        if lock is not None and lock.state is not LockState.UNREACHABLE:
+            reason = lock.reason
+        elif real_adapter_spec(declaration.version) is None:
+            reason = f"this manager has no adapter for DMS version {declaration.version or 'none'}"
+        return VersionCheck(
+            SHIPPED_RELEASE.version,
+            SHIPPED_RELEASE.digest,
+            declaration.version,
+            declaration.image_digest,
+            reason is None,
+            reason,
+        )
 
     def suggested_hostname(self) -> str | None:
         """The host name of this server as a pre-selection for the identity step; None when it gives no valid name."""
@@ -318,10 +358,29 @@ class OnboardingService:
             record = self._touch(record)
             return _progress(record)
 
+    def submit_version(self, principal: Principal) -> Progress:
+        """Step 1: continue only when an adapter exists for the declared release; no input is recorded."""
+        self._gate(principal, "onboarding.version")
+        record = self._owned_read(principal, "onboarding.version")
+        self._require_between(record, principal, "onboarding.version", OnboardingStep.VERSION)
+        check = self.version_check()
+        if not check.supported:
+            self._record(principal, "onboarding.version", "rejected: unsupported_version")
+            problems = {"version": check.reason or "the DMS version is not supported"}
+            raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the DMS version is not supported", problems)
+        with self._db.transaction():
+            record = self._owned(principal, "onboarding.version")
+            self._require_between(record, principal, "onboarding.version", OnboardingStep.VERSION)
+            if record["step"] == OnboardingStep.VERSION:
+                record = {**record, "step": OnboardingStep.IDENTITY.value}
+            record = self._touch(record)
+            self._record(principal, "onboarding.version", "success")
+            return _progress(record)
+
     def submit_identity(self, principal: Principal, data: IdentityInput) -> Progress:
         self._gate(principal, "onboarding.identity")
         record = self._owned_read(principal, "onboarding.identity")
-        if _ORDER.index(OnboardingStep(record["step"])) >= _ORDER.index(OnboardingStep.CONFIRMED):
+        if not _identity_open(record):
             self._deny(principal, "onboarding.identity", OnboardingErrorCode.WRONG_STEP)
         problems = validate_identity(data)
         if problems:
@@ -331,7 +390,7 @@ class OnboardingService:
         self._pending.remember(data.postmaster_address, password_hash, data.postmaster_password.get_secret_value())
         with self._db.transaction():
             record = self._owned(principal, "onboarding.identity")
-            if record["step"] == OnboardingStep.CONFIRMED:
+            if not _identity_open(record):
                 self._deny(principal, "onboarding.identity", OnboardingErrorCode.WRONG_STEP)
             record = self._touch(
                 {
@@ -578,7 +637,7 @@ class OnboardingService:
 
     def _new_record(self, principal: Principal, now: datetime) -> dict[str, Any]:
         return {
-            "step": OnboardingStep.IDENTITY.value,
+            "step": OnboardingStep.VERSION.value,
             "owner": principal.name,
             "owner_id": principal.user_id,
             "lease_until": _iso(now + LEASE),
@@ -606,6 +665,11 @@ class OnboardingService:
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
+
+
+def _identity_open(record: dict[str, Any]) -> bool:
+    index = _ORDER.index(OnboardingStep(record["step"]))
+    return _ORDER.index(OnboardingStep.IDENTITY) <= index < _ORDER.index(OnboardingStep.CONFIRMED)
 
 
 def _lease(record: dict[str, Any]) -> datetime:

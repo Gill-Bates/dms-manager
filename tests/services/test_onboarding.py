@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import pytest
 
+from app.adapters.version_declaration import SHIPPED_RELEASE, Declaration
 from app.auth.passwords import hash_password
 from app.auth.roles import Role
 from app.auth.service import Principal
@@ -22,6 +23,7 @@ from app.services.onboarding import (
     OfferReason,
     OnboardingError,
     OnboardingErrorCode,
+    OnboardingOptions,
     OnboardingService,
     OnboardingStep,
     suggest_identity,
@@ -85,6 +87,7 @@ def to_summary(rig: Rig) -> Principal:
     """Reach the summary step through the identity step; the TLS, profile and recovery steps are skipped."""
     admin = rig.world.admin
     rig.service.start(admin)
+    rig.service.submit_version(admin)
     rig.service.submit_identity(admin, identity())
     force_step(rig, OnboardingStep.SUMMARY)
     return admin
@@ -159,7 +162,7 @@ def test_a_stale_principal_is_checked_against_the_stored_flag(rig: Rig) -> None:
     assert users.change_required_password(
         user_id, users.get(user_id)["pwd_hash"], hash_password(OTHER_LOGIN, FastPasswordParameters(1000))
     )
-    assert rig.service.start(stale).step is OnboardingStep.IDENTITY
+    assert rig.service.start(stale).step is OnboardingStep.VERSION
 
 
 @pytest.mark.parametrize("role", [Role.OPERATOR.value, Role.READ_ONLY.value])
@@ -181,14 +184,57 @@ def test_an_api_key_cannot_onboard(rig: Rig) -> None:
 # --- state machine and persistence -----------------------------------------------------------------------------
 
 
-def test_the_flow_starts_at_the_identity_step_and_moves_only_forward(rig: Rig) -> None:
+def test_the_flow_starts_at_the_version_step_and_moves_only_forward(rig: Rig) -> None:
     admin = rig.world.admin
-    assert rig.service.start(admin).step is OnboardingStep.IDENTITY
+    assert tuple(OnboardingStep)[:3] == (OnboardingStep.VERSION, OnboardingStep.IDENTITY, OnboardingStep.TLS)
+    assert rig.service.start(admin).step is OnboardingStep.VERSION
+    assert rig.service.submit_version(admin).step is OnboardingStep.IDENTITY
     progress = rig.service.submit_identity(admin, identity())
     assert progress.step is OnboardingStep.TLS
     assert progress.identity is not None
     assert (progress.identity.hostname, progress.identity.mail_domain) == (HOSTNAME, DOMAIN)
     assert progress.identity.postmaster_address == POSTMASTER
+
+
+# --- step 1: the DMS version ---------------------------------------------------------------------------------
+def test_the_shipped_release_is_supported_and_the_identity_waits_for_the_version_step(rig: Rig) -> None:
+    admin = rig.world.admin
+    check = rig.service.version_check()
+    assert (check.supported, check.reason) == (True, None)
+    assert check.declared_version == check.expected_version
+    rig.service.start(admin)
+    with pytest.raises(OnboardingError) as caught:
+        rig.service.submit_identity(admin, identity())
+    assert caught.value.code is OnboardingErrorCode.WRONG_STEP
+    assert rig.service.submit_version(admin).step is OnboardingStep.IDENTITY
+    assert rig.world.audit_rows("onboarding.version")[-1]["result"] == "success"
+
+
+@pytest.mark.parametrize(
+    ("declared", "reason"),
+    [
+        (Declaration("16.0.0", "sha256:" + "a" * 64), "not a verified combination"),
+        (Declaration(SHIPPED_RELEASE.version, "sha256:" + "b" * 64), "not a verified combination"),
+        (Declaration(SHIPPED_RELEASE.version, "latest"), "image digest"),
+        (Declaration("", ""), "image digest"),
+    ],
+)
+def test_an_unsupported_declaration_fails_and_refuses_the_next_step(
+    rig: Rig, declared: Declaration, reason: str
+) -> None:
+    admin = rig.world.admin
+    service = rig.build().with_options(OnboardingOptions(declaration=lambda: declared))
+    assert service.version_check().supported is False
+    service.start(admin)
+    with pytest.raises(OnboardingError) as caught:
+        service.submit_version(admin)
+    assert caught.value.code is OnboardingErrorCode.INVALID_INPUT
+    assert reason in caught.value.problems["version"]
+    assert service.progress(admin).step is OnboardingStep.VERSION
+    assert rig.world.audit_rows("onboarding.version")[-1]["result"] == "rejected: unsupported_version"
+    with pytest.raises(OnboardingError) as wrong:
+        service.submit_identity(admin, identity())
+    assert wrong.value.code is OnboardingErrorCode.WRONG_STEP
 
 
 def test_nothing_works_before_the_session_was_started(rig: Rig) -> None:
@@ -197,7 +243,9 @@ def test_nothing_works_before_the_session_was_started(rig: Rig) -> None:
     assert caught.value.code is OnboardingErrorCode.NOT_STARTED
 
 
-@pytest.mark.parametrize("step", [OnboardingStep.IDENTITY, OnboardingStep.TLS, OnboardingStep.PROFILE])
+@pytest.mark.parametrize(
+    "step", [OnboardingStep.VERSION, OnboardingStep.IDENTITY, OnboardingStep.TLS, OnboardingStep.PROFILE]
+)
 def test_confirmation_needs_the_summary_step(rig: Rig, step: OnboardingStep) -> None:
     admin = rig.world.admin
     rig.service.start(admin)
@@ -227,6 +275,7 @@ def test_a_corrected_identity_resets_the_later_steps(rig: Rig) -> None:
 
 def test_the_flow_resumes_after_a_browser_restart_and_a_new_service_instance(rig: Rig) -> None:
     rig.service.start(rig.world.admin)
+    rig.service.submit_version(rig.world.admin)
     rig.service.submit_identity(rig.world.admin, identity())
     rig.world.clock.advance(minutes=5)
     new_login = rig.world.login("root")
@@ -239,6 +288,7 @@ def test_the_flow_resumes_after_a_browser_restart_and_a_new_service_instance(rig
 
 def test_the_postmaster_password_is_never_stored_in_plain_text_or_shown(rig: Rig) -> None:
     rig.service.start(rig.world.admin)
+    rig.service.submit_version(rig.world.admin)
     progress = rig.service.submit_identity(rig.world.admin, identity())
     assert POSTMASTER_CREDENTIAL not in repr(progress)
     database = rig.world.database
@@ -255,7 +305,7 @@ def test_every_state_change_is_audited_without_secrets(rig: Rig) -> None:
     admin = to_summary(rig)
     rig.service.confirm(admin)
     actions = [row["action"] for row in rig.world.audit_rows() if row["action"].startswith("onboarding.")]
-    assert actions == ["onboarding.start", "onboarding.identity", "onboarding.confirm"]
+    assert actions == ["onboarding.start", "onboarding.version", "onboarding.identity", "onboarding.confirm"]
     assert all(POSTMASTER_CREDENTIAL not in str(row) for row in rig.world.audit_rows())
 
 
@@ -319,11 +369,12 @@ def test_an_explicit_takeover_needs_the_rights(rig: Rig) -> None:
 def test_a_cancelled_session_drops_the_input_and_frees_the_slot(rig: Rig) -> None:
     admin = rig.world.admin
     rig.service.start(admin)
+    rig.service.submit_version(admin)
     rig.service.submit_identity(admin, identity())
     rig.service.cancel(admin)
     other = second_admin(rig.world)
     progress = rig.service.start(other)
-    assert progress.step is OnboardingStep.IDENTITY
+    assert progress.step is OnboardingStep.VERSION
     assert progress.identity is None
     with pytest.raises(OnboardingError):
         rig.service.postmaster_hash(other)
@@ -375,6 +426,7 @@ def test_invalid_identity_input_is_rejected_and_changes_nothing(
 ) -> None:
     admin = rig.world.admin
     rig.service.start(admin)
+    rig.service.submit_version(admin)
     with pytest.raises(OnboardingError) as caught:
         rig.service.submit_identity(admin, identity(**changes))
     assert caught.value.code is OnboardingErrorCode.INVALID_INPUT
