@@ -1,12 +1,12 @@
 {% import "components/ui.html" as ui %}
 {% import "web/domains_dns_macros.html" as shared %}
 {#- The DKIM tab content: one domain and the published key evaluated by the server; key generation is offered when permitted, also for another selector. -#}
-{% macro generator(ov, heading) %}
+{% macro generator(ov, heading, selector=None) %}
   <h3>{{ heading }}</h3>
-  <p class="text-muted">Generates an RSA 2048 key for {{ ov.domain|e }} in the manager's staging directory. A staged key does not sign mail until it is installed for Rspamd. An existing staged or installed key for the same selector is never replaced.</p>
+  <p class="text-muted" data-dkim-generator-strength>Generates an RSA 2048 key for {{ ov.domain|e }} in the manager's staging directory and shows the TXT record to publish. A prepared key does not sign mail until it is installed for Rspamd. An existing prepared or installed key for the same selector is never replaced.</p>
   {% call ui.hx_form("/ui/domains/dkim-generate", "Generate DKIM key", "dkim-generate") %}
     <input type="hidden" name="domain" value="{{ ov.domain|e }}">
-    {{ ui.field("Selector", "selector", value=ov.selector, required=True, id_prefix="dkim-generate", hint="One DNS label, for example mail.", autocomplete="off") }}
+    {{ ui.field("Selector", "selector", value=ov.selector if selector is none else selector, required=True, id_prefix="dkim-generate", hint="One DNS label of letters, digits and inner hyphens, at most 63 characters, for example mail.", autocomplete="off") }}
     <div class="button-row">{{ ui.button("Generate DKIM key", type="submit", icon="vpn_key") }}</div>
   {% endcall %}
 {% endmacro %}
@@ -25,6 +25,7 @@
       {{ ui.button("Copy TXT record value", size="compact", icon="content_copy", icon_only=True, data_copy_text="dkim-record-value", hidden=True) }}
     </div>
   </div>
+  <p class="text-muted" data-copy-fallback>The copy buttons need a secure connection (HTTPS or localhost). Without them, select the text in the field and copy it with the keyboard.</p>
   <span class="u-visually-hidden" role="status" data-copy-status></span>
 {% endmacro %}
 {% set ov = dkim_overview %}
@@ -42,12 +43,19 @@
     {% if ov.generator_open %}
     <p class="text-muted">No DKIM key is published for the selector <span class="u-mono">{{ ov.selector|e }}</span>. Generate a key to get the TXT record to publish.</p>
     {% else %}
-    <h3>Selector <span class="u-mono">{{ (dkim_generated.selector if dkim_generated else ov.selector)|e }}</span> for {{ ov.domain|e }}{% if staged_view %} {{ ui.status_badge("staged") }}{% endif %}</h3>
+    <h3>Selector <span class="u-mono">{{ (dkim_generated.selector if dkim_generated else ov.selector)|e }}</span> for {{ ov.domain|e }}{% if staged_view %} {{ ui.status_badge("pending") }}{% endif %}</h3>
     {% if staged_view %}
     <div{% if dkim_generated %} role="status" data-dkim-staged{% else %} data-dkim-staged-record{% endif %}>
-      <p>Publish this TXT record, then check it. The key is staged only: it is not installed and does not sign mail.</p>
+      <p data-dkim-prepared>Key prepared, not yet published in DNS.</p>
+      {% if ov.local_key_type %}
+      <p data-dkim-local-key>Prepared key: {{ ov.local_key_type|e }}{% if ov.local_key_bits %}, {{ ov.local_key_bits|e }} bits{% else %}, length unreadable{% endif %}.</p>
+      {% endif %}
+      {% if ov.provenance %}
+      <p class="text-muted" data-dkim-origin="{{ ov.provenance.origin|e }}">{% if ov.provenance.origin == "proven" %}Generated with this manager's DKIM generator{% if ov.provenance.actor %} by {{ ov.provenance.actor|e }}{% endif %}{% if ov.provenance.when %} on {{ ov.provenance.when|local_time }}{% endif %}, according to the audit trail.{% elif ov.provenance.origin == "unproven" %}Origin not proven: the audit trail has no generation entry for this selector, so who prepared the key and when is unknown.{% elif ov.provenance.origin == "restricted" %}Origin not shown: reading the audit trail needs the audit permission.{% else %}Origin unknown: the audit trail could not be read.{% endif %}</p>
+      {% endif %}
+      <p>Publish this TXT record, then check it. The key is prepared only: it is not installed and does not sign mail.</p>
       {% if dkim_generated and dkim_generated.active_selectors %}
-      <p data-dkim-active-selector>Currently active selector: <span class="u-mono">{{ dkim_generated.active_selectors|join(", ")|e }}</span> (from the productive selector map). Signing has not switched to the staged selector <span class="u-mono">{{ dkim_generated.selector|e }}</span>.</p>
+      <p data-dkim-active-selector>Currently active selector: <span class="u-mono">{{ dkim_generated.active_selectors|join(", ")|e }}</span> (from the productive selector map). Signing has not switched to the prepared selector <span class="u-mono">{{ dkim_generated.selector|e }}</span>.</p>
       {% endif %}
       {% if dkim_generated %}
       {{ publish_record(dkim_generated.record_name, dkim_generated.record_value) }}
@@ -64,30 +72,39 @@
       <summary>Record details</summary>
       <dl class="key-value">
         <dt>Record name</dt><dd class="u-mono">{{ ov.record_name|e }}</dd>
-        <dt>Selector</dt><dd class="u-mono">{{ ov.selector|e }} <span class="text-muted">({{ {"staged": "from the staged key", "active": "reported by DMS", "default": "default selector"}[ov.selector_source] }})</span></dd>
+        <dt>Selector</dt><dd class="u-mono">{{ ov.selector|e }} <span class="text-muted">({{ {"staged": "from the prepared key", "active": "reported by DMS", "default": "default selector"}[ov.selector_source] }})</span></dd>
         {% if ov.published %}
         <dt>Published record</dt><dd><code class="u-mono" data-dkim-published>{{ ov.published|e }}</code></dd>
-        <dt>Key</dt><dd data-dkim-key>{% if ov.key_type %}{{ ov.key_type|e }}{% if ov.key_bits %}, {{ ov.key_bits|e }} bits{% endif %}{% else %}unreadable{% endif %}</dd>
+        <dt>Published key</dt><dd data-dkim-key>{% if ov.key_type %}{{ ov.key_type|e }}{% if ov.key_bits %}, {{ ov.key_bits|e }} bits{% endif %}{% else %}unreadable{% endif %}</dd>
+        {% if ov.local_key_type %}
+        <dt>Prepared key</dt><dd data-dkim-local-key-detail>{{ ov.local_key_type|e }}{% if ov.local_key_bits %}, {{ ov.local_key_bits|e }} bits{% else %}, length unreadable{% endif %}</dd>
+        {% endif %}
         {% endif %}
         {% if ov.expected %}
-        <dt>Expected record</dt><dd><code class="u-mono" data-dkim-expected>{{ ov.expected|e }}</code> <span class="text-muted">(staged key)</span></dd>
+        <dt>Expected record</dt><dd><code class="u-mono" data-dkim-expected>{{ ov.expected|e }}</code> <span class="text-muted">(prepared key)</span></dd>
         {% endif %}
       </dl>
-      <p class="text-muted">An expected record needs an independent source, so only a staged key supplies one.</p>
+      <p class="text-muted">An expected record needs an independent source, so only a prepared key supplies one.</p>
     </details>
     {% endif %}
-    {% if ov.generator_open or ov.generator_offered %}
+    {% if ov.generator_open or ov.generator_beside or ov.generator_offered %}
       {% if not access.settings %}
       <p class="text-muted" data-dkim-generator-denied>{% if ov.generator_open %}No DKIM key is published for this domain. {% endif %}Only an Administrator can generate a DKIM key.</p>
       {% elif ov.generator_open %}
       {{ generator(ov, "Generate DKIM key") }}
+      {% elif ov.generator_beside %}
+      <div data-dkim-generator-beside>
+        {{ generator(ov, "Generate a key for another selector", "") }}
+      </div>
       {% else %}
       <details class="ui-disclosure" data-dkim-generator-disclosure>
-        <summary>{{ "Generate a new key anyway" if ov.state.value == "unknown" else "Generate a key for another selector" }}</summary>
-        {% if ov.state.value == "unknown" %}<p class="text-muted">The DNS state of this key is unknown. Generate a key only if you know none is published.</p>{% endif %}
+        <summary>Generate a new key anyway (RSA 2048)</summary>
+        <p class="text-muted">The DNS state of this key is unknown. Generate a key only if you know none is published.</p>
         {{ generator(ov, "Generate DKIM key") }}
       </details>
       {% endif %}
+    {% elif ov.generator_unavailable %}
+      <p class="text-muted" data-dkim-generator-unavailable>{{ ov.generator_unavailable|e }}</p>
     {% endif %}
   </section>
 {% endif %}

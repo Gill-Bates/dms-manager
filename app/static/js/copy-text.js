@@ -3,7 +3,7 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// Copy buttons for read-only fields; without JavaScript the buttons stay hidden and the field text stays selectable.
+// Copy buttons for read-only fields; without them the manual-copy hint stays visible and the field text stays selectable.
 "use strict";
 (function initializeCopyText(root) {
 	const doc = root.document;
@@ -14,6 +14,9 @@
 		}
 		for (const button of doc.querySelectorAll("[data-copy-text][hidden]")) {
 			button.hidden = false;
+		}
+		for (const hint of doc.querySelectorAll("[data-copy-fallback]")) {
+			hint.hidden = true;
 		}
 	}
 

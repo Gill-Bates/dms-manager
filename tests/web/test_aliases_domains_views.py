@@ -279,7 +279,7 @@ def test_the_alias_and_mailbox_lists_explain_the_version_lock(
 
 
 STAGED_NOTICE = (
-    "Publish this TXT record, then check it. The key is staged only: it is not installed and does not sign mail."
+    "Publish this TXT record, then check it. The key is prepared only: it is not installed and does not sign mail."
 )
 
 
@@ -352,7 +352,7 @@ def test_another_active_selector_is_shown_apart_from_the_staged_key(dkim_world: 
     assert STAGED_NOTICE in body
     active = body.split("data-dkim-active-selector>", 1)[1].split("</p>", 1)[0]
     assert '<span class="u-mono">mail</span>' in active
-    assert "Signing has not switched to the staged selector" in active
+    assert "Signing has not switched to the prepared selector" in active
     assert '<span class="u-mono">s2026</span>' in active
     assert 'value="s2026._domainkey.example.org"' in body
     assert "mail._domainkey.example.org" not in body

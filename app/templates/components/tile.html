@@ -2,7 +2,7 @@
 {% import "components/quota_usage.html" as quota %}
 {% import "components/pending_refresh.html" as refresh %}
 {# Kind label first, then the detail; an adapter limitation never reads like a temporary read error. #}
-{% macro no_value(tile, class_name="tile-empty") -%}
+{% macro no_value(tile, class_name="tile-empty", number_slot=false) -%}
   {% if tile.pending %}
   {# A first read is in flight: the badge says so, the reason line says what is read. #}
   <div data-tile-pending>
@@ -11,8 +11,15 @@
   </div>
   {% else %}
   {% set label = (tile.reason_kind or "unavailable")|ui_text %}
-  <div data-tile-reason-kind="{{ tile.reason_kind or 'unavailable' }}">
+  {% set kind = tile.reason_kind or "unavailable" %}
+  <div data-tile-reason-kind="{{ kind }}">
+    {% if number_slot %}
+    {# A number slot never holds a word: "n/a" here, the kind on the badge it references. #}
+    <p class="{{ class_name }}" aria-describedby="tile-{{ tile.id }}-kind">n/a</p>
+    <p class="tile-caption" id="tile-{{ tile.id }}-kind">{{ ui.status_badge({"not_supported": "unsupported", "unreadable": "unknown"}.get(kind, "unavailable")) }}</p>
+    {% else %}
     <p class="{{ class_name }}">{{ label }}</p>
+    {% endif %}
     {% if tile.reason and tile.reason != label %}<p class="tile-caption" data-tile-reason>{{ tile.reason|ui_text }}</p>{% endif %}
   </div>
   {% endif %}
@@ -81,7 +88,9 @@
         <p class="tile-caption ui-metric-note">differences; checked {{ value.checked_at|local_time }}{% if not value.complete %} (incomplete){% endif %}</p>
       </div>
     {% else %}
-      <p class="tile-empty">Not checked yet</p>
+      {# No check yet: "n/a" in the value slot, the state on the badge it references. #}
+      <p class="tile-empty" data-drift-empty aria-describedby="tile-drift-state">n/a</p>
+      <p class="tile-caption" id="tile-drift-state">{{ ui.status_badge("unknown") }} Not checked yet</p>
     {% endif %}
     <p><a href="/ui/changes#changes-deviations">Review differences</a></p>
   {% else %}
@@ -117,7 +126,7 @@
         <h3 class="ui-card-title" id="tile-{{ tile.id }}-title">{{ tile.title|ui_text }}</h3>
       </header>
       {% if tile.value is none and metric and tile.state.value not in ["available", "simulated"] %}
-        {{ no_value(tile) }}
+        {{ no_value(tile, number_slot=true) }}
       {% elif metric %}{{ metric_value(tile) }}
       {% else %}{{ chart_body(tile) }}{% endif %}
     </div>

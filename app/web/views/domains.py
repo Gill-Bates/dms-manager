@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from http import HTTPStatus
 from typing import Annotated, Any
@@ -16,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import TypeAdapter, ValidationError
 
+from app.audit.service import AuditFilter, AuditQueryError
 from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import AuditEvent
 from app.middleware.route_limit import RATE_LIMIT_HEAVY, RATE_LIMIT_OUTBOUND, rate_limit
@@ -29,7 +31,18 @@ from app.services.dkim_keygen import (
     normalize_selector,
     staged_record,
 )
-from app.services.dkim_overview import DEFAULT_SELECTOR, DkimOverview, DkimTarget, build_dkim_overview
+from app.services.dkim_overview import (
+    DEFAULT_SELECTOR,
+    GENERATE_ACTION,
+    ORIGIN_RESTRICTED,
+    ORIGIN_UNAVAILABLE,
+    DkimOverview,
+    DkimProvenance,
+    DkimTarget,
+    build_dkim_overview,
+    dkim_provenance,
+    record_name,
+)
 from app.services.dns_record_state import RecordState, bounded
 from app.services.dns_status import (
     DNS_CACHE,
@@ -239,10 +252,25 @@ def _request_lookup(ctx: Ctx, target: DkimTarget, *states: RecordState) -> None:
         DNS_REFRESHER.request(target.domain, lambda: _dkim_lookup(ctx, target))
 
 
+def _dkim_origin(ctx: Ctx, target: DkimTarget) -> DkimProvenance | None:
+    """Where a prepared key comes from, proven by the generator's audit entry only; never from the key file."""
+    if target.staged_record is None:
+        return None
+    if not ctx.access.audit:
+        return DkimProvenance(ORIGIN_RESTRICTED)
+    try:
+        rows = ctx.services.audit.query(ctx.actor, AuditFilter(action=GENERATE_ACTION, newest_first=True))
+    except (AuditQueryError, PermissionDeniedError, sqlite3.Error):
+        return DkimProvenance(ORIGIN_UNAVAILABLE)
+    return dkim_provenance(rows, record_name(target.domain, target.selector))
+
+
 def _dkim_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) -> DkimOverview:
     """Judge the cached lookup; without one the panel says checking."""
     waiting = _expects_lookup(ctx, wait, lookup=lookup)
-    return build_dkim_overview(target, DNS_CACHE.get(target.domain), waiting=waiting)
+    return build_dkim_overview(
+        target, DNS_CACHE.get(target.domain), waiting=waiting, provenance=_dkim_origin(ctx, target)
+    )
 
 
 def _spf_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) -> SpfOverview:

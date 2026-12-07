@@ -24,11 +24,15 @@ a restart and a rotation and the manager gets no access, see [Mail log access](d
 The rest of this section describes the page for an adapter that provides log access.
 
 - Each event is one row: the time (`HH:mm:ss` in the time zone of your browser), a badge with its type as text
-  (Success, Warning, Error or Info), a title and a short detail such as `imap-login · No authentication attempted`.
+  (Success, Warning, Error or Info), a title, the component and the client IP when the line has one. On a wide screen
+  the row is one line and long values are shortened with an ellipsis; on a narrow screen it shows the time, the badge
+  and the title only.
   A login that ended without any authentication attempt, for example a probe, is Info; only a failed authentication is
   a Warning.
-- Open a row to see its details: the full time, the component, the address and the log line itself. A line in a format
-  the page does not know is shown as the log line.
+- Open a row to see its details: the full time, the event, the detail such as `imap-login · No authentication
+  attempted`, the component, the address, the client and the log line itself. The country and network of the client IP
+  are shown once, next to the client. A line without a client IP shows them next to the IPs in the log line. A line in a
+  format the page does not know is shown as the log line.
 - Secrets in log lines, such as passwords, `AUTH` values and `Authorization` headers, are masked on the server before
   anything is shown.
 - Search, *Event type* and *Time range* filter on the server, so they cover more than the visible page. There is no
