@@ -128,6 +128,7 @@
   {% set described = ((extra_ids.split() if extra_ids else []) + ([requirements_id] if is_new else []) + ([error_id] if (error or error_slot) else []) + ([hint_id] if hint else []))|unique|join(" ") %}
   <div class="ui-field" data-password-field="{{ purpose|e }}">
     <label for="{{ control_id|e }}">{{ label|e }}{% if required and mark %} <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span>{% endif %}</label>
+    <div class="pw-row">
     <div class="pw-input">
       <input class="ui-input pw-control{% if size in ['compact', 'large'] %} ui-input-{{ size }}{% endif %}" id="{{ control_id|e }}" name="{{ name|e }}" type="password"{% if required %} required{% endif %}{% if min_length %} minlength="{{ min_length|e }}"{% endif %}{% if max_length %} maxlength="{{ max_length|e }}"{% endif %}{% if enterkeyhint %} enterkeyhint="{{ enterkeyhint|e }}"{% endif %}{% if autofocus %} autofocus{% endif %} autocomplete="{{ 'current-password' if purpose == 'current' else 'new-password' }}" autocapitalize="none" autocorrect="off" spellcheck="false"{% if is_new %} data-lpignore="true" data-1p-ignore="true"{% endif %}{% if error or invalid %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described|e }}"{% endif %}>
       <button class="pw-visibility" type="button" data-password-toggle="{{ control_id|e }}" title="Show password" aria-label="Show password" aria-pressed="false" aria-controls="{{ control_id|e }}" hidden><span class="material-icons" aria-hidden="true">visibility</span></button>
@@ -137,6 +138,9 @@
       <button class="{{ button_class('ghost', 'compact') }}" type="button" data-password-generate="{{ control_id|e }}"{% if confirm_id %} data-password-confirm="{{ confirm_id|e }}"{% endif %}><span class="material-icons" aria-hidden="true">autorenew</span> Generate</button>
       <button class="{{ button_class('ghost', 'compact') }}" type="button" data-password-copy="{{ control_id|e }}" hidden><span class="material-icons" aria-hidden="true">content_copy</span> Copy</button>
     </div>
+    {% endif %}
+    </div>
+    {% if is_new %}
     {{ password.requirements(requirements_id, min_length, max_length, open=(not not error)) }}
     {% endif %}
     {% if hint %}<small id="{{ hint_id|e }}" class="text-muted">{{ hint|e }}</small>{% endif %}
@@ -387,7 +391,10 @@
 {% macro connection_notice(connection) -%}
   {% if not connection.connected %}
   {{ unsupported(connection.title, connection.reason, connection.badge) }}
-  {% if connection.next_step %}<p><a href="{{ ('/ui/setup' if connection.target.value == 'setup' else '/ui/system/services')|e }}">{{ connection.next_step|e }}</a></p>{% endif %}
+  {% if connection.next_step and connection.target.value == 'setup' %}
+  <p>{{ connection.next_step|e }}</p>
+  <p>{{ link_button("Start setup", "/ui/setup", kind="primary", icon="play_circle") }}</p>
+  {% elif connection.next_step %}<p><a href="/ui/system/services">{{ connection.next_step|e }}</a></p>{% endif %}
   {% endif %}
 {%- endmacro %}
 {% macro theme_toggle(extra_class="") -%}

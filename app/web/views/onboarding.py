@@ -16,7 +16,6 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import ValidationError
 
-from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.auth.service import AuthError
 from app.middleware.route_limit import RATE_LIMIT_OUTBOUND, rate_limit
 from app.services.onboarding import (
@@ -130,8 +129,6 @@ def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any
         "login_needed": False,
         "hostname_suggested": False,
     }
-    if progress is not None and progress.step is OnboardingStep.PROFILE:
-        context["dms_version"] = SHIPPED_RELEASE.version
     if progress is not None and progress.step in {OnboardingStep.SUMMARY, OnboardingStep.CONFIRMED}:
         context |= _summary(ctx, progress)
     service = _service(ctx)
@@ -155,25 +152,14 @@ def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any
 def _summary(ctx: Ctx, progress: Progress) -> dict[str, Any]:
     profile = assess_profile(ctx.services.matrix)
     tls = progress.tls
-    warnings: list[str] = []
-    if tls is None or not tls.production_ready:
-        warnings.append("TLS is not publicly trusted: mail clients and other servers will warn or refuse.")
-    if tls is not None:
-        warnings.extend(tls.warnings)
-    warnings.append(
-        "DNS records (MX, SPF, DKIM, DMARC) are not checked by this wizard; the dashboard looks them up after "
-        "the setup. PTR is not checked."
-    )
     checks = [
         ("Identity inputs validated", True),
         ("TLS input validated", tls is not None),
         ("Mail server baseline applied", not profile.conflicts),
         ("Recovery package exported and confirmed", progress.recovery_confirmed),
-        ("Running DMS verified", False),
     ]
     return {
         "profile": profile,
-        "summary_warnings": warnings,
         "summary_checks": checks,
         "production_ready": bool(tls and tls.production_ready and not profile.conflicts),
     }

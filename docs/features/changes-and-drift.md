@@ -125,7 +125,7 @@ Settings fall into three groups by how they take effect:
 | Group | Settings | Effect |
 | --- | --- | --- |
 | Normal | Domains, mailboxes, aliases, quotas, metrics retention | The apply takes effect at once. |
-| Mail server recreate | Start settings: message and mailbox size limits, greylisting, automatic spam learning and the Postgrey and ClamAV switches | The apply writes the start files. The mail server uses them only after you recreate its container. |
+| Mail server recreate | Start settings, all settings of [Mail server settings](mail-server-settings.md), for example size limits, greylisting, TLS level, DNSBL, SRS, relay host and report settings | The apply writes the start files. The mail server uses them only after you recreate its container. |
 | Container recreate | Settings that need an export for a recreation outside DMS Manager | The apply writes nothing to DMS; the export is applied outside the manager. |
 
 For a start setting, the review names the part *Start settings* and expects an interruption of the mail services.

@@ -114,8 +114,13 @@ def test_the_dashboard_notice_links_to_the_setup_while_it_is_offered_and_to_the_
         monkeypatch.setattr(world.services, "dms_connection", lambda signal=signal: signal)
         page = Browser(world).get("/ui/dashboard").text
         assert signal.reason in page
-        assert f'href="{href}">{signal.next_step}</a>' in page
-        assert "Start setup" not in page
+        assert signal.next_step in page
+        if offered:
+            button = r'<a class="ui-button ui-button-primary" href="/ui/setup">.*?play_circle.*?Start setup</a>'
+            assert re.search(button, page, re.DOTALL)
+        else:
+            assert f'href="{href}">{signal.next_step}</a>' in page
+            assert "Start setup" not in page
         assert "data-card=" not in page
 
 

@@ -288,13 +288,18 @@ def test_connection_notice_shows_the_signal_with_badge_reason_and_next_step(
     }[state]
     signal = connection(ReadinessFacts(setup_offered=target == "setup", **facts))
     assert signal.state is state
+    source = render("{{ ui.connection_notice(signal) }}", signal=signal)
     document = parse("{{ ui.connection_notice(signal) }}", signal=signal)
     panel = document.one("section")
     assert panel.get("aria-label") == label
     assert badge in panel.text
     assert signal.reason in panel.text
-    assert document.one("a").get("href") == href
-    assert document.one("a").text == signal.next_step
+    link = document.one("a")
+    assert link.get("href") == href
+    assert signal.next_step in source
+    # Setup is the primary action of the notice: the same button the dashboard offered before (decision 10).
+    assert ("Start setup" in link.text) is (target == "setup")
+    assert ("ui-button-primary" in (link.get("class") or "")) is (target == "setup")
     assert "Not supported" not in panel.text
 
 

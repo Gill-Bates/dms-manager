@@ -787,10 +787,11 @@ def test_a_dashboard_without_a_connected_mail_server_is_the_one_notice_and_no_ca
     assert badge in _visible_text(panel)
     assert ("Analyzing" in panel) is (badge == "Analyzing")
     assert ("data-pending-page" in panel) is (badge == "Analyzing")
-    assert f'href="{"/ui/setup" if setup else "/ui/system/services"}">{signal.next_step}</a>' in html
+    assert signal.next_step in html
+    assert ('href="/ui/setup">' in html) is setup
+    assert ("Start setup" in html) is setup
     assert not re.search(r"data-card=|data-tile-slot=|id=\"dashboard-grid\"|dashboard-overview", html)
     assert "Not supported" not in _visible_text(html)
-    assert "Start setup" not in html
 
 
 @pytest.mark.parametrize(

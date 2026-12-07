@@ -36,7 +36,8 @@ permissions marked *assignable* below can be given to them, and the change asks 
 - A wrong user name, a wrong password and a disabled account give the same answer.
 - Sign-in requests are also limited by the `login` group of [Rate limiting](rate-limiting.md).
 
-Passwords have 8 to 256 characters.
+A new password has 8 to 256 characters and uses three of four character classes (uppercase, lowercase, digit,
+special character). It must differ from the account name and must not be a common password.
 
 ## Re-authentication
 

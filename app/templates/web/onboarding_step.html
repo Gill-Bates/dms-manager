@@ -52,7 +52,6 @@
     </ol>
   </nav>
   <div class="wizard-main">
-  <p class="wizard-status"><span class="ui-status ui-status-warning">Not production ready</span> The mail server is not set up yet and receives no mail.</p>
   {% if view == "identity" %}
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
     {{ card_header("Mail server identity") }}
@@ -95,9 +94,7 @@
     <dl class="wizard-overview">
       <dt>SMTP, IMAP and TLS</dt><dd>{{ ui.status_badge("enabled") }}</dd>
       <dt>Rspamd spam protection</dt><dd>{{ ui.status_badge("enabled") }}</dd>
-      <dt>Optional services</dt><dd>{{ ui.status_badge("disabled") }}</dd>
     </dl>
-    <p class="text-muted">The profile is maintained for Docker Mailserver {{ dms_version|e }}. You can review individual settings after setup.</p>
     {% call ui.hx_form("/ui/setup/profile", "Mail server baseline", "wizard-profile", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
       {% if errors.get("profile") %}{{ ui.notice({"kind": "error", "title": "The baseline was not accepted.", "text": errors.get("profile")}) }}{% endif %}
       {{ actions("Continue") }}
@@ -123,21 +120,17 @@
     {{ card_header("Summary") }}
     <h3 class="ui-card-title">Configuration overview</h3>
     <dl class="wizard-overview">
-      <dt>Host name</dt><dd>{{ progress.identity.hostname|e }}</dd>
-      <dt>Mail domain</dt><dd>{{ progress.identity.mail_domain|e }}</dd>
-      <dt>Postmaster</dt><dd>{{ progress.identity.postmaster_address|e }} (password set)</dd>
-      <dt>TLS</dt><dd>{{ progress.tls.mode|replace("_", " ") }}, {{ progress.tls.trust|replace("_", " ") }}</dd>
-      <dt>Baseline</dt><dd>Secure minimal configuration</dd>
+      <dt>Host name</dt><dd class="u-mono">{{ progress.identity.hostname|e }}</dd>
+      <dt>Mail domain</dt><dd class="u-mono">{{ progress.identity.mail_domain|e }}</dd>
+      <dt>Postmaster</dt><dd class="u-mono">{{ progress.identity.postmaster_address|e }} (password set)</dd>
+      <dt>TLS</dt><dd class="u-mono">{{ progress.tls.mode|replace("_", " ") }}, {{ progress.tls.trust|replace("_", " ") }}</dd>
+      <dt>Baseline</dt><dd class="u-mono">Secure minimal configuration</dd>
     </dl>
     <h3 class="ui-card-title">Checks</h3>
     <ul class="wizard-checks">
       {% for label, passed in summary_checks %}
       <li>{{ ui.status_badge("verified" if passed else "not_run") }} {{ label }}</li>
       {% endfor %}
-    </ul>
-    <h3 class="ui-card-title">Security warnings</h3>
-    <ul class="wizard-warning-list">
-      {% for text in summary_warnings %}<li>{{ text|e }}</li>{% endfor %}
     </ul>
     <div class="ui-notification ui-notification-error" role="alert" data-activate-error hidden>
       <strong class="ui-notification-title" data-problem-cause></strong>

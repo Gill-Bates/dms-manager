@@ -31,6 +31,7 @@ Both report only that the manager runs. Use `GET /api/v1/system/status` for the 
 | Mail objects | `/domains`, `/mailboxes`, `/aliases`, `/quotas`, `/dkim/{domain}` | Read access to domains, mailboxes, aliases, target quotas and DKIM state. |
 | Change sets | `/change-sets`, `/change-sets/{id}/diff` | Stage, review, rebase and apply changes. |
 | Settings | `/settings/status`, `/settings/{key}/states` | Availability and states of the managed settings. |
+| Mail server | `/mail-server/settings`, `/mail-server/adoption`, `/mail-server/adoption/report-recreated` | Start settings with their states, and the recreate step the operator still has to do. See [Mail server settings](../features/mail-server-settings.md). |
 | Drift | `/drift/state`, `/drift/check`, `/drift/keep`, `/drift/restore` | Detect drift and decide how to reconcile it. |
 | DMS | `/services`, `/capabilities`, `/rspamd/statistics`, `/logs/{category}` | Service states, capabilities, spam statistics and log lines. |
 | Monitoring | `/dashboard/tiles`, `/metrics/timeseries` | Dashboard tiles and time series. |

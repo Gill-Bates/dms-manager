@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.auth.roles import Role
 from app.security.crypto import EncryptionKey, KeyRing, generate_key_text
 from app.services.onboarding import OnboardingOptions, OnboardingService
@@ -116,7 +115,7 @@ def test_the_first_step_is_a_labelled_form_with_a_progress_list(world: ApiWorld)
     assert 'type="password"' in page
     assert 'name="confirmed_real_values"' not in page
     assert 'name="reauth_password"' not in page
-    assert "Not production ready" in page
+    assert "wizard-status" not in page and "Not production ready" not in page
     assert POSTMASTER_CREDENTIAL not in page
 
 
@@ -249,7 +248,7 @@ def test_the_baseline_step_shows_the_summary_without_variables_and_continues_wit
     page = browser.get(SETUP).text
     assert "Mail server baseline" in page
     assert "SMTP, IMAP and TLS" in page
-    assert f"Docker Mailserver {SHIPPED_RELEASE.version}" in page
+    assert "Optional services" not in page
     for gone in ("ENABLE_", "RSPAMD_", "<table", "<caption", "acknowledge", "not proven", "Not proven", "checkbox"):
         assert gone not in page
     advanced = browser.post(f"{SETUP}/profile")
@@ -289,9 +288,9 @@ def test_the_summary_shows_overview_checks_warnings_effects_and_no_secrets(world
     page = browser.get(SETUP).text
     assert HOST in page
     assert POSTMASTER in page
-    for heading in ("Configuration overview", "Checks", "Security warnings"):
+    for heading in ("Configuration overview", "Checks"):
         assert heading in page
-    assert "local test" in page.lower()
+    assert "Security warnings" not in page
     assert POSTMASTER_CREDENTIAL not in page
     assert "{SHA512-CRYPT}" not in page
     assert page.count("Set up and start the mail server") == 1

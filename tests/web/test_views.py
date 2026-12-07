@@ -1027,6 +1027,7 @@ NOT_CONNECTED_ROUTES = (
     "/ui/aliases/new",
     "/ui/antispam",
     "/ui/system/mail-server",
+    "/ui/changes",
     "/ui/dashboard",
     "/ui/system",
     "/ui/system/services",
