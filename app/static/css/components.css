@@ -759,8 +759,31 @@
   line-height: var(--line-height-tight);
 }
 
-.ui-card-hero-link:hover .ui-metric-label {
-  text-decoration: underline;
+/* The whole hero card is the link target, so hover and keyboard focus lift the card instead of underlining text. */
+.ui-card-hero {
+  transition: transform var(--motion-lift) ease-out, box-shadow var(--motion-lift) ease-out;
+}
+
+@media (hover: hover) {
+  .ui-card-hero:has(> .ui-card-hero-link:hover) {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-overlay);
+  }
+}
+
+.ui-card-hero:has(> .ui-card-hero-link:focus-visible) {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-overlay);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-card-hero {
+    transition: none;
+  }
+
+  .ui-card-hero:has(> .ui-card-hero-link:is(:hover, :focus-visible)) {
+    transform: none;
+  }
 }
 
 .ui-card-hero .ui-metric-note {

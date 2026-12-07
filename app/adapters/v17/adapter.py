@@ -163,20 +163,19 @@ _UNPROVEN_CAPABILITIES = (
     Capability.LOG_ACCESS,
 )
 
-# Gate result 17.0.0 (log-access): the same text is the reason in the capability matrix.
+# Gate result 17.0.0 (log-access): DMS can leave mail.log root:root 0640, so the log is checked at runtime.
 LOG_ACCESS_REASON = (
-    "The file mail.log is root:root 0640 after a restart and a rotation, "
-    "and the manager gets neither a DMS modification nor the root group."
+    "The file mail.log is not readable for the manager; DMS 17 can leave it root:root 0640 "
+    "after a restart and a rotation."
 )
 DEPLOYMENT_REASON = "replaced by the start-settings operator step"
-# Operations without a handler in this adapter; Rspamd statistics and the queue are implemented.
+# Operations without a handler in this adapter; Rspamd statistics, logs and the queue are implemented.
 _UNIMPLEMENTED_CAPABILITIES = frozenset(
     {
         Capability.QUOTA_USAGE,
         Capability.SPAM_TRAINING,
         Capability.MAIL_QUEUE_WRITE,
         Capability.RSPAMD,
-        Capability.LOG_ACCESS,
         Capability.DEPLOYMENT_EXPORT,
         Capability.DEPLOYMENT_STATE_READ,
     }
@@ -423,6 +422,8 @@ class DmsAdapterV17:
             table[Capability.SERVICE_STATUS] = Availability.AVAILABLE
         if self._rspamd is not None:
             table[Capability.SPAM_STATISTICS] = proven
+        if self._logs is not None and self._logs.readable():
+            table[Capability.LOG_ACCESS] = proven
         # Reading the queue is proven for 17.0.0 only through the configured showq socket; writing never is.
         table[Capability.MAIL_QUEUE_READ] = proven if self._queue is not None else Availability.UNAVAILABLE
         return table

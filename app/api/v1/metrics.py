@@ -34,6 +34,7 @@ class TimeseriesPoint(BaseModel):
     value: int | None
     gap: bool
     partial: int | None
+    mixed: bool = False
     coverage: Coverage
 
 

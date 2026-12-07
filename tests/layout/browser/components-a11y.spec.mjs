@@ -130,10 +130,17 @@ test("the DKIM tab evaluates the key itself, fills the domain and keeps the gene
 	await expect(page.getByText("Key generated in staging only.")).toHaveCount(0);
 	await expect(page.getByText(/DKIM signing is active/)).toHaveCount(0);
 });
-test("the DKIM generator names its key strength before it is opened and states it with the selector rule once opened", async ({ page }) => {
+// A DKIM recheck stores a result for its domain in the shared simulated DNS cache, so these cases use a domain no other case checks.
+const dkimTab = async (page) => {
 	await page.goto("/ui/domains");
 	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
 	const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
+	await panel.getByRole("combobox", { name: "Domain" }).selectOption("example.net");
+	await expect(panel.locator("#dkim-panel")).toHaveAttribute("data-dkim-state", "unknown");
+	return page.getByRole("tabpanel", { name: "DKIM", exact: true });
+};
+test("the DKIM generator names its key strength before it is opened and states it with the selector rule once opened", async ({ page }) => {
+	const panel = await dkimTab(page);
 	const disclosure = panel.locator("details[data-dkim-generator-disclosure]");
 	await expect(disclosure.locator("summary")).toHaveText("Generate a new key anyway (RSA 2048)");
 	await expect(panel.locator("[data-dkim-generator-strength]")).toBeHidden();
@@ -143,15 +150,14 @@ test("the DKIM generator names its key strength before it is opened and states i
 	await expect(disclosure).toContainText("One DNS label of letters, digits and inner hyphens");
 });
 test("only an Administrator is offered the DKIM generator; the Operator reads why it is missing", async ({ page, newContext }) => {
-	await page.goto("/ui/domains");
-	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
-	await expect(page.getByRole("tabpanel", { name: "DKIM", exact: true }).locator("[data-dkim-generator-disclosure]")).toHaveCount(1);
+	await expect((await dkimTab(page)).locator("[data-dkim-generator-disclosure]")).toHaveCount(1);
 	const context = await newContext({ storageState: { cookies: [], origins: [] } });
 	const operator = await context.newPage();
 	await signIn(operator, "operator");
 	await operator.goto("/ui/domains");
 	await operator.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
 	const panel = operator.getByRole("tabpanel", { name: "DKIM", exact: true });
+	await panel.getByRole("combobox", { name: "Domain" }).selectOption("example.net");
 	await expect(panel.locator("[data-dkim-generator-denied]")).toContainText("Only an Administrator can generate a DKIM key.");
 	await expect(panel.locator("[data-dkim-generator-disclosure], form[aria-label='Generate DKIM key']")).toHaveCount(0);
 });

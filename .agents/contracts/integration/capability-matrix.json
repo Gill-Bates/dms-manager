@@ -446,11 +446,11 @@
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],
-      "evidence": "not_feasible",
+      "evidence": "unverified",
       "scope": "Gate log-access: mail.log readable only before the first restart; after restart and after rotation root:root 0640 (cases after-restart, after-rotation, S6b)",
       "unverified_parts": [],
       "restrictions": [
-        "Not supported for DMS 17: The file mail.log is root:root 0640 after a restart and a rotation, and the manager gets neither a DMS modification nor the root group.",
+        "Available only while mail.log is readable for the manager (checked at runtime): the file mail.log is not readable for the manager; DMS 17 can leave it root:root 0640 after a restart and a rotation.",
         "SECURITY: the reader sees complete log lines including addresses and client IPs",
         "not readable for the manager (uid 10001, group not root) after restart and rotation",
         "Docker logs are not feasible without the Docker API",

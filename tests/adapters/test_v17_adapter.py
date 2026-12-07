@@ -664,36 +664,37 @@ def test_only_unimplemented_capabilities_are_unsupported_whatever_the_sources_ar
         Capability.SPAM_TRAINING,
         Capability.MAIL_QUEUE_WRITE,
         Capability.RSPAMD,
-        Capability.LOG_ACCESS,
         Capability.DEPLOYMENT_EXPORT,
         Capability.DEPLOYMENT_STATE_READ,
     }
+    assert Capability.LOG_ACCESS not in expected
     assert _adapter(root).unsupported_capabilities() == expected
     wired = _adapter(root, sources=V17Sources(rspamd=object(), logs=object(), queue=object()))  # type: ignore[arg-type]
     assert wired.unsupported_capabilities() == expected
     assert Capability.SPAM_STATISTICS not in expected
 
 
-def test_log_access_is_unavailable_with_the_gate_reason_even_for_a_readable_log_source(
-    root: Path, tmp_path: Path
-) -> None:
-    (tmp_path / "mail.log").write_text("")
-    logs = MailLogs(tmp_path)
-    assert logs.readable()
-    adapter = _adapter(root, sources=V17Sources(logs=logs))
+@pytest.mark.parametrize("readable", [True, False])
+def test_log_access_follows_the_readability_of_mail_log_at_runtime(root: Path, *, readable: bool) -> None:
+    # A readable mail.log is proven access; DMS 17 can make it root:root 0640, which only then refuses with the reason.
+    class Source:
+        def readable(self) -> bool:
+            return readable
+
+    adapter = _adapter(root, sources=V17Sources(logs=Source()))  # type: ignore[arg-type]
     states = {o.capability: o.state for o in adapter.detect_capabilities()}
-    assert states[Capability.LOG_ACCESS] is Availability.UNAVAILABLE
+    assert states[Capability.LOG_ACCESS] is (Availability.AVAILABLE if readable else Availability.UNAVAILABLE)
     assert adapter.unsupported_reasons()[Capability.LOG_ACCESS] == LOG_ACCESS_REASON
-    assert "root:root 0640" in LOG_ACCESS_REASON
-    for name, parameters in (("read-logs", {"category": "smtp"}), ("read-log-tail", {"category": "smtp"})):
-        result = _call(adapter, name, **parameters)
-        assert (result.status, result.message) == (OperationStatus.UNSUPPORTED, LOG_ACCESS_REASON), name
+    if not readable:
+        for name, parameters in (("read-logs", {"category": "smtp"}), ("read-log-tail", {"category": "smtp"})):
+            result = _call(adapter, name, **parameters)
+            assert (result.status, result.message) == (OperationStatus.UNSUPPORTED, LOG_ACCESS_REASON), name
 
 
 def test_the_capability_matrix_states_the_same_reason_for_log_access() -> None:
     matrix = load_matrix()
     entry = next(f for f in matrix.functions if f.id is Capability.LOG_ACCESS)
-    assert entry.evidence is Evidence.NOT_FEASIBLE
+    assert entry.evidence is Evidence.UNVERIFIED
     assert any(LOG_ACCESS_REASON in text for text in entry.restrictions)
 
 

@@ -196,6 +196,9 @@ def test_without_expected_values_a_well_formed_record_is_correct_and_a_revoked_d
     [
         (evaluate_spf, "v=spf1garbage"),
         (evaluate_spf, "v=spf1 mx bogus!term -all"),
+        (evaluate_spf, "v=spf1 ip4:999.999.999.999 -all"),
+        (evaluate_spf, "v=spf1 ip4:192.0.2.0/33 -all"),
+        (evaluate_spf, "v=spf1 ip6:2001:zz::1 -all"),
         (evaluate_dmarc, "v=DMARC1foobar; p=reject"),
         (evaluate_dmarc, "v=dmarc1; p=reject"),
         (evaluate_dmarc, "v=DMARC1; p=sometimes"),

@@ -370,6 +370,7 @@ def test_the_timeseries_carries_values_gaps_and_the_simulation_mark() -> None:
     gaps = [p for p in points if p["gap"]]
     assert gaps
     assert all(p["value"] is None for p in gaps)
+    assert all(p["mixed"] is False for p in points)
 
 
 def test_an_incomplete_hour_is_null_and_flagged_never_zero() -> None:

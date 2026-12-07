@@ -4928,6 +4928,11 @@
             "title": "Gap",
             "type": "boolean"
           },
+          "mixed": {
+            "default": false,
+            "title": "Mixed",
+            "type": "boolean"
+          },
           "partial": {
             "anyOf": [
               {

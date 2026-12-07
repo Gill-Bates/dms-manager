@@ -13,6 +13,7 @@ Each query is bounded by ``DiagnosticsOptions.timeout`` and reported as "timeout
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import threading
 import time
@@ -167,7 +168,20 @@ def hostname_matches(host: str, names: Iterable[str]) -> bool:
 
 def _spf_well_formed(record: str) -> bool:
     version, *terms = record.split()
-    return version.lower() == _SPF_PREFIX and all(_SPF_TERM.fullmatch(term) for term in terms)
+    return version.lower() == _SPF_PREFIX and all(_spf_term_valid(term) for term in terms)
+
+
+def _spf_term_valid(term: str) -> bool:
+    if not _SPF_TERM.fullmatch(term):
+        return False
+    mechanism = term.lstrip("+-~?").lower()
+    if not mechanism.startswith(("ip4:", "ip6:")):
+        return True
+    try:
+        ipaddress.ip_network(mechanism[4:], strict=False)
+    except ValueError:
+        return False
+    return True
 
 
 def _dkim_key_well_formed(record: str) -> bool:
