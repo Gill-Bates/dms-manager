@@ -667,3 +667,24 @@ def test_a_pending_quota_read_is_analyzing_and_a_settled_one_is_never_claimed_co
         tiles_of(**{"quota-usage": settled}), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT)
     )
     assert figures(card(overview, "mailboxes"))["Quota monitoring"] != "Analyzing"
+
+
+@pytest.mark.parametrize(
+    ("pending", "status"),
+    [(True, "analyzing"), (False, "unavailable")],
+)
+def test_the_mail_flow_statistics_are_analyzing_until_the_first_interval_and_unavailable_after(pending, status):
+    spam = replace(
+        tile(
+            "spam-rate",
+            {"rate": None, "reason": "no valid measurement intervals", "coverage": {"valid": 0, "expected": 24}},
+        ),
+        pending=pending,
+    )
+    tiles = tiles_of(**{"spam-rate": spam})
+    overview = build_overview(
+        tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(None, None)
+    )
+    flow = card(overview, "mail-flow")
+    assert flow.status == status
+    assert ("being read" in flow.status_text) is pending

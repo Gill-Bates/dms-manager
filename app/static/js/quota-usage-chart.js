@@ -13,8 +13,6 @@
 	// While the first read is pending the tile asks again; the server settles the tile after `limit` attempts.
 	const DEFAULT_INTERVAL_MS = 5000;
 	const DEFAULT_LIMIT = 24;
-	const BINARY = 1024;
-	const UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
 	const FULL = 100;
 	const LEVEL_COLORS = { ok: "--color-success-fg", warning: "--color-warning-fg", critical: "--color-danger-fg" };
 
@@ -26,19 +24,9 @@
 			: new Intl.NumberFormat(undefined, options).format(number);
 	}
 
-	/** Binary units (KiB, MiB, GiB), the number itself in the browser locale. */
+	/** Binary units from locale-format.js, which also formats the [data-bytes] cells; null for an unusable value. */
 	function formatBytes(bytes) {
-		let value = optionalNumber(bytes);
-		if (value === null) {
-			return null;
-		}
-		let unit = 0;
-		while (Math.abs(value) >= BINARY && unit < UNITS.length - 1) {
-			value /= BINARY;
-			unit += 1;
-		}
-		const text = formatNumber(value, { maximumFractionDigits: unit === 0 ? 0 : 1 });
-		return text === null ? null : `${text} ${UNITS[unit]}`;
+		return root.DmsLocale ? root.DmsLocale.formatBytes(bytes) : null;
 	}
 
 	function formatPercent(ratio) {
@@ -79,8 +67,8 @@
 	}
 
 	function tooltipText(row) {
-		const used = formatBytes(row.used) ?? "Unknown";
-		const limit = formatBytes(row.limit) ?? "Unknown";
+		const used = formatBytes(row.used) ?? "n/a";
+		const limit = formatBytes(row.limit) ?? "n/a";
 		return `${used} / ${limit} (${formatPercent(row.ratio) ?? row.ratio})`;
 	}
 
@@ -95,16 +83,6 @@
 		return `${count} mailboxes charted, ${formatNumber(critical) ?? critical} critical, ${formatNumber(warning) ?? warning} near the limit. Highest: ${first.address}, ${formatPercent(first.ratio) ?? first.ratio} used.`;
 	}
 
-	/** Replaces the server fallback text of every unprocessed [data-bytes] node below `scope`. */
-	function formatBytesNodes(scope) {
-		for (const node of scope.querySelectorAll("[data-bytes]:not([data-init])")) {
-			const text = formatBytes(node.dataset.bytes);
-			if (text !== null) {
-				node.textContent = text;
-			}
-			node.dataset.init = "1";
-		}
-	}
 
 	const api = { formatBytes, formatPercent, readRows, chartModel, summarize, tooltipText };
 	root.DmsQuotaChart = api;
@@ -137,7 +115,6 @@
 		if (root.DmsLocale) {
 			root.DmsLocale.init(scope);
 		}
-		formatBytesNodes(scope);
 	}
 
 	function applyModel(container, chart) {

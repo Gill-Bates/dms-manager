@@ -260,7 +260,7 @@ class DashboardService:
         return bool(reader is not None and reader())
 
     def first_interval_pending(self) -> bool:
-        """No valid sampler interval yet and fewer than two rounds recorded: the first interval is still being measured."""
+        """No valid interval and fewer than two sampler rounds recorded: the first interval is still being measured."""
         now = self._clock()
         since = now - timedelta(hours=HOURS_24)
         deltas = self._deltas("spam.scanned", since, now)

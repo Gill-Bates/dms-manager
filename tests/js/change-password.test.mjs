@@ -2,6 +2,7 @@
 // tests/js/change-password.test.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
+
 // Contract of the requirements panel and the Copy button in app/static/js/password-field.js: it mirrors the server rules it can know.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

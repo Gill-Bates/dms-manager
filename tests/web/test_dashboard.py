@@ -95,14 +95,19 @@ def test_unavailable_chart_tile_renders_a_placeholder_with_its_reason_and_no_can
 def test_metric_tiles_refresh_themselves_through_htmx(world: ApiWorld, tile_id: str) -> None:
     html = Browser(world).get(f"/ui/dashboard/tiles/{tile_id}", **{"HX-Request": "true"}).text
     tag = _tag(html, f'id="tile-{tile_id}"')
-    assert f'hx-get="/ui/dashboard/tiles/{tile_id}"' in tag
+    # A tile whose first read is pending carries the bounded ?pending=<n> form of the same refresh.
+    assert re.search(rf'hx-get="/ui/dashboard/tiles/{tile_id}(\?pending=\d+)?"', tag)
     assert "every " not in tag
     assert "dms-dashboard-poll" not in tag
     assert "dms-dashboard-changed from:body" in tag
     assert "dms-live-sync from:body" in tag
     assert 'hx-swap="outerHTML"' in tag
     assert "tile-source" not in html
-    assert "ui-status" not in html
+    # Only the decided n/a and pending badges may appear in a number slot.
+    assert set(re.findall(r"ui-status-\w+[^>]*>(?:<span[^>]*>[^<]*</span>)?<span>([^<]*)</span>", html)) <= {
+        "Unknown",
+        "Analyzing",
+    }
 
 
 @pytest.mark.parametrize("tile_id", CHART_IDS)
@@ -347,6 +352,37 @@ def test_the_spam_rate_tile_shows_n_a_with_its_reason_on_the_caption_when_there_
     assert "No data" not in html
     assert ('aria-describedby="tile-spam-rate-reason"' in html) is (reason is not None)
     assert ("data-spam-rate-reason" in html) is (reason is not None)
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_the_spam_rate_tile_shows_the_hourglass_while_the_first_interval_is_read_and_n_a_once_settled(
+    pending: bool,
+) -> None:
+    tile = SimpleNamespace(
+        id="spam-rate",
+        pending=pending,
+        value={"rate": None, "reason": "no valid measurement intervals", "coverage": {"valid": 0, "expected": 24}},
+    )
+    html = TEMPLATES.get_template("components/tile.html").module.metric_value(tile)
+    assert ("data-spam-rate-pending" in html and "Analyzing" in html) is pending
+    assert ("data-spam-rate-empty" in html) is not pending
+    assert (">n/a<" in html) is not pending
+
+
+@pytest.mark.parametrize("kind", ["not_supported", "unavailable", "unreadable"])
+def test_a_metric_tile_without_a_value_shows_n_a_and_its_kind_on_a_badge(kind: str) -> None:
+    tile = SimpleNamespace(
+        id="mailboxes", pending=False, reason_kind=kind, reason="", state=SimpleNamespace(value="unavailable")
+    )
+    html = TEMPLATES.get_template("components/tile.html").module.no_value(tile, number_slot=True)
+    assert re.search(r'aria-describedby="tile-mailboxes-kind">n/a<', html)
+    assert 'id="tile-mailboxes-kind"' in html and "ui-status" in html
+
+
+def test_the_drift_tile_shows_n_a_with_a_badge_before_the_first_check() -> None:
+    tile = SimpleNamespace(id="drift", pending=False, value={"checked": False})
+    html = TEMPLATES.get_template("components/tile.html").module.metric_value(tile)
+    assert re.search(r'data-drift-empty aria-describedby="tile-drift-state">n/a<', html)
 
 
 def test_an_unsupported_queue_shows_not_supported_on_the_tile(world: ApiWorld) -> None:

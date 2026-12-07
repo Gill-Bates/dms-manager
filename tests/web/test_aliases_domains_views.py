@@ -662,6 +662,164 @@ def _stage(world: ApiWorld) -> Browser:
     return browser
 
 
+def _plant_key(world: ApiWorld, bits: int, selector: str = "mail") -> bytes:
+    """A key file that was retained from an earlier run: no audit entry, a length other than the generator default."""
+    staging = _staging(world)
+    staging.mkdir(mode=0o700)
+    pem = rsa.generate_private_key(65537, bits).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    (staging / f"example.org-{selector}.private").write_bytes(pem)
+    (staging / f"example.org-{selector}.private").chmod(0o600)
+    return pem
+
+
+def _no_key_material(text: str, pem: bytes) -> None:
+    body = b"".join(pem.splitlines()[1:-1]).decode("ascii")
+    assert "PRIVATE KEY" not in text
+    assert "-----BEGIN" not in text
+    assert body[:64] not in text
+
+
+def test_a_retained_key_with_a_missing_record_shows_its_real_length_as_pending_with_unproven_origin(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(Browser(dkim_world))
+    assert 'data-dkim-state="missing"' in panel
+    assert "ui-status-warning" in panel
+    assert ">Pending<" in panel
+    assert ">Staged<" not in panel
+    assert "Key prepared, not yet published in DNS" in panel
+    assert "Prepared key: rsa, 3072 bits." in panel
+    assert "2048 bits" not in panel.split("data-dkim-generator-beside", 1)[0]
+    assert 'data-dkim-origin="unproven"' in panel
+    assert "Origin not proven" in panel
+    assert "by root" not in panel
+    assert _dkim_audit(dkim_world) == []
+    _no_key_material(panel, pem)
+    assert (_staging(dkim_world) / "example.org-mail.private").read_bytes() == pem
+
+
+def test_the_generator_is_visible_beside_a_prepared_key_for_an_administrator_and_never_overwrites_it(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    browser = Browser(dkim_world)
+    panel = _dkim_panel(browser)
+    beside = panel.split("data-dkim-generator-beside", 1)[1]
+    assert "data-dkim-generator-disclosure" not in panel
+    assert 'hx-post="/ui/domains/dkim-generate"' in beside
+    assert "Generates an RSA 2048 key" in beside
+    assert "at most 63 characters" in beside
+    assert 'id="dkim-generate-selector" name="selector" type="text" value=""' in beside
+    refused = browser.post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _toast_of(refused)["text"].startswith("A DKIM key for this domain and selector is already staged")
+    assert (_staging(dkim_world) / "example.org-mail.private").read_bytes() == pem
+    assert [row["result"] for row in _dkim_audit(dkim_world)] == ["rejected"]
+
+
+def test_a_key_generated_by_the_manager_names_actor_and_time_on_a_fresh_session(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stage(dkim_world)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(Browser(dkim_world))
+    assert 'data-dkim-origin="proven"' in panel
+    origin = panel.split('data-dkim-origin="proven"', 1)[1].split("</p>", 1)[0]
+    assert "by root" in origin
+    assert "<time" in origin
+    assert "according to the audit trail" in origin
+    assert "Prepared key: rsa, 2048 bits." in panel
+
+
+def test_an_operator_sees_the_prepared_key_without_the_origin_or_the_generator(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(Browser(dkim_world, "operator"))
+    assert "Key prepared, not yet published in DNS" in panel
+    assert "Prepared key: rsa, 3072 bits." in panel
+    assert 'data-dkim-origin="restricted"' in panel
+    assert "data-dkim-generator-denied" in panel
+    assert 'hx-post="/ui/domains/dkim-generate"' not in panel
+    _no_key_material(panel, pem)
+
+
+def test_a_read_only_user_gets_no_generator_and_no_key_data_from_the_dkim_pages(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    browser = Browser(dkim_world, "viewer")
+    page = browser.get("/ui/domains").text
+    assert 'hx-post="/ui/domains/dkim-generate"' not in page
+    assert "dkim-generate-selector" not in page
+    _no_key_material(page, pem)
+    assert browser.get("/ui/domains/dkim-state?domain=example.org").status_code == HTTPStatus.FORBIDDEN
+
+
+def test_a_published_key_explains_why_no_generator_is_offered(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
+    panel = _dkim_panel(Browser(dkim_world))
+    assert "data-dkim-generator-unavailable" in panel
+    assert "replacing a published key is not supported" in panel
+    assert 'hx-post="/ui/domains/dkim-generate"' not in panel
+
+
+def test_an_unknown_state_with_a_prepared_key_explains_that_the_key_is_never_replaced(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.TIMEOUT)
+    panel = _dkim_panel(Browser(dkim_world))
+    assert "data-dkim-generator-unavailable" in panel
+    assert "is never replaced" in panel
+    assert "Key prepared, not yet published in DNS" in panel
+    assert 'hx-post="/ui/domains/dkim-generate"' not in panel
+
+
+def test_a_published_and_a_prepared_key_are_listed_apart_in_the_details(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
+    details = _dkim_panel(Browser(dkim_world)).split("data-dkim-details", 1)[1]
+    assert "<dt>Published key</dt>" in details
+    assert "rsa, 2048 bits" in details.split("data-dkim-key", 1)[1].split("</dd>", 1)[0]
+    assert "rsa, 3072 bits" in details.split("data-dkim-local-key-detail", 1)[1].split("</dd>", 1)[0]
+
+
+def test_the_copy_fields_carry_a_manual_copy_hint_for_browsers_without_the_clipboard_api(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(Browser(dkim_world))
+    hint = panel.split("data-copy-fallback>", 1)[1].split("</p>", 1)[0]
+    assert "HTTPS or localhost" in hint
+    assert "copy it with the keyboard" in hint
+    assert panel.count("readonly") >= 2
+    assert 'data-copy-text="dkim-record-value"' in panel
+
+
+def test_the_polled_panel_shows_the_prepared_key_state_too(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    fragment = html.unescape(Browser(dkim_world).get("/ui/domains/dkim-state?domain=example.org").text)
+    assert "Key prepared, not yet published in DNS" in fragment
+    assert "Prepared key: rsa, 3072 bits." in fragment
+    assert ">Staged<" not in fragment
+
+
 def test_a_staged_key_with_a_missing_record_leads_with_staged_then_the_record_then_the_dns_check(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -680,7 +838,9 @@ def test_a_staged_key_with_a_missing_record_leads_with_staged_then_the_record_th
         "data-dkim-expected",
         "data-dkim-generator-disclosure",
     )
-    assert panel.index(">Staged<") < panel.index(">Missing<")
+    assert panel.index(">Pending<") < panel.index(">Missing<")
+    assert ">Staged<" not in panel
+    assert "Key prepared, not yet published in DNS" in panel
     assert panel.count('id="dkim-record-value"') == 1
     assert panel.count('data-copy-text="dkim-record-value"') == 1
     assert "ui-notification" not in panel
@@ -696,6 +856,7 @@ def test_a_correct_record_without_a_staged_key_has_no_publishing_block_and_claim
     panel = _dkim_panel(Browser(dkim_world))
     _in_order(panel, "DNS check", ">Correct<", 'id="dkim-recheck"', "data-dkim-details", "data-dkim-published")
     assert ">Staged<" not in panel
+    assert ">Pending<" not in panel
     assert "dkim-record-name" not in panel
     assert "A DNS match does not prove that DMS signs mail." in panel
 

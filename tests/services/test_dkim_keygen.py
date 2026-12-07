@@ -17,8 +17,10 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.services import dkim_keygen
+from app.services.dkim_record import describe_key
 from app.services.dkim_keygen import (
     DMS_PATH_TEMPLATE,
     PRODUCTIVE_DIR,
@@ -73,6 +75,20 @@ def test_generated_key_is_private_and_matches_the_record(roots: tuple[Path, Path
     der = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
     assert staged.record_value == f"v=DKIM1; k=rsa; p={base64.b64encode(der).decode()}"
     assert staged_record(managed, "example.org", "mail") == staged
+
+
+def test_the_staged_record_reflects_the_actual_key_length_of_a_retained_file(roots: tuple[Path, Path]) -> None:
+    managed, _ = roots
+    staging = managed / STAGING_DIR
+    staging.mkdir(mode=_DIR_MODE)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    (staging / "example.org-mail.private").write_bytes(pem)
+    staged = staged_record(managed, "example.org", "mail")
+    assert staged is not None
+    assert describe_key(staged.record_value) == ("rsa", 3072)
+    assert dkim_keygen.KEY_SIZE == 2048
+    assert "PRIVATE" not in repr(staged)
 
 
 def test_existing_staged_key_is_never_replaced(roots: tuple[Path, Path]) -> None:

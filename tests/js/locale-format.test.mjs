@@ -101,6 +101,17 @@ test("init formats number and time nodes and leaves invalid values and processed
 	assert.deepEqual(nodes.map((node) => node.dataset.init), ["1", "1", "1", "1", "1", "1"]);
 });
 
+test("byte counts show binary units in the browser locale and an unusable value gives null", () => {
+	const { formatBytes, init } = load("de-DE");
+	assert.equal(formatBytes(0), "0 B");
+	assert.equal(formatBytes("1536"), "1,5 KiB");
+	assert.equal(formatBytes(5 * 1024 ** 3), "5 GiB");
+	for (const missing of [null, undefined, "", "n/a"]) assert.equal(formatBytes(missing), null);
+	const node = { dataset: { bytes: "1048576" }, textContent: "1048576 B", matches: () => false };
+	init({ querySelectorAll: () => [node] });
+	assert.equal(node.textContent, "1 MiB");
+});
+
 test("dates are formatted from UTC input in the pinned locale", () => {
 	const german = load("de-DE");
 	const british = load("en-GB");

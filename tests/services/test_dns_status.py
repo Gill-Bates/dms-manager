@@ -16,7 +16,13 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
 from app.services.dkim_keygen import dns_record
-from app.services.dkim_overview import DkimState, DkimTarget, build_dkim_overview, describe_key
+from app.services.dkim_overview import (
+    DkimState,
+    DkimTarget,
+    build_dkim_overview,
+    describe_key,
+    dkim_provenance,
+)
 from app.services.dns_record_state import MAX_SHOWN_LENGTH, RecordState
 from app.services.dns_status import (
     DnsRefresher,
@@ -310,8 +316,9 @@ def test_a_missing_key_opens_the_generator_unless_one_is_staged(staged_record: s
     bare = build_dkim_overview(DkimTarget("example.org", "mail", "default"), status)
     staged = build_dkim_overview(DkimTarget("example.org", "mail", "staged", staged_record), status)
     assert bare.state is DkimState.MISSING
-    assert (bare.generator_open, bare.generator_offered) == (True, False)
-    assert (staged.generator_open, staged.generator_offered) == (False, True)
+    assert (bare.generator_open, bare.generator_beside, bare.generator_offered) == (True, False, False)
+    assert (staged.generator_open, staged.generator_beside, staged.generator_offered) == (False, True, False)
+    assert bare.generator_unavailable is staged.generator_unavailable is None
 
 
 @pytest.mark.parametrize("status", [CheckStatus.TIMEOUT, CheckStatus.UNAVAILABLE])
@@ -322,6 +329,87 @@ def test_a_failed_lookup_is_unknown_and_never_opens_the_generator(status: CheckS
     assert bare.state is staged.state is DkimState.UNKNOWN
     assert (bare.generator_open, bare.generator_offered) == (False, True)
     assert (staged.generator_open, staged.generator_offered) == (False, False)
+
+
+@pytest.fixture(scope="module")
+def long_record() -> str:
+    return dns_record(rsa.generate_private_key(65537, 3072), "example.org", "mail").record_value
+
+
+def test_the_local_key_metadata_comes_from_the_actual_key_even_while_dns_is_missing(long_record: str) -> None:
+    overview = build_dkim_overview(
+        DkimTarget("example.org", "mail", "staged", long_record), _dkim_status(CheckStatus.MISSING)
+    )
+    assert overview.state is DkimState.MISSING
+    assert (overview.local_key_type, overview.local_key_bits) == ("rsa", 3072)
+    assert (overview.key_type, overview.key_bits) == (None, None)
+
+
+def test_local_and_published_key_metadata_are_kept_apart(staged_record: str, long_record: str) -> None:
+    overview = build_dkim_overview(
+        DkimTarget("example.org", "mail", "staged", long_record), _dkim_status(CheckStatus.CORRECT, staged_record)
+    )
+    assert (overview.local_key_bits, overview.key_bits) == (3072, 2048)
+
+
+def test_without_a_prepared_key_there_is_no_local_metadata_and_no_provenance() -> None:
+    overview = build_dkim_overview(
+        DkimTarget("example.org", "mail", "default"),
+        _dkim_status(CheckStatus.MISSING),
+        provenance=dkim_provenance([], "x"),
+    )
+    assert (overview.local_key_type, overview.local_key_bits, overview.provenance) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("status", "needle"),
+    [
+        (CheckStatus.CORRECT, "replacing a published key is not supported"),
+        (CheckStatus.DIVERGENT, "replacing a published key is not supported"),
+        (CheckStatus.TIMEOUT, "is never replaced"),
+    ],
+)
+def test_an_unavailable_generator_is_explained_where_a_key_is_published_or_prepared(
+    status: CheckStatus, needle: str, staged_record: str
+) -> None:
+    overview = build_dkim_overview(
+        DkimTarget("example.org", "mail", "staged", staged_record), _dkim_status(status, staged_record)
+    )
+    assert overview.generator_unavailable is not None
+    assert needle in overview.generator_unavailable
+
+
+def test_provenance_is_proven_only_by_a_successful_generation_of_the_same_record_newest_first() -> None:
+    name = "mail._domainkey.example.org"
+    generate = "dkim.key.generate"
+    rows = [
+        {
+            "action": generate,
+            "result": "rejected",
+            "target": name,
+            "actor": "mallory",
+            "ts_utc": "2026-12-03T00:00:00+00:00",
+        },
+        {"action": generate, "result": "success", "target": "s2._domainkey.example.org", "actor": "eve", "ts_utc": "t"},
+        {
+            "action": generate,
+            "result": "success",
+            "target": name,
+            "actor": "root",
+            "ts_utc": "2026-12-01T10:00:00+00:00",
+        },
+        {
+            "action": generate,
+            "result": "success",
+            "target": name,
+            "actor": "older",
+            "ts_utc": "2026-11-01T10:00:00+00:00",
+        },
+    ]
+    proven = dkim_provenance(rows, name)
+    assert (proven.origin, proven.actor, proven.when) == ("proven", "root", "2026-12-01T10:00:00+00:00")
+    unproven = dkim_provenance(rows[:2], name)
+    assert (unproven.origin, unproven.actor, unproven.when) == ("unproven", None, None)
 
 
 def test_without_a_lookup_of_this_selector_the_state_is_checking_or_unknown_but_never_missing() -> None:

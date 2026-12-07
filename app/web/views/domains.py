@@ -260,7 +260,7 @@ def _dkim_origin(ctx: Ctx, target: DkimTarget) -> DkimProvenance | None:
         return DkimProvenance(ORIGIN_RESTRICTED)
     try:
         rows = ctx.services.audit.query(ctx.actor, AuditFilter(action=GENERATE_ACTION, newest_first=True))
-    except (AuditQueryError, PermissionDeniedError, sqlite3.Error):
+    except AuditQueryError, PermissionDeniedError, sqlite3.Error:
         return DkimProvenance(ORIGIN_UNAVAILABLE)
     return dkim_provenance(rows, record_name(target.domain, target.selector))
 
