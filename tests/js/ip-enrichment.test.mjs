@@ -258,3 +258,64 @@ test("a pending lookup shows a neutral state and resolves by itself once the dat
 	assert.equal(requests.length, 2);
 	assert.equal(timers.length, 1, "a resolved answer arms no further timer");
 });
+function logRow(page, { client, raw }) {
+	const item = page.appendChild(new FakeNode("li"));
+	const summary = item.appendChild(new FakeNode("summary"));
+	summary.appendChild(new FakeNode("span", "Login successful"));
+	const summaryClient = summary.appendChild(new FakeNode("span", client || ""));
+	const fact = item.appendChild(new FakeNode("dd"));
+	const clientFact = fact.appendChild(new FakeNode("span", client || ""));
+	if (client) {
+		clientFact.dataset.ipEnrichment = "metadata";
+	}
+	const pre = item.appendChild(new FakeNode("pre", raw));
+	if (!client) {
+		pre.dataset.ipEnrichment = "";
+	}
+	return { item, summary, summaryClient, fact, pre };
+}
+const geoNodes = (node) => node.descendants().filter((child) => child.dataset.ipFor !== undefined);
+test("a log row with a client IP shows its location once, in the open part only; the raw line is untouched", async () => {
+	const { page, listeners } = hydrate(async (ips) => ({
+		ok: true,
+		json: async () => ({ data: Object.fromEntries(ips.map((ip) => [ip, { country: "de", asn: 3320, provider: "DTAG" }])) }),
+	}));
+	const row = logRow(page, { client: "203.0.113.7", raw: "imap-login: Login: rip=203.0.113.7" });
+	for (let round = 0; round < 3; round += 1) {
+		listeners["dms-live-sync"]();
+		await settle();
+	}
+	assert.deepEqual(geoNodes(row.summary), []);
+	assert.equal(geoNodes(row.fact).length, 1);
+	assert.equal(occurrences(row.fact.textContent, "203.0.113.7"), 1);
+	assert.match(row.fact.textContent, /AS3320 · DTAG/);
+	assert.deepEqual(geoNodes(row.pre), []);
+	assert.equal(row.pre.textContent, "imap-login: Login: rip=203.0.113.7");
+	assert.equal(geoNodes(row.item).length, 1);
+});
+test("a log row without a client IP keeps the raw-line enrichment as the fallback", async () => {
+	const { page, listeners } = hydrate(async (ips) => local(ips));
+	const row = logRow(page, { client: "", raw: "relay via 192.0.2.77 failed" });
+	listeners["dms-live-sync"]();
+	await settle();
+	listeners["dms-live-sync"]();
+	await settle();
+	const details = geoNodes(row.item);
+	assert.equal(details.length, 1);
+	assert.equal(details[0].parentElement, row.item);
+	assert.ok(details[0].textContent.startsWith("192.0.2.77 · "));
+	assert.deepEqual(geoNodes(row.summary), []);
+});
+test("a swap that replaces the rows enriches the new client fact once and serves it from the cache", async () => {
+	const { page, listeners, requests } = hydrate(async (ips) => local(ips));
+	logRow(page, { client: "203.0.113.7", raw: "x" });
+	listeners["dms-live-sync"]();
+	await settle();
+	page.children = [];
+	const swapped = logRow(page, { client: "203.0.113.7", raw: "x" });
+	listeners["dms-live-sync"]();
+	await settle();
+	assert.equal(requests.length, 1);
+	assert.equal(geoNodes(swapped.item).length, 1);
+	assert.deepEqual(geoNodes(swapped.summary), []);
+});

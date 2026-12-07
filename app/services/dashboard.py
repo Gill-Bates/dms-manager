@@ -88,6 +88,8 @@ CONDITION_LABELS = {
 SERVICE_DISPLAY = {"smtp": "SMTP (25)", "submission": "Submission (587)", "imap": "IMAPS (993)", "rspamd": "Rspamd"}
 _RSPAMD = "rspamd"
 _SERVICE_TILE = "dms-status"
+_SPAM_TILE = "spam-rate"
+_FIRST_INTERVAL_ROUNDS = 2
 
 
 def _service_entry(item: ServiceState, now: datetime, *, force_stale: bool) -> dict[str, Any]:
@@ -244,7 +246,9 @@ class DashboardService:
                 if tile.id == QUOTA_TILE_ID
                 else (self._value(actor, tile) if states[tile.id].value_allowed else None),
                 reason_kind=self._reason_kind(tile, states[tile.id]),
-                pending=states[tile.id].pending or (tile.id == _SERVICE_TILE and self.service_status_pending()),
+                pending=states[tile.id].pending
+                or (tile.id == _SERVICE_TILE and self.service_status_pending())
+                or (tile.id == _SPAM_TILE and states[tile.id].value_allowed and self.first_interval_pending()),
                 fields=states[tile.id].fields,
             )
             for tile in TILES
@@ -254,6 +258,13 @@ class DashboardService:
         """The first background service check is still running; the adapter decides, a missing check is not pending."""
         reader = getattr(self._adapter, "service_status_pending", None)
         return bool(reader is not None and reader())
+
+    def first_interval_pending(self) -> bool:
+        """No valid sampler interval yet and fewer than two rounds recorded: the first interval is still being measured."""
+        now = self._clock()
+        since = now - timedelta(hours=HOURS_24)
+        deltas = self._deltas("spam.scanned", since, now)
+        return len(deltas) < _FIRST_INTERVAL_ROUNDS and not any(delta.value is not None for delta in deltas)
 
     def _unsupported(self, tile: TileDefinition) -> bool:
         """The real adapter has no implementation for every capability of the tile; a missing source is not this."""

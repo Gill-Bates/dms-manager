@@ -56,7 +56,10 @@
     </ul>
     </details>
   {% elif tile.id == "spam-rate" %}
-    {% if value.rate is none %}
+    {% if value.rate is none and tile.pending %}
+      <p class="tile-empty" data-spam-rate-pending>{{ ui.status_badge("analyzing") }}</p>
+      <p class="tile-caption" data-tile-reason role="status">The first measurement interval is being read</p>
+    {% elif value.rate is none %}
       {# No rate: "n/a" in the value slot, the reason on the caption it references. #}
       <p class="tile-empty" data-spam-rate-empty{% if value.reason %} aria-describedby="tile-spam-rate-reason"{% endif %}>n/a</p>
       {% if value.reason %}<p class="tile-caption" id="tile-spam-rate-reason" data-spam-rate-reason>{{ value.reason|ui_text }}</p>{% endif %}

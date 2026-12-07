@@ -2,23 +2,31 @@
 {% set badges = {"success": "success", "warning": "warning", "error": "error", "info": "info"} %}
 {% macro log_row(event) -%}
   {% set badge = badges.get(event.kind, badges["info"]) %}
+  {% set has_ip = event.client is ip_literal %}
   <li class="log-row log-row-{{ event.kind|e }}" data-log-key="{{ event.key|e }}">
     <details class="ui-disclosure log-entry">
       <summary class="log-summary">
         {% if event.at %}<time class="log-time" datetime="{{ event.iso|e }}" data-ts data-ts-style="clock">{{ event.clock|e }} UTC</time>{% else %}<span class="log-time"></span>{% endif %}
         <span class="log-badge">{{ ui.status_badge(badge) }}</span>
-        <span class="log-text"><span class="log-title" data-ip-enrichment>{{ event.title|e }}</span>{% if event.detail %}<span class="log-detail" data-ip-enrichment>{{ event.detail|e }}</span>{% endif %}</span>
+        {% if event.marker %}
+        <span class="log-text"><span class="log-title">{{ event.title|e }}</span>{% if event.detail %}<span class="log-detail">{{ event.detail|e }}</span>{% endif %}</span>
+        {% else %}
+        <span class="log-title">{{ event.title|e }}</span>
+        <span class="log-component">{{ event.component|e }}</span>
+        <span class="log-client">{% if has_ip %}{{ event.client|e }}{% endif %}</span>
+        {% endif %}
       </summary>
       {% if not event.marker %}
       <dl class="key-value log-facts">
         {% if event.at %}<dt>Time</dt><dd>{{ event.at|local_time }}</dd>{% endif %}
-        {% if event.component %}<dt>Component</dt><dd>{{ event.component|e }}</dd>{% endif %}
         <dt>Event</dt><dd>{{ event.title|e }}</dd>
-        {% if event.address %}<dt>Address</dt><dd><span data-ip-enrichment>{{ event.address|e }}</span></dd>{% endif %}
-        {% if event.client %}<dt>Client</dt><dd><span data-ip-enrichment>{{ event.client|e }}</span></dd>{% endif %}
+        {% if event.detail %}<dt>Detail</dt><dd>{{ event.detail|e }}</dd>{% endif %}
+        {% if event.component %}<dt>Component</dt><dd>{{ event.component|e }}</dd>{% endif %}
+        {% if event.address %}<dt>Address</dt><dd>{{ event.address|e }}</dd>{% endif %}
+        {% if has_ip %}<dt>Client</dt><dd><span data-ip-enrichment="metadata">{{ event.client|e }}</span></dd>{% elif event.client %}<dt>Client</dt><dd>{{ event.client|e }}</dd>{% endif %}
         {% if event.host %}<dt>Container</dt><dd>{{ event.host|e }}</dd>{% endif %}
       </dl>
-      <pre class="log-lines" data-ip-enrichment>{{ event.raw|e }}</pre>
+      <pre class="log-lines"{% if not has_ip %} data-ip-enrichment{% endif %}>{{ event.raw|e }}</pre>
       {% endif %}
     </details>
   </li>

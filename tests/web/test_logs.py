@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from html import escape
 from http import HTTPStatus
 
@@ -17,7 +18,9 @@ import pytest
 from app.adapters.contract import Role
 from app.adapters.v17.adapter import LOG_ACCESS_REASON
 from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSupportedError
+from app.services.log_events import skipped_marker
 from app.services.log_tail import TailState
+from app.web.support import TEMPLATES
 from tests.api.support import ApiWorld, SignedInBrowser, build_world
 
 STAMP = "2026-12-02T18:{minute:02d}:00.000000+00:00 9ca7caa6420a dovecot: imap-login:"
@@ -66,9 +69,66 @@ def test_events_are_structured_and_newest_first(world: ApiWorld) -> None:
     assert "postmaster@example.org · PLAIN" in text
     assert ">No.<" not in text
     assert 'datetime="2026-12-02T18:03:00.000Z"' in text
-    assert "<dd><span data-ip-enrichment>192.0.2.1</span></dd>" in text
-    assert f'<pre class="log-lines" data-ip-enrichment>{escape(imap_lines()[2])}</pre>' in text
+    assert '<dd><span data-ip-enrichment="metadata">192.0.2.1</span></dd>' in text
+    assert f'<pre class="log-lines">{escape(imap_lines()[2])}</pre>' in text
     assert escape(imap_lines()[2]) in text
+
+
+def rows_of(html: str) -> list[str]:
+    return re.findall(r'<li class="log-row[^"]*" data-log-key=.*?</li>', html, re.DOTALL)
+
+
+def summary_of(row: str) -> str:
+    found = re.search(r"<summary.*?</summary>", row, re.DOTALL)
+    assert found is not None
+    return found.group(0)
+
+
+def test_a_collapsed_row_is_one_summary_of_structured_fields_with_the_client_once(world: ApiWorld) -> None:
+    world.adapter.state.logs["imap"] = imap_lines()
+    html = Browser(world).get("/ui/logs?category=imap").text
+    assert "ui-card-header" not in html.split("data-logs-toolbar")[0].split("log-card")[-1]
+    success = next(row for row in rows_of(html) if "Login successful" in summary_of(row))
+    summary = summary_of(success)
+    assert '<span class="log-title">Login successful</span>' in summary
+    assert '<span class="log-component">imap-login</span>' in summary
+    assert '<span class="log-client">192.0.2.1</span>' in summary
+    assert "ui-status" in summary and ">18:01:00 UTC</time>" in summary
+    assert summary.count("192.0.2.1") == 1
+    assert "data-ip-enrichment" not in summary
+    assert "log-detail" not in summary and "PLAIN" not in summary
+    opened = success.split("</summary>", 1)[1]
+    assert "<dt>Detail</dt><dd>postmaster@example.org · PLAIN</dd>" in opened
+    assert "<dt>Address</dt><dd>postmaster@example.org</dd>" in opened
+    assert opened.count("data-ip-enrichment") == 1
+    assert '<pre class="log-lines">' in opened and escape(imap_lines()[0]) in opened
+
+
+def test_an_event_without_a_client_ip_keeps_the_raw_line_enrichment(world: ApiWorld) -> None:
+    world.adapter.state.logs["smtp"] = ["relay via 192.0.2.77 failed"]
+    row = rows_of(Browser(world).get("/ui/logs?category=smtp").text)[0]
+    assert '<span class="log-client"></span>' in summary_of(row)
+    assert "data-ip-enrichment" not in summary_of(row)
+    assert '<pre class="log-lines" data-ip-enrichment>relay via 192.0.2.77 failed</pre>' in row
+    assert 'data-ip-enrichment="metadata"' not in row
+
+
+def test_the_address_is_never_shown_or_enriched_as_the_client(world: ApiWorld) -> None:
+    line = f"{STAMP.format(minute=4)} Login aborted: Logged out (no auth attempts in 0 secs): "
+    line += "user=<a@example.org>, rip=dead"
+    world.adapter.state.logs["imap"] = [line]
+    row = rows_of(Browser(world).get("/ui/logs?category=imap").text)[0]
+    summary = summary_of(row)
+    assert "a@example.org" not in summary and '<span class="log-client"></span>' in summary
+    assert "<dt>Client</dt><dd>dead</dd>" in row and 'data-ip-enrichment="metadata"' not in row
+    assert '<pre class="log-lines" data-ip-enrichment>' in row
+
+
+def test_marker_rows_keep_their_text_and_have_no_open_part() -> None:
+
+    html = TEMPLATES.get_template("web/logs_rows.html").module.log_row(skipped_marker("smtp", 1, datetime.now(UTC)))
+    assert "Some events were skipped" in html and "Open the history to see them" in html
+    assert 'class="log-text"' in html and "log-component" not in html and "<dl" not in html
 
 
 def test_filters_cover_more_than_the_visible_page(world: ApiWorld) -> None:

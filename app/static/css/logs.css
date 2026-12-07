@@ -8,7 +8,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
 }
 
 .log-toolbar .ui-field {
@@ -31,8 +31,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
-  padding-block: var(--space-2);
+  gap: var(--space-2) var(--space-3);
+  padding-block: var(--space-1);
   border-block-end: 1px solid var(--color-divider);
   background: var(--color-surface);
 }
@@ -64,7 +64,7 @@
 }
 
 .log-live-note {
-  margin: var(--space-2) 0;
+  margin: var(--space-1) 0;
 }
 
 .log-live-icon {
@@ -109,7 +109,7 @@
 
 .log-summary {
   display: grid;
-  grid-template-columns: 6.75rem 5.5rem minmax(0, 1fr) auto;
+  grid-template-columns: 6.75rem 7rem minmax(0, 2fr) minmax(0, 1fr) minmax(0, 11rem) auto;
   align-items: center;
   gap: var(--space-3);
   min-height: var(--target-min);
@@ -170,12 +170,36 @@
 
 .log-text {
   display: grid;
+  grid-column: 3 / -2;
   min-width: 0;
 }
 
 .log-title {
   font-weight: var(--font-weight-semibold);
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.log-component,
+.log-client {
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-meta);
+}
+
+.log-client {
+  font-family: var(--font-mono);
+}
+
+/* One line only where there is room; the data stays complete in the DOM and in the open part. */
+@media (width > 48rem) {
+  .log-summary > .log-title,
+  .log-summary > .log-component,
+  .log-summary > .log-client {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .log-detail {
@@ -211,8 +235,14 @@
     grid-area: badge;
   }
 
+  .log-summary > .log-title,
   .log-summary > .log-text {
     grid-area: text;
+  }
+
+  .log-summary > .log-component,
+  .log-summary > .log-client {
+    display: none;
   }
 
   .log-summary::after {
@@ -232,6 +262,8 @@
   }
 
   .log-detail,
+  .log-component,
+  .log-client,
   .log-time,
   .log-summary::after {
     color: CanvasText;

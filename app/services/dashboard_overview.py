@@ -375,6 +375,9 @@ def _flow_card(tiles: Mapping[str, TileView], traffic: TrafficSummary | None) ->
 def _statistics_note(tiles: Mapping[str, TileView], traffic: TrafficSummary | None) -> tuple[str, str]:
     """Badge key and plain sentence for the traffic and spam statistics; empty key when traffic is measured."""
     spam = _allowed_value(tiles, "spam-rate")
+    spam_tile = tiles.get("spam-rate")
+    if spam_tile is not None and spam_tile.pending and (traffic is None or traffic.inbound is None):
+        return "analyzing", "Statistics are being read; the first measurement interval is not complete."
     missing = []
     if traffic is None or traffic.inbound is None or traffic.outbound is None:
         missing.append(("Traffic", _kind_label(tiles.get("traffic-24h"), allow_unreadable=False)))

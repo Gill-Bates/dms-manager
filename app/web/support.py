@@ -13,6 +13,7 @@ The views call the same Service_Layer functions as the Management_API and hold n
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -66,6 +67,17 @@ TEMPLATES.env.globals["audit_result"] = audit_result
 TEMPLATES.env.filters["ui_error"] = error_text
 TEMPLATES.env.filters["local_time"] = local_time
 TEMPLATES.env.filters["local_number"] = local_number
+
+
+def _is_ip_literal(value: object) -> bool:
+    try:
+        ipaddress.ip_address(str(value))
+    except ValueError:
+        return False
+    return True
+
+
+TEMPLATES.env.tests["ip_literal"] = _is_ip_literal
 HOME_URL = BROWSER_HOME_URL
 LOGIN_URL = "/ui/login"
 REQUIRED_CHANGE_URL = "/ui/change-password"
