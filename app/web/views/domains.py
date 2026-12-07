@@ -85,7 +85,7 @@ BODY = "web/domains_body.html"
 MAX_DKIM_LOOKUPS = 100
 # Names listed in a sentence or a dialog; the staged changes themselves are never cut.
 MAX_NAMED = 10
-# The DKIM, SPF and DMARC panels ask for the background lookup every 2 seconds; after this many polls they report unknown.
+# The DKIM, SPF and DMARC panels poll the background lookup every 2 seconds; after this many polls they say unknown.
 MAX_LOOKUP_WAIT = 8
 DKIM_PANEL = "web/domains_dkim.html"
 SPF_PANEL = "web/domains_spf.html"

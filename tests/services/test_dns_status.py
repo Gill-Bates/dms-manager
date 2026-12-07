@@ -23,10 +23,12 @@ from app.services.dkim_overview import (
     describe_key,
     dkim_provenance,
 )
+from app.services.dmarc_overview import build_dmarc_overview
 from app.services.dns_record_state import MAX_SHOWN_LENGTH, RecordState
 from app.services.dns_status import (
     DnsRefresher,
     DnsStatusCache,
+    build_dmarc_record,
     build_spf_record,
     display_status,
     dns_verdict,
@@ -523,3 +525,59 @@ def test_an_older_check_never_overwrites_a_newer_result() -> None:
     cache.store(newer, started_at=20.0)
     cache.store(older, started_at=10.0)
     assert cache.get("example.org").spf.status is CheckStatus.CORRECT
+
+
+def test_the_dmarc_record_is_a_monitoring_start_for_the_domain_alone() -> None:
+    assert build_dmarc_record("example.org") == "v=DMARC1; p=none; rua=mailto:postmaster@example.org"
+
+
+@pytest.mark.parametrize(
+    "domain",
+    ["", "localhost", "bad_domain.example", "Example.org", "a b.example", "example.org;p=reject", "x@example.org"],
+)
+def test_the_dmarc_record_is_refused_for_an_invalid_domain(domain: str) -> None:
+    with pytest.raises(ValueError, match="valid domain"):
+        build_dmarc_record(domain)
+
+
+def _dmarc_status(status: CheckStatus, actual: str | None = None, detail: str = "") -> object:
+    cache = DnsStatusCache()
+    cache.store(DnsReport("example.org", (DnsCheckItem("DMARC", "_dmarc.example.org", status, None, actual, detail),)))
+    return cache.get("example.org")
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [
+        (CheckStatus.CORRECT, RecordState.CORRECT),
+        (CheckStatus.MISSING, RecordState.MISSING),
+        (CheckStatus.DIVERGENT, RecordState.MISMATCH),
+        (CheckStatus.TIMEOUT, RecordState.UNKNOWN),
+        (CheckStatus.UNAVAILABLE, RecordState.UNKNOWN),
+    ],
+)
+def test_the_dmarc_overview_judges_the_cached_lookup_with_the_shared_states(
+    status: CheckStatus, state: RecordState
+) -> None:
+    overview = build_dmarc_overview("example.org", _dmarc_status(status, "v=DMARC1; p=none"))
+    assert overview.state is state
+    assert overview.record_name == "_dmarc.example.org"
+    assert overview.suggestion == "v=DMARC1; p=none; rua=mailto:postmaster@example.org"
+    assert overview.suggestion_open is (state is RecordState.MISSING)
+
+
+def test_the_dmarc_overview_without_a_lookup_is_checking_while_one_is_expected_else_unknown() -> None:
+    assert build_dmarc_overview("example.org", None, waiting=True).state is RecordState.CHECKING
+    assert build_dmarc_overview("example.org", None).state is RecordState.UNKNOWN
+    no_dmarc = DnsStatusCache()
+    no_dmarc.store(DnsReport("example.org", ()))
+    assert build_dmarc_overview("example.org", no_dmarc.get("example.org")).state is RecordState.UNKNOWN
+
+
+def test_the_dmarc_overview_of_an_invalid_domain_suggests_nothing_and_bounds_the_published_text() -> None:
+    assert build_dmarc_overview("bad_domain", None).suggestion is None
+    long_text = "v=DMARC1; p=none; " + "x" * (MAX_SHOWN_LENGTH + 10)
+    overview = build_dmarc_overview("example.org", _dmarc_status(CheckStatus.DIVERGENT, long_text, "malformed entry"))
+    assert overview.published is not None
+    assert len(overview.published) <= MAX_SHOWN_LENGTH + 1
+    assert "malformed entry" in overview.reason

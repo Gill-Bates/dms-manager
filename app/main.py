@@ -164,7 +164,8 @@ def _watched(task: asyncio.Task[None]) -> asyncio.Task[None]:
 
 
 def _add_middleware(app: FastAPI, env: Mapping[str, str], session_key: bytes) -> None:
-    """Innermost first: the last one added is the outermost, so the headers dress every answer."""
+    """Innermost first; the proxy-header and peer-recorder middleware sit outside the security headers, so the
+    client address is settled before any inner layer reads it."""
     try:
         rules = rules_from_environment(env)
         max_body = _positive_int(env.get(MAX_BODY_ENV, str(DEFAULT_MAX_BODY_BYTES)), MAX_BODY_ENV)

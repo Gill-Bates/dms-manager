@@ -613,3 +613,12 @@ def test_an_unexpected_worker_exception_propagates_and_frees_the_slots():
         with pytest.raises(RuntimeError):
             service.check_tls(ADMIN, DOMAIN, endpoints_of(8))
     assert audit.events == []
+
+
+def test_other_txt_data_at_the_dmarc_name_is_a_mismatch_and_no_data_is_missing():
+    status, _, actual, detail = evaluate_dmarc(None, ["google-site-verification=abc"])
+    assert status is CheckStatus.DIVERGENT
+    assert actual == "google-site-verification=abc"
+    assert "v=DMARC1" in detail
+    assert evaluate_dmarc(None, [])[0] is CheckStatus.MISSING
+    assert evaluate_dmarc(None, ["  "])[0] is CheckStatus.MISSING

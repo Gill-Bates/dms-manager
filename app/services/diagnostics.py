@@ -240,15 +240,20 @@ def evaluate_dkim(expected: str | None, texts: Sequence[str]) -> Verdict:
     return CheckStatus.DIVERGENT, expected, actual, ""
 
 
+def _dmarc_not_single(expected: str | None, texts: Sequence[str], records: Sequence[str]) -> Verdict:
+    """No DMARC record: missing, or a mismatch when other TXT data sits at the name; several are a mismatch."""
+    if records:
+        return CheckStatus.DIVERGENT, expected, " | ".join(records), "multiple DMARC records"
+    others = [text.strip() for text in texts if text.strip()]
+    if others:
+        return CheckStatus.DIVERGENT, expected, " | ".join(others), "no record starts with v=DMARC1"
+    return CheckStatus.MISSING, expected, None, ""
+
+
 def evaluate_dmarc(expected: str | None, texts: Sequence[str]) -> Verdict:
     records = [text for text in texts if text.strip().lower().startswith(_DMARC_PREFIX)]
-    if not records:
-        others = [text.strip() for text in texts if text.strip()]
-        if others:
-            return CheckStatus.DIVERGENT, expected, " | ".join(others), "no record starts with v=DMARC1"
-        return CheckStatus.MISSING, expected, None, ""
-    if len(records) > 1:
-        return CheckStatus.DIVERGENT, expected, " | ".join(records), "multiple DMARC records"
+    if len(records) != 1:
+        return _dmarc_not_single(expected, texts, records)
     actual = records[0].strip()
     found = parse_tags(actual)
     if "p" not in found:

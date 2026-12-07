@@ -6,14 +6,20 @@
 
 """The DMARC state of one domain as a typed result: what DNS publishes, how it is judged and what the page suggests.
 The result is built from a cached lookup only; it never queries DNS. The verdict is the one of the DNS check
-(a single, well-formed record); the suggestion is a fixed monitoring start and is never compared with the published record.
+(a single, well-formed record); the suggestion is a fixed monitoring start, never compared with the published record.
 """
+
 from __future__ import annotations
+
 from dataclasses import dataclass
+
 from app.services.diagnostics import CheckStatus
 from app.services.dns_record_state import RecordState, bounded, lookup_failure, pending
 from app.services.dns_status import DnsDomainStatus, build_dmarc_record
+
 _CORRECT = "A single, well-formed DMARC record is published."
+
+
 @dataclass(frozen=True)
 class DmarcOverview:
     domain: str
@@ -23,15 +29,20 @@ class DmarcOverview:
     published: str | None = None
     # None when the domain fails the domain validation: nothing is suggested then.
     suggestion: str | None = None
+
     @property
     def suggestion_open(self) -> bool:
         """The suggestion is the main content only when DNS holds no DMARC record."""
         return self.state is RecordState.MISSING
+
+
 def _suggestion(domain: str) -> str | None:
     try:
         return build_dmarc_record(domain)
     except ValueError:
         return None
+
+
 def build_dmarc_overview(domain: str, status: DnsDomainStatus | None, *, waiting: bool = False) -> DmarcOverview:
     """Judge the cached DMARC lookup of the domain; ``waiting`` says a lookup is still expected to arrive."""
     name = f"_dmarc.{domain}"

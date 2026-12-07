@@ -1166,7 +1166,7 @@ def _spf_cache(
 def _spf_panel(browser: Browser, path: str = "/ui/domains") -> str:
     """The SPF tab of the page, unescaped."""
     page = html.unescape(browser.get(path).text)
-    return page.split('id="spf-panel"', 1)[1]
+    return page.split('id="spf-panel"', 1)[1].split('id="domain-dmarc-pane"', 1)[0]
 
 
 def test_a_published_spf_record_is_found_by_the_server_judged_and_prefills_the_builder_behind_a_disclosure(
@@ -1287,6 +1287,173 @@ def test_the_polled_spf_panel_is_a_fragment_for_operators_and_refuses_everything
     assert Browser(dkim_world).get("/ui/domains/spf-state?domain=other.example").status_code == HTTPStatus.NOT_FOUND
     too_long = f"/ui/domains/spf-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT + 1}"
     assert Browser(dkim_world).get(too_long).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+def _dmarc_cache(
+    monkeypatch: pytest.MonkeyPatch, status: CheckStatus, actual: str | None = None, detail: str = ""
+) -> None:
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    cache.store(DnsReport("example.org", (DnsCheckItem("DMARC", "_dmarc.example.org", status, None, actual, detail),)))
+
+
+def _dmarc_panel(browser: Browser, path: str = "/ui/domains") -> str:
+    """The DMARC tab of the page, unescaped."""
+    page = html.unescape(browser.get(path).text)
+    return page.split('id="dmarc-panel"', 1)[1]
+
+
+SUGGESTED = "v=DMARC1; p=none; rua=mailto:postmaster@example.org"
+
+
+def test_the_dmarc_tab_follows_the_spf_tab_and_suggests_the_record_for_a_missing_one(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.MISSING)
+    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    assert page.index('id="domain-spf-tab"') < page.index('id="domain-dmarc-tab"')
+    assert 'id="domain-dmarc-pane"' in page
+    panel = _dmarc_panel(Browser(dkim_world))
+    assert 'data-dmarc-state="missing"' in panel
+    assert "No DMARC record is published at _dmarc.example.org." in panel
+    assert 'id="dmarc-record-name" type="text" readonly value="_dmarc.example.org"' in panel
+    assert f'id="dmarc-record-value" type="text" readonly value="{SUGGESTED}"' in panel
+    assert 'data-copy-text="dmarc-record-name"' in panel
+    assert 'data-copy-text="dmarc-record-value"' in panel
+    assert "data-copy-fallback" in panel
+    assert "never publishes DNS" in panel
+    assert "data-dmarc-suggestion-disclosure" not in panel
+
+
+def test_a_correct_dmarc_record_is_shown_and_the_suggestion_waits_behind_a_disclosure(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.CORRECT, "v=DMARC1; p=reject")
+    panel = _dmarc_panel(Browser(dkim_world))
+    assert 'data-dmarc-state="correct"' in panel
+    assert "v=DMARC1; p=reject" in panel.split("data-dmarc-published", 1)[1]
+    assert "/ui/domains/dmarc-recheck" in panel
+    assert SUGGESTED in panel.split("data-dmarc-suggestion-disclosure", 1)[1]
+    assert SUGGESTED not in panel.split("data-dmarc-suggestion-disclosure", 1)[0]
+
+
+def test_other_txt_data_at_the_dmarc_name_is_a_mismatch_with_the_reason(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.DIVERGENT, "google-site-verification=abc", "no record starts with v=DMARC1")
+    panel = _dmarc_panel(Browser(dkim_world))
+    assert 'data-dmarc-state="mismatch"' in panel
+    assert "no record starts with v=DMARC1" in panel
+    assert "google-site-verification=abc" in panel.split("data-dmarc-published", 1)[1]
+    assert "Show a replacement record" in panel
+
+
+def test_a_failed_dmarc_lookup_is_unknown_and_never_correct(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.TIMEOUT)
+    panel = _dmarc_panel(Browser(dkim_world))
+    assert 'data-dmarc-state="unknown"' in panel
+    assert "Correct" not in panel
+    assert "Publish a new record only if you know none exists." in panel
+
+
+def test_a_published_dmarc_text_is_escaped_and_bounded(dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.DIVERGENT, "<script>alert(1)</script>" + "x" * 5000, "malformed entry")
+    raw = Browser(dkim_world).get("/ui/domains").text
+    assert "<script>alert(1)</script>" not in raw
+    assert "x" * 2100 not in raw
+
+
+def test_without_a_cached_dmarc_result_the_panel_says_checking_and_polls_with_a_limit(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Refresher:
+        def request(self, _domain: str, _check: object) -> bool:
+            return True
+
+    monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
+    monkeypatch.setattr(domains, "DNS_REFRESHER", Refresher())
+    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
+    browser = Browser(dkim_world)
+    panel = _dmarc_panel(browser)
+    assert 'data-dmarc-state="analyzing"' in panel
+    assert 'hx-get="/ui/domains/dmarc-state?domain=example.org&wait=1"' in panel
+    last = browser.get(f"/ui/domains/dmarc-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT}")
+    assert last.status_code == HTTPStatus.OK
+    assert 'data-dmarc-state="unknown"' in last.text
+    assert "hx-get" not in last.text.split('id="dmarc-panel"', 1)[1].split(">", 1)[0]
+
+
+def test_the_polled_dmarc_panel_is_a_fragment_for_operators_and_refuses_everything_else(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.MISSING)
+    answer = Browser(dkim_world).get("/ui/domains/dmarc-state?domain=example.org")
+    assert answer.status_code == HTTPStatus.OK
+    assert answer.text.lstrip().startswith('<div id="dmarc-panel"')
+    assert "dmarc-record-value" in answer.text
+    assert Browser(dkim_world, "viewer").get("/ui/domains/dmarc-state?domain=example.org").status_code == (
+        HTTPStatus.FORBIDDEN
+    )
+    assert Browser(dkim_world).get("/ui/domains/dmarc-state?domain=other.example").status_code == HTTPStatus.NOT_FOUND
+
+
+def test_an_operator_sees_the_dmarc_suggestion_with_no_write_control_and_a_viewer_gets_no_tab(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dmarc_panel(Browser(dkim_world, "operator"))
+    assert SUGGESTED in panel
+    assert panel.count("hx-post=") == 1
+    assert 'hx-post="/ui/domains/dmarc-recheck"' in panel
+    viewer = Browser(dkim_world, "viewer").get("/ui/domains").text
+    assert "domain-dmarc" not in viewer
+    assert "dmarc-record-value" not in viewer
+
+
+def test_an_invalid_domain_gets_no_dmarc_suggestion(dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.MISSING)
+
+    def refuse(_domain: str) -> str:
+        raise ValueError
+
+    monkeypatch.setattr("app.services.dmarc_overview.build_dmarc_record", refuse)
+    panel = _dmarc_panel(Browser(dkim_world))
+    assert "data-dmarc-no-suggestion" in panel
+    assert "dmarc-record-value" not in panel
+    assert "v=DMARC1" not in panel
+
+
+def test_the_dmarc_check_again_action_looks_up_the_managed_domain_and_writes_no_dns(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    seen: list[str] = []
+
+    def check(_actor: object, name: str, _expectations: DnsExpectations) -> DnsReport:
+        seen.append(name)
+        return DnsReport(name, (DnsCheckItem("DMARC", f"_dmarc.{name}", CheckStatus.MISSING, None, None),))
+
+    monkeypatch.setattr(dkim_world.services.diagnostics, "check_dns", check)
+    answer = Browser(dkim_world).post("/ui/domains/dmarc-recheck", domain="EXAMPLE.org")
+    assert answer.status_code == HTTPStatus.OK
+    assert seen == ["example.org"]
+    assert 'data-dmarc-state="missing"' in answer.text
+    refused = Browser(dkim_world).post("/ui/domains/dmarc-recheck", domain="other.example")
+    assert seen == ["example.org"]
+    assert "not managed" in refused.text
+
+
+def test_the_dmarc_panel_without_a_managed_domain_says_so_and_several_domains_give_a_select() -> None:
+    empty = _dmarc_panel(Browser(build_world()))
+    assert "data-dmarc-no-domain" in empty
+    browser = Browser(build_world(mailboxes={"a@alpha.org": None, "b@beta.org": None}))
+    chosen = _dmarc_panel(browser, "/ui/domains?domain=beta.org")
+    assert '<select class="ui-select" id="dmarc-domain" name="domain"' in chosen
+    assert '<option value="beta.org" selected>' in chosen
+    assert "_dmarc.beta.org" in chosen
 
 
 def test_several_domains_give_one_preselected_domain_for_both_tabs() -> None:

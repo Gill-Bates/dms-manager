@@ -36,7 +36,6 @@
   <section class="panel" aria-labelledby="dmarc-title">
     <h2 id="dmarc-title">DMARC</h2>
     {{ shared.domain_picker(domain_options, ov.domain, "DMARC domain", "dmarc") }}
-    {% if not ov.suggestion_open %}
     {{ shared.state_result("dmarc", ov.state.value, ov.reason) }}
     <dl class="key-value">
       <dt>Record name</dt><dd class="u-mono">{{ ov.record_name|e }}</dd>
@@ -45,9 +44,7 @@
       {% endif %}
     </dl>
     {{ shared.recheck_form("/ui/domains/dmarc-recheck", "Check DMARC again", "dmarc-recheck", ov.domain) }}
-    {% endif %}
     {% if ov.suggestion_open %}
-    {{ shared.state_result("dmarc", ov.state.value, ov.reason) }}
     {{ suggestion_block(ov) }}
     {% else %}
     <details class="ui-disclosure" data-dmarc-suggestion-disclosure>
