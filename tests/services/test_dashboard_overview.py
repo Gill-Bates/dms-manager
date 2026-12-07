@@ -419,6 +419,15 @@ def test_a_stale_quota_reading_is_unknown_with_outdated_as_the_reason():
     assert next(gap.text for gap in overview.gaps if gap.code == "quota") == "Quota usage: Unknown (outdated)"
 
 
+def test_a_stale_mailbox_list_is_never_verified_even_with_a_complete_quota_reading():
+    rows = [{"address": "a", "level": "ok"}]
+    tiles = tiles_of(
+        **{"quota-usage": {"rows": rows}, "mailboxes": {"mailboxes": 1, "domains": 1, "stale_since": NOW.isoformat()}}
+    )
+    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    assert card(overview, "mailboxes").quality is DataQuality.STALE
+
+
 def test_a_quota_warning_beside_unreadable_rows_is_counted_but_never_verified():
     rows = [{"address": "a", "level": "warning"}, {"address": "b", "level": "unknown"}]
     overview = build_overview(

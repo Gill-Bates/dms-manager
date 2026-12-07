@@ -61,7 +61,7 @@ class UnknownMetricError(ValueError):
 
 
 class UnsupportedRangeError(ValueError):
-    """Only the 24 h range exists."""
+    """The requested range is not available from the data source."""
 
 
 @dataclass(frozen=True)

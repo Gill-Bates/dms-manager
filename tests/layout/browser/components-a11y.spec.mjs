@@ -146,7 +146,7 @@ test("only an Administrator is offered the DKIM generator; the Operator reads wh
 	await page.goto("/ui/domains");
 	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
 	await expect(page.getByRole("tabpanel", { name: "DKIM", exact: true }).locator("[data-dkim-generator-disclosure]")).toHaveCount(1);
-	const context = await newContext();
+	const context = await newContext({ storageState: { cookies: [], origins: [] } });
 	const operator = await context.newPage();
 	await signIn(operator, "operator");
 	await operator.goto("/ui/domains");
@@ -266,7 +266,9 @@ test("a DMARC recheck swaps the panel in place to the evaluated record without a
 	await expect(result.locator("#dmarc-panel")).not.toHaveAttribute("hx-get", /.*/);
 	expect(await page.evaluate(() => window.__sameDocument), "the page was reloaded").toBe(true);
 });
-test("the DMARC copy buttons put the field text on the clipboard and announce it", async ({ page }) => {
+test("the DMARC copy buttons put the field text on the clipboard and announce it", async ({ page, context, browserName }) => {
+	// Only Chromium gates writeText behind a permission; the other engines allow it for a click.
+	if (browserName === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 	const panel = await dmarcTab(page);
 	await panel.locator("details[data-dmarc-suggestion-disclosure] summary").click();
 	await expect(panel.locator("[data-copy-fallback]")).toBeHidden();

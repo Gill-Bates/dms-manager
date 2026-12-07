@@ -248,7 +248,7 @@ def test_the_tls_and_config_directories_are_application_defaults_shared_with_dms
     manager: dict[str, Any], dms: dict[str, Any]
 ) -> None:
     environment = manager["environment"]
-    # The internal paths are application defaults (app/config/runtime_defaults.py); the image fixes the managed directory.
+    # The internal paths are application defaults (app/config/runtime_defaults.py); the image fixes the directory.
     assert not (set(PRODUCTIVE_DEFAULTS) | {MANAGED_DIR_ENV}) & set(environment)
     assert PRODUCTIVE_DEFAULTS["DMS_MANAGER_DMS_TLS_DIR"] == "/srv/dms-tls"
     assert PRODUCTIVE_DEFAULTS["DMS_MANAGER_DMS_CONFIG_DIR"] == "/srv/dms-config"

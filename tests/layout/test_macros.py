@@ -288,8 +288,8 @@ def test_connection_notice_shows_the_signal_with_badge_reason_and_next_step(
     }[state]
     signal = connection(ReadinessFacts(setup_offered=target == "setup", **facts))
     assert signal.state is state
-    source = render("{{ ui.connection_notice(signal) }}", signal=signal)
-    document = parse("{{ ui.connection_notice(signal) }}", signal=signal)
+    source = render("{{ ui.connection_notice(signal, setup_cta=True) }}", signal=signal)
+    document = parse("{{ ui.connection_notice(signal, setup_cta=True) }}", signal=signal)
     panel = document.one("section")
     assert panel.get("aria-label") == label
     assert badge in panel.text
@@ -301,6 +301,14 @@ def test_connection_notice_shows_the_signal_with_badge_reason_and_next_step(
     assert ("Start setup" in link.text) is (target == "setup")
     assert ("ui-button-primary" in (link.get("class") or "")) is (target == "setup")
     assert "Not supported" not in panel.text
+
+
+def test_connection_notice_offers_the_setup_button_only_where_the_page_asks_for_it() -> None:
+    signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=False))
+    plain = render("{{ ui.connection_notice(signal) }}", signal=signal)
+    assert "Start setup" not in plain
+    assert signal.next_step not in plain
+    assert "Start setup" in render("{{ ui.connection_notice(signal, setup_cta=True) }}", signal=signal)
 
 
 def test_connection_notice_renders_nothing_while_connected() -> None:

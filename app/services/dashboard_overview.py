@@ -545,7 +545,7 @@ def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
     value = _allowed_value(tiles, "mailboxes")
     quota_text, near, complete = _quota_counts(tiles)
     quality = DataQuality.UNKNOWN if value is None else DataQuality.VERIFIED if complete else DataQuality.PARTIAL
-    if value is not None and quota_text == QUOTA_OUTDATED_TEXT:
+    if value is not None and (value.get("stale_since") or quota_text == QUOTA_OUTDATED_TEXT):
         quality = DataQuality.STALE
     status, status_text = _quota_note(quota_text, near, complete)
     if value is None:

@@ -3,6 +3,7 @@
 # app/services/service_widget.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """The Services widget of the dashboard: only services that need attention, read like System → Services."""
 
 from __future__ import annotations

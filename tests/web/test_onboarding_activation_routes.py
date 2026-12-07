@@ -775,7 +775,8 @@ def test_the_starting_point_reads_only_after_a_fresh_version_check() -> None:
     calls: list[str] = []
 
     class Drift:
-        def initialize_after_onboarding(self, actor: object, mailboxes: object, *, recorder: object) -> None:
+        def initialize_after_onboarding(self, actor: Actor, mailboxes: set[str], *, recorder: str | None) -> None:
+            assert (actor.name, mailboxes, recorder) == ("admin", {"postmaster@example.org"}, None)
             calls.append("initialize")
 
     def refresh() -> None:
@@ -790,7 +791,8 @@ def test_a_failing_version_refresh_still_attempts_the_starting_point() -> None:
     calls: list[str] = []
 
     class Drift:
-        def initialize_after_onboarding(self, actor: object, mailboxes: object, *, recorder: object) -> None:
+        def initialize_after_onboarding(self, actor: Actor, mailboxes: set[str], *, recorder: str | None) -> None:
+            assert (actor.name, mailboxes, recorder) == ("admin", {"postmaster@example.org"}, None)
             calls.append("initialize")
 
     def refresh() -> None:

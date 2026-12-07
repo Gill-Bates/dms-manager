@@ -6,7 +6,8 @@
 
 """First-start onboarding: state machine, resumable persistence and guarded steps (design 7, decision D6).
 
-The wizard only records input; it creates no desired-state snapshot, no change set and no apply. It uses the
+The wizard records input and installs the chosen certificate files; it creates no desired-state snapshot, no
+change set and no apply. It uses the
 existing administrator, the required password change and re-authentication of the Auth_Module; there is no
 second login. One session may be active at a time; the owner resumes after a browser restart.
 """
@@ -460,7 +461,7 @@ class OnboardingService:
         return None
 
     def submit_profile(self, principal: Principal) -> Progress:
-        """Step 3: take over the secure minimal baseline; only a value the matrix proves unsupported refuses it."""
+        """Step 4: take over the secure minimal baseline; only a value the matrix proves unsupported refuses it."""
         self._gate(principal, "onboarding.profile")
         record = self._owned_read(principal, "onboarding.profile")
         self._require_between(record, principal, "onboarding.profile", OnboardingStep.PROFILE)
