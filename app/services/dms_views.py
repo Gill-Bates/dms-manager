@@ -384,6 +384,13 @@ class DmsViewService:
         with self._queue_lock:
             self._queue_read_at = None
 
+    def reset_queue_reading(self) -> None:
+        """Forgets the whole queue reading, the last good measurement time included (test server baseline)."""
+        with self._queue_lock:
+            self._queue_reading = None
+            self._queue_read_at = None
+            self._queue_last_good = None
+
     def observe_live(self) -> tuple[str, ...]:
         """Read the live sources (queue, services) and name the events for what differs from the last call.
         The first call only takes the baseline. It refreshes the cached queue reading, so the request path

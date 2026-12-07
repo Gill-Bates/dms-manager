@@ -158,12 +158,23 @@ function countPolls(page) {
 const reloadsSettled = (counter) => expect.poll(() => counter.inFlight, POLL).toBe(0);
 /** A back/forward-cache round trip reconnects the event stream, whose resync reloads the progress once without a state change. */
 async function resyncAfterReconnect(page, counter) {
+	await reloadsSettled(counter);
 	const before = counter.answers;
-	await page.evaluate(() => {
-		window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
-		window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
-	});
-	await expect.poll(() => counter.answers, POLL).toBeGreaterThan(before);
+	let streams = 0;
+	const countStream = (request) => {
+		if (new URL(request.url()).pathname === "/ui/events") streams += 1;
+	};
+	page.on("request", countStream);
+	try {
+		await page.evaluate(() => {
+			window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+			window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+		});
+		await expect.poll(() => streams, POLL).toBeGreaterThan(0);
+		await expect.poll(() => counter.answers, POLL).toBeGreaterThan(before);
+	} finally {
+		page.off("request", countStream);
+	}
 }
 /**
  * Records inside the page what a calm start must never show (an error box, a connection notice, a failed or
@@ -322,9 +333,11 @@ test.describe("guided setup page", () => {
 		await expect(page.locator("#live-status")).toHaveAttribute("data-state", "reconnecting", POLL);
 		await expect(page.locator("#live-status")).toContainText("Live updates interrupted. Reconnecting.");
 		scriptServer("ready_waiting_login");
+		await reloadsSettled(reloads);
+		const lostAt = requested.count;
 		// Three refused attempts span the backoff steps, which is longer than any removed progress poll.
 		await expect.poll(() => attempts.count, POLL).toBeGreaterThanOrEqual(3);
-		const lostAt = requested.count;
+		expect(requested.count).toBe(lostAt);
 		await page.unroute("**/ui/events");
 		await expect(page.locator("#live-status")).toHaveAttribute("data-state", "connected", POLL);
 		await expect.poll(() => requested.count, POLL).toBe(lostAt + 1);

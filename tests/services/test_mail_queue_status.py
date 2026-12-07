@@ -106,6 +106,20 @@ def test_an_unknown_read_keeps_the_time_of_the_last_complete_measurement(
     assert status.total is None
 
 
+def test_a_reset_forgets_the_last_complete_measurement_but_a_cache_drop_keeps_it(
+    adapter: SimulatedDmsAdapter, clock: Clock
+) -> None:
+    service = _service(adapter, clock)
+    assert service.queue_status(ADMIN).measured_at is not None
+    adapter.state.queue = None
+    service.forget_queue_reading()
+    assert service.queue_status(ADMIN).measured_at is not None
+    service.reset_queue_reading()
+    status = service.queue_status(ADMIN)
+    assert status.state is QueueReadingState.UNKNOWN
+    assert status.measured_at is None
+
+
 def test_a_failing_operation_is_unknown_not_an_error_and_not_zero(clock: Clock) -> None:
     class Failing(SimulatedDmsAdapter):
         def run_operation(self, call):  # type: ignore[no-untyped-def]
