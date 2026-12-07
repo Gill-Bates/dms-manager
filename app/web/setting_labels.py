@@ -9,11 +9,11 @@
 from __future__ import annotations
 
 ANTISPAM_SETTINGS: tuple[tuple[str, str, str], ...] = (
-    ("spam.greylisting.enabled", "Greylisting", "Rspamd temporarily defers unknown senders."),
+    ("spam.greylisting.enabled", "Greylisting", "Rspamd defers mail from unknown senders."),
     (
         "spam.learning.auto.enabled",
         "Automatic learning",
-        "Training any mailbox affects the shared learning database. Enable this only after testing.",
+        "Affects the shared learning database; test first.",
     ),
 )
 
@@ -23,13 +23,13 @@ ANTISPAM_SERVICE_SWITCHES: tuple[tuple[str, str, str, str], ...] = (
         "services.postgrey.enabled",
         "Postgrey greylisting",
         "Enable Postgrey greylisting",
-        "The separate Postgrey service, independent of the Rspamd greylisting.",
+        "Separate service, independent of Rspamd greylisting.",
     ),
     (
         "services.clamav.enabled",
         "Virus scanning",
         "Enable ClamAV virus scanning",
-        "ClamAV scans mail for viruses.",
+        "Uses ClamAV.",
     ),
 )
 SERVICE_NAMES: dict[str, str] = {

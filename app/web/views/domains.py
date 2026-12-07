@@ -43,6 +43,7 @@ from app.services.dkim_overview import (
     dkim_provenance,
     record_name,
 )
+from app.services.dmarc_overview import DmarcOverview, build_dmarc_overview
 from app.services.dns_record_state import RecordState, bounded
 from app.services.dns_status import (
     DNS_CACHE,
@@ -84,10 +85,11 @@ BODY = "web/domains_body.html"
 MAX_DKIM_LOOKUPS = 100
 # Names listed in a sentence or a dialog; the staged changes themselves are never cut.
 MAX_NAMED = 10
-# The DKIM and SPF panels ask for the background lookup every 2 seconds; after this many polls they report unknown.
+# The DKIM, SPF and DMARC panels ask for the background lookup every 2 seconds; after this many polls they report unknown.
 MAX_LOOKUP_WAIT = 8
 DKIM_PANEL = "web/domains_dkim.html"
 SPF_PANEL = "web/domains_spf.html"
+DMARC_PANEL = "web/domains_dmarc.html"
 ASSETS = {**NEW_ASSETS, "page_scripts": [*NEW_ASSETS["page_scripts"], "/static/js/copy-text.js"]}
 
 
@@ -279,6 +281,12 @@ def _spf_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) -> S
     return build_spf_overview(target.domain, DNS_CACHE.get(target.domain), waiting=waiting)
 
 
+def _dmarc_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) -> DmarcOverview:
+    """Judge the cached DMARC lookup; without one the panel says checking."""
+    waiting = _expects_lookup(ctx, wait, lookup=lookup)
+    return build_dmarc_overview(target.domain, DNS_CACHE.get(target.domain), waiting=waiting)
+
+
 def _prefill(
     ctx: Ctx, rows: list[dict[str, Any]], choice: tuple[str, str], *, lookup: bool, requested: set[str]
 ) -> dict[str, Any]:
@@ -290,9 +298,11 @@ def _prefill(
             "dns_warnings": [],
             "dkim_overview": None,
             "spf_overview": None,
+            "dmarc_overview": None,
             "domain_options": [],
             "dkim_wait": 0,
             "spf_wait": 0,
+            "dmarc_wait": 0,
         }
     row = _chosen_domain(rows, domain or ctx.request.query_params.get("domain", ""))
     name = row["name"]
@@ -301,16 +311,19 @@ def _prefill(
     target = _dkim_subject(ctx, name, row.get("selector"), hint)
     dkim_overview = _dkim_overview(ctx, target, 0, lookup=lookup)
     spf_overview = _spf_overview(ctx, target, 0, lookup=lookup)
+    dmarc_overview = _dmarc_overview(ctx, target, 0, lookup=lookup)
     if name not in requested:
-        _request_lookup(ctx, target, dkim_overview.state, spf_overview.state)
+        _request_lookup(ctx, target, dkim_overview.state, spf_overview.state, dmarc_overview.state)
     return {
         "dns_domain": name,
         "dns_warnings": dns_warnings(cached, mail_host=host, staged_dkim=target.staged_record),
         "dkim_overview": dkim_overview,
         "spf_overview": spf_overview,
+        "dmarc_overview": dmarc_overview,
         "domain_options": _options([item["name"] for item in rows]),
         "dkim_wait": 0,
         "spf_wait": 0,
+        "dmarc_wait": 0,
     }
 
 
@@ -472,6 +485,10 @@ def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
         dkim = _dkim_overview(ctx, target, wait, lookup=True)
         context: dict[str, Any] = {"dkim_overview": dkim, "dkim_wait": wait}
         state = dkim.state
+    elif template == DMARC_PANEL:
+        dmarc = _dmarc_overview(ctx, target, wait, lookup=True)
+        context = {"dmarc_overview": dmarc, "dmarc_wait": wait}
+        state = dmarc.state
     else:
         spf = _spf_overview(ctx, target, wait, lookup=True)
         context = {"spf_overview": spf, "spf_policies": list(SPF_POLICIES.items()), "spf_wait": wait}
@@ -500,6 +517,17 @@ def spf_recheck(ctx: Ctx, values: FormValues) -> HTMLResponse:
 def spf_state(ctx: Ctx, domain: str = "", wait: Annotated[int, Query(ge=0, le=MAX_LOOKUP_WAIT)] = 0) -> HTMLResponse:
     """The SPF panel alone."""
     return _panel(ctx, SPF_PANEL, domain, wait)
+
+
+@router.post("/domains/dmarc-recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
+def dmarc_recheck(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    return _recheck(ctx, values, "DMARC")
+
+
+@router.get("/domains/dmarc-state")
+def dmarc_state(ctx: Ctx, domain: str = "", wait: Annotated[int, Query(ge=0, le=MAX_LOOKUP_WAIT)] = 0) -> HTMLResponse:
+    """The DMARC panel alone."""
+    return _panel(ctx, DMARC_PANEL, domain, wait)
 
 
 @router.post("/domains/spf-build", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])

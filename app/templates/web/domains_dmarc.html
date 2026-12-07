@@ -1,0 +1,61 @@
+{% import "components/ui.html" as ui %}
+{% import "web/domains_dns_macros.html" as shared %}
+{#- The DMARC tab content: one domain, the published record evaluated by the server and a fixed monitoring-start suggestion; the manager never publishes it. -#}
+{% macro suggestion_block(ov) %}
+  <h3>Suggested DMARC record</h3>
+  {% if ov.suggestion %}
+  <p class="text-muted">A monitoring start: <code class="u-mono">p=none</code> only collects reports and rejects no mail. Reports go to postmaster@{{ ov.domain|e }}. The manager never publishes DNS; add this TXT record at your DNS provider.</p>
+  <div class="ui-field">
+    <label for="dmarc-record-name">TXT record name</label>
+    <div class="ui-input-group">
+      <input class="ui-input u-mono" id="dmarc-record-name" type="text" readonly value="{{ ov.record_name|e }}">
+      {{ ui.button("Copy TXT record name", size="compact", icon="content_copy", icon_only=True, data_copy_text="dmarc-record-name", hidden=True) }}
+    </div>
+  </div>
+  <div class="ui-field">
+    <label for="dmarc-record-value">TXT record value</label>
+    <div class="ui-input-group">
+      <input class="ui-input u-mono" id="dmarc-record-value" type="text" readonly value="{{ ov.suggestion|e }}">
+      {{ ui.button("Copy TXT record value", size="compact", icon="content_copy", icon_only=True, data_copy_text="dmarc-record-value", hidden=True) }}
+    </div>
+  </div>
+  <p class="text-muted" data-copy-fallback>The copy buttons need a secure connection (HTTPS or localhost). Without them, select the text in the field and copy it with the keyboard.</p>
+  <span class="u-visually-hidden" role="status" data-copy-status></span>
+  {% else %}
+  <p class="text-muted" data-dmarc-no-suggestion>No record is suggested: {{ ov.domain|e }} is not a valid domain name.</p>
+  {% endif %}
+{% endmacro %}
+{% set ov = dmarc_overview %}
+<div id="dmarc-panel" data-dmarc-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/dmarc-state", ov.domain, dmarc_wait, ov.state.value) }}{% endif %}>
+{% if not ov %}
+  <section class="panel" aria-labelledby="dmarc-title">
+    <h2 id="dmarc-title">DMARC</h2>
+    <p class="text-muted" data-dmarc-no-domain>No managed domain yet. Create a domain first, then its DMARC record is checked here.</p>
+  </section>
+{% else %}
+  <section class="panel" aria-labelledby="dmarc-title">
+    <h2 id="dmarc-title">DMARC</h2>
+    {{ shared.domain_picker(domain_options, ov.domain, "DMARC domain", "dmarc") }}
+    {% if not ov.suggestion_open %}
+    {{ shared.state_result("dmarc", ov.state.value, ov.reason) }}
+    <dl class="key-value">
+      <dt>Record name</dt><dd class="u-mono">{{ ov.record_name|e }}</dd>
+      {% if ov.published %}
+      <dt>Published record</dt><dd><code class="u-mono" data-dmarc-published>{{ ov.published|e }}</code></dd>
+      {% endif %}
+    </dl>
+    {{ shared.recheck_form("/ui/domains/dmarc-recheck", "Check DMARC again", "dmarc-recheck", ov.domain) }}
+    {% endif %}
+    {% if ov.suggestion_open %}
+    {{ shared.state_result("dmarc", ov.state.value, ov.reason) }}
+    {{ suggestion_block(ov) }}
+    {% else %}
+    <details class="ui-disclosure" data-dmarc-suggestion-disclosure>
+      <summary>{{ {"unknown": "Show a suggested record anyway", "mismatch": "Show a replacement record", "correct": "Show the monitoring start record", "analyzing": "Show the monitoring start record"}[ov.state.value] }}</summary>
+      {% if ov.state.value == "unknown" %}<p class="text-muted">The DNS state of this record is unknown. Publish a new record only if you know none exists.</p>{% endif %}
+      {{ suggestion_block(ov) }}
+    </details>
+    {% endif %}
+  </section>
+{% endif %}
+</div>

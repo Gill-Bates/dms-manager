@@ -13,7 +13,7 @@
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {% set domain_tabs = [("domain-overview", "Domains", "language")] %}
-  {% if access.operate %}{% set domain_tabs = domain_tabs + [("domain-dkim", "DKIM", "vpn_key"), ("domain-spf", "SPF", "alternate_email")] %}{% endif %}
+  {% if access.operate %}{% set domain_tabs = domain_tabs + [("domain-dkim", "DKIM", "vpn_key"), ("domain-spf", "SPF", "alternate_email"), ("domain-dmarc", "DMARC", "policy")] %}{% endif %}
   {% call ui.page_heading("Domains", "Domains with their DNS, DKIM, SPF and TLS status.", tabs=ui.tabs("domain-tabs", "Domain management", domain_tabs)) %}
     {% if access.stage %}{{ ui.dialog_open("domain-add-dialog", "Create domain", kind="primary", id="domain-add-open") }}{% endif %}
   {% endcall %}
@@ -90,6 +90,9 @@
 
   {% call ui.tab_panel("domain-spf") %}
   {% include "web/domains_spf.html" %}
+  {% endcall %}
+  {% call ui.tab_panel("domain-dmarc") %}
+  {% include "web/domains_dmarc.html" %}
   {% endcall %}
 
   {% endif %}

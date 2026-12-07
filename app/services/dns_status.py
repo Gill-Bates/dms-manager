@@ -20,6 +20,9 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from pydantic import TypeAdapter, ValidationError
+
+from app.schemas.domain import DomainName
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
 from app.services.dns_record_state import bounded
 
@@ -350,3 +353,16 @@ def build_spf_record(*, use_mx: bool, includes: list[str], addresses: list[str],
     if spf_lookup_count(record) > _SPF_LOOKUP_LIMIT:
         raise ValueError(_TOO_MANY_LOOKUPS)
     return record
+
+
+_DOMAIN_NAME = TypeAdapter(DomainName)
+_BAD_DMARC_DOMAIN = "Enter a valid domain name, such as example.org."
+
+
+def build_dmarc_record(domain: str) -> str:
+    """The monitoring-start DMARC TXT value for a managed domain; raises ValueError for an invalid domain."""
+    try:
+        name = _DOMAIN_NAME.validate_python(domain)
+    except ValidationError:
+        raise ValueError(_BAD_DMARC_DOMAIN) from None
+    return f"v=DMARC1; p=none; rua=mailto:postmaster@{name}"

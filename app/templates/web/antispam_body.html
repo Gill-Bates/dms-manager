@@ -2,7 +2,13 @@
 {% macro setting_tile(ui, setting, access) %}
 {% set setting_id = setting.key|replace(".", "-") %}
 <section class="panel" aria-labelledby="{{ setting_id }}-title">
-  <h2 id="{{ setting_id }}-title">{{ setting.label|e }}{% if setting.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</h2>
+  <header class="ui-card-header">
+    <h2 id="{{ setting_id }}-title">{{ setting.label|e }}{% if setting.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</h2>
+    {% if access.stage and setting.editable %}
+    {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
+    {{ ui.binary_switch(setting.switch_label or ("Enable " ~ setting.label), setting.key, checked=(selected_value == true), field_id=setting_id ~ "-value", disabled=setting.blocked, label_hidden=True) }}
+    {% endif %}
+  </header>
   <p class="text-muted">{{ setting.hint|e }}</p>
   {% set availability = setting.availability %}
   {% set blocked = setting.blocked %}
@@ -12,10 +18,6 @@
   {% endif %}
   {% if setting.problem and not setting.editable %}
   <p>{{ ui.status_badge(setting.problem.state) }} {{ setting.problem.reason|e }}</p>
-  {% endif %}
-  {% if access.stage and setting.editable %}
-  {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
-  {{ ui.binary_switch(setting.switch_label or ("Enable " ~ setting.label), setting.key, checked=(selected_value == true), field_id=setting_id ~ "-value", disabled=blocked) }}
   {% endif %}
 </section>
 {% endmacro %}

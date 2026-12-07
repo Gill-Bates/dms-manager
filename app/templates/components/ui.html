@@ -278,7 +278,7 @@
     {% if hint %}<small id="{{ control_id|e }}-hint" class="text-muted">{{ hint|e }}</small>{% endif %}
   </div>
   {% endautoescape %}{%- endmacro %}
-{% macro binary_switch(label, name, checked=False, id_prefix=None, hint=None, disabled=False, field_id=None) -%}
+{% macro binary_switch(label, name, checked=False, id_prefix=None, hint=None, disabled=False, field_id=None, label_hidden=False) -%}
   {% autoescape true %}
   {% set control_id = field_id or ((id_prefix ~ "-" if id_prefix else "") ~ name) %}
   {% set hint_id = control_id ~ "-hint" %}
@@ -286,7 +286,7 @@
     <label class="form-check form-switch" for="{{ control_id|e }}">
       <input type="hidden" name="{{ name|e }}" value="false"{% if disabled %} disabled{% endif %}>
       <input class="form-check-input" type="checkbox" role="switch" id="{{ control_id|e }}" name="{{ name|e }}" value="true"{% if checked %} checked{% endif %}{% if disabled %} disabled aria-disabled="true"{% endif %}{% if hint %} aria-describedby="{{ hint_id|e }}"{% endif %}>
-      <span class="form-check-label">{{ label|e }}</span>
+      <span class="{{ "u-visually-hidden" if label_hidden else "form-check-label" }}">{{ label|e }}</span>
     </label>
     {% if hint %}<small id="{{ hint_id|e }}" class="text-muted">{{ hint|e }}</small>{% endif %}
   </div>

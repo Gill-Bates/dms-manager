@@ -674,6 +674,9 @@
 .tile-grid > .panel {
   align-content: start;
 }
+.tile-grid > .panel > .ui-card-header {
+  align-items: center;
+}
 
 @media (width > 48rem) {
   .tile-grid {

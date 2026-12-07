@@ -653,6 +653,21 @@ def _service_row(page: str, name: str) -> str:
     return re.sub(r"\s+", " ", match.group(0))
 
 
+def test_system_page_sections_sit_in_one_tile_grid_in_reading_order(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/system").text
+    grid = page.split('<div class="tile-grid">', 1)[1].split("\n  </div>\n</div>", 1)[0]
+    sections = re.findall(r"<section class=\"panel[^>]*>\s*<h2[^>]*>([^<]+)", grid)
+    assert [re.sub(r"\s+", " ", title).strip() for title in sections] == [
+        "Versions and compatibility",
+        "Service health",
+        "Resources",
+        "Management data backup",
+        "Backup coverage",
+    ]
+    assert page.count('class="tile-grid"') == 1
+    assert grid.count('class="table-wrap"') == grid.count("<table")
+
+
 def _service_cells(page: str, name: str) -> list[str]:
     return [re.sub(r"\s+", " ", cell) for cell in re.findall(r"<td\b.*?</td>", _service_row(page, name), re.DOTALL)]
 
@@ -857,6 +872,11 @@ def test_antispam_filtering_tab_offers_the_changeable_service_switches(world: Ap
         assert f'name="{key}" value="true"' in filtering
     assert 'for="services-postgrey-enabled-value"' in page and "Enable Postgrey greylisting" in page
     assert 'for="services-clamav-enabled-value"' in page and "Enable ClamAV virus scanning" in page
+    for key, title in (("services-clamav-enabled", "Virus scanning"), ("spam-greylisting-enabled", "Greylisting")):
+        tile = re.search(rf'<section class="panel" aria-labelledby="{key}-title">.*?</section>', page, re.DOTALL)
+        assert tile is not None and len(re.findall(rf">{title}\b", tile.group(0))) == 1
+        assert tile.group(0).index("<h2") < tile.group(0).index('role="switch"') < tile.group(0).index("text-muted")
+        assert re.search(r'<span class="u-visually-hidden">Enable [^<]*</span>', tile.group(0))
     viewer = Browser(world, "viewer").get("/ui/antispam").text
     assert "Enable ClamAV virus scanning" not in viewer and "Enable Postgrey greylisting" not in viewer
     assert "Virus scanning" in viewer

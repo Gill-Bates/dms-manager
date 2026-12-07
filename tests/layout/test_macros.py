@@ -170,6 +170,15 @@ def test_binary_switch_submits_both_boolean_states_and_omits_disabled_values() -
     assert first(submitted_values(disabled), "value") == ""
 
 
+def test_binary_switch_can_hide_its_label_text_and_keeps_the_accessible_name() -> None:
+    document = parse('{{ ui.binary_switch("Enable Greylisting", "value", id_prefix="g", label_hidden=True) }}')
+    label = document.one("label", **{"for": "g-value"})
+    assert label.text == "Enable Greylisting"
+    assert "u-visually-hidden" in (document.one("span").get("class") or "")
+    shown = parse('{{ ui.binary_switch("Enable Greylisting", "value", id_prefix="g") }}')
+    assert "u-visually-hidden" not in (shown.one("span").get("class") or "")
+
+
 def test_field_label_hint_and_error_are_bound_to_the_input() -> None:
     document = parse(
         '{{ ui.field("Name", "name", hint="Help", error="Required", required=True, id_prefix="f") }}'

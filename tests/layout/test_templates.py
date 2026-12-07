@@ -117,6 +117,40 @@ def test_dashboard_heroes_keep_unknown_states_critical_counts_and_raw_numbers() 
     assert 'aria-describedby="card-mail-flow-summary"' in html
 
 
+def test_a_pending_hero_number_slot_shows_the_analyzing_badge_and_never_n_a() -> None:
+    env = template_environment()
+    env.filters["local_time"] = str
+    view = env.get_template("web/dashboard_overview.html").module.view
+    line = SimpleNamespace(label="Queued", value=None, tone="", link=None)
+    card = SimpleNamespace(
+        id="mail-flow",
+        title="Mail flow",
+        lines=[line],
+        quality=SimpleNamespace(value="unknown"),
+        link=SimpleNamespace(href="/ui/queue"),
+        headline=None,
+        summary="",
+        facts=(),
+        status="analyzing",
+        status_text="Statistics are being read",
+    )
+    overview = SimpleNamespace(
+        state=SimpleNamespace(value="partially_verified"),
+        label="Partially verified",
+        summary="",
+        production="",
+        simulated=False,
+        action=None,
+        cards=[card],
+        gaps=[],
+    )
+    html = view(overview)
+    value = re.search(r'<dd class="ui-metric-value">(.*?)</dd>', html, re.DOTALL)
+    assert value is not None
+    assert "ui-status" in value.group(1) and "Analyzing" in value.group(1)
+    assert "n/a" not in value.group(1)
+
+
 def test_status_badges_cover_staging_contract_states() -> None:
     expected_variants = {
         STATUS_STAGED: "warning",

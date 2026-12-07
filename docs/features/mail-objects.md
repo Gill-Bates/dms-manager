@@ -86,7 +86,7 @@ The *Quota monitoring* tab of the *Mailboxes* page (`/ui/mailboxes#quota`) shows
 The *Storage usage* column of the mailbox list reads the same quota snapshot. A value shows in KiB, MiB or GiB, *Analyzing* while the
 first read runs, and *n/a* when it is not a number. A mailbox without a quota limit has no usage in the mail server's answer: its
 *Status* in *Quota monitoring* is *Disabled* ("No quota limit set; the mail server reports no usage"), never *Unknown* or zero, and
-*Limit* and *Share* read *n/a*. The same holds for every mailbox when quotas are switched off in the mail server. A mailbox with a
+*Limit* and *Share* read *n/a*. A mailbox with a
 limit whose read fails stays *Unknown* with the reason.
 ## Aliases
 An alias, a forwarding, a catch-all (`@domain`) and a regular-expression alias each have a list of target addresses.

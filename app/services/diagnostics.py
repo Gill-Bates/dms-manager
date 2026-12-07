@@ -243,6 +243,9 @@ def evaluate_dkim(expected: str | None, texts: Sequence[str]) -> Verdict:
 def evaluate_dmarc(expected: str | None, texts: Sequence[str]) -> Verdict:
     records = [text for text in texts if text.strip().lower().startswith(_DMARC_PREFIX)]
     if not records:
+        others = [text.strip() for text in texts if text.strip()]
+        if others:
+            return CheckStatus.DIVERGENT, expected, " | ".join(others), "no record starts with v=DMARC1"
         return CheckStatus.MISSING, expected, None, ""
     if len(records) > 1:
         return CheckStatus.DIVERGENT, expected, " | ".join(records), "multiple DMARC records"
