@@ -89,8 +89,9 @@ function expectNotStored(secret) {
 /** Restarts the application on the same data directory and returns to the setup page, signing in again if the session ended. */
 async function restartAndResumeSetup(page) {
 	// Leave the page first: its live-update reconnect would fetch against the stopped server, which WebKit reports as a page error.
-	// Not about:blank: Chromium reports the stream's abort before that commit and no request precedes it, so the abort looks unexplained.
-	await page.goto(`${ORIGIN}/health`);
+	// Chromium reports the stream's abort before an about:blank commit and no request precedes it; a persisted pagehide, as a cached page gets, makes it expected.
+	await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+	await page.goto("about:blank");
 	await stopServer();
 	flow.server = startServer(serverEnv());
 	await waitUntilServing();
