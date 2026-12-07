@@ -35,10 +35,12 @@ from app.services import staging as staging_module
 from app.services.actual_state import overlay_applied
 from app.services.notifications import ChangeNotifications
 from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
+from app.services.readiness import DmsConnection, ReadinessFacts, connection
 from app.services.staging import (
     CONFLICT_DEPENDENCY,
     CONFLICT_OVERLAP,
     CONFLICT_STALE,
+    DMS_NOT_CONNECTED,
     MASKED_TEXT,
     STATUS_IN_REVIEW,
     STATUS_LABELS,
@@ -49,7 +51,7 @@ from app.services.staging import (
     StagingOptions,
     StagingService,
 )
-from app.settings.registry import default_registry
+from app.settings.registry import KEY_MAILBOX_QUOTA, KEY_METRICS_RAW_DAYS, default_registry, logical_key
 from tests.services.doubles import (
     ADMIN,
     AuditThenFail,
@@ -66,6 +68,7 @@ PHRASE = "Correct horse battery staple 1"
 STAGED_CHANGES = 7
 SECOND_REVISION = 2
 NEW_QUOTA = 200
+RAW_DAYS = 30
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 REGISTRY = default_registry()
 STORED_ROWS = ("SELECT * FROM change_items", "SELECT * FROM change_sets", "SELECT * FROM audit_log")
@@ -1012,3 +1015,80 @@ def test_change_set_state_changes_are_logged_at_info_without_values(
     lines = [record.getMessage() for record in caplog.records]
     assert lines == [f"staging create change_set_id={change_set.id}", f"staging discard change_set_id={change_set.id}"]
     assert all("carl@example.org" not in line for line in lines)
+
+
+def _signal(*, reachable: bool, version: bool = True, adapter: bool = True) -> Callable[[], DmsConnection]:
+    facts = ReadinessFacts(
+        adapter_selected=adapter, dms_pending=False, dms_reachable=reachable, version_confirmed=version
+    )
+    return lambda: connection(facts)
+
+
+def _guarded(db: Database, adapter: SimulatedDmsAdapter, signal: Callable[[], DmsConnection]) -> StagingService:
+    return build_staging(db, adapter, options=StagingOptions(connection=signal))
+
+
+@pytest.mark.parametrize(
+    "signal",
+    [
+        _signal(reachable=False),
+        _signal(reachable=True, version=False),
+        _signal(reachable=True, adapter=False),
+    ],
+    ids=["not-connected", "version-not-confirmed", "no-adapter"],
+)
+def test_nothing_that_is_written_to_dms_is_staged_while_the_dms_is_not_connected(
+    db: Database, adapter: SimulatedDmsAdapter, signal: Callable[[], DmsConnection]
+) -> None:
+    guarded = _guarded(db, adapter, signal)
+    change_set = guarded.create_change_set(ADMIN)
+    reason = signal().reason
+    quota = logical_key(KEY_MAILBOX_QUOTA, "anna@example.org")
+    refused = (
+        lambda: guarded.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True),
+        lambda: guarded.stage_change(ADMIN, change_set.id, quota, NEW_QUOTA),
+        lambda: guarded.stage_reset(ADMIN, change_set.id, "spam.greylisting.enabled"),
+        lambda: guarded.stage_password(ADMIN, change_set.id, "anna@example.org", PHRASE),
+        lambda: guarded.stage_domain_removal(ADMIN, change_set.id, "example.org"),
+    )
+    for action in refused:
+        with pytest.raises(StagingError) as caught:
+            action()
+        assert (caught.value.code, caught.value.message) == (DMS_NOT_CONNECTED, reason)
+    assert guarded.get_change_set(ADMIN, change_set.id).items == []
+    assert {row["result"] for row in audit_rows(db)[1:]} == {f"rejected: {DMS_NOT_CONNECTED}"}
+
+
+def test_a_staged_change_cannot_be_edited_while_the_dms_is_not_connected(
+    db: Database, adapter: SimulatedDmsAdapter
+) -> None:
+    state = {"up": True}
+
+    def signal() -> DmsConnection:
+        return _signal(reachable=state["up"])()
+
+    guarded = _guarded(db, adapter, signal)
+    change_set = guarded.create_change_set(ADMIN)
+    item = guarded.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True)
+    state["up"] = False
+    with pytest.raises(StagingError) as caught:
+        guarded.edit_change(ADMIN, change_set.id, item.id, False)
+    assert caught.value.code == DMS_NOT_CONNECTED
+    guarded.discard_change(ADMIN, change_set.id, item.id)
+    assert guarded.get_change_set(ADMIN, change_set.id).items == []
+
+
+def test_manager_owned_settings_are_staged_while_the_dms_is_not_connected(
+    db: Database, adapter: SimulatedDmsAdapter
+) -> None:
+    guarded = _guarded(db, adapter, _signal(reachable=False))
+    change_set = guarded.create_change_set(ADMIN)
+    staged = guarded.stage_change(ADMIN, change_set.id, KEY_METRICS_RAW_DAYS, RAW_DAYS)
+    assert staged.new_value == RAW_DAYS
+
+
+def test_staging_is_unchanged_while_the_dms_is_connected(db: Database, adapter: SimulatedDmsAdapter) -> None:
+    guarded = _guarded(db, adapter, _signal(reachable=True))
+    change_set = guarded.create_change_set(ADMIN)
+    staged = guarded.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True)
+    assert staged.new_value is True

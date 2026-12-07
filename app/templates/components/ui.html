@@ -379,7 +379,16 @@
   {% endif %}
   {% endautoescape %}{%- endmacro %}
 {% macro problem_panel(title, problem) -%}
-  {{ unsupported(title, ("not supported: " ~ problem.reason) if problem.state == "unsupported" else problem.reason, problem.state) }}
+  {% set prefixed = (problem.reason|lower).startswith("not supported") %}
+  {{ unsupported(title, ("not supported: " ~ problem.reason) if problem.state == "unsupported" and not prefixed else problem.reason, problem.state) }}
+{%- endmacro %}
+{# The one page-level answer when the DMS is not connected. `connection` is the Readiness signal (ctx.services.dms_connection());
+   title, badge, reason and next step all come from it, never from the page. Renders nothing while connected. #}
+{% macro connection_notice(connection) -%}
+  {% if not connection.connected %}
+  {{ unsupported(connection.title, connection.reason, connection.badge) }}
+  {% if connection.next_step %}<p><a href="{{ ('/ui/setup' if connection.target.value == 'setup' else '/ui/system/services')|e }}">{{ connection.next_step|e }}</a></p>{% endif %}
+  {% endif %}
 {%- endmacro %}
 {% macro theme_toggle(extra_class="") -%}
   <button class="ui-icon-button{% if extra_class %} {{ extra_class }}{% endif %}" type="button" data-theme-toggle aria-label="Change theme" title="Change theme">

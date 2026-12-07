@@ -68,7 +68,13 @@ _CONFLICT_CODES = frozenset(
 )
 _NOT_FOUND_CODES = frozenset({"change_set_not_found", "item_not_found", "snapshot_not_found", "backup_not_found"})
 _UNAVAILABLE_CODES = frozenset(
-    {"inventory_unavailable", "shutting_down", "management_backup_unavailable", "backup_unavailable"}
+    {
+        "inventory_unavailable",
+        "dms_not_connected",
+        "shutting_down",
+        "management_backup_unavailable",
+        "backup_unavailable",
+    }
 )
 _AUTH_STATUS = {
     AuthErrorCode.INVALID_CREDENTIALS: HTTPStatus.UNAUTHORIZED,

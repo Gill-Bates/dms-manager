@@ -33,6 +33,20 @@
 		}
 	}
 
+	// Same structure as the Analyzing branch of status_badge in components/ui.html; a test compares both.
+	function analyzingBadge() {
+		const badge = document.createElement("span");
+		badge.className = "ui-status ui-status-info ui-status-analyzing";
+		const icon = document.createElement("span");
+		icon.className = "material-icons ui-status-icon";
+		icon.setAttribute("aria-hidden", "true");
+		icon.textContent = "hourglass_empty";
+		const label = document.createElement("span");
+		label.textContent = "Analyzing";
+		badge.append(icon, label);
+		return badge;
+	}
+
 	// "metadata" marks an element whose single IP the page already shows; the address is not repeated.
 	function renderInfo(ip, info, metadataOnly) {
 		const country = typeof info?.country === "string" && /^[a-z]{2}$/i.test(info.country) ? info.country.toLowerCase() : "";
@@ -49,7 +63,10 @@
 		}
 		if (info?.pending === true) {
 			detail.dataset.signature = `${mode}:pending:${ip}`;
-			detail.textContent = metadataOnly ? "Looking up location…" : `${ip} · Looking up location…`;
+			if (!metadataOnly) {
+				detail.append(document.createTextNode(`${ip} · `));
+			}
+			detail.appendChild(analyzingBadge());
 			return detail;
 		}
 		if (!metadataOnly) {
@@ -198,8 +215,14 @@
 			try {
 				const results = await lookupBatch(batch);
 				let pending = false;
+				// After the last delay a lookup that is still pending settles to the failed text.
+				const exhausted = pendingStep >= PENDING_DELAYS_MS.length && pendingTimer === null;
 				for (const [ip, info] of Object.entries(results)) {
-					if (info?.pending === true) {
+					if (info?.pending === true && exhausted) {
+						results[ip] = { failed: true };
+						known.delete(ip);
+						remember(retryAfter, ip, Date.now() + RETRY_MS);
+					} else if (info?.pending === true) {
 						pending = true;
 						known.delete(ip);
 						remember(retryAfter, ip, Date.now() + PENDING_DELAYS_MS[Math.min(pendingStep, PENDING_DELAYS_MS.length - 1)]);
@@ -215,7 +238,7 @@
 				display(root, results);
 				if (pending) {
 					schedulePending(root);
-				} else if (pendingTimer === null) {
+				} else if (pendingTimer === null && !exhausted) {
 					pendingStep = 0;
 				}
 			} catch {

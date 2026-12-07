@@ -19,16 +19,18 @@ from fastapi.testclient import TestClient
 
 from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.adapters.v17.adapter import LOG_ACCESS_REASON
 from app.auth.roles import Role
 from app.services.actual_snapshot import ActualSnapshotStore
 from app.services.actual_state import ActualState
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations, DnsReport
 from app.services.dms_connection import observe_connection
-from app.services.dms_views import DmsUnavailableError
+from app.services.dms_views import DmsUnavailableError, NotSupportedError
 from app.services.dns_status import DnsStatusCache
 from app.services.onboarding_activation import ActivationState, ActivationStatus
 from app.services.readiness import ConnectionState, ReadinessFacts
 from app.web import readiness as web_readiness
+from app.web.support import attempt, read_view
 from tests.api.support import ORIGIN, ApiWorld, build_world
 from tests.web.test_onboarding import attach
 from tests.web.test_views import Browser
@@ -315,3 +317,46 @@ def test_the_container_signal_offers_the_setup_while_it_is_offered(world: ApiWor
     assert signal.state is ConnectionState.PENDING
     assert signal.target is not None
     assert signal.target.value == "setup"
+
+
+def _refused() -> str:
+    raise NotSupportedError(None, LOG_ACCESS_REASON)
+
+
+@pytest.mark.parametrize(
+    ("lock", "complete", "badge"),
+    [
+        (None, False, "unavailable"),
+        (("checking", "still being checked"), None, "analyzing"),
+        (("behavior_mismatch", "does not behave"), False, "unknown"),
+    ],
+)
+def test_a_refusal_without_a_connection_is_never_classified_as_not_supported(
+    lock: tuple[str, str] | None, complete: bool | None, badge: str
+) -> None:
+    signal = observe_connection(_RealAdapter(lock), _snapshot(complete=complete))
+    view, problem = read_view(_refused, lambda: signal)
+    assert view is None and problem is not None
+    assert (problem.state, problem.reason) == (signal.badge, signal.reason)
+    assert problem.state == badge
+    notice = attempt(_refused, "Staged", connection=lambda: signal)
+    assert (notice.title, notice.text) == (signal.title, signal.reason)
+    assert "not supported" not in notice.text.lower()
+
+
+def test_a_missing_adapter_keeps_its_failed_tone_in_the_refusal() -> None:
+    signal = observe_connection(
+        IncompatibleDmsAdapter("DMS version 99 has no released adapter"), _snapshot(complete=None)
+    )
+    _, problem = read_view(_refused, lambda: signal)
+    assert problem is not None and problem.state == "failed"
+    assert attempt(_refused, "Staged", connection=lambda: signal).title == signal.title
+
+
+def test_a_capability_refusal_keeps_its_wording_while_the_dms_is_connected(world: ApiWorld) -> None:
+    connection = world.services.dms_connection
+    _, problem = read_view(_refused, connection)
+    assert problem is not None and problem.state == "unsupported"
+    assert attempt(_refused, "Staged", connection=connection).text == f"not supported: {LOG_ACCESS_REASON}"
+    _, plain = read_view(_refused)
+    assert plain is not None and plain.state == "unsupported"

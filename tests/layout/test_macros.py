@@ -11,11 +11,15 @@ The markup is read through an HTML parser, so a test depends on the semantic str
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from html_structure import Document, accessible_text, template_environment
 from jinja2.exceptions import UndefinedError
 
+from app.adapters.version_declaration import LockState
 from app.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
+from app.services.readiness import ConnectionState, ReadinessFacts, connection
 from app.web.support import first
 
 COLUMNS = 2
@@ -242,6 +246,60 @@ def test_unsupported_panel_names_the_reason_with_a_badge() -> None:
     assert "Not supported" in panel.text
     assert "no way proven" in panel.text
     assert document.find_all("span", **{"class": "ui-status ui-status-neutral"})
+
+
+def test_problem_panel_prefixes_an_unsupported_reason_exactly_once() -> None:
+    plain = SimpleNamespace(state="unsupported", reason="no way proven")
+    prefixed = SimpleNamespace(state="unsupported", reason="Not supported: no way proven")
+    assert (
+        parse("{{ ui.problem_panel('Queue', problem) }}", problem=plain).one("p").text == "not supported: no way proven"
+    )
+    assert (
+        parse("{{ ui.problem_panel('Queue', problem) }}", problem=prefixed).one("p").text
+        == "Not supported: no way proven"
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "target", "badge", "href", "label"),
+    [
+        (ConnectionState.NOT_CONNECTED, "services", "Unavailable", "/ui/system/services", "Mail server not connected"),
+        (ConnectionState.VERSION_NOT_CONFIRMED, "setup", "Unknown", "/ui/setup", "Mail server version not confirmed"),
+        (
+            ConnectionState.VERSION_CHECKING,
+            "services",
+            "Analyzing",
+            "/ui/system/services",
+            "Mail server version not confirmed",
+        ),
+        (ConnectionState.PENDING, "services", "Analyzing", "/ui/system/services", "Mail server is being read"),
+        (ConnectionState.NO_ADAPTER, "setup", "Failed", "/ui/setup", "No adapter for this mail server"),
+    ],
+)
+def test_connection_notice_shows_the_signal_with_badge_reason_and_next_step(
+    state: ConnectionState, target: str, badge: str, href: str, label: str
+) -> None:
+    facts = {
+        ConnectionState.NOT_CONNECTED: {"dms_reachable": False},
+        ConnectionState.VERSION_NOT_CONFIRMED: {"version_confirmed": False, "version_lock": LockState.CHECK_FAILED},
+        ConnectionState.VERSION_CHECKING: {"version_confirmed": False, "version_lock": LockState.CHECKING},
+        ConnectionState.PENDING: {"dms_pending": True},
+        ConnectionState.NO_ADAPTER: {"adapter_selected": False},
+    }[state]
+    signal = connection(ReadinessFacts(setup_offered=target == "setup", **facts))
+    assert signal.state is state
+    document = parse("{{ ui.connection_notice(signal) }}", signal=signal)
+    panel = document.one("section")
+    assert panel.get("aria-label") == label
+    assert badge in panel.text
+    assert signal.reason in panel.text
+    assert document.one("a").get("href") == href
+    assert document.one("a").text == signal.next_step
+    assert "Not supported" not in panel.text
+
+
+def test_connection_notice_renders_nothing_while_connected() -> None:
+    assert render("{{ ui.connection_notice(signal) }}", signal=connection(ReadinessFacts())).strip() == ""
 
 
 def test_form_dialog_is_a_modal_with_close_controls_and_an_error_slot() -> None:

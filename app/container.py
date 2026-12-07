@@ -328,6 +328,7 @@ def build_services(
             clock=options.clock,
             changed=lambda: notifications.emit("changes.pending", "dashboard.changed"),
             remember_password=None if pending is None else pending.remember,
+            connection=lambda: observe_connection(dms, snapshot),
         ),
     )
     drift = DriftService(

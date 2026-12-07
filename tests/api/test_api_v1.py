@@ -37,6 +37,7 @@ from app.schemas.capabilities import Capability
 from app.security.crypto import EncryptionKey, KeyRing
 from app.services.backup import BackupConfig, BackupService
 from app.services.dms_views import MAX_LOG_LINES, MAX_LOG_PAGE, mask_secrets
+from app.services.readiness import ReadinessFacts, connection
 from app.startup import StartupError
 from tests.api.support import API, KEY, LOGIN, ORIGIN, SIMULATED_HEADER, Api, ApiWorld, build_world
 from tests.conftest import KEY_TEXT
@@ -1055,3 +1056,19 @@ def test_the_settings_status_lists_every_setting_with_a_reason(admin: Api) -> No
     entries = answer.json()
     assert {"key", "status", "reason", "capabilities", "apply_class"} <= set(entries[0])
     assert all(entry["reason"] for entry in entries)
+
+
+def test_staging_is_refused_with_503_while_the_dms_is_not_connected(
+    world: ApiWorld, admin: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change_set = admin.post("/change-sets").json()["id"]
+    down = connection(
+        ReadinessFacts(adapter_selected=True, dms_pending=False, dms_reachable=False, version_confirmed=True)
+    )
+    monkeypatch.setattr(world.services.staging, "_connection", lambda: down)
+    refused = admin.post(f"/change-sets/{change_set}/changes", {"key": QUOTA, "value": NEW_QUOTA})
+    body = assert_unified(refused, HTTPStatus.SERVICE_UNAVAILABLE, "dms_not_connected")
+    assert body["message"] == down.reason
+    assert admin.get(f"/change-sets/{change_set}/diff").json() == []
+    manager_owned = admin.post(f"/change-sets/{change_set}/changes", {"key": "metrics.retention.raw_days", "value": 30})
+    assert manager_owned.status_code == HTTPStatus.CREATED, manager_owned.text

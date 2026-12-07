@@ -42,6 +42,7 @@ from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSup
 from app.services.drift import PERMISSION_DECIDE
 from app.services.ports import Actor, PermissionDeniedError
 from app.services.read_state import ReadState
+from app.services.readiness import DmsConnection
 from app.services.staging import (
     PERMISSION_APPLY,
     PERMISSION_STAGE,
@@ -359,11 +360,27 @@ class Problem:
     status: CapabilityStatus | None
 
 
-def read_view[T](call: Callable[[], T]) -> tuple[T | None, Problem | None]:
-    """The data of a read through the Service_Layer or the reason it is not available (Requirement 47.8)."""
+def _missing_connection(connection: Callable[[], DmsConnection] | None) -> DmsConnection | None:
+    """The signal when the DMS is not connected; checked before a refusal is called a capability gap."""
+    if connection is None:
+        return None
+    signal = connection()
+    return None if signal.connected else signal
+
+
+def read_view[T](
+    call: Callable[[], T], connection: Callable[[], DmsConnection] | None = None
+) -> tuple[T | None, Problem | None]:
+    """The data of a read through the Service_Layer or the reason it is not available (Requirement 47.8).
+
+    ``connection`` is the DMS connection signal; without a connection a refusal is never "unsupported".
+    """
     try:
         return call(), None
     except NotSupportedError as error:
+        missing = _missing_connection(connection)
+        if missing is not None:
+            return None, Problem(missing.badge, missing.reason, None)
         return None, Problem("unsupported", str(display_text(error.reason)), error.status)
     except DmsUnavailableError as error:
         locked = version_lock_text(error.code, error.detail)
@@ -399,10 +416,23 @@ class FieldError(ValueError):
         self.field = field
 
 
-def attempt(action: Callable[[], str], title: str, field: str = "") -> Notice:
+def _refusal_notice(error: NotSupportedError, connection: Callable[[], DmsConnection] | None) -> Notice:
+    missing = _missing_connection(connection)
+    if missing is not None:
+        return Notice("error", missing.title, missing.reason)
+    return Notice("error", "Not supported", f"not supported: {error.reason}")
+
+
+def attempt(
+    action: Callable[[], str],
+    title: str,
+    field: str = "",
+    connection: Callable[[], DmsConnection] | None = None,
+) -> Notice:
     """Run a Service_Layer action; the notice names the result or the reason it was refused.
 
-    ``field`` is the control a value refusal belongs to when nothing more specific is known.
+    ``field`` is the control a value refusal belongs to when nothing more specific is known. Given the DMS
+    connection signal, a refusal without a connection is that signal's notice, never "Not supported".
     """
     try:
         return Notice("success", title, action())
@@ -414,7 +444,7 @@ def attempt(action: Callable[[], str], title: str, field: str = "") -> Notice:
             "error", "Rejected", error_text(error), code in _FIELD_ERROR_CODES, _FIELD_OF_CODE.get(code, field)
         )
     except NotSupportedError as error:
-        return Notice("error", "Not supported", f"not supported: {error.reason}")
+        return _refusal_notice(error, connection)
     except DmsUnavailableError as error:
         return Notice("error", "DMS unavailable", error.message or error.code)
     except ValueError as error:
@@ -465,7 +495,7 @@ def stage_secret(ctx: WebContext, address: str, password: str) -> ChangeItemView
 
 def domain_options(ctx: WebContext) -> tuple[list[str], str | None]:
     """The managed and newly staged domains without those staged for removal, or why none can be read."""
-    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor))
+    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor), ctx.services.dms_connection)
     if view is None:
         return [], None if problem is None else problem.reason
     names = {item.name for item in view.data}

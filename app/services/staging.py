@@ -66,6 +66,7 @@ from app.services.ports import (
     PermissionChecker,
     PermissionDeniedError,
 )
+from app.services.readiness import DmsConnection
 from app.settings.registry import (
     KEY_ALIAS_TARGETS,
     KEY_DOMAIN_EXISTS,
@@ -73,6 +74,7 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
+    MANAGER_INTERNAL_KEYS,
     STAGE_PERMISSION,
     ApplyClass,
     SettingDefinition,
@@ -145,6 +147,8 @@ CHANGE_REMOVED = "removed"
 CHANGE_RESET = "reset"
 UNKNOWN_TEXT = "unknown"
 RESET_TEXT = "Reset to DMS default"
+
+DMS_NOT_CONNECTED = "dms_not_connected"
 
 CONFLICT_STALE = "stale_base_revision"
 CONFLICT_OVERLAP = "overlapping_key"
@@ -264,6 +268,8 @@ class StagingOptions:
     clock: Callable[[], datetime] = utc_now
     changed: Callable[[], None] = lambda: None
     remember_password: Callable[[str, str, str], None] | None = None
+    # None leaves staging unguarded; the container always passes the connection signal.
+    connection: Callable[[], DmsConnection] | None = None
 
 
 @dataclass
@@ -295,6 +301,7 @@ class StagingService:
         self._hasher = dependencies.hasher
         self._changed = options.changed
         self._remember_password = options.remember_password
+        self._connection = options.connection
         self._deferred = threading.local()
         self._scope = threading.local()
         self._policy = options.policy
@@ -363,6 +370,7 @@ class StagingService:
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
             definition = self._definition(key, actor)
+            self._require_connection(definition)
             self._reject_restricted(definition)
             self._reject_direct_secret(definition)
             checked = self._checked(definition, key, value)
@@ -383,6 +391,7 @@ class StagingService:
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
             definition = self._definition(key, actor)
+            self._require_connection(definition)
             self._reject_restricted(definition)
             if definition.apply_class is not ApplyClass.MAIL_SERVER_RECREATE:
                 raise StagingError("reset_not_supported", f"{key} has no stored value that a reset could remove")
@@ -407,6 +416,7 @@ class StagingService:
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
             definition = self._definition(key, actor)
+            self._require_connection(definition)
             problems = self._policy.problems(address, password)
             if problems:
                 raise StagingError("password_policy", "; ".join(problems), {"problems": problems})
@@ -457,6 +467,7 @@ class StagingService:
             item = self._item_of(change_set_id, item_id)
             action.target = item["logical_key"]
             definition = self._definition(item["logical_key"], actor)
+            self._require_connection(definition)
             self._reject_restricted(definition)
             self._reject_direct_secret(definition)
             if item["kind"] == ChangeItemKind.RESET:
@@ -506,6 +517,7 @@ class StagingService:
 
         def work() -> DomainRemovalPlan:
             change_set = self._editable(change_set_id)
+            self._require_connection()
             items = self._items(change_set_id)
             inventory = self._read_inventory()
             staged = self._staged(items)
@@ -865,6 +877,14 @@ class StagingService:
         if definition.required_permission != PERMISSION_STAGE:
             self._permissions.require(actor, definition.required_permission)
         return definition
+
+    def _require_connection(self, definition: SettingDefinition | None = None) -> None:
+        """Refuse a change that is written to DMS while the DMS connection signal is not connected."""
+        if self._connection is None or (definition is not None and definition.key in MANAGER_INTERNAL_KEYS):
+            return
+        signal = self._connection()
+        if not signal.connected:
+            raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
 
     @staticmethod
     def _reject_restricted(definition: SettingDefinition) -> None:
