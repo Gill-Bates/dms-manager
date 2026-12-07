@@ -890,9 +890,15 @@ def test_cached_dns_findings_are_warnings_and_a_failed_lookup_is_never_green(
     assert "No SPF record found at example.org" in page
     assert "The DKIM record could not be looked up, so its state is unknown" in page
     assert "Published: v=DMARC1; p=none" in page
-    findings = page.split("data-dns-warnings", 1)[1].split("</section>", 1)[0]
+    disclosure = next(part for part in page.split("<details")[1:] if "data-dns-warnings" in part.split(">", 1)[0])
+    findings = disclosure.split("</details>", 1)[0]
+    assert 'class="ui-disclosure"' in disclosure.split(">", 1)[0] and " open" not in disclosure.split(">", 1)[0]
+    summary = findings.split("<summary>", 1)[1].split("</summary>", 1)[0]
+    assert summary == "DNS details for example.org, 3 findings"
     assert "ui-notification" not in findings
     assert "No SPF record found at example.org" in findings
+    assert "Published: v=DMARC1; p=none" in findings
+    assert page.index("</table>") < page.index("data-dns-warnings")
 
 
 def test_the_domains_list_shows_cached_dns_dkim_spf_and_tls_status_without_the_old_check_tabs(
@@ -912,9 +918,11 @@ def test_the_domains_list_shows_cached_dns_dkim_spf_and_tls_status_without_the_o
         "DKIM",
         "SPF",
         "TLS",
-        "Change",
         "Actions",
     ]
+    action = page.split('hx-post="/ui/domains/dns-refresh"', 1)[1].split("</form>", 1)[0]
+    assert "refresh" in action and "sticky_note_2" not in page
+    assert 'aria-label="Check DNS records (SPF and DKIM) of example.org"' in action
     row = page.split("<tbody", 1)[1].split("</tr>", 1)[0]
     assert all(word in row for word in ("Correct", "Missing", "Mismatch"))
     assert "domain-dns" not in page
@@ -943,6 +951,47 @@ def test_a_successful_cached_lookup_raises_no_findings(dkim_world: ApiWorld, mon
     )
     page = Browser(dkim_world).get("/ui/domains").text
     assert "data-dns-warnings" not in page
+
+
+def _two_domain_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    for name, text in (("example.org", None), ("beta.org", "v=DMARC1; p=none")):
+        spf = DnsCheckItem("SPF", name, CheckStatus.MISSING if text is None else CheckStatus.CORRECT, None, None)
+        dmarc = DnsCheckItem("DMARC", f"_dmarc.{name}", CheckStatus.DIVERGENT, None, text) if text else None
+        cache.store(DnsReport(name, tuple(item for item in (spf, dmarc) if item is not None)))
+
+
+def _findings(page: str) -> str:
+    return next(part for part in page.split("<details")[1:] if "data-dns-warnings" in part.split(">", 1)[0])
+
+
+def test_the_disclosure_names_the_chosen_domain_and_lists_only_its_findings(monkeypatch: pytest.MonkeyPatch) -> None:
+    _two_domain_cache(monkeypatch)
+    browser = Browser(_cascade_world())
+    first = html.unescape(browser.get("/ui/domains").text)
+    assert "DNS details for beta.org, 1 finding<" in first
+    assert "Published: v=DMARC1; p=none" in _findings(first)
+    assert "No SPF record found at example.org" not in _findings(first)
+    chosen = html.unescape(browser.get("/ui/domains?domain=example.org").text)
+    assert "DNS details for example.org, 1 finding<" in chosen
+    assert "No SPF record found at example.org" in _findings(chosen)
+    assert "Published: v=DMARC1" not in _findings(chosen)
+
+
+def test_a_staged_removal_and_a_staged_new_domain_carry_the_staged_badge_next_to_the_name() -> None:
+    browser = Browser(_cascade_world())
+    assert browser.post("/ui/domains/add", domain="new.example", password=CREDENTIAL).status_code == HTTPStatus.OK
+    assert _remove(browser, "beta.org").status_code == HTTPStatus.OK
+    page = browser.get("/ui/domains").text
+    rows = {
+        row.split("</th>", 1)[0].split(">", 1)[1]: row
+        for row in page.split("<tbody", 1)[1].split("</tbody>", 1)[0].split('<th scope="row"')[1:]
+    }
+    new_name = next(name for name in rows if name.startswith("new.example"))
+    removed = next(name for name in rows if name.startswith("beta.org"))
+    untouched = next(name for name in rows if name.startswith("example.org"))
+    assert "Staged" in new_name and "Staged" in removed and "Staged" not in untouched
 
 
 def _spf_cache(

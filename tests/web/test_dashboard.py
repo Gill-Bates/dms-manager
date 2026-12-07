@@ -331,7 +331,22 @@ def test_an_unreadable_queue_shows_unknown_on_the_tile_and_no_number(world: ApiW
 
     assert 'data-queue-state="unknown"' in html
     assert "data-queue-tile-value" not in html
-    assert re.search(r"data-queue-tile-empty>\s*Unknown\s*<", html)
+    assert re.search(r"data-queue-tile-empty[^>]*>\s*n/a\s*<", html)
+
+
+@pytest.mark.parametrize("reason", ["no valid measurement intervals", None])
+def test_the_spam_rate_tile_shows_n_a_with_its_reason_on_the_caption_when_there_is_no_rate(reason: str | None) -> None:
+    tile = SimpleNamespace(
+        id="spam-rate",
+        value={"rate": None, "reason": reason, "coverage": {"valid": 0, "expected": 24}},
+    )
+
+    html = TEMPLATES.get_template("components/tile.html").module.metric_value(tile)
+
+    assert re.search(r"data-spam-rate-empty[^>]*>n/a<", html)
+    assert "No data" not in html
+    assert ('aria-describedby="tile-spam-rate-reason"' in html) is (reason is not None)
+    assert ("data-spam-rate-reason" in html) is (reason is not None)
 
 
 def test_an_unsupported_queue_shows_not_supported_on_the_tile(world: ApiWorld) -> None:

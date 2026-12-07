@@ -14,8 +14,9 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   list those that mention the domain or deliver to it. Aliases of other domains that forward to removed
   addresses stay and are listed as well. Apply removes aliases and mailboxes before the domain. A change set that
   removes a domain without all its mailboxes and aliases is still rejected by the preflight check.
-- The domain list shows one row per domain with the columns *Domain*, *DNS*, *DKIM*, *SPF*, *TLS*, *Change* and
-  *Actions*. *DNS* is the MX record, which must name the mail host of the setup. *DKIM* and *SPF* are the published
+- The domain list shows one row per domain with the columns *Domain*, *DNS*, *DKIM*, *SPF*, *TLS* and
+  *Actions*. A staged removal or a staged new domain shows the *Staged* badge next to the domain name. *DNS* is the
+  MX record, which must name the mail host of the setup. *DKIM* and *SPF* are the published
   records. *TLS* is the certificate trust assessed during the setup; it is the same for every domain. The
   states use the common words *Correct*, *Missing* and *Mismatch*. The manager looks the records up in the
   background and keeps the answer for 24 hours; until the first answer arrives the cell shows *Analyzing*. A lookup
@@ -23,7 +24,9 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   *Check DNS* looks up one domain again. Looking up DNS needs the permission `operational_action.execute`; without it
   the cells show *Unknown* until a lookup was made by someone who has it.
 - Findings of the last lookup (missing, mismatch, `+all`, more than 10 SPF lookups, key differs from the staged key,
-  lookup failed) appear as warnings below the list. A DNS match does not mean that DMS signs mail or that the
+  lookup failed) are listed in a disclosure below the list, closed by default. Its summary names the domain
+  and the number of findings; with several domains it shows the requested domain, else the first. A DNS match does
+  not mean that DMS signs mail or that the
   installation is production ready.
 - The SPF builder starts from the cached published SPF record when it parses. The page never queries DNS while it
   loads.

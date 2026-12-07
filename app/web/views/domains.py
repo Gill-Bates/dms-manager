@@ -258,6 +258,7 @@ def _prefill(
     domain, hint = choice
     if not rows:
         return {
+            "dns_domain": "",
             "dns_warnings": [],
             "dkim_overview": None,
             "spf_overview": None,
@@ -275,6 +276,7 @@ def _prefill(
     if name not in requested:
         _request_lookup(ctx, target, dkim_overview.state, spf_overview.state)
     return {
+        "dns_domain": name,
         "dns_warnings": dns_warnings(cached, mail_host=host, staged_dkim=target.staged_record),
         "dkim_overview": dkim_overview,
         "spf_overview": spf_overview,

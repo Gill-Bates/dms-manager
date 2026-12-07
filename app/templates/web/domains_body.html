@@ -1,10 +1,10 @@
 {% import "components/ui.html" as ui %}
-{% macro dns_warning_block(warnings) %}
+{% macro dns_warning_block(domain, warnings) %}
   {% if warnings %}
-  <section aria-labelledby="dns-findings-title" data-dns-warnings>
-    <h3 id="dns-findings-title">DNS findings from the last lookup</h3>
+  <details class="ui-disclosure" data-dns-warnings>
+    <summary>DNS details for {{ domain|e }}, {{ warnings|length }} {{ "finding" if warnings|length == 1 else "findings" }}</summary>
     <ul>{% for item in warnings %}<li><strong>{{ item.record|e }}:</strong> {{ item.text|e }}</li>{% endfor %}</ul>
-  </section>
+  </details>
   {% endif %}
 {% endmacro %}
 {% macro check_cell(row, key) %}
@@ -23,15 +23,14 @@
   {% if problem %}
     {{ ui.problem_panel("Domain list", problem) }}
   {% else %}
-  {% call ui.grid(["Domain", "DNS", "DKIM", "SPF", "TLS", "Change", "Actions"], "Managed domains", empty=(not rows and not created), empty_message="No domains.") %}
+  {% call ui.grid(["Domain", "DNS", "DKIM", "SPF", "TLS", "Actions"], "Managed domains", empty=(not rows and not created), empty_message="No domains.") %}
     {% for row in rows %}
     <tr>
-      <th scope="row">{{ row.name|e }}{% if row.not_in_dms %} <span class="text-muted">Not yet effective in DMS</span> {{ ui.status_badge("pending") }}{% endif %}</th>
+      <th scope="row">{{ row.name|e }}{% if row.removal_staged %} {{ ui.status_badge("staged") }}{% endif %}{% if row.not_in_dms %} <span class="text-muted">Not yet effective in DMS</span> {{ ui.status_badge("pending") }}{% endif %}</th>
       <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ check_cell(row, "dns") }}{% endif %}</td>
       <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ check_cell(row, "dkim_dns") }}{% if row.selector %} <span class="u-mono text-muted">{{ row.selector|e }}</span>{% endif %}{% if row.dkim_not_queried %} <span class="text-muted" title="The DKIM key of this domain was not read; the list reads a limited number of domains." data-dkim-not-read>Key not read</span>{% endif %}{% endif %}</td>
       <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ check_cell(row, "spf_dns") }}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
       <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ ui.status_badge(row.tls) }}{% endif %}</td>
-      <td>{% if row.removal_staged %}Removal {{ ui.status_badge("staged") }}{% else %}<span class="text-muted">–</span>{% endif %}</td>
       <td>
         <div class="button-row">
         {% if access.stage and not row.removal_staged and row.removal_plan %}
@@ -40,7 +39,7 @@
         {% if access.operate and not row.not_in_dms %}
         <form hx-post="/ui/domains/dns-refresh" hx-target="#view-body" hx-swap="outerHTML">
           <input type="hidden" name="domain" value="{{ row.name|e }}">
-          {{ ui.button("Check DNS", type="submit", size="compact", icon="sticky_note_2", icon_only=True, aria_label="Check DNS records (SPF and DKIM) of " ~ row.name) }}
+          {{ ui.button("Check DNS", type="submit", size="compact", icon="refresh", icon_only=True, aria_label="Check DNS records (SPF and DKIM) of " ~ row.name) }}
         </form>
         {% endif %}
         </div>
@@ -48,11 +47,11 @@
     </tr>
     {% endfor %}
     {% for name in created %}
-    <tr><th scope="row">{{ name|e }}</th><td>–</td><td>–</td><td>–</td><td>–</td><td>{{ ui.status_badge("staged") }}</td><td></td></tr>
+    <tr><th scope="row">{{ name|e }} {{ ui.status_badge("staged") }}</th><td>–</td><td>–</td><td>–</td><td>–</td><td></td></tr>
     {% endfor %}
   {% endcall %}
   {% endif %}
-  {{ dns_warning_block(dns_warnings) }}
+  {{ dns_warning_block(dns_domain, dns_warnings) }}
 
   {% if access.stage %}
   {% for row in rows %}{% if row.removal_plan and not row.removal_staged %}

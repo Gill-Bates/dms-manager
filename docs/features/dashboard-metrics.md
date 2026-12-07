@@ -25,7 +25,8 @@ the most important next action. The only time on the dashboard that stands for a
 
 Every hero card has the same layout: a head row with icon and title, the main value, one summary line, optional fact
 lines. Only System status and Open issues show a status badge with its reason, and only for a state that is not normal; Mailboxes and Mail flow never do. The whole card is one link to the page with the details. A card
-shows a value only when its data source works. Otherwise it shows *Unavailable* or *Unknown*, never a made-up value or
+shows a value only when its data source works. A number that cannot be shown reads *n/a* while the badge or the summary line carries the state and its reason; a value
+still being read shows *Analyzing*. Otherwise it shows *Unavailable* or *Unknown*, never a made-up value or
 a green state. A state is never shown by colour alone.
 
 | Card | Shows | Needs |

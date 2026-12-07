@@ -33,10 +33,10 @@
         <p class="tile-value ui-metric-value" data-queue-tile-value>{{ value.total|local_number }}</p>
         <p class="tile-caption ui-metric-note" data-queue-tile-caption>{% if value.state == "stale" %}Outdated. {% endif %}{{ value.deferred|local_number }} deferred</p>
       </div>
-    {% elif value.state == "unsupported" %}
-      <p class="tile-empty" data-queue-tile-empty>Not supported</p>
     {% else %}
-      <p class="tile-empty" data-queue-tile-empty>Unknown</p>
+      {# No number: "n/a" in the value slot, the state on the badge it references. #}
+      <p class="tile-empty" data-queue-tile-empty aria-describedby="tile-queue-state">n/a</p>
+      <p class="tile-caption" id="tile-queue-state">{{ ui.status_badge("unsupported" if value.state == "unsupported" else "unknown") }}</p>
     {% endif %}
     <p class="tile-caption" data-queue-tile-measured>{% if value.measured_at %}Last measurement: {{ value.measured_at|local_time }}{% else %}No successful measurement yet{% endif %}</p>
     <p><a href="/ui/queue">Open Mail Queue</a></p>
@@ -57,7 +57,9 @@
     </details>
   {% elif tile.id == "spam-rate" %}
     {% if value.rate is none %}
-      <p class="tile-empty">{{ (value.reason or "No data")|ui_text }}</p>
+      {# No rate: "n/a" in the value slot, the reason on the caption it references. #}
+      <p class="tile-empty" data-spam-rate-empty{% if value.reason %} aria-describedby="tile-spam-rate-reason"{% endif %}>n/a</p>
+      {% if value.reason %}<p class="tile-caption" id="tile-spam-rate-reason" data-spam-rate-reason>{{ value.reason|ui_text }}</p>{% endif %}
     {% else %}
       <p class="tile-value ui-metric-value">{{ value.rate|local_number(fraction=1, percent=True) }}</p>
     {% endif %}

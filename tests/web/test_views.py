@@ -576,7 +576,8 @@ def test_queue_page_shows_an_unreadable_queue_as_unknown_never_zero(world: ApiWo
     world.adapter.state.queue = None
     html = _queue_page(world)
     assert 'data-queue-state="unknown"' in html
-    assert set(_figures(html).values()) == {"Unknown"}
+    assert set(_figures(html).values()) == {"n/a"}
+    assert 'aria-describedby="queue-state-badge"' in html
     assert "No successful measurement yet." not in html
     assert "could not be read" not in html
 
@@ -585,7 +586,7 @@ def test_queue_page_shows_unsupported_without_counts(world: ApiWorld) -> None:
     world.adapter.set_capability(Capability.MAIL_QUEUE_READ, Availability.UNAVAILABLE)
     html = _queue_page(world)
     assert 'data-queue-state="unsupported"' in html
-    assert set(_figures(html).values()) == {"Unsupported"}
+    assert set(_figures(html).values()) == {"n/a"}
 
 
 def test_queue_page_marks_old_counts_as_stale(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1111,6 +1112,8 @@ def test_timestamps_and_numbers_are_emitted_machine_readable_for_the_browser() -
     assert 'datetime="2026-03-04T05:06:07Z"' in str(local_time("2026-03-04 05:06:07"))
     assert str(local_time(None)) == "–"
     assert local_time("<b>x</b>") == "<b>x</b>"  # plain str: Jinja escapes it
+    assert local_number(None) == "n/a"
+    assert local_number(True) == "n/a"
     assert str(local_number(1234567.5)) == '<span class="local-number" data-number="1234567.5">1234567.5</span>'
     rate = str(local_number(0.1234, fraction=1, percent=True))
     assert 'data-number="0.1234"' in rate
