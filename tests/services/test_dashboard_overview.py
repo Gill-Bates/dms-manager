@@ -171,7 +171,7 @@ def test_the_partial_first_state_is_verification_pending_with_one_action_and_no_
     assert issues["Pending changes"] == "1"
     assert issues["Differences"] == "0"
     mailboxes = card(overview, "mailboxes")
-    assert figures(mailboxes)["Quota monitoring"] == "Unreadable"
+    assert figures(mailboxes)["Quota monitoring"] == "Unknown (unreadable)"
     assert mailboxes.quality is DataQuality.PARTIAL
     assert {gap.code for gap in overview.gaps} == {"services", "traffic", "quota", "spam"}
     assert all(gap.link.href.startswith("/ui/") for gap in overview.gaps)
@@ -202,7 +202,7 @@ def test_only_an_open_imaps_check_never_makes_the_mail_server_healthy():
             state="unknown",
             role=ServiceRole.CORE,
             observation=ServiceObservation.UNAVAILABLE,
-            detail="Not checked yet",
+            detail="No check has run yet",
         ),
     ],
     ids=["not-observable", "unavailable"],
@@ -375,7 +375,7 @@ def test_drift_is_the_action_when_nothing_is_pending():
 def test_drift_that_was_never_checked_is_not_shown_as_zero():
     tiles = tiles_of(drift={"checked": False})
     overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
-    assert figures(card(overview, "open-issues"))["Differences"] == "Not checked yet"
+    assert figures(card(overview, "open-issues"))["Differences"] == "Unknown (not checked yet)"
 
 
 def test_an_unreadable_queue_has_no_numbers_and_an_unknown_card():
@@ -406,6 +406,17 @@ def test_partly_unreadable_quota_never_claims_that_no_mailbox_is_near_its_limit(
     assert "quota" in {gap.code for gap in overview.gaps}
 
 
+def test_a_stale_quota_reading_is_unknown_with_outdated_as_the_reason():
+    rows = [{"address": "a", "level": "ok"}]
+    tiles = tiles_of(**{"quota-usage": {"rows": rows, "stale_since": NOW.isoformat()}})
+    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    mailboxes = card(overview, "mailboxes")
+    assert figures(mailboxes)["Quota monitoring"] == "Unknown (outdated)"
+    assert mailboxes.quality is DataQuality.STALE
+    assert (mailboxes.status, mailboxes.status_text) == ("unknown", "Storage usage is outdated; the last read failed.")
+    assert next(gap.text for gap in overview.gaps if gap.code == "quota") == "Quota usage: Unknown (outdated)"
+
+
 def test_a_quota_warning_beside_unreadable_rows_is_counted_but_never_verified():
     rows = [{"address": "a", "level": "warning"}, {"address": "b", "level": "unknown"}]
     overview = build_overview(
@@ -422,7 +433,7 @@ def test_a_quota_warning_beside_unreadable_rows_is_counted_but_never_verified():
     ("kind", "label"),
     [
         ("unavailable", "Unavailable"),
-        ("unreadable", "Unreadable"),
+        ("unreadable", "Unknown (unreadable)"),
         ("not_supported", "Not supported by the current DMS Manager adapter"),
     ],
 )
@@ -532,7 +543,7 @@ LAST_OK = "2026-11-30T11:00:00+00:00"
 def test_the_system_card_never_shows_a_time_without_a_proven_successful_check():
     overview = build_overview(tiles_of(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
     line = card(overview, "system").lines[2]
-    assert (line.label, line.value, line.as_time) == ("Last successful check", "Never verified", False)
+    assert (line.label, line.value, line.as_time) == ("Last successful check", "Unknown (never verified)", False)
     assert CHECKED_AT not in {item.value for item in card(overview, "system").lines}
 
 

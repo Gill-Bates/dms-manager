@@ -168,6 +168,8 @@ _UNIMPLEMENTED_CAPABILITIES = frozenset(
     {Capability.QUOTA_USAGE, Capability.SPAM_TRAINING, Capability.MAIL_QUEUE_WRITE, Capability.RSPAMD}
 )
 
+NO_CHECK_YET = "No check has run yet"
+
 type ServiceProbe = Callable[[], Mapping[str, ServiceCheck]]
 type VersionProvider = Callable[[], VersionResult]
 
@@ -603,10 +605,10 @@ class DmsAdapterV17:
                 service=name, state="unknown", role=role, observation=ServiceObservation.NOT_OBSERVABLE, detail=detail
             )
         if checks is None:
-            return _unavailable(name, role, failure or "Not checked yet")
+            return _unavailable(name, role, failure or NO_CHECK_YET)
         check = checks.get(name)
         if check is None:
-            return _unavailable(name, role, "Not checked yet")
+            return _unavailable(name, role, NO_CHECK_YET)
         observation = ServiceObservation.UNAVAILABLE if check.state == "unknown" else ServiceObservation.CHECKED
         return ServiceState(
             service=name,

@@ -208,10 +208,9 @@ class Services:
         """Observe queue and services once for all browsers and announce changes over the event stream."""
         emit = self.notifications.emit
         logger.debug("live watch loops start")
-        await asyncio.gather(
-            run_live_watch(self.views.observe_live, emit, stop),
-            run_live_watch(self.log_tail.observe, emit, stop, interval=LOG_TAIL_SECONDS),
-        )
+        async with asyncio.TaskGroup() as loops:
+            loops.create_task(run_live_watch(self.views.observe_live, emit, stop))
+            loops.create_task(run_live_watch(self.log_tail.observe, emit, stop, interval=LOG_TAIL_SECONDS))
         logger.debug("live watch loops stop")
 
     async def run_update_check(self, stop: asyncio.Event) -> None:

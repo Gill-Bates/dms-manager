@@ -13,7 +13,12 @@ import logging
 
 import pytest
 
+from app.container import build_in_memory_services
 from app.services.live_watch import run_live_watch
+
+
+class LiveWatchFailureError(Exception):
+    pass
 
 
 def test_changes_are_emitted_and_a_failing_observation_does_not_end_the_loop() -> None:
@@ -61,3 +66,34 @@ def test_start_changes_and_stop_are_logged(caplog: pytest.LogCaptureFixture) -> 
     assert lines[0].startswith("live watch start source=") and lines[0].endswith("interval=0.01s")
     assert lines[1].endswith("names=queue.changed,dashboard.changed")
     assert lines[-1].startswith("live watch stop source=")
+
+
+def test_a_failing_loop_cancels_and_awaits_the_other_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    services = build_in_memory_services()
+    state: list[str] = []
+
+    async def failing(*_args: object, **_kwargs: object) -> None:
+        raise LiveWatchFailureError
+
+    async def sibling(*_args: object, **_kwargs: object) -> None:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            state.append("cancelled")
+            raise
+        finally:
+            state.append("awaited")
+
+    loops = iter([sibling, failing])
+    monkeypatch.setattr("app.container.run_live_watch", lambda *args, **kwargs: next(loops)(*args, **kwargs))
+
+    async def run() -> None:
+        await asyncio.wait_for(services.run_live_watch(asyncio.Event()), timeout=5)
+
+    try:
+        with pytest.raises(ExceptionGroup) as raised:
+            asyncio.run(run())
+    finally:
+        services.shutdown()
+    assert raised.group_contains(LiveWatchFailureError)
+    assert state == ["cancelled", "awaited"]

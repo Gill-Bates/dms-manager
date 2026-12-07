@@ -67,6 +67,9 @@ reset on a restart.
 The password is also kept in `.bootstrap-admin-credentials` (mode `0600`) next to the database until it is changed.
 The file is not part of the management backup.
 
+Lines already written stay in the container log until log rotation or a container recreate. After the change, the
+old password is invalid.
+
 For HTTPS and access beyond localhost, see [Reverse proxy](configuration/reverse-proxy.md).
 
 ## Set up the mail server in the browser

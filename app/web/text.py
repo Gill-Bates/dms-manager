@@ -30,7 +30,7 @@ DISPLAY_TEXT = {
     "unavailable": "Unavailable",
     "unknown": "Unknown",
     "not_supported": "Not supported by the current DMS Manager adapter",
-    "unreadable": "Unreadable",
+    "unreadable": "Unknown",
     "healthy": "Healthy",
     "partially_verified": "Partially verified",
     "degraded": "Degraded",

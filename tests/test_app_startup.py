@@ -609,7 +609,37 @@ def test_shutdown_waits_for_a_capability_detection_that_is_still_running(monkeyp
     assert events == ["detection finished", "services shut down"]
 
 
-@pytest.mark.parametrize("text", ["9" * 5000, "65536", "0", ""])
+@pytest.mark.parametrize("text", ["9" * 5000, "65536", "0", "0" * 5000, "٢٥", ""])
 def test_parse_port_rejects_out_of_range_text_with_startup_error(text):
     with pytest.raises(StartupError, match="must be a port number"):
         parse_port("PORT", text)
+
+
+@pytest.mark.parametrize(("text", "port"), [("25", 25), ("0025", 25), ("0" * 5000 + "25", 25), ("65535", 65535)])
+def test_parse_port_ignores_leading_zeros_of_any_length(text: str, port: int) -> None:
+    assert parse_port("PORT", text) == port
+
+
+@pytest.mark.parametrize("failing", ["event_bus", "ip_enrichment"])
+def test_a_failing_release_still_ends_the_tasks_and_shuts_the_services_down(
+    failing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+    started = threading.Event()
+
+    async def sampler(stop: asyncio.Event) -> None:
+        started.set()
+        await stop.wait()
+        events.append("sampler ended")
+
+    def fail_close() -> None:
+        raise LifecycleFailureError(failing)
+
+    app = _crashing_app(monkeypatch, "run_sampler", sampler)
+    monkeypatch.setattr(app.state.services, "shutdown", lambda: events.append("services shut down") or True)
+    monkeypatch.setattr(app.state.services.engine, "shutdown", lambda: events.append("services shut down") or True)
+    monkeypatch.setattr(getattr(app.state, failing), "close", fail_close)
+    app.state.owns_services = True
+    with pytest.raises(LifecycleFailureError, match=failing), TestClient(app):
+        assert started.wait(READY_WITHIN_SECONDS)
+    assert events == ["sampler ended", "services shut down"]

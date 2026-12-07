@@ -72,12 +72,6 @@ _STATE_SUMMARIES = {
 }
 _RSPAMD_DOWN = " Rspamd is down."
 
-QUALITY_LABELS = {
-    DataQuality.PARTIAL: "Partial data",
-    DataQuality.STALE: "Outdated",
-    DataQuality.UNKNOWN: "Not verified",
-}
-
 
 @dataclass(frozen=True)
 class Link:
@@ -109,10 +103,6 @@ class Card:
     facts: tuple[str, ...] = ()
     status: str = ""
     status_text: str = ""
-
-    @property
-    def quality_label(self) -> str | None:
-        return QUALITY_LABELS.get(self.quality)
 
 
 @dataclass(frozen=True)
@@ -297,7 +287,7 @@ def _system_card(
     if simulated:
         last_ok = Line("Last successful check", "Not applicable")
     elif last_successful_check is None:
-        last_ok = Line("Last successful check", "Never verified")
+        last_ok = Line("Last successful check", "Unknown (never verified)")
     else:
         last_ok = Line("Last successful check", last_successful_check, as_time=True)
     lines = [Line("Mail server", STATE_LABELS[state], tone=state.value), Line("Core checks", _core_checks(value))]
@@ -409,6 +399,7 @@ def _kind_label(tile: TileView | None, *, allow_unreadable: bool) -> str:
 
 
 QUOTA_PENDING_TEXT = "Analyzing"
+QUOTA_OUTDATED_TEXT = "Unknown (outdated)"
 SERVICES_PENDING_TEXT = "Analyzing"
 SERVICES_PENDING_NOTE = "Service status is being read."
 
@@ -424,7 +415,7 @@ def _quota_counts(tiles: Mapping[str, TileView]) -> tuple[str, int | None, bool]
         return REASON_KIND_LABELS[REASON_KIND_UNREADABLE], None, False
     near = sum(1 for row in rows if row["level"] in (LEVEL_WARNING, LEVEL_CRITICAL))
     if tile.value.get("stale_since"):
-        return "Outdated", near, False
+        return QUOTA_OUTDATED_TEXT, near, False
     complete = not any(row["level"] == LEVEL_UNKNOWN for row in rows)
     if not complete and not near:
         return "Partly unreadable", None, False
@@ -475,7 +466,7 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
     ]
     if drift is None or not drift.get("checked"):
         lines.append(
-            Line("Differences", "Not checked yet", Link("Review differences", "/ui/changes#changes-deviations"))
+            Line("Differences", "Unknown (not checked yet)", Link("Review differences", "/ui/changes#changes-deviations"))
         )
     else:
         count = drift["drift_count"]
@@ -549,7 +540,7 @@ def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
     value = _allowed_value(tiles, "mailboxes")
     quota_text, near, complete = _quota_counts(tiles)
     quality = DataQuality.UNKNOWN if value is None else DataQuality.VERIFIED if complete else DataQuality.PARTIAL
-    if value is not None and quota_text == "Outdated":
+    if value is not None and quota_text == QUOTA_OUTDATED_TEXT:
         quality = DataQuality.STALE
     status, status_text = _quota_note(quota_text, near, complete)
     if value is None:
@@ -585,7 +576,7 @@ def _quota_note(quota_text: str, near: int | None, complete: bool) -> tuple[str,
         return "warning", _noun(near, "mailbox is", "mailboxes are") + f" near or over the storage limit{suffix}."
     notes = {
         QUOTA_PENDING_TEXT: (BADGE_KEY_PENDING, "Storage usage is being read."),
-        "Outdated": ("unknown", "Storage usage is outdated; the last read failed."),
+        QUOTA_OUTDATED_TEXT: ("unknown", "Storage usage is outdated; the last read failed."),
         REASON_KIND_LABELS[REASON_KIND_UNAVAILABLE]: ("unavailable", "Storage usage is unavailable right now."),
         REASON_KIND_LABELS[REASON_KIND_UNREADABLE]: ("unknown", "Storage usage is not read."),
     }

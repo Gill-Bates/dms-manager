@@ -97,7 +97,8 @@ class EscalatingLog:
         verdict = self.verdict(key)
         if not self._logger.isEnabledFor(verdict.level):
             return 0
-        self._logger.log(verdict.level, "%s%s", message % args, verdict.suffix, exc_info=exc_info, stacklevel=2)
+        text = message % args if args else message
+        self._logger.log(verdict.level, "%s%s", text, verdict.suffix, exc_info=exc_info, stacklevel=2)
         return verdict.level
 
     def clear(self) -> None:
@@ -115,5 +116,6 @@ class EscalatingLog:
             count, age, escalated = entry.failures, now - entry.first_seen, entry.last_warned is not None
             entry.failures, entry.last_warned, entry.recovered_at = 0, None, now
         if escalated and self._logger.isEnabledFor(logging.INFO):
-            self._logger.info("%s recovered after %d failures in %ds", message % args, count, age, stacklevel=2)
+            text = message % args if args else message
+            self._logger.info("%s recovered after %d failures in %ds", text, count, age, stacklevel=2)
         return escalated

@@ -119,20 +119,26 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
-            app.state.event_bus.close()
             stop.set()
-            # All tasks must finish before SQLite closes; the first failure is re-raised afterwards.
-            results = await asyncio.gather(sampler, drift, detection, live, updates, monitor, return_exceptions=True)
-            failures = [result for result in results if isinstance(result, BaseException)]
-            if failures:
-                raise failures[0]
+            try:
+                app.state.event_bus.close()
+            finally:
+                # All tasks must finish before SQLite closes; the first failure is re-raised afterwards.
+                results = await asyncio.gather(
+                    sampler, drift, detection, live, updates, monitor, return_exceptions=True
+                )
+                failures = [result for result in results if isinstance(result, BaseException)]
+                if failures:
+                    raise failures[0]
     finally:
         STARTUP.end()
-        await asyncio.to_thread(app.state.ip_enrichment.close)
-        if app.state.owns_services:
-            await asyncio.to_thread(services.shutdown)
-        else:
-            await asyncio.to_thread(services.engine.shutdown)
+        try:
+            await asyncio.to_thread(app.state.ip_enrichment.close)
+        finally:
+            if app.state.owns_services:
+                await asyncio.to_thread(services.shutdown)
+            else:
+                await asyncio.to_thread(services.engine.shutdown)
 
 
 async def _after_setup(

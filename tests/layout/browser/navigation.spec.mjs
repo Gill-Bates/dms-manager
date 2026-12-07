@@ -81,6 +81,10 @@ function serviceRow(page, name) {
 	return page.locator("main tr", { has: page.locator("th", { hasText: name }) });
 }
 
+async function setServiceCheck(request, checked) {
+	const answer = await request.post(`${CONTROL_URL}/external/services?checked=${checked}`);
+	expect(answer.ok()).toBe(true);
+}
 /** Opens the Details disclosure of one service row and returns the row; the closed disclosure is not in the accessibility tree. */
 async function openServiceDetails(page, name) {
 	const row = serviceRow(page, name);
@@ -89,7 +93,9 @@ async function openServiceDetails(page, name) {
 	return row;
 }
 
-test("the services view lists every switch with its access and the queue page renders", async ({ page }) => {
+test("the services view lists every switch with its access and the queue page renders", async ({ page, request }) => {
+	// One fixed measurement time: a live reload of the table would close the disclosures this case opens.
+	await setServiceCheck(request, "fresh");
 	await page.goto("/ui/system/services");
 	await expect(page.locator("main h1")).toHaveText("System → Services");
 	await expect(page.locator("main")).not.toContainText(/Preview|not connected to a real DMS/);
@@ -117,10 +123,6 @@ const SCENARIO_TIMEOUT_MS = 90_000;
 /** The status badge of the Running column. */
 const running = (row) => row.locator("td").first().locator(".ui-status");
 
-async function setServiceCheck(request, checked) {
-	const answer = await request.post(`${CONTROL_URL}/external/services?checked=${checked}`);
-	expect(answer.ok()).toBe(true);
-}
 
 /** Records the table fragment requests and every dms-live-sync of the page. */
 async function recordServiceReloads(page) {
@@ -174,7 +176,7 @@ test.describe("the services table follows the event stream", () => {
 
 test.describe("staging a service switch", () => {
 	test.use({ pristine: true });
-	test("a changeable switch is staged on the Anti-Spam filtering tab and marked on both pages", async ({ page }) => {
+	test("a changeable switch is staged on the Anti-Spam filtering tab and marked on both pages", async ({ page, request }) => {
 		await page.goto("/ui/antispam");
 		await page.getByRole("tab", { name: "Filtering" }).click();
 		await expect(page.getByRole("switch", { name: "Enable Postgrey greylisting" })).toBeVisible();
@@ -187,6 +189,7 @@ test.describe("staging a service switch", () => {
 		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "1 change staged." }).last()).toBeVisible();
 		await expect(page.locator("#services-clamav-enabled-title")).toContainText("Staged");
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
+		await setServiceCheck(request, "fresh");
 		await page.goto("/ui/system/services");
 		await expect(await openServiceDetails(page, "clamav")).toContainText("Staged");
 	});
@@ -243,9 +246,10 @@ async function stageClamav(page) {
 
 test.describe("conflicting service switches", () => {
 	test.use({ pristine: true });
-	test("a switch staged in two open change sets shows the conflict hint without values and links to the changes", async ({ page, newContext }) => {
+	test("a switch staged in two open change sets shows the conflict hint without values and links to the changes", async ({ page, newContext, request }) => {
 		const hint = serviceRow(page, "clamav").getByRole("link", { name: /Overlapping change: open changes disagree/ });
 		await stageClamav(page);
+		await setServiceCheck(request, "fresh");
 		await visit(page, "/ui/system/services");
 		await expect(await openServiceDetails(page, "clamav")).toContainText("Staged");
 		await expect(hint).toHaveCount(0);

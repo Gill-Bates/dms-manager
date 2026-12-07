@@ -65,6 +65,7 @@ docker compose up -d
 
 The manager listens on `127.0.0.1:8000` of the Docker host. Open `http://127.0.0.1:8000/`, sign in as `admin` and
 change the initial password, which the manager prints in its container log until you change it (`docker logs dms-manager`).
+Earlier log lines keep that password, which is invalid after the change.
 
 [First start](first-start.md){ .md-button .md-button--primary }
 [Reverse proxy](configuration/reverse-proxy.md){ .md-button }

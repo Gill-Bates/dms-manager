@@ -155,3 +155,28 @@ def test_the_setup_gate_waits_for_completion_and_restarts_the_phase(monkeypatch:
 
     assert asyncio.run(scenario()) == (True, False)
     assert phase.active()
+
+
+def test_a_literal_percent_without_arguments_is_logged_unformatted(
+    escalating: EscalatingLog, caplog: pytest.LogCaptureFixture, clock: Clock
+) -> None:
+    for _ in range(3):
+        escalating.failure("probe", "quota at 100% of limit")
+        clock.now += 10
+    assert escalating.success("probe", "quota 100% ok")
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages[0] == "quota at 100% of limit"
+    assert messages[2] == "quota at 100% of limit repeated=3 first_seen_ago=20s"
+    assert messages[3] == "quota 100% ok recovered after 3 failures in 30s"
+
+
+def test_placeholders_are_formatted_and_a_disabled_level_logs_nothing(
+    caplog: pytest.LogCaptureFixture, clock: Clock
+) -> None:
+    caplog.set_level(logging.ERROR, logger=LOGGER.name)
+    quiet = EscalatingLog(LOGGER, clock=clock)
+    assert quiet.failure("probe", "probe failed host=%s", "dms") == 0
+    assert not caplog.records
+    caplog.set_level(logging.DEBUG, logger=LOGGER.name)
+    assert quiet.failure("probe", "probe failed host=%s", "dms") == logging.DEBUG
+    assert caplog.records[-1].getMessage() == "probe failed host=dms"

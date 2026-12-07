@@ -623,7 +623,7 @@ def test_service_status_reports_checked_disabled_and_not_observable_services_apa
 def test_a_service_before_its_first_check_is_unavailable_and_says_so(root: Path) -> None:
     states = _states(_profiled(root, CachedServiceProbe(dict), ENABLE_RSPAMD="1"))
     assert states["smtp"].observation is ServiceObservation.UNAVAILABLE
-    assert states["smtp"].detail == "Not checked yet"
+    assert states["smtp"].detail == "No check has run yet"
     assert states["smtp"].checked_at is None
     assert states["opendkim"].observation is ServiceObservation.NOT_OBSERVABLE
 

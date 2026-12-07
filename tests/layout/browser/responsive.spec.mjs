@@ -7,7 +7,7 @@
 // the tiered contrast of text, icons and control boundaries (DMS-A11Y-001, DMS-COLOR-002) in both themes.
 import { measureContrast, measureControlBoundaries, measureFocus, themeSnapshot } from "./a11y-measure.mjs";
 import { expect, isolatedTest as test } from "./fixtures.mjs";
-import { animationsSettled, expectContrastTiers, layoutIssues, overflowsHorizontally, resetTheme, setTheme } from "./support.mjs";
+import { CONTROL_URL, animationsSettled, expectContrastTiers, layoutIssues, overflowsHorizontally, resetTheme, setTheme } from "./support.mjs";
 
 const HEIGHT = 900;
 const CONTRAST_PAGES = ["/ui/dashboard", "/ui/mailboxes", "/ui/changes", "/ui/system"];
@@ -463,7 +463,9 @@ for (const [width, columns] of [[1280, 2], [375, 1]]) {
 }
 
 // DMS-TABLE-004: a data table column wraps between words, never inside a word, at a normal desktop width.
-test("the services table breaks no word and keeps the Default line of an opened row on one line at 1280 px", async ({ page }) => {
+test("the services table breaks no word and keeps the Default line of an opened row on one line at 1280 px", async ({ page, request }) => {
+	// One fixed measurement time: a live reload of the table would close the disclosures this case opens.
+	expect((await request.post(`${CONTROL_URL}/external/services?checked=fresh`)).ok()).toBe(true);
 	await page.setViewportSize({ width: 1280, height: HEIGHT });
 	await page.goto("/ui/system/services");
 	const table = page.locator("main .ui-table");
