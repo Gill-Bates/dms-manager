@@ -80,7 +80,7 @@
   {% endif %}{% endfor %}
   {% call ui.form_dialog("domain-add-dialog", "Create domain", "/ui/domains/add", "domain-add") %}
     {{ ui.field("Domain", "domain", required=True, id_prefix="add", hint="DMS knows no empty domain: the mailbox postmaster@<domain> is staged with it unless it already exists. DMS changes only after review and apply.", autocomplete="off") }}
-    {{ ui.password_field("Postmaster password", "password", "domain-postmaster-password", min_length=min_password, hint="For the mailbox postmaster@<domain>; ignored when postmaster already exists. Note it before submitting: only the hash is staged.") }}
+    {{ ui.password_field("Postmaster password", "password", "domain-postmaster-password", min_length=min_password, hint="For the mailbox postmaster@<domain>; ignored when postmaster already exists.") }}
   {% endcall %}
   {% endif %}
   {% endcall %}

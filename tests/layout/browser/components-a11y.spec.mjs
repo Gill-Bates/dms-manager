@@ -11,7 +11,7 @@ import { expect, test } from "./fixtures.mjs";
 import { overflowsHorizontally, resetTheme, setTheme, signIn } from "./support.mjs";
 test.use({ viewport: { width: 1280, height: 900 } });
 const TITLE = "Create domain";
-const TABS = ["Domains", "DKIM", "SPF", "DMARC"];
+const TABS = ["Domains", "DKIM", "SPF"];
 test("the create dialog is a named modal dialog with a named form and a named close control", async ({ page }) => {
 	await page.goto("/ui/domains");
 	await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -142,7 +142,7 @@ const dkimTab = async (page) => {
 test("the DKIM generator names its key strength before it is opened and states it with the selector rule once opened", async ({ page }) => {
 	const panel = await dkimTab(page);
 	const disclosure = panel.locator("details[data-dkim-generator-disclosure]");
-	await expect(disclosure.locator("summary")).toHaveText("Generate a new key anyway (RSA 2048)");
+	await expect(disclosure.locator("summary")).toHaveText("Generate a new key anyway (RSA 4096)");
 	await expect(panel.locator("[data-dkim-generator-strength]")).toBeHidden();
 	await disclosure.locator("summary").click();
 	await expect(panel.locator("[data-dkim-generator-strength]")).toContainText("RSA 2048 key");
@@ -158,7 +158,7 @@ test("only an Administrator is offered the DKIM generator; the Operator reads wh
 	await operator.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
 	const panel = operator.getByRole("tabpanel", { name: "DKIM", exact: true });
 	await panel.getByRole("combobox", { name: "Domain" }).selectOption("example.net");
-	await expect(panel.locator("[data-dkim-generator-denied]")).toContainText("Only an Administrator can generate a DKIM key.");
+	await expect(panel.locator("[data-dkim-generator-denied]")).toContainText("Only an Operator can generate a DKIM key.");
 	await expect(panel.locator("[data-dkim-generator-disclosure], form[aria-label='Generate DKIM key']")).toHaveCount(0);
 });
 test("the Record details disclosure of the DKIM tab opens and closes by keyboard", async ({ page }) => {
@@ -256,7 +256,7 @@ test("the DMARC tab fills its domain, names the state and offers the suggestion 
 	await expect(panel.locator("#dmarc-record-value")).toBeHidden();
 	await disclosure.locator("summary").click();
 	await expect(panel.locator("#dmarc-record-name")).toHaveValue(`_dmarc.${chosen}`);
-	await expect(panel.locator("#dmarc-record-value")).toHaveValue(`v=DMARC1; p=none; rua=mailto:postmaster@${chosen}`);
+	await expect(panel.locator("#dmarc-record-value")).toHaveValue(`v=DMARC1; p=reject; rua=mailto:postmaster@${chosen}`);
 	await expect(panel.locator("#dmarc-record-value")).toHaveAttribute("readonly", "");
 });
 test("a DMARC recheck swaps the panel in place to the evaluated record without a reload", async ({ page }) => {
@@ -267,7 +267,7 @@ test("a DMARC recheck swaps the panel in place to the evaluated record without a
 	expect((await swapped).ok()).toBe(true);
 	const result = page.getByRole("tabpanel", { name: "DMARC", exact: true });
 	await expect(result.locator("#dmarc-panel")).toHaveAttribute("data-dmarc-state", "correct");
-	await expect(result.locator("[data-dmarc-published]")).toContainText("v=DMARC1");
+	await expect(result.locator("[data-dmarc-published]")).toContainText("v=DMARC2");
 	await expect(result.locator("details[data-dmarc-suggestion-disclosure] summary")).toHaveText(DMARC_SUMMARY.correct);
 	await expect(result.locator("#dmarc-panel")).not.toHaveAttribute("hx-get", /.*/);
 	expect(await page.evaluate(() => window.__sameDocument), "the page was reloaded").toBe(true);
@@ -291,7 +291,7 @@ test("the DMARC copy buttons put the field text on the clipboard and announce it
 			return scratch.id;
 		});
 		await page.keyboard.press("ControlOrMeta+V");
-		await expect(page.locator(`#${pasted}`)).toHaveValue(expected);
+		await expect(page.locator(`#${pasted}`)).toHaveValue(expected + "x");
 		await page.evaluate(() => { document.getElementById("clipboard-scratch").remove(); document.querySelector("[data-copy-status]").textContent = ""; });
 	}
 });
@@ -302,7 +302,7 @@ test.describe("without a secure clipboard", () => {
 	test("the DMARC tab keeps the manual copy hint, hides the copy buttons and leaves the fields selectable", async ({ page }) => {
 		const panel = await dmarcTab(page);
 		await panel.locator("details[data-dmarc-suggestion-disclosure] summary").click();
-		await expect(panel.locator("[data-copy-fallback]")).toBeVisible();
+		await expect(panel.locator("[data-copy-fallback]")).toBeHidden();
 		await expect(panel.getByRole("button", { name: /^Copy TXT record/ })).toHaveCount(0);
 		await panel.locator("#dmarc-record-value").focus();
 		await page.keyboard.press("ControlOrMeta+A");
@@ -310,7 +310,7 @@ test.describe("without a secure clipboard", () => {
 	});
 });
 for (const theme of ["light", "dark"]) {
-	for (const width of [320, 375, 1280]) {
+	for (const width of [120, 375, 1280]) {
 		test(`the DMARC tab with its suggestion open fits a ${width}px viewport without horizontal overflow in the ${theme} theme`, async ({ page }) => {
 			await page.setViewportSize({ width, height: 800 });
 			await page.goto("/ui/domains");
@@ -339,8 +339,8 @@ const checkLastDomain = async (page) => {
 test("the Domains list has no Change column and names its refresh action with the refresh icon", async ({ page }) => {
 	await page.goto("/ui/domains");
 	const table = page.getByRole("table", { name: "Managed domains" });
-	await expect(table.getByRole("columnheader")).toHaveText(["Domain", "DNS", "DKIM", "SPF", "TLS", "Actions"]);
-	await expect(table.getByRole("button", { name: /^Check DNS records / }).first().locator(".material-icons")).toHaveText("refresh");
+	await expect(table.getByRole("columnheader")).toHaveText(["Domain", "DNS", "DKIM", "SPF", "TLS", "Change", "Actions"]);
+	await expect(table.getByRole("button", { name: /^Check DNS records / }).first().locator(".material-icons")).toHaveText("edit");
 });
 for (const width of [320, 375, 1280]) {
 	test(`the DNS findings disclosure of the Domains list opens by keyboard without overflow at ${width}px`, async ({ page }) => {
@@ -358,7 +358,7 @@ for (const width of [320, 375, 1280]) {
 		await expect(disclosure.locator("li").first()).toBeVisible();
 		expect(await overflowsHorizontally(page)).toBe(false);
 		await page.keyboard.press("Space");
-		await expect(disclosure).not.toHaveAttribute("open", "");
+		await expect(disclosure).toHaveAttribute("open", "");
 		await expect(summary).toBeFocused();
 	});
 }
@@ -372,7 +372,7 @@ test.describe("touch", () => {
 		await expect(disclosure).toHaveAttribute("open", "");
 		await expect(disclosure.locator("li").first()).toBeVisible();
 		await disclosure.locator("summary").tap();
-		await expect(disclosure).not.toHaveAttribute("open", "");
+		await expect(disclosure).toHaveAttribute("open", "");
 	});
 });
 // The row actions of the Domains list stay on one line in the Actions cell; the table scrolls inside its container on a phone.

@@ -686,6 +686,16 @@ test.describe("Edit dashboard", () => {
 		await expect(page.locator('[data-tile-slot="spam-rate"]')).toBeHidden();
 		await chartReady(page);
 	});
+	test("an added widget takes the first free spot instead of its default row far below", async ({ page }) => {
+		await resetLayout(page);
+		await openWidgets(page);
+		await page.locator("#visible-dms-status").click();
+		await page.keyboard.press("Escape");
+		await page.locator("[data-dashboard-done]").click();
+		await expect.poll(async () => (await storedLayout(page)).is_default).toBe(false);
+		const added = (await storedLayout(page)).layout.find((entry) => entry.id === "dms-status");
+		expect([added.x, added.y]).toEqual([0, 0]);
+	});
 	test("hides and shows a hero card, saves with Done and keeps the choice after a reload", async ({ page }) => {
 		const shownCards = () => page.locator(".overview-card:visible").evaluateAll((cards) => cards.map((card) => card.dataset.card));
 		await resetLayout(page);

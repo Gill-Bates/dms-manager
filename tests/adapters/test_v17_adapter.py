@@ -43,7 +43,7 @@ from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
 from app.adapters.v17 import MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile, service_probe
 from app.adapters.v17.adapter import DEPLOYMENT_REASON, LOG_ACCESS_REASON
 from app.adapters.v17.service_probe import ServiceCheck
-from app.adapters.v17.sources import MailLogs, V17Sources
+from app.adapters.v17.sources import V17Sources
 from app.adapters.v17.start_probe import MESSAGE_SIZE_KEY, RunningObservation
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
 from app.adapters.version_declaration import (

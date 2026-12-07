@@ -37,7 +37,20 @@
 		return [...flow(heroEntries), ...flow(tileEntries)];
 	}
 
-	root.DmsDashboardLayout = { flow, flowGroups, GRID_COLUMNS };
+	// The first free spot in reading order for a tile of size w by h; float mode never closes gaps by itself.
+	function firstFree(placed, w, h) {
+		const overlaps = (x, y) => placed.some((other) => other.x < x + w && x < other.x + other.w && other.y < y + h && y < other.y + other.h);
+		for (let y = 0; y <= MAX_LAYOUT_ROW; y += 1) {
+			for (let x = 0; x + w <= GRID_COLUMNS; x += 1) {
+				if (!overlaps(x, y)) {
+					return { x, y };
+				}
+			}
+		}
+		return { x: 0, y: 0 };
+	}
+
+	root.DmsDashboardLayout = { flow, flowGroups, firstFree, GRID_COLUMNS };
 	const doc = root.document;
 	if (!doc || !doc.body) {
 		return;
@@ -513,7 +526,17 @@
 		if (!old) {
 			return;
 		}
-		(heroDraft.has(id) ? heroDraft : draft).set(id, { ...old, hidden: !checkbox.checked });
+		const next = { ...old, hidden: !checkbox.checked };
+		if (!next.hidden && old.hidden && draft.has(id)) {
+			// The stored position of a hidden tile may lie far below the visible ones; an added tile goes to the first free spot.
+			syncDraftFromGrid();
+			const placed = [...draft.values()].filter((entry) => !entry.hidden && entry.id !== id).map((entry) => {
+				const node = byId.get(entry.id).gridstackNode;
+				return node ? { x: node.x, y: node.y, w: node.w, h: Math.max(node.h, entry.h) } : entry;
+			});
+			Object.assign(next, firstFree(placed, next.w, next.h));
+		}
+		(heroDraft.has(id) ? heroDraft : draft).set(id, next);
 		applyLayout(fullLayout());
 		announce(`${row.querySelector(".arrange-title").textContent.trim()} updated. Select Done to save the layout.`);
 	}
