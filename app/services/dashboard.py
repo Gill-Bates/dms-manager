@@ -265,6 +265,13 @@ class DashboardService:
         not_feasible = all(self._evidence.get(c, Evidence.UNVERIFIED) is Evidence.NOT_FEASIBLE for c in capabilities)
         return capabilities <= unsupported or not_feasible
 
+    def _unsupported_reason(self, tile: TileDefinition) -> str:
+        """The reason the adapter states for an unsupported capability of the tile; else the generic label."""
+        reader = getattr(self._adapter, "unsupported_reasons", None)
+        reasons = {} if reader is None else reader()
+        stated = next((reasons[c] for c in tile.capabilities if c in reasons), None)
+        return REASON_KIND_LABELS[REASON_KIND_NOT_SUPPORTED] if stated is None else stated
+
     def _reason_kind(self, tile: TileDefinition, status: TileStatus) -> str:
         """Why a tile has no value: not implemented by the adapter, not available (yet), or a failed read."""
         if status.state in {TileState.AVAILABLE, TileState.SIMULATED}:
@@ -278,7 +285,7 @@ class DashboardService:
         if not tile.capabilities:
             return tile_status(tile, self._evidence)
         if self._unsupported(tile):
-            return TileStatus(tile.id, TileState.UNAVAILABLE, REASON_KIND_LABELS[REASON_KIND_NOT_SUPPORTED])
+            return TileStatus(tile.id, TileState.UNAVAILABLE, self._unsupported_reason(tile))
         if not self._adapter.simulated:
             live = hasattr(self._adapter, "read_live_counters") and bool(available & set(tile.capabilities))
             return tile_status(tile, self._evidence, live_sampling=live)

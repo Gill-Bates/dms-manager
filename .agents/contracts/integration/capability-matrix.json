@@ -446,10 +446,11 @@
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],
-      "evidence": "unverified",
+      "evidence": "not_feasible",
       "scope": "Gate log-access: mail.log readable only before the first restart; after restart and after rotation root:root 0640 (cases after-restart, after-rotation, S6b)",
       "unverified_parts": [],
       "restrictions": [
+        "Not supported for DMS 17: The file mail.log is root:root 0640 after a restart and a rotation, and the manager gets neither a DMS modification nor the root group.",
         "SECURITY: the reader sees complete log lines including addresses and client IPs",
         "not readable for the manager (uid 10001, group not root) after restart and rotation",
         "Docker logs are not feasible without the Docker API",
@@ -513,10 +514,11 @@
       "apply_class": "container_recreate",
       "variables": [],
       "tested_versions": [],
-      "evidence": "unverified",
+      "evidence": "not_feasible",
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
+        "Not supported for DMS 17: replaced by the start-settings operator step",
         "a deployment mechanism for Container_Recreate without a Docker socket is not feasible (gate, channel assessment)",
         "the DMS 17 adapter has no handler for export-deployment and answers unsupported",
         "gate channels, variant deployment-setting: one variable (POSTFIX_MESSAGE_SIZE_LIMIT) took effect through a recreate performed externally; a recreate cannot be told from a restart (variant external-recreate)",
@@ -536,10 +538,11 @@
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],
-      "evidence": "unverified",
+      "evidence": "not_feasible",
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
+        "Not supported for DMS 17: replaced by the start-settings operator step",
         "Gate (channel assessment): one exported setting was observable; every setting needs its own probe",
         "the DMS 17 adapter has no handler for read-deployment-state and answers unsupported; the observation stays Not_Observable",
         "no setting of the Settings_Registry has the apply class container_recreate; the running value of a start setting is read by read-running-settings (capability start_settings)"

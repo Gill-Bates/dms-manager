@@ -394,19 +394,32 @@ def test_domain_form_asks_for_the_postmaster_password_with_its_assets(world: Api
         assert 'id="domain-add" hx-post="/ui/domains/add"' in body
         assert "postmaster@&lt;domain&gt; is staged" in body
         assert f'name="password" type="password" required minlength="{PasswordPolicy.min_length}"' in body
-        # One joined row in this order: input, Copy, Show/Hide, Generate.
-        group = body[body.index('class="ui-input-group"') :]
+        # Input with Show/Hide inside the field, then Generate and Copy, then the requirements panel.
+        group = body[body.index('class="pw-input"') :]
         order = [
             group.index(marker)
             for marker in (
                 'id="domain-postmaster-password"',
-                "data-password-copy=",
                 "data-password-toggle=",
                 "data-password-generate=",
+                "data-password-copy=",
+                "data-password-requirements",
             )
         ]
         assert order == sorted(order)
         assert 'autocomplete="new-password"' in group
+        assert f'data-min-length="{PasswordPolicy.min_length}"' in group
+        assert "ui-input-group" not in group[: group.index("</details>")]
+
+
+def test_no_template_renders_a_password_input_outside_the_password_macro() -> None:
+    templates = Path(__file__).parents[2] / "app" / "templates"
+    offenders = [
+        str(path.relative_to(templates))
+        for path in sorted(templates.rglob("*.html"))
+        if re.search(r'type="password"|input_type="password"', path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == ["components/ui.html"]
 
 
 def test_staging_errors_are_shown_as_fragment_notice(world: ApiWorld) -> None:

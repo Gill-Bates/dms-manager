@@ -18,8 +18,10 @@ DKIM signing engine are not set here; the Mail server settings page lists which 
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
 The *Rules* tab shows *Allow lists, block lists and scores* and *Filter rules* with the status *Not supported*; it has no controls. Training a message as spam or ham and filter rules are not supported: the API answers HTTP 501 `not_supported`.
 ## Logs
-The *Logs* page shows the DMS log events in the categories SMTP, IMAP, Spam and Security, newest first. It reads the
-log directory described in [Mail log access](dashboard-metrics.md#mail-log-access).
+The *Logs* page shows the DMS log events in the categories SMTP, IMAP, Spam and Security, newest first. Log access is
+not supported for DMS 17: the page shows *Not supported* with the reason, because `mail.log` is `root:root 0640` after
+a restart and a rotation and the manager gets no access, see [Mail log access](dashboard-metrics.md#mail-log-access).
+The rest of this section describes the page for an adapter that provides log access.
 
 - Each event is one row: the time (`HH:mm:ss` in the time zone of your browser), a badge with its type as text
   (Success, Warning, Error or Info), a title and a short detail such as `imap-login · No authentication attempted`.
@@ -39,7 +41,7 @@ log directory described in [Mail log access](dashboard-metrics.md#mail-log-acces
   losing events. After an interrupted connection the list catches up once. The list keeps at most 500 rows; a screen
   reader gets a short summary at most every 15 seconds.
 - Reading the log requires the permission to view logs and the Operator role of the adapter, as for the API.
-- A missing or unreadable log source is shown as *Unavailable* or *Unreadable*, never as an empty list.
+- Without log access the page shows *Not supported* with its reason; a missing or unreadable log source is shown as *Unavailable* or *Unreadable*. None of them is shown as an empty list.
 
 ## Services
 

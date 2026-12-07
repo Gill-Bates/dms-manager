@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import html
 import json
 import re
 from collections.abc import Callable
@@ -137,9 +136,9 @@ def test_a_refused_creation_is_a_plain_language_toast_and_not_inline(
 
 def test_password_hints_and_browser_limits_follow_the_server_policy(world: ApiWorld) -> None:
     browser = Browser(world)
-    rules = PasswordPolicy.requirements()
     created = browser.get("/ui/mailboxes/new").text
-    assert html.escape(rules.capitalize()) in created
+    assert f'data-min-length="{PasswordPolicy.min_length}"' in created
+    assert "3 of: uppercase" not in created
     assert f'minlength="{PasswordPolicy.min_length}"' in created
     listed = browser.get("/ui/mailboxes").text
     assert f'minlength="{PasswordPolicy.min_length}"' in listed

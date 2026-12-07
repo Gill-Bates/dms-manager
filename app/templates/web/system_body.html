@@ -40,7 +40,7 @@
       {% if access.settings %}
       <form hx-post="/ui/system/backup/restore" hx-target="#view-body" hx-swap="outerHTML" aria-label="Restore management backup">
         {{ ui.field("Backup file", "file", required=True, hint="File name in the backup directory. A safety backup of the current data is taken first.") }}
-        {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="restore", autocomplete="current-password") }}
+        {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="restore") }}
         <div class="button-row">{{ ui.button("Restore management backup", kind="danger", type="submit") }}</div>
       </form>
       {% endif %}

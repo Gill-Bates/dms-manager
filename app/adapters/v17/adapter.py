@@ -163,10 +163,29 @@ _UNPROVEN_CAPABILITIES = (
     Capability.LOG_ACCESS,
 )
 
-# Operations without a handler in this adapter; Rspamd statistics, logs and the queue are implemented.
-_UNIMPLEMENTED_CAPABILITIES = frozenset(
-    {Capability.QUOTA_USAGE, Capability.SPAM_TRAINING, Capability.MAIL_QUEUE_WRITE, Capability.RSPAMD}
+# Gate result 17.0.0 (log-access): the same text is the reason in the capability matrix.
+LOG_ACCESS_REASON = (
+    "The file mail.log is root:root 0640 after a restart and a rotation, "
+    "and the manager gets neither a DMS modification nor the root group."
 )
+DEPLOYMENT_REASON = "replaced by the start-settings operator step"
+# Operations without a handler in this adapter; Rspamd statistics and the queue are implemented.
+_UNIMPLEMENTED_CAPABILITIES = frozenset(
+    {
+        Capability.QUOTA_USAGE,
+        Capability.SPAM_TRAINING,
+        Capability.MAIL_QUEUE_WRITE,
+        Capability.RSPAMD,
+        Capability.LOG_ACCESS,
+        Capability.DEPLOYMENT_EXPORT,
+        Capability.DEPLOYMENT_STATE_READ,
+    }
+)
+_UNSUPPORTED_REASONS = {
+    Capability.LOG_ACCESS: LOG_ACCESS_REASON,
+    Capability.DEPLOYMENT_EXPORT: DEPLOYMENT_REASON,
+    Capability.DEPLOYMENT_STATE_READ: DEPLOYMENT_REASON,
+}
 
 NO_CHECK_YET = "No check has run yet"
 
@@ -252,6 +271,7 @@ class DmsAdapterV17:
             availability=lambda capability: self._availability().get(capability, Availability.UNKNOWN),
             simulated=False,
         )
+        self._executor.unavailable_reason = _UNSUPPORTED_REASONS.get
 
     def detect_version(self) -> VersionResult:
         return self._version()
@@ -403,8 +423,6 @@ class DmsAdapterV17:
             table[Capability.SERVICE_STATUS] = Availability.AVAILABLE
         if self._rspamd is not None:
             table[Capability.SPAM_STATISTICS] = proven
-        if self._logs is not None and self._logs.readable():
-            table[Capability.LOG_ACCESS] = proven
         # Reading the queue is proven for 17.0.0 only through the configured showq socket; writing never is.
         table[Capability.MAIL_QUEUE_READ] = proven if self._queue is not None else Availability.UNAVAILABLE
         return table
@@ -487,7 +505,7 @@ class DmsAdapterV17:
         handlers: dict[str, Handler] = {}
         if self._rspamd is not None:
             handlers["read-spam-statistics"] = bind(NoParams, lambda _p: self._rspamd.statistics())
-        # Always registered: a missing log directory is "Unavailable", not "Not supported".
+        # Registered, but the log capability is never available, so the executor answers before a handler runs.
         handlers["read-logs"] = bind(ReadLogsParams, self._read_logs)
         handlers["read-log-tail"] = bind(ReadLogTailParams, self._read_log_tail)
         if self._queue is not None:
@@ -571,6 +589,10 @@ class DmsAdapterV17:
     def unsupported_capabilities(self) -> frozenset[Capability]:
         """Capabilities this adapter does not implement. A missing or failing data source is not listed here."""
         return _UNIMPLEMENTED_CAPABILITIES
+
+    def unsupported_reasons(self) -> Mapping[Capability, str]:
+        """Why an unimplemented capability has no proven path, for the capabilities that have a stated reason."""
+        return _UNSUPPORTED_REASONS
 
     def service_status_pending(self) -> bool:
         """The first background service check has not finished; a finished check, even a failed one, is not pending."""

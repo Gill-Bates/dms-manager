@@ -13,7 +13,7 @@
     <h3 class="ui-card-title" id="login-prompt-heading">Final authentication check</h3>
     <p>The mail server is ready for its final authentication check. Enter the postmaster password once to continue.</p>
     {% call ui.hx_form("/ui/setup/activation/postmaster-login", "Check the postmaster login", "wizard-postmaster-login", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
-      {{ ui.field("Postmaster password", "postmaster_password", input_type="password", required=True, id_prefix="login-check", autocomplete="current-password", hint="Used once for this check. It is not saved.") }}
+      {{ ui.password_field("Postmaster password", "postmaster_password", "postmaster_password", purpose="current", mark=False, id_prefix="login-check", hint="Used once for this check. It is not saved.") }}
       <div class="button-row wizard-actions">{{ ui.button("Check the login", kind="primary", type="submit") }}</div>
     {% endcall %}
   </section>

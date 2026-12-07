@@ -23,7 +23,7 @@
   {% endcall %}
   {% if problem %}
     {{ ui.unsupported("Dashboard", problem.reason, problem.state) }}
-    {% if setup_offered %}<p><a class="ui-button ui-button-primary" href="/ui/setup">Open setup</a></p>{% endif %}
+    {% if setup_offered %}<p>{{ ui.link_button("Start setup", "/ui/setup", kind="primary", icon="play_circle") }}</p>{% endif %}
   {% else %}
   {{ overview_view.view(overview, heroes) }}
   <section class="row g-3 dashboard-grid" id="dashboard-grid" data-max-tile-rows="{{ height_choices|last }}" aria-label="Optional detail tiles">

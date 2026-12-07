@@ -11,8 +11,11 @@ The markup is read through an HTML parser, so a test depends on the semantic str
 
 from __future__ import annotations
 
+import pytest
 from html_structure import Document, accessible_text, template_environment
+from jinja2.exceptions import UndefinedError
 
+from app.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from app.web.support import first
 
 COLUMNS = 2
@@ -20,7 +23,9 @@ BUTTONS = 3
 
 
 def render(source: str, **context: object) -> str:
-    return template_environment().from_string('{% import "components/ui.html" as ui %}' + source).render(**context)
+    environment = template_environment()
+    environment.globals.update(MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH=MAX_PASSWORD_LENGTH)
+    return environment.from_string('{% import "components/ui.html" as ui %}' + source).render(**context)
 
 
 def parse(source: str, **context: object) -> Document:
@@ -301,3 +306,74 @@ def test_every_add_or_create_button_leads_with_a_decorative_plus_icon() -> None:
         assert "material-icons" in icon.classes
     for name in ("Stage removal", "Remove"):
         assert by_name[name].children == []
+
+
+def test_a_new_password_field_has_toggle_in_the_input_actions_and_a_closed_panel() -> None:
+    document = parse('{{ ui.password_field("Password", "password", "pw", confirm_id="pw2") }}')
+    assert document.one("div", **{"data-password-field": "new"})
+    assert document.one("input").get("autocomplete") == "new-password"
+    assert document.one("input").get("data-lpignore") == "true"
+    assert document.one("button", **{"data-password-toggle": "pw"}).has("hidden")
+    assert "pw-input" in document.one("input").parent.classes
+    assert "pw-input" in document.one("button", **{"data-password-toggle": "pw"}).parent.classes
+    assert document.one("button", **{"data-password-generate": "pw"}).get("data-password-confirm") == "pw2"
+    assert document.one("button", **{"data-password-copy": "pw"}).has("hidden")
+    assert document.one("div", **{"class": "pw-actions"}).has("hidden")
+    panel = document.one("details")
+    assert not panel.has("open")
+    assert document.one("input").get("aria-describedby") == "pw-requirements"
+
+
+def test_secret_entry_fields_have_a_toggle_only() -> None:
+    for purpose, autocomplete in (("current", "current-password"), ("confirm", "new-password")):
+        document = parse(f'{{{{ ui.password_field("Secret", "secret", "pw", purpose="{purpose}") }}}}')
+        assert document.one("input").get("autocomplete") == autocomplete
+        assert not document.one("input").has("data-lpignore")
+        assert not document.one("input").has("data-1p-ignore")
+        assert document.find_all("button", **{"data-password-toggle": "pw"})
+        for absent in ("data-password-generate", "data-password-copy"):
+            assert document.find_all("button", **{absent: True}) == []
+        assert document.find_all("details") == []
+        assert document.find_all("input")[0].get("aria-describedby") is None
+
+
+def test_a_field_error_opens_the_panel_and_is_referenced_in_order() -> None:
+    document = parse('{{ ui.password_field("Password", "password", "pw", error="Too short", hint="Note it.") }}')
+    assert document.one("details").has("open")
+    assert document.one("input").get("aria-invalid") == "true"
+    assert document.one("input").get("aria-describedby") == "pw-requirements pw-error pw-hint"
+
+
+def test_the_panel_lists_the_rules_with_nested_character_classes() -> None:
+    document = parse('{{ ui.password_field("Password", "password", "pw") }}')
+    items = document.find_all("li", **{"data-req": True})
+    assert [item.get("data-req") for item in items] == [
+        "length",
+        "strength",
+        "upper",
+        "lower",
+        "digit",
+        "special",
+        "common",
+    ]
+    strength = document.one("li", **{"data-req": "strength"})
+    assert {child.get("data-req") for child in strength.children[-1].children} == {"upper", "lower", "digit", "special"}
+    assert (
+        f"{MIN_PASSWORD_LENGTH} to {MAX_PASSWORD_LENGTH} characters"
+        in document.one("li", **{"data-req": "length"}).text
+    )
+    assert document.find_all("div", **{"class": "pw-strength"}) == []
+
+
+def test_the_length_label_follows_the_field_minimum() -> None:
+    document = parse('{{ ui.password_field("Password", "password", "pw", min_length=12) }}')
+    assert f"12 to {MAX_PASSWORD_LENGTH} characters" in document.one("li", **{"data-req": "length"}).text
+    assert document.one("details").get("data-min-length") == "12"
+    assert document.one("input").get("minlength") == "12"
+
+
+def test_an_unknown_purpose_and_a_password_ui_field_are_template_errors() -> None:
+    with pytest.raises(UndefinedError, match="purpose"):
+        render('{{ ui.password_field("Password", "password", "pw", purpose="old") }}')
+    with pytest.raises(UndefinedError, match="password_field"):
+        render('{{ ui.field("Password", "password", input_type="password") }}')

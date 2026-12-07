@@ -30,6 +30,7 @@ from app.adapters.base import (
     OperationExecutor,
     TechnicalError,
 )
+from app.adapters.capability_matrix import Evidence, load_matrix
 from app.adapters.contract import (
     OperationStatus,
     Role,
@@ -40,6 +41,7 @@ from app.adapters.contract import (
 )
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
 from app.adapters.v17 import MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile, service_probe
+from app.adapters.v17.adapter import DEPLOYMENT_REASON, LOG_ACCESS_REASON
 from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources
 from app.adapters.v17.start_probe import MESSAGE_SIZE_KEY, RunningObservation
@@ -657,12 +659,41 @@ def test_rspamd_without_a_readable_profile_is_unavailable_and_not_probed(root: P
 
 
 def test_only_unimplemented_capabilities_are_unsupported_whatever_the_sources_are(root: Path) -> None:
-    expected = {Capability.QUOTA_USAGE, Capability.SPAM_TRAINING, Capability.MAIL_QUEUE_WRITE, Capability.RSPAMD}
+    expected = {
+        Capability.QUOTA_USAGE,
+        Capability.SPAM_TRAINING,
+        Capability.MAIL_QUEUE_WRITE,
+        Capability.RSPAMD,
+        Capability.LOG_ACCESS,
+        Capability.DEPLOYMENT_EXPORT,
+        Capability.DEPLOYMENT_STATE_READ,
+    }
     assert _adapter(root).unsupported_capabilities() == expected
     wired = _adapter(root, sources=V17Sources(rspamd=object(), logs=object(), queue=object()))  # type: ignore[arg-type]
     assert wired.unsupported_capabilities() == expected
     assert Capability.SPAM_STATISTICS not in expected
-    assert Capability.LOG_ACCESS not in expected
+
+
+def test_log_access_is_unavailable_with_the_gate_reason_even_for_a_readable_log_source(root: Path) -> None:
+    class Readable:
+        def readable(self) -> bool:
+            return True
+
+    adapter = _adapter(root, sources=V17Sources(logs=Readable()))  # type: ignore[arg-type]
+    states = {o.capability: o.state for o in adapter.detect_capabilities()}
+    assert states[Capability.LOG_ACCESS] is Availability.UNAVAILABLE
+    assert adapter.unsupported_reasons()[Capability.LOG_ACCESS] == LOG_ACCESS_REASON
+    assert "root:root 0640" in LOG_ACCESS_REASON
+    for name, parameters in (("read-logs", {"category": "smtp"}), ("read-log-tail", {"category": "smtp"})):
+        result = _call(adapter, name, **parameters)
+        assert (result.status, result.message) == (OperationStatus.UNSUPPORTED, LOG_ACCESS_REASON), name
+
+
+def test_the_capability_matrix_states_the_same_reason_for_log_access() -> None:
+    matrix = load_matrix()
+    entry = next(f for f in matrix.functions if f.id is Capability.LOG_ACCESS)
+    assert entry.evidence is Evidence.NOT_FEASIBLE
+    assert any(LOG_ACCESS_REASON in text for text in entry.restrictions)
 
 
 def test_a_granted_write_snapshots_the_previous_content_under_the_change_set_of_its_grant(
@@ -1144,3 +1175,22 @@ def test_a_fixed_service_switch_reads_from_the_value_file_the_wizard_wrote_and_c
     refused = _write(adapter, database, {rspamd: False}, {rspamd: "1"})
     assert refused.functional_error == "setting_not_managed"
     assert (root / "start/ENABLE_RSPAMD").read_text() == "1"
+
+
+@pytest.mark.parametrize(
+    ("capability", "operation"),
+    [
+        (Capability.DEPLOYMENT_EXPORT, "export-deployment"),
+        (Capability.DEPLOYMENT_STATE_READ, "read-deployment-state"),
+    ],
+)
+def test_the_deployment_capabilities_are_not_feasible_in_the_matrix_and_the_adapter(
+    root: Path, capability: Capability, operation: str
+) -> None:
+    entry = next(f for f in load_matrix().functions if f.id is capability)
+    assert entry.evidence is Evidence.NOT_FEASIBLE
+    assert any(DEPLOYMENT_REASON in text for text in entry.restrictions)
+    adapter = _adapter(root)
+    assert adapter.unsupported_reasons()[capability] == DEPLOYMENT_REASON
+    assert {o.capability: o.state for o in adapter.detect_capabilities()}[capability] is Availability.UNAVAILABLE
+    assert _call(adapter, operation).status is OperationStatus.UNSUPPORTED

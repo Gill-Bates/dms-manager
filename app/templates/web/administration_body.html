@@ -43,7 +43,7 @@
           <input type="hidden" name="user_id">
           <input type="hidden" name="active">
           <p>User <strong data-fill-text="user_name"></strong></p>
-          {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="active", autocomplete="current-password") }}
+          {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="active") }}
         </div>
         <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Confirm", kind="primary", type="submit") }}</footer>
       </form>
@@ -57,9 +57,9 @@
     <h2 id="user-create-title">Create user</h2>
     {% call ui.hx_form("/ui/administration/users", "Create user", "user-create") %}
       {{ ui.field("Name", "name", required=True, id_prefix="user", autocomplete="off") }}
-      {{ ui.password_field("Password", "password", "user-password") }}
+      {{ ui.password_field("Password", "password", "user-password", purpose="new") }}
       {{ ui.select_field("Role", "role", roles, id_prefix="user") }}
-      {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="user", autocomplete="current-password") }}
+      {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="user") }}
       <div class="button-row">{{ ui.button("Create user", kind="primary", type="submit") }}</div>
     {% endcall %}
   </section>
@@ -70,7 +70,7 @@
     {% call ui.hx_form("/ui/administration/users/role", "Change role", "user-role-form") %}
       {{ ui.select_field("User", "user_id", user_options, id_prefix="role") }}
       {{ ui.select_field("New role", "role", roles, id_prefix="role") }}
-      {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="role", autocomplete="current-password") }}
+      {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="role") }}
       <div class="button-row">{{ ui.button("Change role", kind="primary", type="submit") }}</div>
     {% endcall %}
   </section>
@@ -109,7 +109,7 @@
     {% if access.settings %}
     {% call ui.hx_form("/ui/administration/session-lifetime", "Session duration", "session-lifetime") %}
       {{ ui.field("Session duration in hours", "hours", input_type="number", required=True, id_prefix="session", min="1", max="168") }}
-      {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="session", autocomplete="current-password") }}
+      {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="session") }}
       <div class="button-row">{{ ui.button("Save", kind="primary", type="submit") }}</div>
     {% endcall %}
     {% else %}
@@ -153,7 +153,7 @@
         <input type="hidden" name="target">
         <input type="hidden" name="confirm" value="yes">
         <p>All stored <strong data-fill-text="label"></strong> are deleted. The audit log and all other data stay as they are.</p>
-        {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="data-reset", autocomplete="current-password") }}
+        {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="data-reset") }}
       </div>
       <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Reset", kind="danger", type="submit") }}</footer>
     </form>

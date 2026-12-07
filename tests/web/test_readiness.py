@@ -105,9 +105,9 @@ def test_the_failure_card_of_the_dashboard_links_to_the_setup_while_it_is_offere
     attach(world, "fresh")
     card = Browser(world).get("/ui/dashboard").text
     assert "the mail server version is not confirmed" in card
-    assert ">Open setup</a>" in card
+    assert "play_circle</span> Start setup</a>" in card
     attach(world, "existing")
-    assert ">Open setup</a>" not in Browser(world).get("/ui/dashboard").text
+    assert "play_circle</span> Start setup</a>" not in Browser(world).get("/ui/dashboard").text
 
 
 def test_the_readiness_facts_read_the_environment_the_app_was_created_with(

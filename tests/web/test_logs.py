@@ -15,7 +15,8 @@ from http import HTTPStatus
 import pytest
 
 from app.adapters.contract import Role
-from app.services.dms_views import DmsUnavailableError
+from app.adapters.v17.adapter import LOG_ACCESS_REASON
+from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSupportedError
 from app.services.log_tail import TailState
 from tests.api.support import ApiWorld, SignedInBrowser, build_world
 
@@ -238,3 +239,20 @@ def test_a_stale_failed_tail_state_does_not_hide_a_successful_history_read(
     text = Browser(world).get("/ui/logs?category=imap").text
     assert "Login aborted" in text and "cannot read it" not in text
     assert 'data-tail-state="readable"' in text
+
+
+def test_log_access_that_is_not_feasible_shows_not_supported_with_its_reason(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    status = CapabilityStatus(
+        capability="log_access", evidence="not_feasible", availability="unavailable", simulated=False
+    )
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise NotSupportedError(status, LOG_ACCESS_REASON)
+
+    monkeypatch.setattr(world.services.views, "log_lines", refuse)
+    text = Browser(world).get("/ui/logs?category=imap").text
+    assert f"not supported: {escape(LOG_ACCESS_REASON)}" in text
+    assert "The log source is not available" not in text
+    assert "No log events match" not in text and "data-logs-list" not in text

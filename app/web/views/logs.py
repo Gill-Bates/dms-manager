@@ -70,6 +70,8 @@ def _read(ctx: Ctx, category: str, log_filter: LogFilter) -> tuple[_History | No
         state = "unavailable" if result.reason == UNAVAILABLE_TEXT else "unreadable"
         return None, Problem(state, result.reason, None)
     if problem is not None and problem.status is not None and problem.status.availability == "unavailable":
+        if problem.status.evidence == "not_feasible":
+            return None, problem
         return None, Problem("unavailable", UNAVAILABLE_TEXT, problem.status)
     if result is not None and result.tail_state in (TailState.UNAVAILABLE, TailState.UNREADABLE):
         # The history read just succeeded, so the last tick's failed state is stale; the tail reports its own.

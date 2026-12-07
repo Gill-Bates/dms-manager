@@ -303,6 +303,22 @@ def test_a_tile_without_an_implementation_in_the_adapter_is_not_supported_and_a_
     assert by_id["pending-changes"].reason_kind == ""
 
 
+class ReasonedAdapter(RealLikeAdapter):
+    """Names why the log access function has no proven path."""
+
+    def unsupported_reasons(self) -> dict[Capability, str]:
+        return {Capability.LOG_ACCESS: "The log file cannot be read."}
+
+
+def test_a_not_supported_tile_shows_the_reason_the_adapter_states() -> None:
+    world = build_world(parts=ServiceParts(adapter=ReasonedAdapter()))
+    actor = world.services.auth.login("root", LOGIN).principal
+    by_id = {tile.id: tile for tile in world.services.dashboard.tiles(actor)}
+    assert by_id["traffic-24h"].reason_kind == "not_supported"
+    assert by_id["traffic-24h"].reason == "The log file cannot be read."
+    assert by_id["spam-rate"].reason == "Not supported by the current DMS Manager adapter"
+
+
 def test_a_tile_never_reports_the_rspamd_access_as_read_only(admin: Api) -> None:
     text = admin.get("/dashboard/tiles").text.casefold()
 

@@ -16,6 +16,7 @@ import pytest
 
 from app.auth.passwords import _COMMON_PASSWORDS
 from tests.api.support import LOGIN, ApiWorld, build_world
+from tests.layout.html_structure import Document
 from tests.web.test_views import OTHER_CREDENTIAL, Browser
 
 MISMATCH = "The passwords do not match."
@@ -55,6 +56,28 @@ def test_page_asks_for_the_new_password_twice(pending: tuple[ApiWorld, Browser])
     assert "current-password" not in page.text
     assert 'id="confirm_password-error"' in page.text
     assert "<script>" not in page.text
+    assert "pw-strength" not in page.text
+    assert page.text.count("data-password-requirements") == 1
+
+
+def test_the_confirmation_field_has_no_hint_and_keeps_its_error_reference(pending: tuple[ApiWorld, Browser]) -> None:
+    _, browser = pending
+    page = Document(browser.get("/ui/change-password").text)
+    confirm = page.one("input", id="confirm_password")
+    assert confirm.get("aria-describedby") == "confirm_password-error"
+    assert page.find_all("small", id="confirm_password-hint") == []
+    assert page.find_all("h1")[0].text == "Change your password"
+    assert len(page.find_all("h1")) == 1
+
+
+def test_a_refused_new_password_opens_the_requirements_panel(pending: tuple[ApiWorld, Browser]) -> None:
+    _, browser = pending
+    closed = Document(browser.get("/ui/change-password").text).one("details")
+    refused = Document(
+        browser.post("/ui/change-password", new_password=TOO_SHORT, confirm_password=TOO_SHORT).text
+    ).one("details")
+    assert not closed.has("open")
+    assert refused.has("open")
 
 
 def test_a_mismatching_confirmation_is_refused_and_changes_nothing(pending: tuple[ApiWorld, Browser]) -> None:
@@ -103,7 +126,7 @@ def test_a_matching_confirmation_is_accepted_and_the_next_sign_in_reaches_the_da
 
 
 def test_the_client_list_of_common_passwords_equals_the_server_list() -> None:
-    source = (Path(__file__).parents[2] / "app/static/js/change-password.js").read_text(encoding="utf-8")
+    source = (Path(__file__).parents[2] / "app/static/js/password-field.js").read_text(encoding="utf-8")
     block = re.search(r"const COMMON = new Set\(\[(.*?)\]\);", source, re.DOTALL)
     assert block is not None
     assert set(re.findall(r'"([^"]+)"', block.group(1))) == _COMMON_PASSWORDS

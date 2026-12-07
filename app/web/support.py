@@ -31,6 +31,7 @@ from app.api.v1.deps import ServicesDep, client_ip
 from app.api.v1.errors import BROWSER_HOME_URL
 from app.audit.service import PERMISSION_AUDIT_VIEW
 from app.auth.cookies import SESSION_COOKIE
+from app.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from app.auth.roles import PERMISSION_API_KEYS, PERMISSION_OPERATIONAL_ACTION, PERMISSION_SETTINGS, PERMISSION_USERS
 from app.auth.service import AuthError, Principal
 from app.container import Services
@@ -59,6 +60,8 @@ from app.web.text import ERROR_TEXT, audit_action, audit_result, display_text, e
 TEMPLATES = Jinja2Templates(directory=Path(__file__).resolve().parent.parent / "templates")
 TEMPLATES.env.filters["ui_text"] = display_text
 TEMPLATES.env.globals["audit_action"] = audit_action
+TEMPLATES.env.globals["MIN_PASSWORD_LENGTH"] = MIN_PASSWORD_LENGTH
+TEMPLATES.env.globals["MAX_PASSWORD_LENGTH"] = MAX_PASSWORD_LENGTH
 TEMPLATES.env.globals["audit_result"] = audit_result
 TEMPLATES.env.filters["ui_error"] = error_text
 TEMPLATES.env.filters["local_time"] = local_time

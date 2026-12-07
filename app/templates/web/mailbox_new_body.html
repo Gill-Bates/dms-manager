@@ -29,7 +29,7 @@
         </div>
       </div>
     </fieldset>
-    {{ ui.password_field("Password", "password", "create-password", min_length=min_password, hint=password_rules|capitalize ~ ". Note it before submitting: only the hash is staged.") }}
+    {{ ui.password_field("Password", "password", "create-password", min_length=min_password, hint="Note it before submitting: only the hash is staged.") }}
     {% endcall %}
     {% call ui.tab_panel("mailbox-settings") %}
     {{ ui.field("Quota in MiB", "quota_mib", input_type="number", id_prefix="create", min="0", hint="Empty or 0: unlimited.") }}

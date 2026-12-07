@@ -3,7 +3,7 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// Copy, show/hide and generate buttons of the password_field macro (components/ui.html) for every new-password field.
+// Show/hide of every password_field (components/ui.html); Generate, Copy and the live requirements panel of the new-password fields.
 "use strict";
 (function initializePasswordField(root) {
 	const doc = root.document;
@@ -13,6 +13,16 @@
 	const CHARACTER_CLASSES = [/[A-Z]/, /[a-z]/, /[0-9]/, /[^A-Za-z0-9]/];
 	const REQUIRED_CLASSES = 3;
 	const COPIED_ICON_MS = 1500;
+	const SPECIAL = /[!@#$%^&*()\-_=+[\]{};:'",.<>/?|`~]/;
+	const ICONS = { valid: "check_circle", invalid: "cancel", idle: "radio_button_unchecked" };
+	const STATE_TEXT = { valid: "met", invalid: "not met", idle: "" };
+	const DEFAULT_SUMMARY = "Password requirements";
+	const TOP_RULES = ["length", "strength", "common"];
+	// Mirrors _COMMON_PASSWORDS in app/auth/passwords.py (a test keeps both lists equal).
+	const COMMON = new Set([
+		"password", "password123", "password1", "qwerty", "qwerty123", "admin", "admin123", "letmein", "welcome", "welcome123",
+		"12345678", "123456789", "1234567890", "abc123", "password!", "password1!", "changeme", "trustno1", "iloveyou",
+	]);
 	const copyTimers = new WeakMap();
 	function randomPassword() {
 		// Values above the last full multiple of the alphabet are rejected to avoid modulo bias.
@@ -101,9 +111,71 @@
 		);
 	}
 
+	// Mirrors the length, character-class and common-password rules of check_password_policy in app/auth/passwords.py.
+	// The account-name and hidden-character rules need the server, which stays authoritative.
+	function evaluate(value, minLength, maxLength) {
+		const length = Array.from(value).length;
+		const checks = {
+			length: length >= minLength && length <= maxLength,
+			upper: /[A-Z]/.test(value),
+			lower: /[a-z]/.test(value),
+			digit: /[0-9]/.test(value),
+			special: SPECIAL.test(value),
+		};
+		checks.strength = [checks.upper, checks.lower, checks.digit, checks.special].filter(Boolean).length >= REQUIRED_CLASSES;
+		checks.common = !COMMON.has(value.toLowerCase());
+		return checks;
+	}
+	function paintRequirements(field) {
+		const panel = field.querySelector("[data-password-requirements]");
+		const input = field.querySelector("input");
+		if (!panel || !input) {
+			return;
+		}
+		const checks = evaluate(input.value, Number(panel.dataset.minLength), Number(panel.dataset.maxLength));
+		const empty = input.value === "";
+		const states = {};
+		for (const item of panel.querySelectorAll(".pw-req")) {
+			const key = item.dataset.req;
+			// A character class that the 3-of-4 rule does not need is not a failure.
+			const state = empty ? "idle" : checks[key] ? "valid" : TOP_RULES.includes(key) || !checks.strength ? "invalid" : "idle";
+			states[key] = state;
+			item.dataset.state = state;
+			item.querySelector(".material-icons").textContent = ICONS[state];
+			item.querySelector("[data-req-state]").textContent = STATE_TEXT[state];
+		}
+		const met = TOP_RULES.filter((key) => states[key] === "valid").length;
+		const summary = empty ? DEFAULT_SUMMARY : met === TOP_RULES.length ? "All requirements met" : `${met} of ${TOP_RULES.length} requirements met`;
+		panel.querySelector("[data-req-summary]").textContent = summary;
+		panel.querySelector("[data-req-summary-icon]").textContent = empty ? "info" : met === TOP_RULES.length ? "check_circle" : "cancel";
+		panel.dataset.state = empty ? "idle" : met === TOP_RULES.length ? "valid" : "invalid";
+	}
+	function setCopyVisible(field, visible) {
+		const copy = field.querySelector("[data-password-copy]");
+		const input = field.querySelector("input");
+		if (!copy || !input) {
+			return;
+		}
+		if (visible) {
+			input.dataset.passwordGenerated = "true";
+			copy.hidden = false;
+			return;
+		}
+		delete input.dataset.passwordGenerated;
+		if (!copy.hidden) {
+			const hadFocus = doc.activeElement === copy;
+			copy.hidden = true;
+			if (hadFocus) {
+				field.querySelector("[data-password-generate]")?.focus();
+			}
+		}
+	}
 	function enhance() {
-		for (const button of doc.querySelectorAll("[data-password-copy][hidden], [data-password-generate][hidden], [data-password-toggle][hidden]")) {
-			button.hidden = false;
+		for (const element of doc.querySelectorAll(".pw-actions[hidden], [data-password-toggle][hidden]")) {
+			element.hidden = false;
+		}
+		for (const field of doc.querySelectorAll('[data-password-field="new"]')) {
+			paintRequirements(field);
 		}
 	}
 
@@ -114,6 +186,7 @@
 			input.value = generatePassword();
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 			input.dispatchEvent(new Event("change", { bubbles: true }));
+			setCopyVisible(generate.closest(".ui-field"), true);
 			// A confirmation field next to it gets the same value, so the pair matches.
 			const confirm = generate.dataset.passwordConfirm && doc.getElementById(generate.dataset.passwordConfirm);
 			if (confirm) {
@@ -133,13 +206,35 @@
 			setRevealed(toggle, toggle.getAttribute("aria-pressed") !== "true");
 		}
 	});
+	doc.addEventListener("input", (event) => {
+		const field = event.target.closest?.('[data-password-field="new"]');
+		if (!field) {
+			return;
+		}
+		paintRequirements(field);
+		// The generator's own synthetic input is not trusted and keeps Copy; real typing drops it.
+		if (event.isTrusted) {
+			setCopyVisible(field, false);
+			// The reset restores the values after this event.
+			root.setTimeout(() => paintRequirements(field));
+		}
+	});
 	// Mask again before the request, so password managers see a password field.
 	doc.addEventListener("submit", (event) => mask(event.target, false), true);
-	doc.addEventListener("reset", (event) => mask(event.target, false));
+	doc.addEventListener("reset", (event) => {
+		mask(event.target, false);
+		for (const field of event.target.querySelectorAll('[data-password-field="new"]')) {
+			setCopyVisible(field, false);
+		}
+	});
 	// A revealed value is a text field that the dialog's secret clearing does not reach.
 	doc.addEventListener("close", (event) => {
 		if (event.target.tagName === "DIALOG") {
 			mask(event.target, true);
+			for (const field of event.target.querySelectorAll('[data-password-field="new"]')) {
+				setCopyVisible(field, false);
+				paintRequirements(field);
+			}
 		}
 	}, true);
 	doc.addEventListener("htmx:load", enhance);

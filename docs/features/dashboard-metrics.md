@@ -31,7 +31,7 @@ a green state. A state is never shown by colour alone.
 | Card | Shows | Needs |
 | --- | --- | --- |
 | System status | Operating state, services, last successful check | Service probes; *Unknown* until they succeed |
-| Mail flow | Messages in the queue (missing traffic or spam statistics are shown on the Mail traffic panel and the Anti-Spam statistics tab, not on the card) | A readable queue socket, see [Mail queue monitoring](mail-queue.md#availability), and a readable `mail.log`, see [Mail log access](#mail-log-access) |
+| Mail flow | Messages in the queue (missing traffic or spam statistics are shown on the Mail traffic panel and the Anti-Spam statistics tab, not on the card) | A readable queue socket, see [Mail queue monitoring](mail-queue.md#availability), and traffic from `mail.log`, which is not supported for DMS 17, see [Mail log access](#mail-log-access) |
 | Open issues | Pending changes, differences from the saved configuration, failed checks, near-limit mailboxes, deferred mail | none |
 | Mailboxes | Number of mailboxes and domains, aggregated quota warnings | Mailbox management on the real adapter |
 
@@ -50,7 +50,7 @@ Missing data appears in a short guidance list below the cards, with a link to th
 | Tile | Shows | Needs |
 | --- | --- | --- |
 | Spam rate | Share of spam among scanned messages, last 24 hours | Rspamd statistics, see [Rspamd access](#rspamd-access) |
-| Mail traffic – last 24 hours | Inbound and outbound mail over time, with range buttons | Readable `mail.log` |
+| Mail traffic – last 24 hours | Inbound and outbound mail over time, with range buttons; for DMS 17 the tile shows *Not supported* with the reason in [Mail log access](#mail-log-access) | Readable `mail.log`, not available for DMS 17 |
 | Quota usage per mailbox | Dovecot quota per mailbox | Quota master account, see [First start](../first-start.md#quota-master-account) |
 
 Quota details also form the *Quota monitoring* section of the *Mailboxes* page. The quota tile and the Mailboxes card
@@ -86,14 +86,10 @@ aggregates for 366 days. The settings `metrics.retention.raw_days` (30 to 366) a
 ## Operator notes
 
 ### Mail log access
-
-Mail traffic is counted from new `mail.log` lines of DMS: connections (`client=`) as inbound and authenticated
-submissions (`sasl_username=`) as outbound. It counts what the log shows, not deliveries. The first read only sets a
-baseline, so there is no data before the first measurement. Log rotation is detected and the unread rest of the
-rotated file is counted when it is readable.
-
-The manager mounts the log directory read-only (`mailserver/logs`). It must be readable for the manager user. After a
-DMS restart `mail.log` can be readable by `root` only, which leaves a gap in the chart.
+Log access is not supported for DMS 17. After a restart and after a rotation `mail.log` is `root:root 0640`, and the
+manager gets neither a DMS modification nor the root group. The Mail traffic tile and the *Logs* page therefore show
+*Not supported* with this reason, never *Unknown* and never an empty list. Mail traffic is not counted, and the Mail
+flow card names the missing traffic statistics.
 
 ### Rspamd access
 

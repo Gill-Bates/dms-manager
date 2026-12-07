@@ -335,6 +335,152 @@
   z-index: var(--z-raised);
 }
 
+/* Password field (DMS-FORM-004): Show/Hide sits inside the input, the actions and requirements follow below. */
+.pw-input {
+  position: relative;
+}
+
+.pw-control {
+  padding-inline-end: calc(var(--control-height) + var(--space-1));
+}
+
+.pw-control.ui-input-compact {
+  padding-inline-end: calc(var(--control-height-compact) + var(--space-1));
+}
+
+.pw-control.ui-input-large {
+  padding-inline-end: calc(var(--control-height-large) + var(--space-1));
+}
+
+.pw-visibility {
+  position: absolute;
+  inset-block: 1px;
+  inset-inline-end: 1px;
+  display: inline-flex;
+  inline-size: var(--control-height);
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.ui-input-compact + .pw-visibility {
+  inline-size: var(--control-height-compact);
+}
+
+.ui-input-large + .pw-visibility {
+  inline-size: var(--control-height-large);
+}
+
+@media (pointer: coarse) {
+  .pw-control.ui-input-compact {
+    padding-inline-end: calc(var(--target-min) + var(--space-1));
+  }
+
+  .ui-input-compact + .pw-visibility {
+    inline-size: var(--target-min);
+  }
+}
+
+.pw-visibility[hidden] {
+  display: none;
+}
+
+.pw-visibility .material-icons {
+  font-size: var(--font-size-section-title);
+}
+
+@media (hover: hover) {
+  .pw-visibility:hover {
+    background: var(--color-surface-muted);
+    color: var(--color-text);
+  }
+}
+
+.pw-visibility:active {
+  background: var(--color-surface-pressed);
+}
+
+@media (forced-colors: active) {
+  .pw-visibility {
+    border-color: ButtonText;
+    color: ButtonText;
+  }
+}
+
+.pw-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.pw-actions[hidden] {
+  display: none;
+}
+
+.pw-requirements {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-size-meta);
+}
+
+.pw-requirements .pw-requirements {
+  margin-block-start: var(--space-1);
+  padding-inline-start: var(--space-5);
+}
+
+.pw-req {
+  color: var(--color-text-muted);
+}
+
+.pw-req > .material-icons {
+  margin-inline-end: var(--space-2);
+  vertical-align: middle;
+  font-size: var(--font-size-body);
+}
+
+.pw-req[data-state="valid"],
+.pw-req[data-state="valid"] > .material-icons {
+  color: var(--color-success-fg);
+}
+
+.pw-req[data-state="invalid"],
+.pw-req[data-state="invalid"] > .material-icons {
+  color: var(--color-danger-fg);
+}
+
+.pw-details summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-meta);
+  cursor: pointer;
+}
+
+.pw-details[data-state="valid"] > summary > span {
+  color: var(--color-success-fg);
+}
+
+.pw-details[data-state="invalid"] > summary > span {
+  color: var(--color-danger-fg);
+}
+
+.pw-details > summary > [data-req-summary-icon] {
+  font-size: var(--font-size-body);
+}
+
+.pw-details > .pw-requirements {
+  margin-block-start: var(--space-2);
+}
+
 .ui-check {
   display: flex;
   flex-wrap: wrap;
