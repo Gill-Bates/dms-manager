@@ -725,11 +725,13 @@
   align-items: center;
   min-block-size: 1.5rem;
 }
+
 @media (pointer: coarse) {
   .ui-table td > a:not([class]) {
     min-block-size: var(--target-min);
   }
 }
+
 .ui-table th {
   background: var(--color-surface-muted);
   line-height: var(--line-height-tight);

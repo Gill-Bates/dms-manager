@@ -215,7 +215,7 @@ def awaiting(change_set_id: int, services: ServicesDep, actor: ActorDep) -> Awai
 
 @router.post(
     "/change-sets/{change_set_id}/external-apply/verify",
-    dependencies=[Depends(mark_simulated)],
+    dependencies=[Depends(mark_simulated), Depends(rate_limit(RATE_LIMIT_HEAVY))],
     summary="Verify an exported change against the running state",
 )
 def verify_external(

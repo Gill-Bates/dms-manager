@@ -21,6 +21,12 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_BYTES = 512
+# Never suggested: the IANA Special-Use Domain Names registry (RFC 6761 and successors), names ICANN keeps out of
+# the root (internal, corp, home), and common private suffixes.
+_SPECIAL_USE = {"test", "localhost", "invalid", "example", "local", "onion", "home.arpa", "alt"}
+_NOT_DELEGATED = {"internal", "corp", "home"}
+_PRIVATE = {"lan", "intern", "localdomain"}
+_NON_PUBLIC_SUFFIXES = frozenset(_SPECIAL_USE | _NOT_DELEGATED | _PRIVATE)
 
 
 class _NotUsableError(ValueError):
@@ -38,13 +44,23 @@ def suggested_hostname(environ: Mapping[str, str] | None = None) -> str | None:
     try:
         raw = _read(path)
         name = raw.split(b"\n", 1)[0].decode("ascii").strip().lower()
+        # An absolute name ("mail.example.de.") is the same host; the wizard expects it without the root dot.
+        name = name.removesuffix(".")
     except OSError, UnicodeDecodeError, ValueError:
         _LOGGER.debug("No host name suggestion: the host name file is not usable")
         return None
     if check_dns_name(name, "hostname") is not None:
         _LOGGER.debug("No host name suggestion: the host name is not a usable FQDN")
         return None
+    if _has_non_public_suffix(name):
+        _LOGGER.debug("No host name suggestion: the host name has a local or special-use suffix")
+        return None
     return name
+
+
+def _has_non_public_suffix(name: str) -> bool:
+    labels = name.split(".")
+    return labels[-1] in _NON_PUBLIC_SUFFIXES or ".".join(labels[-2:]) in _NON_PUBLIC_SUFFIXES
 
 
 def _read(path: str) -> bytes:

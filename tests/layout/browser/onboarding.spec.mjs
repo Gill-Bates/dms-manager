@@ -87,11 +87,10 @@ function expectNotStored(secret) {
 }
 
 /** Restarts the application on the same data directory and returns to the setup page, signing in again if the session ended. */
-async function restartAndResumeSetup(page, allow) {
+async function restartAndResumeSetup(page) {
 	// Leave the page first: its live-update reconnect would fetch against the stopped server, which WebKit reports as a page error.
-	// Chromium reports the event stream's abort before the about:blank commit, so no main-frame request explains it; this exit is deliberate.
-	allow.requestFailure(`${ORIGIN}/ui/events`);
-	await page.goto("about:blank");
+	// Not about:blank: Chromium reports the stream's abort before that commit and no request precedes it, so the abort looks unexplained.
+	await page.goto(`${ORIGIN}/health`);
 	await stopServer();
 	flow.server = startServer(serverEnv());
 	await waitUntilServing();
@@ -581,10 +580,10 @@ test.describe("cancel and resume", () => {
 		await expectStep(page, "identity");
 		await expect(page.locator("#identity-hostname")).toHaveValue("");
 	});
-	test("resumes after the application restarted on the same data directory", async ({ page, allow }) => {
+	test("resumes after the application restarted on the same data directory", async ({ page }) => {
 		await signInAsNewAdministrator(page);
 		await passIdentityAndTls(page);
-		await restartAndResumeSetup(page, allow);
+		await restartAndResumeSetup(page);
 		await expectStep(page, "profile");
 		await expect(wizard(page)).toContainText(IDENTITY.hostname);
 	});
@@ -595,7 +594,7 @@ test.describe("interrupted first start", () => {
 	const PROMPT = "The mail server is ready for its final authentication check. Enter the postmaster password once to continue.";
 
 	/** A manager restart in the middle of the check: the plaintext postmaster password is gone, the data stays. */
-	async function restartAfterActivation(page, allow) {
+	async function restartAfterActivation(page) {
 		await restartWithWindow(LONG_WINDOW);
 		await reachSummary(page);
 		scriptServer("unreachable", IDENTITY.postmaster_password);
@@ -606,7 +605,7 @@ test.describe("interrupted first start", () => {
 		await expect(item(page, "mail_server_reachable")).toContainText("Starting Mail Server! Please wait ...", POLL);
 		await reloadsSettled(reloads);
 		expectNotStored(IDENTITY.postmaster_password);
-		await restartAndResumeSetup(page, allow);
+		await restartAndResumeSetup(page);
 		await expect(panel(page)).toBeVisible();
 		return reloads;
 	}
@@ -645,8 +644,8 @@ test.describe("interrupted first start", () => {
 		return response;
 	}
 
-	test("asks for the postmaster password only once the server is ready, rejects a wrong one and verifies only on a successful login", async ({ page, allow }) => {
-		await restartAfterActivation(page, allow);
+	test("asks for the postmaster password only once the server is ready, rejects a wrong one and verifies only on a successful login", async ({ page }) => {
+		await restartAfterActivation(page);
 		// The mail server is still down after the manager restart: no prompt, no error, the checks keep running.
 		const polls = countPolls(page);
 		for (let reload = 0; reload < 2; reload += 1) await resyncAfterReconnect(page, polls);
@@ -685,8 +684,8 @@ test.describe("interrupted first start", () => {
 		expectNotStored(IDENTITY.postmaster_password);
 	});
 
-	test("retries a step answer that contradicts the progress until the password prompt appears", async ({ page, allow }) => {
-		await restartAfterActivation(page, allow);
+	test("retries a step answer that contradicts the progress until the password prompt appears", async ({ page }) => {
+		await restartAfterActivation(page);
 		let mismatches = 0;
 		await page.route("**/ui/setup/step", async (route) => {
 			const response = await route.fetch();
@@ -705,8 +704,8 @@ test.describe("interrupted first start", () => {
 		expect(mismatches).toBeGreaterThan(1);
 		await reloadsSettled(reloads);
 	});
-	test("shows a failing probe and an unreachable mail server as their own states and never as verified", async ({ page, allow }) => {
-		const reloads = await restartAfterActivation(page, allow);
+	test("shows a failing probe and an unreachable mail server as their own states and never as verified", async ({ page }) => {
+		const reloads = await restartAfterActivation(page);
 		scriptServer("healthy", IDENTITY.postmaster_password);
 		await expect(loginPrompt(page)).toBeVisible(POLL);
 		await withProgressHeld(page, async () => {
@@ -730,8 +729,8 @@ test.describe("interrupted first start", () => {
 		await expect(page.locator("main")).not.toContainText("The mail server is verified");
 		await reloadsSettled(reloads);
 	});
-	test("two tabs follow one activation and a login check in one tab updates the other without a reload", async ({ page, context, allow }) => {
-		await restartAfterActivation(page, allow);
+	test("two tabs follow one activation and a login check in one tab updates the other without a reload", async ({ page, context }) => {
+		await restartAfterActivation(page);
 		const second = await context.newPage();
 		await second.goto("/ui/setup");
 		await expect(panel(second)).toBeVisible();

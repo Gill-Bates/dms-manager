@@ -504,7 +504,9 @@ test("removing a domain asks for its name and stages it with its mailboxes and a
 	await page.locator("tr", { hasText: "example.org" }).locator('button[data-dialog-open^="remove-domain-dialog-"]').click();
 	const dialog = page.locator("dialog[open]");
 	await expect(dialog).toContainText("will be staged for removal together with");
-	await expect(dialog).toContainText("cannot be undone after apply");
+	// Requirement 17.8 is not proven against the real DMS: the dialog must not claim that mail data is deleted.
+	await expect(dialog).toContainText("The review shows whether apply deletes or retains mailbox data");
+	await expect(dialog).not.toContainText("cannot be undone");
 	await dialog.getByLabel("Enter the domain name to confirm").fill("example.org");
 	await dialog.getByRole("button", { name: "Stage removal" }).click();
 	await expect(page.locator("[data-toast-status] .ui-notification-success")).toContainText(/Removal of example\.org staged: \d+ mailbox/);

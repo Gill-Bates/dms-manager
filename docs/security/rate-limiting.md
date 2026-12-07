@@ -25,7 +25,7 @@ its group and in its route budget. The budget is not configurable.
 | --- | --- |
 | 3 per minute | `POST /api/v1/backups/restore`, `POST /ui/system/backup/restore`, `POST /api/v1/import/dms-objects`, `POST /api/v1/import/management-data` |
 | 5 per minute | `POST /ui/domains/dkim-generate`, `POST /ui/setup/activation/postmaster-login` |
-| 10 per minute | `POST /api/v1/backups`, `POST /ui/system/backup`, `GET /api/v1/export`, `POST /api/v1/diagnostics/dns` and `/tls`, `POST /api/v1/compatibility/detect`, `POST /api/v1/change-sets/{id}/apply` and `/rebase`, `POST /api/v1/drift/adopt`, `/keep` and `/restore`, `POST /ui/domains/dns-refresh`, `/dkim-recheck`, `/spf-recheck` and `/spf-build`, `POST /ui/changes/{id}/confirm`, `/rebase`, `/reverify` and `/verify-external`, `POST /ui/changes/deviations/adopt`, `/keep` and `/restore` |
+| 10 per minute | `POST /api/v1/backups`, `POST /ui/system/backup`, `GET /api/v1/export`, `POST /api/v1/diagnostics/dns` and `/tls`, `POST /api/v1/compatibility/detect`, `POST /api/v1/change-sets/{id}/apply`, `/rebase` and `/external-apply/verify`, `POST /api/v1/drift/adopt`, `/keep` and `/restore`, `POST /ui/domains/dns-refresh`, `/dkim-recheck`, `/spf-recheck` and `/spf-build`, `POST /ui/changes/{id}/confirm`, `/rebase`, `/reverify` and `/verify-external`, `POST /ui/changes/deviations/adopt`, `/keep` and `/restore` |
 | 60 per minute | `POST /ui/ip-enrichment` |
 
 The postmaster sign-in of the setup wizard has a small budget because each call is an IMAP login against DMS.
