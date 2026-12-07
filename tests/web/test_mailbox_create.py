@@ -21,7 +21,7 @@ from app.services.staging import StagingError
 from app.web.text import ERROR_TEXT
 from app.web.views import mailboxes
 from tests.api.support import ApiWorld, build_world
-from tests.web.test_views import CREDENTIAL, Browser
+from tests.web.test_views import CREDENTIAL, NOT_CONNECTED_CASES, Browser, _without_connection
 
 
 @pytest.fixture
@@ -158,3 +158,31 @@ def test_a_view_context_cannot_replace_the_server_chosen_body_template(
     response = Browser(world).get("/ui/mailboxes")
     assert response.status_code == HTTPStatus.OK
     assert "Mailboxes" in response.text
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_create_page_shows_the_shared_notice_and_no_form_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = Browser(world).get("/ui/mailboxes/new").text
+    notice = page[page.index('id="mailbox-connection-notice"') :].split("</div>")[0]
+    assert f'aria-label="{title}"' in notice
+    assert f"<span>{badge}</span>" in notice
+    assert reason in notice
+    assert 'id="mailbox-create"' not in page
+    for word in ("Domain list", "No managed domain", "Not supported", "Not ready to save"):
+        assert word not in page
+    assert 'href="/ui/mailboxes"' in page
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_creating_a_mailbox_is_refused_before_any_input_check_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    _without_connection(world, monkeypatch, case)
+    answer = _create(Browser(world), local_part="carl@invalid")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert toast["text"] == ERROR_TEXT["dms_not_connected"]
+    assert _staged_items(world) == []

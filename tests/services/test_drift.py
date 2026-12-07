@@ -865,6 +865,19 @@ def test_the_loop_checks_on_the_interval_and_after_a_detected_restart_without_ch
     assert len(initialized.snapshots()) == 1
 
 
+def test_the_first_round_is_pending_until_one_round_has_finished(initialized: World) -> None:
+    service = scheduled(initialized)
+    assert service.first_round_pending
+
+    async def scenario() -> None:
+        stop = asyncio.Event()
+        stop.set()
+        await asyncio.wait_for(service.run(stop, lambda: False), timeout=10)
+
+    asyncio.run(scenario())
+    assert not service.first_round_pending
+
+
 def test_a_failing_round_is_logged_and_the_loop_continues(initialized: World, caplog: pytest.LogCaptureFixture) -> None:
     service = scheduled(initialized)
     calls: list[int] = []

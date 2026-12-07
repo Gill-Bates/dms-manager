@@ -204,6 +204,18 @@ class ChangeSetView(BaseModel):
     journal_id: str | None
     content_digest: str
     items: list[ChangeItemView]
+    # Derived from the connection signal on every read; never stored.
+    blocked: bool = False
+
+
+class RecheckResult(BaseModel):
+    """The outcome of Check again: the change set after re-validation; nothing was applied."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    change_set: ChangeSetView
+    valid: bool
+    applied: bool = False
 
 
 class DiffEntry(BaseModel):
@@ -286,6 +298,13 @@ def content_digest(base_revision: int | None, items: Iterable[Record]) -> str:
     """Digest of the Change_Set content; an Apply confirmation is bound to it (Requirement 43.21)."""
     material = [base_revision, sorted((item["logical_key"], item["kind"], item["new_value"]) for item in items)]
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _is_blocked(status: str, items: Iterable[Record], connection: DmsConnection | None) -> bool:
+    """An open set with a DMS-backed change waits while the DMS is not connected; manager-owned keys never wait."""
+    if connection is None or connection.connected or status not in EDITABLE_STATUSES | {STATUS_CONFLICTED}:
+        return False
+    return any(item["logical_key"] not in MANAGER_INTERNAL_KEYS for item in items)
 
 
 class StagingService:
@@ -613,6 +632,23 @@ class StagingService:
 
         return self._act(actor, _Action("changeset.discard", PERMISSION_STAGE, change_set_id), work)
 
+    def recheck_change_set(self, actor: Actor, change_set_id: int) -> RecheckResult:
+        """Check again: re-validate an open set against the real state; it never applies and needs a connected DMS."""
+
+        def work() -> RecheckResult:
+            change_set = self._editable(change_set_id)
+            if self._connection is not None:
+                signal = self._connection()
+                if not signal.connected:
+                    raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
+            if any(self._is_mail_object(item["logical_key"]) for item in self._items(change_set_id)):
+                self._read_inventory()
+            self._after_edit(change_set)
+            view = self._view(change_set_id)
+            return RecheckResult(change_set=view, valid=view.validation_status == VALIDATION_VALID)
+
+        return self._act(actor, _Action("changeset.recheck", PERMISSION_STAGE, change_set_id), work)
+
     def rebase_change_set(self, actor: Actor, change_set_id: int) -> ChangeSetView:
         """Move a Change_Set to the latest Desired_State revision; a confirmation is void afterwards (43.2)."""
 
@@ -620,6 +656,7 @@ class StagingService:
             change_set = self._load(change_set_id)
             if change_set["status"] not in EDITABLE_STATUSES | {STATUS_CONFLICTED}:
                 raise StagingError("status_conflict", "the change set cannot be adjusted in this status")
+            self._refuse_if_blocked(change_set)
             self._change_sets.set_base_revision(change_set_id, self._latest_revision())
             # The old values are re-read, so the next Apply compares against the state the user has now seen.
             for item in self._items(change_set_id):
@@ -656,6 +693,25 @@ class StagingService:
 
         return self._act(actor, _Action("changeset.transition", PERMISSION_APPLY, change_set_id, new_status), work)
 
+    def require_not_blocked(self, change_set_id: int) -> None:
+        """Refuse prepare and apply of a change set that waits for the mail server; a no-op without a signal."""
+        self._refuse_if_blocked(self._load(change_set_id))
+
+    def require_connected(self) -> None:
+        """Refuse an action that reads the mail server by nature while it is not connected; a no-op without a signal."""
+        if self._connection is None:
+            return
+        signal = self._connection()
+        if not signal.connected:
+            raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
+
+    def _refuse_if_blocked(self, record: Record) -> None:
+        if self._connection is None:
+            return
+        signal = self._connection()
+        if _is_blocked(record["status"], self._items(int(record["id"])), signal):
+            raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
+
     def get_change_set(self, actor: Actor, change_set_id: int) -> ChangeSetView:
         self._permissions.require(actor, PERMISSION_VIEW)
         return self._view(change_set_id)
@@ -667,7 +723,8 @@ class StagingService:
         self._permissions.require(actor, PERMISSION_VIEW)
         records = self._change_sets.list_filtered(statuses, newest=newest)
         items = self._change_sets.items_of(int(record["id"]) for record in records)
-        return [self._view_of(record, items[int(record["id"])]) for record in records]
+        connection = None if self._connection is None else self._connection()
+        return [self._view_of(record, items[int(record["id"])], connection) for record in records]
 
     def diff(self, actor: Actor, change_set_id: int) -> list[DiffEntry]:
         """The complete Configuration_Diff; a password shows only the fact of the change (Requirement 27.3)."""
@@ -1125,10 +1182,15 @@ class StagingService:
     def _view(self, change_set_id: int) -> ChangeSetView:
         return self._view_of(self._load(change_set_id))
 
-    def _view_of(self, record: Record, items: list[Record] | None = None) -> ChangeSetView:
+    def _view_of(
+        self, record: Record, items: list[Record] | None = None, connection: DmsConnection | None = None
+    ) -> ChangeSetView:
         change_set_id = int(record["id"])
         items = self._items(change_set_id) if items is None else items
+        if connection is None and self._connection is not None:
+            connection = self._connection()
         return ChangeSetView(
+            blocked=_is_blocked(record["status"], items, connection),
             id=change_set_id,
             creator=record["creator"],
             created_at=record["created_at"],

@@ -6,6 +6,9 @@ optional tiles that are hidden by default. Use *Edit dashboard* to move and resi
 hero cards are widgets too: you hide and show them like the optional tiles. Hero cards cannot be moved, and tiles
 cannot be moved or resized without a pointer. The dashboard has no separate status header and no production banner.
 
+## When the mail server is not connected
+While the mail server is not connected, the dashboard shows one notice below the page heading and no cards or tiles. Title, badge, reason and next step are those of the [connection state](../troubleshooting.md#the-mail-server-is-not-connected). While the notice shows *Analyzing*, the page asks again every five seconds and shows the dashboard once the state is confirmed.
+If the mail server is connected but a read fails, the dashboard shows *Unknown* with the reason of that read, not the notice.
 ## System status
 
 The *System status* card carries the operating state of the mail server as one word with an icon. Its link leads to
@@ -40,7 +43,7 @@ a green state. A state is never shown by colour alone.
 
 The System status card shows the time of the latest drift check that read the complete DMS state (the check behind the [differences on the *Changes* page](changes-and-drift.md#differences-from-the-saved-configuration)). It is the only time on the dashboard that stands for a successful check.
 
-- *Never verified* appears while no complete check exists.
+- *Unknown (never verified)* appears while no complete check exists.
 - A later failed or incomplete check does not change the time. The mail server line shows the current state, for example *Degraded* or *Failed*.
 - With the simulated adapter the line shows *Not applicable*, because no real DMS is checked.
 
@@ -53,7 +56,10 @@ Missing data appears in a short guidance list below the cards, with a link to th
 | Spam rate | Share of spam among scanned messages, last 24 hours | Rspamd statistics, see [Rspamd access](#rspamd-access) |
 | Mail traffic – last 24 hours | Inbound and outbound mail over time, with range buttons; for DMS 17 the tile shows *Not supported* with the reason in [Mail log access](#mail-log-access) | Readable `mail.log`, not available for DMS 17 |
 | Quota usage per mailbox | Dovecot quota per mailbox | Quota master account, see [First start](../first-start.md#quota-master-account) |
+| Services | *All services healthy* with a check icon, or only the services that need attention | Service probes, see [Services tile](#services-tile) |
 
+### Services tile
+The tile reads the same service check as *System → Services*. When every checked service is *Active*, it shows one line, *All services healthy*, and a caption such as *12 checked · 3 not observable*. As soon as a service is *Inactive*, or *Unknown* because its check gave no answer or is outdated, the tile lists only those services with their state and reason, core services first, then Rspamd, then the rest. Each entry links to the row of that service in *System → Services*. Services that are disabled or not observable are not errors and are counted in the caption only. When no service has a check, the tile shows *Unknown* instead of *All services healthy*. While the first check runs the tile shows *Analyzing*. A long list scrolls inside the tile.
 Quota details also form the *Quota monitoring* section of the *Mailboxes* page. The quota tile and the Mailboxes card
 link there. In the quota table, *Used*, *Limit* and *Share* show *Analyzing* while the row is read and *n/a* once it is settled
 without a number. A mailbox without a quota limit shows the *Disabled* status with the reason, never *Unknown*.

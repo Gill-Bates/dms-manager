@@ -31,8 +31,8 @@ from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations,
 from app.services.dms_views import DmsUnavailableError
 from app.services.dns_status import DnsStatusCache
 from app.services.mail_objects import InventoryUnavailableError
-from app.services.readiness import ReadinessFacts, connection
 from app.services.read_state import REASON_REFRESH_EXHAUSTED
+from app.services.readiness import ReadinessFacts, connection
 from app.services.staging import StagingError
 from app.web.text import ERROR_TEXT, version_lock_text
 from app.web.views import domains
@@ -280,7 +280,9 @@ def test_the_alias_and_mailbox_lists_explain_the_version_lock(
     monkeypatch.setattr(world.services.views, view, _locked("unreachable"))
     page = Browser(world).get(path).text
     assert "starting or not reachable" in page
-    assert "Unavailable" in page
+    assert "Unknown" in page
+    assert "Unavailable" not in page
+    assert "connection-notice" not in page
 
 
 STAGED_NOTICE = (
@@ -1663,6 +1665,13 @@ _TAB_PATHS = {
     "spf": "/ui/domains/spf-state?domain=example.org",
     "dmarc": "/ui/domains/dmarc-state?domain=example.org",
 }
+
+
+def _open_button(page: str) -> str:
+    start = page.rindex("<button", 0, page.index('id="domain-add-open"'))
+    return page[start : page.index(">", start)]
+
+
 _MIXED_WORDS = ("Not supported", "Unreadable", "No managed domain yet", "Domain list", "Not ready to save")
 
 
@@ -1674,7 +1683,7 @@ def test_the_domains_page_shows_the_shared_notice_in_every_tab_when_the_dms_is_n
     reason, title, badge = _without_connection(world, monkeypatch, case)
     page = Browser(world).get("/ui/domains").text
     for notice_id in ("domains", "dkim", "spf", "dmarc"):
-        notice = page[page.index(f'id="{notice_id}-connection-notice"') :].split("</section>")[0]
+        notice = page[page.index(f'id="{notice_id}-connection-notice"') :].split("</div>")[0]
         assert f'aria-label="{title}"' in notice
         assert f"<span>{badge}</span>" in notice
         assert html.escape(reason, quote=False) in notice
@@ -1688,8 +1697,9 @@ def test_the_domains_notice_offers_the_setup_link_while_the_setup_is_offered(mon
     world = build_world(mailboxes={"postmaster@example.org": None})
     signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
     monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
-    notice = Browser(world).get("/ui/domains").text.split('id="domains-connection-notice"', 1)[1]
-    assert 'href="/ui/setup"' in notice.split("</section>")[0] + notice.split("</section>")[1][:200]
+    notice = Browser(world).get("/ui/domains").text.split('id="domains-connection-notice"', 1)[1].split("</div>")[0]
+    assert 'href="/ui/setup"' in notice
+    assert "/ui/system/services" not in notice
 
 
 @pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
@@ -1700,11 +1710,10 @@ def test_create_domain_is_disabled_with_the_reason_and_the_server_refuses_a_post
     reason, _title, _badge = _without_connection(world, monkeypatch, case)
     browser = Browser(world)
     page = browser.get("/ui/domains").text
-    button = page[page.index('id="domain-add-open"') :].split(">", 1)[0]
+    button = _open_button(page)
     assert "disabled" in button
     assert 'aria-describedby="domains-connection-notice"' in button
-    assert 'aria-label="Create domain"' in button or ">Create domain<" in page
-    assert 'id="domain-add-dialog"' not in page
+    assert "Create domain</button>" in page
     answer = browser.post("/ui/domains/add", domain="new.example", password=CREDENTIAL)
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
@@ -1754,7 +1763,7 @@ def test_the_polled_tab_panels_show_the_notice_without_a_connection(
 def test_a_connected_dms_shows_the_domains_page_without_a_notice_and_with_the_create_button_enabled() -> None:
     page = Browser(build_world(mailboxes={"postmaster@example.org": None})).get("/ui/domains").text
     assert "connection-notice" not in page
-    button = page[page.index('id="domain-add-open"') :].split(">", 1)[0]
+    button = _open_button(page)
     assert "disabled" not in button
     assert "aria-describedby" not in button
     assert "example.org" in page
@@ -1769,3 +1778,91 @@ def test_a_read_only_user_sees_the_notice_and_no_write_control_without_a_connect
     assert 'id="domains-connection-notice"' in page
     assert "domain-add-open" not in page
     assert "dkim-connection-notice" not in page
+
+
+def _alias_button(page: str) -> str:
+    start = page.rindex("<button", 0, page.index("Create alias</button>"))
+    return page[start : page.index(">", start)]
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_aliases_page_shows_the_shared_notice_and_disables_create_when_the_dms_is_not_connected(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    world = build_world(mailboxes={"anna@example.org": None})
+    world.adapter.state.aliases[("address", "info@example.org")] = ["anna@example.org"]
+    world.services.drift.refresh_snapshot()
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = Browser(world).get("/ui/aliases").text
+    notice = page[page.index('id="aliases-connection-notice"') :].split("</div>")[0]
+    assert f'aria-label="{title}"' in notice
+    assert f"<span>{badge}</span>" in notice
+    assert html.escape(reason, quote=False) in notice
+    assert 'href="/ui/system/services"' in notice
+    button = _alias_button(page)
+    assert "disabled" in button
+    assert 'aria-describedby="aliases-connection-notice"' in button
+    assert "info@example.org" not in page
+    assert "Stage removal" not in page
+    for word in ("Not supported", "Unreadable", "Alias list", "Not ready to save"):
+        assert word not in page
+
+
+def test_the_aliases_notice_offers_the_setup_link_and_the_read_only_view_has_no_control(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = build_world(
+        mailboxes={"anna@example.org": None}, users={"operator": Role.OPERATOR, "viewer": Role.READ_ONLY}
+    )
+    signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    page = Browser(world).get("/ui/aliases").text
+    assert 'href="/ui/setup"' in page.split('id="aliases-connection-notice"', 1)[1].split("</div>")[0]
+    viewer = Browser(world, "viewer").get("/ui/aliases").text
+    assert "aliases-connection-notice" in viewer
+    assert "Create alias" not in viewer
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_alias_create_page_shows_the_notice_and_no_form_when_the_dms_is_not_connected(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    world = build_world(mailboxes={"anna@example.org": None})
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = Browser(world).get("/ui/aliases/new").text
+    notice = page[page.index('id="alias-connection-notice"') :].split("</div>")[0]
+    assert f'aria-label="{title}"' in notice
+    assert f"<span>{badge}</span>" in notice
+    assert html.escape(reason, quote=False) in notice
+    assert 'id="alias-create"' not in page
+    for word in ("Domain list", "No managed domain", "Not supported", "Not ready to save"):
+        assert word not in page
+    assert 'href="/ui/aliases"' in page
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_server_refuses_alias_posts_when_the_dms_is_not_connected(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    world = build_world(mailboxes={"anna@example.org": None})
+    _without_connection(world, monkeypatch, case)
+    browser = Browser(world)
+    for path, fields in (
+        ("/ui/aliases/set", {"kind": "address", "source": "info@example.org", "targets": "anna@example.org"}),
+        ("/ui/aliases/set", {"kind": "bogus", "source": "x", "targets": " "}),
+        ("/ui/aliases/remove", {"kind": "address", "source": "info@example.org"}),
+    ):
+        answer = browser.post(path, **fields)
+        assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+        assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == ERROR_TEXT["dms_not_connected"]
+    assert _keys(world) == []
+
+
+def test_the_aliases_page_is_unchanged_with_a_connected_dms(world: ApiWorld) -> None:
+    world.adapter.state.aliases[("address", "info@example.org")] = ["anna@example.org"]
+    world.services.drift.refresh_snapshot()
+    page = Browser(world).get("/ui/aliases").text
+    assert "info@example.org" in page
+    assert 'href="/ui/aliases/new"' in page
+    assert "connection-notice" not in page
+    assert "Stage removal" in page

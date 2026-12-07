@@ -38,6 +38,7 @@ from app.services.staging import (
     ConflictView,
     DependencyView,
     DiffEntry,
+    RecheckResult,
 )
 from app.services.start_adoption import SettingStatesView, parse_wire_value
 from app.settings.registry import SettingsRegistry, UnknownSettingError
@@ -143,6 +144,17 @@ def conflicts(change_set_id: int, services: ServicesDep, actor: ActorDep) -> lis
 def rebase(change_set_id: int, services: ServicesDep, actor: ActorDep) -> ChangeSetView:
     """Move the Change_Set to the latest Desired_State revision after the conflict was resolved."""
     return public.change_set(services.staging.registry, services.staging.rebase_change_set(actor, change_set_id))
+
+
+@router.post(
+    "/change-sets/{change_set_id}/recheck",
+    dependencies=[Depends(mark_simulated), Depends(rate_limit(RATE_LIMIT_HEAVY))],
+    summary="Check a Change_Set again",
+)
+def recheck(change_set_id: int, services: ServicesDep, actor: ActorDep) -> RecheckResult:
+    """Re-validate an open Change_Set against the real state; it never applies and needs a connected DMS."""
+    result = services.staging.recheck_change_set(actor, change_set_id)
+    return result.model_copy(update={"change_set": public.change_set(services.staging.registry, result.change_set)})
 
 
 @router.get("/settings/status", summary="Availability of every managed setting")

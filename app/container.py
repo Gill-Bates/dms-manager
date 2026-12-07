@@ -385,7 +385,12 @@ def build_services(
         layouts=DashboardLayoutService(database, audit_log),
         theme_preferences=ThemePreferenceService(database, audit_log),
         views=views,
-        dashboard=DashboardService(DashboardDependencies(database, cached, loaded, views, auth), options.sampler),
+        dashboard=DashboardService(
+            DashboardDependencies(
+                database, cached, loaded, views, auth, first_drift_round_pending=lambda: drift.first_round_pending
+            ),
+            options.sampler,
+        ),
         timeseries=TimeseriesService(database, cached, auth, options.sampler, clock=options.clock),
         sampler=sampler,
         compatibility=CompatibilityService(loaded),

@@ -129,6 +129,11 @@ reports "No changes to stage." if you changed none. A setting that is blocked, r
 shows no control. If one value is refused, the others of the same submit are still staged and the notice names the
 refused setting.
 
+Every setting on this page is a mail server start setting. While the mail server is not connected, its version is
+not confirmed or no adapter fits it, the page shows the shared notice with the reason from the readiness check and
+the next step instead of the settings, and offers no control; the server refuses a stage or reset sent anyway. A
+failed read with a confirmed version shows *Unknown* with its reason and no notice.
+
 The origin of the written value is one of these (`value_source` in the API):
 
 | Value source | Meaning |

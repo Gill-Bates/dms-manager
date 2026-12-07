@@ -3,21 +3,28 @@
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {{ ui.page_heading("System", "DMS version, service health, resources, compatibility and backups.") }}
+  {% if not connection.connected %}<div id="system-connection-notice">{{ ui.connection_notice(connection) }}</div>{% endif %}
   <div class="tile-grid">
     <section class="panel" aria-labelledby="version-title">
       <h2 id="version-title">Versions and compatibility</h2>
       {% call ui.grid(["Property", "Value"], "Versions") %}
         <tr><th scope="row">DMS Manager</th><td>{{ app_version|e }}</td></tr>
-        {% if detection %}
+        {% if detection and not connection.connected %}
+        {% for label in ["DMS version", "Compatibility", "Configuration writes"] %}<tr><th scope="row">{{ label }}</th><td>{{ ui.status_badge(connection.badge) }}</td></tr>{% endfor %}
+        {% elif detection %}
         <tr><th scope="row">DMS version</th><td>{% if detection_pending %}{{ ui.pending_slot() }}{% else %}{{ (detection.version or "unknown")|e }} {% if detection.version_confirmed %}{{ ui.status_badge("verified") }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}{% endif %}</td></tr>
-        <tr><th scope="row">Compatibility</th><td>{{ detection.status.value|ui_text|e }}</td></tr>
-        <tr><th scope="row">Configuration writes</th><td>{{ ui.status_badge("enabled" if detection.writes_enabled else "disabled") }} {{ detection.reason|ui_text|e }}</td></tr>
+        <tr><th scope="row">Compatibility</th><td>{% if detection_pending %}{{ ui.pending_slot() }}{% else %}{{ detection.status.value|ui_text|e }}{% endif %}</td></tr>
+        <tr><th scope="row">Configuration writes</th><td>{% if detection_pending %}{{ ui.pending_slot() }}{% else %}{{ ui.status_badge("enabled" if detection.writes_enabled else "disabled") }} {{ detection.reason|ui_text|e }}{% endif %}</td></tr>
         {% endif %}
       {% endcall %}
     </section>
     <section class="panel" aria-labelledby="health-title">
       <h2 id="health-title">Service health</h2>
-      {% if problem %}
+      {% if not connection.connected %}
+      {% call ui.grid(["Service", "State"], "Service status") %}
+        <tr><th scope="row">All services</th><td>{{ ui.status_badge(connection.badge) }}</td></tr>
+      {% endcall %}
+      {% elif problem %}
         {{ ui.problem_panel("Service health", problem) }}
       {% else %}
       <div id="system-service-states"{% if services_pending %} {{ refresh.attrs("/ui/system", services_attempt, also="") }} hx-select="#system-service-states"{% endif %}>

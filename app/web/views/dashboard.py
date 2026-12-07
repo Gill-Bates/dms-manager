@@ -56,7 +56,7 @@ def _connection(ctx: Ctx) -> DmsConnection | None:
     return ctx.services.dms_connection() if ctx.access.view else None
 
 
-def _refuse_read(ctx: Ctx, connection: DmsConnection | None, problem: Problem | None) -> NoReturn:
+def _refuse_read(connection: DmsConnection | None, problem: Problem | None) -> NoReturn:
     """The fragment answer for a dashboard that cannot be read: the Readiness reason, never a permission text."""
     if connection is None:
         raise HTTPException(HTTPStatus.FORBIDDEN, _NO_PERMISSION)
@@ -127,12 +127,12 @@ def overview_fragment(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_L
     """Header and core cards as an HTMX fragment, so the page time and the card values stay current."""
     connection = _connection(ctx)
     if connection is None or not connection.connected:
-        _refuse_read(ctx, connection, None)
+        _refuse_read(connection, None)
     tiles, problem = _tile_views(ctx)
     tiles = {tile_id: settle_tile(view, pending) for tile_id, view in tiles.items()}
     overview, _ = _overview(ctx, tiles, problem)
     if overview is None:
-        _refuse_read(ctx, connection, problem)
+        _refuse_read(connection, problem)
     entries, _ = _entries(ctx)
     return fragment(
         ctx,
@@ -153,10 +153,10 @@ def tile(ctx: Ctx, tile_id: str, pending: Annotated[int, Query(ge=0, le=REFRESH_
         raise HTTPException(HTTPStatus.NOT_FOUND, "Unknown widget.")
     connection = _connection(ctx)
     if connection is None or not connection.connected:
-        _refuse_read(ctx, connection, None)
+        _refuse_read(connection, None)
     tiles, problem = _tile_views(ctx)
     if tile_id not in tiles:
-        _refuse_read(ctx, connection, problem)
+        _refuse_read(connection, problem)
     entries, _ = _entries(ctx)
     entry = next(item for item in entries if item.id == tile_id)
     return fragment(ctx, TILE, item={"tile": settle_tile(tiles[tile_id], pending), "entry": entry, "attempt": pending})

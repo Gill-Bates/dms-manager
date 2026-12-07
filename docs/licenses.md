@@ -15,12 +15,12 @@ These are the licenses of the Python packages in the runtime image, taken from t
 
 | Package | Version | License | Purpose |
 | --- | --- | --- | --- |
-| FastAPI | 0.165.1 | MIT | HTTP routing, validation, OpenAPI |
+| FastAPI | 0.165.2 | MIT | HTTP routing, validation, OpenAPI |
 | Starlette | 1.10.0 | BSD-3-Clause | ASGI toolkit used by FastAPI |
-| Uvicorn | 0.55.0 | BSD-3-Clause | ASGI server |
+| Uvicorn | 0.56.0 | BSD-3-Clause | ASGI server |
 | Pydantic, pydantic-core | 2.14.4, 2.50.5 | MIT | Data validation and schemas |
 | Jinja2, MarkupSafe | 3.1.6, 3.0.4 | BSD-3-Clause | Templates with autoescaping |
-| cryptography | 51.0.0 | Apache-2.0 or BSD-3-Clause | AES-256-GCM for backups, TLS certificates |
+| cryptography | 51.0.1 | Apache-2.0 or BSD-3-Clause | AES-256-GCM for backups, TLS certificates |
 | passlib | 1.9.6 | BSD-3-Clause | SHA512-CRYPT password hashes |
 | dnspython | 2.9.2 | ISC | MX and TXT lookups of the DNS diagnostics |
 | gillbates-logging | 0.10.0 | MIT | Single-line, sanitized log output |

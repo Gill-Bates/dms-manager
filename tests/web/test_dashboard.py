@@ -26,6 +26,7 @@ from app.schemas.capabilities import Capability
 from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
 from app.services.dms_views import DmsUnavailableError
 from app.services.readiness import ReadinessFacts, assess, connection
+from app.services.service_widget import ServiceWidget, WidgetProblem
 from app.services.tiles import HERO_IDS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILES, Placement, TileKind, default_layout
 from app.web import arrangement
 from app.web.support import MAX_FORM_FIELDS, TEMPLATES
@@ -155,7 +156,9 @@ def test_pending_changes_tile_names_the_wait_and_links_the_review(world: ApiWorl
 def test_differences_tile_links_the_changes_page(world: ApiWorld) -> None:
     answer = Browser(world).get("/ui/dashboard/tiles/drift").text
     assert 'href="/ui/changes#changes-deviations"' in answer
-    assert "Not checked yet" in answer
+    assert "data-drift-pending" in answer
+    assert "Analyzing" in answer
+    assert "Not checked yet" not in answer
 
 
 def test_widget_editor_is_integrated_and_offers_one_add_remove_button_per_widget(world: ApiWorld) -> None:
@@ -285,26 +288,85 @@ def test_an_unknown_range_is_refused_by_the_timeseries_api(world: ApiWorld, rang
     assert response.status_code in {400, 422}
 
 
-def _service_entry(service: str, detail: str) -> dict[str, object]:
-    return {"service": service, "display": service, "condition": "unknown", "label": "Unknown", "detail": detail}
+def _widget(*problems: tuple[str, str, str], checked: int = 12, not_observable: int = 0, readable: bool = True):
+    items = tuple(WidgetProblem(name, name.title(), badge, reason) for name, badge, reason in problems)
+    return ServiceWidget(items, checked, not_observable, 0, readable=readable, reason="" if readable else "No check")
 
 
-def test_the_status_tile_tells_a_never_read_service_from_a_failed_check() -> None:
-    value = {
-        "overall": "partially_verified",
-        "readable": True,
-        "required": 3,
-        "confirmed": 0,
-        "services": [
-            _service_entry("smtp", "Not checked yet"),
-            _service_entry("submission", "The service check could not run"),
-        ],
-    }
-    tile = SimpleNamespace(id="dms-status", value=value)
-    html = TEMPLATES.env.get_template("components/tile.html").module.metric_value(tile)
-    items = dict(re.findall(r'data-service="(\w+)"[^>]*>([^<]+)</li>', html))
-    assert items["smtp"] == "smtp: Unknown (Not checked yet)"
-    assert items["submission"] == "submission: Unknown (The service check could not run)"
+def _services_html(widget: ServiceWidget | None) -> str:
+    tile = SimpleNamespace(id="dms-status", value={"overall": "healthy"}, pending=False, services=widget)
+    return TEMPLATES.env.get_template("components/tile.html").module.metric_value(tile)
+
+
+def test_the_services_widget_is_one_line_with_a_check_icon_when_every_checked_service_is_active() -> None:
+    html = _services_html(_widget(checked=12, not_observable=3))
+    text = _visible_text(html)
+    assert "All services healthy" in text
+    assert "12 checked · 3 not observable" in text
+    assert "check_circle" in html
+    assert "<li" not in html
+
+
+def test_the_services_widget_lists_only_the_affected_services_with_state_text_reason_and_link() -> None:
+    html = _services_html(_widget(("imap", "inactive", "The check found it stopped."), checked=12))
+    assert "All services healthy" not in html
+    items = re.findall(r"<li[^>]*>.*?</li>", html, re.DOTALL)
+    assert len(items) == 1
+    text = _visible_text(items[0])
+    assert "Inactive" in text
+    assert "The check found it stopped." in text
+    assert 'href="/ui/system/services#service-imap">Imap</a>' in items[0]
+    assert 'data-condition="inactive"' in items[0]
+    assert "1 need attention" in _visible_text(html)
+
+
+def test_the_services_widget_without_any_checked_service_never_claims_health() -> None:
+    html = _services_html(_widget(checked=0, not_observable=4))
+    text = _visible_text(html)
+    assert "All services healthy" not in text
+    assert "Unknown" in text
+    assert "0 checked · 4 not observable" in text
+
+
+def test_the_services_widget_without_a_readable_check_is_unknown_with_its_reason() -> None:
+    text = _visible_text(_services_html(_widget(readable=False)))
+    assert "Unknown" in text
+    assert "No check" in text
+    assert "All services healthy" not in text
+
+
+def _simulate_services(world: ApiWorld, **states: str) -> None:
+    operational = world.adapter.state.operational
+    for name in ("smtp", "submission", "imap"):
+        operational[name] = "active"
+    operational.update(states)
+    world.adapter.state.service_checked_at = None
+
+
+def test_the_services_tile_is_all_healthy_for_the_simulated_core_services_and_lists_nothing(world: ApiWorld) -> None:
+    _service_check_pending(world, False)
+    _simulate_services(world)
+    html = Browser(world).get("/ui/dashboard/tiles/dms-status", **{"HX-Request": "true"}).text
+    assert 'data-services-state="healthy"' in html
+    assert "<li" not in html
+
+
+def test_the_services_tile_lists_a_failed_core_service_and_follows_the_services_event(world: ApiWorld) -> None:
+    _service_check_pending(world, False)
+    _simulate_services(world, imap="inactive")
+    html = Browser(world).get("/ui/dashboard/tiles/dms-status", **{"HX-Request": "true"}).text
+    tag = _tag(html, 'id="tile-dms-status"')
+    assert 'data-services-state="affected"' in html
+    assert re.search(r'<li data-service="imap" data-condition="inactive">', html)
+    assert "dms-services-updated from:body" in tag
+    assert "dms-dashboard-changed from:body" in tag
+    assert 'data-service="smtp"' not in html
+
+
+def test_the_services_tile_title_is_services(world: ApiWorld) -> None:
+    _service_check_pending(world, False)
+    html = Browser(world).get("/ui/dashboard/tiles/dms-status", **{"HX-Request": "true"}).text
+    assert 'id="tile-dms-status-title">Services</h3>' in html
 
 
 def _queue_tile(world: ApiWorld) -> str:
@@ -385,6 +447,15 @@ def test_the_drift_tile_shows_n_a_with_a_badge_before_the_first_check() -> None:
     tile = SimpleNamespace(id="drift", pending=False, value={"checked": False})
     html = TEMPLATES.get_template("components/tile.html").module.metric_value(tile)
     assert re.search(r'data-drift-empty aria-describedby="tile-drift-state">n/a<', html)
+    assert "Unknown" in html and "No check has completed." in html
+    assert "Analyzing" not in html
+
+
+def test_the_drift_tile_shows_analyzing_while_the_first_check_is_outstanding() -> None:
+    tile = SimpleNamespace(id="drift", pending=True, value={"checked": False})
+    html = TEMPLATES.get_template("components/tile.html").module.metric_value(tile)
+    assert "data-drift-pending" in html and "Analyzing" in html
+    assert "n/a" not in html
 
 
 def test_an_unsupported_queue_shows_not_supported_on_the_tile(world: ApiWorld) -> None:
@@ -407,7 +478,8 @@ def test_a_stale_queue_reading_is_marked_outdated_on_the_tile(world: ApiWorld, m
     html = _queue_tile(world)
 
     assert 'data-queue-state="stale"' in html
-    assert "Outdated." in html
+    assert "Outdated" not in html
+    assert "Unknown" in html and "Reading is out of date." in html
     assert re.search(r'data-number="2">2</span> deferred', html)
 
 
@@ -524,7 +596,8 @@ def test_the_service_tile_says_analyzing_only_while_the_first_check_runs_and_ask
     tag = _tag(html, 'id="tile-dms-status"')
     assert "Analyzing" in _visible_text(html)
     assert "hourglass_empty" in html
-    assert "confirmed" not in html
+    assert "data-services-state" not in html
+    assert "All services healthy" not in html
     assert 'hx-get="/ui/dashboard/tiles/dms-status?pending=1"' in tag
     assert "dms-dashboard-changed from:body" in tag
     assert tag.count("aria-live") == 1
@@ -536,7 +609,7 @@ def test_the_service_tile_shows_the_result_once_the_check_is_final(world: ApiWor
     assert "Analyzing" not in _visible_text(html)
     assert "hourglass_empty" not in html
     assert "data-pending-refresh" not in html
-    assert "confirmed" in html
+    assert "data-services-state" in html
 
 
 def test_the_service_tile_stops_asking_at_the_refresh_limit_and_never_stays_analyzing(world: ApiWorld) -> None:
@@ -618,11 +691,15 @@ def test_the_service_pages_show_analyzing_in_a_container_that_refreshes_itself(
     assert "hourglass_empty" not in final
 
 
+# DMS version, Compatibility and Configuration writes.
+SYSTEM_PENDING_SLOTS = 3
+
+
 def test_the_dms_version_says_analyzing_only_until_the_first_detection_finished(world: ApiWorld) -> None:
     pending = Browser(world).get("/ui/system").text
     assert "data-pending-page" in pending
     assert "Analyzing" in _visible_text(pending)
-    assert pending.count("hourglass_empty") == 1
+    assert pending.count("hourglass_empty") == SYSTEM_PENDING_SLOTS
     world.services.detector.detect()
     final = Browser(world).get("/ui/system").text
     assert "data-pending-page" not in final
@@ -635,7 +712,9 @@ def test_the_rspamd_state_is_analyzing_only_while_its_first_service_check_runs()
         data = [] if observation is None else [SimpleNamespace(service="rspamd", state=state, observation=observation)]
         views = SimpleNamespace(service_status=lambda _actor: SimpleNamespace(data=data))
         dashboard = SimpleNamespace(service_status_pending=lambda: pending)
-        return SimpleNamespace(actor=None, services=SimpleNamespace(views=views, dashboard=dashboard))
+        connected = SimpleNamespace(connected=True)
+        services = SimpleNamespace(views=views, dashboard=dashboard, dms_connection=lambda: connected)
+        return SimpleNamespace(actor=None, services=services)
 
     assert _rspamd_read(ctx(ServiceObservation.UNAVAILABLE, True)) == ("unknown", True)
     assert _rspamd_read(ctx(ServiceObservation.UNAVAILABLE, False)) == ("unknown", False)
@@ -669,7 +748,7 @@ def _signal(
     monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
 
     def unread(_actor: object) -> list[object]:
-        raise AssertionError("the dashboard read the tiles although the mail server is not connected")
+        pytest.fail("the dashboard read the tiles although the mail server is not connected")
 
     monkeypatch.setattr(world.services.dashboard, "tiles", unread)
     return signal
@@ -694,13 +773,14 @@ NOT_CONNECTED_CASES = [
 ]
 
 
-@pytest.mark.parametrize(("facts", "title", "badge", "setup"), NOT_CONNECTED_CASES)
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES, ids=[case[1] + "/" + case[2] for case in NOT_CONNECTED_CASES])
 def test_a_dashboard_without_a_connected_mail_server_is_the_one_notice_and_no_card_or_tile(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, facts: dict[str, object], title: str, badge: str, setup: bool
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: tuple[dict[str, object], str, str, bool]
 ) -> None:
+    facts, title, badge, setup = case
     signal = _signal(world, monkeypatch, setup_offered=setup, **facts)
     html = Browser(world).get("/ui/dashboard").text
-    panel = html[html.index("<section class=\"panel unsupported-panel\"") :]
+    panel = html[html.index('<section class="panel unsupported-panel"') :]
     panel = panel[: panel.index("</section>")]
     assert f'aria-label="{title}"' in panel
     assert signal.reason in panel
@@ -713,7 +793,9 @@ def test_a_dashboard_without_a_connected_mail_server_is_the_one_notice_and_no_ca
     assert "Start setup" not in html
 
 
-@pytest.mark.parametrize("path", ["/ui/dashboard/overview", "/ui/dashboard/tiles/queue"])
+@pytest.mark.parametrize(
+    "path", ["/ui/dashboard/overview", "/ui/dashboard/tiles/queue", "/ui/dashboard/tiles/dms-status"]
+)
 def test_the_dashboard_fragments_answer_503_with_the_readiness_reason_when_not_connected(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:

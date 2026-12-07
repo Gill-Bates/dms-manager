@@ -1092,3 +1092,206 @@ def test_staging_is_unchanged_while_the_dms_is_connected(db: Database, adapter: 
     change_set = guarded.create_change_set(ADMIN)
     staged = guarded.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True)
     assert staged.new_value is True
+
+
+class _Switch:
+    """A connection signal the test flips between answers."""
+
+    def __init__(self, signal: Callable[[], DmsConnection]) -> None:
+        self.signal = signal
+
+    def __call__(self) -> DmsConnection:
+        return self.signal()
+
+
+@pytest.mark.parametrize(
+    ("signal", "blocked"),
+    [
+        (_signal(reachable=True), False),
+        (_signal(reachable=False), True),
+        (_signal(reachable=True, version=False), True),
+    ],
+    ids=["connected", "not-connected", "version-not-confirmed"],
+)
+def test_a_staged_set_with_a_dms_change_waits_exactly_while_the_dms_is_not_connected(
+    db: Database, adapter: SimulatedDmsAdapter, signal: Callable[[], DmsConnection], blocked: bool
+) -> None:
+    switch = _Switch(_signal(reachable=True))
+    guarded = _guarded(db, adapter, switch)
+    change_set = guarded.create_change_set(ADMIN)
+    guarded.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True)
+    switch.signal = signal
+    assert guarded.get_change_set(ADMIN, change_set.id).blocked is blocked
+    assert [view.blocked for view in guarded.list_change_sets(ADMIN)] == [blocked]
+    assert guarded.get_change_set(ADMIN, change_set.id).status == STATUS_STAGED
+
+
+def test_a_set_with_only_manager_owned_changes_never_waits(db: Database, adapter: SimulatedDmsAdapter) -> None:
+    switch = _Switch(_signal(reachable=True))
+    guarded = _guarded(db, adapter, switch)
+    only_manager = guarded.create_change_set(ADMIN)
+    guarded.stage_change(ADMIN, only_manager.id, KEY_METRICS_RAW_DAYS, RAW_DAYS)
+    mixed = guarded.create_change_set(ADMIN)
+    guarded.stage_change(ADMIN, mixed.id, KEY_METRICS_RAW_DAYS, RAW_DAYS)
+    guarded.stage_change(ADMIN, mixed.id, "spam.greylisting.enabled", True)
+    switch.signal = _signal(reachable=False)
+    assert guarded.get_change_set(ADMIN, only_manager.id).blocked is False
+    assert guarded.get_change_set(ADMIN, mixed.id).blocked is True
+
+
+def test_blocked_follows_the_signal_when_a_different_dms_replaces_the_previous_one(
+    db: Database, adapter: SimulatedDmsAdapter
+) -> None:
+    switch = _Switch(_signal(reachable=True))
+    guarded = _guarded(db, adapter, switch)
+    change_set = guarded.create_change_set(ADMIN)
+    guarded.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True)
+    switch.signal = _signal(reachable=True, version=False)
+    assert guarded.get_change_set(ADMIN, change_set.id).blocked is True
+    switch.signal = _signal(reachable=True)
+    assert guarded.get_change_set(ADMIN, change_set.id).blocked is False
+
+
+def test_an_unguarded_service_never_blocks_and_a_guarded_one_refuses_prepare_and_apply_while_waiting(
+    db: Database, adapter: SimulatedDmsAdapter, service: StagingService
+) -> None:
+    plain = service.create_change_set(ADMIN)
+    service.stage_change(ADMIN, plain.id, "spam.greylisting.enabled", True)
+    assert service.get_change_set(ADMIN, plain.id).blocked is False
+    switch = _Switch(_signal(reachable=True))
+    guarded = _guarded(db, adapter, switch)
+    change_set = guarded.create_change_set(ADMIN)
+    guarded.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True)
+    guarded.require_not_blocked(change_set.id)
+    switch.signal = _signal(reachable=False)
+    with pytest.raises(StagingError) as caught:
+        guarded.require_not_blocked(change_set.id)
+    assert caught.value.code == DMS_NOT_CONNECTED
+    guarded.discard_change_set(ADMIN, change_set.id)
+    guarded.require_not_blocked(change_set.id)
+    assert guarded.get_change_set(ADMIN, change_set.id).blocked is False
+
+
+def _waiting_set(db: Database, adapter: SimulatedDmsAdapter) -> tuple[StagingService, _Switch, int]:
+    switch = _Switch(_signal(reachable=True))
+    guarded = _guarded(db, adapter, switch)
+    change_set = guarded.create_change_set(ADMIN)
+    guarded.stage_change(ADMIN, change_set.id, "spam.greylisting.enabled", True)
+    return guarded, switch, change_set.id
+
+
+def test_rebase_is_refused_for_a_waiting_set_but_not_for_a_manager_owned_one(
+    db: Database, adapter: SimulatedDmsAdapter
+) -> None:
+    guarded, switch, identifier = _waiting_set(db, adapter)
+    owned = guarded.create_change_set(ADMIN)
+    guarded.stage_change(ADMIN, owned.id, KEY_METRICS_RAW_DAYS, RAW_DAYS)
+    switch.signal = _signal(reachable=False)
+    with pytest.raises(StagingError) as caught:
+        guarded.rebase_change_set(ADMIN, identifier)
+    assert caught.value.code == DMS_NOT_CONNECTED
+    assert (audit_rows(db)[-1]["action"], audit_rows(db)[-1]["result"]) == (
+        "changeset.rebase",
+        f"rejected: {DMS_NOT_CONNECTED}",
+    )
+    assert guarded.rebase_change_set(ADMIN, owned.id).status == STATUS_STAGED
+    with pytest.raises(StagingError) as unconnected:
+        guarded.require_connected()
+    assert unconnected.value.code == DMS_NOT_CONNECTED
+    switch.signal = _signal(reachable=True)
+    guarded.require_connected()
+    assert guarded.rebase_change_set(ADMIN, identifier).status == STATUS_STAGED
+
+
+def test_check_again_revalidates_a_connected_set_audits_it_and_never_applies(
+    db: Database, adapter: SimulatedDmsAdapter
+) -> None:
+    guarded, _switch, identifier = _waiting_set(db, adapter)
+    guarded.edit_change(ADMIN, identifier, guarded.get_change_set(ADMIN, identifier).items[0].id, False)
+    adapter.executed.clear()
+    result = guarded.recheck_change_set(ADMIN, identifier)
+    assert (result.valid, result.applied, result.change_set.validation_status) == (True, False, "valid")
+    assert result.change_set.status == STATUS_STAGED
+    assert set(adapter.executed) <= {"list-mailboxes", "list-aliases", OPERATION_READ_START_SETTINGS}
+    last = audit_rows(db)[-1]
+    assert (last["action"], last["result"], last["change_set_id"], last["actor"]) == (
+        "changeset.recheck",
+        "success",
+        identifier,
+        "admin",
+    )
+
+
+def test_check_again_voids_a_review_so_the_set_must_be_reviewed_again(
+    db: Database, adapter: SimulatedDmsAdapter
+) -> None:
+    guarded, _switch, identifier = _waiting_set(db, adapter)
+    guarded.transition(ADMIN, identifier, STATUS_IN_REVIEW)
+    assert guarded.recheck_change_set(ADMIN, identifier).change_set.status == STATUS_STAGED
+
+
+@pytest.mark.parametrize(
+    "signal",
+    [
+        _signal(reachable=False),
+        _signal(reachable=True, version=False),
+        _signal(reachable=True, adapter=False),
+    ],
+    ids=["not-connected", "version-not-confirmed", "no-adapter"],
+)
+def test_check_again_is_refused_while_the_dms_is_not_connected_and_is_audited(
+    db: Database, adapter: SimulatedDmsAdapter, signal: Callable[[], DmsConnection]
+) -> None:
+    guarded, switch, identifier = _waiting_set(db, adapter)
+    switch.signal = signal
+    before = guarded.get_change_set(ADMIN, identifier)
+    adapter.executed.clear()
+    with pytest.raises(StagingError) as caught:
+        guarded.recheck_change_set(ADMIN, identifier)
+    assert (caught.value.code, caught.value.message) == (DMS_NOT_CONNECTED, signal().reason)
+    assert adapter.executed == []
+    after = guarded.get_change_set(ADMIN, identifier)
+    assert (after.status, after.updated_at, after.items) == (before.status, before.updated_at, before.items)
+    last = audit_rows(db)[-1]
+    assert (last["action"], last["result"]) == ("changeset.recheck", f"rejected: {DMS_NOT_CONNECTED}")
+
+
+def test_check_again_refuses_an_unknown_and_a_closed_set(db: Database, adapter: SimulatedDmsAdapter) -> None:
+    guarded, _switch, identifier = _waiting_set(db, adapter)
+    assert rejection_code(lambda: guarded.recheck_change_set(ADMIN, 999)) == "change_set_not_found"
+    guarded.discard_change_set(ADMIN, identifier)
+    assert rejection_code(lambda: guarded.recheck_change_set(ADMIN, identifier)) == "status_conflict"
+    assert [row["result"] for row in audit_rows(db)[-3:]] == [
+        "rejected: change_set_not_found",
+        "success",
+        "rejected: status_conflict",
+    ]
+
+
+def test_check_again_and_discard_need_the_staging_permission_and_a_denial_is_audited() -> None:
+    database = fresh_database()
+    RealSecurity(database, {"viewer": Role.READ_ONLY})
+    service = build_staging(database)
+    change_set = service.create_change_set(ADMIN)
+    viewer = Actor("viewer", "10.0.0.9")
+    for action in (service.recheck_change_set, service.discard_change_set):
+        with pytest.raises(PermissionDeniedError):
+            action(viewer, change_set.id)
+    assert service.get_change_set(ADMIN, change_set.id).status == STATUS_STAGED
+    assert [(row["action"], row["result"]) for row in audit_rows(database)[-2:]] == [
+        ("changeset.recheck", "denied"),
+        ("changeset.discard", "denied"),
+    ]
+
+
+def test_a_waiting_set_is_discarded_without_a_connection_and_the_discard_is_audited(
+    db: Database, adapter: SimulatedDmsAdapter
+) -> None:
+    guarded, switch, identifier = _waiting_set(db, adapter)
+    switch.signal = _signal(reachable=False)
+    adapter.executed.clear()
+    view = guarded.discard_change_set(ADMIN, identifier)
+    assert (view.status, view.blocked) == ("discarded", False)
+    assert adapter.executed == []
+    last = audit_rows(db)[-1]
+    assert (last["action"], last["result"], last["change_set_id"]) == ("changeset.discard", "success", identifier)

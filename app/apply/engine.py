@@ -294,6 +294,7 @@ class ApplyEngine:
         record = self._load(change_set_id)
         if record["status"] not in {STATUS_STAGED, STATUS_IN_REVIEW}:
             raise self._refused(actor, "apply.prepare", change_set_id, "status_conflict", record["status"])
+        self._require_not_blocked(actor, "apply.prepare", change_set_id)
         if not self._change_sets.items(change_set_id):
             self._audit.record(self._event(actor, "apply.prepare", "rejected", change_set_id))
             return ReviewPackage(
@@ -331,6 +332,7 @@ class ApplyEngine:
         record = self._load(change_set_id)
         if record["status"] != STATUS_IN_REVIEW:
             raise self._refused(actor, "apply.confirm", change_set_id, "status_conflict", record["status"])
+        self._require_not_blocked(actor, "apply.confirm", change_set_id)
         try:
             # A stale base revision stays with the assessment, which marks the set conflicted.
             self._staging.require_no_conflicts(
@@ -354,6 +356,7 @@ class ApplyEngine:
     def reverify(self, actor: Actor, change_set_id: int) -> VerificationReport:
         """Repeat only the Verify phase of a finished Apply; nothing is executed again (Requirement 43.19)."""
         self._require(actor, PERMISSION_APPLY, "apply.reverify", change_set_id)
+        self._require_not_blocked(actor, "apply.reverify", change_set_id, connected_only=True)
         record = self._load(change_set_id)
         run = self._runs.latest_for(change_set_id)
         if record["status"] not in _REVERIFIABLE or run is None:
@@ -534,6 +537,7 @@ class ApplyEngine:
         """
         if actor is not SYSTEM_ACTOR:
             self._require(actor, PERMISSION_APPLY, "apply.verify_external", change_set_id)
+            self._require_not_blocked(actor, "apply.verify_external", change_set_id, connected_only=True)
         record, stored = self._awaiting(change_set_id)
         latest = self._desired.latest()
         if record["base_revision"] != self._revision(latest):
@@ -1574,6 +1578,18 @@ class ApplyEngine:
         except PermissionDeniedError:
             known = change_set_id is not None and self._change_sets.get(change_set_id) is not None
             self._audit.record(self._event(actor, action, "denied", change_set_id if known else None))
+            raise
+
+    def _require_not_blocked(
+        self, actor: Actor, action: str, change_set_id: int, *, connected_only: bool = False
+    ) -> None:
+        try:
+            if connected_only:
+                self._staging.require_connected()
+            else:
+                self._staging.require_not_blocked(change_set_id)
+        except StagingError as error:
+            self._audit.record(self._event(actor, action, f"rejected: {error.code}", change_set_id))
             raise
 
     def _refused(self, actor: Actor, action: str, change_set_id: int, code: str, detail: str) -> ApplyError:

@@ -254,13 +254,16 @@ def _starting_point(ctx: Ctx) -> dict[str, Any] | None:
         except PermissionDeniedError, ActivationError:
             refusal = None
         reason = STARTING_POINT_REASONS.get(refusal or "", reason)
-    info: dict[str, Any] = {"reason": reason, "preview": None, "problem": None, "can_save": False}
+    info: dict[str, Any] = {"reason": reason, "preview": None, "problem": None, "can_save": False, "reading": False}
     if not ctx.access.decide:
         return info
+    # Without a connected DMS the state is not read yet; the shared notice names why, so no read error is claimed.
+    reading = not ctx.services.dms_connection().connected
     try:
         preview = drift.preview_baseline(ctx.actor, cached=True)
     except (DriftError, PermissionDeniedError) as error:
-        info["problem"] = error_text(error)
+        info["reading"] = reading
+        info["problem"] = None if reading else error_text(error)
         return info
     info["preview"] = {
         "digest": preview.digest,
@@ -273,14 +276,18 @@ def _starting_point(ctx: Ctx) -> dict[str, Any] | None:
     }
     info["can_save"] = preview.complete and bool(preview.values)
     if not info["can_save"]:
-        info["problem"] = "The mail server state could not be read completely, so it cannot be saved yet."
+        info["reading"] = reading
+        info["problem"] = (
+            None if reading else "The mail server state could not be read completely, so it cannot be saved yet."
+        )
     return info
 
 
 def _cart_context(ctx: Ctx) -> dict[str, Any]:
     staging = ctx.services.staging
+    connection = ctx.services.dms_connection()
     if not ctx.access.view:
-        return {"blocks": [], "own_count": 0, "other_count": 0, "starting_point": None}
+        return {"blocks": [], "own_count": 0, "other_count": 0, "starting_point": None, "connection": connection}
     everything = staging.list_change_sets(ctx.actor, (*OPEN_STATUSES, STATUS_AWAITING_EXTERNAL))
     editable = sorted((c for c in everything if c.status in OPEN_STATUSES and c.items), key=lambda c: c.id)
     own = [c for c in editable if c.creator == ctx.actor.name]
@@ -296,6 +303,7 @@ def _cart_context(ctx: Ctx) -> dict[str, Any]:
         "own_count": sum(len(group_changes(c.items)) for c in own),
         "other_count": sum(len(group_changes(c.items)) for c in editable if c.creator != ctx.actor.name),
         "starting_point": _starting_point(ctx),
+        "connection": connection,
     }
 
 
@@ -317,7 +325,7 @@ def _deviation_row(item: DriftItem) -> dict[str, Any]:
 def _deviation_context(ctx: Ctx) -> dict[str, Any]:
     """The last drift report of this process and the digest-bound offer to adopt the mail server's values."""
     drift = ctx.services.drift
-    empty: dict[str, Any] = {"deviations": None}
+    empty: dict[str, Any] = {"deviations": None, "connection": ctx.services.dms_connection()}
     if not ctx.access.view or not drift.is_initialized():
         return empty
     report = drift.latest_report(ctx.actor)
@@ -332,13 +340,14 @@ def _deviation_context(ctx: Ctx) -> dict[str, Any]:
         if preview is not None and preview.complete:
             adopt = {"digest": preview.digest, "count": len(preview.values)}
     return {
+        "connection": empty["connection"],
         "deviations": {
             "rows": [_deviation_row(item) for item in (*report.configuration_drift, *report.operational_drift)],
             "complete": report.complete,
             "unknown": len(report.unknown),
             "checked_at": report.checked_at,
             "adopt": adopt,
-        }
+        },
     }
 
 
@@ -378,8 +387,9 @@ def _results_context(ctx: Ctx) -> dict[str, Any]:
     Everything comes from SQLite: the change sets and the journal. A failed or partly applied set stays in front until
     a later apply succeeded, and the last apply stays until the next one; older ones move on into the history.
     """
+    connection = ctx.services.dms_connection()
     if not ctx.access.view:
-        return {"results": None}
+        return {"results": None, "connection": connection}
     staging = ctx.services.staging
     running = staging.list_change_sets(ctx.actor, (STATUS_APPLYING, STATUS_AWAITING_EXTERNAL))
     finished = staging.list_change_sets(ctx.actor, FINISHED_STATUSES, newest=FINISHED_WINDOW)
@@ -389,7 +399,10 @@ def _results_context(ctx: Ctx) -> dict[str, Any]:
     entries = [entry for entry in entries if not is_verified_success(entry["run"])]
     shown = [item for item in shown if item.id in {entry["run"].change_set.id for entry in entries}]
     history = [_history_with_details(ctx, row) for row in compact_history(finished, shown)]
-    return {"results": {"entries": entries, "history": history} if entries or history else None}
+    return {
+        "results": {"entries": entries, "history": history} if entries or history else None,
+        "connection": connection,
+    }
 
 
 def _applied_text(ctx: Ctx, outcome: ApplyOutcome) -> str:
@@ -510,6 +523,8 @@ def _review(ctx: Ctx, change_set_id: int, notice: Notice | None, package: Review
     context: dict[str, Any] = {
         "package": package,
         "change_set_id": change_set_id,
+        "connection": ctx.services.dms_connection(),
+        "waiting": ctx.access.view and ctx.services.staging.get_change_set(ctx.actor, change_set_id).blocked,
     }
     if package is not None:
         context["operation_count"] = len(group_changes(package.change_set.items))
@@ -642,6 +657,21 @@ def rebase(change_set_id: int, ctx: Ctx) -> HTMLResponse:
         return "Your changes now use the latest saved configuration."
 
     notice = _run(work, "Updated")
+    return _body(ctx, notice)
+
+
+@router.post("/changes/{change_set_id}/recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
+def recheck(change_set_id: int, ctx: Ctx) -> HTMLResponse:
+    """Check again: re-validate one change set against the real state; nothing is applied."""
+
+    def work() -> str:
+        _own_open_set(ctx, change_set_id)
+        result = ctx.services.staging.recheck_change_set(ctx.actor, change_set_id)
+        if result.valid:
+            return "The changes were checked again and are still valid."
+        return "The changes were checked again. Some of them need attention before they can be applied."
+
+    notice = _run(work, "Checked")
     return _body(ctx, notice)
 
 

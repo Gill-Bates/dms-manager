@@ -1,5 +1,5 @@
 {% import "components/ui.html" as ui %}
-{% macro setting_tile(ui, setting, access) %}
+{% macro setting_tile(ui, setting, access, connected) %}
 {% set setting_id = setting.key|replace(".", "-") %}
 <section class="panel" aria-labelledby="{{ setting_id }}-title">
   <header class="ui-card-header">
@@ -12,7 +12,7 @@
   <p class="text-muted">{{ setting.hint|e }}</p>
   {% set availability = setting.availability %}
   {% set blocked = setting.blocked %}
-  {% if blocked %}
+  {% if blocked and connected %}
   <p id="{{ setting_id }}-availability">{{ ui.status_badge("unsupported") }}
     {{ availability.reason|e }}</p>
   {% endif %}
@@ -22,19 +22,21 @@
 </section>
 {% endmacro %}
 {#- One form and one Stage changes button per area; a disabled button points at the first blocked tile. -#}
-{% macro setting_area(ui, area, label, tiles, access) %}
+{% macro setting_area(ui, area, label, tiles, access, connected) %}
 {% set stageable = access.stage and tiles|selectattr("editable")|list|length > 0 %}
 {% set open_tiles = tiles|selectattr("editable")|rejectattr("blocked")|list %}
 {% set blocked_tile = tiles|selectattr("editable")|selectattr("blocked")|first %}
-{% call ui.settings_area_form("/ui/antispam/" ~ area, label, "antispam-" ~ area ~ "-form", stageable=stageable, disabled=(open_tiles|length == 0), describedby=((blocked_tile.key|replace(".", "-") ~ "-availability") if blocked_tile and open_tiles|length == 0 else none)) %}
+{% call ui.settings_area_form("/ui/antispam/" ~ area, label, "antispam-" ~ area ~ "-form", stageable=stageable, disabled=(open_tiles|length == 0), describedby=("antispam-connection-notice" if not connected else ((blocked_tile.key|replace(".", "-") ~ "-availability") if blocked_tile and open_tiles|length == 0 else none))) %}
   {% for setting in tiles %}
-    {{ setting_tile(ui, setting, access) }}
+    {{ setting_tile(ui, setting, access, connected) }}
   {% endfor %}
 {% endcall %}
 {% endmacro %}
 <div id="view-body" class="view-body">
   {{ ui.page_heading("Anti-Spam", "Rspamd statistics, filtering and training.") }}
-  {% if rspamd_state == "inactive" %}
+  {% if not connection.connected %}
+  <div id="antispam-connection-notice">{{ ui.connection_notice(connection) }}</div>
+  {% elif rspamd_state == "inactive" %}
   <section class="panel unsupported-panel" aria-labelledby="rspamd-off-title">
     <h2 id="rspamd-off-title">Anti-Spam {{ ui.status_badge("unavailable") }}</h2>
     <p><strong>unavailable: Rspamd is disabled</strong></p>
@@ -44,7 +46,7 @@
 
   {% set antispam_tabs = [("antispam-filtering", "Filtering", "filter_alt"), ("antispam-learning", "Learning", "school")] %}
   {% if rspamd_state != "inactive" %}
-  {% set antispam_tabs = [("antispam-statistics", "Statistics", "query_stats")] + antispam_tabs + [("antispam-rules", "Rules", "rule")] %}
+  {% set antispam_tabs = [("antispam-statistics", "Statistics", "query_stats")] + antispam_tabs + ([("antispam-rules", "Rules", "rule")] if connection.connected else []) %}
   {% endif %}
   {{ ui.tabs("antispam-tabs", "Anti-Spam topics", antispam_tabs) }}
   <div class="tab-content ui-tab-content">
@@ -52,7 +54,7 @@
   {% call ui.tab_panel("antispam-statistics", active=True) %}
   <section class="panel" aria-labelledby="stats-title">
     <h2 id="stats-title">Rspamd statistics</h2>
-    {% if rspamd_state == "unknown" %}<p>Service status: {% if rspamd_pending %}{{ ui.pending_slot() }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</p>{% endif %}
+    {% if rspamd_state == "unknown" and connection.connected %}<p>Service status: {% if rspamd_pending %}{{ ui.pending_slot() }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</p>{% endif %}
     <div class="tile-chart" data-chart data-chart-url="/api/v1/metrics/timeseries" data-chart-range="{{ history_range }}" data-chart-tile="antispam-statistics" data-chart-metrics="spam.scanned,spam.action.reject,spam.action.soft_reject,spam.action.rewrite_subject,spam.action.add_header,spam.action.greylist,spam.action.no_action" data-chart-labels="Scanned Mails,Rejected Mail,Soft reject,Rewrite subject,Add header,Greylist,No action">
       {% set span = "per hour, last 30 days" if history_range == "30d" else "per 5 minutes, last 24 hours" %}
       <p class="tile-caption">Messages {{ span }}.{% if history_range != "30d" %} The 30-day history is kept only while a mail server is connected.{% endif %}</p>
@@ -63,16 +65,16 @@
   {% endif %}
 
   {% call ui.tab_panel("antispam-filtering", active=(rspamd_state == "inactive")) %}
-  {{ setting_area(ui, "filtering", "Filtering settings", areas.filtering, access) }}
+  {{ setting_area(ui, "filtering", "Filtering settings", areas.filtering, access, connection.connected) }}
   {% endcall %}
 
   {% call ui.tab_panel("antispam-learning") %}
-  {{ setting_area(ui, "learning", "Learning settings", areas.learning, access) }}
+  {{ setting_area(ui, "learning", "Learning settings", areas.learning, access, connection.connected) }}
   {% if rspamd_state != "inactive" %}
     <p class="text-muted">Manual Bayes training is not available in DMS Manager.</p>
   {% endif %}
   {% endcall %}
-  {% if rspamd_state != "inactive" %}
+  {% if rspamd_state != "inactive" and connection.connected %}
   {% call ui.tab_panel("antispam-rules") %}
     {{ ui.unsupported("Allow lists, block lists and scores", "Not supported by the current DMS Manager adapter.", "unsupported") }}
     {% if filter_problem %}{{ ui.unsupported("Filter rules", filter_problem.reason, filter_problem.state) }}{% endif %}

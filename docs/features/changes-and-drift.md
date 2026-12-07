@@ -26,6 +26,56 @@ them. An administrator with `changeset.apply` can review and apply them separate
 Staging needs the permission `config.stage`, applying needs `changeset.apply`. See
 [Authentication & roles](../security/authentication.md#roles).
 
+## When the mail server is not connected
+
+While the mail server is not connected, *Changes* starts with the notice *Mail server not connected* (badge
+*Unavailable*), with the reason and the next step. Other states have their own notice, for example *Mail server version
+not confirmed*; see [The mail server is not connected](../troubleshooting.md#the-mail-server-is-not-connected). The notice
+and the state come from the same source as on every other page.
+
+In this state the buttons that need DMS are disabled, and each points to the notice as its reason:
+
+- Per change set: *Review and apply*, *Apply*, *Apply in two steps* and *Update to the latest state* are disabled for a
+  [blocked change set](#blocked-change-sets). A set that holds only changes of settings the manager owns keeps them.
+- For the whole page: *Check again* (in the cart and in the results), *Check running configuration* and *Restore* are
+  disabled.
+- *Remove*, *Remove all* and *Discard* stay available.
+
+The server refuses the same actions with the code `dms_not_connected`, so a stale page or an API client cannot get
+around the disabled buttons: prepare, apply and update for a blocked set, *Check again*, the check of a finished apply
+and *Check running configuration* for every set.
+
+### Blocked change sets
+
+A change set that is open (staged or in review) and holds at least one change for DMS is *blocked* while the mail
+server is not connected. The set shows *Waiting for the mail server* with the badge *Unavailable* and stays as it is: it
+is neither discarded nor applied automatically. A set that holds only changes of settings the manager owns is never
+blocked. The state is derived from the connection each time the page is read; it is not stored, so it ends by itself when
+the mail server is connected again, also when a different mail server replaces the previous one.
+
+You decide for each blocked change set:
+
+| Action | Effect |
+| --- | --- |
+| Check again | Validates the set against the current mail server state and returns a review to *Staged*. It applies nothing and writes nothing to DMS. It is offered on every open set of yours and usable only while the mail server is connected; otherwise it is refused with `dms_not_connected`. |
+| Discard | Removes the whole change set; DMS and the saved configuration stay as they are. It needs no connection. |
+
+Both actions need `config.stage`; in the GUI they work on your own change sets, and a user without the permission sees
+the state and no action. Each is recorded in the audit log as `changeset.recheck` or `changeset.discard` with the user, the source address
+and the change set; a refusal is recorded with its code, a missing permission as `denied`. A failing *Check again*
+(closed set, unreadable inventory) keeps the set unchanged.
+
+The REST API offers the same actions:
+
+| Route | Effect |
+| --- | --- |
+| `POST /api/v1/change-sets/{id}/recheck` | Check again; answers the set, `valid` and `applied: false`. Limited like the apply routes. |
+| `DELETE /api/v1/change-sets/{id}` | Discard. |
+
+Both refuse with the common error format: 503 `dms_not_connected` (Check again, rebase, prepare, apply and the external
+verification), 404 `change_set_not_found`, 409
+`status_conflict` and 403 for a missing permission. Every change set answer carries the flag `blocked`.
+
 ## Review and apply
 
 1. *Review and apply* checks the change set and prepares the plan. The review shows the number of changes, the
@@ -102,6 +152,10 @@ If the automatic step was refused, you can still stage changes, but not apply th
 and shows the settings that were read. A holder of `reconciliation.decide` can accept the shown state with *Use the
 current mail server state as the starting point*. This changes nothing on the mail server. Without that permission
 the page only explains the reason.
+
+While the mail server is not connected, or its first read has not finished, the starting point section shows the badge
+*Analyzing* instead of a read error. The message *The mail server state could not be read completely* appears only when
+the mail server is connected and a read fails.
 
 ## Differences from the saved configuration
 

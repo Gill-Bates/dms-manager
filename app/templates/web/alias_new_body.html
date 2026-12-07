@@ -4,6 +4,8 @@
   {{ ui.page_heading("Create alias", "The creation is staged and takes effect only after review and apply.") }}
   {% if not access.stage %}
     {{ ui.unsupported("Alias creation", "You do not have permission to perform this action.", "unavailable") }}
+  {% elif not connection.connected %}
+    <div id="alias-connection-notice">{{ ui.connection_notice(connection) }}</div>
   {% elif domain_problem %}
     {{ ui.unsupported("Domain list", domain_problem, "unavailable") }}
   {% elif not domains %}

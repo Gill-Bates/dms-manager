@@ -38,7 +38,7 @@
     {% if value.total is not none %}
       <div class="ui-metric">
         <p class="tile-value ui-metric-value" data-queue-tile-value>{{ value.total|local_number }}</p>
-        <p class="tile-caption ui-metric-note" data-queue-tile-caption>{% if value.state == "stale" %}Outdated. {% endif %}{{ value.deferred|local_number }} deferred</p>
+        <p class="tile-caption ui-metric-note" data-queue-tile-caption>{% if value.state == "stale" %}{{ ui.status_badge("unknown") }} Reading is out of date. {% endif %}{{ value.deferred|local_number }} deferred</p>
       </div>
     {% else %}
       {# No number: "n/a" in the value slot, the state on the badge it references. #}
@@ -54,14 +54,39 @@
       <p class="tile-caption" data-dms-core>Service status is being read in the background</p>
     </div>
   {% elif tile.id == "dms-status" %}
-    <p class="tile-value ui-metric-value" data-dms-overall="{{ value.overall }}">{{ value.overall|ui_text }}</p>
-    <p class="tile-caption" data-dms-core>{% if value.readable %}Core checks {{ value.confirmed|local_number }} of {{ value.required|local_number }} confirmed{% else %}Service status could not be read{% endif %}</p>
-    <details class="tile-services">
-    <summary>Show service status ({{ value.services|length|local_number }})</summary>
-    <ul class="tile-list">
-      {% for service in value.services %}<li data-service="{{ service.service }}" data-condition="{{ service.condition }}">{{ service.display }}: {{ service.label }}{% if service.detail and service.condition != "active" %} ({{ service.detail }}){% endif %}</li>{% endfor %}
-    </ul>
-    </details>
+    {% set widget = tile.services %}
+    {# Exception-based: a healthy mail server is one line; only an affected service is listed. #}
+    {% if widget is none or not widget.readable %}
+    <div data-services-state="unknown">
+      <p class="tile-empty">{{ ui.status_badge("unknown") }}</p>
+      <p class="tile-caption" data-tile-reason>{{ (widget.reason if widget else "The service check gave no answer.")|ui_text }}</p>
+    </div>
+    {% elif widget.problems %}
+    <div data-services-state="affected">
+      <p class="tile-caption" data-services-caption>{{ widget.problems|length }} need attention · {{ widget.caption }}</p>
+      <div class="tile-service-scroll" tabindex="0" role="region" aria-label="Affected services">
+        <ul class="tile-list tile-service-list">
+          {% for problem in widget.problems %}
+          <li data-service="{{ problem.service }}" data-condition="{{ problem.badge }}">
+            <a href="/ui/system/services#service-{{ problem.service }}">{{ problem.display }}</a> {{ ui.status_badge(problem.badge) }}
+            <span class="tile-caption" data-service-reason>{{ problem.reason|ui_text }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+    {% elif widget.healthy %}
+    <div class="ui-metric ui-metric-state" data-services-state="healthy">
+      <p class="ui-metric-value"><span class="material-icons ui-card-hero-state" aria-hidden="true">check_circle</span> All services healthy</p>
+      <p class="tile-caption ui-metric-note" data-services-caption>{{ widget.caption }}</p>
+    </div>
+    {% else %}
+    <div data-services-state="unchecked">
+      <p class="tile-empty">{{ ui.status_badge("unknown") }}</p>
+      <p class="tile-caption" data-tile-reason>No service has a check.</p>
+      <p class="tile-caption" data-services-caption>{{ widget.caption }}</p>
+    </div>
+    {% endif %}
   {% elif tile.id == "spam-rate" %}
     {% if value.rate is none and tile.pending %}
       <p class="tile-empty" data-spam-rate-pending>{{ ui.status_badge("analyzing") }}</p>
@@ -87,10 +112,12 @@
         <p class="tile-value ui-metric-value">{{ value.drift_count|local_number }}</p>
         <p class="tile-caption ui-metric-note">differences; checked {{ value.checked_at|local_time }}{% if not value.complete %} (incomplete){% endif %}</p>
       </div>
+    {% elif tile.pending %}
+      <p class="tile-empty" data-drift-pending>{{ ui.status_badge("analyzing") }}</p>
     {% else %}
-      {# No check yet: "n/a" in the value slot, the state on the badge it references. #}
+      {# No check completed: "n/a" in the value slot, the state on the badge it references. #}
       <p class="tile-empty" data-drift-empty aria-describedby="tile-drift-state">n/a</p>
-      <p class="tile-caption" id="tile-drift-state">{{ ui.status_badge("unknown") }} Not checked yet</p>
+      <p class="tile-caption" id="tile-drift-state">{{ ui.status_badge("unknown") }} No check has completed.</p>
     {% endif %}
     <p><a href="/ui/changes#changes-deviations">Review differences</a></p>
   {% else %}
@@ -120,7 +147,9 @@
   {% autoescape true %}
   {% set tile = item.tile %}
   {% set metric = tile.kind.value == "metric" %}
-  <article class="ui-card ui-card-compact tile tile-h-{{ item.entry.h }}" id="tile-{{ tile.id }}" aria-labelledby="tile-{{ tile.id }}-title" data-tile="{{ tile.id }}" data-tile-state="{{ tile.state.value }}"{% if tile.pending and not metric %} {{ refresh.marker() }}{% endif %}{% if tile.id == "queue" and tile.value %} data-queue-state="{{ tile.value.state }}"{% endif %}{% if metric and tile.pending %} {{ refresh.attrs("/ui/dashboard/tiles/" ~ tile.id, item.attempt|default(0), also="dms-dashboard-changed from:body, dms-live-sync from:body") }}{% elif metric %} hx-get="/ui/dashboard/tiles/{{ tile.id }}" hx-trigger="dms-dashboard-changed from:body, dms-live-sync from:body" hx-swap="outerHTML"{% endif %}>
+  {# The Services widget also follows the Services page event, so a changed check shows without waiting for a reload. #}
+  {% set live = "dms-dashboard-changed from:body, dms-live-sync from:body" ~ (", dms-services-updated from:body" if tile.id == "dms-status" else "") %}
+  <article class="ui-card ui-card-compact tile tile-h-{{ item.entry.h }}" id="tile-{{ tile.id }}" aria-labelledby="tile-{{ tile.id }}-title" data-tile="{{ tile.id }}" data-tile-state="{{ tile.state.value }}"{% if tile.pending and not metric %} {{ refresh.marker() }}{% endif %}{% if tile.id == "queue" and tile.value %} data-queue-state="{{ tile.value.state }}"{% endif %}{% if metric and tile.pending %} {{ refresh.attrs("/ui/dashboard/tiles/" ~ tile.id, item.attempt|default(0), also=live) }}{% elif metric %} hx-get="/ui/dashboard/tiles/{{ tile.id }}" hx-trigger="{{ live }}" hx-swap="outerHTML"{% endif %}>
     <div class="tile-body">
       <header class="ui-card-header tile-header">
         <h3 class="ui-card-title" id="tile-{{ tile.id }}-title">{{ tile.title|ui_text }}</h3>

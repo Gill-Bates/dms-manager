@@ -6,7 +6,10 @@
   <p class="text-muted">Running is the result of a check in the running container and counts only while it is current. A failed, outdated or missing check reads Unknown; the cause is under Details. The start-file values are Written; a changed value takes effect when the mail server is recreated.</p>
   <div id="services-running" hx-get="/ui/system/services" hx-trigger="dms-services-updated from:body, dms-live-sync from:body" hx-target="this" hx-select="#services-running-inner > *" hx-swap="innerHTML" hx-sync="this:replace">
     <div id="services-running-inner">
-      {% if profile_problem %}
+      {% if not connection.connected %}
+      {{ ui.unsupported(connection.title, connection.reason, connection.badge) }}
+      {% if connection.target.value == "setup" %}<p><a href="/ui/setup">{{ connection.next_step|e }}</a></p>{% endif %}
+      {% elif profile_problem %}
       {{ ui.problem_panel("Service switches", profile_problem) }}
       {% elif not entries %}
       <div class="empty-state">No service switches can be shown for your role.</div>
@@ -20,10 +23,10 @@
         {% set live = item.runtime %}
         {% set entry = item.entry %}
         <tr>
-          <th scope="row" class="u-keep-words">{{ item.name|e }}<br><small class="text-muted">{{ item.description|e }}</small></th>
+          <th scope="row" id="service-{{ item.name }}" class="u-keep-words">{{ item.name|e }}<br><small class="text-muted">{{ item.description|e }}</small></th>
           <td class="u-nowrap">{{ ui.status_badge(live.badge) }}</td>
           <td class="u-nowrap" data-last-check>
-            {% if live.observation is not none and live.observation.value in ["not_observable", "disabled"] %}Not checked
+            {% if live.observation is not none and live.observation.value in ["not_observable", "disabled"] %}n/a
             {% elif live.checked_at is none %}No check yet
             {% else %}<time datetime="{{ live.checked_at.isoformat()|e }}" title="{{ live.checked_at.isoformat()|e }}">{% if live.age_seconds < 60 %}{{ live.age_seconds }} s ago{% elif live.age_seconds < 3600 %}{{ live.age_seconds // 60 }} min ago{% else %}{{ live.age_seconds // 3600 }} h ago{% endif %}</time>
             {% endif %}

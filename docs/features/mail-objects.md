@@ -23,6 +23,12 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   that failed or timed out, and a value that was never assessed, show *Unknown*, never *Correct*. The row action
   *Check DNS* looks up one domain again. Looking up DNS needs the permission `operational_action.execute`; without it
   the cells show *Unknown* until a lookup was made by someone who has it.
+- While the mail server is not connected, its version is not confirmed or no adapter fits, the list and the *DKIM*,
+  *SPF* and *DMARC* tabs show the one shared notice with the title, badge, reason and next step from the readiness
+  check (see [troubleshooting](../troubleshooting.md#the-mail-server-is-not-connected)). *Create domain* is disabled and refers to the notice; staging a
+  domain or its removal, generating a DKIM key and the DNS checks of a domain are refused on the server as well. A
+  failed read of the domain list with a confirmed version is a read error of this page: it shows *Unknown* with the
+  reason and no notice.
 - Findings of the last lookup (missing, mismatch, `+all`, more than 10 SPF lookups, key differs from the staged key,
   lookup failed) are listed in a disclosure below the list, closed by default. Its summary names the domain
   and the number of findings; with several domains it shows the requested domain, else the first. A DNS match does
@@ -94,7 +100,17 @@ first read runs, and *n/a* when it is not a number. A mailbox without a quota li
 *Status* in *Quota monitoring* is *Disabled* ("No quota limit set; the mail server reports no usage"), never *Unknown* or zero, and
 *Limit* and *Share* read *n/a*. A mailbox with a
 limit whose read fails stays *Unknown* with the reason.
+While the mail server is not connected or its version is not confirmed, the *Mailboxes* page and the mailbox creation page show the
+shared notice (title, badge, reason and next step come from Readiness) in place of the list, the *Quota monitoring* tab and the form.
+*Create mailbox* is disabled and described by the notice, and every stage action is refused on the server. A failed read with a
+confirmed version shows *Unknown* with the reason and no notice. A quota refresh that failed after an earlier read keeps its
+values with an *Unknown* badge and the time of the last measurement.
 ## Aliases
 An alias, a forwarding, a catch-all (`@domain`) and a regular-expression alias each have a list of target addresses.
 *Create alias* opens a form for the source, type and recipients. *Stage changes* adds the change for review and apply.
 *Stage removal* in the alias list stages deletion of an existing alias.
+
+While the mail server is not connected or its version is not confirmed, the *Aliases* page and the alias creation page show the
+shared notice (title, badge, reason and next step come from Readiness) in place of the list and the form. *Create alias* is
+disabled and described by the notice, and staging or removing an alias is refused on the server. A failed read with a
+confirmed version shows *Unknown* with the reason and no notice.

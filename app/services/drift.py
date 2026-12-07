@@ -286,6 +286,12 @@ class DriftService:
         self._snapshot = self._options.snapshot
         self._seen_external: frozenset[str] | None = None
         self._incomplete_reads = 0
+        self._first_round_done = False
+
+    @property
+    def first_round_pending(self) -> bool:
+        """No background round has finished since the start, successful or not."""
+        return not self._first_round_done
 
     def is_initialized(self) -> bool:
         """Without a Desired_State_Snapshot the state is "not initialized" and DMS writes stay locked (41.14)."""
@@ -349,6 +355,8 @@ class DriftService:
                 self.background_tick()
         except Exception:
             logger.exception("drift check round failed")
+        finally:
+            self._first_round_done = True
 
     def next_wait(self) -> float:
         """Seconds until the next round: a short backoff while the last reading was incomplete, else ``poll_every``."""

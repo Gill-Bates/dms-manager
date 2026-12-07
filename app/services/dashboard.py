@@ -48,6 +48,7 @@ from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
 from app.services.quota_usage import QuotaUsageSource
 from app.services.read_state import REASON_REFRESH_EXHAUSTED, FieldRead, exhausted, settle
 from app.services.service_condition import ACTIVE_STATE, ServiceCondition, service_condition
+from app.services.service_widget import SERVICE_DISPLAY, ServiceWidget, build_service_widget
 from app.services.staging import PERMISSION_VIEW, STATUS_IN_REVIEW, STATUS_STAGED
 from app.services.tiles import (
     TILES,
@@ -86,10 +87,10 @@ CONDITION_LABELS = {
     ServiceCondition.NOT_OBSERVABLE: "Unknown",
     ServiceCondition.UNKNOWN: "Unknown",
 }
-SERVICE_DISPLAY = {"smtp": "SMTP (25)", "submission": "Submission (587)", "imap": "IMAPS (993)", "rspamd": "Rspamd"}
 _RSPAMD = "rspamd"
 _SERVICE_TILE = "dms-status"
 _SPAM_TILE = "spam-rate"
+_DRIFT_TILE = "drift"
 
 
 def _service_entry(item: ServiceState, now: datetime, *, force_stale: bool) -> dict[str, Any]:
@@ -168,6 +169,8 @@ class TileView:
     # Web only: a first read is in flight (Analyzing), and the fields of the value that are not known.
     pending: bool = False
     fields: tuple[FieldRead, ...] = ()
+    # Web only: the Services widget of the dms-status tile.
+    services: ServiceWidget | None = None
 
 
 def settle_tile(tile: TileView, attempt: int) -> TileView:
@@ -187,6 +190,7 @@ class DashboardDependencies:
     views: DmsViewService
     permissions: PermissionChecker
     quota_usage: QuotaUsageSource | None = None
+    first_drift_round_pending: Callable[[], bool] = lambda: False
 
 
 def traffic_total(deltas: list[Delta], expected_intervals: int) -> tuple[int | None, float]:
@@ -212,6 +216,7 @@ class DashboardService:
         self._sampler_options = sampler_options
         self._clock = clock
         self._quota_usage = dependencies.quota_usage
+        self._first_drift_round_pending = dependencies.first_drift_round_pending
         self._store: MetricStore | None = None
 
     def use_metric_store(self, store: MetricStore) -> None:
@@ -248,16 +253,34 @@ class DashboardService:
                 reason_kind=self._reason_kind(tile, states[tile.id]),
                 pending=states[tile.id].pending
                 or (tile.id == _SERVICE_TILE and self.service_status_pending())
-                or (tile.id == _SPAM_TILE and states[tile.id].value_allowed and self.first_interval_pending()),
+                or (tile.id == _SPAM_TILE and states[tile.id].value_allowed and self.first_interval_pending())
+                or (tile.id == _DRIFT_TILE and states[tile.id].value_allowed and self.first_drift_check_pending()),
                 fields=states[tile.id].fields,
+                services=self._service_widget(actor)
+                if tile.id == _SERVICE_TILE and states[tile.id].value_allowed
+                else None,
             )
             for tile in TILES
         ]
+
+    def _service_widget(self, actor: Actor) -> ServiceWidget:
+        """The widget from the same service read as System → Services."""
+        try:
+            states = self._views.service_status(actor).data
+        except NotSupportedError, DmsUnavailableError:
+            states = []
+        if not isinstance(states, list):
+            states = []
+        return build_service_widget(states, self._views.service_runtime(actor))
 
     def service_status_pending(self) -> bool:
         """The first background service check is still running; the adapter decides, a missing check is not pending."""
         reader = getattr(self._adapter, "service_status_pending", None)
         return bool(reader is not None and reader())
+
+    def first_drift_check_pending(self) -> bool:
+        """No drift check is stored and the first background round has not finished."""
+        return self._first_drift_round_pending() and DriftRepository(self._db).latest_check() is None
 
     def first_interval_pending(self) -> bool:
         """No valid interval and fewer than two sampler rounds recorded: the first interval is still being measured."""

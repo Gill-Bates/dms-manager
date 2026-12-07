@@ -60,7 +60,9 @@
 <div id="view-body" class="view-body" data-mail-server-settings>
   {{ ui.page_heading("System → Mail server settings", "Start settings of the mail server, grouped by topic.") }}
   <p class="text-muted">Saved is the approved value of the manager. Written is the value stored for the next start of the mail server. Running is what the mail server shows now. They are separate statements: a changed value takes effect only after you recreate the mail server, which this page never does. Unknown means the state could not be read.</p>
-  {% if problem %}
+  {% if not connection.connected %}
+  <div id="mail-server-connection-notice">{{ ui.connection_notice(connection) }}</div>
+  {% elif problem %}
   {{ ui.problem_panel("Mail server settings", problem) }}
   {% else %}
   {% if writing %}

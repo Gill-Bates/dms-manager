@@ -22,6 +22,7 @@ from app.web.support import (
     Ctx,
     FieldError,
     FormValues,
+    Problem,
     as_toast,
     attempt,
     domain_options,
@@ -32,6 +33,7 @@ from app.web.support import (
     read_view,
     stage_value,
 )
+from app.web.views.mailboxes import require_connected
 
 router = APIRouter()
 BODY = "web/aliases_body.html"
@@ -66,8 +68,19 @@ def _key(kind: str, source: str) -> str:
     return logical_key(_KEYS[kind], source)
 
 
+def _read_error(problem: Problem | None) -> Problem | None:
+    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
+    if problem is None or problem.state != "unavailable":
+        return problem
+    return Problem("unknown", problem.reason, problem.status)
+
+
 def _context(ctx: Ctx) -> dict[str, Any]:
-    view, problem = read_view(lambda: ctx.services.views.aliases(ctx.actor))
+    connection = ctx.services.dms_connection()
+    view, problem = None, None
+    if connection.connected:
+        view, problem = read_view(lambda: ctx.services.views.aliases(ctx.actor), ctx.services.dms_connection)
+        problem = _read_error(problem)
     staged = open_items(ctx)
     rows = []
     for alias in [] if view is None else sorted(view.data, key=lambda a: (a.kind.value, a.source)):
@@ -81,7 +94,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
                 "targets_staged": item.new_value if item is not None and item.new_value else None,
             }
         )
-    return {"rows": rows, "problem": problem, "status": None if view is None else view.status}
+    return {"connection": connection, "rows": rows, "problem": problem, "status": None if view is None else view.status}
 
 
 @router.get("/aliases")
@@ -90,13 +103,14 @@ def show(ctx: Ctx) -> HTMLResponse:
 
 
 def _answer(ctx: Ctx, work: Callable[[], str]) -> HTMLResponse:
-    notice = attempt(work, "Staged", "source")
+    notice = attempt(work, "Staged", "source", ctx.services.dms_connection)
     return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=as_toast(notice), **_context(ctx))
 
 
 def _new_context(ctx: Ctx) -> dict[str, Any]:
-    domains, domain_problem = domain_options(ctx)
-    return {"domains": domains, "domain_problem": domain_problem}
+    connection = ctx.services.dms_connection()
+    domains, domain_problem = domain_options(ctx) if connection.connected else ([], None)
+    return {"connection": connection, "domains": domains, "domain_problem": domain_problem}
 
 
 @router.get("/aliases/new")
@@ -132,6 +146,7 @@ def set_alias(ctx: Ctx, values: FormValues) -> HTMLResponse:
     stayed = first(values, "after") == "new"
 
     def work() -> str:
+        require_connected(ctx)
         _check_kind(kind)
         source = _submitted_source(values, kind)
         targets = [target.lower() for target in _SPLIT.split(first(values, "targets")) if target]
@@ -141,7 +156,7 @@ def set_alias(ctx: Ctx, values: FormValues) -> HTMLResponse:
         stage_value(ctx, _key(kind, source), targets)
         return f"Alias {source} change staged."
 
-    notice = attempt(work, "Staged", _SOURCE_FIELD.get(kind, "source"))
+    notice = attempt(work, "Staged", _SOURCE_FIELD.get(kind, "source"), ctx.services.dms_connection)
     staged = notice.kind == "success"
     if not staged or stayed:
         return fragment(ctx, NEW_BODY, notice, stage_changed=staged, toast=as_toast(notice), **_new_context(ctx))
@@ -155,6 +170,7 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
     source = first(values, "source")
 
     def work() -> str:
+        require_connected(ctx)
         stage_value(ctx, _key(first(values, "kind"), source), [])
         return f"Removal of alias {source} staged."
 

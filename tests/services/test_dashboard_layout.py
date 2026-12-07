@@ -68,7 +68,7 @@ def test_registry_has_the_tiles_and_a_non_overlapping_default_layout_on_the_grid
 
 
 def test_the_hero_cards_are_shown_in_order_and_every_other_tile_is_hidden_in_the_standard_layout():
-    assert OPTIONAL_TILE_IDS == ("spam-rate", "traffic-24h", "quota-usage")
+    assert OPTIONAL_TILE_IDS == ("spam-rate", "traffic-24h", "quota-usage", "dms-status")
     assert HERO_IDS == ("system", "mail-flow", "open-issues", "mailboxes")
     heroes = [placement for placement in default_layout() if placement.id in HERO_IDS]
     assert [(p.id, p.x, p.y) for p in heroes] == [

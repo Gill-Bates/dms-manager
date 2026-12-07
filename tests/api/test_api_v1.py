@@ -1072,3 +1072,91 @@ def test_staging_is_refused_with_503_while_the_dms_is_not_connected(
     assert admin.get(f"/change-sets/{change_set}/diff").json() == []
     manager_owned = admin.post(f"/change-sets/{change_set}/changes", {"key": "metrics.retention.raw_days", "value": 30})
     assert manager_owned.status_code == HTTPStatus.CREATED, manager_owned.text
+
+
+def not_connected(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> Any:
+    down = connection(
+        ReadinessFacts(adapter_selected=True, dms_pending=False, dms_reachable=False, version_confirmed=True)
+    )
+    monkeypatch.setattr(world.services.staging, "_connection", lambda: down)
+    return down
+
+
+def test_check_again_revalidates_an_open_set_without_applying(world: ApiWorld, admin: Api) -> None:
+    change_set = admin.post("/change-sets").json()["id"]
+    admin.post(f"/change-sets/{change_set}/changes", {"key": QUOTA, "value": NEW_QUOTA})
+    before = world.adapter.state.snapshot()
+    answer = admin.post(f"/change-sets/{change_set}/recheck")
+    assert answer.status_code == HTTPStatus.OK, answer.text
+    body = answer.json()
+    assert body["applied"] is False
+    assert body["valid"] is True
+    assert body["change_set"]["id"] == change_set
+    assert body["change_set"]["status"] == "staged"
+    assert answer.headers[SIMULATED_HEADER] == "true"
+    assert world.adapter.state.snapshot() == before
+
+
+def test_check_again_is_refused_with_503_while_the_dms_is_not_connected(
+    world: ApiWorld, admin: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change_set = admin.post("/change-sets").json()["id"]
+    admin.post(f"/change-sets/{change_set}/changes", {"key": QUOTA, "value": NEW_QUOTA})
+    down = not_connected(world, monkeypatch)
+    refused = admin.post(f"/change-sets/{change_set}/recheck")
+    body = assert_unified(refused, HTTPStatus.SERVICE_UNAVAILABLE, "dms_not_connected")
+    assert body["message"] == down.reason
+    assert admin.get(f"/change-sets/{change_set}").json()["status"] == "staged"
+
+
+def test_rebase_and_the_external_verification_are_refused_with_503_while_the_dms_is_not_connected(
+    world: ApiWorld, admin: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change_set = admin.post("/change-sets").json()["id"]
+    admin.post(f"/change-sets/{change_set}/changes", {"key": QUOTA, "value": NEW_QUOTA})
+    down = not_connected(world, monkeypatch)
+    rebase = admin.post(f"/change-sets/{change_set}/rebase")
+    assert assert_unified(rebase, HTTPStatus.SERVICE_UNAVAILABLE, "dms_not_connected")["message"] == down.reason
+    verify = admin.post(f"/change-sets/{change_set}/external-apply/verify", {"reported_applied": True})
+    assert_unified(verify, HTTPStatus.SERVICE_UNAVAILABLE, "dms_not_connected")
+    assert admin.get(f"/change-sets/{change_set}").json()["status"] == "staged"
+
+
+def test_check_again_refuses_an_unknown_and_a_closed_set(admin: Api) -> None:
+    assert_unified(admin.post("/change-sets/999/recheck"), HTTPStatus.NOT_FOUND, "change_set_not_found")
+    closed = admin.post("/change-sets").json()["id"]
+    assert admin.delete(f"/change-sets/{closed}").status_code == HTTPStatus.OK
+    assert_unified(admin.post(f"/change-sets/{closed}/recheck"), HTTPStatus.CONFLICT, "status_conflict")
+
+
+def test_a_read_only_user_cannot_check_a_set_again(world: ApiWorld, admin: Api) -> None:
+    change_set = admin.post("/change-sets").json()["id"]
+    viewer = world.signed_in("viewer")
+    before = world.rows(CHANGE_SETS_SQL)
+    assert_unified(viewer.post(f"/change-sets/{change_set}/recheck"), HTTPStatus.FORBIDDEN, "forbidden")
+    assert world.rows(CHANGE_SETS_SQL) == before
+
+
+def test_a_waiting_set_is_marked_blocked_and_can_be_discarded_without_a_connection(
+    world: ApiWorld, admin: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change_set = admin.post("/change-sets").json()["id"]
+    admin.post(f"/change-sets/{change_set}/changes", {"key": QUOTA, "value": NEW_QUOTA})
+    assert admin.get(f"/change-sets/{change_set}").json()["blocked"] is False
+    not_connected(world, monkeypatch)
+    assert admin.get(f"/change-sets/{change_set}").json()["blocked"] is True
+    discarded = admin.delete(f"/change-sets/{change_set}")
+    assert discarded.status_code == HTTPStatus.OK, discarded.text
+    assert discarded.json()["status"] == "discarded"
+    assert discarded.json()["blocked"] is False
+
+
+def test_a_read_only_user_cannot_discard_a_waiting_set(
+    world: ApiWorld, admin: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change_set = admin.post("/change-sets").json()["id"]
+    admin.post(f"/change-sets/{change_set}/changes", {"key": QUOTA, "value": NEW_QUOTA})
+    not_connected(world, monkeypatch)
+    viewer = world.signed_in("viewer")
+    assert_unified(viewer.delete(f"/change-sets/{change_set}"), HTTPStatus.FORBIDDEN, "forbidden")
+    assert admin.get(f"/change-sets/{change_set}").json()["status"] == "staged"

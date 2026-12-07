@@ -94,6 +94,10 @@ def test_a_stale_snapshot_keeps_its_values_but_is_marked_outdated(world: ApiWorl
     html = _tile(world, FakeSource(snapshot))
     assert _rows(html) == ["low@example.org"]
     assert "data-quota-stale" in html
+    assert "Outdated" not in html
+    stale = re.search(r"<p[^>]*data-quota-stale[^>]*>(.*?)</p>", html, re.DOTALL).group(1)
+    assert "<span>Unknown</span>" in stale
+    assert "The last refresh failed." in stale
     assert OBSERVED.isoformat() in html
 
 
@@ -199,7 +203,8 @@ def test_unavailable_snapshot_shows_the_reason_and_no_chart(world: ApiWorld) -> 
 def test_unreadable_source_and_missing_source_are_unavailable(world: ApiWorld) -> None:
     broken = _tile(world, FakeSource(RuntimeError("boom")))
     assert _state(broken) == "unavailable"
-    assert "Unreadable: quota data could not be read" in broken
+    assert "Unknown: quota data could not be read" in broken
+    assert "Unreadable" not in broken
     assert "boom" not in broken
     missing = _tile(world, None)
     assert _state(missing) == "unavailable"

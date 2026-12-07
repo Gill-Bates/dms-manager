@@ -2,13 +2,16 @@
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {% call ui.page_heading("Aliases", "Forwarding, catch-all and regular-expression aliases with their recipients.") %}
-    {% if access.stage %}{{ ui.link_button("Create alias", "/ui/aliases/new", kind="primary") }}{% endif %}
+    {% if access.stage and connection.connected %}{{ ui.link_button("Create alias", "/ui/aliases/new", kind="primary") }}
+    {% elif access.stage %}{{ ui.button("Create alias", kind="primary", disabled=True, aria_describedby="aliases-connection-notice") }}{% endif %}
   {% endcall %}
   <div class="tab-content ui-tab-content">
   {% call ui.tab_panel("alias-list", active=True, standalone=True) %}
   {{ ui.actual_as_of(actual_as_of) }}
   {% set kind_names = {"address": "Address", "catch_all": "Catch-all", "regex": "Regex"} %}
-  {% if problem %}
+  {% if not connection.connected %}
+    <div id="aliases-connection-notice">{{ ui.connection_notice(connection) }}</div>
+  {% elif problem %}
     {{ ui.problem_panel("Alias list", problem) }}
   {% else %}
   {% call ui.grid(["Source", "Type", "Recipients", "Change", "Actions"], "Aliases", empty=(not rows), empty_message="No aliases.") %}

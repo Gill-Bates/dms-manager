@@ -17,6 +17,7 @@
       </dl>
       {% if history.plan %}{{ cart.plan_table(history.plan) }}{% endif %}
 {% endmacro %}
+{% set blocked = not connection.connected %}
 <div id="changes-results" class="view-body" hx-get="/ui/changes/results" hx-trigger="dms-apply-progress from:body, dms-changes-pending from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
   {% if results %}
   {% for entry in results.entries %}
@@ -56,7 +57,7 @@
       <span class="ui-notification-text">Compare the mail server with these changes again, review the <a href="#changes-deviations">differences</a> between the saved configuration and the mail server, and stage the changes that were not applied once more in the matching area. Checking again only reads; it executes nothing.</span>
     </div>
     {% if entry.can_check %}
-    <div class="button-row">{{ ui.button("Check again", pending_label="Checking…", hx_post="/ui/changes/" ~ change_set.id ~ "/reverify", hx_target="#view-body", hx_swap="outerHTML", hx_disabled_elt="this") }}</div>
+    <div class="button-row">{{ ui.button("Check again", pending_label="Checking…", hx_post="/ui/changes/" ~ change_set.id ~ "/reverify", hx_target="#view-body", hx_swap="outerHTML", hx_disabled_elt="this", disabled=blocked or none, aria_describedby=("changes-connection-notice" if blocked else none)) }}</div>
     {% endif %}
     {% elif status == "conflicted" %}
     <div class="ui-notification ui-notification-info" role="status">
@@ -64,7 +65,7 @@
       <span class="ui-notification-text">Update the changes to the latest saved configuration, then review and apply them again.</span>
     </div>
     {% if entry.can_update %}
-    <div class="button-row">{{ ui.button("Update to the latest state", kind="primary", hx_post="/ui/changes/" ~ change_set.id ~ "/rebase", hx_target="#view-body", hx_swap="outerHTML") }}</div>
+    <div class="button-row">{{ ui.button("Update to the latest state", kind="primary", hx_post="/ui/changes/" ~ change_set.id ~ "/rebase", hx_target="#view-body", hx_swap="outerHTML", disabled=change_set.blocked or none, aria_describedby=("changes-connection-notice" if change_set.blocked else none)) }}</div>
     {% endif %}
     {% endif %}
 
@@ -85,7 +86,7 @@
     {% call ui.hx_form("/ui/changes/" ~ change_set.id ~ "/verify-external", "Check the running configuration", "verify-external-" ~ change_set.id) %}
       <p>After the container was recreated with the export, compare the running configuration with it. A match makes the changes effective. Without the confirmation below, a mismatch keeps the changes waiting.</p>
       {{ ui.checkbox("I have applied the export.", "reported_applied", id_prefix="verify-" ~ change_set.id) }}
-      <div class="button-row">{{ ui.button("Check running configuration", kind="primary", type="submit") }}</div>
+      <div class="button-row">{{ ui.button("Check running configuration", kind="primary", type="submit", disabled=blocked or none, aria_describedby=("changes-connection-notice" if blocked else none)) }}</div>
     {% endcall %}
     {% endif %}
 

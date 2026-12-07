@@ -2,6 +2,8 @@
 ## Anti-Spam
 The *Anti-Spam* page has the tabs *Statistics*, *Filtering*, *Learning* and *Rules*. It shows the Rspamd statistics and stages the spam settings and two service switches.
 
+While the mail server is not connected, its version is not confirmed or no adapter fits, the page shows the shared notice of the connection (title, badge, the reason from the readiness check and the link to the next step) instead of service states and the *Rules* tab. *Stage changes* and the switches are disabled with that reason, and the server refuses a change posted anyway. Statistics from the manager's own metric history stay visible.
+
 On the *Filtering* and *Learning* tabs the settings are tiles in two columns (one column on a narrow screen). Switch the tiles you want to change and select *Stage changes* once at the end of the tab: all changed settings are staged together, and settings you did not touch are left alone. If nothing changed, nothing is staged.
 | Setting | Meaning |
 | --- | --- |
@@ -57,12 +59,14 @@ The rest of this section describes the page for an adapter that provides log acc
 | Column | Shows |
 | --- | --- |
 | Running | The result of a check in the running container: *Active*, *Inactive*, *Unknown* or *Analyzing*. |
-| Last check | How long ago the check ran (seconds, minutes or hours). *No check yet* before the first result; *Not checked* for a service without a runtime check or a disabled one. |
+| Last check | How long ago the check ran (seconds, minutes or hours). *No check yet* before the first result; *n/a* for a service without a runtime check or a disabled one (the cause is under *Details*). |
 | Details | The cause of the state, the value written to the start files, the default, who can change the switch and whether a change is staged. |
+
+Each row has the anchor `#service-<name>`, for example `#service-imap`; the dashboard Services widget links to it. While the mail server is not connected, its version is not confirmed or no adapter fits, the page shows the shared notice of the connection instead of the table, and the *System* page shows the same state in *DMS version*, *Compatibility*, *Configuration writes* and *Service health*. While the first read is outstanding all of them show *Analyzing*.
 
 A check that failed, is older than 2 minutes or is missing reads *Unknown*; the page never keeps the last *Active*
 value. A service without a runtime probe is not observable: it shows *Unknown* with the cause *Not observable* under
-*Details*. A service switch that is turned off also shows *Unknown* and *Not checked*.
+*Details*. A service switch that is turned off also shows *Unknown* and *n/a* under *Last check*.
 
 The table updates when the mail server pushes a change of a service state over the live connection (server-sent
 events). It starts no timer to poll. After the connection was lost and restored, the table reloads once. While the

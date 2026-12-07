@@ -16,7 +16,7 @@
   {% set value = tile.value %}
   {% set reads = {} %}
   {% for read in tile.fields %}{% set _ = reads.update({read.key: read}) %}{% endfor %}
-        {% if value.stale_since %}<p class="text-muted" data-quota-stale role="status">Outdated: the last refresh failed. These values were measured at <time datetime="{{ value.stale_since }}">{{ value.stale_since }}</time>.</p>{% endif %}
+        {% if value.stale_since %}<p class="text-muted" data-quota-stale role="status">{{ ui.status_badge("unknown") }} The last refresh failed. These values were measured at <time datetime="{{ value.stale_since }}">{{ value.stale_since }}</time>.</p>{% endif %}
         <div class="table-wrap" role="region" aria-label="{{ tile.title|ui_text }}" tabindex="0">
         <table class="ui-table quota-table">
           <caption>{{ tile.title|ui_text }}</caption>
@@ -63,8 +63,11 @@
   {% endif %}
   {% endautoescape %}{%- endmacro %}
 {# The Quota monitoring panel of the Mailboxes page; while a first read is pending it asks the server again, bounded. #}
-{% macro section(tile, attempt=0) -%}
+{% macro section(tile, attempt=0, connection=none) -%}
   {% autoescape true %}
+  {% if connection is not none and not connection.connected %}
+  <section class="quota-section" id="quota" aria-label="Quota monitoring" data-quota-section>{{ ui.connection_notice(connection) }}</section>
+  {% else %}
   <section class="quota-section" id="quota" aria-label="Quota monitoring" data-quota-section{% if tile.pending %} {{ refresh.attrs("/ui/mailboxes/quota-usage", attempt) }}{% endif %}>
     {% if tile.value is none and tile.pending %}
       <p data-quota-pending>{{ ui.status_badge("analyzing") }} {{ tile.reason|ui_text }}. Usage per mailbox appears here as soon as it has been read.</p>
@@ -77,4 +80,5 @@
       {{ table(tile) }}
     {% endif %}
   </section>
+  {% endif %}
   {% endautoescape %}{%- endmacro %}

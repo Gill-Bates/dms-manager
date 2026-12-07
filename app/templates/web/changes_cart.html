@@ -1,6 +1,8 @@
 {% import "components/ui.html" as ui %}
 {% import "web/changes_macros.html" as cart %}
+{% set blocked = not connection.connected %}
 <div id="changes-cart" class="view-body" hx-get="/ui/changes/cart" hx-trigger="dms-changes-pending from:body, dms-drift-changed from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
+  {% if blocked %}<div id="changes-connection-notice">{{ ui.connection_notice(connection) }}</div>{% endif %}
   {% if starting_point %}
   <section class="panel" aria-labelledby="starting-point-title" id="changes-starting-point">
     <h2 id="starting-point-title">Changes can be staged, but not applied yet</h2>
@@ -15,7 +17,9 @@
       {% endcall %}
     </details>
     {% endif %}
-    {% if starting_point.problem %}
+    {% if starting_point.reading %}
+    <p>{{ ui.pending_slot() }}</p>
+    {% elif starting_point.problem %}
     {{ ui.notice({"kind": "warning", "title": "Not ready to save", "text": starting_point.problem}) }}
     {% endif %}
     {% if starting_point.can_save %}
@@ -32,6 +36,9 @@
   {% set change_set = block.change_set %}
   <section class="panel" aria-labelledby="changes-set-{{ change_set.id }}-title" id="changes-set-{{ change_set.id }}">
     <h2 id="changes-set-{{ change_set.id }}-title">{% if not block.own %}Staged by {{ change_set.creator }}{% elif block.steps > 1 %}Step {{ block.step }} of {{ block.steps }}{% else %}Your changes{% endif %} {{ ui.status_badge(change_set.status) }}</h2>
+    {% if change_set.blocked %}
+    <p class="changes-waiting" id="changes-set-{{ change_set.id }}-waiting">{{ ui.status_badge("unavailable") }} Waiting for the mail server. These changes stay as staged until the mail server is connected.</p>
+    {% endif %}
     {% if not block.own %}
     <p class="text-muted">These changes belong to another administrator. They are reviewed and applied separately and never mixed with yours.</p>
     {% elif block.steps > 1 %}
@@ -64,17 +71,18 @@
     {% endif %}
     <div class="button-row">
       {% if block.can_review %}
-      {{ cart.review_button(change_set.id, "Review and apply", "primary" if block.own and block.step == 1 else "default", trigger=True) }}
+      {{ cart.review_button(change_set.id, "Review and apply", "primary" if block.own and block.step == 1 else "default", trigger=True, blocked=change_set.blocked) }}
       {% endif %}
-      {% if block.can_edit and block.stale %}{{ ui.button("Update to the latest state", hx_post="/ui/changes/" ~ change_set.id ~ "/rebase", hx_target="#view-body", hx_swap="outerHTML") }}{% endif %}
-      {% if block.can_edit %}{{ ui.dialog_open("discard-change-set-" ~ change_set.id ~ "-dialog", "Remove all", kind="danger") }}{% endif %}
+      {% if block.can_edit and block.stale %}{{ ui.button("Update to the latest state", hx_post="/ui/changes/" ~ change_set.id ~ "/rebase", hx_target="#view-body", hx_swap="outerHTML", disabled=change_set.blocked or none, aria_describedby=("changes-connection-notice" if change_set.blocked else none)) }}{% endif %}
+      {% if block.can_edit %}{{ ui.button("Check again", hx_post="/ui/changes/" ~ change_set.id ~ "/recheck", hx_target="#view-body", hx_swap="outerHTML", disabled=blocked or none, aria_label="Check again: re-validate these changes against the mail server", aria_describedby=("changes-connection-notice" if blocked else none)) }}{% endif %}
+      {% if block.can_edit %}{{ ui.dialog_open("discard-change-set-" ~ change_set.id ~ "-dialog", "Discard" if change_set.blocked else "Remove all", kind="danger") }}{% endif %}
     </div>
     {% if not block.can_review %}<p class="text-muted">An administrator reviews and applies staged changes.</p>{% endif %}
     {% if block.can_edit %}
     {% call ui.dialog("discard-change-set-" ~ change_set.id ~ "-dialog", "Remove all changes", intent="critical", size="compact") %}
       <form hx-post="/ui/changes/{{ change_set.id }}/discard" hx-target="#view-body" hx-swap="outerHTML">
         <div class="ui-modal-body"><p>Remove all {{ block.rows|length }} staged change(s)? This cannot be undone. DMS remains unchanged.</p></div>
-        <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Remove all", kind="danger", type="submit") }}</footer>
+        <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Discard" if change_set.blocked else "Remove all", kind="danger", type="submit") }}</footer>
       </form>
     {% endcall %}
     {% endif %}

@@ -51,12 +51,17 @@ says why.
 | No adapter for this mail server | Failed | No DMS adapter is active for this version. |
 
 The notice links to the setup page while the setup is not finished, otherwise to System → Services.
+The *System* page shows the same state in *DMS version*, *Compatibility*, *Configuration writes* and *Service health*, and *System → Services* shows the notice instead of its table.
 
 While the mail server is not connected, nothing that goes to DMS can be staged: mailboxes, aliases, domains and DMS
 settings, including Anti-Spam and Mail server settings. The GUI shows the message *The mail server is not connected or
 its version is not confirmed, so nothing was staged*. The REST API answers HTTP 503 with the code `dms_not_connected`
-and the reason. Settings the manager owns, such as users, API keys, backup and retention, stay usable. Changes that are
-already staged stay as they are.
+and the reason. Settings the manager owns, such as users, API keys, backup and retention, stay usable.
+
+Changes that are already staged are not discarded and not applied. *Changes* marks each such change set *Waiting for the
+mail server* and disables *Review and apply* for it. When the mail server is connected again the mark ends by itself. Until then
+choose per change set: *Check again* validates it against the mail server (usable only while connected), *Discard*
+removes it. Both are recorded in the audit log; see [Blocked change sets](features/changes-and-drift.md#blocked-change-sets).
 
 ## Dashboard shows gaps or no data
 

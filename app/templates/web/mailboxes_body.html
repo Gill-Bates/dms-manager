@@ -3,13 +3,16 @@
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {% set mailbox_tabs = [("mailbox-list", "Mailboxes", "mail")] %}
-  {% if quota_tile %}{% set mailbox_tabs = mailbox_tabs + [("quota", "Quota monitoring", "data_usage")] %}{% endif %}
+  {% if quota_tile or not connection.connected %}{% set mailbox_tabs = mailbox_tabs + [("quota", "Quota monitoring", "data_usage")] %}{% endif %}
   {% call ui.page_heading("Mailboxes", "Mailboxes, quotas and passwords. Changes are staged and take effect only after review and apply.", tabs=ui.tabs("mailbox-tabs", "Mailbox management", mailbox_tabs)) %}
-    {% if access.stage %}{{ ui.link_button("Create mailbox", "/ui/mailboxes/new", kind="primary", data_ui_tab_owner="mailbox-list-tab") }}{% endif %}
+    {% if access.stage and connection.connected %}{{ ui.link_button("Create mailbox", "/ui/mailboxes/new", kind="primary", data_ui_tab_owner="mailbox-list-tab") }}
+    {% elif access.stage %}{{ ui.button("Create mailbox", kind="primary", disabled=True, aria_describedby="mailboxes-connection-notice") }}{% endif %}
   {% endcall %}
   <div class="tab-content ui-tab-content">
   {% call ui.tab_panel("mailbox-list", active=True) %}
-  {% if problem %}
+  {% if not connection.connected %}
+    <div id="mailboxes-connection-notice">{{ ui.connection_notice(connection) }}</div>
+  {% elif problem %}
     {{ ui.problem_panel("Mailbox list", problem) }}
   {% else %}
   {% call ui.grid(["Address", "Quota", "Storage usage", "Change", "Actions"], "Mailboxes", empty=(not rows and not created), empty_message="No mailboxes.", hidden_headers=("Actions",)) %}
@@ -40,14 +43,14 @@
   {% endcall %}
   {% endif %}
   {% endcall %}
-  {% if quota_tile %}
+  {% if quota_tile or not connection.connected %}
   {% call ui.tab_panel("quota") %}
-  {{ quota_view.section(quota_tile, quota_attempt|default(0)) }}
+  {{ quota_view.section(quota_tile, quota_attempt|default(0), connection) }}
   {% endcall %}
   {% endif %}
   </div>
 
-  {% if access.stage %}
+  {% if access.stage and connection.connected %}
   {% call ui.dialog("quota-dialog", "Change quota", intent="form", size="compact") %}
     <form hx-post="/ui/mailboxes/quota" hx-target="#view-body" hx-swap="outerHTML">
       <div class="ui-modal-body">

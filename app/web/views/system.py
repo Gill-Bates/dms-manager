@@ -26,6 +26,7 @@ from app.web.support import (
     Ctx,
     FormValues,
     Notice,
+    Problem,
     as_toast,
     attempt,
     first,
@@ -42,6 +43,13 @@ SERVICES_BODY = "web/services_body.html"
 RESOURCE_REASON = "Resource usage is not supported by the current DMS Manager adapter."
 
 
+def _read_error(problem: Problem | None) -> Problem | None:
+    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
+    if problem is None or problem.state != "unavailable":
+        return problem
+    return Problem("unknown", problem.reason, problem.status)
+
+
 def _pending_services(ctx: Ctx, states: Any, attempt: int) -> frozenset[str]:
     """Services whose first background check is still running; none once the bounded refresh is used up."""
     if states is None or exhausted(attempt) or not ctx.services.dashboard.service_status_pending():
@@ -51,11 +59,16 @@ def _pending_services(ctx: Ctx, states: Any, attempt: int) -> frozenset[str]:
 
 def _context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
     services = ctx.services
+    connection = services.dms_connection()
     detection = None
     if ctx.access.view:
         detection = services.detector.current()
-    states, problem = read_view(lambda: services.views.service_status(ctx.actor))
+    states, problem = None, None
+    if connection.connected:
+        states, problem = read_view(lambda: services.views.service_status(ctx.actor), services.dms_connection)
+        problem = _read_error(problem)
     return {
+        "connection": connection,
         "app_version": APP_VERSION,
         "detection": detection,
         "detection_pending": detection is not None and services.detector.pending,
@@ -86,13 +99,19 @@ _COUNTED_BADGES = ("active", "inactive", "unknown")
 
 def _services_context(ctx: Ctx) -> dict[str, Any]:
     """The service table from one runtime read and the switch profile; every part that cannot be read stays unknown."""
+    connection = ctx.services.dms_connection()
     profile = None
     profile_problem = None
     runtime, runtime_problem = (None, None)
-    if ctx.access.view:
+    if ctx.access.view and connection.connected:
         mail_server = get_mail_server(ctx.request, ctx.services)
-        profile, profile_problem = read_view(lambda: mail_server.service_profile.profile(ctx.actor))
-        runtime, runtime_problem = read_view(lambda: ctx.services.views.service_runtime(ctx.actor))
+        profile, profile_problem = read_view(
+            lambda: mail_server.service_profile.profile(ctx.actor), ctx.services.dms_connection
+        )
+        runtime, runtime_problem = read_view(
+            lambda: ctx.services.views.service_runtime(ctx.actor), ctx.services.dms_connection
+        )
+        profile_problem = _read_error(profile_problem)
     if runtime is None:
         runtime = ServiceRuntime({}, None if runtime_problem is None else runtime_problem.reason)
     entries = [] if profile is None else profile.entries
@@ -105,6 +124,7 @@ def _services_context(ctx: Ctx) -> dict[str, Any]:
     ]
     counts = Counter(row["runtime"].badge for row in rows)
     return {
+        "connection": connection,
         "entries": entries,
         "service_rows": rows,
         "service_counts": {badge: counts[badge] for badge in (*_COUNTED_BADGES, BADGE_KEY_PENDING)},

@@ -28,10 +28,12 @@ from app.services.dashboard_overview import (
     TrafficSummary,
     build_overview,
 )
+from app.services.dms_views import ServiceRuntime, _runtime_row
 from app.services.metrics import Delta
 from app.services.read_state import REFRESH_LIMIT
 from app.services.readiness import ReadinessFacts, assess
 from app.services.service_condition import SERVICE_STATUS_MAX_AGE
+from app.services.service_widget import build_service_widget
 from app.services.tiles import HERO_IDS, TILES, TileState
 from app.startup_phase import STARTUP
 
@@ -688,3 +690,71 @@ def test_the_mail_flow_statistics_are_analyzing_until_the_first_interval_and_una
     flow = card(overview, "mail-flow")
     assert flow.status == status
     assert ("being read" in flow.status_text) is pending
+
+
+def widget_of(*items, pending=False):
+    rows = {row.service: row for row in (_runtime_row(item, NOW, pending) for item in items)}
+    return build_service_widget(list(items), ServiceRuntime(rows))
+
+
+def test_the_services_widget_is_healthy_when_every_checked_service_is_active_and_names_the_unchecked_ones():
+    widget = widget_of(
+        *core(),
+        unobserved("a", ServiceObservation.NOT_OBSERVABLE),
+        unobserved("b", ServiceObservation.NOT_OBSERVABLE),
+        unobserved("c", ServiceObservation.DISABLED),
+    )
+    assert widget.healthy
+    assert widget.problems == ()
+    assert widget.caption == "3 checked · 2 not observable · 1 disabled"
+
+
+def test_an_inactive_service_is_listed_and_the_healthy_ones_are_not():
+    widget = widget_of(*core(imap="inactive"))
+    assert not widget.healthy
+    assert [(p.service, p.badge) for p in widget.problems] == [("imap", "inactive")]
+
+
+def test_a_service_with_an_intended_check_but_no_answer_is_listed_as_unknown():
+    missing = ServiceState(
+        service="rspamd",
+        state="unknown",
+        role=ServiceRole.MONITORED,
+        observation=ServiceObservation.UNAVAILABLE,
+        detail="The probe timed out",
+    )
+    widget = widget_of(*core(), missing)
+    assert [(p.service, p.badge) for p in widget.problems] == [("rspamd", "unknown")]
+    assert "The probe timed out" in widget.problems[0].reason
+    assert widget.checked == len(core())
+
+
+def test_an_outdated_check_is_listed_as_unknown_with_the_age_reason():
+    widget = widget_of(*core(at=OUTDATED))
+    assert {p.badge for p in widget.problems} == {"unknown"}
+    assert "older than" in widget.problems[0].reason
+
+
+def test_problems_are_sorted_core_first_then_monitored_then_other_and_by_name_inside_a_role():
+    items = [
+        checked("zeta", "inactive", role=ServiceRole.OTHER),
+        checked("rspamd", "inactive", role=ServiceRole.MONITORED),
+        checked("smtp", "inactive"),
+        checked("alpha", "inactive", role=ServiceRole.OTHER),
+        checked("imap", "inactive"),
+    ]
+    assert [p.service for p in widget_of(*items).problems] == ["imap", "smtp", "rspamd", "alpha", "zeta"]
+
+
+def test_only_unobservable_and_disabled_services_are_neither_listed_nor_healthy():
+    widget = widget_of(unobserved("a", ServiceObservation.NOT_OBSERVABLE), unobserved("b", ServiceObservation.DISABLED))
+    assert widget.problems == ()
+    assert not widget.healthy
+    assert widget.caption == "0 checked · 1 not observable · 1 disabled"
+
+
+def test_a_service_read_without_rows_is_not_readable_and_never_healthy():
+    widget = build_service_widget([], ServiceRuntime({}, "The service check failed: timeout"))
+    assert not widget.readable
+    assert not widget.healthy
+    assert widget.reason == "The service check failed: timeout"

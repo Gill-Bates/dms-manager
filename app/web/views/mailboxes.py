@@ -24,6 +24,7 @@ from app.services.quota_tile import (
 )
 from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
 from app.services.read_state import REFRESH_LIMIT, ReadState
+from app.services.staging import DMS_NOT_CONNECTED, StagingError
 from app.settings.registry import (
     KEY_MAILBOX_CREDENTIAL,
     KEY_MAILBOX_EXISTS,
@@ -35,6 +36,7 @@ from app.web.support import (
     Ctx,
     FieldError,
     FormValues,
+    Problem,
     as_toast,
     attempt,
     domain_options,
@@ -58,6 +60,20 @@ NEW_ASSETS = {
     "page_scripts": ["/static/js/mailbox-create.js"],
 }
 MIB = 1024 * 1024
+
+
+def _read_error(problem: Problem | None) -> Problem | None:
+    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
+    if problem is None or problem.state != "unavailable":
+        return problem
+    return Problem("unknown", problem.reason, problem.status)
+
+
+def require_connected(ctx: Ctx) -> None:
+    """Refuse a DMS-backed action while the DMS is not connected, with the Readiness reason."""
+    signal = ctx.services.dms_connection()
+    if not signal.connected:
+        raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
 
 
 def _quota_tile(ctx: Ctx, attempt: int = 0) -> TileView | None:
@@ -91,10 +107,14 @@ def _usage_cells(tile: TileView | None, addresses: list[str]) -> dict[str, dict[
 
 
 def _context(ctx: Ctx) -> dict[str, Any]:
-    view, problem = read_view(lambda: ctx.services.views.mailboxes(ctx.actor))
+    connection = ctx.services.dms_connection()
+    view, problem, quota_tile = None, None, None
+    if connection.connected:
+        view, problem = read_view(lambda: ctx.services.views.mailboxes(ctx.actor), ctx.services.dms_connection)
+        problem = _read_error(problem)
+        quota_tile = _quota_tile(ctx)
     staged = open_items(ctx)
     boxes = [] if view is None else sorted(view.data, key=lambda box: box.address)
-    quota_tile = _quota_tile(ctx)
     usage = _usage_cells(quota_tile, [box.address for box in boxes])
     rows = []
     for box in boxes:
@@ -114,11 +134,13 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     created = sorted(
         address
         for key, item in staged.items()
-        if (address := template_value(KEY_MAILBOX_EXISTS, key)) is not None
+        if connection.connected
+        and (address := template_value(KEY_MAILBOX_EXISTS, key)) is not None
         and item.new_value is True
         and address not in known
     )
     return {
+        "connection": connection,
         "rows": rows,
         "created": created,
         "problem": problem,
@@ -150,20 +172,23 @@ def show(ctx: Ctx) -> HTMLResponse:
 @router.get("/mailboxes/quota-usage")
 def quota_usage(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
     """The Quota monitoring panel as an HTMX fragment for the bounded refresh while a first read is pending."""
-    tile = _quota_tile(ctx, pending)
-    if tile is None:
+    connection = ctx.services.dms_connection()
+    tile = _quota_tile(ctx, pending) if connection.connected else None
+    if tile is None and connection.connected:
         raise HTTPException(HTTPStatus.NOT_FOUND, "Quota monitoring is not available.")
-    return fragment(ctx, QUOTA_FRAGMENT, quota_tile=tile, quota_attempt=pending)
+    return fragment(ctx, QUOTA_FRAGMENT, connection=connection, quota_tile=tile, quota_attempt=pending)
 
 
 def _answer(ctx: Ctx, work: Callable[[], str], title: str, field: str = "") -> HTMLResponse:
-    notice = attempt(work, title, field)
+    notice = attempt(work, title, field, ctx.services.dms_connection)
     return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=as_toast(notice), **_context(ctx))
 
 
 def _new_context(ctx: Ctx) -> dict[str, Any]:
-    domains, domain_problem = domain_options(ctx)
+    connection = ctx.services.dms_connection()
+    domains, domain_problem = domain_options(ctx) if connection.connected else ([], None)
     return {
+        "connection": connection,
         "domains": domains,
         "domain_problem": domain_problem,
         "min_password": PasswordPolicy.min_length,
@@ -201,12 +226,13 @@ def stage_creation(ctx: Ctx, address: str, password: str, quota: int | None) -> 
 @router.post("/mailboxes/create")
 def create(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
+        require_connected(ctx)
         address = _submitted_address(values)
         quota = _quota_bytes(first(values, "quota_mib"))
         stage_creation(ctx, address, raw_value(values, "password"), quota)
         return f"Creation of mailbox {address} staged."
 
-    notice = attempt(work, "Staged", "local_part")
+    notice = attempt(work, "Staged", "local_part", ctx.services.dms_connection)
     staged = notice.kind == "success"
     if not staged or first(values, "after") == "new":
         return fragment(ctx, NEW_BODY, notice, stage_changed=staged, toast=as_toast(notice), **_new_context(ctx))
@@ -220,6 +246,7 @@ def quota(ctx: Ctx, values: FormValues) -> HTMLResponse:
     address = first(values, "address").lower()
 
     def work() -> str:
+        require_connected(ctx)
         limit = _quota_bytes(first(values, "quota_mib"))
         stage_value(ctx, logical_key(KEY_MAILBOX_QUOTA, address), 0 if limit is None else limit)
         return f"Quota change for {address} staged."
@@ -232,6 +259,7 @@ def password(ctx: Ctx, values: FormValues) -> HTMLResponse:
     address = first(values, "address").lower()
 
     def work() -> str:
+        require_connected(ctx)
         stage_secret(ctx, address, raw_value(values, "password"))
         return f"Password change for {address} staged."
 
@@ -244,6 +272,7 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
     address = first(values, "address").lower()
 
     def work() -> str:
+        require_connected(ctx)
         if first(values, "confirm_address").lower() != address:
             message = "Enter the mailbox address to confirm."
             raise ValueError(message)

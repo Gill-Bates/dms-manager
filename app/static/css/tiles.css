@@ -415,3 +415,20 @@
   display: none;
 }
 
+
+/* The Services list scrolls inside the tile once it needs more than the tallest tile. */
+.tile-service-scroll {
+  min-height: 0;
+  max-height: calc(var(--dashboard-cell-height) * 3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.tile-service-list {
+  padding-left: 0;
+  list-style: none;
+}
+
+.tile-service-list > li + li {
+  margin-top: var(--space-2);
+}

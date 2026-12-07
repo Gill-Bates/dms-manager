@@ -22,14 +22,17 @@ from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.v17.adapter import LOG_ACCESS_REASON
 from app.auth.roles import Role
+from app.container import ServiceParts
 from app.services.actual_snapshot import ActualSnapshotStore
 from app.services.actual_state import ActualState
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations, DnsReport
 from app.services.dms_connection import observe_connection
-from app.services.dms_views import DmsUnavailableError, NotSupportedError
+from app.services.dms_views import NotSupportedError
 from app.services.dns_status import DnsStatusCache
 from app.services.onboarding_activation import ActivationState, ActivationStatus
+from app.services.ports import Actor
 from app.services.readiness import ConnectionState, ReadinessFacts, connection
+from app.services.staging import DMS_NOT_CONNECTED, StagingError
 from app.web import readiness as web_readiness
 from app.web.support import attempt, read_view
 from tests.api.support import ORIGIN, ApiWorld, build_world
@@ -305,6 +308,17 @@ def test_the_container_exposes_the_signal_and_a_simulated_adapter_counts_as_conn
     assert world.services.dms_connection().connected
     attach(world, "fresh")
     assert world.services.dms_connection().connected
+
+
+def test_the_container_wires_the_real_signal_into_staging_without_an_adapter() -> None:
+    parts = ServiceParts(adapter=IncompatibleDmsAdapter("DMS version 99 has no released adapter"))
+    services = build_world(parts=parts).services
+    admin = Actor("root")
+    change_set = services.staging.create_change_set(admin)
+    with pytest.raises(StagingError) as caught:
+        services.staging.stage_change(admin, change_set.id, "mailbox.anna@example.org.quota", 4096)
+    assert caught.value.code == DMS_NOT_CONNECTED
+    assert caught.value.message == "DMS version 99 has no released adapter"
 
 
 def test_the_container_signal_offers_the_setup_while_it_is_offered(world: ApiWorld) -> None:

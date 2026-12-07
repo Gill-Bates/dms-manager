@@ -527,7 +527,7 @@ def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
         context = {"spf_overview": spf, "spf_policies": list(SPF_POLICIES.items()), "spf_wait": wait}
         state = spf.state
     _request_lookup(ctx, target, state)
-    return render(ctx, template, {**context, "domain_options": _options(names)})
+    return render(ctx, template, {**context, "connection": connection, "domain_options": _options(names)})
 
 
 @router.post("/domains/dkim-recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])

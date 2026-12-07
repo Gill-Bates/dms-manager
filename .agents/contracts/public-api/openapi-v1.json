@@ -1094,6 +1094,11 @@
             ],
             "title": "Base Revision"
           },
+          "blocked": {
+            "default": false,
+            "title": "Blocked",
+            "type": "boolean"
+          },
           "content_digest": {
             "title": "Content Digest",
             "type": "string"
@@ -3821,6 +3826,30 @@
           "used_bytes"
         ],
         "title": "QuotaUsageResponse",
+        "type": "object"
+      },
+      "RecheckResult": {
+        "additionalProperties": false,
+        "description": "The outcome of Check again: the change set after re-validation; nothing was applied.",
+        "properties": {
+          "applied": {
+            "default": false,
+            "title": "Applied",
+            "type": "boolean"
+          },
+          "change_set": {
+            "$ref": "#/components/schemas/ChangeSetView"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "change_set",
+          "valid"
+        ],
+        "title": "RecheckResult",
         "type": "object"
       },
       "ReportedRecreate": {
@@ -7945,6 +7974,97 @@
           }
         ],
         "summary": "Rebase onto the latest revision",
+        "tags": [
+          "change-sets"
+        ]
+      }
+    },
+    "/api/v1/change-sets/{change_set_id}/recheck": {
+      "post": {
+        "description": "Re-validate an open Change_Set against the real state; it never applies and needs a connected DMS.",
+        "operationId": "recheck_api_v1_change_sets__change_set_id__recheck_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_set_id",
+            "required": true,
+            "schema": {
+              "title": "Change Set Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecheckResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not authenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Permission, CSRF token or re-authentication missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict: duplicate address, stale base revision, busy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request violates the schema or a validation rule"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "A required initial password change is pending"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Check a Change_Set again",
         "tags": [
           "change-sets"
         ]

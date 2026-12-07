@@ -1,5 +1,6 @@
 {% import "components/ui.html" as ui %}
 {% import "web/changes_macros.html" as cart %}
+{% set blocked = waiting %}
 <div id="changes-review" class="view-body" aria-live="polite">
   {{ ui.notice(notice) }}
   {% if package and package.ready and package.plan %}
@@ -35,7 +36,7 @@
       <div class="ui-notification ui-notification-error" role="status"><strong class="ui-notification-title">Risk: no verified DMS backup</strong><span class="ui-notification-text">{{ plan.risk_reasons|join("; ") }}</span></div>
       {{ ui.checkbox("I accept the risk of proceeding without a verified DMS backup.", "risk_acknowledged", id_prefix="apply") }}
       {% endif %}
-      <div class="button-row">{{ ui.button("Apply " ~ operation_count ~ (" change" if operation_count == 1 else " changes"), kind="primary", type="submit") }}</div>
+      <div class="button-row">{{ ui.button("Apply " ~ operation_count ~ (" change" if operation_count == 1 else " changes"), kind="primary", type="submit", disabled=blocked or none, aria_describedby=("changes-connection-notice" if blocked else none)) }}</div>
     {% endcall %}
     {% endif %}
   </section>
@@ -55,10 +56,10 @@
     <div class="ui-notification ui-notification-info" role="status">
       <strong class="ui-notification-title">Apply in two steps</strong>
       <span class="ui-notification-text">{{ package.preflight.split_offer.message }} Step 1 applies the other changes. Step 2 recreates the DMS container. Both steps stay in your changes, one after the other.</span>
-      {% if access.stage %}{{ ui.button("Apply in two steps", kind="primary", hx_post="/ui/changes/" ~ change_set_id ~ "/split", hx_target="#view-body", hx_swap="outerHTML") }}{% endif %}
+      {% if access.stage %}{{ ui.button("Apply in two steps", kind="primary", hx_post="/ui/changes/" ~ change_set_id ~ "/split", hx_target="#view-body", hx_swap="outerHTML", disabled=blocked or none, aria_describedby=("changes-connection-notice" if blocked else none)) }}{% endif %}
     </div>
     {% endif %}
-    <div class="button-row">{{ cart.review_button(change_set_id, "Check again", "default") }}</div>
+    <div class="button-row">{{ cart.review_button(change_set_id, "Check again", "default", blocked=blocked) }}</div>
   </section>
   {% endif %}
 </div>

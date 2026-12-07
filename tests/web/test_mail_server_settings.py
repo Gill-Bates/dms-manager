@@ -13,6 +13,7 @@ import html
 import json
 import re
 from http import HTTPStatus
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,11 +22,14 @@ from httpx2 import Response
 from app.adapters.v17 import start_set
 from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
 from app.auth.roles import Role
+from app.services.dms_views import DmsUnavailableError
 from app.services.staging import ChangeItemKind
 from app.services.start_adoption import is_start_setting
 from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT, UnknownSettingError
 from app.web.setting_labels import setting_label
+from app.web.text import ERROR_TEXT
 from tests.api.support import LOGIN, ORIGIN, Api, ApiWorld, SignedInBrowser, build_world
+from tests.web.test_views import NOT_CONNECTED_CASES, _without_connection
 
 PAGE = "/ui/system/mail-server"
 SIZE = KEY_MESSAGE_SIZE_LIMIT
@@ -451,3 +455,49 @@ def test_a_viewer_sees_the_states_but_no_control_and_cannot_stage_or_report(worl
 def test_the_page_needs_a_session(world: ApiWorld) -> None:
     answer = TestClient(world.app, base_url=ORIGIN).get(PAGE, follow_redirects=False)
     assert (answer.status_code, answer.headers["location"]) == (HTTPStatus.SEE_OTHER, "/ui/login")
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_page_shows_the_shared_notice_and_no_setting_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    for role in ("root", "viewer"):
+        page = Browser(world, role).get(PAGE).text
+        notice = re.search(r'<div id="mail-server-connection-notice">.*?</section>', page, re.DOTALL)
+        assert notice is not None
+        assert f'aria-label="{title}"' in notice.group(0) and f"<span>{badge}</span>" in notice.group(0)
+        assert page.count(reason) == 1
+        assert 'href="/ui/system/services"' in page
+        for word in ("Not supported", "Unsupported", "Stage changes", "data-setting-key", "Not ready to save"):
+            assert word not in page
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_server_refuses_every_mail_server_post_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    _without_connection(world, monkeypatch, case)
+    browser = Browser(world)
+    for answer in (browser.stage(SIZE, "5242880"), browser.post(f"{PAGE}/reset", key=SIZE)):
+        assert toast(answer)["kind"] == "error"
+        assert toast(answer)["text"] == ERROR_TEXT["dms_not_connected"]
+    assert items(world) == []
+
+
+def test_a_connected_dms_shows_no_notice(world: ApiWorld) -> None:
+    page = Browser(world).get(PAGE).text
+    assert "mail-server-connection-notice" not in page and "Stage changes" in page
+
+
+def test_a_read_failure_with_a_confirmed_version_is_unknown_with_its_reason_and_no_notice(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_actor: object) -> object:
+        raise DmsUnavailableError("interface_unreachable", "start settings could not be read")
+
+    broken = SimpleNamespace(settings=SimpleNamespace(settings=fail), adoption=SimpleNamespace(summary=fail))
+    monkeypatch.setattr("app.web.views.mail_server.get_mail_server", lambda *_args: broken)
+    page = Browser(world).get(PAGE).text
+    assert "mail-server-connection-notice" not in page and "Mail server not connected" not in page
+    assert "<span>Unknown</span>" in page and "start settings could not be read" in page
