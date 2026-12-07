@@ -290,7 +290,7 @@ def _dmarc_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) ->
 def _prefill(
     ctx: Ctx, rows: list[dict[str, Any]], choice: tuple[str, str], *, lookup: bool, requested: set[str]
 ) -> dict[str, Any]:
-    """Findings and the DKIM and SPF overviews of the chosen (domain, selector hint) from the cache and local files."""
+    """Findings and the DKIM, SPF and DMARC overviews of the chosen (domain, selector hint)."""
     domain, hint = choice
     if not rows:
         return {

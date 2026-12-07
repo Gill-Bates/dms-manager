@@ -1,5 +1,5 @@
 {% import "components/ui.html" as ui %}
-{#- Parts the DKIM and SPF tabs share: the domain chosen by the server and the evaluated state of the published record. -#}
+{#- Parts the DKIM, SPF and DMARC tabs share: the domain chosen by the server and the evaluated state of the published record. -#}
 {% macro domain_picker(options, selected, label, prefix) %}
   {% if options|length > 1 %}
   <form action="/ui/domains" method="get" aria-label="{{ label|e }}" hx-get="/ui/domains" hx-trigger="change" hx-target="#view-body" hx-swap="outerHTML">

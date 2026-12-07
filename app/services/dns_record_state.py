@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""The judgement vocabulary shared by the DKIM and SPF overviews of one domain.
+"""The judgement vocabulary shared by the DKIM, SPF and DMARC overviews of one domain.
 
 Both overviews are built from a cached lookup only; DNS-derived text is bounded before it is shown.
 """

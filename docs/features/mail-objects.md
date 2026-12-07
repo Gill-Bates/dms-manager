@@ -30,6 +30,12 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   installation is production ready.
 - The SPF builder starts from the cached published SPF record when it parses. The page never queries DNS while it
   loads.
+- The *DMARC* tab works like the *SPF* tab for one domain at a time. It judges the TXT record at `_dmarc.<domain>`: *Correct*
+  for a single well-formed record that starts with `v=DMARC1` and names a policy, *Missing* when nothing is published,
+  *Mismatch* for any other TXT data or several records there, and *Unknown* (or *Analyzing* while a lookup runs) when
+  the lookup did not answer. It suggests the monitoring start `v=DMARC1; p=none; rua=mailto:postmaster@<domain>` with
+  the record name and copy buttons; the suggestion is open when no record exists and behind a disclosure otherwise. It is
+  built from a valid managed domain name alone, and the manager never publishes DNS.
 - The *DKIM* tab works for one domain at a time. The domain is preselected: the first managed domain, or the one chosen
   in the domain list (shown only when there are several). The manager looks up the key itself at
   `<selector>._domainkey.<domain>`. The selector comes from a prepared key, else from the selector DMS reports, else it

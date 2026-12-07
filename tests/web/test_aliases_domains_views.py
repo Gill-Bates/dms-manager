@@ -1443,7 +1443,8 @@ def test_the_dmarc_check_again_action_looks_up_the_managed_domain_and_writes_no_
     assert 'data-dmarc-state="missing"' in answer.text
     refused = Browser(dkim_world).post("/ui/domains/dmarc-recheck", domain="other.example")
     assert seen == ["example.org"]
-    assert "not managed" in refused.text
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "not managed by this mail server" in _toast_of(refused)["text"]
 
 
 def test_the_dmarc_panel_without_a_managed_domain_says_so_and_several_domains_give_a_select() -> None:
