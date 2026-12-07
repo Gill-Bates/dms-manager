@@ -718,6 +718,18 @@
   vertical-align: middle;
 }
 
+/* A bare link filling a cell is not an inline link in a sentence: it keeps the
+   24 px target (DMS-SIZE-004), --target-min on coarse pointers (DMS-SIZE-002). */
+.ui-table td > a:not([class]) {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 1.5rem;
+}
+@media (pointer: coarse) {
+  .ui-table td > a:not([class]) {
+    min-block-size: var(--target-min);
+  }
+}
 .ui-table th {
   background: var(--color-surface-muted);
   line-height: var(--line-height-tight);

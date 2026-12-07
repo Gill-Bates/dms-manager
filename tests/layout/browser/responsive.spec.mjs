@@ -137,6 +137,13 @@ test("a data table that scrolls sideways is a named, keyboard reachable region w
 	const table = regions.find((region) => region.selector.includes("table-wrap"));
 	expect(table, `scroll regions: ${regions.map((region) => region.selector).join(", ")}`).toMatchObject({ named: true, tabbable: true, reachable: true, inViewport: true });
 });
+test("a page with tabs opens at its top on a narrow screen", async ({ page }) => {
+	await page.setViewportSize({ width: 320, height: HEIGHT });
+	await page.goto("/ui/mailboxes");
+	await page.waitForFunction(() => document.readyState === "complete");
+	await expect(page.getByRole("heading", { level: 1 })).toBeInViewport();
+	expect(await page.evaluate(() => document.querySelector(".app-shell").scrollTop)).toBe(0);
+});
 test("contrast measurements sample text and control boundaries on an ambient gradient", async ({ page }) => {
 	await page.setViewportSize({ width: 200, height: 100 });
 	await page.setContent(`

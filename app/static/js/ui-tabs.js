@@ -116,7 +116,12 @@
 		}
 		syncOwnedGroups();
 		// Reverse order: in a shared scrolling row the owning tablist scrolls last, so its active tab stays in view.
-		for (const strip of [...root.querySelectorAll("[data-ui-tabs]")].reverse()) activeButton(strip)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+		const reveal = () => {
+			for (const strip of [...root.querySelectorAll("[data-ui-tabs]")].reverse()) activeButton(strip)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+		};
+		// While the page is still loading the strip sits far below its final position, so scrolling then would leave the page scrolled down.
+		if (document.readyState === "complete") reveal();
+		else window.addEventListener("load", reveal, { once: true });
 	}
 
 	document.addEventListener("shown.bs.tab", (event) => {

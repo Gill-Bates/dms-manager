@@ -216,6 +216,22 @@ def test_the_relay_host_is_staged_as_text_and_a_login_or_malformed_host_is_refus
     assert "[smtp.example.org]:587" in section(browser.get(PAGE).text, key)
 
 
+def test_an_unset_relay_host_renders_an_empty_optional_field_and_an_untouched_area_submit_stages_nothing(
+    world: ApiWorld,
+) -> None:
+    browser = Browser(world)
+    key = "relay.default_host"
+    page = browser.get(PAGE).text
+    tag = re.search(rf'<input[^>]*name="{re.escape(key)}"[^>]*>', page)
+    assert tag is not None
+    assert 'value=""' in tag.group(0) or "value=" not in tag.group(0)
+    assert "required" not in tag.group(0)
+    rendered = re.search(r'value="([^"]*)"', tag.group(0))
+    answer = browser.post(f"{PAGE}/groups/{GROUP}", **{key: html.unescape(rendered.group(1)) if rendered else ""})
+    assert answer.status_code == HTTPStatus.OK
+    assert items(world) == []
+
+
 def test_a_relay_host_with_a_login_stages_nothing(world: ApiWorld) -> None:
     browser = Browser(world)
     for text in ("user:secret@smtp.example.org", "smtp.example.org:0", "Smtp.example.org", "a b"):
