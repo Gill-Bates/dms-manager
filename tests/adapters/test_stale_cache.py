@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from app.adapters.base import TechnicalError
+from app.adapters.base import DETAIL_LOADING, TechnicalError
 from app.adapters.contract import SpamStatistics
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe, StaleCache
 
@@ -140,6 +140,22 @@ def test_the_service_probe_and_the_rspamd_wrapper_call_the_source_only_in_the_ba
     assert rspamd.statistics().scanned == THREE
     assert rspamd.refresh().scanned == THREE
     assert len(stat_calls) == TWO
+
+
+def test_the_first_rspamd_read_is_typed_as_loading_and_a_failed_first_read_is_settled() -> None:
+    class Controller:
+        def statistics(self) -> SpamStatistics:
+            raise TechnicalError("timeout", "no answer")
+
+    rspamd = CachedRspamd(Controller())
+    assert rspamd.pending
+    with pytest.raises(TechnicalError) as loading:
+        rspamd.statistics()
+    assert loading.value.detail == DETAIL_LOADING
+    _wait(lambda: not rspamd.pending)
+    with pytest.raises(TechnicalError) as failed:
+        rspamd.statistics()
+    assert (failed.value.code, failed.value.detail) == ("timeout", None)
 
 
 def test_a_failing_service_probe_is_read_again_after_ten_then_twenty_then_thirty_seconds() -> None:

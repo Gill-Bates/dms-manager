@@ -12,7 +12,17 @@ import dataclasses
 
 import pytest
 
-from app.services.readiness import Level, ReadinessFacts, Stage, assess, production_reasons
+from app.adapters.version_declaration import LockState
+from app.services.readiness import (
+    ConnectionState,
+    Level,
+    NextStepTarget,
+    ReadinessFacts,
+    Stage,
+    assess,
+    connection,
+    production_reasons,
+)
 
 ALL_TRUE = ReadinessFacts(
     setup_offered=False,
@@ -150,3 +160,79 @@ def test_the_dns_reason_names_the_missing_record_and_the_unknown_reason_says_so(
     assert unknown.reasons[0].status == "unknown"
     assert "DKIM could not be looked up" in unknown.reasons[0].text
     assert assess(dataclasses.replace(ALL_TRUE, dns_detail="ignored when passed")).level is Level.READY
+
+
+LIVE = ReadinessFacts(adapter_selected=True, dms_pending=False, dms_reachable=True, version_confirmed=True)
+CONNECTION_CASES = [
+    (LIVE, ConnectionState.CONNECTED, "", ""),
+    (
+        dataclasses.replace(LIVE, dms_pending=True, dms_reachable=None),
+        ConnectionState.PENDING,
+        "analyzing",
+        "DMS has not been read yet.",
+    ),
+    (
+        dataclasses.replace(LIVE, version_confirmed=False, version_lock=LockState.CHECKING.value),
+        ConnectionState.VERSION_CHECKING,
+        "analyzing",
+        "The DMS version has not been checked.",
+    ),
+    (
+        dataclasses.replace(
+            LIVE, dms_reachable=False, version_confirmed=False, version_lock=LockState.BEHAVIOR_MISMATCH.value
+        ),
+        ConnectionState.VERSION_NOT_CONFIRMED,
+        "unknown",
+        "The DMS version is not confirmed.",
+    ),
+    (
+        dataclasses.replace(LIVE, version_confirmed=False, version_lock=LockState.UNREACHABLE.value),
+        ConnectionState.NOT_CONNECTED,
+        "unavailable",
+        "DMS could not be read; the mail server is down or unreachable.",
+    ),
+    (
+        dataclasses.replace(LIVE, dms_reachable=False),
+        ConnectionState.NOT_CONNECTED,
+        "unavailable",
+        "DMS could not be read; the mail server is down or unreachable.",
+    ),
+    (
+        dataclasses.replace(
+            LIVE, adapter_selected=False, adapter_detail="no released adapter", version_confirmed=False
+        ),
+        ConnectionState.NO_ADAPTER,
+        "failed",
+        "no released adapter",
+    ),
+]
+
+
+@pytest.mark.parametrize(("facts", "state", "badge", "reason"), CONNECTION_CASES)
+def test_the_connection_signal_names_state_badge_and_the_readiness_reason(
+    facts: ReadinessFacts, state: ConnectionState, badge: str, reason: str
+) -> None:
+    signal = connection(facts)
+    assert (signal.state, signal.badge, signal.reason) == (state, badge, reason)
+    assert signal.connected is (state is ConnectionState.CONNECTED)
+    assert bool(signal.title) is not signal.connected
+
+
+def test_the_connection_titles_follow_the_decisions() -> None:
+    titles = {case[1]: connection(case[0]).title for case in CONNECTION_CASES}
+    assert titles[ConnectionState.NOT_CONNECTED] == "Mail server not connected"
+    assert titles[ConnectionState.VERSION_CHECKING] == titles[ConnectionState.VERSION_NOT_CONFIRMED]
+    assert titles[ConnectionState.VERSION_NOT_CONFIRMED] == "Mail server version not confirmed"
+
+
+def test_an_unobserved_connection_fact_does_not_block() -> None:
+    assert connection(ReadinessFacts()).connected
+
+
+def test_the_next_step_links_to_the_setup_only_while_it_is_offered() -> None:
+    down = dataclasses.replace(LIVE, dms_reachable=False)
+    services = connection(down)
+    assert (services.target, services.next_step) == (NextStepTarget.SERVICES, "Check the service status page.")
+    setup = connection(dataclasses.replace(down, setup_offered=True))
+    assert setup.target is NextStepTarget.SETUP
+    assert connection(LIVE).target is None

@@ -27,7 +27,10 @@ from app.services.metrics import (
     METRIC_DEFINITIONS,
     RANGE_24H,
     UnknownMetricError,
+    Delta,
     UnsupportedRangeError,
+    deltas_from_rows,
+    first_interval_pending,
     timeseries_payload,
 )
 from app.services.metrics_sampler import SamplerOptions, available_capabilities
@@ -87,18 +90,29 @@ class TimeseriesService:
             return self._unavailable(metric, range_, REASON_NOT_WIRED)
         if not capabilities & available_capabilities(self._adapter.detect_capabilities()):
             return self._unavailable(metric, range_, REASON_NO_CAPABILITY)
+        pending = not simulated and first_interval_pending(self._recent(metric, now))
         if self._store is not None:
-            return self._from_store(self._store, metric, range_, now, simulated=simulated)
+            return {**self._from_store(self._store, metric, range_, now, simulated=simulated), "pending": pending}
         rows = MetricSampleRepository(self._db).range(metric, now - timedelta(hours=HOURS_24 + 1), now)
         payload = timeseries_payload(metric, rows, now=now, interval=self._options.interval, range_=range_)
         if not simulated:
-            return {**payload, "state": TileState.AVAILABLE.value, "reason": "", "simulated": False}
+            return {**payload, "state": TileState.AVAILABLE.value, "reason": "", "simulated": False, "pending": pending}
         return {
             **payload,
             "state": TileState.SIMULATED.value,
             "reason": REASON_SIMULATED,
             "simulated": True,
+            "pending": False,
         }
+
+    def _recent(self, metric: str, now: datetime) -> list[Delta]:
+        since = now - timedelta(hours=HOURS_24)
+        if self._store is None:
+            return deltas_from_rows(MetricSampleRepository(self._db).range(metric, since, now))
+        return [
+            Delta(point.ts, point.value, point.gap_reason, point.raw_counter)
+            for point in self._store.query(metric, TIER_RAW, since, now)
+        ]
 
     def _from_store(
         self, store: MetricStore, metric: str, range_: str, now: datetime, *, simulated: bool
@@ -147,5 +161,6 @@ class TimeseriesService:
             "simulated": False,
             "state": TileState.UNAVAILABLE.value,
             "reason": reason,
+            "pending": False,
             "points": [],
         }

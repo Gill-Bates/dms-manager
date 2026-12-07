@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from app.adapters.base import TechnicalError
+from app.adapters.base import DETAIL_LOADING, TechnicalError
 from app.adapters.contract import SpamStatistics
 
 DEFAULT_TTL_SECONDS = 10.0
@@ -169,9 +169,14 @@ class CachedRspamd:
     def __init__(self, controller: Any, *, ttl: float = DEFAULT_TTL_SECONDS) -> None:
         def pending() -> SpamStatistics:
             message = "controller statistics are not read yet"
-            raise TechnicalError("interface_unreachable", message)
+            raise TechnicalError("interface_unreachable", message, detail=DETAIL_LOADING)
 
         self._cache: StaleCache[SpamStatistics] = StaleCache(controller.statistics, ttl=ttl, pending=pending)
+
+    @property
+    def pending(self) -> bool:
+        """True until the first read finished; a failed first read is finished, not pending."""
+        return self._cache.loaded_at is None
 
     def statistics(self) -> SpamStatistics:
         return self._cache.get()

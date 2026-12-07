@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,12 +17,17 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from app.adapters.incompatible import IncompatibleDmsAdapter
+from app.adapters.simulated import SimulatedDmsAdapter
 from app.auth.roles import Role
+from app.services.actual_snapshot import ActualSnapshotStore
+from app.services.actual_state import ActualState
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations, DnsReport
+from app.services.dms_connection import observe_connection
 from app.services.dms_views import DmsUnavailableError
 from app.services.dns_status import DnsStatusCache
 from app.services.onboarding_activation import ActivationState, ActivationStatus
-from app.services.readiness import ReadinessFacts
+from app.services.readiness import ConnectionState, ReadinessFacts
 from app.web import readiness as web_readiness
 from tests.api.support import ORIGIN, ApiWorld, build_world
 from tests.web.test_onboarding import attach
@@ -242,3 +248,70 @@ def test_a_verified_activation_never_turns_a_current_outage_or_version_lock_into
     assert folded.dms_reachable is False
     assert folded.version_confirmed is False
     assert folded.activation == ActivationState.VERIFIED.value
+
+
+class _RealAdapter:
+    """A non-simulated adapter that answers only its cached version lock; any other call fails the test."""
+
+    simulated = False
+
+    def __init__(self, lock: tuple[str, str] | None) -> None:
+        self.lock = lock
+        self.reads = 0
+
+    def version_lock_reason(self) -> str | None:
+        self.reads += 1
+        return None if self.lock is None else self.lock[1]
+
+    def version_lock_state(self) -> str | None:
+        return None if self.lock is None else self.lock[0]
+
+
+def _snapshot(*, complete: bool | None) -> ActualSnapshotStore:
+    store = ActualSnapshotStore()
+    if complete is not None:
+        now = datetime.now(UTC)
+        store.refresh(SimulatedDmsAdapter(), ActualState(now, {}, False, complete))
+    return store
+
+
+@pytest.mark.parametrize(
+    ("lock", "complete", "state"),
+    [
+        (None, True, ConnectionState.CONNECTED),
+        (None, None, ConnectionState.PENDING),
+        (None, False, ConnectionState.NOT_CONNECTED),
+        (("checking", "still being checked"), None, ConnectionState.VERSION_CHECKING),
+        (("behavior_mismatch", "does not behave"), False, ConnectionState.VERSION_NOT_CONFIRMED),
+        (("unreachable", "probes failed"), False, ConnectionState.NOT_CONNECTED),
+    ],
+)
+def test_the_connection_signal_reads_the_cached_lock_and_snapshot_without_asking_dms(
+    lock: tuple[str, str] | None, complete: bool | None, state: ConnectionState
+) -> None:
+    adapter = _RealAdapter(lock)
+    assert observe_connection(adapter, _snapshot(complete=complete)).state is state
+    assert adapter.reads == 1
+
+
+def test_an_incompatible_adapter_is_a_missing_adapter_with_its_own_reason() -> None:
+    adapter = IncompatibleDmsAdapter("DMS version 99 has no released adapter")
+    signal = observe_connection(adapter, _snapshot(complete=None))
+    assert signal.state is ConnectionState.NO_ADAPTER
+    assert (signal.badge, signal.reason) == ("failed", "DMS version 99 has no released adapter")
+
+
+def test_the_container_exposes_the_signal_and_a_simulated_adapter_counts_as_connected(world: ApiWorld) -> None:
+    assert world.services.dms_connection().connected
+    attach(world, "fresh")
+    assert world.services.dms_connection().connected
+
+
+def test_the_container_signal_offers_the_setup_while_it_is_offered(world: ApiWorld) -> None:
+    attach(world, "fresh")
+    world.services.adapter = _RealAdapter(None)
+    world.services.snapshot.reset()
+    signal = world.services.dms_connection()
+    assert signal.state is ConnectionState.PENDING
+    assert signal.target is not None
+    assert signal.target.value == "setup"

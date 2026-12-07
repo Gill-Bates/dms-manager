@@ -62,6 +62,7 @@
 			points: ordered.length,
 			state: first.state || "",
 			reason: first.reason || "",
+			pending: answers.some((answer) => answer.pending === true),
 		};
 	}
 
@@ -70,6 +71,7 @@
 	function pick(count, one, other) {
 		return count === 1 ? one : other;
 	}
+	const PENDING_SUMMARY = "Analyzing: the first measurement interval is being read.";
 	function summarize(model, range) {
 		const span = SPAN_TEXT[range] || SPAN_TEXT[DEFAULT_RANGE];
 		if (!model.points) {
@@ -84,6 +86,9 @@
 	}
 	function emptySummary(model, range) {
 		const span = SPAN_TEXT[range] || SPAN_TEXT[DEFAULT_RANGE];
+		if (model.pending) {
+			return PENDING_SUMMARY;
+		}
 		return model.points ? `No valid measurements in the last ${span}.` : summarize(model, range);
 	}
 	/** Axis text by range: time of day for 24 h, day and time for 7 d, the date beyond. */

@@ -16,6 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from app.adapters.version_declaration import LockState
+
 
 class Level(StrEnum):
     SETUP_REQUIRED = "setup_required"
@@ -56,6 +58,10 @@ class ReadinessFacts:
     dns_detail: str = ""
     postmaster_configured: bool | None = None
     activation: str | None = None
+    adapter_selected: bool | None = None
+    adapter_detail: str = ""
+    dms_pending: bool | None = None
+    version_lock: str | None = None
 
 
 @dataclass(frozen=True)
@@ -186,3 +192,72 @@ def _stage(facts: ReadinessFacts) -> Stage:
     if facts.prepared is False:
         return Stage.NOT_STARTED
     return Stage.UNKNOWN
+
+
+class ConnectionState(StrEnum):
+    CONNECTED = "connected"
+    PENDING = "pending"
+    VERSION_CHECKING = "version_checking"
+    VERSION_NOT_CONFIRMED = "version_not_confirmed"
+    NOT_CONNECTED = "not_connected"
+    NO_ADAPTER = "no_adapter"
+
+
+class NextStepTarget(StrEnum):
+    SETUP = "setup"
+    SERVICES = "services"
+
+
+@dataclass(frozen=True)
+class DmsConnection:
+    """The one answer to "is the DMS connected"; ``badge`` is a key of the status vocabulary, empty when connected."""
+
+    state: ConnectionState
+    title: str = ""
+    badge: str = ""
+    reason: str = ""
+    next_step: str = ""
+    target: NextStepTarget | None = None
+
+    @property
+    def connected(self) -> bool:
+        return self.state is ConnectionState.CONNECTED
+
+
+TITLE_NOT_CONNECTED = "Mail server not connected"
+TITLE_VERSION_NOT_CONFIRMED = "Mail server version not confirmed"
+TITLE_PENDING = "Mail server is being read"
+TITLE_NO_ADAPTER = "No adapter for this mail server"
+NO_ADAPTER_REASON = "No DMS adapter is active for this mail server version."
+SETUP_NEXT_STEP = "Open the setup page to finish the mail server setup."
+_REASONS = {code: (failed, unknown) for code, _name, failed, unknown in _CHECKS}
+
+
+def connection(facts: ReadinessFacts) -> DmsConnection:
+    """Derives the DMS connection from the facts alone: no adapter, unconfirmed version, first read, unreachable DMS.
+    An unconfirmed version outranks reachability because its reads fail for that very reason."""
+    dms_failed, dms_unknown = _REASONS["dms"]
+    version_failed, version_unknown = _REASONS["version"]
+    if facts.adapter_selected is False:
+        return _signal(
+            facts, ConnectionState.NO_ADAPTER, TITLE_NO_ADAPTER, "failed", facts.adapter_detail or NO_ADAPTER_REASON
+        )
+    if facts.version_confirmed is False and facts.version_lock != LockState.UNREACHABLE.value:
+        if facts.version_lock == LockState.CHECKING.value:
+            return _signal(
+                facts, ConnectionState.VERSION_CHECKING, TITLE_VERSION_NOT_CONFIRMED, "analyzing", version_unknown
+            )
+        return _signal(
+            facts, ConnectionState.VERSION_NOT_CONFIRMED, TITLE_VERSION_NOT_CONFIRMED, "unknown", version_failed
+        )
+    if facts.version_confirmed is False or facts.dms_reachable is False:
+        return _signal(facts, ConnectionState.NOT_CONNECTED, TITLE_NOT_CONNECTED, "unavailable", dms_failed)
+    if facts.dms_pending:
+        return _signal(facts, ConnectionState.PENDING, TITLE_PENDING, "analyzing", dms_unknown)
+    return DmsConnection(ConnectionState.CONNECTED)
+
+
+def _signal(facts: ReadinessFacts, state: ConnectionState, title: str, badge: str, reason: str) -> DmsConnection:
+    if facts.setup_offered:
+        return DmsConnection(state, title, badge, reason, SETUP_NEXT_STEP, NextStepTarget.SETUP)
+    return DmsConnection(state, title, badge, reason, _LABELS["dms"][1], NextStepTarget.SERVICES)

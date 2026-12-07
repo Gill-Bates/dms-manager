@@ -59,6 +59,7 @@ from app.services.dashboard_layout import DashboardLayoutService
 from app.services.data_retention import DataRetentionService
 from app.services.deployment_probe import SMTP_PORT, ProbeEndpoints, SocketDeploymentProbe
 from app.services.diagnostics import DiagnosticsDependencies, DiagnosticsService
+from app.services.dms_connection import observe_connection
 from app.services.dms_views import DmsViewService
 from app.services.dns_resolver import DnspythonResolver
 from app.services.drift import DriftDependencies, DriftError, DriftOptions, DriftService
@@ -79,6 +80,7 @@ from app.services.onboarding_verification import CheckName
 from app.services.pending_passwords import PendingPasswords
 from app.services.ports import Actor, PermissionDeniedError
 from app.services.quota_usage import QuotaUsageSource
+from app.services.readiness import DmsConnection
 from app.services.setting_status import SettingStatus, setting_statuses
 from app.services.staging import StagingDependencies, StagingOptions, StagingService
 from app.services.theme_preference import ThemePreferenceService
@@ -156,6 +158,11 @@ class Services:
         self.data_retention.attach_store(store)
         self.timeseries.attach_store(store)
         self.dashboard.use_metric_store(store)
+
+    def dms_connection(self) -> DmsConnection:
+        """The DMS connection signal of this request; answered from cached facts, it never asks DMS."""
+        offered = None if self.onboarding is None else self.onboarding.offer().offered
+        return observe_connection(self.adapter, self.snapshot, setup_offered=offered)
 
     def setting_statuses(self, actor: Actor) -> list[SettingStatus]:
         """Availability of every managed setting for the active adapter and the current detection."""

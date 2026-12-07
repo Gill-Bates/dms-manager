@@ -4950,6 +4950,11 @@
             "title": "Metric",
             "type": "string"
           },
+          "pending": {
+            "default": false,
+            "title": "Pending",
+            "type": "boolean"
+          },
           "points": {
             "items": {
               "$ref": "#/components/schemas/TimeseriesPoint"

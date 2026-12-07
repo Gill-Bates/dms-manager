@@ -228,6 +228,16 @@ test("a failed range request clears values from the previously selected range", 
 	assert.equal(page.attributes.has("data-chart-empty"), true);
 });
 
+test("the summary says Analyzing while the first interval is pending and states the plain result once settled", async () => {
+	const page = loadDashboard();
+	page.requests[0].resolve({ ok: true, json: async () => ({ state: "available", pending: true, points: [point("2026-01-01T00:00:00Z", null, true)] }) });
+	await flush();
+	assert.match(page.summary.textContent, /^Analyzing/);
+	page.choose("7d");
+	page.requests[1].resolve({ ok: true, json: async () => ({ state: "available", pending: false, points: [point("2026-01-01T00:00:00Z", null, true)] }) });
+	await flush();
+	assert.match(page.summary.textContent, /^No valid measurements/);
+});
 test("repeated same-range refresh hints keep the active request and schedule one fresh read", async () => {
 	const page = loadDashboard();
 	const first = page.requests[0];

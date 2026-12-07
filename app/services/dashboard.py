@@ -34,6 +34,7 @@ from app.services.metrics import (
     Delta,
     deltas_from_rows,
     expected_per_hour,
+    first_interval_pending,
     spam_rate,
 )
 from app.services.metrics_sampler import SamplerOptions, available_capabilities
@@ -89,7 +90,6 @@ SERVICE_DISPLAY = {"smtp": "SMTP (25)", "submission": "Submission (587)", "imap"
 _RSPAMD = "rspamd"
 _SERVICE_TILE = "dms-status"
 _SPAM_TILE = "spam-rate"
-_FIRST_INTERVAL_ROUNDS = 2
 
 
 def _service_entry(item: ServiceState, now: datetime, *, force_stale: bool) -> dict[str, Any]:
@@ -264,7 +264,7 @@ class DashboardService:
         now = self._clock()
         since = now - timedelta(hours=HOURS_24)
         deltas = self._deltas("spam.scanned", since, now)
-        return len(deltas) < _FIRST_INTERVAL_ROUNDS and not any(delta.value is not None for delta in deltas)
+        return first_interval_pending(deltas)
 
     def _unsupported(self, tile: TileDefinition) -> bool:
         """The real adapter has no implementation for every capability of the tile; a missing source is not this."""

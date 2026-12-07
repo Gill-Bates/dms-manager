@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.provisioning.inputs import directories
 from app.services.diagnostics import DnsExpectations, DnsReport
 from app.services.dms_views import DmsUnavailableError, NotSupportedError
@@ -66,6 +67,7 @@ def collect_facts(ctx: WebContext) -> ReadinessFacts:
         prepared=prepared,
         dms_reachable=reachable,
         version_confirmed=_version_confirmed(ctx),
+        adapter_selected=not isinstance(ctx.services.adapter, IncompatibleDmsAdapter),
     )
     return with_activation(ctx, facts)
 

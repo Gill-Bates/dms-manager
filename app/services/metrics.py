@@ -194,6 +194,14 @@ def spam_rate(spam: Sequence[Delta], scanned: Sequence[Delta], *, expected_inter
     return SpamRate(sum(spam_value for spam_value, _ in pairs) / total, len(pairs), expected_intervals)
 
 
+FIRST_INTERVAL_ROUNDS = 2
+
+
+def first_interval_pending(deltas: Sequence[Delta]) -> bool:
+    """No valid interval yet and fewer than two sampler rounds recorded (a base and a first delta)."""
+    return len(deltas) < FIRST_INTERVAL_ROUNDS and not any(delta.value is not None for delta in deltas)
+
+
 def deltas_from_rows(rows: Sequence[Mapping[str, Any]]) -> list[Delta]:
     return [
         Delta(datetime.fromisoformat(row["bucket_ts"]), row["value"], row["gap_reason"], row["raw_counter"])

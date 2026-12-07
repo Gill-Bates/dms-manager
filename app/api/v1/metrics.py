@@ -46,6 +46,7 @@ class TimeseriesResponse(BaseModel):
     simulated: bool
     state: str
     reason: str
+    pending: bool = False
     points: list[TimeseriesPoint]
 
 
