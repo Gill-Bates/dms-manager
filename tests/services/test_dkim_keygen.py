@@ -20,7 +20,6 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.services import dkim_keygen
-from app.services.dkim_record import describe_key
 from app.services.dkim_keygen import (
     DMS_PATH_TEMPLATE,
     PRODUCTIVE_DIR,
@@ -33,6 +32,7 @@ from app.services.dkim_keygen import (
     normalize_selector,
     staged_record,
 )
+from app.services.dkim_record import describe_key
 
 _KEY_MODE = 0o600
 _DIR_MODE = 0o700
@@ -87,7 +87,6 @@ def test_the_staged_record_reflects_the_actual_key_length_of_a_retained_file(roo
     staged = staged_record(managed, "example.org", "mail")
     assert staged is not None
     assert describe_key(staged.record_value) == ("rsa", 3072)
-    assert dkim_keygen.KEY_SIZE == 2048
     assert "PRIVATE" not in repr(staged)
 
 

@@ -55,7 +55,8 @@ Missing data appears in a short guidance list below the cards, with a link to th
 | Quota usage per mailbox | Dovecot quota per mailbox | Quota master account, see [First start](../first-start.md#quota-master-account) |
 
 Quota details also form the *Quota monitoring* section of the *Mailboxes* page. The quota tile and the Mailboxes card
-link there.
+link there. In the quota table, *Used*, *Limit* and *Share* show *Analyzing* while the row is read and *n/a* once it is settled
+without a number. A mailbox without a quota limit shows the *Disabled* status with the reason, never *Unknown*.
 
 With the simulated adapter, which runs when no managed directory is configured, the dashboard shows demo data.
 

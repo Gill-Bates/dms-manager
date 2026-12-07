@@ -17,8 +17,13 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.services.dashboard import TileView, settle_tile
 from app.services.mail_objects import PasswordPolicy
+from app.services.quota_tile import (
+    LEVEL_UNLIMITED,
+    REASON_NO_REASON,
+    REASON_NO_SOURCE,
+)
 from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
-from app.services.read_state import REFRESH_LIMIT
+from app.services.read_state import REFRESH_LIMIT, ReadState
 from app.settings.registry import (
     KEY_MAILBOX_CREDENTIAL,
     KEY_MAILBOX_EXISTS,
@@ -62,10 +67,35 @@ def _quota_tile(ctx: Ctx, attempt: int = 0) -> TileView | None:
     return None if tile is None else settle_tile(tile, attempt)
 
 
+def _usage_cells(tile: TileView | None, addresses: list[str]) -> dict[str, dict[str, Any]]:
+    """The Storage usage cell per mailbox from the quota snapshot: bytes, still pending, or n/a with its badge word."""
+    if tile is None:
+        return {address: {"kind": "na", "word": "Unavailable", "reason": REASON_NO_SOURCE} for address in addresses}
+    if tile.value is None:
+        cell = {"kind": "pending"} if tile.pending else {"kind": "na", "word": "Unavailable", "reason": tile.reason}
+        return dict.fromkeys(addresses, cell)
+    rows = {row["address"]: row for row in tile.value["rows"]}
+    reads = {read.key: read for read in tile.fields}
+    cells: dict[str, dict[str, Any]] = {}
+    for address in addresses:
+        row, read = rows.get(address), reads.get(address)
+        if row is not None and row["used_bytes"] is not None:
+            cells[address] = {"kind": "bytes", "bytes": row["used_bytes"]}
+        elif read is not None and read.state is ReadState.PENDING:
+            cells[address] = {"kind": "pending"}
+        else:
+            word = "Disabled" if row is not None and row["level"] == LEVEL_UNLIMITED else "Unknown"
+            reason = read.reason if read is not None and read.reason else REASON_NO_REASON
+            cells[address] = {"kind": "na", "word": word, "reason": reason}
+    return cells
+
+
 def _context(ctx: Ctx) -> dict[str, Any]:
     view, problem = read_view(lambda: ctx.services.views.mailboxes(ctx.actor))
     staged = open_items(ctx)
     boxes = [] if view is None else sorted(view.data, key=lambda box: box.address)
+    quota_tile = _quota_tile(ctx)
+    usage = _usage_cells(quota_tile, [box.address for box in boxes])
     rows = []
     for box in boxes:
         quota = staged.get(logical_key(KEY_MAILBOX_QUOTA, box.address))
@@ -74,8 +104,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
             {
                 "address": box.address,
                 "limit_bytes": box.quota.limit_bytes,
-                "used_state": box.quota.used_state.value,
-                "used_bytes": box.quota.used_bytes,
+                "usage": usage[box.address],
                 "removal_staged": removal is not None and removal.new_value is False,
                 "quota_staged": None if quota is None else quota.new_value,
                 "password_staged": logical_key(KEY_MAILBOX_CREDENTIAL, box.address) in staged,
@@ -89,7 +118,6 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         and item.new_value is True
         and address not in known
     )
-    quota_tile = _quota_tile(ctx)
     return {
         "rows": rows,
         "created": created,

@@ -425,6 +425,16 @@ def test_a_well_formed_answer_without_a_storage_resource_stays_unlimited(
     assert snapshot.mailboxes == (MailboxQuotaUsage("a@mail-test.org", None, None, "unlimited"),)
 
 
+def test_a_mailbox_without_a_limit_is_unlimited_without_a_reason_next_to_one_with_a_limit(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    server = server_factory({"a@mail-test.org": b"(STORAGE 12 1000)", "b@mail-test.org": b"(MESSAGE 3 1000)"})
+    snapshot = make_reader(server, write_credential(tmp_path / "s", pki[0]), list(server.quotas)).read()
+    limited, free = snapshot.mailboxes
+    assert (limited.state, limited.used_bytes, limited.limit_bytes) == ("ok", 12 * KIB, 1000 * KIB)
+    assert (free.state, free.used_bytes, free.limit_bytes, free.reason) == ("unlimited", None, None, None)
+
+
 def test_missing_credential_means_not_provisioned_without_any_connection(tmp_path: Path, server_factory) -> None:
     server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
     reader = make_reader(server, tmp_path / "absent" / "quota-master.json", list(server.quotas))

@@ -32,35 +32,47 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   loads.
 - The *DKIM* tab works for one domain at a time. The domain is preselected: the first managed domain, or the one chosen
   in the domain list (shown only when there are several). The manager looks up the key itself at
-  `<selector>._domainkey.<domain>`. The selector comes from a staged key, else from the selector DMS reports, else it
+  `<selector>._domainkey.<domain>`. The selector comes from a prepared key, else from the selector DMS reports, else it
   is `mail`. The page never waits for the resolver: it shows the cached result, or *Checking* while a background
   lookup runs, and then *Unknown* if that lookup does not finish. *Check again* looks up the record once more.
 - A found key is shown read-only (record name, selector, published record, key type and size) with an automatic
   evaluation: *Correct*, *Mismatch*, *Missing* or *Unknown*, each with its reason. An expected record exists only when
-  a staged key supplies it; a published record never becomes the expected value, so without a staged key *Correct* means
+  a prepared key supplies it; a published record never becomes the expected value, so without a prepared key *Correct* means
   that a well-formed key is published. A DNS match does not prove that DMS signs mail.
 - When DNS has no key for the domain and none is staged, the *Generate DKIM key* form replaces the evaluation. For an
   Administrator (permission `settings.manage`) it creates an RSA 2048 key for the domain and selector in the staging
-  directory. Only a domain from the mail server's domain list is accepted. Generation is refused when a productive
-  key for the pair exists or cannot be ruled out, and an existing staged key is never replaced. Create productive
-  keys with `setup config dkim` of DMS. If the lookup failed (*Unknown*) and nothing is staged, the form stays behind
-  *Generate a new key anyway*.
-- A staged key is the main content of the tab. The heading shows the selector and domain with a *Staged* badge. The
-  page then shows, in this order:
-    1. The TXT record to publish: its name (`<selector>._domainkey.<domain>`) and its value, each in a read-only field
-       with a copy button.
-    2. The *DNS check*: the evaluated state (for example *Missing* until the record is published) with its reason and
+  directory; the form says so and states the selector rule (one DNS label of letters, digits and inner hyphens, at
+  most 63 characters). Other users see that only an Administrator can generate a key. Only a domain from the mail server's domain list is accepted. Generation is refused when a productive
+  key for the pair exists or cannot be ruled out, and an existing prepared key is never replaced. Create productive
+  keys with `setup config dkim` of DMS. If the lookup failed (*Unknown*) and nothing is prepared, the form stays behind
+  *Generate a new key anyway (RSA 2048)*. Where no generator is shown, a note says why: a key is already published
+  (*Correct*, *Mismatch*; replacing a published key is not supported), a key is already prepared and DNS is
+  *Unknown*, or the DNS check is still running.
+- A prepared key (a retained file in the manager's staging directory) is the main content of the tab. The heading shows
+  the selector and domain with the existing *Pending* badge; *Staged* is reserved for change-set items. The page then
+  shows, in this order:
+    1. "Key prepared, not yet published in DNS", the algorithm and length of the prepared key (read from the key
+       itself, so it is shown while DNS is *Missing* and is not assumed to be 2048), and its origin. The origin
+       (actor and time) is shown only when the audit trail holds a successful `dkim.key.generate` entry for the same
+       domain and selector and the user may read the audit trail. Otherwise the page says that the origin is not
+       proven, not shown for the role, or unknown because the audit trail could not be read. A retained file alone is
+       never presented as an action of the current user or as a pending change.
+    2. The TXT record to publish: its name (`<selector>._domainkey.<domain>`) and its value, each in a read-only field
+       with a copy button. Where the browser has no Clipboard API (it needs HTTPS or `localhost`), the buttons stay
+       hidden and a hint tells the user to select the field text and copy it with the keyboard.
+    3. The *DNS check*: the evaluated state (for example *Missing* until the record is published) with its reason and
        *Check DKIM again*.
-    3. A *Record details* disclosure: record name, selector and where it comes from (staged key, reported by DMS or
-       default), and, when DNS holds a key, the published record and the key type and size. The expected record
-       is listed too, because the staged key supplies it.
-- After generation the page confirms with "DKIM key staged. It is not installed and does not sign mail." A staged key
-  does not sign mail, and the manager does not install keys. When the domain already has an active selector, the result
-  names it next to the staged selector; signing does not switch. A correct DNS record only means that the staged key
-  is published; it never means that signing is active.
-- While a key is staged and its record is *Missing*, a disclosure *Generate a key for another selector* offers the form
-  again. The DKIM states and their limits are described in
+    4. A *Record details* disclosure: record name, selector and where it comes from (prepared key, reported by DMS or
+       default), and, when DNS holds a key, the published record and the published key type and size, listed apart
+       from the prepared key. The expected record is listed too, because the prepared key supplies it.
+- After generation the page confirms with "DKIM key staged. It is not installed and does not sign mail." A prepared
+  key does not sign mail, and the manager does not install keys. When the domain already has an active selector, the
+  result names it next to the prepared selector; signing does not switch. A correct DNS record only means that the
+  prepared key is published; it never means that signing is active.
+- While a key is prepared and its record is *Missing*, the form *Generate a key for another selector* stays visible
+  below the DNS check, with an empty selector field. The DKIM states and their limits are described in
   [Security](../security/overview.md#dkim-key-staging).
+
 ## Mailboxes
 | Action | Staged value |
 | --- | --- |
@@ -70,6 +82,12 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
 | Remove | The mailbox no longer exists. |
 The *Quota monitoring* tab of the *Mailboxes* page (`/ui/mailboxes#quota`) shows the used quota per mailbox. It needs the quota master account, see
 [First start](../first-start.md#quota-master-account).
+
+The *Storage usage* column of the mailbox list reads the same quota snapshot. A value shows in KiB, MiB or GiB, *Analyzing* while the
+first read runs, and *n/a* when it is not a number. A mailbox without a quota limit has no usage in the mail server's answer: its
+*Status* in *Quota monitoring* is *Disabled* ("No quota limit set; the mail server reports no usage"), never *Unknown* or zero, and
+*Limit* and *Share* read *n/a*. The same holds for every mailbox when quotas are switched off in the mail server. A mailbox with a
+limit whose read fails stays *Unknown* with the reason.
 ## Aliases
 An alias, a forwarding, a catch-all (`@domain`) and a regular-expression alias each have a list of target addresses.
 *Create alias* opens a form for the source, type and recipients. *Stage changes* adds the change for review and apply.

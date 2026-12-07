@@ -27,6 +27,9 @@ CRITICAL_RATIO = 0.95
 REASON_NO_SOURCE = "Unavailable: quota access is not configured"
 REASON_UNREADABLE = "Unreadable: quota data could not be read"
 REASON_NO_DETAIL = "Unavailable: quota data has not been read yet"
+REASON_NO_REASON = "No reason was reported for this mailbox"
+REASON_UNLIMITED = "No quota limit set; the mail server reports no usage"
+REASON_UNLIMITED_USED = "No quota limit set"
 _RATIO_DIGITS = 6
 
 LEVEL_OK = "ok"
@@ -49,7 +52,7 @@ def _row(usage: MailboxQuotaUsage) -> dict[str, Any]:
             "ratio": round(ratio, _RATIO_DIGITS),
             "level": level,
         }
-    unlimited = usage.state == "unlimited" and used is not None
+    unlimited = usage.state == "unlimited"
     return {
         "address": usage.address,
         "used_bytes": used if unlimited else None,
@@ -59,15 +62,21 @@ def _row(usage: MailboxQuotaUsage) -> dict[str, Any]:
     }
 
 
+def _read(usage: MailboxQuotaUsage) -> FieldRead | None:
+    if usage.state == "pending":
+        return FieldRead(usage.address, ReadState.PENDING, usage.reason or "")
+    level = _row(usage)["level"]
+    if level == LEVEL_UNKNOWN:
+        return FieldRead(usage.address, ReadState.UNKNOWN, usage.reason or REASON_NO_REASON)
+    if level == LEVEL_UNLIMITED:
+        reason = REASON_UNLIMITED if usage.used_bytes is None else REASON_UNLIMITED_USED
+        return FieldRead(usage.address, ReadState.UNAVAILABLE, reason)
+    return None
+
+
 def field_reads(snapshot: QuotaUsageSnapshot) -> tuple[FieldRead, ...]:
-    """Rows that are not known: still pending, or unknown with the reason the read gave."""
-    return tuple(
-        FieldRead(
-            usage.address, ReadState.PENDING if usage.state == "pending" else ReadState.UNKNOWN, usage.reason or ""
-        )
-        for usage in snapshot.mailboxes
-        if usage.state in {"pending", "unknown"}
-    )
+    """Every row that is not a measurement carries its state and reason: pending, unknown or without a limit."""
+    return tuple(read for usage in snapshot.mailboxes if (read := _read(usage)) is not None)
 
 
 def _order(row: dict[str, Any]) -> tuple[int, float, str]:

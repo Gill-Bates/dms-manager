@@ -101,7 +101,7 @@ class DkimOverview:
 
     @property
     def generator_offered(self) -> bool:
-        """Behind a disclosure: the DNS state is unknown and nothing is prepared, so generating is a deliberate choice."""
+        """Behind a disclosure: DNS state unknown and nothing prepared, so generating is a deliberate choice."""
         return self.state is DkimState.UNKNOWN and not self.staged
 
     @property

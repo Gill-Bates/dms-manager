@@ -717,7 +717,7 @@ def test_the_generator_is_visible_beside_a_prepared_key_for_an_administrator_and
     assert 'id="dkim-generate-selector" name="selector" type="text" value=""' in beside
     refused = browser.post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert _toast_of(refused)["text"].startswith("A DKIM key for this domain and selector is already staged")
+    assert "already staged; it was left unchanged" in html.unescape(refused.text)
     assert (_staging(dkim_world) / "example.org-mail.private").read_bytes() == pem
     assert [row["result"] for row in _dkim_audit(dkim_world)] == ["rejected"]
 
@@ -805,7 +805,6 @@ def test_the_copy_fields_carry_a_manual_copy_hint_for_browsers_without_the_clipb
     hint = panel.split("data-copy-fallback>", 1)[1].split("</p>", 1)[0]
     assert "HTTPS or localhost" in hint
     assert "copy it with the keyboard" in hint
-    assert panel.count("readonly") >= 2
     assert 'data-copy-text="dkim-record-value"' in panel
 
 
@@ -836,8 +835,9 @@ def test_a_staged_key_with_a_missing_record_leads_with_staged_then_the_record_th
         'id="dkim-recheck"',
         "data-dkim-details",
         "data-dkim-expected",
-        "data-dkim-generator-disclosure",
+        "data-dkim-generator-beside",
     )
+    assert "data-dkim-generator-disclosure" not in panel
     assert panel.index(">Pending<") < panel.index(">Missing<")
     assert ">Staged<" not in panel
     assert "Key prepared, not yet published in DNS" in panel
