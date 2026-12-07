@@ -64,15 +64,22 @@ def _history(ctx: Ctx, category: str, log_filter: LogFilter) -> _History | _Fail
     return _History(shown, len(shown), truncated, cursor, state)
 
 
+def _read_error(problem: Problem | None) -> Problem | None:
+    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
+    if problem is None or problem.state != "unavailable":
+        return problem
+    return Problem("unknown", problem.reason, problem.status)
+
+
 def _read(ctx: Ctx, category: str, log_filter: LogFilter) -> tuple[_History | None, Problem | None]:
-    result, problem = read_view(lambda: _history(ctx, category, log_filter))
+    result, problem = read_view(lambda: _history(ctx, category, log_filter), ctx.services.dms_connection)
     if isinstance(result, _Failed):
-        state = "unavailable" if result.reason == UNAVAILABLE_TEXT else "unreadable"
-        return None, Problem(state, result.reason, None)
+        return None, Problem("unknown", result.reason, None)
     if problem is not None and problem.status is not None and problem.status.availability == "unavailable":
         if problem.status.evidence == "not_feasible":
             return None, problem
-        return None, Problem("unavailable", UNAVAILABLE_TEXT, problem.status)
+        return None, Problem("unknown", UNAVAILABLE_TEXT, problem.status)
+    problem = _read_error(problem)
     if result is not None and result.tail_state in (TailState.UNAVAILABLE, TailState.UNREADABLE):
         # The history read just succeeded, so the last tick's failed state is stale; the tail reports its own.
         result = replace(result, tail_state=TailState.READABLE)
@@ -93,7 +100,8 @@ def show(ctx: Ctx, query: Annotated[LogsQuery, Query()]) -> Response:
     log_filter = LogFilter.of(query.q, query.event, query.time_range)
     q = log_filter.q
     chosen = category if category in LOG_CATEGORIES else "smtp"
-    history, problem = _read(ctx, chosen, log_filter)
+    connection = ctx.services.dms_connection()
+    history, problem = _read(ctx, chosen, log_filter) if connection.connected else (None, None)
     pages = 1 if history is None else max(1, -(-history.total // PAGE_SIZE))
     if page_number > pages:
         # A page beyond the last one would render "0 lines" next to a page count that disagrees.
@@ -127,6 +135,7 @@ def show(ctx: Ctx, query: Annotated[LogsQuery, Query()]) -> Response:
         tail_state="unknown" if history is None else history.tail_state.value,
         live=history is not None and page_number == 1 and history.tail_state is TailState.READABLE,
         problem=problem,
+        connection=connection,
     )
 
 

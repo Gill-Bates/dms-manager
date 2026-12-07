@@ -33,6 +33,12 @@ The page never shows a made-up value. Each reading is one of four states:
 | *Unsupported* | *n/a* instead of numbers, *Not supported* badge | This installation has no way to read the queue. |
 | Old reading | Numbers with an *Unknown* badge | The last successful reading is older than 90 seconds, so the numbers may no longer be correct. |
 
+While the mail server is not connected, the page does not read the queue. It shows the shared notice with the reason and
+the next step instead, and every figure reads *n/a*. The notice is *Mail server not connected* (*Unavailable*), *Mail
+server version not confirmed* (*Unknown*, or *Analyzing* while the check runs) or *No adapter for this mail server*
+(*Failed*). A queue that cannot be read while the mail server is connected stays the *Unknown* state above, with its
+reason next to the badge.
+
 The page updates itself when the live update stream reports a
 change. If the stream is interrupted, the page shows that live updates are interrupted, reconnects, and reloads once
 after the connection is back; it does not poll in the meantime.
@@ -53,7 +59,7 @@ On a real DMS the manager reads the queue through the Postfix `showq` socket. Th
 the group `postdrop` and a read-only mount of the whole DMS state directory (`./mailserver/state`) at `/srv/dms-state`.
 With the managed directory set, the socket path `DMS_MANAGER_SHOWQ_SOCKET` defaults to
 `/srv/dms-state/spool-postfix/public/showq`; set the variable only when your layout differs. The page shows *n/a* with the
-*Unknown* badge while the socket is missing, access is denied or the answer is invalid, never a zero. Without that
+*Unknown* badge and the reason while the socket is missing, access is denied or the answer is invalid, never a zero. Without that
 variable the page shows *n/a* with the *Not supported* badge. With the simulated adapter, which runs when no managed directory is configured, the page shows demo
 data.
 

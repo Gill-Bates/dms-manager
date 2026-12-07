@@ -38,6 +38,26 @@ The manager logs one line that names the cause and exits.
 The version of DMS is not confirmed. The field `reason` in `GET /api/v1/system/status` and in the GUI names the cause.
 See [DMS version](configuration/dms-version.md#without-a-confirmed-version).
 
+## The mail server is not connected
+
+A page that needs the mail server shows a notice instead of its data. The title and badge name the state, and the reason
+says why.
+
+| Title | Badge | Meaning |
+| --- | --- | --- |
+| Mail server not connected | Unavailable | DMS could not be read; the mail server is down or unreachable. |
+| Mail server version not confirmed | Analyzing, then Unknown | The DMS version check is running, or it finished without a confirmed version. See [DMS version](configuration/dms-version.md#without-a-confirmed-version). |
+| Mail server is being read | Analyzing | The first read of DMS has not finished. The page refreshes a few times by itself. |
+| No adapter for this mail server | Failed | No DMS adapter is active for this version. |
+
+The notice links to the setup page while the setup is not finished, otherwise to System → Services.
+
+While the mail server is not connected, nothing that goes to DMS can be staged: mailboxes, aliases, domains and DMS
+settings, including Anti-Spam and Mail server settings. The GUI shows the message *The mail server is not connected or
+its version is not confirmed, so nothing was staged*. The REST API answers HTTP 503 with the code `dms_not_connected`
+and the reason. Settings the manager owns, such as users, API keys, backup and retention, stay usable. Changes that are
+already staged stay as they are.
+
 ## Dashboard shows gaps or no data
 
 | Symptom | Cause | Fix |

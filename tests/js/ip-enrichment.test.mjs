@@ -77,6 +77,12 @@ class FakeNode {
 		this.children = [];
 		this.parentElement = null;
 		this.ownText = text;
+		this.className = "";
+		this.attributes = {};
+	}
+	get html() {
+		const attributes = Object.entries(this.attributes).map(([name, value]) => ` ${name}="${value}"`).join("");
+		return `<${this.tag} class="${this.className}"${attributes}>${this.ownText}${this.children.map((child) => child.html).join("")}</${this.tag}>`;
 	}
 	get textContent() {
 		return this.ownText + this.children.map((child) => child.textContent).join("");
@@ -90,10 +96,12 @@ class FakeNode {
 		this.children.push(child);
 		return child;
 	}
-	append(child) {
-		this.appendChild(child);
+	append(...nodes) {
+		nodes.forEach((node) => this.appendChild(node));
 	}
-	setAttribute() {}
+	setAttribute(name, value) {
+		this.attributes[name] = value;
+	}
 	after(node) {
 		const siblings = this.parentElement.children;
 		node.parentElement = this.parentElement;
@@ -241,8 +249,9 @@ test("a pending lookup shows a neutral state and resolves by itself once the dat
 	const row = cell(page, "2a02:c207:3018:6304:d0c0::200", "metadata");
 	listeners["dms-live-sync"]();
 	await settle();
-	assert.match(row.textContent, /Looking up location/);
-	assert.doesNotMatch(row.textContent, /unknown/);
+	assert.equal(row.children.filter((node) => node.dataset.ipFor).length, 1);
+	assert.equal(row.children.find((node) => node.dataset.ipFor).textContent, "hourglass_emptyAnalyzing");
+	assert.doesNotMatch(row.textContent, /unknown|Looking up/i);
 	assert.equal(timers.length, 1);
 
 	listeners["dms-live-sync"]();
@@ -254,9 +263,55 @@ test("a pending lookup shows a neutral state and resolves by itself once the dat
 	timers[0].callback();
 	await settle();
 	assert.match(row.textContent, /AS51167 · Contabo GmbH/);
-	assert.doesNotMatch(row.textContent, /Looking up/);
+	assert.doesNotMatch(row.textContent, /Analyzing/);
 	assert.equal(requests.length, 2);
 	assert.equal(timers.length, 1, "a resolved answer arms no further timer");
+});
+test("the pending badge has the markup of the Analyzing status_badge macro", async () => {
+	const ui = readFileSync(new URL("../../app/templates/components/ui.html", import.meta.url), "utf8");
+	const icon = ui.match(/set PENDING_ICON = "([^"]+)"/)[1];
+	const label = ui.match(/"analyzing": \("(\w+)", "([^"]+)"\)/);
+	const line = ui.match(/\{% if status == "analyzing" %\}\s*(<span[^\n]*)\n/)[1];
+	const expected = line
+		.replace("{{ entry[0] }}", label[1])
+		.replace("{{ PENDING_ICON }}", icon)
+		.replace("{{ entry[1]|e }}", label[2]);
+	const { page, listeners } = hydrate(async (ips) => ({
+		ok: true,
+		json: async () => ({ data: Object.fromEntries(ips.map((ip) => [ip, { pending: true }])) }),
+	}), { setTimeout: () => 0 });
+	const row = cell(page, "203.0.113.7", "metadata");
+	listeners["dms-live-sync"]();
+	await settle();
+	const detail = row.children.find((node) => node.dataset.ipFor);
+	assert.equal(detail.children[0].html.replace(' class=""', ""), expected);
+});
+test("a lookup still pending after the last delay settles to the unavailable text and never duplicates", async () => {
+	let clock = 0;
+	const timers = [];
+	const { page, listeners, requests } = hydrate(async (ips) => ({
+		ok: true,
+		json: async () => ({ data: Object.fromEntries(ips.map((ip) => [ip, { pending: true }])) }),
+	}), { Date: { now: () => clock }, setTimeout: (callback, delay) => timers.push({ callback, delay }) });
+	const row = cell(page, "203.0.113.7", "metadata");
+	listeners["dms-live-sync"]();
+	await settle();
+	for (let step = 0; step < 4; step += 1) {
+		assert.match(row.textContent, /Analyzing/);
+		const timer = timers.shift();
+		clock += timer.delay;
+		timer.callback();
+		await settle();
+	}
+	assert.equal(row.children.find((node) => node.dataset.ipFor).textContent, "IP lookup unavailable");
+	assert.equal(timers.length, 0);
+	assert.equal(row.children.filter((node) => node.dataset.ipFor).length, 1);
+	clock += 60000;
+	listeners["dms-live-sync"]();
+	await settle();
+	assert.equal(row.children.find((node) => node.dataset.ipFor).textContent, "IP lookup unavailable");
+	assert.equal(row.children.filter((node) => node.dataset.ipFor).length, 1);
+	assert.equal(requests.length, 6);
 });
 function logRow(page, { client, raw }) {
 	const item = page.appendChild(new FakeNode("li"));

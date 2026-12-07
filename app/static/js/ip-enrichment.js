@@ -215,11 +215,13 @@
 			try {
 				const results = await lookupBatch(batch);
 				let pending = false;
+				let gaveUp = false;
 				// After the last delay a lookup that is still pending settles to the failed text.
 				const exhausted = pendingStep >= PENDING_DELAYS_MS.length && pendingTimer === null;
 				for (const [ip, info] of Object.entries(results)) {
 					if (info?.pending === true && exhausted) {
 						results[ip] = { failed: true };
+						gaveUp = true;
 						known.delete(ip);
 						remember(retryAfter, ip, Date.now() + RETRY_MS);
 					} else if (info?.pending === true) {
@@ -238,7 +240,7 @@
 				display(root, results);
 				if (pending) {
 					schedulePending(root);
-				} else if (pendingTimer === null && !exhausted) {
+				} else if (pendingTimer === null && !gaveUp) {
 					pendingStep = 0;
 				}
 			} catch {

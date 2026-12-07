@@ -22,6 +22,7 @@ from app.services.log_events import skipped_marker
 from app.services.log_tail import TailState
 from app.web.support import TEMPLATES
 from tests.api.support import ApiWorld, SignedInBrowser, build_world
+from tests.web.test_views import NOT_CONNECTED_CASES, _without_connection
 
 STAMP = "2026-12-02T18:{minute:02d}:00.000000+00:00 9ca7caa6420a dovecot: imap-login:"
 HTMX = {"HX-Request": "true", "HX-Target": "view-body"}
@@ -289,6 +290,7 @@ def test_an_unreadable_source_is_shown_as_unreadable_not_as_an_empty_list(
     monkeypatch.setattr(world.services.views, "log_lines", refuse)
     text = Browser(world).get("/ui/logs?category=imap").text
     assert "mail.log is not readable" in text and "No log events match" not in text
+    assert "<span>Unknown</span>" in text and "Mail server not connected" not in text
 
 
 def test_a_stale_failed_tail_state_does_not_hide_a_successful_history_read(
@@ -316,3 +318,32 @@ def test_log_access_that_is_not_feasible_shows_not_supported_with_its_reason(
     assert f"not supported: {escape(LOG_ACCESS_REASON)}" in text
     assert "The log source is not available" not in text
     assert "No log events match" not in text and "data-logs-list" not in text
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_logs_show_the_shared_notice_and_read_nothing_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+
+    reads: list[str] = []
+    monkeypatch.setattr(world.services.views, "log_lines", lambda *_args: reads.append("read") or ([], False))
+    text = Browser(world).get("/ui/logs?category=imap").text
+    notice = text[text.index('id="log-results"') :].split("</main>")[0]
+    assert f'aria-label="{title}"' in notice and f"<span>{badge}</span>" in notice
+    assert reason in notice and 'href="/ui/system/services"' in notice
+    assert reads == []
+    for word in ("Not supported", "not supported", "Unreadable", "No log events", "data-logs-view"):
+        assert word not in notice
+
+
+def test_logs_notice_replaces_the_results_fragment_and_recovers(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.adapter.state.logs["imap"] = imap_lines()
+    browser = Browser(world)
+    with monkeypatch.context() as patch:
+        _without_connection(world, patch, "not_connected")
+        assert "Mail server not connected" in browser.get("/ui/logs?category=imap", **HTMX).text
+    recovered = browser.get("/ui/logs?category=imap", **HTMX).text
+    assert "Login aborted" in recovered and "Mail server not connected" not in recovered

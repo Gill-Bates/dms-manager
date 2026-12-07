@@ -2,6 +2,22 @@
 {% if queue %}
   {% set shown = "unsupported" if queue.state.value == "unsupported" else ("unknown" if queue.state.value == "unknown" else ("stale" if queue.stale else queue.state.value)) %}
 {% endif %}
+{# A number that is not available reads "n/a"; the state stays on `describedby`, which every unavailable value references. #}
+{% macro figure(name, label, note, value, describedby) -%}
+  <div class="queue-figure ui-card ui-card-compact ui-metric{% if describedby %} ui-metric-unknown{% endif %}" data-queue-figure="{{ name }}">
+    <dt class="queue-figure-name ui-metric-label">{{ label }}</dt>
+    <dd class="queue-figure-value ui-metric-value"{% if describedby %} aria-describedby="{{ describedby }}"{% endif %} data-queue-value>{% if describedby %}n/a{% else %}{{ value|local_number }}{% endif %}</dd>
+    <dd class="queue-figure-note ui-metric-note">{{ note }}</dd>
+  </div>
+{%- endmacro %}
+{% macro figures(queue, describedby, with_hold) -%}
+  <dl class="queue-figures overview-cards" aria-label="Queue figures">
+    {{ figure("total", "Waiting messages", "All messages in the queue, one per message.", queue.total if queue else none, describedby) }}
+    {{ figure("deferred", "Deferred", "Delivery failed for now; the server retries later.", queue.deferred if queue else none, describedby) }}
+    {{ figure("active", "Active", "Messages being delivered right now.", queue.active if queue else none, describedby) }}
+    {% if with_hold %}{{ figure("hold", "Hold", "Messages held back and not delivered until released.", queue.hold if queue else none, describedby) }}{% endif %}
+  </dl>
+{%- endmacro %}
 <div id="view-body" class="view-body" data-queue-page>
   {{ ui.notice(notice) }}
   {{ ui.page_heading("Mail queue", "Messages accepted by the mail server that are still waiting for delivery. Read-only monitoring.") }}
@@ -11,7 +27,12 @@
        hx-target="this" hx-select="#queue-live-inner > *" hx-swap="innerHTML" hx-sync="this:replace"
        data-queue-refresh-seconds="{{ queue.refresh_interval_seconds if queue else queue_refresh_seconds }}">
     <div id="queue-live-inner">
-      {% if problem %}
+      {% if not connection.connected %}
+      <div data-queue-state="{{ connection.state.value|e }}" data-queue-reading="{{ connection.state.value|e }}">
+        <div id="queue-connection-notice">{{ ui.connection_notice(connection) }}</div>
+        {{ figures(none, "queue-connection-notice", true) }}
+      </div>
+      {% elif problem %}
       <div data-queue-state="{{ problem.state|e }}" data-queue-reading="{{ problem.state|e }}">
       {{ ui.problem_panel("Mail queue", problem) }}
       </div>
@@ -21,38 +42,13 @@
         <p class="queue-badge" id="queue-state-badge" data-queue-badge>
           {% if shown == "known" %}{{ ui.tag("Messages waiting", "warning") }}
           {% elif shown == "stale" %}{{ ui.status_badge("stale") }}
-          {% elif shown == "unknown" %}{{ ui.status_badge("unknown") }}
+          {% elif shown == "unknown" %}{{ ui.status_badge("unknown") }} <span class="text-muted" data-queue-reason>{{ unknown_reason|e }}</span>
           {% else %}{{ ui.status_badge("unsupported") }}
           {% endif %}
         </p>
         {% endif %}
         {% set counted = queue.state.value in ("known", "zero") %}
-        {# A number that is not available reads "n/a"; the state stays on the badge above, which the value references. #}
-        {% set placeholder = "n/a" %}
-        <dl class="queue-figures overview-cards" aria-label="Queue figures">
-          <div class="queue-figure ui-card ui-card-compact ui-metric{% if shown in ("unknown", "unsupported") %} ui-metric-unknown{% endif %}" data-queue-figure="total">
-            <dt class="queue-figure-name ui-metric-label">Waiting messages</dt>
-            <dd class="queue-figure-value ui-metric-value"{% if not counted %} aria-describedby="queue-state-badge"{% endif %} data-queue-value>{% if counted %}{{ queue.total|local_number }}{% else %}{{ placeholder }}{% endif %}</dd>
-            <dd class="queue-figure-note ui-metric-note">All messages in the queue, one per message.</dd>
-          </div>
-          <div class="queue-figure ui-card ui-card-compact ui-metric{% if shown in ("unknown", "unsupported") %} ui-metric-unknown{% endif %}" data-queue-figure="deferred">
-            <dt class="queue-figure-name ui-metric-label">Deferred</dt>
-            <dd class="queue-figure-value ui-metric-value"{% if not counted %} aria-describedby="queue-state-badge"{% endif %} data-queue-value>{% if counted %}{{ queue.deferred|local_number }}{% else %}{{ placeholder }}{% endif %}</dd>
-            <dd class="queue-figure-note ui-metric-note">Delivery failed for now; the server retries later.</dd>
-          </div>
-          <div class="queue-figure ui-card ui-card-compact ui-metric{% if shown in ("unknown", "unsupported") %} ui-metric-unknown{% endif %}" data-queue-figure="active">
-            <dt class="queue-figure-name ui-metric-label">Active</dt>
-            <dd class="queue-figure-value ui-metric-value"{% if not counted %} aria-describedby="queue-state-badge"{% endif %} data-queue-value>{% if counted %}{{ queue.active|local_number }}{% else %}{{ placeholder }}{% endif %}</dd>
-            <dd class="queue-figure-note ui-metric-note">Messages being delivered right now.</dd>
-          </div>
-          {% if not counted or queue.hold is not none %}
-          <div class="queue-figure ui-card ui-card-compact ui-metric{% if shown in ("unknown", "unsupported") %} ui-metric-unknown{% endif %}" data-queue-figure="hold">
-            <dt class="queue-figure-name ui-metric-label">Hold</dt>
-            <dd class="queue-figure-value ui-metric-value"{% if not counted %} aria-describedby="queue-state-badge"{% endif %} data-queue-value>{% if counted %}{{ queue.hold|local_number }}{% else %}{{ placeholder }}{% endif %}</dd>
-            <dd class="queue-figure-note ui-metric-note">Messages held back and not delivered until released.</dd>
-          </div>
-          {% endif %}
-        </dl>
+        {{ figures(queue, none if counted else "queue-state-badge", not counted or queue.hold is not none) }}
       </div>
       {% endif %}
     </div>

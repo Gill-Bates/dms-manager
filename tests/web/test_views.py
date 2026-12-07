@@ -37,6 +37,7 @@ from app.services.dms_views import DmsUnavailableError, DmsViewService
 from app.services.ip_enrichment import MAX_LOOKUP_IPS, IpEnrichment
 from app.services.mail_objects import PasswordPolicy
 from app.services.read_state import REASON_REFRESH_EXHAUSTED, REFRESH_LIMIT
+from app.services.readiness import ReadinessFacts, connection
 from app.services.service_condition import SERVICE_STATUS_MAX_AGE
 from app.services.theme_preference import ThemeChoice
 from app.services.update_check import REASON_NO_MANAGER_RELEASE, HttpStatusError, Subject, UpdateCheckService
@@ -579,7 +580,10 @@ def test_queue_page_shows_an_unreadable_queue_as_unknown_never_zero(world: ApiWo
     assert set(_figures(html).values()) == {"n/a"}
     assert 'aria-describedby="queue-state-badge"' in html
     assert "No successful measurement yet." not in html
-    assert "could not be read" not in html
+    badge = html[html.index('id="queue-state-badge"') :].split("</p>")[0]
+    assert "<span>Unknown</span>" in badge
+    assert "The mail queue socket could not be reached." in badge
+    assert "Mail server not connected" not in html
 
 
 def test_queue_page_shows_unsupported_without_counts(world: ApiWorld) -> None:
@@ -587,6 +591,85 @@ def test_queue_page_shows_unsupported_without_counts(world: ApiWorld) -> None:
     html = _queue_page(world)
     assert 'data-queue-state="unsupported"' in html
     assert set(_figures(html).values()) == {"n/a"}
+
+
+NOT_CONNECTED_CASES = {
+    "not_connected": (
+        ReadinessFacts(adapter_selected=True, dms_reachable=False, version_confirmed=True),
+        "Mail server not connected",
+        "Unavailable",
+    ),
+    "version_checking": (
+        ReadinessFacts(adapter_selected=True, version_confirmed=False, version_lock="checking"),
+        "Mail server version not confirmed",
+        "Analyzing",
+    ),
+    "version_not_confirmed": (
+        ReadinessFacts(adapter_selected=True, version_confirmed=False, version_lock="behavior_mismatch"),
+        "Mail server version not confirmed",
+        "Unknown",
+    ),
+    "no_adapter": (ReadinessFacts(adapter_selected=False), "No adapter for this mail server", "Failed"),
+}
+
+
+def _without_connection(world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str) -> tuple[str, str, str]:
+    facts, title, badge = NOT_CONNECTED_CASES[case]
+    signal = connection(facts)
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    return signal.reason, title, badge
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_queue_page_shows_the_shared_notice_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    html = _queue_page(world)
+    body = html[html.index("data-queue-page") :].split("</main>")[0]
+    notice = body[body.index('id="queue-connection-notice"') :].split("</dl>")[0]
+    assert f'aria-label="{title}"' in notice
+    assert f"<span>{badge}</span>" in notice
+    assert reason in notice
+    assert 'href="/ui/system/services"' in notice
+    assert set(_figures(html).values()) == {"n/a"}
+    assert body.count('aria-describedby="queue-connection-notice"') == len(_figures(html))
+    assert f'data-queue-state="{case}"' in body
+    for word in ("Not supported", "Unsupported", "queue-state-badge", "data-queue-badge"):
+        assert word not in body
+
+
+def test_queue_page_offers_the_setup_link_while_the_setup_is_offered(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    assert 'href="/ui/setup"' in _queue_page(world)
+
+
+def test_queue_page_does_not_read_the_queue_without_a_connection(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _without_connection(world, monkeypatch, "not_connected")
+
+    def fail(_actor: object) -> None:
+        pytest.fail("the queue must not be read while the DMS is not connected")
+
+    monkeypatch.setattr(world.services.views, "queue_status", fail)
+    assert "Mail server not connected" in _queue_page(world)
+
+
+def test_queue_page_fragment_shows_the_notice_and_recovers_with_the_connection(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    with monkeypatch.context() as patch:
+        signal = connection(NOT_CONNECTED_CASES["not_connected"][0])
+        patch.setattr(world.services, "dms_connection", lambda: signal)
+        assert "Mail server not connected" in browser.get("/ui/queue", **{"HX-Request": "true"}).text
+    recovered = browser.get("/ui/queue", **{"HX-Request": "true"}).text
+    assert 'data-queue-state="zero"' in recovered
+    assert "Mail server not connected" not in recovered
 
 
 def test_queue_page_marks_old_counts_as_stale(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -635,6 +718,8 @@ def test_queue_read_error_keeps_a_live_container_for_recovery(world: ApiWorld, m
     monkeypatch.setattr(world.services.views, "queue_status", fail_once)
     initial = browser.get("/ui/queue").text
     assert "The queue read timed out." in initial
+    assert "<span>Unknown</span>" in initial
+    assert "Mail server not connected" not in initial
     assert 'id="queue-live"' in initial
     assert 'hx-trigger="dms-queue-changed from:body, dms-live-sync from:body"' in initial
     recovered = browser.get("/ui/queue", **{"HX-Request": "true", "HX-Target": "queue-live"}).text

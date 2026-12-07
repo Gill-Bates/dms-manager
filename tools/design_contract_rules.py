@@ -103,6 +103,10 @@ RULES: dict[str, tuple[str, str]] = {
         "B",
         "one status vocabulary, Analyzing pending state: T-BADGE test_badge_vocabulary.py, test_read_state.py",
     ),
+    "STATUS-003": (
+        "B",
+        "DMS connection notice and staging refusal: test_readiness.py, test_macros.py, test_staging.py",
+    ),
     "NOTE-001": ("B", "notification"),
     "TOAST-001": ("B", "toast timing and regions: T-JS toast; mobile stacking and reachability: PW responsive"),
     "SEG-001": ("B", "segmented control"),
