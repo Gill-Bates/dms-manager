@@ -43,7 +43,7 @@ from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
 from app.adapters.v17 import MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile, service_probe
 from app.adapters.v17.adapter import DEPLOYMENT_REASON, LOG_ACCESS_REASON
 from app.adapters.v17.service_probe import ServiceCheck
-from app.adapters.v17.sources import V17Sources
+from app.adapters.v17.sources import MailLogs, V17Sources
 from app.adapters.v17.start_probe import MESSAGE_SIZE_KEY, RunningObservation
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
 from app.adapters.version_declaration import (
@@ -674,12 +674,13 @@ def test_only_unimplemented_capabilities_are_unsupported_whatever_the_sources_ar
     assert Capability.SPAM_STATISTICS not in expected
 
 
-def test_log_access_is_unavailable_with_the_gate_reason_even_for_a_readable_log_source(root: Path) -> None:
-    class Readable:
-        def readable(self) -> bool:
-            return True
-
-    adapter = _adapter(root, sources=V17Sources(logs=Readable()))  # type: ignore[arg-type]
+def test_log_access_is_unavailable_with_the_gate_reason_even_for_a_readable_log_source(
+    root: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "mail.log").write_text("")
+    logs = MailLogs(tmp_path)
+    assert logs.readable()
+    adapter = _adapter(root, sources=V17Sources(logs=logs))
     states = {o.capability: o.state for o in adapter.detect_capabilities()}
     assert states[Capability.LOG_ACCESS] is Availability.UNAVAILABLE
     assert adapter.unsupported_reasons()[Capability.LOG_ACCESS] == LOG_ACCESS_REASON
@@ -1178,19 +1179,19 @@ def test_a_fixed_service_switch_reads_from_the_value_file_the_wizard_wrote_and_c
 
 
 @pytest.mark.parametrize(
-    ("capability", "operation"),
+    ("capability", "operation", "parameters"),
     [
-        (Capability.DEPLOYMENT_EXPORT, "export-deployment"),
-        (Capability.DEPLOYMENT_STATE_READ, "read-deployment-state"),
+        (Capability.DEPLOYMENT_EXPORT, "export-deployment", {"settings": {"services.rspamd.enabled": True}}),
+        (Capability.DEPLOYMENT_STATE_READ, "read-deployment-state", {}),
     ],
 )
 def test_the_deployment_capabilities_are_not_feasible_in_the_matrix_and_the_adapter(
-    root: Path, capability: Capability, operation: str
+    root: Path, capability: Capability, operation: str, parameters: dict[str, Any]
 ) -> None:
     entry = next(f for f in load_matrix().functions if f.id is capability)
     assert entry.evidence is Evidence.NOT_FEASIBLE
     assert any(DEPLOYMENT_REASON in text for text in entry.restrictions)
     adapter = _adapter(root)
     assert adapter.unsupported_reasons()[capability] == DEPLOYMENT_REASON
-    assert {o.capability: o.state for o in adapter.detect_capabilities()}[capability] is Availability.UNAVAILABLE
-    assert _call(adapter, operation).status is OperationStatus.UNSUPPORTED
+    assert capability in adapter.unsupported_capabilities()
+    assert _call(adapter, operation, **parameters).status is OperationStatus.UNSUPPORTED

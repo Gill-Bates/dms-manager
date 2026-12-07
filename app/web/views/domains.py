@@ -172,7 +172,6 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
         "problem": problem,
         "status": None if view is None else view.status,
         "min_password": PasswordPolicy.min_length,
-        "password_rules": PasswordPolicy.requirements(),
         "spf_policies": list(SPF_POLICIES.items()),
         "max_named": MAX_NAMED,
         **_prefill(

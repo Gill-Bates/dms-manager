@@ -139,7 +139,6 @@ def _new_context(ctx: Ctx) -> dict[str, Any]:
         "domains": domains,
         "domain_problem": domain_problem,
         "min_password": PasswordPolicy.min_length,
-        "password_rules": PasswordPolicy.requirements(),
     }
 
 

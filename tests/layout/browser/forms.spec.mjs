@@ -7,7 +7,7 @@
 // caption, a refused input is announced, and no value shows a state it does not have.
 import { brokenReferences } from "./a11y-measure.mjs";
 import { expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, cspViolations, TEXT, watchCsp } from "./support.mjs";
+import { CONTROL_URL, cspViolations, overflowsHorizontally, TEXT, watchCsp } from "./support.mjs";
 // The spec changes server state (accounts, queue, sources, stored layout); each test starts from the server baseline.
 test.use({ pristine: true });
 
@@ -228,62 +228,85 @@ async function openDomainDialog(page) {
 	await page.locator("#domain-add-open").click();
 	return page.locator("#domain-add");
 }
-test("a new-password field is one joined row: input, Copy, Show/Hide, Generate", async ({ page }) => {
+const RECT_TOLERANCE_PX = 1;
+const ROW_TOLERANCE_PX = 2;
+/** Boxes of the new-password field next to a plain text field of the same form; runs in the browser. */
+function passwordGeometry([inputId, neighbourId]) {
+	const box = (element) => {
+		const { left, right, top, bottom, width } = element.getBoundingClientRect();
+		return { left, right, top, bottom, width };
+	};
+	const input = document.getElementById(inputId);
+	const toggle = input.parentElement.querySelector("[data-password-toggle]");
+	const dialog = input.closest("dialog");
+	return {
+		input: box(input),
+		neighbour: box(document.getElementById(neighbourId)),
+		toggle: box(toggle),
+		reserved: Number.parseFloat(getComputedStyle(input).paddingRight),
+		dialogOverflow: dialog.scrollWidth - dialog.clientWidth,
+	};
+}
+for (const width of [1280, 375, 320]) {
+	test(`${width}px: a new-password input is as wide as its neighbour, Show/Hide sits inside it and nothing overflows`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		const form = await openDomainDialog(page);
+		await expect(form.locator("#domain-postmaster-password")).toBeVisible();
+		const measure = () => page.evaluate(passwordGeometry, ["domain-postmaster-password", "add-domain"]);
+		// The dialog animates in; each read is polled until its own geometry has settled.
+		await expect.poll(async () => {
+			const { input, neighbour } = await measure();
+			return Math.abs(input.width - neighbour.width);
+		}, { message: "same width as the neighbour" }).toBeLessThanOrEqual(RECT_TOLERANCE_PX);
+		await expect.poll(async () => {
+			const { input, toggle } = await measure();
+			return toggle.left >= input.left && toggle.right <= input.right + RECT_TOLERANCE_PX && toggle.top >= input.top - RECT_TOLERANCE_PX && toggle.bottom <= input.bottom + RECT_TOLERANCE_PX;
+		}, { message: "toggle inside the input box" }).toBe(true);
+		const { input, toggle, reserved, dialogOverflow } = await measure();
+		expect(reserved, "text never runs under the toggle").toBeGreaterThanOrEqual(toggle.width);
+		expect(input.right, "input inside the viewport").toBeLessThanOrEqual(width);
+		expect(dialogOverflow, "dialog does not scroll sideways").toBeLessThanOrEqual(0);
+		expect(await overflowsHorizontally(page)).toBe(false);
+	});
+}
+test("Generate is a text button, Copy appears after it and goes again on an edit, and focus never falls with it", async ({ page }) => {
 	const form = await openDomainDialog(page);
 	const input = form.locator("#domain-postmaster-password");
-	const buttons = ["Copy to clipboard", "Show password", "Generate password"].map((name) => form.getByRole("button", { name }));
-	const VERTICAL_TOLERANCE_PX = 2;
-	const OVERLAP_TOLERANCE_PX = 1.5;
-	for (const width of [1280, 375]) {
-		await page.setViewportSize({ width, height: 900 });
-		for (const button of buttons) {
-			await expect(button).toBeVisible();
-		}
-		// One synchronous read of all rectangles, polled until the dialog's opening animation has settled.
-		const rects = () => page.evaluate(([inputId, ...names]) => {
-			const read = (element) => {
-				const { x, y, width, height } = element.getBoundingClientRect();
-				return { x, y, width, height };
-			};
-			const group = document.getElementById(inputId);
-			return [read(group), ...names.map((name) => read(document.querySelector(`[aria-label="${name}"]`)))];
-		}, ["domain-postmaster-password", "Copy to clipboard", "Show password", "Generate password"]);
-		await expect.poll(async () => {
-			const [field, ...boxes] = await rects();
-			return Math.max(...boxes.map((box) => Math.abs((box.y + box.height / 2) - (field.y + field.height / 2))));
-		}, { message: `${width}px: same row` }).toBeLessThanOrEqual(VERTICAL_TOLERANCE_PX);
-		const [field, ...boxes] = await rects();
-		let previousEnd = field.x + field.width;
-		for (const box of boxes) {
-			expect(Math.abs(box.height - field.height), `${width}px: same height`).toBeLessThanOrEqual(VERTICAL_TOLERANCE_PX);
-			expect(box.x, `${width}px: in order, joined`).toBeGreaterThanOrEqual(previousEnd - OVERLAP_TOLERANCE_PX);
-			expect(box.x, `${width}px: no gap`).toBeLessThanOrEqual(previousEnd + OVERLAP_TOLERANCE_PX);
-			previousEnd = box.x + box.width;
-		}
-		expect(previousEnd, `${width}px: inside the viewport`).toBeLessThanOrEqual(width);
-	}
-	await input.focus();
-	for (const button of buttons) {
-		await page.keyboard.press("Tab");
-		await expect(button).toBeFocused();
-	}
+	const generate = form.getByRole("button", { name: "Generate", exact: true });
+	const copy = form.getByRole("button", { name: "Copy", exact: true });
+	await expect(generate).toBeVisible();
+	await expect(generate).toHaveText(/Generate/);
+	await expect(copy).toBeHidden();
+	await generate.click();
+	await expect(copy).toBeVisible();
+	const [generateBox, copyBox] = await Promise.all([generate.boundingBox(), copy.boundingBox()]);
+	expect(copyBox.x, "Copy follows Generate").toBeGreaterThan(generateBox.x + generateBox.width - RECT_TOLERANCE_PX);
+	expect(Math.abs(copyBox.y - generateBox.y), "same row").toBeLessThanOrEqual(ROW_TOLERANCE_PX);
+	await input.pressSequentially("x");
+	await expect(copy).toBeHidden();
+	await generate.click();
+	await expect(copy).toBeVisible();
+	await generate.focus();
+	await page.keyboard.press("Tab");
+	await expect(copy).toBeFocused();
+	// A reset hides Copy while it holds focus; focus moves to Generate instead of the page.
+	await form.evaluate((element) => element.reset());
+	await expect(copy).toBeHidden();
+	await expect(generate).toBeFocused();
 	await form.getByRole("button", { name: "Show password" }).click();
 	await expect(form.getByRole("button", { name: "Hide password" })).toHaveAttribute("aria-pressed", "true");
 	await expect(input).toHaveAttribute("type", "text");
 });
-test("the copy button copies the password while it is hidden, announces it and refuses an empty field", async ({ page, context, browserName }) => {
+test("the copy button copies the generated password while it is hidden and announces it", async ({ page, context, browserName }) => {
 	if (browserName === "chromium") {
 		await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 	}
 	const form = await openDomainDialog(page);
 	const input = form.locator("#domain-postmaster-password");
 	const status = form.locator("[data-password-status]");
-	const copy = form.getByRole("button", { name: "Copy to clipboard" });
-	await copy.click();
-	await expect(status).toHaveText("Nothing to copy.");
-	await form.getByRole("button", { name: "Generate password" }).click();
+	await form.getByRole("button", { name: "Generate", exact: true }).click();
 	const secret = await input.inputValue();
-	await copy.click();
+	await form.getByRole("button", { name: "Copy", exact: true }).click();
 	await expect(status).toHaveText("Password copied.");
 	await expect(input).toHaveAttribute("type", "password");
 	if (browserName === "chromium") {
@@ -293,12 +316,14 @@ test("the copy button copies the password while it is hidden, announces it and r
 		test.info().annotations.push({ type: "clipboard", description: `${browserName}: clipboard content not read back` });
 	}
 });
-test("fields for a current or confirming password get no copy and no generate button", async ({ page }) => {
+test("fields for a current or confirming password have a toggle but no Copy, Generate or requirements", async ({ page }) => {
 	await page.goto("/ui/administration");
-	await expect(page.locator("#user-password")).toHaveCount(1);
-	await expect(page.locator("#user-password").locator("xpath=..").locator("[data-password-copy]")).toHaveCount(1);
-	const current = page.locator('input[autocomplete="current-password"]');
-	expect(await current.count()).toBeGreaterThan(0);
+	const secrets = page.locator('[data-password-field="current"], [data-password-field="confirm"]');
+	expect(await secrets.count()).toBeGreaterThan(0);
+	for (const field of await secrets.all()) {
+		await expect(field.locator("[data-password-toggle]")).toHaveCount(1);
+		await expect(field.locator("[data-password-copy], [data-password-generate], [data-password-requirements]")).toHaveCount(0);
+	}
 	await expect(page.locator('.ui-input-group:has(input[autocomplete="current-password"])')).toHaveCount(0);
 });
 const CHEVRON_MIN_EDGE_PX = 10;
