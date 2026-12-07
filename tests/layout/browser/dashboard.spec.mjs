@@ -16,6 +16,8 @@ test.use({ pristine: true });
 test.use({ viewport: { width: 1280, height: 900 } });
 const CARDS = ["system", "mail-flow", "open-issues", "mailboxes"];
 const OPTIONAL = OPTIONAL_TILES;
+// The Services widget is optional and hidden by default; support.mjs lists only the three tiles that the cases below show.
+const ARRANGEABLE_OPTIONAL = [...OPTIONAL_TILES, "dms-status"];
 const QUOTA_KEY = "mailbox.anna@example.org.quota";
 const QUOTA_BYTES = 4096;
 const CHART = "#chart-traffic-24h";
@@ -270,13 +272,11 @@ test.describe("Mail server status", () => {
 		const answer = await page.request.get("/ui/dashboard/tiles/dms-status");
 		expect(answer.ok()).toBe(true);
 		await page.setContent(await answer.text());
-		await expect(page.locator("[data-dms-overall]")).toHaveAttribute("data-dms-overall", "healthy");
-		await expect(page.locator("[data-dms-core]")).toHaveText("Core checks 3 of 3 confirmed");
-		await expect(page.locator('li[data-service="opendkim"]')).toHaveAttribute("data-condition", "disabled");
-		await expect(page.locator('li[data-service="opendkim"]')).toContainText("Disabled");
-		await expect(page.locator('li[data-service="fail2ban"]')).toHaveAttribute("data-condition", "not_observable");
-		await expect(page.locator('li[data-service="fail2ban"]')).toContainText("Unknown");
-		await expect(page.locator('li[data-service="smtp"]')).toHaveAttribute("data-condition", "active");
+		await expect(page.locator("[data-services-state]")).toHaveAttribute("data-services-state", "healthy");
+		await expect(page.locator(".ui-metric-value")).toContainText("All services healthy");
+		await expect(page.locator("[data-services-caption]")).toHaveText(/^\d+ checked · \d+ not observable · \d+ disabled$/);
+		// Only an affected service is listed, so disabled and unchecked services add no row.
+		await expect(page.locator("li[data-service], .tile-service-scroll")).toHaveCount(0);
 	});
 	test("an unreadable service source is partially verified, never verification pending", async ({ page, request }) => {
 		const header = await open(page, request, "partial");
@@ -514,10 +514,17 @@ test.describe("optional tiles without data", () => {
 			await expect(tile.locator("canvas, table")).toHaveCount(0);
 			await expect(tile.locator(".tile-empty")).toHaveCount(1);
 			await expect(tile.locator(".tile-empty")).not.toBeEmpty();
-// A missing source is "Unavailable", never a read error and never a claim about the mail server.
-await expect(tile.locator("[data-tile-reason-kind]")).toHaveAttribute("data-tile-reason-kind", "unavailable");
-await expect(tile.locator(".tile-empty")).toHaveText("Unavailable");
-await expect(tile).not.toContainText(/Unreadable|could not be read|DMS 17/);
+			// A missing source is "Unavailable", never a read error and never a claim about the mail server.
+			await expect(tile.locator("[data-tile-reason-kind]")).toHaveAttribute("data-tile-reason-kind", "unavailable");
+			if (id === "spam-rate") {
+				// A number slot reads "n/a" and the kind sits on the badge it references.
+				await expect(tile.locator(".tile-empty")).toHaveText("n/a");
+				await expect(tile.locator(".tile-empty")).toHaveAttribute("aria-describedby", "tile-spam-rate-kind");
+				await expect(tile.locator("#tile-spam-rate-kind")).toHaveText("Unavailable");
+			} else {
+				await expect(tile.locator(".tile-empty")).toHaveText("Unavailable");
+			}
+			await expect(tile).not.toContainText(/Unreadable|could not be read|DMS 17/);
 		}
 		expect(await page.locator("#dashboard-grid .tile .tile-body").evaluateAll((bodies) => bodies.filter((body) => body.scrollHeight > body.clientHeight + 1).length)).toBe(0);
 		expect(await overflowsHorizontally(page)).toBe(false);
@@ -603,11 +610,11 @@ test.describe("Edit dashboard", () => {
 		await expect(page.locator("#dashboard-overview [data-dashboard-drag-handle], #dashboard-overview .ui-resizable-se")).toHaveCount(0);
 		await expect(page.locator("[data-tile-slot]:visible")).toHaveCount(0);
 		await page.locator("[data-dashboard-widgets]").click();
-		await expect(page.locator("[data-arrange-row]")).toHaveCount(CARDS.length + OPTIONAL.length);
+		await expect(page.locator("[data-arrange-row]")).toHaveCount(CARDS.length + ARRANGEABLE_OPTIONAL.length);
 		for (const id of CARDS) {
 			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("data-visible", "true");
 		}
-		for (const id of OPTIONAL) {
+		for (const id of ARRANGEABLE_OPTIONAL) {
 			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("data-visible", "false");
 		}
 		await expect(page.locator("#dashboard-overview")).toBeVisible();
@@ -894,7 +901,7 @@ test.describe("Edit dashboard", () => {
 		await resetLayout(page);
 		await openWidgets(page);
 		const rows = page.locator("#arrange-form [data-arrange-row]");
-		await expect(rows).toHaveCount(CARDS.length + OPTIONAL.length);
+		await expect(rows).toHaveCount(CARDS.length + ARRANGEABLE_OPTIONAL.length);
 		for (const row of await rows.all()) {
 			await expect(row.locator("button")).toHaveCount(1);
 			await expect(row.locator("button")).toHaveAccessibleName(/^(Add|Remove) widget: \S/);

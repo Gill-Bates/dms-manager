@@ -20,6 +20,8 @@ const COUNTS = "12,7,3,2";
 const FIGURES = { total: "12", deferred: "7", active: "3", hold: "2" };
 const NAMES = { total: "Waiting messages", deferred: "Deferred", active: "Active", hold: "Hold" };
 const STALE_AGE = 300;
+// A number that cannot be shown reads "n/a"; the state is on the badge the figure references.
+const NA = "n/a";
 
 // The server observes DMS every 10 seconds and pushes a change over the event stream.
 const PUSH_TIMEOUT = 25_000;
@@ -62,14 +64,16 @@ test("0, Unknown, Unsupported and an outdated reading are four different present
 	await setQueue(request, "mode=unreadable");
 	await page.reload();
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "unknown");
-	await expect(total).toHaveText("Unknown");
-	await expect(total).not.toHaveText("0");
-	await expect(badge).toHaveText("Unknown");
+	await expect(total).toHaveText(NA);
+	await expect(total).toHaveAttribute("aria-describedby", "queue-state-badge");
+	await expect(badge).toContainText("Unknown");
+	await expect(badge.locator("[data-queue-reason]")).not.toBeEmpty();
 
 	await setQueue(request, "mode=unsupported");
 	await page.reload();
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "unsupported");
-	await expect(total).toHaveText("Unsupported");
+	await expect(total).toHaveText(NA);
+	await expect(total).toHaveAttribute("aria-describedby", "queue-state-badge");
 	await expect(badge).toHaveText("Not supported");
 
 	await setQueue(request, `counts=${COUNTS}&age=${STALE_AGE}`);
@@ -77,6 +81,7 @@ test("0, Unknown, Unsupported and an outdated reading are four different present
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "stale");
 	await expect(pageState(page)).toHaveAttribute("data-queue-stale", "true");
 	await expect(total).toHaveText(FIGURES.total);
+	await expect(total).toHaveAttribute("aria-describedby", "queue-state-badge");
 	await expect(badge).toHaveText("Unknown");
 });
 
@@ -87,8 +92,8 @@ test("an unreadable queue after a good reading shows no count", async ({ page, r
 	await setQueue(request, "mode=unreadable");
 	await page.reload();
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "unknown");
-	await expect(figure(page, "deferred").locator("[data-queue-value]")).toHaveText("Unknown");
-	await expect(page.locator(`${PAGE} [data-queue-badge]`)).toHaveText("Unknown");
+	await expect(figure(page, "deferred").locator("[data-queue-value]")).toHaveText(NA);
+	await expect(page.locator(`${PAGE} [data-queue-badge]`)).toContainText("Unknown");
 });
 
 test("the page offers no way to change the queue", async ({ page, request }) => {
@@ -158,15 +163,15 @@ test.describe("dashboard mail-flow card", () => {
 		await setQueue(request, "mode=unreadable");
 		await page.reload();
 		await expect(card(page)).toHaveAttribute("data-quality", "unknown");
-		await expect(queued(page)).toHaveText("Unknown");
+		await expect(queued(page)).toHaveText(NA);
 		await expect(deferred(page)).toHaveCount(0);
 		await card(page).getByRole("link", { name: /Mail flow/ }).click();
 		await expect(pageState(page)).toHaveAttribute("data-queue-state", "unknown");
-		await expect(figure(page, "deferred").locator("[data-queue-value]")).toHaveText("Unknown");
+		await expect(figure(page, "deferred").locator("[data-queue-value]")).toHaveText(NA);
 		await setQueue(request, "mode=unsupported");
 		await page.goto("/ui/dashboard");
 		await expect(card(page)).toHaveAttribute("data-quality", "unknown");
-		await expect(queued(page)).toHaveText("Unknown");
+		await expect(queued(page)).toHaveText(NA);
 		await setQueue(request, `counts=${COUNTS}&age=${STALE_AGE}`);
 		await page.reload();
 		await expect(card(page)).toHaveAttribute("data-quality", "stale");

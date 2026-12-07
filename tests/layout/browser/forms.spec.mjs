@@ -208,13 +208,16 @@ test("creating a domain with a generated password stages the domain and its post
 
 test("a value that cannot be shown carries its state and no number", async ({ page, request }) => {
 	await page.goto("/ui/mailboxes");
-	await expect(page.locator("main .ui-status", { hasText: TEXT.unknown }).first()).toBeVisible();
+	// An unreadable usage reads "n/a" on screen; the state word stays in the cell for assistive technology.
+	const unreadable = page.locator("main tbody td").filter({ hasText: /^n\/a \(Unknown: / }).first();
+	await expect(unreadable.getByText("n/a", { exact: true })).toBeVisible();
+	await expect(unreadable.locator(".u-visually-hidden")).toContainText(TEXT.unknown);
 	try {
 		const response = await request.post(`${CONTROL_URL}/external/queue?mode=unreadable`);
 		expect(response.ok()).toBe(true);
 		await page.goto("/ui/queue");
 		await expect(page.locator("[data-queue-state]")).toHaveAttribute("data-queue-state", "unknown");
-		await expect(page.locator("[data-queue-value]")).toHaveText(["Unknown", "Unknown", "Unknown", "Unknown"]);
+		await expect(page.locator("[data-queue-value]")).toHaveText(["n/a", "n/a", "n/a", "n/a"]);
 	} finally {
 		const response = await request.post(`${CONTROL_URL}/external/queue?counts=0,0,0,0`);
 		expect(response.ok()).toBe(true);
@@ -238,26 +241,33 @@ function passwordGeometry([inputId, neighbourId]) {
 	};
 	const input = document.getElementById(inputId);
 	const toggle = input.parentElement.querySelector("[data-password-toggle]");
+	const generate = input.closest(".pw-row").querySelector("[data-password-generate]");
 	const dialog = input.closest("dialog");
 	return {
 		input: box(input),
 		neighbour: box(document.getElementById(neighbourId)),
 		toggle: box(toggle),
+		generate: box(generate),
 		reserved: Number.parseFloat(getComputedStyle(input).paddingRight),
 		dialogOverflow: dialog.scrollWidth - dialog.clientWidth,
 	};
 }
+// Generate shares the input's row where the dialog is wide; the input then ends before it and the row ends with Generate.
+const GENERATE_BESIDE_INPUT = { 1280: true, 375: false, 320: false };
 for (const width of [1280, 375, 320]) {
-	test(`${width}px: a new-password input is as wide as its neighbour, Show/Hide sits inside it and nothing overflows`, async ({ page }) => {
+	test(`${width}px: a new-password input and Generate fill the width of its neighbour, Show/Hide sits inside it and nothing overflows`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
 		const form = await openDomainDialog(page);
 		await expect(form.locator("#domain-postmaster-password")).toBeVisible();
+		await expect(form.getByRole("button", { name: "Generate", exact: true })).toBeVisible();
 		const measure = () => page.evaluate(passwordGeometry, ["domain-postmaster-password", "add-domain"]);
 		// The dialog animates in; each read is polled until its own geometry has settled.
 		await expect.poll(async () => {
-			const { input, neighbour } = await measure();
-			return Math.abs(input.width - neighbour.width);
-		}, { message: "same width as the neighbour" }).toBeLessThanOrEqual(RECT_TOLERANCE_PX);
+			const { input, neighbour, generate } = await measure();
+			const beside = generate.left >= input.right && Math.abs(generate.top - input.top) < input.bottom - input.top;
+			const edge = GENERATE_BESIDE_INPUT[width] ? Math.abs(generate.right - neighbour.right) : Math.abs(input.width - neighbour.width);
+			return beside === GENERATE_BESIDE_INPUT[width] ? Math.max(Math.abs(input.left - neighbour.left), edge) : Number.POSITIVE_INFINITY;
+		}, { message: "the row fills the neighbour's width, Generate beside or below the input" }).toBeLessThanOrEqual(RECT_TOLERANCE_PX);
 		await expect.poll(async () => {
 			const { input, toggle } = await measure();
 			return toggle.left >= input.left && toggle.right <= input.right + RECT_TOLERANCE_PX && toggle.top >= input.top - RECT_TOLERANCE_PX && toggle.bottom <= input.bottom + RECT_TOLERANCE_PX;

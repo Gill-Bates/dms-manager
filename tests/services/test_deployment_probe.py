@@ -197,6 +197,18 @@ def test_a_greeting_without_line_end_is_not_verified() -> None:
     assert greeting_of([b"220 mail.acme-corp.de ESMTP"], hold=1.0) == (None, None)
 
 
+def test_a_greeting_delayed_by_postscreen_is_awaited_beyond_the_probe_timeout() -> None:
+    server = serve_chunks([b"", b"220 mail.acme-corp.de ESMTP\r\n"], pause=0.8)
+    try:
+        endpoints = ProbeEndpoints("127.0.0.1", smtp_port=next(server), timeout=0.3, smtp_tls_timeout=5.0)
+        seen = SocketDeploymentProbe(endpoints, FakeTls(CERT), FakeLogin(good=True))(
+            ProbeTarget(HOSTNAME, ADDRESS, None)
+        )
+    finally:
+        server.close()
+    assert (seen.variables["OVERRIDE_HOSTNAME"], seen.smtp) == ("mail.acme-corp.de", True)
+
+
 def test_a_greeting_beyond_the_size_limit_is_not_verified() -> None:
     assert greeting_of([b"220 " + b"a" * 600]) == (None, None)
 
