@@ -643,12 +643,14 @@ def test_queue_page_shows_the_shared_notice_when_the_dms_is_not_connected(
         assert word not in body
 
 
-def test_queue_page_offers_the_setup_link_while_the_setup_is_offered(
+def test_queue_page_keeps_the_setup_call_to_action_off_the_notice(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
     monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
-    assert 'href="/ui/setup"' in _queue_page(world)
+    page = _queue_page(world)
+    assert "Start setup" not in page
+    assert signal.next_step not in page
 
 
 def test_queue_page_does_not_read_the_queue_without_a_connection(
@@ -1094,13 +1096,14 @@ def test_services_page_shows_the_notice_and_no_rows_when_the_dms_is_not_connecte
     assert 'hx-trigger="dms-services-updated from:body, dms-live-sync from:body"' in region
 
 
-def test_services_page_offers_the_setup_link_when_setup_is_offered(
+def test_services_page_keeps_the_setup_call_to_action_off_the_notice(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     signal = connection(replace(NOT_CONNECTED_CASES["not_connected"][0], setup_offered=True))
     monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
     page = Browser(world).get("/ui/system/services").text
-    assert f'<a href="/ui/setup">{signal.next_step}</a>' in page
+    assert signal.next_step not in page
+    assert "Start setup" not in page
 
 
 def test_system_and_services_pages_show_a_read_failure_with_a_confirmed_version_as_unknown_without_notice(
@@ -1577,14 +1580,15 @@ def test_mailboxes_page_shows_the_shared_notice_in_both_tabs_when_the_dms_is_not
         assert word not in page
 
 
-def test_mailboxes_notice_offers_the_setup_link_while_the_setup_is_offered(
+def test_mailboxes_notice_keeps_the_setup_call_to_action_off_the_page(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
     monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
     page = Browser(world).get("/ui/mailboxes").text
     notice = page.split('id="mailboxes-connection-notice"', 1)[1].split("</div>")[0]
-    assert 'href="/ui/setup"' in notice
+    assert "Start setup" not in notice
+    assert signal.next_step not in notice
     assert "/ui/system/services" not in notice
 
 

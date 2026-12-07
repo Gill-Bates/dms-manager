@@ -23,7 +23,7 @@ from typing import Literal
 
 from app.adapters import net_connect
 from app.adapters.version_declaration import HELO_NAME
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
 from app.schemas.domain import SettingScalar
 
 # Gate SS-02 (17.0.0): port 25 and port 587 both answer `250-SIZE <n>`; port 25 is the observation port.

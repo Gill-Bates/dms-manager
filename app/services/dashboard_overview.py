@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from app.runtime.startup_phase import STARTUP
 from app.services.dashboard import (
     REASON_KIND_LABELS,
     REASON_KIND_UNAVAILABLE,
@@ -28,7 +29,6 @@ from app.services.quota_tile import LEVEL_CRITICAL, LEVEL_UNKNOWN, LEVEL_WARNING
 from app.services.read_state import BADGE_KEY_PENDING
 from app.services.readiness import PRODUCTION_CODES, Level, Readiness, Stage, production_reasons
 from app.services.tiles import TileState
-from app.startup_phase import STARTUP
 
 _ACTIVATION_VERIFIED = "verified"
 _ACTIVATION_FAILED = "failed"

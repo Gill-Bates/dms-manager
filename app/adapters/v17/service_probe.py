@@ -35,7 +35,7 @@ from app.adapters.v17.definitions import SERVICE_ENV
 from app.adapters.v17.start_probe import EhloConversation, ehlo_verdict
 from app.adapters.v17.start_set import START_VALUE_DIR
 from app.adapters.version_declaration import HELO_NAME
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
 
 SMTP_PORT = 25
 EHLO_OK = 250

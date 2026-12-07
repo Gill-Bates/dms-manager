@@ -378,7 +378,7 @@ import os, sys
 from pathlib import Path
 from app.adapters.contract import QueueReadingState
 from app.adapters.v17.queue import QueueSource, queue_from_environment
-from app.runtime_defaults import with_internal_defaults
+from app.config.runtime_defaults import with_internal_defaults
 
 source = queue_from_environment(with_internal_defaults(os.environ))
 if sys.argv[1] == "unknown":
@@ -418,7 +418,7 @@ function manager_rspamd_statistics() {
     mc exec -T manager python - <<'PY'
 import os, sys, time
 from app.adapters.v17.sources import rspamd_from_environment
-from app.runtime_defaults import with_internal_defaults
+from app.config.runtime_defaults import with_internal_defaults
 from app.adapters.base import TechnicalError
 
 source = rspamd_from_environment(with_internal_defaults(os.environ), "mailserver")

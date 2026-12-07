@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import threading
 from collections.abc import Iterable
 
@@ -20,6 +21,17 @@ MAX_LOOKUP_IPS = 100
 MAX_IP_LITERAL_LENGTH = 64
 _LOGGER = logging.getLogger(__name__)
 _CACHE_MISS_PREFIXES = ("City DB not found at ", "ASN DB not found at ")
+
+
+# The library reports a checked database file at debug level; the operator wants it at start-up like the updates.
+_DATABASE_CHECK = re.compile(r"\S+\.mmdb OK \(type=")
+
+
+def _log_debug(message: str) -> None:
+    if _DATABASE_CHECK.match(message):
+        _LOGGER.info("%s", message)
+    else:
+        _LOGGER.debug("%s", message)
 
 
 def _log_info(message: str) -> None:
@@ -36,7 +48,7 @@ class IpEnrichment:
         self._databases = GeoIPDatabases(
             GeoIPConfig(user_agent="dms-manager"),
             log=LogSink(
-                debug=_LOGGER.debug,
+                debug=_log_debug,
                 info=_log_info,
                 warning=_LOGGER.warning,
                 error=_LOGGER.error,

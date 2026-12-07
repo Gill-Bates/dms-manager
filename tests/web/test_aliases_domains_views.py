@@ -1693,12 +1693,13 @@ def test_the_domains_page_shows_the_shared_notice_in_every_tab_when_the_dms_is_n
         assert word not in page
 
 
-def test_the_domains_notice_offers_the_setup_link_while_the_setup_is_offered(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_domains_notice_keeps_the_setup_call_to_action_off_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
     world = build_world(mailboxes={"postmaster@example.org": None})
     signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
     monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
     notice = Browser(world).get("/ui/domains").text.split('id="domains-connection-notice"', 1)[1].split("</div>")[0]
-    assert 'href="/ui/setup"' in notice
+    assert "Start setup" not in notice
+    assert signal.next_step not in notice
     assert "/ui/system/services" not in notice
 
 
@@ -1817,7 +1818,7 @@ def test_the_aliases_notice_offers_the_setup_link_and_the_read_only_view_has_no_
     signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
     monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
     page = Browser(world).get("/ui/aliases").text
-    assert 'href="/ui/setup"' in page.split('id="aliases-connection-notice"', 1)[1].split("</div>")[0]
+    assert "Start setup" not in page.split('id="aliases-connection-notice"', 1)[1].split("</div>")[0]
     viewer = Browser(world, "viewer").get("/ui/aliases").text
     assert "aliases-connection-notice" in viewer
     assert "Create alias" not in viewer

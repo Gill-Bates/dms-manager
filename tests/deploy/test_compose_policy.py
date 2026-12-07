@@ -21,7 +21,7 @@ import yaml
 
 from app.adapters.v17.start_set import START_SET_FILE, TLS_MOUNT, value_file_pointers
 from app.adapters.version_declaration import SHIPPED_RELEASE
-from app.runtime_defaults import HOST_HOSTNAME_FILE_ENV, MANAGED_DIR_ENV, PRODUCTIVE_DEFAULTS
+from app.config.runtime_defaults import HOST_HOSTNAME_FILE_ENV, MANAGED_DIR_ENV, PRODUCTIVE_DEFAULTS
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = ROOT / "docker" / "docker-compose.yml"
@@ -248,7 +248,7 @@ def test_the_tls_and_config_directories_are_application_defaults_shared_with_dms
     manager: dict[str, Any], dms: dict[str, Any]
 ) -> None:
     environment = manager["environment"]
-    # The internal paths are application defaults (app/runtime_defaults.py) and the image fixes the managed directory.
+    # The internal paths are application defaults (app/config/runtime_defaults.py); the image fixes the managed directory.
     assert not (set(PRODUCTIVE_DEFAULTS) | {MANAGED_DIR_ENV}) & set(environment)
     assert PRODUCTIVE_DEFAULTS["DMS_MANAGER_DMS_TLS_DIR"] == "/srv/dms-tls"
     assert PRODUCTIVE_DEFAULTS["DMS_MANAGER_DMS_CONFIG_DIR"] == "/srv/dms-config"

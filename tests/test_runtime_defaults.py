@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from app import container
-from app.runtime_defaults import (
+from app.config.runtime_defaults import (
     CONFIG_DIR_ENV,
     MANAGED_DIR_ENV,
     PRODUCTIVE_DEFAULTS,

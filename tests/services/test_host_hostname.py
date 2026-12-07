@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from app.runtime_defaults import HOST_HOSTNAME_FILE_ENV, PRODUCTIVE_DEFAULTS
+from app.config.runtime_defaults import HOST_HOSTNAME_FILE_ENV, PRODUCTIVE_DEFAULTS
 from app.services.host_hostname import suggested_hostname
 
 if TYPE_CHECKING:

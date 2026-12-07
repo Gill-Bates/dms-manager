@@ -8,7 +8,6 @@
     <div id="services-running-inner">
       {% if not connection.connected %}
       {{ ui.unsupported(connection.title, connection.reason, connection.badge) }}
-      {% if connection.target.value == "setup" %}<p><a href="/ui/setup">{{ connection.next_step|e }}</a></p>{% endif %}
       {% elif profile_problem %}
       {{ ui.problem_panel("Service switches", profile_problem) }}
       {% elif not entries %}

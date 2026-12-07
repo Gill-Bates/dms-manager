@@ -768,3 +768,35 @@ def test_a_missing_baseline_permission_is_refused_traceably_and_shown_as_a_block
     assert refusals == [
         {"actor": "system:activation-monitor", "result": "refused: permission_denied; authorized by root"}
     ]
+
+
+def test_the_starting_point_reads_only_after_a_fresh_version_check() -> None:
+    # On the test host the cached lock still said "unreachable" at verification, so every inventory read was refused.
+    calls: list[str] = []
+
+    class Drift:
+        def initialize_after_onboarding(self, actor: object, mailboxes: object, *, recorder: object) -> None:
+            calls.append("initialize")
+
+    def refresh() -> None:
+        calls.append("refresh")
+
+    actor = Actor("admin", "203.0.113.1")
+    assert create_starting_point(Drift(), actor, "postmaster@example.org", refresh_version=refresh) is None  # type: ignore[arg-type]
+    assert calls == ["refresh", "initialize"]
+
+
+def test_a_failing_version_refresh_still_attempts_the_starting_point() -> None:
+    calls: list[str] = []
+
+    class Drift:
+        def initialize_after_onboarding(self, actor: object, mailboxes: object, *, recorder: object) -> None:
+            calls.append("initialize")
+
+    def refresh() -> None:
+        message = "probe crashed"
+        raise RuntimeError(message)
+
+    actor = Actor("admin", "203.0.113.1")
+    assert create_starting_point(Drift(), actor, "postmaster@example.org", refresh_version=refresh) is None  # type: ignore[arg-type]
+    assert calls == ["initialize"]

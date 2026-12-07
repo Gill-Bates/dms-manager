@@ -41,7 +41,8 @@ from app.db.sqlite.repositories import (
     Record,
     utc_now,
 )
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
+from app.runtime.startup_phase import STARTUP
 from app.services.actual_snapshot import ActualSnapshotStore
 from app.services.actual_state import (
     SOURCE_INVENTORY,
@@ -70,7 +71,6 @@ from app.settings.registry import (
     service_key,
     service_name,
 )
-from app.startup_phase import STARTUP
 
 logger = logging.getLogger(__name__)
 flaky_log = EscalatingLog(logger)

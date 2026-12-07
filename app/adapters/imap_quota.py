@@ -31,7 +31,7 @@ from app.adapters.imap_login import CA_FILE_ENV, DEFAULT_PORT
 from app.adapters.net_connect import create_connection
 from app.adapters.tls_trust import trusted_anchor, verifying_context
 from app.adapters.version_declaration import HOST_ENV
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
 from app.startup import parse_port
 

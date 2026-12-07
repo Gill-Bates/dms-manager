@@ -32,12 +32,12 @@ from app.adapters.v17.definitions import SERVICE_ENV, SERVICE_NAMES
 from app.audit.service import AuditLog
 from app.db.sqlite.repositories import AuditEvent
 from app.prototype import Prototype, build_prototype
+from app.runtime.startup_phase import STARTUP
 from app.schemas.capabilities import Capability
 from app.services.dms_views import LOG_CATEGORIES
 from app.services.drift import TRIGGER_VIEW
 from app.services.quota_demo import DemoQuotaUsage
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
-from app.startup_phase import STARTUP
 
 LOOPBACK = "127.0.0.1"
 PARTIAL_SOURCES = (

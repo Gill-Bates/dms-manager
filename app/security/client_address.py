@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# app/client_address.py
+# app/security/client_address.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
@@ -39,8 +39,8 @@ def _parse(value: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address |
 def client_bucket(value: str | None) -> str:
     """The budget key of a client: an IPv4 address, or the /64 prefix of an IPv6 address.
 
-    An IPv4-mapped IPv6 address counts as its IPv4 form, so rotating inside one IPv6 allocation gains
-    nothing. A missing value becomes `unknown`; a value that is no address (a test client or a socket
+    An IPv4-mapped IPv6 address counts as its IPv4 form; rotating inside one IPv6 /64 does not change
+    the bucket. A missing value becomes `unknown`; a value that is no address (a test client or a socket
     name) stays as it is.
     """
     address = _parse(value)

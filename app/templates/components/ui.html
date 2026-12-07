@@ -388,12 +388,14 @@
 {%- endmacro %}
 {# The one page-level answer when the DMS is not connected. `connection` is the Readiness signal (ctx.services.dms_connection());
    title, badge, reason and next step all come from it, never from the page. Renders nothing while connected. #}
-{% macro connection_notice(connection) -%}
+{% macro connection_notice(connection, setup_cta=False) -%}
   {% if not connection.connected %}
   {{ unsupported(connection.title, connection.reason, connection.badge) }}
   {% if connection.next_step and connection.target.value == 'setup' %}
+  {% if setup_cta %}
   <p>{{ connection.next_step|e }}</p>
   <p>{{ link_button("Start setup", "/ui/setup", kind="primary", icon="play_circle") }}</p>
+  {% endif %}
   {% elif connection.next_step %}<p><a href="/ui/system/services">{{ connection.next_step|e }}</a></p>{% endif %}
   {% endif %}
 {%- endmacro %}

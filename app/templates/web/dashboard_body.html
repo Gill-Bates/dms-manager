@@ -22,7 +22,7 @@
     </div>
   {% endcall %}
   {% if connection and not connection.connected %}
-    {{ ui.connection_notice(connection) }}
+    {{ ui.connection_notice(connection, setup_cta=True) }}
   {% elif problem %}
     {{ ui.problem_panel("Dashboard", problem) }}
   {% else %}

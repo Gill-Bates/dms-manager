@@ -24,7 +24,6 @@ from http import HTTPStatus
 
 from fastapi import FastAPI, Request
 
-from app.client_address import client_bucket
 from app.middleware.rate_limit import (
     ERROR_LOG_INTERVAL_SECONDS,
     MAX_RETRY_AFTER_SECONDS,
@@ -32,6 +31,7 @@ from app.middleware.rate_limit import (
     RateRule,
     SlidingWindowLimiter,
 )
+from app.security.client_address import client_bucket
 
 LOG = logging.getLogger(__name__)
 

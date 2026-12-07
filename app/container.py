@@ -40,13 +40,14 @@ from app.audit.service import AuditLog, AuditService
 from app.auth.bootstrap import CREDENTIAL_FILE
 from app.auth.roles import Role as AuthRole
 from app.auth.service import AuthOptions, AuthService
+from app.config.runtime_defaults import CONFIG_DIR_ENV, MANAGED_DIR_ENV, TLS_DIR_ENV, with_internal_defaults
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import CapabilityRepository, ConfigSnapshotRepository
 from app.db.sqlite.schema import initialize_schema
 from app.metrics.takeover import import_metric_samples
 from app.metrics.tsdb import MetricStore
 from app.provisioning.state import config_state
-from app.runtime_defaults import CONFIG_DIR_ENV, MANAGED_DIR_ENV, TLS_DIR_ENV, with_internal_defaults
+from app.runtime.startup_phase import when_setup_completes
 from app.schemas.capabilities import Capability
 from app.security.crypto import KeyFormatError, MissingKeyError, load_keyring
 from app.security.dms_password_hash import DEFAULT_ROUNDS, Sha512CryptHasher
@@ -89,7 +90,6 @@ from app.services.tls_probe import SocketTlsProbe
 from app.services.update_check import UpdateCheckService
 from app.settings.registry import default_registry
 from app.startup import SECRETS_DIR_ENV, StartupError, parse_port
-from app.startup_phase import when_setup_completes
 
 logger = logging.getLogger(__name__)
 DATABASE_ENV = "DMS_MANAGER_DATABASE"
@@ -486,7 +486,11 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
                 manager_secrets_dir=_optional_path(environ, SECRETS_DIR_ENV),
                 config_dir=Path(config_dir),
                 on_verified=lambda actor, address, recorder: create_starting_point(
-                    services.drift, actor, address, recorder
+                    services.drift,
+                    actor,
+                    address,
+                    recorder,
+                    refresh_version=getattr(real_adapter, "refresh_version", None),
                 ),
             ),
         )
@@ -537,8 +541,22 @@ def check_database_setting(environ: Mapping[str, str]) -> None:
         raise StartupError(message)
 
 
-def create_starting_point(drift: DriftService, actor: Actor, address: str, recorder: str | None = None) -> str | None:
+def create_starting_point(
+    drift: DriftService,
+    actor: Actor,
+    address: str,
+    recorder: str | None = None,
+    *,
+    refresh_version: Callable[[], None] | None = None,
+) -> str | None:
     """The refusal code of the starting point after a verified setup, None when it exists."""
+    # The verification probed DMS itself, but the version lock is a cached background result; while it still says
+    # "unreachable" every inventory read is refused and the starting point is lost for good (actual_incomplete).
+    if refresh_version is not None:
+        try:
+            refresh_version()
+        except Exception:
+            logger.warning("refreshing the DMS version before the starting point failed", exc_info=True)
     try:
         drift.initialize_after_onboarding(actor, {address}, recorder=recorder)
     except DriftError as error:

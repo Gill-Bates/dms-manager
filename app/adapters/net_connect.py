@@ -29,7 +29,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
 
 # RFC 8305 section 5 recommends 250 ms as the connection attempt delay.
 ATTEMPT_DELAY = 0.25

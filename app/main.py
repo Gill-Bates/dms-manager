@@ -24,15 +24,15 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from . import __version__
 from .api import csp_report, events, health
 from .api import v1 as api_v1
-from .client_address import PeerRecorderMiddleware
 from .container import DATABASE_ENV, Services, build_services_from_environment, check_database_setting
 from .middleware.body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
 from .middleware.csrf import CsrfMiddleware
 from .middleware.rate_limit import RateLimitConfigError, RateLimitMiddleware, rules_from_environment
 from .middleware.security_headers import CSP_REPORT_PATH, SecurityHeadersMiddleware
+from .runtime.startup_phase import STARTUP
+from .security.client_address import PeerRecorderMiddleware
 from .services.ip_enrichment import IpEnrichment
 from .startup import StartupError, load_session_key
-from .startup_phase import STARTUP
 from .web import install as install_web
 
 _LOG = logging.getLogger(__name__)

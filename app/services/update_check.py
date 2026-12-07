@@ -30,7 +30,7 @@ from enum import StrEnum
 from http import HTTPStatus
 from typing import Final, Protocol
 
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
 from app.services.read_state import ReadState
 
 logger = logging.getLogger(__name__)

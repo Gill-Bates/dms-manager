@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.adapters.contract import ServiceObservation, ServiceRole, ServiceState
+from app.runtime.startup_phase import STARTUP
 from app.services.dashboard import (
     REASON_KIND_LABELS,
     TileView,
@@ -35,7 +36,6 @@ from app.services.readiness import ReadinessFacts, assess
 from app.services.service_condition import SERVICE_STATUS_MAX_AGE
 from app.services.service_widget import build_service_widget
 from app.services.tiles import HERO_IDS, TILES, TileState
-from app.startup_phase import STARTUP
 
 CHECKED_AT = "2026-11-30T12:00:00+00:00"
 OBSERVED = ReadinessFacts(

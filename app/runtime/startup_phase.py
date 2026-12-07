@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# app/startup_phase.py
+# app/runtime/startup_phase.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
@@ -8,7 +8,7 @@
 
 While DMS is still starting, a probe failure is expected and not a finding: during the phase
 ``EscalatingLog`` keeps every failure at DEBUG. ``STARTUP`` is shared by the process; ``begin()`` starts
-the clock at process start and again when the setup completes, because DMS is then created anew.
+the clock when the application lifespan starts and again when the setup completes, because DMS is then created anew.
 """
 
 from __future__ import annotations
@@ -52,7 +52,11 @@ async def when_setup_completes(
 ) -> bool:
     """Wait until ``is_complete`` is true; False when ``stop`` came first. Opening the gate restarts the phase."""
     while not stop.is_set():
-        if await is_complete():
+        complete = await is_complete()
+        # A stop that arrived while the check ran must not open the gate: nothing may start after it.
+        if stop.is_set():
+            return False
+        if complete:
             STARTUP.begin()
             return True
         with contextlib.suppress(TimeoutError):

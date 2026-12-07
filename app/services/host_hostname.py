@@ -13,8 +13,8 @@ import os
 import stat
 from typing import TYPE_CHECKING
 
+from app.config.runtime_defaults import HOST_HOSTNAME_FILE_ENV, PRODUCTIVE_DEFAULTS
 from app.provisioning.inputs import check_dns_name
-from app.runtime_defaults import HOST_HOSTNAME_FILE_ENV, PRODUCTIVE_DEFAULTS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

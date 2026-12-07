@@ -13,8 +13,8 @@ import logging
 
 import pytest
 
-from app.logging_throttle import MAX_KEYS, EscalatingLog
-from app.startup_phase import StartupPhase, when_setup_completes
+from app.runtime.logging_throttle import MAX_KEYS, EscalatingLog
+from app.runtime.startup_phase import StartupPhase, when_setup_completes
 
 LOGGER = logging.getLogger("tests.logging_throttle")
 SECOND_WARNING = 2
@@ -128,7 +128,7 @@ def test_failures_during_the_startup_phase_stay_debug_and_are_not_counted(
     escalating: EscalatingLog, caplog: pytest.LogCaptureFixture, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     phase = StartupPhase(180.0, clock)
-    monkeypatch.setattr("app.logging_throttle.STARTUP", phase)
+    monkeypatch.setattr("app.runtime.logging_throttle.STARTUP", phase)
     phase.begin()
     for _ in range(5):
         escalating.failure("probe", "probe failed host=%s", "dms")
@@ -141,7 +141,7 @@ def test_failures_during_the_startup_phase_stay_debug_and_are_not_counted(
 
 def test_the_setup_gate_waits_for_completion_and_restarts_the_phase(monkeypatch: pytest.MonkeyPatch) -> None:
     phase = StartupPhase()
-    monkeypatch.setattr("app.startup_phase.STARTUP", phase)
+    monkeypatch.setattr("app.runtime.startup_phase.STARTUP", phase)
     answers = iter([False, False, True])
 
     async def complete() -> bool:
@@ -155,6 +155,23 @@ def test_the_setup_gate_waits_for_completion_and_restarts_the_phase(monkeypatch:
 
     assert asyncio.run(scenario()) == (True, False)
     assert phase.active()
+
+
+def test_the_setup_gate_stays_closed_when_stop_arrives_during_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    phase = StartupPhase()
+    monkeypatch.setattr("app.runtime.startup_phase.STARTUP", phase)
+
+    async def scenario() -> bool:
+        stop = asyncio.Event()
+
+        async def complete() -> bool:
+            stop.set()
+            return True
+
+        return await when_setup_completes(stop, complete, poll=0.001)
+
+    assert asyncio.run(scenario()) is False
+    assert not phase.active()
 
 
 def test_a_literal_percent_without_arguments_is_logged_unformatted(

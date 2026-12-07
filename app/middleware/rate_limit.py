@@ -27,9 +27,9 @@ from http import HTTPStatus
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.client_address import PEER_SCOPE_KEY, client_bucket, is_private_ipv4
 from app.middleware.responses import error_response
 from app.middleware.security_headers import CSP_REPORT_PATH
+from app.security.client_address import PEER_SCOPE_KEY, client_bucket, is_private_ipv4
 
 ENV_PREFIX = "DMS_MANAGER_RATE_LIMIT_"
 MAX_TRACKED_KEYS = 10_000

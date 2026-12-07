@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# app/runtime_defaults.py
+# app/config/runtime_defaults.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 

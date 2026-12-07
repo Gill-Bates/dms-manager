@@ -49,7 +49,6 @@ from app.auth.roles import (
     Role,
     parse_role,
 )
-from app.client_address import client_bucket, is_private_ipv4
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import (
     ApiKeyRepository,
@@ -63,6 +62,7 @@ from app.db.sqlite.repositories import (
     UserRepository,
     utc_now,
 )
+from app.security.client_address import client_bucket, is_private_ipv4
 from app.services.ports import Actor, AuditSink, PermissionDeniedError
 
 API_KEY_PREFIX = "dmsk_"

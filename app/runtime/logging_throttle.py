@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# app/logging_throttle.py
+# app/runtime/logging_throttle.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
@@ -11,7 +11,7 @@ escalates to one WARNING when it failed ``threshold`` times in a row, or when it
 ``window`` seconds after a recovery (flapping). While it persists, at most one WARNING per
 ``interval`` seconds follows with the running count; the occurrences between stay at DEBUG. A
 success resets the key and, after an escalation, logs one INFO line. During the start-up phase
-(``app.startup_phase``) failures stay at DEBUG and are not counted.
+(``app.runtime.startup_phase``) failures stay at DEBUG and are not counted.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from app.startup_phase import STARTUP
+from app.runtime.startup_phase import STARTUP
 
 DEFAULT_THRESHOLD = 3
 DEFAULT_WINDOW_SECONDS = 300.0

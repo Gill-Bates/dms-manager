@@ -32,7 +32,7 @@ from app.adapters.base import (
 )
 from app.adapters.contract import OperationStatus, Role, VersionResult
 from app.db.sqlite.repositories import utc_now
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
 from app.schemas.domain import ObservationState, SettingValue
 from app.services.actual_state import ActualState
 

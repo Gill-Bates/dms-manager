@@ -23,6 +23,7 @@ from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
 from app.apply.model import ApplyConfirmation, ApplyError
 from app.auth.roles import Role
 from app.db.sqlite.repositories import MetricSample, MetricSampleRepository
+from app.runtime.startup_phase import STARTUP
 from app.schemas.domain import AliasKind
 from app.services import drift as drift_module
 from app.services.drift import (
@@ -37,7 +38,6 @@ from app.services.drift import (
 from app.services.onboarding_activation import MONITOR_ACTOR
 from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
 from app.services.staging import StagingError
-from app.startup_phase import STARTUP
 from tests.apply.support import FaultyAdapter, World, WorldOptions, build_world
 from tests.services.doubles import ADMIN, AuditThenFail
 
