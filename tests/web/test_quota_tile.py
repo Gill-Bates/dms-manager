@@ -180,10 +180,10 @@ def test_missing_source_and_loading_snapshot_are_unavailable_never_unreadable(wo
         assert "could not be read" not in html
 
 
-def test_a_failed_login_is_unreadable_with_its_reason_as_detail(world: ApiWorld) -> None:
+def test_a_failed_login_is_unknown_with_its_reason_as_detail(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_snapshot(available=False, reason="IMAP master login failed")))
     assert _kind(html) == "unreadable"
-    assert ">Unreadable</p>" in html
+    assert ">Unknown</p>" in html
     assert "IMAP master login failed" in html
 
 

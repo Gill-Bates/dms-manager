@@ -11,6 +11,8 @@
 	const KINDS = new Set(["success", "info", "warning", "error"]);
 	const PERSISTENT = new Set(["warning", "error"]);
 	const DISMISS_MS = 6000;
+	// Safety net for an exit animation that never reports its end; well above --motion-toast-out.
+	const EXIT_FALLBACK_MS = 600;
 
 	const regionFor = (kind) => doc?.querySelector(kind === "error" ? "[data-toast-alert]" : "[data-toast-status]");
 
@@ -57,11 +59,29 @@
 		let pointerPaused = false;
 		let focusPaused = false;
 		let dismissed = false;
+		let exitTimer = null;
+		const finish = () => {
+			if (toast.parentElement === null) return;
+			root.clearTimeout(exitTimer);
+			toast.remove();
+		};
 		const remove = () => {
+			if (dismissed) return;
 			dismissed = true;
 			if (timer !== null) root.clearTimeout(timer);
 			timer = null;
-			toast.remove();
+			toast.dataset.leaving = "";
+			// Inert drops focus from the leaving toast and refuses further clicks on it.
+			toast.inert = true;
+			const animation = root.getComputedStyle(toast).animationName;
+			if (!animation || animation === "none") {
+				finish();
+				return;
+			}
+			toast.addEventListener("animationend", (event) => {
+				if (event.target === toast) finish();
+			});
+			exitTimer = root.setTimeout(finish, EXIT_FALLBACK_MS);
 		};
 		const arm = () => {
 			if (dismissed || pointerPaused || focusPaused || timer !== null) return;
@@ -78,6 +98,7 @@
 			}, remaining);
 		};
 		const pause = (source) => {
+			if (dismissed) return;
 			if (source === "pointer") pointerPaused = true;
 			else focusPaused = true;
 			if (timer !== null) {

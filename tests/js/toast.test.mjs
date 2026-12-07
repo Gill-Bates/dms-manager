@@ -39,8 +39,8 @@ class Element {
 		this.attributes.set(name, value);
 	}
 
-	dispatch(type) {
-		for (const handler of this.handlers.get(type) ?? []) handler();
+	dispatch(type, event = {}) {
+		for (const handler of this.handlers.get(type) ?? []) handler({ target: this, ...event });
 	}
 
 	remove() {
@@ -53,7 +53,7 @@ class Element {
 	}
 }
 
-function load({ regionPosition = "fixed", focused = null } = {}) {
+function load({ regionPosition = "fixed", focused = null, animationName = "none" } = {}) {
 	let now = 0;
 	let nextTimer = 1;
 	const timers = new Map();
@@ -76,7 +76,7 @@ function load({ regionPosition = "fixed", focused = null } = {}) {
 	const window = {
 		document,
 		Date: { now: () => now },
-		getComputedStyle: (element) => ({ position: element.position }),
+		getComputedStyle: (element) => ({ position: element.position, animationName }),
 		setTimeout: (callback, delay) => {
 			const id = nextTimer++;
 			timers.set(id, { callback, at: now + delay });
@@ -191,4 +191,66 @@ test("text is inserted as text and a toast never takes focus", () => {
 	assert.equal(message.textContent, markup);
 	assert.equal(heading.innerHTML, undefined);
 	assert.equal(page.document.activeElement, focused);
+});
+
+test("an animated exit keeps the toast until its animation ends", () => {
+	const page = load({ animationName: "ui-toast-out" });
+	const toast = page.window.dmsToast.success("Saved", "The change was saved.");
+	page.advance(6000);
+	assert.equal(page.status.children.includes(toast), true);
+	assert.equal("leaving" in toast.dataset, true);
+	toast.dispatch("animationend");
+	assert.equal(page.status.children.includes(toast), false);
+});
+
+test("an animationend of a child does not end the exit", () => {
+	const page = load({ animationName: "ui-toast-out" });
+	const toast = page.window.dmsToast.error("Failed", "The action failed.");
+	toast.children[1].dispatch("click");
+	toast.dispatch("animationend", { target: toast.children[0] });
+	assert.equal(page.alert.children.includes(toast), true);
+	toast.dispatch("animationend");
+	assert.equal(page.alert.children.includes(toast), false);
+});
+
+test("the exit falls back to removal when no animationend arrives", () => {
+	const page = load({ animationName: "ui-toast-out" });
+	const toast = page.window.dmsToast.error("Failed", "The action failed.");
+	toast.children[1].dispatch("click");
+	page.advance(599);
+	assert.equal(page.alert.children.includes(toast), true);
+	page.advance(1);
+	assert.equal(page.alert.children.includes(toast), false);
+	assert.equal(page.timers.size, 0);
+});
+
+test("without a running exit animation such as reduced motion the toast leaves at once", () => {
+	const page = load({ animationName: "none" });
+	const toast = page.window.dmsToast.error("Failed", "The action failed.");
+	toast.children[1].dispatch("click");
+	assert.equal(page.alert.children.includes(toast), false);
+	assert.equal(page.timers.size, 0);
+});
+
+test("a leaving toast is neither paused, re-armed nor removed twice", () => {
+	const page = load({ animationName: "ui-toast-out" });
+	const toast = page.window.dmsToast.info("Updated", "The view is current.");
+	page.advance(6000);
+	assert.equal(toast.inert, true);
+	const timersWhileLeaving = page.timers.size;
+	toast.dispatch("pointerenter");
+	toast.dispatch("pointerleave");
+	toast.children[1].dispatch("click");
+	assert.equal(page.timers.size, timersWhileLeaving);
+	let removals = 0;
+	const originalRemove = toast.remove.bind(toast);
+	toast.remove = () => {
+		removals += 1;
+		originalRemove();
+	};
+	toast.dispatch("animationend");
+	toast.dispatch("animationend");
+	page.advance(600);
+	assert.equal(removals, 1);
+	assert.equal(page.status.children.includes(toast), false);
 });

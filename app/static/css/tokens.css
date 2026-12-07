@@ -66,6 +66,8 @@
     --z-sticky: 100;
     --z-toast: 500;
     --z-skip-link: 1000;
+    --motion-toast-in: 200ms;
+    --motion-toast-out: 160ms;
     --color-notification-bg: #c6283d;
     --color-notification-fg: #fff;
     --color-canvas: light-dark(#f8fafc, #171e2b);

@@ -609,6 +609,7 @@
   inline-size: min(24rem, calc(100vw - 2 * var(--space-4)));
   max-block-size: min(80dvh, 40rem);
   overflow-y: auto;
+  overflow-x: clip;
   overscroll-behavior-y: contain;
   pointer-events: none;
 }
@@ -663,15 +664,51 @@
   color: inherit;
 }
 
+.ui-toast {
+  --toast-travel: calc(100% + var(--space-4));
+}
+
+.ui-toast:dir(rtl) {
+  --toast-travel: calc(-100% - var(--space-4));
+}
+
+/* toast.js sets data-leaving and removes the node on animationend, so the exit keeps its end state. */
 @media (prefers-reduced-motion: no-preference) {
   .ui-toast {
-    animation: ui-toast-in 120ms ease-out;
+    animation: ui-toast-in var(--motion-toast-in) ease-out;
+  }
+
+  .ui-toast[data-leaving] {
+    animation: ui-toast-out var(--motion-toast-out) ease-in forwards;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-toast {
+    animation: ui-toast-fade var(--motion-toast-in) ease-out;
+  }
+
+  .ui-toast[data-leaving] {
+    animation: none;
   }
 }
 
 @keyframes ui-toast-in {
   from {
     opacity: 0;
-    transform: translateY(calc(-1 * var(--space-2)));
+    transform: translateX(var(--toast-travel));
+  }
+}
+
+@keyframes ui-toast-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--toast-travel));
+  }
+}
+
+@keyframes ui-toast-fade {
+  from {
+    opacity: 0;
   }
 }
