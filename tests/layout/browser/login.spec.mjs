@@ -162,17 +162,14 @@ test("a refused new password opens the requirements panel and focuses the invali
 	await expect(input).toHaveAttribute("aria-describedby", /new_password-requirements.*new_password-error/);
 });
 
-test("Generate on the required password change fills both fields and offers Copy", async ({ page, request }) => {
+test("the required password change offers no Generate, Copy or sign-out and keeps the requirements panel", async ({ page, request }) => {
 	await signInPending(page, request);
 	const form = page.locator("#change-password-form");
-	const copy = form.getByRole("button", { name: "Copy", exact: true });
-	await expect(copy).toBeHidden();
-	await form.getByRole("button", { name: "Generate", exact: true }).click();
-	const generated = await page.locator("#new_password").inputValue();
-	expect(generated).not.toBe("");
-	await expect(page.locator("#confirm_password")).toHaveValue(generated);
-	await expect(page.locator("#confirm_password-error")).toBeHidden();
-	await expect(copy).toBeVisible();
+	await expect(form.locator("#new_password")).toBeVisible();
+	await expect(form.getByRole("button", { name: "Generate", exact: true })).toHaveCount(0);
+	await expect(form.getByRole("button", { name: "Copy", exact: true })).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Sign out" })).toHaveCount(0);
+	await expect(form.locator("[data-password-requirements]")).toHaveCount(1);
 });
 test("a mismatching confirmation is flagged at once and blocks the submit", async ({ page, request }) => {
 	await signInPending(page, request);

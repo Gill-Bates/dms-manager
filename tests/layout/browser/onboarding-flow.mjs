@@ -22,6 +22,7 @@ export const IDENTITY = {
 	postmaster_password: "Postmaster-Pass-77!",
 };
 export const STEP_HEADINGS = {
+	version: "DMS version",
 	identity: "Mail server identity",
 	tls: "TLS certificate",
 	profile: "Mail server baseline",
@@ -138,9 +139,15 @@ export async function fillIdentity(page, overrides = {}) {
 	const values = { ...IDENTITY, ...overrides };
 	for (const name of Object.keys(IDENTITY)) await page.locator(`#identity-${name}`).fill(values[name]);
 }
+/** The first step shows the declared DMS version and takes no input; Continue leads to the identity step. */
+export async function passVersion(page) {
+	await expectStep(page, "version");
+	await wizard(page).locator('form[aria-label="DMS version"] button[type="submit"]').click();
+	await expectStep(page, "identity");
+}
 export async function submitIdentity(page, overrides) {
 	await page.goto("/ui/setup");
-	await expectStep(page, "identity");
+	await passVersion(page);
 	await fillIdentity(page, overrides);
 	await wizard(page).locator('form[aria-label="Mail server identity"] button[type="submit"]').click();
 }

@@ -293,3 +293,53 @@ test("a request without a session is sent to the login page", async ({ newContex
 	await expect(page.locator('input[name="password"]')).toBeVisible();
 	await context.close();
 });
+
+test.describe("toast slide animation", () => {
+	/** Raises a success toast and holds its entry on the first frame in the same task, so it cannot finish unseen. */
+	async function raise(page, motion) {
+		await page.emulateMedia({ reducedMotion: motion });
+		await page.goto("/ui/dashboard");
+		const start = await page.evaluate(() => {
+			const element = window.dmsToast.success("Saved", "Toast probe.");
+			const [animation] = element.getAnimations();
+			animation.pause();
+			animation.currentTime = 0;
+			const style = getComputedStyle(element);
+			return { name: animation.animationName, transform: style.transform, opacity: style.opacity };
+		});
+		return { start, toast: page.locator("[data-toast-status] .ui-toast", { hasText: "Toast probe." }) };
+	}
+
+	test("a toast slides in from the inline end and a dismissed one is removed only after the exit finished", async ({ page }) => {
+		const { start, toast } = await raise(page, "no-preference");
+		expect(start.name).toBe("ui-toast-in");
+		expect(start.opacity).toBe("0");
+		// matrix(a, b, c, d, tx, ty): a positive tx is the travel towards the inline end in a left-to-right page.
+		const travel = Number(/matrix\(.*,\s*(-?[\d.]+),\s*-?[\d.]+\)$/.exec(start.transform)?.[1]);
+		expect(travel, `start transform ${start.transform}`).toBeGreaterThan(0);
+		await toast.evaluate((element) => element.getAnimations()[0].finish());
+		await expect.poll(() => toast.evaluate((element) => getComputedStyle(element).transform)).toBe("none");
+		// The exit is held on its first frame in the same task as the click, so the end event cannot fire early.
+		const exit = await toast.evaluate((element) => {
+			element.querySelector(".ui-toast-close").click();
+			const [animation] = element.getAnimations();
+			animation.pause();
+			return { name: animation.animationName, inert: element.inert };
+		});
+		expect(exit).toEqual({ name: "ui-toast-out", inert: true });
+		await expect(toast).toHaveAttribute("data-leaving", "");
+		await expect(toast).toBeAttached();
+		await toast.evaluate((element) => element.getAnimations()[0].finish());
+		await expect(toast).toHaveCount(0);
+	});
+
+	test("with reduced motion a toast fades without travel and a dismissed one leaves at once", async ({ page }) => {
+		const { start, toast } = await raise(page, "reduce");
+		expect(start.name).toBe("ui-toast-fade");
+		expect(start.opacity).toBe("0");
+		expect(start.transform).toBe("none");
+		await toast.evaluate((element) => element.getAnimations()[0].finish());
+		await toast.getByRole("button", { name: "Dismiss notification" }).click();
+		await expect(toast).toHaveCount(0);
+	});
+});
