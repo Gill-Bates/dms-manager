@@ -11,6 +11,9 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
+EXIT_USAGE = 2
 ENGINE_COUNT = 3
 SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "run-browser-engines.sh"
 
@@ -38,3 +41,24 @@ def test_jobs_never_exceed_the_wrapper_slots() -> None:
     header = _dry_run("--jobs", "99")[0]
     jobs, slots = (int(v) for v in re.findall(r"=(\d+)", header))
     assert jobs == slots
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--engines", ""),
+        ("--engines", "chromium,chromium"),
+        ("--engines", "chromium,firefox,webkit", "--base-port", "65400"),
+        ("--base-port", "0"),
+    ],
+)
+def test_misconfiguration_exits_2_before_any_run(args: tuple[str, ...]) -> None:
+    done = subprocess.run(  # noqa: S603 repository script and arguments supplied only by these tests
+        [str(SCRIPT), "--dry-run", "--out", "/nonexistent-dry-run", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == EXIT_USAGE
+    assert done.stdout == ""
+    assert "Error:" in done.stderr

@@ -79,13 +79,15 @@ stop_children() {
 }
 
 main() {
-    local slots engine port index=0 failed=0 pid
+    local slots engine port index=0 failed=0 pid seen=""
     local -a engines names
     CHILD_PIDS=()
 
     while (($# > 0)); do
         case "$1" in
-            --engines) ENGINES="${2:?missing value for --engines}"; shift 2 ;;
+            --engines)
+                (($# >= 2)) || { log "Error: missing value for --engines"; exit 2; }
+                ENGINES="$2"; shift 2 ;;
             --jobs) JOBS="${2:?missing value for --jobs}"; shift 2 ;;
             --base-port) BASE_PORT="${2:?missing value for --base-port}"; shift 2 ;;
             --out) OUT_DIR="${2:?missing value for --out}"; shift 2 ;;
@@ -108,12 +110,26 @@ main() {
         JOBS="${slots}"
     fi
     IFS=',' read -r -a engines <<<"${ENGINES}"
+    if ((${#engines[@]} == 0)); then
+        log "Error: --engines must name at least one engine"
+        exit 2
+    fi
     for engine in "${engines[@]}"; do
         case "${engine}" in
             chromium | firefox | webkit) ;;
             *) log "Error: unknown engine: ${engine}"; exit 2 ;;
         esac
+        if [[ " ${seen} " == *" ${engine} "* ]]; then
+            log "Error: duplicate engine: ${engine}"
+            exit 2
+        fi
+        seen+="${engine} "
     done
+    # Each engine owns a block of 100 ports; the last block must still end at or below 65535.
+    if ((BASE_PORT < 1 || BASE_PORT + 100 * (${#engines[@]} - 1) + 99 > 65535)); then
+        log "Error: --base-port ${BASE_PORT} leaves the port range 1-65535 for ${#engines[@]} engine(s)"
+        exit 2
+    fi
     OUT_DIR="${OUT_DIR:-$(mktemp -d /tmp/browser-engines.XXXXXX)}"
     mkdir -p "${OUT_DIR}" || exit 1
 

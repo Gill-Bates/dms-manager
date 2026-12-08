@@ -72,7 +72,7 @@ async function expectApplied(page) {
 	await expect(successToast(page).filter({ hasText: /applied and verified/ }).last()).toBeVisible();
 	await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
-	await page.waitForLoadState("networkidle");
+	await settled(page);
 }
 
 /** The plan of a start setting also asks for the explicit risk confirmation while no verified backup exists. */

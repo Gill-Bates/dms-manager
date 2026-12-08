@@ -23,7 +23,7 @@ Usage: tools/run-limited.sh tools/integration-gate/run.sh <dms-version> > report
 Builds the runner, starts the unchanged official DMS image on an internal network, runs the gate
 cases and removes its containers, networks and volumes again, also on SIGINT and SIGTERM.
 
-Supported DMS versions: 17.0.0
+Supported DMS versions: those pinned in app/adapters/dms_release.json
 While the runner works, this script acts as the external DMS administrator: it executes a fixed
 set of actions (setup commands, restart, recreate) on its own throwaway stack on request.
 Environment: GATE_ENABLE_RSPAMD (default 0) is passed to DMS as ENABLE_RSPAMD.

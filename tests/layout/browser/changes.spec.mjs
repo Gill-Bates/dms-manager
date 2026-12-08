@@ -66,7 +66,7 @@ async function expectApplied(page) {
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
 	await expect(page.locator("main section.panel")).toHaveCount(1);
 	// The answer's live refreshes (bell, progress) finish before the next page load would abort them.
-	await page.waitForLoadState("networkidle");
+	await settled(page);
 }
 
 async function stageMailbox(page) {
@@ -420,7 +420,7 @@ for (const { label, viewport } of [{ label: "375 px", viewport: { width: 375, he
 				await expect(page.locator("#changes-cart tbody tr")).toHaveCount(ALIAS_COUNT);
 				const issues = await layoutIssues(page, { label: `Changes cart with ${ALIAS_COUNT} operations (${label}, ${theme})` });
 				expect(issues.lines, issues.lines.join("\n")).toEqual([]);
-				await page.waitForLoadState("networkidle");
+				await settled(page);
 			}
 			await page.getByRole("button", { name: "Review and apply" }).first().click();
 			await expect(page.locator("#changes-review #review-title")).toHaveText("Ready to apply");
