@@ -170,15 +170,7 @@ AUDIT_ACTION_TEXT = {
 }
 
 # Keys are `ui.status_badge` statuses chosen for their tone; refusals never use a success tone.
-_AUDIT_RESULT_BADGE = {
-    "success": "success",
-    "failed": "failed",
-    "rejected": "rejected",
-    "denied": "denied",
-    "locked": "locked",
-    "started": "started",
-    "pending": "pending",
-}
+_AUDIT_RESULT_STATUSES = frozenset({"success", "failed", "rejected", "denied", "locked", "started", "pending"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,7 +189,6 @@ def audit_result(value: object) -> AuditResult:
     """Badge status key and known reason explanation for a stored `result` such as `rejected: <code>`."""
     raw = "" if value is None else str(value)
     outcome, _, reason = raw.partition(": ")
-    badge = _AUDIT_RESULT_BADGE.get(outcome)
-    if badge is None:
+    if outcome not in _AUDIT_RESULT_STATUSES:
         return AuditResult("unknown", raw, None)
-    return AuditResult(badge, reason, ERROR_TEXT.get(reason) if reason else None)
+    return AuditResult(outcome, reason, ERROR_TEXT.get(reason) if reason else None)

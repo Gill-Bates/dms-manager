@@ -407,8 +407,6 @@
 {% macro local_path(value, fallback="/") -%}
   {{- (value if value is string and value.startswith("/") and not value.startswith(("//", "/\\")) else fallback)|e -}}
 {%- endmacro %}
-{% macro actual_as_of(as_of) -%}
-{%- endmacro %}
 {#- The one page header: title and lead left, the primary actions at the right end of the same row. Optional tabs follow the title in the DOM and sit on their own row, so focus runs tabs first, then actions. #}
 {% macro page_heading(title, lead=None, tabs=None) -%}
   {% autoescape true %}

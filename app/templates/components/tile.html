@@ -2,11 +2,11 @@
 {% import "components/quota_usage.html" as quota %}
 {% import "components/pending_refresh.html" as refresh %}
 {# Kind label first, then the detail; an adapter limitation never reads like a temporary read error. #}
-{% macro no_value(tile, class_name="tile-empty", number_slot=false) -%}
+{% macro no_value(tile, number_slot=false) -%}
   {% if tile.pending %}
   {# A first read is in flight: the badge says so, the reason line says what is read. #}
   <div data-tile-pending>
-    <p class="{{ class_name }}">{{ ui.status_badge("analyzing") }}</p>
+    <p class="tile-empty">{{ ui.status_badge("analyzing") }}</p>
     {% if tile.reason %}<p class="tile-caption" data-tile-reason role="status">{{ tile.reason|ui_text }}</p>{% endif %}
   </div>
   {% else %}
@@ -15,10 +15,10 @@
   <div data-tile-reason-kind="{{ kind }}">
     {% if number_slot %}
     {# A number slot never holds a word: "n/a" here, the kind on the badge it references. #}
-    <p class="{{ class_name }}" aria-describedby="tile-{{ tile.id }}-kind">n/a</p>
+    <p class="tile-empty" aria-describedby="tile-{{ tile.id }}-kind">n/a</p>
     <p class="tile-caption" id="tile-{{ tile.id }}-kind">{{ ui.status_badge({"not_supported": "unsupported", "unreadable": "unknown"}.get(kind, "unavailable")) }}</p>
     {% else %}
-    <p class="{{ class_name }}">{{ label }}</p>
+    <p class="tile-empty">{{ label }}</p>
     {% endif %}
     {% if tile.reason and tile.reason != label %}<p class="tile-caption" data-tile-reason>{{ tile.reason|ui_text }}</p>{% endif %}
   </div>

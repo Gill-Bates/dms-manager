@@ -7,7 +7,6 @@
   {% endcall %}
   <div class="tab-content ui-tab-content">
   {% call ui.tab_panel("alias-list", active=True, standalone=True) %}
-  {{ ui.actual_as_of(actual_as_of) }}
   {% set kind_names = {"address": "Address", "catch_all": "Catch-all", "regex": "Regex"} %}
   {% if not connection.connected %}
     <div id="aliases-connection-notice">{{ ui.connection_notice(connection) }}</div>

@@ -274,7 +274,6 @@ def render(
     merged = {
         "access": ctx.access,
         "simulated": ctx.simulated,
-        "actual_as_of": ctx.services.snapshot.read_at,
         "app_version": __version__,
         "build_hash": __build__,
         "copyright_year": datetime.now(UTC).year,

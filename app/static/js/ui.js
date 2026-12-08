@@ -126,6 +126,13 @@
 			field.value = "";
 		}
 	};
+	const resetForms = (dialog) => {
+		for (const form of dialog.querySelectorAll("form")) {
+			form.reset();
+			form.querySelector("[data-form-error]")?.replaceChildren();
+			clearFieldErrors(form);
+		}
+	};
 	doc.addEventListener("click", (event) => {
 		const opener = event.target.closest("[data-dialog-open]");
 		if (opener) {
@@ -136,11 +143,7 @@
 			const values = Object.entries(opener.dataset).filter(([key]) => key.startsWith("fill") && key.length > 4);
 			const entity = JSON.stringify(values);
 			if (dialogEntities.get(dialog) !== entity) {
-				for (const form of dialog.querySelectorAll("form")) {
-					form.reset();
-					form.querySelector("[data-form-error]")?.replaceChildren();
-					clearFieldErrors(form);
-				}
+				resetForms(dialog);
 			}
 			dialogEntities.set(dialog, entity);
 			clearSecrets(dialog);
@@ -177,11 +180,7 @@
 		}
 		clearSecrets(dialog);
 		if (dialog.hasAttribute("data-reset-on-close")) {
-			for (const form of dialog.querySelectorAll("form")) {
-				form.reset();
-				form.querySelector("[data-form-error]")?.replaceChildren();
-				clearFieldErrors(form);
-			}
+			resetForms(dialog);
 		}
 		const target = invoker && doc.contains(invoker) ? invoker : (invokerId ? doc.getElementById(invokerId) : null);
 		target?.focus();

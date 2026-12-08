@@ -19,7 +19,6 @@
   {% endcall %}
   <div class="tab-content ui-tab-content">
   {% call ui.tab_panel("domain-overview", active=True) %}
-  {{ ui.actual_as_of(actual_as_of) }}
   {% if not connection.connected %}
     <div id="domains-connection-notice">{{ ui.connection_notice(connection) }}</div>
   {% elif problem %}

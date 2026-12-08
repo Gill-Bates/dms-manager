@@ -617,3 +617,30 @@ test("an outdated revision offers the update and the hint is gone after it", asy
 	await expect(page.locator("#changes-cart")).not.toContainText("Outdated revision");
 	await expect(page.getByRole("button", { name: "Update to the latest state" })).toHaveCount(0);
 });
+test("a change set of a connected mail server offers Check again and Remove all, enabled and without a connection notice", async ({ page }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	await visit(page, "/ui/aliases");
+	await stageAliases(page, [CART_ALIAS]);
+	await visit(page, "/ui/changes");
+	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
+	await expect(page.locator("#changes-connection-notice")).toHaveCount(0);
+	await expect(page.locator(".changes-waiting")).toHaveCount(0);
+	const checkAgain = page.getByRole("button", { name: /^Check again/ });
+	await expect(checkAgain).toBeEnabled();
+	await expect(checkAgain).not.toHaveAttribute("aria-describedby", /.*/);
+	await expect(page.getByRole("button", { name: "Review and apply" })).toBeEnabled();
+	const recheck = page.waitForResponse((answer) => /\/ui\/changes\/\d+\/recheck$/.test(answer.url()) && answer.request().method() === "POST");
+	await checkAgain.click();
+	expect((await recheck).ok()).toBe(true);
+	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
+	await expect(page.locator(BADGE)).toHaveText("1");
+	// A connected set is removed, not discarded: the blocked wording must not leak into the connected view.
+	await expect(page.getByRole("button", { name: "Discard", exact: true })).toHaveCount(0);
+	await page.getByRole("button", { name: "Remove all", exact: true }).click();
+	const dialog = page.locator("dialog[id^='discard-change-set-']");
+	await expect(dialog).toBeVisible();
+	await expect(dialog.getByRole("button", { name: "Discard", exact: true })).toHaveCount(0);
+	await dialog.getByRole("button", { name: "Remove all", exact: true }).click();
+	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
+	await expect(page.locator(BADGE)).toHaveCount(0);
+});
