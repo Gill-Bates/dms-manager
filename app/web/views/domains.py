@@ -61,7 +61,7 @@ from app.services.mail_objects import PasswordPolicy
 from app.services.onboarding_activation import ActivationError, ActivationStatus
 from app.services.ports import PermissionDeniedError
 from app.services.spf_overview import SpfOverview, build_spf_overview
-from app.services.staging import DMS_NOT_CONNECTED, POSTMASTER, ChangeItemView, StagingError
+from app.services.staging import POSTMASTER, ChangeItemView, StagingError
 from app.settings.registry import KEY_DOMAIN_EXISTS, KEY_MAILBOX_EXISTS, logical_key, template_value
 from app.web.support import (
     Ctx,
@@ -80,9 +80,8 @@ from app.web.support import (
     render,
     stage_value,
 )
-from app.web.views.mailboxes import NEW_ASSETS, stage_creation
+from app.web.views.mailboxes import NEW_ASSETS, require_connected, stage_creation
 
-# The SPF the Domains page recommends: only the hosts named by MX may send, everything else is rejected.
 router = APIRouter()
 BODY = "web/domains_body.html"
 MAX_DKIM_LOOKUPS = 100
@@ -139,13 +138,6 @@ def _read_error(problem: Problem | None) -> Problem | None:
     if problem is None or problem.state != "unavailable":
         return problem
     return Problem("unknown", problem.reason, problem.status)
-
-
-def _require_connected(ctx: Ctx) -> None:
-    """Refuse an action that needs the DMS domain list while the DMS is not connected, with the Readiness reason."""
-    signal = ctx.services.dms_connection()
-    if not signal.connected:
-        raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
 
 
 def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = True) -> dict[str, Any]:
@@ -401,7 +393,7 @@ def _respond(ctx: Ctx, work: Callable[[], str], field: str = "domain") -> HTMLRe
 @router.post("/domains/add")
 def add(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
-        _require_connected(ctx)
+        require_connected(ctx)
         return _stage_creation(ctx, first(values, "domain").lower(), raw_value(values, "password"))
 
     return _respond(ctx, work)
@@ -413,7 +405,7 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
     domain = first(values, "domain").strip().lower()
 
     def work() -> str:
-        _require_connected(ctx)
+        require_connected(ctx)
         if first(values, "confirm_domain").strip().lower() != domain:
             message = "Enter the domain name to confirm."
             raise FieldError(message, "confirm_domain")
@@ -453,7 +445,7 @@ def _verify(ctx: Ctx, values: FormValues, key: str, expectations: DnsExpectation
     report: dict[str, Any] = {}
 
     def work() -> str:
-        _require_connected(ctx)
+        require_connected(ctx)
         result = ctx.services.diagnostics.check_dns(ctx.actor, first(values, "domain").lower(), expectations)
         DNS_CACHE.store(result)
         report["dns"] = result
@@ -495,7 +487,7 @@ def _recheck(ctx: Ctx, values: FormValues, label: str) -> HTMLResponse:
     """Look up the published records again; the selector and the expected DKIM record are composed by the server."""
 
     def work() -> str:
-        _require_connected(ctx)
+        require_connected(ctx)
         name, dms_selector, _ = _managed_domain(ctx, first(values, "domain"))
         target = _dkim_subject(ctx, name, dms_selector, "")
         expectations = DnsExpectations(dkim_selector=target.selector, dkim_record=target.staged_record)
@@ -683,7 +675,7 @@ def dkim_generate(ctx: Ctx, values: FormValues) -> HTMLResponse:
     generated: dict[str, StagedKey] = {}
 
     def work() -> str:
-        _require_connected(ctx)
+        require_connected(ctx)
         generated["key"] = _dkim_generate(ctx, first(values, "domain"), first(values, "selector"))
         return DKIM_STAGED_NOTICE
 
@@ -704,7 +696,7 @@ def dkim_regenerate(ctx: Ctx, values: FormValues) -> HTMLResponse:
     domain, selector = first(values, "domain"), first(values, "selector")
 
     def work() -> str:
-        _require_connected(ctx)
+        require_connected(ctx)
         name, dms_selector, _ = _managed_domain(ctx, domain)
         current = _dkim_subject(ctx, name, dms_selector, "").selector
         if selector.strip().lower() == current and first(values, "same_selector") != "1":

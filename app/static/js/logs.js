@@ -145,9 +145,7 @@
 			if (disposed || reloading) {
 				return;
 			}
-			if (batch && batch.more && !peeking && !paused) {
-				run();
-			} else if (pending) {
+			if ((batch && batch.more && !peeking && !paused) || pending) {
 				run();
 			}
 		}
@@ -155,11 +153,7 @@
 			if (disposed || reloading) {
 				return;
 			}
-			if (held) {
-				pending = true;
-				return;
-			}
-			if (inFlight) {
+			if (held || inFlight) {
 				pending = true;
 				return;
 			}

@@ -38,7 +38,6 @@ UNREADABLE_TEXT = "The log file exists but the manager cannot read it."
 @dataclass(frozen=True)
 class _History:
     events: list[LogEvent]
-    total: int
     truncated: bool
     cursor: str
     tail_state: TailState
@@ -61,7 +60,7 @@ def _history(ctx: Ctx, category: str, log_filter: LogFilter) -> _History | _Fail
     now = datetime.now(UTC)
     events = [parse(category, bound(line)) for line in reversed(lines)]
     shown = [event for event in events if log_filter.matches(event, now)]
-    return _History(shown, len(shown), truncated, cursor, state)
+    return _History(shown, truncated, cursor, state)
 
 
 def _read_error(problem: Problem | None) -> Problem | None:
@@ -102,7 +101,7 @@ def show(ctx: Ctx, query: Annotated[LogsQuery, Query()]) -> Response:
     chosen = category if category in LOG_CATEGORIES else "smtp"
     connection = ctx.services.dms_connection()
     history, problem = _read(ctx, chosen, log_filter) if connection.connected else (None, None)
-    pages = 1 if history is None else max(1, -(-history.total // PAGE_SIZE))
+    pages = 1 if history is None else max(1, -(-len(history.events) // PAGE_SIZE))
     if page_number > pages:
         # A page beyond the last one would render "0 lines" next to a page count that disagrees.
         target = {"category": chosen, "q": q, "page": pages}
@@ -130,7 +129,7 @@ def show(ctx: Ctx, query: Annotated[LogsQuery, Query()]) -> Response:
         range_options=RANGE_OPTIONS,
         page_number=page_number,
         pages=pages,
-        result=None if history is None else _Shown(shown or [], history.total, history.truncated),
+        result=None if history is None else _Shown(shown or [], len(history.events), history.truncated),
         cursor="" if history is None else history.cursor,
         tail_state="unknown" if history is None else history.tail_state.value,
         live=history is not None and page_number == 1 and history.tail_state is TailState.READABLE,

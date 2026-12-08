@@ -17,7 +17,6 @@ from collections.abc import Iterable
 from gillbates_geoip import GeoIPConfig, GeoIPDatabases, LogSink
 
 MAX_LOOKUP_IPS = 100
-# The file names the library keeps below its directory; the default configuration pins no path.
 MAX_IP_LITERAL_LENGTH = 64
 _LOGGER = logging.getLogger(__name__)
 _CACHE_MISS_PREFIXES = ("City DB not found at ", "ASN DB not found at ")

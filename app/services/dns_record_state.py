@@ -6,7 +6,7 @@
 
 """The judgement vocabulary shared by the DKIM, SPF and DMARC overviews of one domain.
 
-Both overviews are built from a cached lookup only; DNS-derived text is bounded before it is shown.
+The overviews are built from a cached lookup only; DNS-derived text is bounded before it is shown.
 """
 
 from __future__ import annotations

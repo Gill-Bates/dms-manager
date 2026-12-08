@@ -86,7 +86,7 @@ test("the widget shows locale-specific numbers in the table and the chart toolti
 		expect(result.unlimitedUsed).toMatch(/GiB|MiB/);
 		expect([result.unlimitedLimit, result.unlimitedShare, result.unknownUsed, result.unknownLimit, result.unknownShare]).toEqual(Array(5).fill("n/a"));
 		expect(result.unlimitedStatus).toMatch(/^Disabled\s+No quota limit set$/);
-		expect(result.unknownStatus).toBe("Unknown");
+		expect(result.unknownStatus).toMatch(/^Unknown\s+No reason was reported for this mailbox$/);
 		expect(result.labels).toHaveLength(CHARTED);
 		expect(result.labels.join(" ")).not.toMatch(/frank|erika/);
 		expect(result.max).toBeLessThanOrEqual(100);

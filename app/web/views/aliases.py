@@ -33,7 +33,7 @@ from app.web.support import (
     read_view,
     stage_value,
 )
-from app.web.views.mailboxes import require_connected
+from app.web.views.mailboxes import composed_address, require_connected
 
 router = APIRouter()
 BODY = "web/aliases_body.html"
@@ -123,14 +123,7 @@ def new(ctx: Ctx) -> Response:
 def _submitted_source(values: dict[str, list[str]], kind: str) -> str:
     """The alias source: composed from the address parts where the form sends them, else the free-text field."""
     if kind == AliasKind.ADDRESS.value and "local_part" in values:
-        local, domain = first(values, "local_part"), first(values, "domain")
-        if not local or "@" in local:
-            message = "Enter only the part of the address before the @."
-            raise FieldError(message, "local_part")
-        if not domain:
-            message = "Select a domain."
-            raise FieldError(message, "domain")
-        return f"{local}@{domain}".lower()
+        return composed_address(values)
     if kind == AliasKind.CATCH_ALL.value and "domain" in values:
         domain = first(values, "domain")
         if not domain:

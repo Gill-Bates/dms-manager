@@ -202,9 +202,8 @@ def new(ctx: Ctx) -> Response:
     return page(ctx, NEW_BODY, title="Create mailbox", active="mailboxes", **NEW_ASSETS, **_new_context(ctx))
 
 
-def _submitted_address(values: dict[str, list[str]]) -> str:
-    if "local_part" not in values:
-        return first(values, "address").lower()
+def composed_address(values: dict[str, list[str]]) -> str:
+    """The address of the form's local part and domain fields."""
     local, domain = first(values, "local_part"), first(values, "domain")
     if not local or "@" in local:
         message = "Enter only the part of the address before the @."
@@ -213,6 +212,12 @@ def _submitted_address(values: dict[str, list[str]]) -> str:
         message = "Select a domain."
         raise FieldError(message, "domain")
     return f"{local}@{domain}".lower()
+
+
+def _submitted_address(values: dict[str, list[str]]) -> str:
+    if "local_part" not in values:
+        return first(values, "address").lower()
+    return composed_address(values)
 
 
 def stage_creation(ctx: Ctx, address: str, password: str, quota: int | None) -> None:

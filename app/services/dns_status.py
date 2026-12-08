@@ -24,6 +24,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.schemas.domain import DomainName
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
+from app.services.dkim_record import public_key
 from app.services.dns_record_state import bounded
 
 SPF_POLICIES = {"-all": "Reject others (-all)", "~all": "Soft fail others (~all)", "?all": "Neutral (?all)"}
@@ -135,10 +136,13 @@ def dns_verdict(status: DnsDomainStatus | None, mx_host: str = "") -> tuple[bool
         return None, ""
     by_record = {"MX": status.mx, "SPF": status.spf, "DKIM": status.dkim, "DMARC": status.dmarc}
     mx = by_record["MX"]
-    if mx is not None and mx.status is CheckStatus.CORRECT and mx_host:
-        listed = {part.split()[-1].lower().rstrip(".") for part in (mx.actual or "").split(",") if part.strip()}
-        if mx_host.lower().rstrip(".") not in listed:
-            by_record["MX"] = DnsCheckItem("MX", mx.name, CheckStatus.DIVERGENT, mx_host, mx.actual)
+    if (
+        mx is not None
+        and mx.status is CheckStatus.CORRECT
+        and mx_host
+        and mx_host.lower().rstrip(".") not in _mx_hosts(mx)
+    ):
+        by_record["MX"] = DnsCheckItem("MX", mx.name, CheckStatus.DIVERGENT, mx_host, mx.actual)
     wrong = [
         f"{record} {'missing' if item.status is CheckStatus.MISSING else 'deviates'}"
         for record in READINESS_RECORDS
@@ -253,14 +257,6 @@ def spf_lookup_count(record: str) -> int:
     return sum(1 for term in record.split()[1:] if _SPF_LOOKUP_TERM.match(term))
 
 
-def _dkim_key(record: str) -> str:
-    for part in record.split(";"):
-        key, _, value = part.partition("=")
-        if key.strip().lower() == "p":
-            return "".join(value.split())
-    return ""
-
-
 def dns_warnings(
     status: DnsDomainStatus | None, *, mail_host: str = "", staged_dkim: str | None = None
 ) -> list[DnsWarning]:
@@ -317,11 +313,14 @@ def spf_warnings(spf: DnsCheckItem | None) -> list[DnsWarning]:
     return found
 
 
+def _mx_hosts(mx: DnsCheckItem) -> set[str]:
+    return {part.split()[-1].lower().rstrip(".") for part in (mx.actual or "").split(",") if part.strip()}
+
+
 def _mx_text(mx: DnsCheckItem | None, mail_host: str) -> str | None:
     if not mail_host or mx is None or mx.status is not CheckStatus.CORRECT:
         return None
-    listed = {part.split()[-1].lower().rstrip(".") for part in (mx.actual or "").split(",") if part.strip()}
-    if mail_host.lower().rstrip(".") in listed:
+    if mail_host.lower().rstrip(".") in _mx_hosts(mx):
         return None
     return f"The MX records ({mx.actual}) do not name the mail host {mail_host}. Point an MX record at it."
 
@@ -329,7 +328,7 @@ def _mx_text(mx: DnsCheckItem | None, mail_host: str) -> str | None:
 def _dkim_text(dkim: DnsCheckItem | None, staged: str | None) -> str | None:
     if not staged or dkim is None or not dkim.actual or dkim.status is CheckStatus.MISSING:
         return None
-    if _dkim_key(dkim.actual) == _dkim_key(staged):
+    if public_key(dkim.actual) == public_key(staged):
         return None
     return (
         "The published DKIM key differs from the staged key. "
