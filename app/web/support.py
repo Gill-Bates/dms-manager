@@ -389,6 +389,13 @@ def read_view[T](
         return None, Problem("unavailable", _REASON_NO_PERMISSION, None)
 
 
+def connected_read_error(problem: Problem | None) -> Problem | None:
+    """With a connected DMS a failed read is the page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
+    if problem is None or problem.state != "unavailable":
+        return problem
+    return Problem("unknown", problem.reason, problem.status)
+
+
 # Refusals caused by a submitted value stay at the form; every other action result is a toast (DMS-TOAST-001).
 _FIELD_ERROR_CODES = frozenset(
     {

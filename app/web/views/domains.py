@@ -67,9 +67,9 @@ from app.web.support import (
     Ctx,
     FieldError,
     FormValues,
-    Problem,
     as_toast,
     attempt,
+    connected_read_error,
     draft,
     first,
     fragment,
@@ -133,20 +133,13 @@ def _removal_staged(staged: dict[str, ChangeItemView], name: str) -> bool:
     return item is not None and item.new_value is False
 
 
-def _read_error(problem: Problem | None) -> Problem | None:
-    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
-    if problem is None or problem.state != "unavailable":
-        return problem
-    return Problem("unknown", problem.reason, problem.status)
-
-
 def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = True) -> dict[str, Any]:
     """The page context; ``domain`` and ``selector`` select what the DKIM tab shows, ``lookup`` allows a refresh."""
     connection = ctx.services.dms_connection()
     view, problem = (None, None)
     if connection.connected:
         view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor), ctx.services.dms_connection)
-        problem = _read_error(problem)
+        problem = connected_read_error(problem)
     staged = open_items(ctx)
     names = [] if view is None else sorted(item.name for item in view.data)
     rows = []

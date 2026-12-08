@@ -22,9 +22,9 @@ from app.web.support import (
     Ctx,
     FieldError,
     FormValues,
-    Problem,
     as_toast,
     attempt,
+    connected_read_error,
     domain_options,
     first,
     fragment,
@@ -68,19 +68,12 @@ def _key(kind: str, source: str) -> str:
     return logical_key(_KEYS[kind], source)
 
 
-def _read_error(problem: Problem | None) -> Problem | None:
-    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
-    if problem is None or problem.state != "unavailable":
-        return problem
-    return Problem("unknown", problem.reason, problem.status)
-
-
 def _context(ctx: Ctx) -> dict[str, Any]:
     connection = ctx.services.dms_connection()
     view, problem = None, None
     if connection.connected:
         view, problem = read_view(lambda: ctx.services.views.aliases(ctx.actor), ctx.services.dms_connection)
-        problem = _read_error(problem)
+        problem = connected_read_error(problem)
     staged = open_items(ctx)
     rows = []
     for alias in [] if view is None else sorted(view.data, key=lambda a: (a.kind.value, a.source)):

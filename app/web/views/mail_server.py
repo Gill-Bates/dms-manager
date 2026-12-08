@@ -33,7 +33,7 @@ from app.services.start_adoption import (
 from app.settings.registry import REPORT_ADDRESS_KEYS, REPORT_RECIPIENT_LIST_KEYS, SettingType, UnknownSettingError
 from app.web.setting_labels import setting_label
 from app.web.settings_area import AreaTile, stage_area
-from app.web.support import Ctx, FormValues, Problem, attempt, first, fragment, page, read_view
+from app.web.support import Ctx, FormValues, attempt, connected_read_error, first, fragment, page, read_view
 from app.web.support import draft as open_draft
 from app.web.views.mailboxes import require_connected
 
@@ -205,13 +205,6 @@ def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> R
     )
 
 
-def _read_error(problem: Problem | None) -> Problem | None:
-    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
-    if problem is None or problem.state != "unavailable":
-        return problem
-    return Problem("unknown", problem.reason, problem.status)
-
-
 def _context(ctx: Ctx) -> dict[str, Any]:
     connection = ctx.services.dms_connection()
     context: dict[str, Any] = {
@@ -230,7 +223,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     mail_server = get_mail_server(ctx.request, ctx.services)
     settings, problem = read_view(lambda: mail_server.settings.settings(ctx.actor), ctx.services.dms_connection)
     summary, summary_problem = read_view(lambda: mail_server.adoption.summary(ctx.actor), ctx.services.dms_connection)
-    context["problem"] = _read_error(problem or summary_problem)
+    context["problem"] = connected_read_error(problem or summary_problem)
     if settings is None or summary is None:
         return context
     availability = {s.key: s for s in ctx.services.setting_statuses(ctx.actor)}

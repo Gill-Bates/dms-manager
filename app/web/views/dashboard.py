@@ -22,7 +22,7 @@ from app.services.readiness import DmsConnection
 from app.services.tiles import HERO_WIDGETS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
 from app.web import arrangement
 from app.web import readiness as web_readiness
-from app.web.support import Ctx, Problem, fragment, page, read_view
+from app.web.support import Ctx, Problem, connected_read_error, fragment, page, read_view
 
 router = APIRouter()
 BODY = "web/dashboard_body.html"
@@ -41,9 +41,7 @@ PAGE_SCRIPTS = (
 
 def _read_error(ctx: Ctx, problem: Problem | None) -> Problem | None:
     """With a connected DMS a failed read is this page's *Unknown*; *Unavailable* is the connection notice."""
-    if problem is None or problem.state != "unavailable" or not ctx.access.view:
-        return problem
-    return Problem("unknown", problem.reason, problem.status)
+    return connected_read_error(problem) if ctx.access.view else problem
 
 
 def _tile_views(ctx: Ctx) -> tuple[dict[str, TileView], Problem | None]:

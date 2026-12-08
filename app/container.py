@@ -33,6 +33,7 @@ from app.adapters.imap_quota import ImapQuotaUsageReader, config_from_environmen
 from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.adapters.registry import build_real_adapter
 from app.adapters.simulated import CounterQueryError, CounterSnapshot, SimulatedDmsAdapter
+from app.adapters.tls_trust import optional_path
 from app.adapters.v17.logcursor import SqliteCursorStore
 from app.adapters.version_declaration import SHIPPED_RELEASE, declaration_from_environment
 from app.apply.engine import DEFAULT_HANDLER_END_WAIT, ApplyDependencies, ApplyEngine, ApplyOptions
@@ -582,5 +583,4 @@ def create_starting_point(
 
 
 def _optional_path(environ: Mapping[str, str], name: str) -> Path | None:
-    value = environ.get(name, "").strip()
-    return Path(value) if value else None
+    return optional_path(environ.get(name, ""))

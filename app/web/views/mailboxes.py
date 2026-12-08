@@ -36,9 +36,9 @@ from app.web.support import (
     Ctx,
     FieldError,
     FormValues,
-    Problem,
     as_toast,
     attempt,
+    connected_read_error,
     domain_options,
     first,
     fragment,
@@ -60,13 +60,6 @@ NEW_ASSETS = {
     "page_scripts": ["/static/js/mailbox-create.js"],
 }
 MIB = 1024 * 1024
-
-
-def _read_error(problem: Problem | None) -> Problem | None:
-    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
-    if problem is None or problem.state != "unavailable":
-        return problem
-    return Problem("unknown", problem.reason, problem.status)
 
 
 def require_connected(ctx: Ctx) -> None:
@@ -111,7 +104,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     view, problem, quota_tile = None, None, None
     if connection.connected:
         view, problem = read_view(lambda: ctx.services.views.mailboxes(ctx.actor), ctx.services.dms_connection)
-        problem = _read_error(problem)
+        problem = connected_read_error(problem)
         quota_tile = _quota_tile(ctx)
     staged = open_items(ctx)
     boxes = [] if view is None else sorted(view.data, key=lambda box: box.address)

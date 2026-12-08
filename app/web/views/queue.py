@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse
 
 from app.adapters.contract import QueueReadingState, QueueUnknownReason
 from app.services.dms_views import QUEUE_REFRESH_SECONDS
-from app.web.support import Ctx, Problem, page, read_view
+from app.web.support import Ctx, connected_read_error, page, read_view
 
 router = APIRouter()
 BODY = "web/queue_body.html"
@@ -34,13 +34,6 @@ _UNKNOWN_REASONS = {
 }
 
 
-def _read_error(problem: Problem | None) -> Problem | None:
-    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
-    if problem is None or problem.state != "unavailable":
-        return problem
-    return Problem("unknown", problem.reason, problem.status)
-
-
 def _context(ctx: Ctx) -> dict[str, Any]:
     connection = ctx.services.dms_connection()
     queue, problem = (None, None)
@@ -50,7 +43,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     return {
         "connection": connection,
         "queue": queue,
-        "problem": _read_error(problem),
+        "problem": connected_read_error(problem),
         "unknown_reason": _UNKNOWN_REASONS.get(queue.reason, _UNKNOWN_REASON) if unknown and queue else "",
         "status": None if queue is None else queue.capability,
         "queue_refresh_seconds": QUEUE_REFRESH_SECONDS,

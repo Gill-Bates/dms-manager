@@ -26,9 +26,9 @@ from app.web.support import (
     Ctx,
     FormValues,
     Notice,
-    Problem,
     as_toast,
     attempt,
+    connected_read_error,
     first,
     fragment,
     page,
@@ -41,13 +41,6 @@ router = APIRouter()
 BODY = "web/system_body.html"
 SERVICES_BODY = "web/services_body.html"
 RESOURCE_REASON = "Resource usage is not supported by the current DMS Manager adapter."
-
-
-def _read_error(problem: Problem | None) -> Problem | None:
-    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
-    if problem is None or problem.state != "unavailable":
-        return problem
-    return Problem("unknown", problem.reason, problem.status)
 
 
 def _pending_services(ctx: Ctx, states: Any, attempt: int) -> frozenset[str]:
@@ -66,7 +59,7 @@ def _context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
     states, problem = None, None
     if connection.connected:
         states, problem = read_view(lambda: services.views.service_status(ctx.actor), services.dms_connection)
-        problem = _read_error(problem)
+        problem = connected_read_error(problem)
     return {
         "connection": connection,
         "app_version": APP_VERSION,
@@ -111,7 +104,7 @@ def _services_context(ctx: Ctx) -> dict[str, Any]:
         runtime, runtime_problem = read_view(
             lambda: ctx.services.views.service_runtime(ctx.actor), ctx.services.dms_connection
         )
-        profile_problem = _read_error(profile_problem)
+        profile_problem = connected_read_error(profile_problem)
     if runtime is None:
         runtime = ServiceRuntime({}, None if runtime_problem is None else runtime_problem.reason)
     entries = [] if profile is None else profile.entries

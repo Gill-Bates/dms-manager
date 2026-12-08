@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from app.services.dms_views import LOG_CATEGORIES, DmsUnavailableError
 from app.services.log_events import KIND_OPTIONS, RANGE_OPTIONS, LogEvent, LogFilter, bound, parse
 from app.services.log_tail import CURSOR_PATTERN, TailState
-from app.web.support import Ctx, Problem, page, read_view, render
+from app.web.support import Ctx, Problem, connected_read_error, page, read_view, render
 
 router = APIRouter()
 BODY = "web/logs_body.html"
@@ -63,13 +63,6 @@ def _history(ctx: Ctx, category: str, log_filter: LogFilter) -> _History | _Fail
     return _History(shown, truncated, cursor, state)
 
 
-def _read_error(problem: Problem | None) -> Problem | None:
-    """With a connected DMS a failed read is this page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
-    if problem is None or problem.state != "unavailable":
-        return problem
-    return Problem("unknown", problem.reason, problem.status)
-
-
 def _read(ctx: Ctx, category: str, log_filter: LogFilter) -> tuple[_History | None, Problem | None]:
     result, problem = read_view(lambda: _history(ctx, category, log_filter), ctx.services.dms_connection)
     if isinstance(result, _Failed):
@@ -78,7 +71,7 @@ def _read(ctx: Ctx, category: str, log_filter: LogFilter) -> tuple[_History | No
         if problem.status.evidence == "not_feasible":
             return None, problem
         return None, Problem("unknown", UNAVAILABLE_TEXT, problem.status)
-    problem = _read_error(problem)
+    problem = connected_read_error(problem)
     if result is not None and result.tail_state in (TailState.UNAVAILABLE, TailState.UNREADABLE):
         # The history read just succeeded, so the last tick's failed state is stale; the tail reports its own.
         result = replace(result, tail_state=TailState.READABLE)

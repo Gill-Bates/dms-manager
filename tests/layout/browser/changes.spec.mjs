@@ -634,6 +634,7 @@ test("a change set of a connected mail server offers Check again and Remove all,
 	expect((await recheck).ok()).toBe(true);
 	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
 	await expect(page.locator(BADGE)).toHaveText("1");
+	await settled(page);
 	// A connected set is removed, not discarded: the blocked wording must not leak into the connected view.
 	await expect(page.getByRole("button", { name: "Discard", exact: true })).toHaveCount(0);
 	await page.getByRole("button", { name: "Remove all", exact: true }).click();
