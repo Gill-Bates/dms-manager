@@ -148,7 +148,7 @@ def _control_value(setting: MailServerSetting) -> Any:
     written = setting.states.written
     value = written.value if written.state is StateKind.KNOWN else setting.default
     # A list is edited as one comma-separated text; a missing value is an empty control.
-    return ", ".join(value) if isinstance(value, list) else ("" if value is None else value)
+    return "" if value is None else _control_value_of(value)
 
 
 def _control_value_of(value: Any) -> Any:

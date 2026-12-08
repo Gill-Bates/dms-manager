@@ -164,8 +164,6 @@ logger = logging.getLogger(__name__)
 SYSTEM_ACTOR = Actor("system")
 SNAPSHOT_FILE = "configuration-state.json"
 SNAPSHOT_SCHEMA = 1
-HOOK_BEFORE_APPLY = TRIGGER_BEFORE_APPLY
-HOOK_AFTER_APPLY = TRIGGER_AFTER_APPLY
 KIND_APPLY = "apply"
 KIND_COMPENSATION = "compensation"
 RUN_FINISHED = "finished"
@@ -761,7 +759,7 @@ class ApplyEngine:
 
     def _apply_locked(self, actor: Actor, record: Record, confirmation: ApplyConfirmation, run_id: int) -> ApplyOutcome:
         change_set_id = int(record["id"])
-        self._hook(HOOK_BEFORE_APPLY)
+        self._hook(TRIGGER_BEFORE_APPLY)
         assessment = self._assess(change_set_id, actor)
         if assessment.digest != confirmation.content_digest or record["base_revision"] != confirmation.base_revision:
             self._void(actor, change_set_id, "the change set was changed after approval")
@@ -999,7 +997,7 @@ class ApplyEngine:
         except _STORE_ERRORS:
             logger.warning("finalizing the apply failed", exc_info=True)
             return self._emergency(change_set_id, run, "the completion could not be recorded")
-        self._hook(HOOK_AFTER_APPLY)
+        self._hook(TRIGGER_AFTER_APPLY)
         return ApplyOutcome(
             change_set_id=change_set_id,
             status=STATUS_SUCCEEDED,
@@ -1182,7 +1180,7 @@ class ApplyEngine:
         except _STORE_ERRORS:
             logger.warning("concluding the failed apply failed", exc_info=True)
             return self._emergency(change_set_id, run, "the completion could not be recorded")
-        self._hook(HOOK_AFTER_APPLY)
+        self._hook(TRIGGER_AFTER_APPLY)
         return ApplyOutcome(
             change_set_id=change_set_id,
             status=status,
@@ -1522,7 +1520,7 @@ class ApplyEngine:
                     actor, "apply.finalize", STATUS_SUCCEEDED, change_set_id, target=self._creator_target(record)
                 )
             )
-        self._hook(HOOK_AFTER_APPLY)
+        self._hook(TRIGGER_AFTER_APPLY)
         return ApplyOutcome(
             change_set_id=change_set_id,
             status=STATUS_SUCCEEDED,

@@ -29,8 +29,8 @@
 			}
 		}
 		const ordered = [...stamps].sort();
-		const series = answers.map((answer) => {
-			const byStamp = new Map((answer.points || []).map((point) => [point.ts, point]));
+		const lookups = answers.map((answer) => new Map((answer.points || []).map((point) => [point.ts, point])));
+		const series = lookups.map((byStamp) => {
 			return ordered.map((stamp) => {
 				const point = byStamp.get(stamp);
 				if (!point || point.gap) {
@@ -42,8 +42,7 @@
 				return typeof point.partial === "number" ? point.partial : null;
 			});
 		});
-		const partial = answers.map((answer) => {
-			const byStamp = new Map((answer.points || []).map((point) => [point.ts, point]));
+		const partial = lookups.map((byStamp) => {
 			return ordered.map((stamp) => {
 				const point = byStamp.get(stamp);
 				const coverage = point && point.coverage;
@@ -194,7 +193,6 @@
 		Object.assign(chart.options.plugins.tooltip, { backgroundColor: surface, titleColor: strong, bodyColor: strong, borderColor: grid, borderWidth: 1 });
 	}
 	function isPartial(context) {
-
 		const marks = context.chart && context.chart.$partial && context.chart.$partial[context.datasetIndex];
 		return Boolean(marks && marks[context.dataIndex]);
 	}

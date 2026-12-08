@@ -18,7 +18,7 @@ from app.adapters.contract import ServiceObservation
 from app.api.v1.deps import get_mail_server
 from app.services.service_profile import ServiceAccess
 from app.web.setting_labels import ANTISPAM_SERVICE_SWITCHES, ANTISPAM_SETTINGS, service_name
-from app.web.settings_area import AreaTile, stage_area
+from app.web.settings_area import AreaTile, parse_switch, stage_area
 from app.web.support import Ctx, FormValues, attempt, first, fragment, open_items, page, read_view, stage_value
 from app.web.views.mailboxes import require_connected
 
@@ -159,20 +159,17 @@ def show(ctx: Ctx) -> HTMLResponse:
 def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
     key = first(values, "key")
     allowed = {item[0] for item in ANTISPAM_SETTINGS}
-    services = {item[0] for item in ANTISPAM_SERVICE_SWITCHES}
     value = first(values, "value")
 
     def work() -> str:
         require_connected(ctx)
-        if key not in allowed | services:
+        if key not in allowed | _SERVICE_KEYS:
             message = "Unknown setting."
             raise ValueError(message)
-        if key in services:
-            if value not in {"true", "false"}:
-                message = "The value must be true or false."
-                raise ValueError(message)
+        if key in _SERVICE_KEYS:
+            wanted = parse_switch(value)
             name = _require_changeable_service(ctx, key)
-            stage_value(ctx, key, value == "true")
+            stage_value(ctx, key, wanted)
             return f"Service {name} change staged."
         stage_value(ctx, key, value == "true")
         return f"Setting {key} change staged."
@@ -189,14 +186,13 @@ def _area_tiles(ctx: Ctx, area: str) -> list[AreaTile]:
         if key not in keys:
             continue
         selected = tile["staged"] if tile["staged"] is not None else tile["approved"]
-        is_service = key in {item[0] for item in ANTISPAM_SERVICE_SWITCHES}
         tiles.append(
             AreaTile(
                 key=key,
                 label=tile["label"],
                 current=selected is True,
                 stageable=tile["editable"] and not tile["blocked"],
-                check=(lambda key=key: _require_changeable_service(ctx, key)) if is_service else None,
+                check=(lambda key=key: _require_changeable_service(ctx, key)) if key in _SERVICE_KEYS else None,
             )
         )
     return tiles

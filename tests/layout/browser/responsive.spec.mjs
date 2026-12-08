@@ -579,3 +579,37 @@ test("the services table scrolls inside its container at 375 px instead of widen
 	}));
 	expect(measured).toEqual({ containerScrolls: true, pageScrolls: false });
 });
+
+// Compact Anti-Spam tiles: a tile row shares one height, the switch stays a touch target and nothing overflows.
+for (const theme of ["light", "dark"]) {
+	for (const width of [320, 375, 1280]) {
+		test(`the Anti-Spam Filtering and Learning tiles are compact and contained at ${width} px in the ${theme} theme`, async ({ page }) => {
+			await page.setViewportSize({ width, height: HEIGHT });
+			await page.goto("/ui/antispam");
+			await setTheme(page, theme);
+			for (const name of ["Filtering", "Learning"]) {
+				await page.getByRole("tab", { name }).click();
+				const form = page.getByRole("form", { name: `${name} settings`, exact: true });
+				const tiles = form.locator(".tile-grid > section");
+				await expect(tiles.first()).toBeVisible();
+				const boxes = await tiles.evaluateAll((nodes) => nodes.map((node) => {
+					const { top, height, bottom } = node.getBoundingClientRect();
+					return { top: Math.round(top), height, bottom };
+				}));
+				for (const box of boxes) expect(box.height, `${name} tile height`).toBeLessThan(width === 1280 ? 200 : 260);
+				for (const box of boxes) {
+					const sameRow = boxes.filter((other) => Math.abs(other.top - box.top) <= 1);
+					for (const other of sameRow) expect(Math.abs(other.height - box.height), `${name} row heights`).toBeLessThanOrEqual(1);
+				}
+				const switchBox = await form.getByRole("switch").first().evaluate((node) => {
+					const { width: w, height: h } = node.getBoundingClientRect();
+					return { w, h };
+				});
+				expect(switchBox.w).toBeGreaterThanOrEqual(24);
+				expect(switchBox.h).toBeGreaterThanOrEqual(24);
+				expect(await overflowsHorizontally(page)).toBe(false);
+			}
+			await resetTheme(page);
+		});
+	}
+}

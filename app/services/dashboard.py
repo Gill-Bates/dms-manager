@@ -32,6 +32,7 @@ from app.services.dms_views import DmsUnavailableError, DmsViewService, NotSuppo
 from app.services.metrics import (
     HOURS_24,
     Delta,
+    deltas_from_points,
     deltas_from_rows,
     expected_per_hour,
     first_interval_pending,
@@ -64,7 +65,6 @@ STATE_HEALTHY = "healthy"
 STATE_PARTIAL = "partially_verified"
 STATE_DEGRADED = "degraded"
 _TRAFFIC_TILE = next(tile for tile in TILES if tile.id == "traffic-24h")
-_ACTIVE = ACTIVE_STATE
 
 REASON_KIND_NOT_SUPPORTED = "not_supported"
 REASON_KIND_UNAVAILABLE = "unavailable"
@@ -97,7 +97,7 @@ def _service_entry(item: ServiceState, now: datetime, *, force_stale: bool) -> d
     condition, stale = service_condition(item, now, force_stale=force_stale)
     label = CONDITION_LABELS[condition]
     if stale:
-        last = ServiceCondition.ACTIVE if item.state == _ACTIVE else ServiceCondition.FAILED
+        last = ServiceCondition.ACTIVE if item.state == ACTIVE_STATE else ServiceCondition.FAILED
         label = f"{CONDITION_LABELS[last]} (outdated)"
     return {
         "service": item.service,
@@ -401,10 +401,7 @@ class DashboardService:
     def _deltas(self, metric: str, since: datetime, now: datetime) -> list[Delta]:
         if self._store is None:
             return deltas_from_rows(MetricSampleRepository(self._db).range(metric, since, now))
-        return [
-            Delta(point.ts, point.value, point.gap_reason, point.raw_counter)
-            for point in self._store.query(metric, TIER_RAW, since, now)
-        ]
+        return deltas_from_points(self._store.query(metric, TIER_RAW, since, now))
 
     def _expected_intervals(self) -> int:
         return HOURS_24 * expected_per_hour(self._sampler_options.interval)

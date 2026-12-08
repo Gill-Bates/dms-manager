@@ -1,7 +1,7 @@
 {% import "components/ui.html" as ui %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
-  {% call ui.page_heading("Administration", "Users, roles, API keys, security and system settings.") %}{% endcall %}
+  {{ ui.page_heading("Administration", "Users, roles, API keys, security and system settings.") }}
   {% set admin_tabs = [("admin-users", "Users", "people"), ("admin-access", "Access", "admin_panel_settings"), ("admin-security", "Security", "lock")] %}
   {% if access.settings %}{% set admin_tabs = admin_tabs + [("admin-data", "Data", "storage")] %}{% endif %}
   {% if access.audit %}{% set admin_tabs = admin_tabs + [("admin-activity", "Activity", "history")] %}{% endif %}

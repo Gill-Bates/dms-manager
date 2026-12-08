@@ -50,8 +50,13 @@ async function readWidget(newContext, spec) {
 		return {
 			used: await cell("anna@example.org", 0).innerText(),
 			percent: await cell("anna@example.org", 2).innerText(),
+			otherUsed: [await cell("bernd@example.org", 0).innerText(), await cell("carla@example.net", 0).innerText(), await cell("dieter@example.com", 0).innerText()],
 			unlimitedUsed: await cell("erika@example.net", 0).innerText(),
+			unlimitedLimit: await cell("erika@example.net", 1).innerText(),
 			unlimitedShare: await cell("erika@example.net", 2).innerText(),
+			unlimitedStatus: await cell("erika@example.net", 3).innerText(),
+			unknownUsed: await cell("frank@example.org", 0).innerText(),
+			unknownLimit: await cell("frank@example.org", 1).innerText(),
 			unknownStatus: await cell("frank@example.org", 3).innerText(),
 			unknownShare: await cell("frank@example.org", 2).innerText(),
 			tooltip: await tooltipLine(page),
@@ -70,6 +75,8 @@ test("the widget shows locale-specific numbers in the table and the chart toolti
 	const [german, english] = [await readWidget(newContext, CONTEXTS[0]), await readWidget(newContext, CONTEXTS[1])];
 	expect(german.used).toMatch(/4,8\s?GiB/);
 	expect(english.used).toMatch(/4\.8\s?GiB/);
+	expect(german.otherUsed).toEqual([expect.stringMatching(/3,2\s?GiB/), expect.stringMatching(/1,1\s?GiB/), expect.stringMatching(/210\s?MiB/)]);
+	expect(english.otherUsed).toEqual([expect.stringMatching(/3\.2\s?GiB/), expect.stringMatching(/1\.1\s?GiB/), expect.stringMatching(/210\s?MiB/)]);
 	expect(german.tooltip).toContain("4,8");
 	expect(english.tooltip).toContain("4.8");
 	expect(german.tooltip).not.toBe(english.tooltip);
@@ -77,9 +84,9 @@ test("the widget shows locale-specific numbers in the table and the chart toolti
 	for (const result of [german, english]) {
 		expect(result.percent).toMatch(/9\d/);
 		expect(result.unlimitedUsed).toMatch(/GiB|MiB/);
-		expect(result.unlimitedShare).toBe("–");
+		expect([result.unlimitedLimit, result.unlimitedShare, result.unknownUsed, result.unknownLimit, result.unknownShare]).toEqual(Array(5).fill("n/a"));
+		expect(result.unlimitedStatus).toMatch(/^Disabled\s+No quota limit set$/);
 		expect(result.unknownStatus).toBe("Unknown");
-		expect(result.unknownShare).toBe("–");
 		expect(result.labels).toHaveLength(CHARTED);
 		expect(result.labels.join(" ")).not.toMatch(/frank|erika/);
 		expect(result.max).toBeLessThanOrEqual(100);
@@ -187,14 +194,16 @@ test("a pending first read shows Analyzing per row and the dashboard tile fills 
 		await expect(page.locator(`${TILE} [data-quota-row]`)).toHaveCount(6);
 		await expect(page.locator(`${TILE} ${ANALYZING_WORD}`)).toHaveCount(6);
 		await expect(page.locator(`${TILE} ${ANALYZING_WORD}`).first()).toHaveText("Analyzing");
-		await expect(page.locator(`${TILE} [data-quota-row]`).first().locator("td").nth(0)).toHaveText("–");
+		const pendingUsed = page.locator(`${TILE} [data-quota-row]`).first().locator("td").nth(0);
+		await expect(pendingUsed.locator(".ui-status-analyzing")).toHaveCount(1);
+		await expect(pendingUsed).not.toContainText(/n\/a|–/);
 		const icon = page.locator(`${TILE} .ui-status-analyzing .material-icons`).first();
 		await expect(icon).toHaveText("hourglass_empty");
 		expect((await icon.boundingBox()).width).toBeLessThan(ICON_MAX_WIDTH);
 		await holdQuotaRead(request, "ready");
 		await expect(page.locator(`${TILE} .ui-status-analyzing`)).toHaveCount(0, { timeout: READ_TIMEOUT_MS });
 		await expect(page.locator(TILE)).not.toHaveAttribute("data-pending", /.*/);
-		await expect(page.locator(`${TILE} [data-address="anna@example.org"] td`).nth(0)).not.toHaveText("–");
+		await expect(page.locator(`${TILE} [data-address="anna@example.org"] td`).nth(0)).toHaveText(/\d\s?GiB/);
 	} finally {
 		await holdQuotaRead(request, "ready");
 	}
@@ -230,4 +239,43 @@ test("the pending hourglass turns only when motion is allowed and never shows fo
 	await page.reload();
 	await expect(page.locator("[data-quota-row]")).toHaveCount(6);
 	await expect(page.locator("[data-quota-section] .material-icons")).toHaveCount(0);
+});
+
+test("a mailbox without a limit shows the Disabled badge and every empty number slot says n/a and points to its status", async ({ page }) => {
+	await page.goto("/ui/mailboxes#quota");
+	const slots = (address, indexes) => indexes.map((index) => page.locator(`[data-quota-section] [data-address="${address}"] td`).nth(index));
+	for (const [address, empty, word] of [["erika@example.net", [1, 2], "Disabled"], ["frank@example.org", [0, 1, 2], "Unknown"]]) {
+		const status = page.locator(`[data-quota-section] [data-address="${address}"] td`).nth(3);
+		await expect(status).toContainText(word);
+		const stateId = await status.getAttribute("id");
+		for (const slot of slots(address, empty)) {
+			await expect(slot).toHaveText("n/a");
+			await expect(slot.locator("span")).toHaveAttribute("aria-describedby", stateId);
+		}
+	}
+	await expect(slots("erika@example.net", [0])[0].locator("[data-bytes]")).toBeVisible();
+});
+
+test.describe("the Storage usage column of the Mailboxes list", () => {
+	test.use({ locale: "en-US" });
+
+	test("shows bytes in binary units, n/a with its reason hidden for assistive technology, and Analyzing while the read is pending", async ({ page, request }) => {
+		const usage = (address) => page.locator("main tbody tr").filter({ has: page.locator("th", { hasText: address }) }).locator("td").nth(1);
+		await page.goto("/ui/mailboxes");
+		await expect(page.getByRole("columnheader", { name: "Storage usage" })).toBeVisible();
+		await expect(usage("anna@example.org").locator("[data-bytes]")).toHaveText(/4\.8\s?GiB/);
+		await expect(usage("bert@example.org")).toContainText("n/a");
+		await expect(usage("bert@example.org").locator(".u-visually-hidden")).toContainText("Unknown");
+		await holdQuotaRead(request, "pending");
+		try {
+			await page.goto("/ui/mailboxes");
+			await expect(usage("anna@example.org").locator(".ui-status-analyzing")).toHaveCount(1);
+			await expect(usage("anna@example.org")).not.toContainText(/n\/a|–|GiB/);
+			// bert is not in the snapshot, so its read is not pending and stays n/a.
+			await expect(usage("bert@example.org")).toContainText("n/a");
+			await expect(usage("bert@example.org").locator(".ui-status-analyzing")).toHaveCount(0);
+		} finally {
+			await holdQuotaRead(request, "ready");
+		}
+	});
 });

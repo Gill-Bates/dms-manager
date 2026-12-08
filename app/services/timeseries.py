@@ -29,6 +29,7 @@ from app.services.metrics import (
     Delta,
     UnknownMetricError,
     UnsupportedRangeError,
+    deltas_from_points,
     deltas_from_rows,
     first_interval_pending,
     timeseries_payload,
@@ -109,10 +110,7 @@ class TimeseriesService:
         since = now - timedelta(hours=HOURS_24)
         if self._store is None:
             return deltas_from_rows(MetricSampleRepository(self._db).range(metric, since, now))
-        return [
-            Delta(point.ts, point.value, point.gap_reason, point.raw_counter)
-            for point in self._store.query(metric, TIER_RAW, since, now)
-        ]
+        return deltas_from_points(self._store.query(metric, TIER_RAW, since, now))
 
     def _from_store(
         self, store: MetricStore, metric: str, range_: str, now: datetime, *, simulated: bool

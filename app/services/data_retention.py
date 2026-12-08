@@ -35,7 +35,6 @@ RETENTION_STEPS = (7, 30, 90, 180, 365)
 TARGET_METRICS = "dashboard_metrics"
 TARGET_LOGIN_ATTEMPTS = "login_attempts"
 TARGETS = (TARGET_METRICS, TARGET_LOGIN_ATTEMPTS)
-RETENTION_TARGETS = (TARGET_METRICS, TARGET_LOGIN_ATTEMPTS)
 ACTION_RETENTION = "data.retention.set"
 ACTION_RESET = "data.reset"
 RESULT_SUCCESS = "success"
@@ -143,7 +142,7 @@ class DataRetentionService:
         return removed
 
     def _validate_retention(self, target: str, days: int) -> None:
-        if target not in RETENTION_TARGETS:
+        if target not in TARGETS:
             raise DataRetentionError(MESSAGE_NO_RETENTION)
         if days not in RETENTION_STEPS:
             raise DataRetentionError(MESSAGE_STEPS)

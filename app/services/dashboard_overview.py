@@ -483,7 +483,8 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
     _, near, _ = _quota_counts(tiles)
     if near:
         lines.append(Line("Mailboxes near quota", str(near), Link("Open", "/ui/mailboxes#quota"), "warning"))
-    if _rspamd_failed(tiles):
+    rspamd = _rspamd_failed(tiles)
+    if rspamd:
         lines.append(Line("Rspamd down", "Yes", Link("Open", _SERVICES.href), "danger"))
     failed = _issue_checks(readiness, simulated=simulated)
     if failed:
@@ -496,7 +497,6 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
         or not drift.get("complete", True)
     )
     quality = DataQuality.PARTIAL if partial else DataQuality.VERIFIED
-    rspamd = _rspamd_failed(tiles)
     facts, total = _issue_facts(tiles, readiness, len(failed), near or 0)
     open_production = production_reasons(readiness)
     if open_production:

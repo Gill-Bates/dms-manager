@@ -37,12 +37,15 @@
 		return [...flow(heroEntries), ...flow(tileEntries)];
 	}
 
+	function overlaps(first, second) {
+		return first.x < second.x + second.w && second.x < first.x + first.w && first.y < second.y + second.h && second.y < first.y + first.h;
+	}
+
 	// The first free spot in reading order for a tile of size w by h; float mode never closes gaps by itself.
 	function firstFree(placed, w, h) {
-		const overlaps = (x, y) => placed.some((other) => other.x < x + w && x < other.x + other.w && other.y < y + h && y < other.y + other.h);
 		for (let y = 0; y <= MAX_LAYOUT_ROW; y += 1) {
 			for (let x = 0; x + w <= GRID_COLUMNS; x += 1) {
-				if (!overlaps(x, y)) {
+				if (!placed.some((other) => overlaps(other, { x, y, w, h }))) {
 					return { x, y };
 				}
 			}
@@ -200,10 +203,11 @@
 		const result = new Map();
 		for (const entry of entries.slice().sort(compare)) {
 			let y = entry.y;
-			let hit = placed.find((other) => other.x < entry.x + entry.w && entry.x < other.x + other.w && other.y < y + entry.h && y < other.y + other.h);
+			const hitAt = (row) => placed.find((other) => overlaps(other, { x: entry.x, y: row, w: entry.w, h: entry.h }));
+			let hit = hitAt(y);
 			while (hit) {
 				y = hit.y + hit.h;
-				hit = placed.find((other) => other.x < entry.x + entry.w && entry.x < other.x + other.w && other.y < y + entry.h && y < other.y + other.h);
+				hit = hitAt(y);
 			}
 			const position = { id: entry.id, x: entry.x, y, w: entry.w, h: entry.h };
 			placed.push(position);

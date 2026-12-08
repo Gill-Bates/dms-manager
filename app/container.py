@@ -462,10 +462,9 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         metric_store = MetricStore(Path(path).parent / TSDB_DIRECTORY)
         services.use_metric_store(metric_store)
         backup.attach_metrics(metric_store)
-    dkim_root = environ.get(MANAGED_DIR_ENV, "").strip()
     services.update_check = UpdateCheckService(lambda: APP_VERSION, lambda: SHIPPED_RELEASE.version)
-    services.dkim_managed_dir = Path(dkim_root) if dkim_root else None
-    services.dkim_config_dir = Path(config_dir) if config_dir else None
+    services.dkim_managed_dir = _optional_path(environ, MANAGED_DIR_ENV)
+    services.dkim_config_dir = _optional_path(environ, CONFIG_DIR_ENV)
     if config_dir:
         # Without a readable config root the wizard is not offered (fail closed).
         services.onboarding = OnboardingService(

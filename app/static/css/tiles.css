@@ -68,16 +68,12 @@
   gap: var(--space-2);
 }
 
-
-
 .tile-caption,
 .tile-empty {
   margin: 0;
   color: var(--color-text-muted);
   font-size: var(--font-size-meta);
 }
-
-
 
 .tile-placeholder,
 .tile-body > [data-quota-empty] {
@@ -185,10 +181,6 @@
   margin-top: var(--space-2);
   overflow-wrap: anywhere;
 }
-
-
-
-
 
 /* The grip is out of flow: edit controls never change a tile's measured height. */
 .dashboard-drag-handle {
@@ -298,75 +290,6 @@
   font-weight: var(--font-weight-semibold);
 }
 
-
-/* Default dashboard: status header, four core cards, gap guidance. Only "healthy" uses the success colour. */
-.overview-status {
-  --overview-tone: var(--color-neutral-fg);
-  --card-accent: var(--overview-tone);
-
-  margin: 0 0 var(--space-4);
-}
-
-.overview-status-body {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-
-.overview-state-healthy {
-  --overview-tone: var(--color-success-fg);
-}
-
-.overview-state-degraded,
-.overview-state-partially-verified,
-.overview-state-verification-pending {
-  --overview-tone: var(--color-warning-fg);
-}
-
-.overview-state-failed {
-  --overview-tone: var(--color-danger-fg);
-}
-
-.overview-state-setup-required {
-  --overview-tone: var(--color-info-fg);
-}
-
-.overview-status-text {
-  min-width: 0;
-  flex: 1 1 24rem;
-}
-
-.overview-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.overview-dot {
-  flex: none;
-  width: 0.75rem;
-  height: 0.75rem;
-  border-radius: var(--radius-pill);
-  background: var(--overview-tone);
-}
-
-.overview-summary {
-  margin: var(--space-1) 0 0;
-}
-
-.overview-meta {
-  margin: var(--space-1) 0 0;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-meta);
-}
-
-.overview-action {
-  min-width: 0;
-  max-width: 100%;
-}
-
 .overview-cards[hidden],
 .overview-card[hidden] {
   display: none;
@@ -414,7 +337,6 @@
 .dashboard-grid:not(:has(> .grid-stack-item:not([hidden])), .dashboard-grid-editing) {
   display: none;
 }
-
 
 /* The Services list scrolls inside the tile once it needs more than the tallest tile. */
 .tile-service-scroll {

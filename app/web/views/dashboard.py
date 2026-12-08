@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
 from app.services.dashboard import TileView, settle_tile
-from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
+from app.services.dashboard_overview import CheckTimes, Overview, TrafficSummary, build_overview
 from app.services.read_state import REFRESH_LIMIT
 from app.services.readiness import DmsConnection
 from app.services.tiles import HERO_WIDGETS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
@@ -72,19 +72,18 @@ def _entries(ctx: Ctx) -> tuple[list[arrangement.Entry], bool]:
     return arrangement.entries_of(resolved.placements), resolved.is_default
 
 
-def _overview(ctx: Ctx, tiles: dict[str, TileView], problem: Any) -> tuple[Any, str]:
-    checked_at = datetime.now(UTC).isoformat()
+def _overview(ctx: Ctx, tiles: dict[str, TileView], problem: Problem | None) -> Overview | None:
     if problem is not None:
-        return None, checked_at
+        return None
+    checked_at = datetime.now(UTC).isoformat()
     inbound, outbound, coverage = ctx.services.dashboard.traffic_totals()
-    overview = build_overview(
+    return build_overview(
         tiles,
         web_readiness.readiness_view(ctx),
         simulated=ctx.simulated,
         times=CheckTimes(checked_at, ctx.services.dashboard.last_successful_check()),
         traffic=TrafficSummary(inbound, outbound, coverage),
     )
-    return overview, checked_at
 
 
 def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) -> dict[str, Any]:
@@ -97,7 +96,7 @@ def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) ->
         for entry in entries
         if entry.id in tiles and entry.id in OPTIONAL_TILE_IDS
     ]
-    overview = None if missing else _overview(ctx, tiles, problem)[0]
+    overview = None if missing else _overview(ctx, tiles, problem)
     hero_titles = {hero.id: hero.title for hero in HERO_WIDGETS}
     heroes = arrangement.hero_entries(entries)
     return {
@@ -130,7 +129,7 @@ def overview_fragment(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_L
         _refuse_read(connection, None)
     tiles, problem = _tile_views(ctx)
     tiles = {tile_id: settle_tile(view, pending) for tile_id, view in tiles.items()}
-    overview, _ = _overview(ctx, tiles, problem)
+    overview = _overview(ctx, tiles, problem)
     if overview is None:
         _refuse_read(connection, problem)
     entries, _ = _entries(ctx)

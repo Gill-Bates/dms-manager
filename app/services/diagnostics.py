@@ -184,15 +184,11 @@ def _spf_term_valid(term: str) -> bool:
     return True
 
 
-def _dkim_key_well_formed(record: str) -> bool:
-    return key_usable(record)
-
-
 def _dkim_well_formed(record: str) -> bool:
     first_key, _, first_value = record.split(";", 1)[0].partition("=")
     if "v" in parse_tags(record) and (first_key.strip().lower() != "v" or first_value.strip().lower() != "dkim1"):
         return False
-    return _dkim_key_well_formed(record)
+    return key_usable(record)
 
 
 def _dmarc_well_formed(record: str) -> bool:

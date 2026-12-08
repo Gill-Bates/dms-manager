@@ -149,14 +149,13 @@ class MetricsSampler:
         self, metric: str, bucket: datetime, counter: int | None, source: str, *, restarted: bool
     ) -> MetricSample:
         probes = []
+        # Counters of different sources are never offset against each other: a changed source is a new base.
         if self._store is None:
             last = self._samples.latest_in(metric, bucket - self._options.retention, bucket - _MICROSECOND)
-            # Counters of different sources are never offset against each other: a changed source is a new base.
             if last is not None and last["source"] == source:
                 probes.append(Probe(datetime.fromisoformat(last["bucket_ts"]), last["raw_counter"]))
         else:
             earlier = self._store.latest(metric, TIER_RAW, bucket, bucket - self._options.retention)
-            # Counters of different sources are never offset against each other: a changed source is a new base.
             if earlier is not None and earlier.source == source:
                 probes.append(Probe(earlier.ts, earlier.raw_counter))
         probes.append(Probe(bucket, counter, restarted=restarted))

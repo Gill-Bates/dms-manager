@@ -1,8 +1,8 @@
 {% import "components/ui.html" as ui %}
 {% import "components/pending_refresh.html" as refresh %}
-{% macro update_rows(result, checked, latest_label) %}
+{% macro update_rows(result, checked, current_label) %}
   <tr><th scope="row">Status</th><td>{{ ui.status_badge(result.badge_key) }}{% if result.state.value == "update_available" %} <span>A newer release exists.</span>{% elif result.state.value == "up_to_date" %} <span>No newer release.</span>{% endif %}</td></tr>
-  <tr><th scope="row">{{ latest_label[0] }}</th><td class="u-mono">{{ (result.current or "unknown")|e }}</td></tr>
+  <tr><th scope="row">{{ current_label }}</th><td class="u-mono">{{ (result.current or "unknown")|e }}</td></tr>
   <tr><th scope="row">Latest release</th><td class="u-mono">{% if result.latest %}{{ result.latest|e }}{% else %}Unknown{% endif %}</td></tr>
   {% if result.published_at %}<tr><th scope="row">Released</th><td>{{ result.published_at|e }}</td></tr>{% endif %}
   {% if checked %}<tr><th scope="row">Last checked</th><td>{{ checked|e }}</td></tr>{% endif %}
@@ -32,14 +32,14 @@
       <h2 id="about-manager-update-title">Manager updates</h2>
       <p>Checked against the latest GitHub Release of the manager.</p>
       {% call ui.grid(["Property", "Value"], "Manager update check") %}
-        {{ update_rows(manager_update, update_checked[manager_update.subject], ["Running version"]) }}
+        {{ update_rows(manager_update, update_checked[manager_update.subject], "Running version") }}
       {% endcall %}
     </section>
     <section class="panel" aria-labelledby="about-dms-update-title">
       <h2 id="about-dms-update-title">DMS releases (information only)</h2>
       <p>{{ dms_update.note|e }}</p>
       {% call ui.grid(["Property", "Value"], "DMS release information") %}
-        {{ update_rows(dms_update, update_checked[dms_update.subject], ["Shipped DMS release"]) }}
+        {{ update_rows(dms_update, update_checked[dms_update.subject], "Shipped DMS release") }}
       {% endcall %}
     </section>
   </div>

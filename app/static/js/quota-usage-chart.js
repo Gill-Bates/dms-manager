@@ -18,10 +18,8 @@
 
 	/** Numbers follow the browser locale; an unusable value yields null so the server fallback text stays. */
 	function formatNumber(value, options) {
-		const number = Number(value);
-		return value === "" || value === null || value === undefined || !Number.isFinite(number)
-			? null
-			: new Intl.NumberFormat(undefined, options).format(number);
+		const number = optionalNumber(value);
+		return number === null ? null : new Intl.NumberFormat(undefined, options).format(number);
 	}
 
 	/** Binary units from locale-format.js, which also formats the [data-bytes] cells; null for an unusable value. */
@@ -118,7 +116,8 @@
 	}
 
 	function applyModel(container, chart) {
-		const model = chartModel(readRows(container), Number(container.dataset.quotaCount) || readRows(container).length);
+		const rows = readRows(container);
+		const model = chartModel(rows, Number(container.dataset.quotaCount) || rows.length);
 		chart.$model = model;
 		chart.data.labels = model.labels;
 		chart.data.datasets[0].data = model.values;

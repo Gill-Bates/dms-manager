@@ -12,12 +12,13 @@ measurement gap and never a negative or zero value. An incomplete bucket is ``No
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.adapters.contract import SPAM_ACTIONS, action_counter
+from app.metrics.tsdb import Point
 from app.schemas.capabilities import Capability
 
 GAP_COUNTER_RESET = "counter_reset"
@@ -207,6 +208,10 @@ def deltas_from_rows(rows: Sequence[Mapping[str, Any]]) -> list[Delta]:
         Delta(datetime.fromisoformat(row["bucket_ts"]), row["value"], row["gap_reason"], row["raw_counter"])
         for row in rows
     ]
+
+
+def deltas_from_points(points: Iterable[Point]) -> list[Delta]:
+    return [Delta(point.ts, point.value, point.gap_reason, point.raw_counter) for point in points]
 
 
 def timeseries_payload(

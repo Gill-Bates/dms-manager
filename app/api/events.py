@@ -33,6 +33,7 @@ from starlette.types import Receive, Scope, Send
 
 from app.api.v1.deps import NOT_AUTHENTICATED, client_ip
 from app.auth.cookies import SESSION_COOKIE
+from app.auth.service import Principal
 
 _log = logging.getLogger(__name__)
 
@@ -261,10 +262,15 @@ def _answer(status: HTTPStatus, detail: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"detail": detail}, headers=_HEADERS)
 
 
-def _identity(request: Request) -> tuple[int, str] | None:
-    """(user id, role) of the session cookie; the check does not renew the session."""
+def _principal(request: Request) -> Principal | None:
+    """The principal of the session cookie; the check does not renew the session."""
     services = request.app.state.services
-    principal = services.auth.authenticate_session(request.cookies.get(SESSION_COOKIE), source_ip=client_ip(request))
+    return services.auth.authenticate_session(request.cookies.get(SESSION_COOKIE), source_ip=client_ip(request))
+
+
+def _identity(request: Request) -> tuple[int, str] | None:
+    """(user id, role) of the session cookie."""
+    principal = _principal(request)
     if principal is None or principal.user_id is None or principal.must_change_password:
         return None
     return principal.user_id, principal.role.value
@@ -272,16 +278,14 @@ def _identity(request: Request) -> tuple[int, str] | None:
 
 def _may_read_logs(request: Request) -> bool:
     """The permission of the Logs page for the session of this stream."""
-    services = request.app.state.services
-    principal = services.auth.authenticate_session(request.cookies.get(SESSION_COOKIE), source_ip=client_ip(request))
-    return principal is not None and services.log_tail.can_read(principal.actor)
+    principal = _principal(request)
+    return principal is not None and request.app.state.services.log_tail.can_read(principal.actor)
 
 
 def _may_follow_activation(request: Request) -> bool:
     """The setup-progress permissions for this session; the activation service owns the rule."""
-    services = request.app.state.services
-    principal = services.auth.authenticate_session(request.cookies.get(SESSION_COOKIE), source_ip=client_ip(request))
-    activation = services.activation
+    principal = _principal(request)
+    activation = request.app.state.services.activation
     return principal is not None and activation is not None and activation.may_follow(principal.actor)
 
 
