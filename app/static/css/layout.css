@@ -598,10 +598,10 @@
   }
 }
 
-/* Toasts stay above desktop content and join the mobile flow so the topbar remains reachable. */
+/* Desktop toasts sit at the bottom end above the footer so they never cover the top bar; on mobile they join the flow. */
 .ui-toast-region {
   position: fixed;
-  inset-block-start: max(var(--space-4), env(safe-area-inset-top));
+  inset-block-end: calc(var(--app-footer-height) + max(var(--space-4), env(safe-area-inset-bottom)));
   inset-inline-end: max(var(--space-4), env(safe-area-inset-right));
   z-index: var(--z-toast);
   display: grid;
