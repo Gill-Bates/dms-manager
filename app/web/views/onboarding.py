@@ -183,15 +183,11 @@ def _answer(
     return render(ctx, STEP, _context(ctx, progress, **extra), status_code=status, headers=headers)
 
 
-def _current(ctx: Ctx, service: OnboardingService) -> Progress:
-    return service.progress(ctx.principal)
-
-
 def _progress_or_none(ctx: Ctx, service: OnboardingService | None) -> Progress | None:
     if service is None:
         return None
     try:
-        return _current(ctx, service)
+        return service.progress(ctx.principal)
     except OnboardingError, PermissionDeniedError:
         return None
 
@@ -252,7 +248,7 @@ def show(ctx: Ctx) -> HTMLResponse:
 
 @router.get("/setup/step")
 def step(ctx: Ctx) -> HTMLResponse:
-    return _act(ctx, lambda service: _current(ctx, service))
+    return _act(ctx, lambda service: service.progress(ctx.principal))
 
 
 @router.post("/setup/version")

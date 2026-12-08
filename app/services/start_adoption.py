@@ -392,19 +392,11 @@ class StartAdoptionService:
             return self._measurement
 
     def _take(self, keys: list[str], signature: tuple[tuple[str, int], ...], now: datetime) -> _Measurement:
-        call = OperationCall(operation="read-running-settings", parameters={"keys": keys}, role=Role.READ_ONLY)
-        try:
-            result = self._deps.adapter.run_operation(call)
-        except Exception:
-            logger.warning("reading the running start settings failed", exc_info=True)
-            return _Measurement(signature, now)
-        if result.status is OperationStatus.UNSUPPORTED:
+        readings, unsupported = self.read_running(keys)
+        if unsupported:
             return _Measurement(signature, now, observed=dict.fromkeys(keys, OBSERVATION_NONE))
-        if result.status is not OperationStatus.SUCCEEDED:
-            return _Measurement(signature, now)
         measurement = _Measurement(signature, now)
-        readings: list[RunningSettingReading] = list(result.data or ())
-        for reading in readings:
+        for reading in (readings or {}).values():
             measurement.observed[reading.key] = (
                 OBSERVATION_NONE if reading.state == "not_observable" else reading.source or "observed"
             )

@@ -930,29 +930,9 @@ class DriftService:
                 # Checked under the write lock, so a revocation committed meanwhile is honoured.
                 self._permissions.require(actor, PERMISSION_DECIDE)
                 outcome = work() if observed is None else work(observed)
-                audit_actor = context.recorder or actor.name
-                result = "success" if context.recorder is None else f"success; authorized by {actor.name}"
-                self._audit.record(
-                    AuditEvent(
-                        audit_actor,
-                        action,
-                        result,
-                        context.target,
-                        actor.source_ip if context.recorder is None else None,
-                    )
-                )
+                self._audit.record(_decision_event(actor, action, context, "success"))
         except PermissionDeniedError:
-            audit_actor = context.recorder or actor.name
-            result = "denied" if context.recorder is None else f"denied; authorized by {actor.name}"
-            self._audit.record(
-                AuditEvent(
-                    audit_actor,
-                    action,
-                    result,
-                    context.target,
-                    actor.source_ip if context.recorder is None else None,
-                )
-            )
+            self._audit.record(_decision_event(actor, action, context, "denied"))
             raise
         except DriftError as error:
             if error.audited:
@@ -990,6 +970,13 @@ class _Check:
             cause=cause,
             known_deviation=known,
         )
+
+
+def _decision_event(actor: Actor, action: str, context: _ActContext, result: str) -> AuditEvent:
+    """A recorded decision is attributed to the recorder and names the authorizing actor; no source address then."""
+    if context.recorder is None:
+        return AuditEvent(actor.name, action, result, context.target, actor.source_ip)
+    return AuditEvent(context.recorder, action, f"{result}; authorized by {actor.name}", context.target, None)
 
 
 def _inventory_keys(actual: ActualState) -> list[str]:

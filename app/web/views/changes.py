@@ -570,7 +570,7 @@ def prepare(change_set_id: int, ctx: Ctx) -> HTMLResponse:
             content_digest=plan.content_digest, base_revision=plan.base_revision, plan_id=plan.plan_id
         )
         result["outcome"] = ctx.services.engine.apply(ctx.actor, change_set_id, confirmation)
-        return f"Apply finished with status {display_text(result['outcome'].status)}."
+        return ""
 
     notice = _run(work, "Review")
     if result.get("applying"):
@@ -600,7 +600,7 @@ def confirm(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
             risk_acknowledged=confirmed_flag(values, "risk_acknowledged"),
         )
         result["outcome"] = ctx.services.engine.apply(ctx.actor, change_set_id, confirmation)
-        return f"Apply finished with status {display_text(result['outcome'].status)}."
+        return ""
 
     notice = _run(work, "Apply")
     if "outcome" in result:

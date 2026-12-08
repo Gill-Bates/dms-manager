@@ -29,7 +29,14 @@ from app.db.sqlite.repositories import AuditEvent, SettingsRepository
 from app.schemas.domain import Address, AliasKind, DomainName, check_alias_source
 from app.services.dms_views import DmsViewService, View
 from app.services.ports import Actor, AuditSink, PermissionChecker
-from app.services.staging import PERMISSION_STAGE, PERMISSION_VIEW, StagingError, StagingService
+from app.services.staging import (
+    CHANGE_CHANGED,
+    CHANGE_CREATED,
+    PERMISSION_STAGE,
+    PERMISSION_VIEW,
+    StagingError,
+    StagingService,
+)
 from app.settings.registry import (
     KEY_ALIAS_TARGETS,
     KEY_DOMAIN_EXISTS,
@@ -43,10 +50,7 @@ FORMAT_NAME = "dms-manager-export"
 FORMAT_VERSION = 1
 ACTION_EXPORT = "export.create"
 ACTION_IMPORT = "import.preview"
-ACTION_IMPORT_MANAGEMENT = "import.management"
 RESULT_SUCCESS = "success"
-CHANGE_CREATED = "added"
-CHANGE_CHANGED = "changed"
 PREREQUISITE_CREDENTIAL = "mailbox_password"
 _MAX_ENTRIES = 5000
 _REASON_OPEN = "The document contains no password; creating the mailbox stays blocked until one is staged."

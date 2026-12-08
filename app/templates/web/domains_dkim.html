@@ -23,24 +23,6 @@
     {% endcall %}
   </div>
 {% endmacro %}
-{% macro publish_record(name, value) %}
-  <div class="ui-field">
-    <label for="dkim-record-name">TXT record name</label>
-    <div class="ui-input-group">
-      <input class="ui-input u-mono" id="dkim-record-name" type="text" readonly value="{{ name|e }}">
-      {{ ui.button("Copy TXT record name", size="compact", icon="content_copy", icon_only=True, data_copy_text="dkim-record-name", hidden=True) }}
-    </div>
-  </div>
-  <div class="ui-field">
-    <label for="dkim-record-value">TXT record value</label>
-    <div class="ui-input-group">
-      <input class="ui-input u-mono" id="dkim-record-value" type="text" readonly value="{{ value|e }}">
-      {{ ui.button("Copy TXT record value", size="compact", icon="content_copy", icon_only=True, data_copy_text="dkim-record-value", hidden=True) }}
-    </div>
-  </div>
-  <p class="text-muted" data-copy-fallback>The copy buttons need a secure connection (HTTPS or localhost). Without them, select the text in the field and copy it with the keyboard.</p>
-  <span class="u-visually-hidden" role="status" data-copy-status></span>
-{% endmacro %}
 {% set ov = dkim_overview %}
 <div id="dkim-panel" data-dkim-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/dkim-state", ov.domain, dkim_wait, ov.state.value) }}{% endif %}>
 {% if not connection.connected %}
@@ -73,9 +55,9 @@
       <p data-dkim-active-selector>Currently active selector: <span class="u-mono">{{ dkim_generated.active_selectors|join(", ")|e }}</span> (from the productive selector map). Signing has not switched to the prepared selector <span class="u-mono">{{ dkim_generated.selector|e }}</span>.</p>
       {% endif %}
       {% if dkim_generated %}
-      {{ publish_record(dkim_generated.record_name, dkim_generated.record_value) }}
+      {{ shared.txt_record("dkim", dkim_generated.record_name, dkim_generated.record_value) }}
       {% else %}
-      {{ publish_record(ov.record_name, ov.expected) }}
+      {{ shared.txt_record("dkim", ov.record_name, ov.expected) }}
       {% endif %}
     </div>
     {% endif %}

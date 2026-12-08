@@ -411,7 +411,7 @@
 		box.querySelector("[data-problem-value]").textContent = problem.value;
 		box.querySelector("[data-problem-correction]").textContent = problem.correction;
 		box.hidden = false;
-		box.querySelector("[data-problem-cause]").closest("div").scrollIntoView?.({ block: "nearest" });
+		box.scrollIntoView?.({ block: "nearest" });
 	}
 	async function post(url) {
 		return fetch(url, {

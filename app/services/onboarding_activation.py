@@ -16,7 +16,6 @@ and nothing here starts a container.
 from __future__ import annotations
 
 import hashlib
-import json
 import threading
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -418,12 +417,7 @@ class ActivationService:
         if not isinstance(name, str) or not name:
             return None
         actor = Actor(name, None)
-        try:
-            self._auth.require(actor, PERMISSION_SETTINGS)
-            self._auth.require(actor, PERMISSION_APPLY)
-        except PermissionDeniedError:
-            return None
-        return actor
+        return actor if self.may_follow(actor) else None
 
     def may_follow(self, actor: Actor) -> bool:
         """Whether the session can read activation progress and may receive its invalidation hint."""
@@ -538,10 +532,7 @@ class ActivationService:
         previous = before.get("probe") or {}
         passed = sum(1 for check in after.get("checks", []) if check["result"] == CheckResult.PASSED.value)
         now = self._options.verification_time()
-        started = after.get("window_started_at") or after.get("written_at")
-        window_end = (
-            datetime.fromisoformat(started) + timedelta(seconds=self._options.grace_seconds) if started else now
-        )
+        window_end = self._window_end(after) or now
         final = now >= window_end
         if "passed" in previous and passed > previous["passed"]:
             attempts, scheduled = 0, now
@@ -554,19 +545,19 @@ class ActivationService:
             "probe": {"attempts": attempts, "passed": passed, "next_at": next_at.isoformat(), "final": final},
         }
 
-    def _expired(self, record: dict[str, Any]) -> bool:
-        written = record.get("window_started_at") or record.get("written_at")
-        if not written:
-            return True
-        limit = datetime.fromisoformat(written) + timedelta(seconds=self._options.grace_seconds)
-        return self._options.verification_time() >= limit
-
-    def _window_remaining(self, record: dict[str, Any] | None) -> float | None:
+    def _window_end(self, record: dict[str, Any] | None) -> datetime | None:
         started = (record or {}).get("window_started_at") or (record or {}).get("written_at")
         if not started:
             return None
-        limit = datetime.fromisoformat(started) + timedelta(seconds=self._options.grace_seconds)
-        return (limit - self._options.verification_time()).total_seconds()
+        return datetime.fromisoformat(started) + timedelta(seconds=self._options.grace_seconds)
+
+    def _expired(self, record: dict[str, Any]) -> bool:
+        limit = self._window_end(record)
+        return limit is None or self._options.verification_time() >= limit
+
+    def _window_remaining(self, record: dict[str, Any] | None) -> float | None:
+        limit = self._window_end(record)
+        return None if limit is None else (limit - self._options.verification_time()).total_seconds()
 
     def _login_needed(self, record: dict[str, Any] | None) -> bool:
         in_memory = self._login is not None and self._login[1] is not None
@@ -803,7 +794,6 @@ class ActivationService:
         return value if isinstance(value, dict) else None
 
     def _store(self, record: dict[str, Any]) -> None:
-        json.dumps(record)
         self._settings.set(SETTING_KEY, record)
 
     def _record(self, principal: Principal, action: str, result: str) -> None:

@@ -637,10 +637,7 @@ class StagingService:
 
         def work() -> RecheckResult:
             change_set = self._editable(change_set_id)
-            if self._connection is not None:
-                signal = self._connection()
-                if not signal.connected:
-                    raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
+            self.require_connected()
             if any(self._is_mail_object(item["logical_key"]) for item in self._items(change_set_id)):
                 self._read_inventory()
             self._after_edit(change_set)
@@ -937,11 +934,8 @@ class StagingService:
 
     def _require_connection(self, definition: SettingDefinition | None = None) -> None:
         """Refuse a change that is written to DMS while the DMS connection signal is not connected."""
-        if self._connection is None or (definition is not None and definition.key in MANAGER_INTERNAL_KEYS):
-            return
-        signal = self._connection()
-        if not signal.connected:
-            raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
+        if definition is None or definition.key not in MANAGER_INTERNAL_KEYS:
+            self.require_connected()
 
     @staticmethod
     def _reject_restricted(definition: SettingDefinition) -> None:

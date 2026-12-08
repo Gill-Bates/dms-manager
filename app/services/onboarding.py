@@ -653,7 +653,6 @@ class OnboardingService:
         return value if isinstance(value, dict) else None
 
     def _store(self, record: dict[str, Any]) -> None:
-        json.dumps(record)
         self._settings.set(SETTING_KEY, record)
 
     def _record(self, principal: Principal, action: str, result: str) -> None:
