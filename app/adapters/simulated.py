@@ -86,8 +86,8 @@ from app.adapters.v17.definitions import (
     SERVICE_NAMES,
     STARTING_PROPOSAL_ENV,
 )
-from app.adapters.v17.start_operations import START_TARGET, START_VARIABLE_BY_KEY
-from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES, StartValueError, StartVariable
+from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY, start_from_dms, start_to_dms
+from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES
 from app.schemas.capabilities import Capability
 from app.schemas.domain import (
     Alias,
@@ -111,7 +111,6 @@ from app.settings.registry import (
     KEY_REGEX_ALIAS_TARGETS,
     ApplyClass,
     SettingsRegistry,
-    SettingValueError,
     default_registry,
 )
 
@@ -350,10 +349,7 @@ class SimulatedDmsAdapter:
         checked = definition.validate_value(value)
         start = START_VARIABLE_BY_KEY.get(definition.key)
         if start is not None:
-            try:
-                return DmsRepr(target=START_TARGET, name=start.name, value=start.render(checked))
-            except StartValueError as error:
-                raise SettingValueError(key, str(error)) from error
+            return start_to_dms(key, start, checked)
         variable = _env_variable(key)
         if variable is not None:
             return _env(variable, checked)
@@ -366,7 +362,7 @@ class SimulatedDmsAdapter:
         definition, placeholders = self._registry.lookup(key)
         start = START_VARIABLE_BY_KEY.get(definition.key)
         if start is not None:
-            return self._from_start(key, start, representation)
+            return start_from_dms(key, start, representation)
         return self._from_native(key, definition.key, placeholders, representation)
 
     @staticmethod
@@ -384,15 +380,6 @@ class SimulatedDmsAdapter:
         if template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
             return known_setting(key, text.split(" ") if text else [])
         return unknown_setting(key)
-
-    @staticmethod
-    def _from_start(key: str, start: StartVariable, representation: DmsRepr) -> SettingValue:
-        if (representation.target, representation.name) != (START_TARGET, start.name):
-            return unknown_setting(key)
-        try:
-            return known_setting(key, start.parse(representation.value))
-        except StartValueError:
-            return unknown_setting(key)
 
     def run_operation(self, call: OperationCall) -> OperationResult:
         return self._executor.run(call)

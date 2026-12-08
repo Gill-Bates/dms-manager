@@ -27,9 +27,16 @@ from pathlib import Path
 
 from app.adapters.base import DmsAdapter, OperationCall
 from app.adapters.contract import OperationStatus, Role
-from app.adapters.imap_login import CA_FILE_ENV, DEFAULT_PORT
-from app.adapters.net_connect import create_connection
-from app.adapters.tls_trust import trusted_anchor, verifying_context
+from app.adapters.imap_login import (
+    CA_FILE_ENV,
+    CERTIFICATE_FILE,
+    DEFAULT_PORT,
+    MANAGED_DIR_ENV,
+    TLS_DIR_ENV,
+    ImapCommandNotAllowedError,
+)
+from app.adapters.net_connect import IMAP4TLS
+from app.adapters.tls_trust import optional_path, trusted_anchor, verifying_context, wizard_hostname
 from app.adapters.version_declaration import HOST_ENV
 from app.runtime.logging_throttle import EscalatingLog
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
@@ -38,11 +45,6 @@ from app.startup import parse_port
 MASTER_FILE_ENV = "DMS_MANAGER_QUOTA_MASTER_FILE"
 PORT_ENV = "DMS_MANAGER_QUOTA_IMAP_PORT"
 TLS_HOSTNAME_ENV = "DMS_MANAGER_QUOTA_TLS_HOSTNAME"
-TLS_DIR_ENV = "DMS_MANAGER_DMS_TLS_DIR"
-MANAGED_DIR_ENV = "DMS_MANAGER_DMS_MANAGED_DIR"
-# The wizard installs the chain here (app.provisioning.tls.CERT_FILE) and writes the certificate host name here.
-TRUST_ANCHOR_FILE = "fullchain.pem"
-HOSTNAME_VALUE_FILE = "start/OVERRIDE_HOSTNAME"
 DEFAULT_HOST = "mailserver"
 IMAP_TIMEOUT_SECONDS = 10.0
 CACHE_SECONDS = 60.0
@@ -70,10 +72,6 @@ _STORAGE = re.compile(rb"\bSTORAGE\s+(\d+)(?:\s+(\d+))?", re.IGNORECASE)
 _RESOURCE_LIST = re.compile(rb"\((?:\s*[A-Za-z]+\s+\d+\s+\d+)*\s*\)\s*$")
 log = logging.getLogger("dms-manager.quota")
 flaky_log = EscalatingLog(log)
-
-
-class ImapCommandNotAllowedError(RuntimeError):
-    """A command outside ALLOWED_COMMANDS was requested; nothing was sent."""
 
 
 class _ConnectionFailureError(Exception):
@@ -109,23 +107,14 @@ class ImapQuotaConfig:
     @property
     def ca_file(self) -> Path | None:
         """The certificate file the wizard installed in the TLS mount; a trust anchor only when self-signed."""
-        return None if self.tls_dir is None else self.tls_dir / TRUST_ANCHOR_FILE
+        return None if self.tls_dir is None else self.tls_dir / CERTIFICATE_FILE
 
     def certificate_hostname(self) -> str:
         """The name the IMAP certificate must carry: an explicit override, else the host name the wizard entered.
 
         This is not the network target (`host`, the Docker DNS name): connecting and verifying are separate.
         """
-        if self.tls_hostname:
-            return self.tls_hostname
-        if self.managed_dir is None:
-            return ""
-        try:
-            raw = (self.managed_dir / HOSTNAME_VALUE_FILE).read_text(encoding="ascii")
-        except OSError, ValueError:
-            return ""
-        value = raw.strip()
-        return value if value and value.isascii() and not any(char.isspace() for char in value) else ""
+        return self.tls_hostname or wizard_hostname(self.managed_dir)
 
 
 def config_from_environment(environ: Mapping[str, str]) -> ImapQuotaConfig | None:
@@ -141,39 +130,21 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapQuotaConfig | Non
         host,
         port,
         environ.get(TLS_HOSTNAME_ENV, "").strip(),
-        tls_dir=_optional_path(environ.get(TLS_DIR_ENV, "")),
-        managed_dir=_optional_path(environ.get(MANAGED_DIR_ENV, "")),
-        explicit_ca_file=_optional_path(environ.get(CA_FILE_ENV, "")),
+        tls_dir=optional_path(environ.get(TLS_DIR_ENV, "")),
+        managed_dir=optional_path(environ.get(MANAGED_DIR_ENV, "")),
+        explicit_ca_file=optional_path(environ.get(CA_FILE_ENV, "")),
     )
 
 
-def _optional_path(raw: str) -> Path | None:
-    text = raw.strip()
-    return Path(text) if text else None
-
-
-class _GuardedImap(imaplib.IMAP4_SSL):
+class _GuardedImap(IMAP4TLS):
     """IMAP over implicit TLS with certificate checks against `tls_hostname` and a command allow-list."""
 
     def __init__(self, host: str, port: int, context: ssl.SSLContext, tls_hostname: str, timeout: float) -> None:
-        self._tls_hostname = tls_hostname
-        super().__init__(host, port, ssl_context=context, timeout=timeout)
-
-    def open(self, host: str = "", port: int = DEFAULT_PORT, timeout: float | None = None) -> None:
-        self.host = host
-        self.port = port
-        raw = create_connection((host, port), timeout)
-        try:
-            self.sock = self.ssl_context.wrap_socket(raw, server_hostname=self._tls_hostname)
-        except BaseException:
-            raw.close()
-            raise
-        self._file = self.sock.makefile("rb")
+        super().__init__(host, port, tls_hostname=tls_hostname, ssl_context=context, timeout=timeout)
 
     def _command(self, name: str, *args: object) -> str:
         if name.upper() not in ALLOWED_COMMANDS:
-            message = f"IMAP command {name.upper()} is not allowed"
-            raise ImapCommandNotAllowedError(message)
+            raise ImapCommandNotAllowedError(name.upper())
         return super()._command(name, *args)
 
     def master_login(self, mailbox: str, master: str, password: str) -> None:

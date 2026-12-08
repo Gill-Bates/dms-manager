@@ -45,8 +45,8 @@ CHANGE_ITEM_KINDS = ("set", "reset")
 # A generation never targets a profile-fixed value: only managed Start_Settings are written.
 GENERATION_VALUE_SOURCES = ("never_set", "explicit_default", "user_override")
 
-# Tables that reject UPDATE and DELETE (Requirements 26.5, 41.10, 43.12).
-APPEND_ONLY_TABLES = ("audit_log", "execution_journals", "desired_state_snapshots")
+# Tables that reject UPDATE and DELETE (Requirements 26.5, 41.10, 43.12, 44.9).
+APPEND_ONLY_TABLES = ("audit_log", "execution_journals", "desired_state_snapshots", "drift_decisions")
 
 _STATUS_LIST = ", ".join(f"'{status}'" for status in CHANGE_SET_STATUSES)
 _ORIGIN_LIST = ", ".join(f"'{origin}'" for origin in SNAPSHOT_ORIGINS)
@@ -210,7 +210,6 @@ CREATE TABLE metric_samples (
     source TEXT NOT NULL,
     PRIMARY KEY (metric, bucket_ts)
 );
-__APPEND_ONLY_TRIGGERS__
 
 -- Apply runs, exports and drift records (Requirements 43.8, 45.9, 44.3, 44.9). The unique partial index is the Apply
 -- lock per DMS instance, so a crash leaves a visible "running" row the next start marks as interrupted (43.9).
@@ -273,10 +272,6 @@ CREATE TABLE drift_decisions (
     created_at TEXT NOT NULL
 );
 CREATE INDEX drift_decisions_key ON drift_decisions (logical_key, id);
-CREATE TRIGGER drift_decisions_no_update BEFORE UPDATE ON drift_decisions
-BEGIN SELECT RAISE(ABORT, 'drift_decisions is append-only: UPDATE rejected'); END;
-CREATE TRIGGER drift_decisions_no_delete BEFORE DELETE ON drift_decisions
-BEGIN SELECT RAISE(ABORT, 'drift_decisions is append-only: DELETE rejected'); END;
 
 CREATE TABLE user_theme_preferences (
     user_id INTEGER PRIMARY KEY REFERENCES app_users (id) ON DELETE CASCADE,
@@ -295,6 +290,7 @@ CREATE TABLE log_cursor_state (
     counters_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+__APPEND_ONLY_TRIGGERS__
 """
 
 BASELINE_SCHEMA = (

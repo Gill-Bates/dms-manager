@@ -89,11 +89,12 @@ from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources, junk_count
 from app.adapters.v17.start_operations import (
     APPLY_CHANGE_SET,
-    START_TARGET,
     START_VARIABLE_BY_KEY,
     StartSettingsOperations,
+    start_from_dms,
+    start_to_dms,
 )
-from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES, StartValueError, StartVariable
+from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES
 from app.adapters.version_declaration import LockState
 from app.config.manager import ConfigManagerError
 from app.config.volume import ExternalChange, LockTimeoutError, ManagedVolume
@@ -118,7 +119,6 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
-    SettingValueError,
     default_registry,
 )
 
@@ -352,11 +352,7 @@ class DmsAdapterV17:
         template = definition.key
         start = START_VARIABLE_BY_KEY.get(template)
         if start is not None:
-            try:
-                text = start.render(checked)
-            except StartValueError as error:
-                raise SettingValueError(key, str(error)) from error
-            return DmsRepr(target=START_TARGET, name=start.name, value=text)
+            return start_to_dms(key, start, checked)
         if template == KEY_MAILBOX_EXISTS:
             text = _PRESENT if checked else _ABSENT
             return DmsRepr(target=_FILE[ACCOUNTS_FORMAT], name=placeholders["address"], value=text)
@@ -380,7 +376,7 @@ class DmsAdapterV17:
         definition, placeholders = self._registry.lookup(key)
         template, text = definition.key, representation.value
         if template in START_VARIABLE_BY_KEY:
-            return self._from_start_file(key, START_VARIABLE_BY_KEY[template], representation)
+            return start_from_dms(key, START_VARIABLE_BY_KEY[template], representation)
         expected = self._location(template, placeholders)
         if expected is None or (representation.target, representation.name) != expected:
             return unknown_setting(key)
@@ -392,14 +388,6 @@ class DmsAdapterV17:
         if template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
             return known_setting(key, list(split_targets(text)))
         return unknown_setting(key)
-
-    def _from_start_file(self, key: str, start: StartVariable, representation: DmsRepr) -> SettingValue:
-        if (representation.target, representation.name) != (START_TARGET, start.name):
-            return unknown_setting(key)
-        try:
-            return known_setting(key, start.parse(representation.value))
-        except StartValueError:
-            return unknown_setting(key)
 
     def _location(self, template: str, placeholders: Mapping[str, str]) -> tuple[str, str] | None:
         slots = {

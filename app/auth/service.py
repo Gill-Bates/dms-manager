@@ -254,12 +254,9 @@ class AuthService:
         self, verified: Record, current: Record | None, keys: tuple[str, ...], source_ip: str | None
     ) -> AuthError | None:
         """Re-check, inside the write transaction, what a verified login depended on; audit and count a refusal."""
-        now = self._clock()
-        locked = self._locked_until(keys, now)
+        locked = self._locked_refusal(keys, self._clock(), source_ip)
         if locked is not None:
-            self._audit.record(AuditEvent("anonymous", "login", "locked", None, source_ip))
-            message = "too many failed attempts; try again later"
-            return AuthError(AuthErrorCode.LOCKED, message, retry_after=locked - now)
+            return locked
         if current is None or not current["active"] or current["pwd_hash"] != verified["pwd_hash"]:
             for key in keys:
                 self._attempts.record(key, success=False)
@@ -874,11 +871,18 @@ class AuthService:
             LOG.info("login failure counted for the account only: source=%s private=true", source_ip)
 
     def _refuse_when_locked(self, keys: tuple[str, ...], now: datetime, source_ip: str | None) -> None:
+        refusal = self._locked_refusal(keys, now, source_ip)
+        if refusal is not None:
+            raise refusal
+
+    def _locked_refusal(self, keys: tuple[str, ...], now: datetime, source_ip: str | None) -> AuthError | None:
+        """The audited LOCKED refusal while a lock is in force, else None."""
         locked = self._locked_until(keys, now)
-        if locked is not None:
-            self._audit.record(AuditEvent("anonymous", "login", "locked", None, source_ip))
-            message = "too many failed attempts; try again later"
-            raise AuthError(AuthErrorCode.LOCKED, message, retry_after=locked - now)
+        if locked is None:
+            return None
+        self._audit.record(AuditEvent("anonymous", "login", "locked", None, source_ip))
+        message = "too many failed attempts; try again later"
+        return AuthError(AuthErrorCode.LOCKED, message, retry_after=locked - now)
 
     def _locked_until(self, keys: tuple[str, ...], now: datetime) -> datetime | None:
         """The end of the latest lock in force for any key, else None.

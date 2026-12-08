@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from app.adapters.base import FunctionalError, TechnicalError
+from app.adapters.base import DmsRepr, FunctionalError, TechnicalError
 from app.adapters.contract import (
     ResetMarker,
     RestoreStartSettingsParams,
@@ -31,9 +31,9 @@ from app.adapters.contract import (
 from app.adapters.v17.start_probe import RunningObservation
 from app.adapters.v17.start_set import (
     FIXED_SERVICE_VARIABLES,
-    MANAGED_START_VARIABLES,
     RESET,
     START_VALUE_DIR,
+    START_VARIABLE_BY_KEY,
     StartValueError,
     StartVariable,
     classify_value_source,
@@ -42,11 +42,11 @@ from app.adapters.v17.start_set import (
 )
 from app.config.manager import ConflictError, UnsafeTargetError
 from app.config.volume import LockTimeoutError, ManagedVolume
-from app.schemas.domain import SettingScalar
+from app.schemas.domain import SettingScalar, SettingValue, known_setting, unknown_setting
+from app.settings.registry import SettingValueError
 
 log = logging.getLogger(__name__)
 START_TARGET = "file:start"
-START_VARIABLE_BY_KEY: dict[str, StartVariable] = {v.logical_key: v for v in MANAGED_START_VARIABLES.values()}
 # The change set of the Apply a handler runs for; the volume itself keeps its change set private.
 APPLY_CHANGE_SET: ContextVar[int | None] = ContextVar("start_apply_change_set", default=None)
 type RunningProbe = Callable[[], RunningObservation]
@@ -68,6 +68,42 @@ def _unknown(key: str, error: str) -> StartSettingReading:
     return StartSettingReading(key=key, state="unknown", error=error)
 
 
+def start_variable(key: str) -> StartVariable:
+    """The managed start variable of a Logical_Key; FunctionalError ``setting_not_managed`` for any other key."""
+    variable = START_VARIABLE_BY_KEY.get(key)
+    if variable is None:
+        message = f"{key} is not a managed start setting"
+        raise FunctionalError("setting_not_managed", message)
+    return variable
+
+
+def start_to_dms(key: str, variable: StartVariable, value: object) -> DmsRepr:
+    """The value-file representation of a registry value; SettingValueError when it is no valid start value."""
+    try:
+        return DmsRepr(target=START_TARGET, name=variable.name, value=variable.render(value))
+    except StartValueError as error:
+        raise SettingValueError(key, str(error)) from error
+
+
+def start_from_dms(key: str, variable: StartVariable, representation: DmsRepr) -> SettingValue:
+    """The registry value of a value-file representation; unknown when it is another file or not a valid value."""
+    if (representation.target, representation.name) != (START_TARGET, variable.name):
+        return unknown_setting(key)
+    try:
+        return known_setting(key, variable.parse(representation.value))
+    except StartValueError:
+        return unknown_setting(key)
+
+
+def render_start_value(key: str, value: SettingScalar | ResetMarker) -> tuple[str, str | None]:
+    """The (value file, text) of one target value; text None removes the file. FunctionalError ``invalid_value``."""
+    try:
+        [(file, text)] = render_managed_values({key: RESET if isinstance(value, ResetMarker) else value})
+    except StartValueError as error:
+        raise FunctionalError("invalid_value", str(error)) from error
+    return file, text
+
+
 def plan_start_write(
     stored: Mapping[str, str], target: Mapping[str, SettingScalar | ResetMarker]
 ) -> WriteStartSettingsParams:
@@ -77,13 +113,8 @@ def plan_start_write(
     is not a valid value) or ``no_safe_write_order``; nothing is written.
     """
     for key, value in target.items():
-        if key not in START_VARIABLE_BY_KEY:
-            message = f"{key} is not a managed start setting"
-            raise FunctionalError("setting_not_managed", message)
-        try:
-            render_managed_values({key: RESET if isinstance(value, ResetMarker) else value})
-        except StartValueError as error:
-            raise FunctionalError("invalid_value", str(error)) from error
+        start_variable(key)
+        render_start_value(key, value)
     before: dict[str, SettingScalar] = {}
     for key, variable in START_VARIABLE_BY_KEY.items():
         if variable.name not in stored:
@@ -141,11 +172,7 @@ class StartSettingsOperations:
             raise TechnicalError("unexpected_response", "no change set is in scope; nothing was restored")
         files = {}
         for key in params.keys:
-            variable = START_VARIABLE_BY_KEY.get(key)
-            if variable is None:
-                message = f"{key} is not a managed start setting"
-                raise FunctionalError("setting_not_managed", message)
-            files[key] = start_file(variable)
+            files[key] = start_file(start_variable(key))
         rolled_back, unclear = [], []
         try:
             with self._volume.lock():
@@ -199,15 +226,8 @@ class StartSettingsOperations:
         """Validate every value before anything is written."""
         targets = []
         for key in params.order:
-            variable = START_VARIABLE_BY_KEY.get(key)
-            if variable is None:
-                message = f"{key} is not a managed start setting"
-                raise FunctionalError("setting_not_managed", message)
-            value = params.settings[key]
-            try:
-                [(file, text)] = render_managed_values({key: RESET if isinstance(value, ResetMarker) else value})
-            except StartValueError as error:
-                raise FunctionalError("invalid_value", str(error)) from error
+            start_variable(key)
+            file, text = render_start_value(key, params.settings[key])
             targets.append(_Target(key, file, text, params.expected_before[key]))
         return targets
 

@@ -364,7 +364,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
         ),
     )
 }
-_MANAGED_BY_KEY = {variable.logical_key: variable for variable in MANAGED_START_VARIABLES.values()}
+START_VARIABLE_BY_KEY: dict[str, StartVariable] = {v.logical_key: v for v in MANAGED_START_VARIABLES.values()}
 PROFILE_FIXED_VARIABLES = frozenset(STARTING_PROPOSAL_ENV) - MANAGED_START_VARIABLES.keys()
 # Service switches the wizard fixes: read for display and dependencies, never written (Property 4). The DMS
 # default is the one DMS applies to a missing variable, not the registry default of the starting profile.
@@ -485,7 +485,7 @@ def render_managed_values(changes: Mapping[str, SettingScalar | Reset]) -> list[
     """
     entries: list[tuple[str, str | None]] = []
     for key, value in changes.items():
-        variable = _MANAGED_BY_KEY.get(key)
+        variable = START_VARIABLE_BY_KEY.get(key)
         if variable is None:
             fixed = key in FIXED_SERVICE_VARIABLES
             message = f"{key} is fixed by the setup" if fixed else f"{key} is not a managed start setting"

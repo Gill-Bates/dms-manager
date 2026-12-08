@@ -416,7 +416,11 @@ class IMAP4TLS(imaplib.IMAP4_SSL):
 
     def _create_socket(self, timeout: float | None) -> socket.socket:
         sock = create_connection((self.host or None, self.port), timeout)
-        return self.ssl_context.wrap_socket(sock, server_hostname=self._tls_hostname)
+        try:
+            return self.ssl_context.wrap_socket(sock, server_hostname=self._tls_hostname)
+        except BaseException:
+            sock.close()
+            raise
 
 
 class HTTPConnection(http.client.HTTPConnection):

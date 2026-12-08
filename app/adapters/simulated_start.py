@@ -28,13 +28,16 @@ from app.adapters.contract import (
     StartWriteState,
     WriteStartSettingsParams,
 )
-from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY, plan_start_write, read_start_text
+from app.adapters.v17.start_operations import (
+    START_VARIABLE_BY_KEY,
+    plan_start_write,
+    read_start_text,
+    render_start_value,
+    start_variable,
+)
 from app.adapters.v17.start_set import (
     FIXED_SERVICE_VARIABLES,
     MANAGED_START_VARIABLES,
-    RESET,
-    StartValueError,
-    render_managed_values,
 )
 from app.schemas.domain import SettingScalar
 
@@ -102,7 +105,7 @@ class SimulatedStartSettings:
         rolled_back, unclear = [], []
         with self._lock:
             for key in reversed(params.keys):
-                variable = self._variable(key)
+                variable = start_variable(key)
                 entry = self._written.get(variable.name)
                 current = self._state.start_values.get(variable.name)
                 if entry is None or current not in entry:
@@ -165,22 +168,11 @@ class SimulatedStartSettings:
         with self._lock:
             self._state.running_started_at = datetime.now(UTC)
 
-    def _variable(self, key: str):
-        variable = START_VARIABLE_BY_KEY.get(key)
-        if variable is None:
-            message = f"{key} is not a managed start setting"
-            raise FunctionalError("setting_not_managed", message)
-        return variable
-
     def _targets(self, params: WriteStartSettingsParams) -> list[_Target]:
         targets = []
         for key in params.order:
-            variable = self._variable(key)
-            value = params.settings[key]
-            try:
-                [(_file, text)] = render_managed_values({key: RESET if isinstance(value, ResetMarker) else value})
-            except StartValueError as error:
-                raise FunctionalError("invalid_value", str(error)) from error
+            variable = start_variable(key)
+            _file, text = render_start_value(key, params.settings[key])
             targets.append(_Target(key, variable.name, text, params.expected_before[key]))
         return targets
 
