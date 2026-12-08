@@ -19,7 +19,6 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.audit.service import AuditFilter, AuditQueryError
 from app.auth.roles import PERMISSION_SETTINGS
-from app.auth.service import AuthError
 from app.db.sqlite.repositories import AuditEvent
 from app.middleware.route_limit import RATE_LIMIT_HEAVY, RATE_LIMIT_OUTBOUND, rate_limit
 from app.schemas.domain import DomainName
@@ -656,11 +655,7 @@ def _dkim_generate(
         audit("denied")
         raise PermissionDeniedError(ctx.actor.name, PERMISSION_SETTINGS)
     if regenerate:
-        try:
-            ctx.services.auth.reauthenticate(ctx.principal, reauth_password, action=action, target=target)
-        except AuthError:
-            audit("denied")
-            raise
+        ctx.services.auth.reauthenticate(ctx.principal, reauth_password, action=action, target=target)
     root = ctx.services.dkim_managed_dir
     if root is None:
         audit("unavailable")

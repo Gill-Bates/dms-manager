@@ -638,23 +638,25 @@ def test_a_new_key_is_offered_for_a_published_key_that_is_not_proven_and_never_f
     assert 'name="selector" type="text" value="mail' in panel
 
 
+def _proven_key(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> Browser:
+    """A staged key whose public record DNS publishes unchanged."""
+    browser = _stage(world)
+    record = domains.staged_record(world.services.dkim_managed_dir, "example.org", "mail").record_value
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    item = DnsCheckItem("DKIM", "mail._domainkey.example.org", CheckStatus.CORRECT, record, record)
+    cache.store(DnsReport("example.org", (item,)))
+    return browser
+
+
 def test_no_new_key_is_offered_where_the_published_key_equals_the_local_key(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    browser = _stage(dkim_world)
-    local = (_staging(dkim_world) / "example.org-mail.private").read_bytes()
-    record = domains.staged_record(dkim_world.services.dkim_managed_dir, "example.org", "mail").record_value
-    cache = DnsStatusCache()
-    monkeypatch.setattr(domains, "DNS_CACHE", cache)
-    cache.store(
-        DnsReport(
-            "example.org", (DnsCheckItem("DKIM", "mail._domainkey.example.org", CheckStatus.CORRECT, record, record),)
-        )
-    )
+    browser = _proven_key(dkim_world, monkeypatch)
     panel = _dkim_panel(browser)
     assert 'data-dkim-state="correct"' in panel
     assert 'hx-post="/ui/domains/dkim-regenerate"' not in panel
-    _no_key_material(panel, local)
+    _no_key_material(panel, (_staging(dkim_world) / "example.org-mail.private").read_bytes())
 
 
 def test_a_new_key_under_a_new_selector_is_staged_after_reauthentication_and_audited(
@@ -681,7 +683,7 @@ def test_a_new_key_is_refused_without_the_password_and_for_non_administrators(dk
         assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
         assert _toast_of(answer)["title"] == "Not authorized"
     assert not (_staging(dkim_world) / "example.org-mail202701.private").exists()
-    assert _regenerate_audit(dkim_world) == ["denied", "success", "denied", "denied"]
+    assert _regenerate_audit(dkim_world) == ["rejected: reauth_required", "success", "denied", "denied"]
 
 
 def test_the_current_selector_is_regenerated_only_with_the_explicit_acknowledgement(

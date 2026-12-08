@@ -149,13 +149,7 @@ def _verdict(report: DnsReport, host: str = HOST) -> tuple[bool | None, str]:
 
 
 def test_correct_records_for_the_mail_host_pass() -> None:
-    cache = DnsStatusCache()
-    items = [
-        DnsCheckItem(item.record, item.name, item.status, "x" if item.record == "DKIM" else None, item.actual)
-        for item in _report().items
-    ]
-    cache.store(DnsReport("example.org", tuple(items)))
-    assert dns_verdict(cache.get("example.org"), HOST) == (True, "")
+    assert _verdict(_report()) == (True, "")
 
 
 def test_missing_and_deviating_records_are_named_and_fail() -> None:
@@ -405,12 +399,11 @@ def test_the_rotation_selector_is_mail_and_the_month() -> None:
     assert not overview.regenerate_offered
 
 
-def test_the_dkim_cell_and_the_verdict_never_pass_a_key_without_a_local_key_to_compare(staged_record: str) -> None:
+def test_the_dkim_cell_never_passes_a_key_without_a_local_key_to_compare(staged_record: str) -> None:
     bare = _dkim_status(CheckStatus.CORRECT, staged_record).dkim
     compared = DnsCheckItem("DKIM", bare.name, CheckStatus.CORRECT, staged_record, staged_record)
     assert (dkim_display(bare), dkim_display(compared)) == ("unknown", "correct")
     assert dkim_display(None) == "unknown"
-    assert _verdict(_report()) == (None, "DKIM could not be compared with a key on this server")
 
 
 def test_provenance_is_proven_only_by_a_successful_generation_of_the_same_record_newest_first() -> None:

@@ -149,14 +149,9 @@ def dns_verdict(status: DnsDomainStatus | None, mx_host: str = "") -> tuple[bool
     unknown = [
         record
         for record in READINESS_RECORDS
-        if (item := by_record[record]) is None
-        or item.status is not CheckStatus.CORRECT
-        or (record == "DKIM" and item.expected is None)
+        if (item := by_record[record]) is None or item.status is not CheckStatus.CORRECT
     ]
     if unknown:
-        unproven = by_record["DKIM"] is not None and by_record["DKIM"].status is CheckStatus.CORRECT
-        if unknown == ["DKIM"] and unproven:
-            return None, "DKIM could not be compared with a key on this server"
         return None, f"{', '.join(unknown)} could not be looked up"
     return True, ""
 

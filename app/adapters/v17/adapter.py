@@ -219,7 +219,8 @@ def _append[E: Entry](file: ConfigFile[E], entry: E) -> ConfigFile[E]:
 
 def _without[E: Entry](file: ConfigFile[E], keep: Callable[[E], bool]) -> ConfigFile[E]:
     items = tuple(item for item in file.items if not isinstance(item, Entry) or keep(item))
-    return replace(file, items=items, trailing_newline=file.trailing_newline and bool(items))
+    # DMS skips the last line of a file without a final newline, so a written file always has one.
+    return replace(file, items=items, trailing_newline=bool(items))
 
 
 def _edited[E: Entry](file: ConfigFile[E], match: Callable[[E], bool], new: E) -> ConfigFile[E]:
@@ -233,7 +234,7 @@ def _edited[E: Entry](file: ConfigFile[E], match: Callable[[E], bool], new: E) -
                 done = True
             continue
         items.append(item)
-    updated = replace(file, items=tuple(items))
+    updated = replace(file, items=tuple(items), trailing_newline=bool(items))
     return updated if done else _append(updated, new)
 
 

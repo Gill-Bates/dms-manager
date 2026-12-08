@@ -258,7 +258,9 @@ test("opening an event shows its details and pauses the list until Show is used"
 	const opened = row(page, 5);
 	await opened.locator("summary").click();
 	await expect(opened.locator(".log-title")).toHaveText("Login aborted");
-	await expect(opened.locator(".log-detail")).toHaveText("imap-login · No authentication attempted");
+	await expect(opened.locator("dl.log-facts dt", { hasText: "Detail" })).toHaveCount(1);
+	await expect(opened.locator("dl.log-facts")).toContainText("imap-login · No authentication attempted");
+	await expect(opened.locator(".log-detail")).toHaveCount(0);
 	await expect(opened.locator("pre.log-lines")).toContainText("Login aborted: Logged out (no auth attempts in 0 secs): user=<user5@example.org>");
 	await expect(opened.locator("dl.log-facts")).toContainText("9ca7caa6420a");
 	await expect(page.locator(STATE)).toHaveText("Paused");
@@ -400,6 +402,73 @@ test("a connected page sends no request of its own while timers run", async ({ p
 	await expect(page.locator(STATE)).toHaveText("Live");
 });
 
+
+// Collapsed rows: one line (measured about 32 px) above 48rem, the client address shown once, long values cut by an ellipsis.
+const LONG_IPV6 = "2001:0db8:85a3:0000:0000:8a2e:0370:7334:aaaa:bbbb:cccc:dddd";
+const LONG_TITLE = "Authentication failed because the remote client closed the connection before the SASL exchange could finish";
+const summaryOf = (page, number) => row(page, number).locator("summary");
+const summaryBox = (summary) => summary.evaluate((node) => {
+	const { height, width } = node.getBoundingClientRect();
+	return { height, width };
+});
+// The seed has no IPv6 or long-title line, so the first row is rewritten in the page; this proves the CSS, not the server rendering.
+const stretchRow = (summary) => summary.evaluate((node, [client, title]) => {
+	node.querySelector(".log-client").textContent = client;
+	node.querySelector(".log-title").textContent = title;
+}, [LONG_IPV6, LONG_TITLE]);
+const overflowOf = (page) => page.evaluate(() => ({
+	page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+	wide: [...document.querySelectorAll("[data-logs-view] *")].filter((node) => node.getBoundingClientRect().right > document.documentElement.clientWidth + 1).length,
+}));
+test("a collapsed row is one line of 28 to 44 px with the client address shown once", async ({ page, request }) => {
+	await openLive(page, request, "imap", 6);
+	for (const number of [3, 4, 5]) {
+		const summary = summaryOf(page, number);
+		const box = await summaryBox(summary);
+		expect(box.height).toBeGreaterThanOrEqual(28);
+		expect(box.height).toBeLessThanOrEqual(44);
+		await expect(summary.locator(".log-client")).toHaveText(`192.0.2.${number}`);
+		expect((await summary.innerText()).split(`192.0.2.${number}`)).toHaveLength(2);
+		await expect(summary.locator(".ip-enrichment-meta")).toHaveCount(0);
+	}
+	await expect(page.locator("[data-logs-list] .log-row-info > details > .log-summary")).not.toHaveCount(0);
+	await expect(page.locator("[data-logs-view] .card-header, [data-logs-view] .ui-card-header")).toHaveCount(0);
+});
+test("the widest status word fits its column and a long client and title stay on one line", async ({ page, request }) => {
+	await openLive(page, request, "imap", 6);
+	const summary = summaryOf(page, 5);
+	const badge = summary.locator(".log-badge .ui-status");
+	await expect(badge).toHaveText("Information");
+	const fit = await badge.evaluate((node) => ({ clipped: node.scrollWidth > node.clientWidth, width: node.getBoundingClientRect().width, column: parseFloat(getComputedStyle(document.documentElement).fontSize) * 7 }));
+	expect(fit.clipped).toBe(false);
+	expect(fit.width).toBeLessThanOrEqual(fit.column);
+	await stretchRow(summary);
+	const box = await summaryBox(summary);
+	expect(box.height).toBeLessThanOrEqual(44);
+	for (const part of [".log-client", ".log-title"]) {
+		const cut = await summary.locator(part).evaluate((node) => ({ clipped: node.scrollWidth > node.clientWidth, style: getComputedStyle(node).textOverflow }));
+		expect(cut, part).toEqual({ clipped: true, style: "ellipsis" });
+	}
+	expect(await overflowOf(page)).toEqual({ page: 0, wide: 0 });
+});
+for (const theme of ["light", "dark"]) {
+	for (const width of [320, 375, 1280]) {
+		for (const text of ["100%", "200%"]) {
+			test(`log rows stay inside the viewport at ${width} px in the ${theme} theme with ${text} text`, async ({ page, request }) => {
+				await page.setViewportSize({ width, height: 900 });
+				await openLive(page, request, "imap", 6);
+				await setTheme(page, theme);
+				await stretchRow(summaryOf(page, 5));
+				const wide = width > 768;
+				await expect(summaryOf(page, 5).locator(".log-client")).toBeVisible({ visible: wide });
+				await page.evaluate((size) => { document.documentElement.style.fontSize = size; }, text);
+				expect(await overflowOf(page)).toEqual({ page: 0, wide: 0 });
+				if (!wide) await expect(summaryOf(page, 5).locator(".log-title")).toHaveText(LONG_TITLE);
+				await resetTheme(page);
+			});
+		}
+	}
+}
 test.describe("on a phone", () => {
 	test.use({ viewport: { width: 375, height: 812 } });
 	test("the live list fits the viewport, scrolls only in the page and shows state and type as text", async ({ page, request }) => {

@@ -48,9 +48,20 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   is `mail`. The page never waits for the resolver: it shows the cached result, or *Checking* while a background
   lookup runs, and then *Unknown* if that lookup does not finish. *Check again* looks up the record once more.
 - A found key is shown read-only (record name, selector, published record, key type and size) with an automatic
-  evaluation: *Correct*, *Mismatch*, *Missing* or *Unknown*, each with its reason. An expected record exists only when
-  a prepared key supplies it; a published record never becomes the expected value, so without a prepared key *Correct* means
-  that a well-formed key is published. A DNS match does not prove that DMS signs mail.
+  evaluation: *Correct*, *Mismatch*, *Missing* or *Unknown*, each with its reason. A published record never becomes
+  its own expected value: *Correct* means only that the published key equals a public key the manager can read (a
+  prepared key). A different key is *Mismatch* ("The published key does not belong to the key on this server"). A
+  well-formed key with no readable local key to compare is *Unknown* ("no local key to compare; the published key may
+  belong to another server"), never *Correct*; the Domains list shows the same *Unknown*. The productive Rspamd private
+  key is not readable by the manager and is never read. A DNS match does not prove that DMS signs mail.
+- For *Mismatch* and for *Unknown* with a published key, an Administrator (permission `settings.manage`) gets *Generate
+  a new key*. It asks for the user's password, proposes a new selector (`mail<yyyymm>`, editable and validated, so the
+  old record stays valid while DNS propagates) and stages a new RSA 2048 key without touching an existing prepared or
+  installed one. The page then shows the new TXT record with copy buttons and *Pending* until DNS shows exactly that
+  key; remove the old record after the new key signs. Choosing the current selector needs an explicit acknowledgement
+  that signing breaks until DNS and the installed key match. The action is audited as `dkim.regenerate`; private key
+  material never appears on the page, in the log or in an API answer. Installing the key and choosing the signing selector
+  are not part of this step; if the existing key is still the right one, keep it and publish its record instead.
 - When DNS has no key for the domain and none is staged, the *Generate DKIM key* form replaces the evaluation. For an
   Administrator (permission `settings.manage`) it creates an RSA 2048 key for the domain and selector in the staging
   directory; the form says so and states the selector rule (one DNS label of letters, digits and inner hyphens, at
@@ -58,14 +69,14 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   key for the pair exists or cannot be ruled out, and an existing prepared key is never replaced. Create productive
   keys with `setup config dkim` of DMS. If the lookup failed (*Unknown*) and nothing is prepared, the form stays behind
   *Generate a new key anyway (RSA 2048)*. Where no generator is shown, a note says why: a key is already published
-  (*Correct*, *Mismatch*; replacing a published key is not supported), a key is already prepared and DNS is
+  (*Correct*; replacing a proven key is not supported), a key is already prepared and DNS is
   *Unknown*, or the DNS check is still running.
 - A prepared key (a retained file in the manager's staging directory) is the main content of the tab. The heading shows
   the selector and domain with the existing *Pending* badge; *Staged* is reserved for change-set items. The page then
   shows, in this order:
     1. "Key prepared, not yet published in DNS", the algorithm and length of the prepared key (read from the key
        itself, so it is shown while DNS is *Missing* and is not assumed to be 2048), and its origin. The origin
-       (actor and time) is shown only when the audit trail holds a successful `dkim.key.generate` entry for the same
+       (actor and time) is shown only when the audit trail holds a successful `dkim.key.generate` or `dkim.regenerate` entry for the same
        domain and selector and the user may read the audit trail. Otherwise the page says that the origin is not
        proven, not shown for the role, or unknown because the audit trail could not be read. A retained file alone is
        never presented as an action of the current user or as a pending change.

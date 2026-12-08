@@ -1196,3 +1196,35 @@ def test_the_deployment_capabilities_are_not_feasible_in_the_matrix_and_the_adap
     assert adapter.unsupported_reasons()[capability] == DEPLOYMENT_REASON
     assert capability in adapter.unsupported_capabilities()
     assert _call(adapter, operation, **parameters).status is OperationStatus.UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    ("file_name", "seed", "operation", "parameters"),
+    [
+        (
+            "postfix-virtual.cf",
+            "a@example.test b@example.test",
+            "set-alias",
+            {"source": "a@example.test", "targets": ["c@example.test"]},
+        ),
+        (
+            "postfix-virtual.cf",
+            "a@example.test b@example.test\nz@example.test y@example.test",
+            "delete-alias",
+            {"source": "a@example.test"},
+        ),
+        (
+            "postfix-regexp.cf",
+            "/^a.*@example\\.test$/ b@example.test",
+            "set-alias",
+            {"source": "^c.*@example\\.test$", "kind": "regex", "targets": ["b@example.test"]},
+        ),
+    ],
+)
+def test_an_edited_alias_file_always_ends_with_a_final_newline(
+    root: Path, file_name: str, seed: str, operation: str, parameters: dict[str, Any]
+) -> None:
+    (root / file_name).write_text(seed)
+    adapter = _adapter(root)
+    _ok(adapter, operation, **parameters)
+    assert (root / file_name).read_text().endswith("\n")
