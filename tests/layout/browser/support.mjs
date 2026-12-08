@@ -20,9 +20,10 @@ export const SUITE = process.env.DMS_MANAGER_SUITE || null;
 if (SUITE !== null && !SUITES.includes(SUITE)) throw new Error(`Unsupported DMS_MANAGER_SUITE: ${SUITE}`);
 // A suite is listed only while every spec of it runs on `isolatedTest` (own server, session and theme per worker, see fixtures.mjs).
 export const ISOLATED_SUITES = new Set(["responsive"]);
+const LOCAL_WORKER_CAP = 2;
 const CI_WORKER_CAP = Number(process.env.DMS_MANAGER_CI_WORKERS ?? 4);
 if (!Number.isInteger(CI_WORKER_CAP) || CI_WORKER_CAP < 1) throw new Error("DMS_MANAGER_CI_WORKERS must be a positive integer");
-/** More than one worker only on CI and only for an isolated suite; DMS_MANAGER_WORKERS pins a local demonstration of that suite. */
+/** More than one worker only for an isolated suite: on CI, or locally under tools/run-limited.sh (its run cores, at most LOCAL_WORKER_CAP). DMS_MANAGER_WORKERS pins a value. */
 export function workerLimit() {
 	const pinned = process.env.DMS_MANAGER_WORKERS;
 	if (pinned !== undefined) {
@@ -30,7 +31,10 @@ export function workerLimit() {
 		if (Number(pinned) > 1 && !(SUITE !== null && ISOLATED_SUITES.has(SUITE))) throw new Error("DMS_MANAGER_WORKERS above 1 needs DMS_MANAGER_SUITE of an isolated suite");
 		return Number(pinned);
 	}
-	return process.env.CI && SUITE !== null && ISOLATED_SUITES.has(SUITE) ? Math.min(CI_WORKER_CAP, availableParallelism()) : 1;
+	if (SUITE === null || !ISOLATED_SUITES.has(SUITE)) return 1;
+	if (process.env.CI) return Math.min(CI_WORKER_CAP, availableParallelism());
+	const runCores = Number(process.env.DMS_MANAGER_TEST_RUN_CORES);
+	return process.env.DMS_MANAGER_RUN_LIMITED === "1" && Number.isInteger(runCores) && runCores > 0 ? Math.min(LOCAL_WORKER_CAP, runCores) : 1;
 }
 // Every engine gets its own server with in-memory state, so a spec that changes state (a password, a mailbox, the queue) in one
 // engine can never leak into the next. The first engine keeps PORT and PORT + 1; PORT + 2 belongs to the onboarding server.

@@ -180,14 +180,14 @@ def test_playwright_config_keeps_one_worker_and_bounds_the_run() -> None:
     e2e, _ = _e2e_jobs()
     support = (ROOT / "tests/layout/browser/support.mjs").read_text(encoding="utf-8")
     fixtures = (ROOT / "tests/layout/browser/fixtures.mjs").read_text(encoding="utf-8")
-    # workerLimit() is the single source: 1 unless CI runs an isolated suite, and only the responsive suite is isolated.
+    # workerLimit() is the single source: 1 unless an isolated suite runs on CI or under the limiter wrapper.
     assert config.count("workers:") == 1
     assert "workers: workerLimit()," in config
     assert "fullyParallel: false," in config
     assert "retries: 0," in config
     assert 'ISOLATED_SUITES = new Set(["responsive"])' in support
-    assert "process.env.CI && SUITE !== null && ISOLATED_SUITES.has(SUITE) ?" in support
-    assert ": 1;" in support
+    assert "if (SUITE === null || !ISOLATED_SUITES.has(SUITE)) return 1;" in support
+    assert 'process.env.DMS_MANAGER_RUN_LIMITED === "1"' in support
     # A spec outside the isolated fixture fails above one worker.
     assert "testInfo.config.workers !== 1" in fixtures
     minutes = int(re.search(r"globalTimeout: process\.env\.CI \? (\d+) \* 60", config).group(1))
