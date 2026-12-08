@@ -38,6 +38,7 @@ def _motion(css: str) -> list[str]:
     ids=["unguarded", "reduce-rule-sets-motion", "reduce-rule-without-motion", "opt-in-query"],
 )
 def test_motion_guard_needs_a_reduce_rule_that_sets_motion(css: str, expected: list[str]) -> None:
+    """DMS-MOTION-001 is partial: a reduce rule on an unrelated selector still passes (partial rule)."""
     assert _motion(css) == expected
 
 

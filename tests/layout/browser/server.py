@@ -108,10 +108,19 @@ INVENTORY_READS = {"list-mailboxes", "list-aliases"}
 CONTROL_PORT_ENV = "DMS_MANAGER_E2E_CONTROL_PORT"
 GATED_OPERATION = "write-start-settings"
 GATE_TIMEOUT_SECONDS = 30
+MAX_LOG_LINES = 10_000
+
+
+def parse_log_count(raw: str | None) -> int | None:
+    """Line count of a seeded log; None outside 0..MAX_LOG_LINES so a typo cannot exhaust memory."""
+    if raw is None or not raw.isascii() or not raw.isdigit():
+        return None
+    count = int(raw)
+    return count if count <= MAX_LOG_LINES else None
 
 
 class HeldQuotaUsage:
-    """Demo quota data whose first read stays pending, row by row, until the event is set."""
+    """Demo quota rows stay pending until the event is set; afterwards read() returns the regular demo snapshot."""
 
     def __init__(self, released: threading.Event) -> None:
         self._released = released
@@ -230,6 +239,14 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 held.set()
             self._answer(HTTPStatus.OK, {"quota_read": mode})
 
+        def _seed_logs(self, query: dict[str, str]) -> None:
+            count = parse_log_count(query.get("count"))
+            if count is None:
+                self._answer(HTTPStatus.BAD_REQUEST, {"error": f"count must be an integer from 0 to {MAX_LOG_LINES}"})
+                return
+            adapter.state.logs[query["category"]] = log_lines(query["category"], count, query.get("style"))
+            self._answer(HTTPStatus.OK, {"logs": query["category"]})
+
         def _start_write(self) -> None:
             mode = parse_qs(urlparse(self.path).query).get("mode", [""])[-1]
             if mode not in {"hold", "release"}:
@@ -261,10 +278,7 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 set_queue(mode, query)
                 self._answer(HTTPStatus.OK, {"queue": mode or "counts"})
             elif url.path == "/external/logs" and query.get("category") in LOG_CATEGORIES:
-                adapter.state.logs[query["category"]] = log_lines(
-                    query["category"], int(query["count"]), query.get("style")
-                )
-                self._answer(HTTPStatus.OK, {"logs": query["category"]})
+                self._seed_logs(query)
             elif url.path == "/external/sources" and query.get("mode") in SOURCE_MODES:
                 mode = query["mode"]
                 for capability in PARTIAL_SOURCES:

@@ -18,13 +18,18 @@ ENGINE_COUNT = 3
 SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "run-browser-engines.sh"
 
 
-def _dry_run(*args: str) -> list[str]:
-    done = subprocess.run(  # noqa: S603 repository script and arguments supplied only by these tests
+def _run(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 repository script and arguments supplied only by these tests
         [str(SCRIPT), "--dry-run", "--out", "/nonexistent-dry-run", *args],
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
+
+
+def _dry_run(*args: str) -> list[str]:
+    done = _run(*args)
+    assert done.returncode == 0, done.stderr
     return done.stdout.splitlines()
 
 
@@ -53,12 +58,7 @@ def test_jobs_never_exceed_the_wrapper_slots() -> None:
     ],
 )
 def test_misconfiguration_exits_2_before_any_run(args: tuple[str, ...]) -> None:
-    done = subprocess.run(  # noqa: S603 repository script and arguments supplied only by these tests
-        [str(SCRIPT), "--dry-run", "--out", "/nonexistent-dry-run", *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    done = _run(*args)
     assert done.returncode == EXIT_USAGE
     assert done.stdout == ""
     assert "Error:" in done.stderr

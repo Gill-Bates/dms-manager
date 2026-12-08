@@ -89,3 +89,16 @@ def test_the_manager_image_must_run_in_the_named_services_not_in_any_two(tmp_pat
     assert "in the services dms-prepare, manager" in gate.problems(tmp_path)[0]
     compose.write_text("x-m: &m dms-manager:1\nservices:\n  dms-prepare:\n    image: *m\n  b:\n    image: *m\n")
     assert "in the services manager" in gate.problems(tmp_path)[0]
+
+
+def test_an_extra_service_with_the_manager_image_does_not_replace_a_required_one(tmp_path: Path) -> None:
+    _project(tmp_path, lock="0.2.0", tag="0.2.0")
+    compose = tmp_path / "docker" / "docker-compose.yml"
+    extra = (
+        "x-m: &m dms-manager:1\nservices:\n  dms-prepare:\n    image: *m\n"
+        "  manager:\n    image: *m\n  c:\n    image: *m\n"
+    )
+    compose.write_text(extra)
+    assert gate.problems(tmp_path) == []
+    compose.write_text(extra.replace("  manager:\n    image: *m\n", ""))
+    assert "in the services manager" in gate.problems(tmp_path)[0]
