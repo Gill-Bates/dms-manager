@@ -21,6 +21,9 @@ const CASES = [
 	["a wide table in an unnamed region without a tab stop", `<div style="overflow-x: auto; width: 300px">${WIDE_TABLE}</div>${BUTTON}`, ["scroll-region-unreachable"]],
 	["a wide table in an unnamed region that has only a tab stop", `<div tabindex="0" style="overflow-x: auto; width: 300px">${WIDE_TABLE}</div>${BUTTON}`, ["scroll-region-unreachable"]],
 	["a wide table in a named region without a tab stop", `<div role="region" aria-label="Rows" style="overflow-x: auto; width: 300px">${WIDE_TABLE}</div>${BUTTON}`, ["scroll-region-unreachable"]],
+	["a wide table whose only button is disabled", `<div role="region" aria-label="Rows" style="overflow-x: auto; width: 300px"><table style="width: 900px"><caption>Rows</caption><tr><td><button type="button" disabled>Off</button></td></tr></table></div>${BUTTON}`, ["scroll-region-unreachable"]],
+	["a wide table whose only button has tabindex -1", `<div role="region" aria-label="Rows" style="overflow-x: auto; width: 300px"><table style="width: 900px"><caption>Rows</caption><tr><td><button type="button" tabindex="-1">Off</button></td></tr></table></div>${BUTTON}`, ["scroll-region-unreachable"]],
+	["a button that ignores pointer input", `<div style="padding: 10px"><button type="button" style="pointer-events: none">Save</button></div>`, ["control-covered"]],
 	["a description drawn over its heading", `<h1 style="margin: 0">Mail server settings</h1><p style="margin: -12px 0 0">A description that was pulled up into the heading</p>${BUTTON}`, ["text-overlap"]],
 	["a status message drawn over table content", `<table style="border-spacing: 0"><tr><td style="padding: 0">first cell</td><td style="padding: 0">second cell</td></tr></table><div role="status" style="position: absolute; left: 0; top: 0">Saved</div>${BUTTON}`, ["text-overlap"]],
 	["two labels drawn on top of each other", `<div style="position: relative; height: 40px"><label style="position: absolute; left: 0; top: 0">Hostname</label><label style="position: absolute; left: 20px; top: 4px">Domain</label></div>${BUTTON}`, ["text-overlap"]],
@@ -41,6 +44,11 @@ test("accepts a wide table in a named, keyboard reachable scroll region and list
 	expect(lines, lines.join("\n")).toEqual([]);
 	expect(regions).toHaveLength(1);
 	expect(regions[0]).toMatchObject({ named: true, tabbable: true, reachable: true, inViewport: true });
+});
+test("accepts a wide table in an unnamed region that holds an enabled button", async ({ page }) => {
+	await page.setContent(`<!doctype html><html><body style="margin: 0"><div style="overflow-x: auto; width: 300px"><table style="width: 900px"><caption>Rows</caption><tr><td><button type="button">Edit</button></td></tr></table></div>${BUTTON}</body></html>`);
+	const { lines } = await layoutIssues(page, { label: "enabled button" });
+	expect(lines, lines.join("\n")).toEqual([]);
 });
 test("accepts a clean page", async ({ page }) => {
 	await page.setContent(`<!doctype html><html><body style="margin: 0"><h1 style="margin: 0; line-height: 1.2">Settings</h1><p style="margin: 0; line-height: 1.2">Text that wraps inside its box without any clipping at all, over a few lines of the narrow viewport.</p><label>Name</label><div role="status">Saved</div><table><caption>Rows</caption><tr><th>Head</th><td>cell</td></tr></table>${BUTTON}<button type="button">Cancel</button></body></html>`);

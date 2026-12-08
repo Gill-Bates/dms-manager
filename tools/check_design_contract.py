@@ -885,11 +885,13 @@ def check_templates(project: Project) -> list[Finding]:
     base = project.templates.get("app/templates/base.html")
     if base is not None:
         links = re.findall(r"href=\"[^\"]*?/([\w.-]+\.css)\"", base)
-        if (
-            "tokens.css" in links
-            and "components.css" in links
-            and links.index("tokens.css") > links.index("components.css")
-        ):
+        missing = [name for name in ("tokens.css", "components.css") if name not in links]
+        if missing:
+            found.extend(
+                Finding("DMS-CASC-001", "app/templates/base.html", 1, f"{name} is not linked in base.html")
+                for name in missing
+            )
+        elif links.index("tokens.css") > links.index("components.css"):
             found.append(
                 Finding("DMS-CASC-001", "app/templates/base.html", 1, "tokens.css must be linked before components.css")
             )

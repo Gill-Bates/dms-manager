@@ -41,6 +41,24 @@ def test_motion_guard_needs_a_reduce_rule_that_sets_motion(css: str, expected: l
     assert _motion(css) == expected
 
 
+@pytest.mark.parametrize(
+    ("links", "expected"),
+    [
+        (("tokens.css", "components.css"), []),
+        (("components.css", "tokens.css"), ["tokens.css must be linked before components.css"]),
+        (("components.css",), ["tokens.css is not linked in base.html"]),
+        (("tokens.css",), ["components.css is not linked in base.html"]),
+        ((), ["tokens.css is not linked in base.html", "components.css is not linked in base.html"]),
+    ],
+    ids=["ordered", "wrong-order", "tokens-missing", "components-missing", "both-missing"],
+)
+def test_base_template_links_tokens_before_components(links: tuple[str, ...], expected: list[str]) -> None:
+    base = "".join(f'<link rel="stylesheet" href="/static/css/{name}">' for name in links)
+    project = SimpleNamespace(templates={"app/templates/base.html": base})
+    found = gate.check_templates(project)
+    assert [(item.rule, item.message) for item in found] == [("DMS-CASC-001", text) for text in expected]
+
+
 def test_comment_markers_inside_strings_stay_part_of_the_value() -> None:
     blocks = parse_css('.a::before { content: "/* literal */"; color: red; } /* real */ .b { margin: 0; }')
     assert [(block.selector, [decl.name for decl in block.decls]) for block in blocks] == [

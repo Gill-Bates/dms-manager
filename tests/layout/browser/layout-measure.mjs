@@ -25,6 +25,10 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 	// A tab stop on a panel or a scroll region only makes the container reachable; the controls inside are judged on their own.
 	const CONTROLS = `a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"]):not([role="tabpanel"]):not([role="region"])`;
 
+	// A disabled, inert, hidden or tabindex="-1" control gives the keyboard no way into a scroll region.
+	function tabbableControl(element) {
+		return element.tabIndex >= 0 && !element.matches(":disabled") && !element.closest("[inert]") && rendered(element);
+	}
 	function describe(element) {
 		const id = element.id ? `#${element.id}` : "";
 		const classes = [...element.classList].slice(0, 2).map((name) => `.${name}`).join("");
@@ -133,7 +137,7 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 			continue;
 		}
 		const named = Boolean(element.getAttribute("aria-label") || element.getAttribute("aria-labelledby"));
-		const focusable = Boolean(element.querySelector(FOCUSABLE));
+		const focusable = [...element.querySelectorAll(FOCUSABLE)].some(tabbableControl);
 		const tabbable = element.tabIndex >= 0 && element.hasAttribute("tabindex");
 		// DMS-SCROLL-003: a scroll region is keyboard reachable through its own tab stop and a name, or through the controls it holds.
 		if (!focusable && !(tabbable && named)) note("scroll-region-unreachable", element, "no focusable content and no named tab stop");
@@ -228,6 +232,11 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 		const inside = box.left < window.innerWidth && box.right > 0 && box.top < window.innerHeight && box.bottom > 0;
 		if (!inside) {
 			note("control-unreachable", element, `stays outside the viewport after scrolling it into view (${Math.round(box.left)}, ${Math.round(box.top)})`);
+			continue;
+		}
+		// pointer-events: none lets the hit test fall through to an ancestor, which the containment check below would accept.
+		if (styleOf(element).pointerEvents === "none" && !element.matches(":disabled, [aria-disabled='true'], .disabled")) {
+			note("control-covered", element, "pointer-events: none keeps pointer input from reaching it");
 			continue;
 		}
 		const top = document.elementFromPoint(x, y);

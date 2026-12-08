@@ -47,7 +47,7 @@ def _blocks(project: Any) -> Iterator[tuple[Any, Any]]:
 
 
 def check_z_scale(project: Any) -> list[Hit]:
-    """DMS-ELEV-004: the four z-index tokens exist in tokens.css and rise in the named order."""
+    """DMS-ELEV-004: the five z-index tokens exist in tokens.css and rise in the named order."""
     if project.tokens is None:
         return []
     values: dict[str, tuple[int | None, int]] = {}

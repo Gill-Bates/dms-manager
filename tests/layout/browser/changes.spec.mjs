@@ -569,7 +569,6 @@ test("overlapping and shared-dependency conflicts show at the affected change, b
 		await expect(page.locator("#changes-results")).not.toContainText("Changes applied");
 		await expect(page.locator("#changes-cart")).toContainText(CONFLICT_NOTE);
 		await expect(conflictRow(page, quotaTitle)).toHaveCount(1);
-		await expect(conflictRow(page, quotaTitle)).toHaveCount(1);
 	});
 	await test.step("removing the conflicting entry resolves the conflict and review is possible", async () => {
 		await settled(page);
@@ -584,7 +583,6 @@ test("overlapping and shared-dependency conflicts show at the affected change, b
 		await ownBlock(page).getByRole("button", { name: "Review and apply" }).click();
 		await expect(ownBlock(page)).toHaveCount(0);
 		await expect(page.locator("#changes-history")).toContainText(`Set quota of ${KEPT_ADDRESS}`);
-		await page.waitForLoadState("networkidle");
 	});
 });
 

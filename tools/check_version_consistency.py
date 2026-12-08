@@ -22,8 +22,8 @@ _IMAGE = re.compile(
 )
 _ANCHOR = re.compile(r"^x-[\w-]+:\s*&([\w-]+)\s+(.+)$", re.MULTILINE)
 _MANAGER_REF = re.compile(r"(?:[\w.-]+(?::\d+)?/)*dms-manager:[^\s]+")
-# The release file runs the manager image in two services (the one-shot preparation job and the manager).
-_MANAGER_SERVICES = 2
+# The release file runs the manager image in exactly these services (the one-shot preparation job and the manager).
+_MANAGER_SERVICES = frozenset({"dms-prepare", "manager"})
 # The image tag is free (end users may follow `latest`); only pyproject.toml carries the version.
 _RELEASE_COMPOSE = "docker-compose.yml"
 
@@ -82,8 +82,8 @@ def problems(root: Path = ROOT) -> list[str]:
     release = root / "docker" / _RELEASE_COMPOSE
     if not release.is_file() or not compose_tags(release):
         found.append(f"{release.relative_to(root)} names no dms-manager image")
-    elif len(manager_services(release)) < _MANAGER_SERVICES:
-        found.append(f"{release.relative_to(root)} must run the dms-manager image in both manager services")
+    elif missing := sorted(_MANAGER_SERVICES - set(manager_services(release))):
+        found.append(f"{release.relative_to(root)} must run the dms-manager image in the services {', '.join(missing)}")
     return found
 
 
