@@ -584,12 +584,12 @@ def test_a_published_key_is_found_by_the_server_and_judged_without_any_form_inpu
 ) -> None:
     _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
     panel = _dkim_panel(Browser(dkim_world))
-    assert 'data-dkim-state="correct"' in panel
+    assert 'data-dkim-state="unknown"' in panel
     assert "mail._domainkey.example.org" in panel
     assert PUBLISHED in panel
     assert "rsa, 2048 bits" in panel
-    assert "Correct" in panel
-    assert "was not compared" in panel
+    assert "no local key to compare" in panel
+    assert "Correct" not in panel.split("data-dkim-details", 1)[0]
     assert "data-dkim-expected" not in panel
     assert 'id="dkim-domain" name="domain" type="text" value="example.org"' in panel
     assert "Check again</button>" in panel
@@ -606,12 +606,95 @@ def test_a_published_key_that_differs_from_the_staged_key_is_a_mismatch_and_the_
     _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
     panel = _dkim_panel(browser)
     assert 'data-dkim-state="mismatch"' in panel
-    assert "The published key differs from the staged key." in panel
+    assert "The published key does not belong to the key on this server." in panel
     assert "data-dkim-expected" in panel
     assert "v=DKIM1; k=rsa; p=MII" in panel.split("data-dkim-expected", 1)[1]
     assert PUBLISHED in panel.split("data-dkim-published", 1)[1].split("</code>", 1)[0]
     assert 'id="dkim-record-value"' in panel
     assert 'hx-post="/ui/domains/dkim-generate"' not in panel.split("data-dkim-generator-disclosure", 1)[0]
+
+
+def _regenerate(browser: Browser, selector: str, **extra: str) -> Any:
+    return browser.post(
+        "/ui/domains/dkim-regenerate", domain="example.org", selector=selector, reauth_password=LOGIN, **extra
+    )
+
+
+def _regenerate_audit(world: ApiWorld) -> list[str]:
+    return [
+        r["result"] for r in world.rows("SELECT result FROM audit_log WHERE action = 'dkim.regenerate' ORDER BY id")
+    ]
+
+
+@pytest.mark.parametrize("status", [CheckStatus.CORRECT, CheckStatus.DIVERGENT])
+def test_a_new_key_is_offered_for_a_published_key_that_is_not_proven_and_never_for_a_proven_one(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch, status: CheckStatus
+) -> None:
+    _dkim_cache(monkeypatch, status, PUBLISHED)
+    panel = _dkim_panel(Browser(dkim_world))
+    assert 'hx-post="/ui/domains/dkim-regenerate"' in panel
+    assert 'name="reauth_password"' in panel
+    assert 'name="same_selector"' in panel
+    assert 'name="selector" type="text" value="mail' in panel
+
+
+def test_no_new_key_is_offered_where_the_published_key_equals_the_local_key(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = _stage(dkim_world)
+    local = (_staging(dkim_world) / "example.org-mail.private").read_bytes()
+    record = domains.staged_record(dkim_world.services.dkim_managed_dir, "example.org", "mail").record_value
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    cache.store(
+        DnsReport(
+            "example.org", (DnsCheckItem("DKIM", "mail._domainkey.example.org", CheckStatus.CORRECT, record, record),)
+        )
+    )
+    panel = _dkim_panel(browser)
+    assert 'data-dkim-state="correct"' in panel
+    assert 'hx-post="/ui/domains/dkim-regenerate"' not in panel
+    _no_key_material(panel, local)
+
+
+def test_a_new_key_under_a_new_selector_is_staged_after_reauthentication_and_audited(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
+    answer = _regenerate(Browser(dkim_world), "mail202612")
+    assert answer.status_code == HTTPStatus.OK
+    body = html.unescape(answer.text)
+    pem = (_staging(dkim_world) / "example.org-mail202612.private").read_bytes()
+    assert 'value="mail202612._domainkey.example.org"' in body
+    _no_key_material(body, pem)
+    assert _regenerate_audit(dkim_world) == ["success"]
+    assert _dkim_audit(dkim_world) == []
+
+
+def test_a_new_key_is_refused_without_the_password_and_for_non_administrators(dkim_world: ApiWorld) -> None:
+    refused = Browser(dkim_world).post("/ui/domains/dkim-regenerate", domain="example.org", selector="mail202612")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    wrong = _regenerate(Browser(dkim_world), "mail202612").status_code
+    assert wrong == HTTPStatus.OK
+    for name in ("operator", "viewer"):
+        answer = _regenerate(Browser(dkim_world, name), "mail202701")
+        assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+        assert _toast_of(answer)["title"] == "Not authorized"
+    assert not (_staging(dkim_world) / "example.org-mail202701.private").exists()
+    assert _regenerate_audit(dkim_world) == ["denied", "success", "denied", "denied"]
+
+
+def test_the_current_selector_is_regenerated_only_with_the_explicit_acknowledgement(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
+    browser = Browser(dkim_world)
+    refused = _regenerate(browser, "mail")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert not _staging(dkim_world).exists()
+    accepted = _regenerate(browser, "mail", same_selector="1")
+    assert accepted.status_code == HTTPStatus.OK
+    assert (_staging(dkim_world) / "example.org-mail.private").is_file()
 
 
 def test_a_missing_key_shows_the_generator_instead_of_the_evaluation_with_the_domain_filled_in(
@@ -773,8 +856,7 @@ def test_a_read_only_user_gets_no_generator_and_no_key_data_from_the_dkim_pages(
 def test_a_published_key_explains_why_no_generator_is_offered(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
-    panel = _dkim_panel(Browser(dkim_world))
+    panel = _dkim_panel(_proven_key(dkim_world, monkeypatch))
     assert "data-dkim-generator-unavailable" in panel
     assert "replacing a published key is not supported" in panel
     assert 'hx-post="/ui/domains/dkim-generate"' not in panel
@@ -856,11 +938,10 @@ def test_a_staged_key_with_a_missing_record_leads_with_staged_then_the_record_th
     assert "PRIVATE KEY" not in panel
 
 
-def test_a_correct_record_without_a_staged_key_has_no_publishing_block_and_claims_only_the_check(
+def test_a_proven_record_has_no_publishing_block_and_claims_only_the_check(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
-    panel = _dkim_panel(Browser(dkim_world))
+    panel = _dkim_panel(_proven_key(dkim_world, monkeypatch))
     _in_order(panel, "DNS check", ">Correct<", 'id="dkim-recheck"', "data-dkim-details", "data-dkim-published")
     assert ">Staged<" not in panel
     assert ">Pending<" not in panel
@@ -878,12 +959,12 @@ def test_a_mismatch_keeps_the_message_visible_before_the_record_details(
         panel,
         'id="dkim-record-value"',
         ">Mismatch<",
-        "The published key differs from the staged key.",
+        "The published key does not belong to the key on this server.",
         "data-dkim-details",
         "data-dkim-published",
         "data-dkim-expected",
     )
-    assert "data-dkim-details" in panel.split("The published key differs from the staged key.", 1)[1]
+    assert "data-dkim-details" in panel.split("The published key does not belong to the key on this server.", 1)[1]
 
 
 def test_an_unknown_state_shows_the_uncertainty_before_the_collapsed_generator(

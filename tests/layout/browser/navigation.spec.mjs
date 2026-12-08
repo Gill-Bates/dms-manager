@@ -116,6 +116,22 @@ test("the services view lists every switch with its access and the queue page re
 	await expect(page.locator("[data-queue-page]")).toBeVisible();
 });
 
+// The dashboard widget links to one row; the browser scrolls the row into view and the row is the CSS target.
+for (const width of [1280, 375]) {
+	test(`a service row anchor scrolls its row into view on the services page at ${width} px`, async ({ page, request }) => {
+		await setServiceCheck(request, "fresh");
+		await page.setViewportSize({ width, height: 600 });
+		await page.goto("/ui/system/services");
+		const heads = page.locator("main tbody th[id^='service-']");
+		await expect(heads.first()).toBeVisible();
+		const lastId = await heads.last().getAttribute("id");
+		await expect(heads.last(), "the last row starts below the first screen").not.toBeInViewport();
+		await page.goto(`/ui/system/services#${lastId}`);
+		await expect(page.locator(`#${lastId}`)).toBeInViewport();
+		await expect(heads.first()).not.toBeInViewport();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+	});
+}
 // The server observes DMS every 10 seconds and pushes a change over the event stream.
 const PUSH_TIMEOUT = 25_000;
 const SCENARIO_TIMEOUT_MS = 90_000;

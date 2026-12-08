@@ -31,6 +31,10 @@ def connection_facts(
     explain = getattr(adapter, "version_lock_reason", None)
     lock_state = getattr(adapter, "version_lock_state", None)
     current = snapshot.current()
+    # An incomplete reading where some reads succeeded is a partial answer, not a DMS that is down.
+    partial = (
+        current is not None and not current.state.complete and any(read.latest_ok for read in current.reads.values())
+    )
     selected = not isinstance(adapter, IncompatibleDmsAdapter)
     return ReadinessFacts(
         setup_offered=setup_offered,
@@ -40,6 +44,7 @@ def connection_facts(
         dms_reachable=None if current is None else current.state.complete,
         version_confirmed=None if explain is None else explain() is None,
         version_lock=None if lock_state is None else lock_state(),
+        dms_partial=partial,
     )
 
 

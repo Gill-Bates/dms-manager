@@ -71,6 +71,14 @@ def display_status(item: DnsCheckItem | None) -> str:
             return "unknown"
 
 
+def dkim_display(item: DnsCheckItem | None) -> str:
+    """Like ``display_status``, but a published key without a local key to compare is unknown, never correct."""
+    key = display_status(item)
+    if key == "correct" and item is not None and item.expected is None:
+        return "unknown"
+    return key
+
+
 def mx_display(item: DnsCheckItem | None, mail_host: str = "") -> str:
     """Status key of the cached MX lookup; an answer that does not name the mail host is a mismatch."""
     key = display_status(item)
@@ -141,9 +149,14 @@ def dns_verdict(status: DnsDomainStatus | None, mx_host: str = "") -> tuple[bool
     unknown = [
         record
         for record in READINESS_RECORDS
-        if (item := by_record[record]) is None or item.status is not CheckStatus.CORRECT
+        if (item := by_record[record]) is None
+        or item.status is not CheckStatus.CORRECT
+        or (record == "DKIM" and item.expected is None)
     ]
     if unknown:
+        unproven = by_record["DKIM"] is not None and by_record["DKIM"].status is CheckStatus.CORRECT
+        if unknown == ["DKIM"] and unproven:
+            return None, "DKIM could not be compared with a key on this server"
         return None, f"{', '.join(unknown)} could not be looked up"
     return True, ""
 

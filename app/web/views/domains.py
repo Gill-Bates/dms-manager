@@ -19,6 +19,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.audit.service import AuditFilter, AuditQueryError
 from app.auth.roles import PERMISSION_SETTINGS
+from app.auth.service import AuthError
 from app.db.sqlite.repositories import AuditEvent
 from app.middleware.route_limit import RATE_LIMIT_HEAVY, RATE_LIMIT_OUTBOUND, rate_limit
 from app.schemas.domain import DomainName
@@ -36,6 +37,7 @@ from app.services.dkim_overview import (
     GENERATE_ACTION,
     ORIGIN_RESTRICTED,
     ORIGIN_UNAVAILABLE,
+    REGENERATE_ACTION,
     DkimOverview,
     DkimProvenance,
     DkimTarget,
@@ -51,6 +53,7 @@ from app.services.dns_status import (
     SPF_POLICIES,
     build_spf_record,
     display_status,
+    dkim_display,
     dns_warnings,
     mx_display,
 )
@@ -171,7 +174,7 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
                 "dns": mx_display(None if cached is None else cached.mx, host),
                 "spf_dns": display_status(None if cached is None else cached.spf),
                 "spf_detail": None if cached is None or cached.spf is None else bounded(cached.spf.actual),
-                "dkim_dns": display_status(None if cached is None else cached.dkim),
+                "dkim_dns": dkim_display(None if cached is None else cached.dkim),
                 "lookup_pending": cached is None and _expects_lookup(ctx, 0, lookup=lookup),
                 "tls": tls,
                 "dkim": None if dkim is None else dkim.data.state.value,
@@ -283,7 +286,11 @@ def _dkim_origin(ctx: Ctx, target: DkimTarget) -> DkimProvenance | None:
     if not ctx.access.audit:
         return DkimProvenance(ORIGIN_RESTRICTED)
     try:
-        rows = ctx.services.audit.query(ctx.actor, AuditFilter(action=GENERATE_ACTION, newest_first=True))
+        rows = [
+            row
+            for action in (GENERATE_ACTION, REGENERATE_ACTION)
+            for row in ctx.services.audit.query(ctx.actor, AuditFilter(action=action, newest_first=True))
+        ]
     except AuditQueryError, PermissionDeniedError, sqlite3.Error:
         return DkimProvenance(ORIGIN_UNAVAILABLE)
     return dkim_provenance(rows, record_name(target.domain, target.selector))
@@ -631,17 +638,29 @@ def _managed_domains(ctx: Ctx) -> frozenset[str] | None:
     return frozenset(item.name for item in view.data)
 
 
-def _dkim_generate(ctx: Ctx, domain: str, selector: str) -> StagedKey:
-    """Stage a key for an Administrator; the audit entry names the DNS record only, never key material."""
+def _dkim_generate(
+    ctx: Ctx, domain: str, selector: str, *, regenerate: bool = False, reauth_password: str | None = None
+) -> StagedKey:
+    """Stage a key for an Administrator; the audit entry names the DNS record only, never key material.
+
+    A regeneration needs the password of the acting user and is audited as `dkim.regenerate`.
+    """
     target = _dkim_target(domain, selector)
+    action = REGENERATE_ACTION if regenerate else GENERATE_ACTION
 
     def audit(result: str) -> None:
-        event = AuditEvent(ctx.actor.name, "dkim.key.generate", result, target, ctx.actor.source_ip)
+        event = AuditEvent(ctx.actor.name, action, result, target, ctx.actor.source_ip)
         ctx.services.audit_log.record(event)
 
     if not ctx.access.settings:
         audit("denied")
         raise PermissionDeniedError(ctx.actor.name, PERMISSION_SETTINGS)
+    if regenerate:
+        try:
+            ctx.services.auth.reauthenticate(ctx.principal, reauth_password, action=action, target=target)
+        except AuthError:
+            audit("denied")
+            raise
     root = ctx.services.dkim_managed_dir
     if root is None:
         audit("unavailable")
@@ -675,4 +694,31 @@ def dkim_generate(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
     context = _context(ctx, first(values, "domain"), first(values, "selector"), lookup="key" not in generated)
+    return fragment(ctx, BODY, notice, toast=as_toast(notice), dkim_generated=generated.get("key"), **context)
+
+
+_DKIM_SAME_SELECTOR_TEXT = (
+    "Confirm that signing breaks until DNS and the installed key match, or choose a new selector."
+)
+
+
+@router.post("/domains/dkim-regenerate", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
+def dkim_regenerate(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Administrator action with re-authentication: stage a new key, by default under a new selector."""
+    generated: dict[str, StagedKey] = {}
+    domain, selector = first(values, "domain"), first(values, "selector")
+
+    def work() -> str:
+        _require_connected(ctx)
+        name, dms_selector, _ = _managed_domain(ctx, domain)
+        current = _dkim_subject(ctx, name, dms_selector, "").selector
+        if selector.strip().lower() == current and first(values, "same_selector") != "1":
+            raise FieldError(_DKIM_SAME_SELECTOR_TEXT, "selector")
+        generated["key"] = _dkim_generate(
+            ctx, domain, selector, regenerate=True, reauth_password=raw_value(values, "reauth_password") or None
+        )
+        return DKIM_STAGED_NOTICE
+
+    notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
+    context = _context(ctx, domain, selector, lookup="key" not in generated)
     return fragment(ctx, BODY, notice, toast=as_toast(notice), dkim_generated=generated.get("key"), **context)

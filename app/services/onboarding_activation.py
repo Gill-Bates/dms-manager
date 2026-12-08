@@ -68,6 +68,7 @@ _BACKOFF = 1.5
 _INTERVAL_DIVISOR = 60
 _CAP_DIVISOR = 10
 _NOT_VERIFIABLE = ("not_activated", "restored")
+RETRYABLE_REFUSAL = "actual_incomplete"
 
 
 class ActivationState(StrEnum):
@@ -296,6 +297,11 @@ class ActivationService:
         self._gate(principal, "onboarding.activation.status", apply=False)
         return self._status(self._load())
 
+    def setup_finished(self) -> bool:
+        """Whether the stored activation is verified; reads the record only and takes no principal."""
+        record = self._load()
+        return record is not None and record.get("state") == ActivationState.VERIFIED.value
+
     def starting_point_refusal(self, principal: Principal) -> str | None:
         """The code that kept the starting point back after the verified setup, else None."""
         self._gate(principal, "onboarding.activation.starting_point", apply=False)
@@ -308,11 +314,17 @@ class ActivationService:
         record = self._load()
         if hook is None or record is None or record.get("state") != ActivationState.VERIFIED.value:
             return
-        if before == ActivationState.VERIFIED.value or record.get("starting_point_refused"):
+        previous = record.get("starting_point_refused")
+        # An incomplete reading is no verdict on the setup: every later settle tries the starting point again.
+        if (before == ActivationState.VERIFIED.value or previous) and previous != RETRYABLE_REFUSAL:
             return
         address = str(record.get("expected", {}).get("POSTMASTER_ADDRESS", ""))
         refused = hook(actor, address, recorder)
-        if refused:
+        if not refused:
+            if previous:
+                self._store({**record, "starting_point_refused": None})
+            return
+        if refused != previous:
             self._store({**record, "starting_point_refused": refused})
             action = "onboarding.activation.starting_point"
             if recorder is None:

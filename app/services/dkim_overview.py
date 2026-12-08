@@ -7,13 +7,14 @@
 """The DKIM state of one domain as a typed result: what DNS publishes, how it is judged and what the page offers.
 
 The result is built from a cached lookup and a staged key only; it never queries DNS. A published record never
-validates itself: an expected record exists only when a staged key supplies it.
+validates itself: it is *Correct* only when it equals a readable local public key, else *Unknown* or *Mismatch*.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from app.services.diagnostics import CheckStatus, DnsCheckItem
@@ -22,13 +23,15 @@ from app.services.dns_record_state import RecordState, bounded, lookup_failure, 
 from app.services.dns_status import DnsDomainStatus
 
 DEFAULT_SELECTOR = "mail"
-_CORRECT_WITHOUT_EXPECTED = (
-    "A well-formed DKIM key is published. No independent expected record is known, so the key was not compared."
+_UNKNOWN_WITHOUT_LOCAL_KEY = (
+    "A well-formed DKIM key is published, but there is no local key to compare; "
+    "the published key may belong to another server."
 )
-_CORRECT_WITH_EXPECTED = "The published key matches the staged key."
-_MISMATCH_WITH_EXPECTED = "The published key differs from the staged key."
+_CORRECT_WITH_EXPECTED = "The published key matches the key on this server."
+_MISMATCH_WITH_EXPECTED = "The published key does not belong to the key on this server."
 _MISMATCH_PLAIN = "The published DKIM key does not match."
 GENERATE_ACTION = "dkim.key.generate"
+REGENERATE_ACTION = "dkim.regenerate"
 GENERATED_RESULT = "success"
 # The origin of a prepared key is proven only by an audit entry of the generator for the same record name.
 ORIGIN_PROVEN = "proven"
@@ -64,9 +67,12 @@ def dkim_provenance(rows: Iterable[Mapping[str, Any]], name: str) -> DkimProvena
 
     ``rows`` are audit entries, newest first; the key file itself is never consulted, so no key material is read.
     """
-    wanted = (GENERATE_ACTION, GENERATED_RESULT, name)
     for row in rows:
-        if (row.get("action"), row.get("result"), row.get("target")) == wanted:
+        if (
+            row.get("action") in {GENERATE_ACTION, REGENERATE_ACTION}
+            and row.get("result") == GENERATED_RESULT
+            and row.get("target") == name
+        ):
             actor, when = str(row.get("actor") or ""), str(row.get("ts_utc") or "")
             return DkimProvenance(ORIGIN_PROVEN, actor or None, when or None)
     return DkimProvenance(ORIGIN_UNPROVEN)
@@ -88,6 +94,12 @@ class DkimOverview:
     local_key_type: str | None = None
     local_key_bits: int | None = None
     provenance: DkimProvenance | None = None
+    rotation_selector: str = ""
+
+    @property
+    def regenerate_offered(self) -> bool:
+        """A published key that is not proven to be this server's: a new key under a new selector is offered."""
+        return self.state is DkimState.MISMATCH or (self.state is DkimState.UNKNOWN and self.published is not None)
 
     @property
     def generator_open(self) -> bool:
@@ -108,7 +120,7 @@ class DkimOverview:
     def generator_unavailable(self) -> str | None:
         """Why no generator is shown for an authorised user; None where one is shown or nothing needs saying."""
         match self.state:
-            case DkimState.CORRECT | DkimState.MISMATCH:
+            case DkimState.CORRECT:
                 return (
                     f"No key is generated here: a key is already published for the selector {self.selector}, "
                     "and replacing a published key is not supported."
@@ -123,6 +135,11 @@ class DkimOverview:
         return None
 
 
+def rotation_selector(now: datetime) -> str:
+    """The default selector of a new key: ``mail<yyyymm>``, so the old record stays valid while DNS propagates."""
+    return f"{DEFAULT_SELECTOR}{now:%Y%m}"
+
+
 def record_name(domain: str, selector: str) -> str:
     return f"{selector}._domainkey.{domain}"
 
@@ -133,6 +150,7 @@ def build_dkim_overview(
     *,
     waiting: bool = False,
     provenance: DkimProvenance | None = None,
+    now: datetime | None = None,
 ) -> DkimOverview:
     """Judge the cached DKIM lookup of the target selector; ``waiting`` says a lookup is still expected to arrive."""
     name = record_name(target.domain, target.selector)
@@ -147,6 +165,7 @@ def build_dkim_overview(
         "local_key_type": local_type,
         "local_key_bits": local_bits,
         "provenance": provenance if target.staged_record is not None else None,
+        "rotation_selector": rotation_selector(now or datetime.now(UTC)),
     }
     item = None if status is None else status.dkim
     if item is None or item.name != name:
@@ -160,11 +179,13 @@ def _judge(item: DnsCheckItem, name: str, base: dict[str, object]) -> DkimOvervi
     match item.status:
         case CheckStatus.CORRECT:
             key_type, bits = describe_key(item.actual or "")
-            state = DkimState.CORRECT
-            reason = _CORRECT_WITH_EXPECTED if expected else _CORRECT_WITHOUT_EXPECTED
-            # The cached lookup may predate the staged key, so a staged key is compared here as well.
-            if expected and public_key(item.actual or "") != public_key(str(base["expected"])):
+            # Only a readable local public key can prove a match; the cached lookup may predate it, so compare here.
+            if not expected:
+                state, reason = DkimState.UNKNOWN, _UNKNOWN_WITHOUT_LOCAL_KEY
+            elif public_key(item.actual or "") != public_key(str(base["expected"])):
                 state, reason = DkimState.MISMATCH, _MISMATCH_WITH_EXPECTED
+            else:
+                state, reason = DkimState.CORRECT, _CORRECT_WITH_EXPECTED
         case CheckStatus.DIVERGENT:
             key_type, bits = describe_key(item.actual or "")
             if item.detail:

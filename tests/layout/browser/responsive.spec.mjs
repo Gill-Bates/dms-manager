@@ -484,6 +484,36 @@ for (const [width, columns] of [[1280, 2], [375, 1]]) {
 	});
 }
 
+// DMS-AREA-001: the System tiles form two columns with one gap in both directions above the shell breakpoint, one column below it.
+for (const [width, columns] of [[1280, 2], [375, 1]]) {
+	test(`the System tiles use ${columns} column(s) at ${width} px, tables scroll inside their wrapper, nothing overflows`, async ({ page }) => {
+		await page.setViewportSize({ width, height: HEIGHT });
+		await page.goto("/ui/system");
+		const tiles = page.locator("#view-body .tile-grid > .panel");
+		await expect(tiles.first()).toBeVisible();
+		expect(await tiles.count()).toBeGreaterThanOrEqual(4);
+		const boxes = await tiles.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()).map(({ left, top, width: w, right, bottom }) => ({ left, top, width: w, right, bottom })));
+		const lefts = new Set(boxes.map((box) => Math.round(box.left)));
+		expect(lefts.size, "distinct columns").toBe(columns);
+		if (columns === 2) {
+			const columnGap = boxes[1].left - boxes[0].right;
+			const rowGap = boxes[2].top - Math.max(boxes[0].bottom, boxes[1].bottom);
+			expect(Math.abs(boxes[0].top - boxes[1].top), "first row shares a top").toBeLessThanOrEqual(1);
+			expect(Math.abs(boxes[0].width - boxes[1].width), "equal widths").toBeLessThanOrEqual(1);
+			expect(columnGap, "a gap separates the columns").toBeGreaterThan(0);
+			expect(Math.abs(columnGap - rowGap), "column gap equals row gap").toBeLessThanOrEqual(1);
+		} else {
+			for (let index = 1; index < boxes.length; index += 1) expect(boxes[index].top, `tile ${index} below the previous one`).toBeGreaterThan(boxes[index - 1].bottom - 1);
+		}
+		const wrappers = page.locator("#view-body .tile-grid .table-wrap");
+		for (let index = 0; index < await wrappers.count(); index += 1) {
+			const wrapper = wrappers.nth(index);
+			expect(await wrapper.evaluate((node) => getComputedStyle(node).overflowX), "a wide table scrolls in its wrapper").not.toBe("visible");
+			expect(await wrapper.evaluate((node) => node.getBoundingClientRect().right <= document.documentElement.clientWidth + 1)).toBe(true);
+		}
+		expect(await overflowsHorizontally(page)).toBe(false);
+	});
+}
 // DMS-TABLE-004: a data table column wraps between words, never inside a word, at a normal desktop width.
 test("the services table breaks no word and keeps the Default line of an opened row on one line at 1280 px", async ({ page, request }) => {
 	// One fixed measurement time: a live reload of the table would close the disclosures this case opens.

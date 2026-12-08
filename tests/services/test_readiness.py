@@ -14,6 +14,7 @@ import pytest
 
 from app.adapters.version_declaration import LockState
 from app.services.readiness import (
+    PARTIAL_READ_REASON,
     ConnectionState,
     Level,
     NextStepTarget,
@@ -196,6 +197,12 @@ CONNECTION_CASES = [
         ConnectionState.NOT_CONNECTED,
         "unavailable",
         "DMS could not be read; the mail server is down or unreachable.",
+    ),
+    (
+        dataclasses.replace(LIVE, dms_reachable=False, dms_partial=True),
+        ConnectionState.PENDING,
+        "analyzing",
+        PARTIAL_READ_REASON,
     ),
     (
         dataclasses.replace(

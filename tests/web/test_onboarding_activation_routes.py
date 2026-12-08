@@ -12,15 +12,15 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.auth.roles import Role
-from app.container import create_starting_point
+from app.container import STARTING_POINT_ATTEMPTS, STARTING_POINT_PAUSE, create_starting_point
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
-from app.services.drift import PERMISSION_DECIDE
+from app.services.drift import PERMISSION_DECIDE, DriftError
 from app.services.onboarding_activation import ACTIVATION_EVENT, ActivationOptions, ActivationService
 from app.services.onboarding_progress import LOGIN_PROMPT
 from app.services.onboarding_verification import DeploymentObservation, ProbeError, ProbeTarget
@@ -802,3 +802,51 @@ def test_a_failing_version_refresh_still_attempts_the_starting_point() -> None:
     actor = Actor("admin", "203.0.113.1")
     assert create_starting_point(Drift(), actor, "postmaster@example.org", refresh_version=refresh) is None  # type: ignore[arg-type]
     assert calls == ["initialize"]
+
+
+def test_an_incomplete_reading_is_retried_after_a_fresh_version_check_with_a_growing_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    pauses: list[float] = []
+    monkeypatch.setattr("app.container.time.sleep", pauses.append)
+
+    class Drift:
+        def initialize_after_onboarding(self, *_args: object, **_kwargs: object) -> None:
+            calls.append("initialize")
+            if calls.count("initialize") < STARTING_POINT_ATTEMPTS:
+                raise DriftError("actual_incomplete", "the actual state is not fully readable")
+
+    def refresh() -> None:
+        calls.append("refresh")
+
+    actor = Actor("admin", "203.0.113.1")
+    result = create_starting_point(
+        Drift(),  # type: ignore[arg-type]
+        actor,
+        "postmaster@example.org",
+        refresh_version=refresh,
+    )
+    assert result is None
+    assert calls == ["refresh", "initialize", "refresh", "initialize", "refresh", "initialize"]
+    assert pauses == [STARTING_POINT_PAUSE, 2 * STARTING_POINT_PAUSE]
+
+
+def test_a_persistently_incomplete_reading_is_refused_after_the_bounded_tries_and_other_codes_are_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.container.time.sleep", lambda _: None)
+    attempts = {"actual_incomplete": 0, "foreign_configuration": 0}
+
+    def drift(code: str) -> Any:
+        class Drift:
+            def initialize_after_onboarding(self, *_args: object, **_kwargs: object) -> None:
+                attempts[code] += 1
+                raise DriftError(code, "refused")
+
+        return Drift()
+
+    actor = Actor("admin", "203.0.113.1")
+    assert create_starting_point(drift("actual_incomplete"), actor, "p@example.org") == ("actual_incomplete")
+    assert create_starting_point(drift("foreign_configuration"), actor, "p@example.org") == ("foreign_configuration")
+    assert attempts == {"actual_incomplete": STARTING_POINT_ATTEMPTS, "foreign_configuration": 1}

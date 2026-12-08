@@ -1377,6 +1377,39 @@ def test_the_monitor_passes_its_recorder_and_a_refused_baseline_is_a_visible_blo
     )
 
 
+def test_an_incomplete_reading_refusal_is_retried_on_the_next_check_and_cleared_on_success(rig: Rig) -> None:
+    answers = iter(["actual_incomplete", "actual_incomplete", None])
+
+    def starting_point(_actor: object, _address: str, _recorder: str | None = None) -> str | None:
+        return next(answers)
+
+    at_summary(rig)
+    service = counting_service(rig, CountingProbe(deep_observation()), on_verified=starting_point)
+    service.activate(rig.admin)
+    service.advance()
+    assert service.starting_point_refusal(rig.admin) == "actual_incomplete"
+    service.verify(rig.admin)
+    assert service.starting_point_refusal(rig.admin) == "actual_incomplete"
+    assert len(rig.world.audit_rows("onboarding.activation.starting_point")) == 1
+    service.verify(rig.admin)
+    assert service.starting_point_refusal(rig.admin) is None
+
+
+def test_a_final_refusal_is_not_retried(rig: Rig) -> None:
+    calls: list[str] = []
+
+    def starting_point(_actor: object, _address: str, _recorder: str | None = None) -> str | None:
+        calls.append("try")
+        return "foreign_configuration"
+
+    at_summary(rig)
+    service = counting_service(rig, CountingProbe(deep_observation()), on_verified=starting_point)
+    service.activate(rig.admin)
+    service.advance()
+    service.verify(rig.admin)
+    assert calls == ["try"]
+
+
 def test_activation_stream_hints_never_include_probe_or_stored_data(rig: Rig) -> None:
     at_summary(rig)
     hash_marker = "stored-hash-sentinel"

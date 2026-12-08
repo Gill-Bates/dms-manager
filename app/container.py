@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -74,6 +75,7 @@ from app.services.onboarding import OnboardingOptions, OnboardingService
 from app.services.onboarding_activation import (
     ACTIVATION_EVENT,
     ACTIVATION_MONITOR_SECONDS,
+    RETRYABLE_REFUSAL,
     ActivationOptions,
     ActivationService,
 )
@@ -92,6 +94,9 @@ from app.settings.registry import default_registry
 from app.startup import SECRETS_DIR_ENV, StartupError, parse_port
 
 logger = logging.getLogger(__name__)
+
+STARTING_POINT_ATTEMPTS = 3
+STARTING_POINT_PAUSE = 2.0
 DATABASE_ENV = "DMS_MANAGER_DATABASE"
 TSDB_DIRECTORY = "tsdb"
 BACKUP_DIR_ENV = "DMS_MANAGER_BACKUP_DIR"
@@ -162,6 +167,9 @@ class Services:
     def dms_connection(self) -> DmsConnection:
         """The DMS connection signal of this request; answered from cached facts, it never asks DMS."""
         offered = None if self.onboarding is None else self.onboarding.offer().offered
+        if offered and self.activation is not None and self.activation.setup_finished():
+            # A finished wizard is not offered again; the notice names the connection state, not "Start setup".
+            offered = False
         return observe_connection(self.adapter, self.snapshot, setup_offered=offered)
 
     def setting_statuses(self, actor: Actor) -> list[SettingStatus]:
@@ -550,20 +558,28 @@ def create_starting_point(
     refresh_version: Callable[[], None] | None = None,
 ) -> str | None:
     """The refusal code of the starting point after a verified setup, None when it exists."""
-    # The verification probed DMS itself, but the version lock is a cached background result; while it still says
-    # "unreachable" every inventory read is refused and the starting point is lost for good (actual_incomplete).
-    if refresh_version is not None:
+    # The version lock is a cached background result; while it says "unreachable" every inventory read is refused
+    # (actual_incomplete). Refresh it before each try and retry that one code a bounded number of times.
+    refused: str | None = None
+    for attempt in range(STARTING_POINT_ATTEMPTS):
+        if attempt:
+            time.sleep(STARTING_POINT_PAUSE * attempt)
+        if refresh_version is not None:
+            try:
+                refresh_version()
+            except Exception:
+                logger.warning("refreshing the DMS version before the starting point failed", exc_info=True)
         try:
-            refresh_version()
-        except Exception:
-            logger.warning("refreshing the DMS version before the starting point failed", exc_info=True)
-    try:
-        drift.initialize_after_onboarding(actor, {address}, recorder=recorder)
-    except DriftError as error:
-        return error.code
-    except PermissionDeniedError:
-        return "permission_denied"
-    return None
+            drift.initialize_after_onboarding(actor, {address}, recorder=recorder)
+        except DriftError as error:
+            refused = error.code
+            if refused != RETRYABLE_REFUSAL:
+                return refused
+        except PermissionDeniedError:
+            return "permission_denied"
+        else:
+            return None
+    return refused
 
 
 def _optional_path(environ: Mapping[str, str], name: str) -> Path | None:

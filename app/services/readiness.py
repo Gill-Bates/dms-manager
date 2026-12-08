@@ -63,6 +63,7 @@ class ReadinessFacts:
     adapter_detail: str = ""
     dms_pending: bool | None = None
     version_lock: str | None = None
+    dms_partial: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -229,6 +230,7 @@ TITLE_NOT_CONNECTED = "Mail server not connected"
 TITLE_VERSION_NOT_CONFIRMED = "Mail server version not confirmed"
 TITLE_PENDING = "Mail server is being read"
 TITLE_NO_ADAPTER = "No adapter for this mail server"
+PARTIAL_READ_REASON = "Part of the mail server state could not be read yet; it is read again in the background."
 NO_ADAPTER_REASON = "No DMS adapter is active for this mail server version."
 SETUP_NEXT_STEP = "Open the setup page to finish the mail server setup."
 _REASONS = {code: (failed, unknown) for code, _name, failed, unknown in _CHECKS}
@@ -251,10 +253,11 @@ def connection(facts: ReadinessFacts) -> DmsConnection:
         return _signal(
             facts, ConnectionState.VERSION_NOT_CONFIRMED, TITLE_VERSION_NOT_CONFIRMED, "unknown", version_failed
         )
-    if facts.version_confirmed is False or facts.dms_reachable is False:
+    if facts.version_confirmed is False or (facts.dms_reachable is False and not facts.dms_partial):
         return _signal(facts, ConnectionState.NOT_CONNECTED, TITLE_NOT_CONNECTED, "unavailable", dms_failed)
-    if facts.dms_pending:
-        return _signal(facts, ConnectionState.PENDING, TITLE_PENDING, BADGE_KEY_PENDING, dms_unknown)
+    if facts.dms_partial or facts.dms_pending:
+        reason = PARTIAL_READ_REASON if facts.dms_partial else dms_unknown
+        return _signal(facts, ConnectionState.PENDING, TITLE_PENDING, BADGE_KEY_PENDING, reason)
     return DmsConnection(ConnectionState.CONNECTED)
 
 

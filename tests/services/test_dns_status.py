@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import UTC, datetime
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -31,6 +32,7 @@ from app.services.dns_status import (
     build_dmarc_record,
     build_spf_record,
     display_status,
+    dkim_display,
     dns_verdict,
     dns_warnings,
     parse_spf,
@@ -147,7 +149,13 @@ def _verdict(report: DnsReport, host: str = HOST) -> tuple[bool | None, str]:
 
 
 def test_correct_records_for_the_mail_host_pass() -> None:
-    assert _verdict(_report()) == (True, "")
+    cache = DnsStatusCache()
+    items = [
+        DnsCheckItem(item.record, item.name, item.status, "x" if item.record == "DKIM" else None, item.actual)
+        for item in _report().items
+    ]
+    cache.store(DnsReport("example.org", tuple(items)))
+    assert dns_verdict(cache.get("example.org"), HOST) == (True, "")
 
 
 def test_missing_and_deviating_records_are_named_and_fail() -> None:
@@ -278,15 +286,15 @@ def staged_record() -> str:
     return dns_record(rsa.generate_private_key(65537, 2048), "example.org", "mail").record_value
 
 
-def test_a_published_key_is_read_and_judged_correct_without_using_itself_as_expectation(staged_record: str) -> None:
+def test_a_published_key_without_a_local_key_is_unknown_never_correct(staged_record: str) -> None:
     status = _dkim_status(CheckStatus.CORRECT, staged_record)
     overview = build_dkim_overview(DkimTarget("example.org", "mail", "default"), status)
-    assert overview.state is DkimState.CORRECT
+    assert overview.state is DkimState.UNKNOWN
     assert (overview.key_type, overview.key_bits) == ("rsa", 2048)
     assert overview.expected is None
-    assert "was not compared" in overview.reason
+    assert "no local key to compare" in overview.reason
+    assert overview.regenerate_offered
     assert not overview.generator_open
-    assert not overview.generator_offered
 
 
 def test_a_staged_key_is_the_only_expected_record_and_a_stale_cached_pass_is_compared_again(
@@ -300,9 +308,10 @@ def test_a_staged_key_is_the_only_expected_record_and_a_stale_cached_pass_is_com
         DkimTarget("example.org", "mail", "staged", staged_record), _dkim_status(CheckStatus.CORRECT, other)
     )
     assert (same.state, differs.state) == (DkimState.CORRECT, DkimState.MISMATCH)
-    assert "matches the staged key" in same.reason
-    assert "differs from the staged key" in differs.reason
+    assert "matches the key on this server" in same.reason
+    assert "does not belong to the key on this server" in differs.reason
     assert differs.expected == staged_record
+    assert (same.regenerate_offered, differs.regenerate_offered) == (False, True)
 
 
 def test_an_unusable_published_record_is_a_mismatch_with_the_reason() -> None:
@@ -367,7 +376,6 @@ def test_without_a_prepared_key_there_is_no_local_metadata_and_no_provenance() -
     ("status", "needle"),
     [
         (CheckStatus.CORRECT, "replacing a published key is not supported"),
-        (CheckStatus.DIVERGENT, "replacing a published key is not supported"),
         (CheckStatus.TIMEOUT, "is never replaced"),
     ],
 )
@@ -379,6 +387,30 @@ def test_an_unavailable_generator_is_explained_where_a_key_is_published_or_prepa
     )
     assert overview.generator_unavailable is not None
     assert needle in overview.generator_unavailable
+
+
+def test_a_malformed_published_record_is_a_mismatch_and_offers_a_new_key() -> None:
+    status = _dkim_status(CheckStatus.DIVERGENT, "v=DKIM1; k=rsa; p=%%%", "key is not valid base64")
+    overview = build_dkim_overview(DkimTarget("example.org", "mail", "default"), status)
+    assert overview.state is DkimState.MISMATCH
+    assert overview.regenerate_offered
+    assert overview.generator_unavailable is None
+
+
+def test_the_rotation_selector_is_mail_and_the_month() -> None:
+    overview = build_dkim_overview(
+        DkimTarget("example.org", "mail", "default"), None, now=datetime(2026, 12, 8, tzinfo=UTC)
+    )
+    assert overview.rotation_selector == "mail202612"
+    assert not overview.regenerate_offered
+
+
+def test_the_dkim_cell_and_the_verdict_never_pass_a_key_without_a_local_key_to_compare(staged_record: str) -> None:
+    bare = _dkim_status(CheckStatus.CORRECT, staged_record).dkim
+    compared = DnsCheckItem("DKIM", bare.name, CheckStatus.CORRECT, staged_record, staged_record)
+    assert (dkim_display(bare), dkim_display(compared)) == ("unknown", "correct")
+    assert dkim_display(None) == "unknown"
+    assert _verdict(_report()) == (None, "DKIM could not be compared with a key on this server")
 
 
 def test_provenance_is_proven_only_by_a_successful_generation_of_the_same_record_newest_first() -> None:

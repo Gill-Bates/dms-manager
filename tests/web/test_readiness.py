@@ -19,11 +19,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.adapters.incompatible import IncompatibleDmsAdapter
-from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.v17.adapter import LOG_ACCESS_REASON
 from app.auth.roles import Role
 from app.container import ServiceParts
-from app.services.actual_snapshot import ActualSnapshotStore
+from app.services.actual_snapshot import ActualSnapshotStore, ReadState, Snapshot
 from app.services.actual_state import ActualState
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations, DnsReport
 from app.services.dms_connection import observe_connection
@@ -31,7 +30,7 @@ from app.services.dms_views import NotSupportedError
 from app.services.dns_status import DnsStatusCache
 from app.services.onboarding_activation import ActivationState, ActivationStatus
 from app.services.ports import Actor
-from app.services.readiness import ConnectionState, ReadinessFacts, connection
+from app.services.readiness import PARTIAL_READ_REASON, ConnectionState, ReadinessFacts, connection
 from app.services.staging import DMS_NOT_CONNECTED, StagingError
 from app.web import readiness as web_readiness
 from app.web.support import attempt, read_view
@@ -275,12 +274,12 @@ class _RealAdapter:
         return None if self.lock is None else self.lock[0]
 
 
-def _snapshot(*, complete: bool | None) -> ActualSnapshotStore:
-    store = ActualSnapshotStore()
-    if complete is not None:
-        now = datetime.now(UTC)
-        store.refresh(SimulatedDmsAdapter(), ActualState(now, {}, False, complete))
-    return store
+def _snapshot(*, complete: bool | None, read_ok: bool = False) -> ActualSnapshotStore:
+    if complete is None:
+        return ActualSnapshotStore()
+    now = datetime.now(UTC)
+    reads = {("list-mailboxes", ""): ReadState(now, True)} if read_ok else {}
+    return ActualSnapshotStore(_snapshot=Snapshot(now, ActualState(now, {}, False, complete), {}, None, reads))
 
 
 @pytest.mark.parametrize(
@@ -300,6 +299,13 @@ def test_the_connection_signal_reads_the_cached_lock_and_snapshot_without_asking
     adapter = _RealAdapter(lock)
     assert observe_connection(adapter, _snapshot(complete=complete)).state is state
     assert adapter.reads == 1
+
+
+def test_an_incomplete_reading_with_some_good_reads_is_pending_not_disconnected() -> None:
+    signal = observe_connection(_RealAdapter(None), _snapshot(complete=False, read_ok=True))
+    assert signal.state is ConnectionState.PENDING
+    assert signal.reason == PARTIAL_READ_REASON
+    assert observe_connection(_RealAdapter(None), _snapshot(complete=False)).state is ConnectionState.NOT_CONNECTED
 
 
 def test_an_incompatible_adapter_is_a_missing_adapter_with_its_own_reason() -> None:
