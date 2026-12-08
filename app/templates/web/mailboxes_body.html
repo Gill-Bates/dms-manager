@@ -38,7 +38,7 @@
     </tr>
     {% endfor %}
     {% for address in created %}
-    <tr><th scope="row">{{ address|e }}</th><td>–</td><td>–</td><td>Creation {{ ui.status_badge("staged") }}</td><td></td></tr>
+    <tr><th scope="row">{{ address|e }}</th><td>–</td><td>–</td><td>{{ ui.status_badge("staged") }}</td><td></td></tr>
     {% endfor %}
   {% endcall %}
   {% endif %}

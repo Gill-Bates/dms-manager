@@ -394,11 +394,12 @@ def test_a_new_password_field_has_toggle_in_the_input_actions_and_a_closed_panel
     assert document.one("input").get("autocomplete") == "new-password"
     assert document.one("input").get("data-lpignore") == "true"
     assert document.one("button", **{"data-password-toggle": "pw"}).has("hidden")
-    assert "pw-input" in document.one("input").parent.classes
-    assert "pw-input" in document.one("button", **{"data-password-toggle": "pw"}).parent.classes
+    group = document.one("input").parent
+    assert "ui-input-group" in group.classes
+    assert document.one("button", **{"data-password-toggle": "pw"}).parent is group
     assert document.one("button", **{"data-password-generate": "pw"}).get("data-password-confirm") == "pw2"
     assert document.one("button", **{"data-password-copy": "pw"}).has("hidden")
-    assert document.one("div", **{"class": "pw-actions"}).has("hidden")
+    assert document.one("button", **{"data-password-generate": "pw"}).has("hidden")
     panel = document.one("details")
     assert not panel.has("open")
     assert document.one("input").get("aria-describedby") == "pw-requirements"

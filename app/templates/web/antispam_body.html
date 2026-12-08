@@ -70,9 +70,6 @@
 
   {% call ui.tab_panel("antispam-learning") %}
   {{ setting_area(ui, "learning", "Learning settings", areas.learning, access, connection.connected) }}
-  {% if rspamd_state != "inactive" %}
-    <p class="text-muted">Manual Bayes training is not available in DMS Manager.</p>
-  {% endif %}
   {% endcall %}
   {% if rspamd_state != "inactive" and connection.connected %}
   {% call ui.tab_panel("antispam-rules") %}

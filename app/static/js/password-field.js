@@ -171,7 +171,7 @@
 		}
 	}
 	function enhance() {
-		for (const element of doc.querySelectorAll(".pw-actions[hidden], [data-password-toggle][hidden]")) {
+		for (const element of doc.querySelectorAll("[data-password-toggle][hidden], [data-password-generate][hidden]")) {
 			element.hidden = false;
 		}
 		for (const field of doc.querySelectorAll('[data-password-field="new"]')) {

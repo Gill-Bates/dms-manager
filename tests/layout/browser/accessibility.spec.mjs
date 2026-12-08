@@ -17,22 +17,16 @@ test.afterEach(async ({ page }) => {
 });
 
 for (const theme of ["light", "dark"]) {
-	test(`no view has an axe WCAG A/AA violation in the ${theme} theme`, async ({ page }) => {
-		await page.goto("/ui/dashboard");
-		await setTheme(page, theme);
-		const findings = [];
-		let incomplete = 0;
-		// One audit over all views: the findings are collected and asserted once.
-		for (const [title, href] of VIEWS) {
+	// One test per view keeps each audit well inside the test budget; one audit over all views grows with the number of views.
+	for (const [title, href] of VIEWS) {
+		test(`${title} has no axe WCAG A/AA violation in the ${theme} theme`, async ({ page }) => {
+			await page.goto("/ui/dashboard");
+			await setTheme(page, theme);
 			await page.goto(href);
 			await expect(page.locator("main#main-content")).toBeVisible();
 			const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
-			incomplete += result.incomplete.length;
-			for (const violation of result.violations) {
-				findings.push(`${title}: ${violation.id} (${violation.impact}) ${violation.nodes.map((node) => node.target.join(" ")).slice(0, 3).join(" | ")}`);
-			}
-		}
-		test.info().annotations.push({ type: "axe incomplete", description: `${incomplete} checks need a manual look (gradients, overlaps, unknown backgrounds)` });
-		expect(findings).toEqual([]);
-	});
+			test.info().annotations.push({ type: "axe incomplete", description: `${result.incomplete.length} checks need a manual look (gradients, overlaps, unknown backgrounds)` });
+			expect(result.violations.map((violation) => `${violation.id} (${violation.impact}) ${violation.nodes.map((node) => node.target.join(" ")).slice(0, 3).join(" | ")}`)).toEqual([]);
+		});
+	}
 }
