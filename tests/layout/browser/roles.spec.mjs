@@ -5,7 +5,7 @@
 
 // Controls without a permission are not offered (Requirements 32.2, 23.7). The read-only demo user only reads.
 import { expect, test } from "./fixtures.mjs";
-import { signIn, unsafeHeaders } from "./support.mjs";
+import { OPTIONAL_TILES, signIn, unsafeHeaders } from "./support.mjs";
 // The spec changes server state (accounts, queue, sources, stored layout); each test starts from the server baseline.
 test.use({ pristine: true });
 
@@ -59,8 +59,8 @@ test("the Administrator is offered the Data tab", async ({ newContext }) => {
 	await expect(admin.getByRole("tab", { name: "Data" })).toBeVisible();
 	await context.close();
 });
-// The overview cards are always rendered; the three optional tiles of app/services/tiles.py are in the page but hidden.
-const DASHBOARD_TILES = ["spam-rate", "traffic-24h", "quota-usage"];
+// The overview cards are always rendered; the optional tiles of app/services/tiles.py are in the page but hidden.
+const DASHBOARD_TILES = OPTIONAL_TILES;
 const CARDS = ["system", "mail-flow", "open-issues", "mailboxes"];
 
 test("the read-only user has the dashboard but no write control on the Changes view", async ({ page }) => {

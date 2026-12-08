@@ -218,26 +218,24 @@
   border-radius: var(--radius-sm);
 }
 
+/* Time, badge and chevron share the first line and wrap when enlarged text leaves no room; the title gets its own line. */
 @media (width <= 48rem) {
   .log-summary {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "time badge chevron"
-      "text text text";
-    row-gap: var(--space-1);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
   }
 
-  .log-summary > .log-time {
-    grid-area: time;
-  }
-
+  .log-summary > .log-time,
   .log-summary > .log-badge {
-    grid-area: badge;
+    min-width: 0;
   }
 
   .log-summary > .log-title,
   .log-summary > .log-text {
-    grid-area: text;
+    order: 2;
+    flex: 1 0 100%;
   }
 
   .log-summary > .log-component,
@@ -246,7 +244,8 @@
   }
 
   .log-summary::after {
-    grid-area: chevron;
+    order: 1;
+    margin-inline-start: auto;
   }
 }
 

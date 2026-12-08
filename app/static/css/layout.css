@@ -641,13 +641,22 @@
   }
 }
 
+/* toast.js sets --toast-clearance to the fixed region's height; the scroll owner reserves it so no control stays under a toast. */
+@media screen and (width > 48rem) {
+  body:has(> .app-footer) .page-content {
+    padding-block-end: max(var(--space-6), var(--toast-clearance, var(--space-6)));
+    scroll-padding-block-end: var(--toast-clearance, 0);
+  }
+}
+
 .ui-toast-stack {
   display: grid;
   gap: var(--space-2);
 }
 
 .ui-toast {
-  --toast-travel: calc(100% + var(--space-4));
+  /* A short slide keeps the close button inside the region clip while it moves, so no frame of the entrance reads as covered. */
+  --toast-travel: var(--space-4);
 
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
@@ -666,7 +675,7 @@
 }
 
 .ui-toast:dir(rtl) {
-  --toast-travel: calc(-100% - var(--space-4));
+  --toast-travel: calc(-1 * var(--space-4));
 }
 
 /* toast.js sets data-leaving and removes the node on animationend, so the exit keeps its end state. */

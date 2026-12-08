@@ -159,7 +159,7 @@ test("an in-flow toast keeps existing keyboard focus in view without taking focu
 	const fixedFocus = new Element("button");
 	const fixedPage = load({ focused: fixedFocus });
 	fixedPage.window.dmsToast.error("Failed", "The action failed.");
-	assert.equal(fixedFocus.scrollOptions, undefined);
+	assert.equal(fixedFocus.scrollOptions?.block, "nearest");
 });
 
 test("each kind lands in its region with the tone class and a close button", () => {

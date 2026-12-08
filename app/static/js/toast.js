@@ -14,6 +14,15 @@
 	// Safety net for an exit animation that never reports its end; well above --motion-toast-out.
 	const EXIT_FALLBACK_MS = 600;
 
+	let live = 0;
+	// Reserves the fixed region's height at the end of the scrolling content, so a focused or triggering control can scroll out from under it (WCAG 2.4.11).
+	const updateClearance = (host) => {
+		const style = doc.documentElement?.style;
+		if (!style) return;
+		const height = live > 0 && root.getComputedStyle(host).position === "fixed" ? Math.ceil(host.getBoundingClientRect?.().height ?? 0) : 0;
+		if (height > 0) style.setProperty("--toast-clearance", `${height}px`);
+		else style.removeProperty("--toast-clearance");
+	};
 	const regionFor = (kind) => doc?.querySelector(kind === "error" ? "[data-toast-alert]" : "[data-toast-status]");
 
 	const show = (options) => {
@@ -64,6 +73,8 @@
 			if (toast.parentElement === null) return;
 			root.clearTimeout(exitTimer);
 			toast.remove();
+			live -= 1;
+			updateClearance(regionHost);
 		};
 		const remove = () => {
 			if (dismissed) return;
@@ -124,8 +135,11 @@
 			arm();
 		}
 		region.append(toast);
+		live += 1;
+		updateClearance(regionHost);
+		// The clearance is scroll padding, so "nearest" moves a control only when the fixed region would cover it.
 		const focused = doc.activeElement;
-		if (focused && focused !== doc.body && root.getComputedStyle(regionHost).position !== "fixed") {
+		if (focused && focused !== doc.body) {
 			focused.scrollIntoView({ block: "nearest" });
 		}
 		return toast;

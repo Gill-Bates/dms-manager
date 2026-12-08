@@ -8,7 +8,7 @@
 // Control names across all views are in forms.spec.mjs; the macro markup itself is in tests/layout/test_macros.py.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
-import { layoutIssues, overflowsHorizontally, resetTheme, setTheme, signIn } from "./support.mjs";
+import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, setTheme, signIn } from "./support.mjs";
 test.use({ viewport: { width: 1280, height: 900 } });
 const TITLE = "Create domain";
 const TABS = ["Domains", "DKIM", "SPF", "DMARC"];
@@ -139,6 +139,24 @@ const dkimTab = async (page) => {
 	await expect(panel.locator("#dkim-panel")).toHaveAttribute("data-dkim-state", "unknown");
 	return page.getByRole("tabpanel", { name: "DKIM", exact: true });
 };
+// A key prepared with the manager's own generator but not yet published; the hook stages it for example.net.
+test.describe("DKIM with a prepared key", () => {
+	test.beforeEach(async ({ request }) => {
+		expect((await request.post(`${CONTROL_URL}/external/dkim?mode=prepared&domain=example.net`)).ok()).toBe(true);
+	});
+	test.afterEach(async ({ request }) => {
+		await request.post(`${CONTROL_URL}/external/dkim?mode=none`);
+	});
+	test("the tab states the key as prepared, names its length, says the origin is unproven and offers the record to publish", async ({ page }) => {
+		const panel = await dkimTab(page);
+		await expect(panel.locator("[data-dkim-prepared]")).toHaveText("Key prepared, not yet published in DNS.");
+		await expect(panel.locator("[data-dkim-local-key]")).toContainText(/Prepared key: .*bits/);
+		await expect(panel.locator("[data-dkim-origin]")).toHaveAttribute("data-dkim-origin", "unproven");
+		await expect(panel.locator("[data-dkim-origin]")).toContainText("Origin not proven");
+		await expect(panel.getByText("does not sign mail")).toBeVisible();
+		await expect(panel.getByRole("button", { name: "Check again" })).toBeVisible();
+	});
+});
 test("the DKIM generator names its key strength before it is opened and states it with the selector rule once opened", async ({ page }) => {
 	const panel = await dkimTab(page);
 	const disclosure = panel.locator("details[data-dkim-generator-disclosure]");

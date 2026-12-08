@@ -3,6 +3,7 @@
 # tests/tools/test_run_browser_engines.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """tools/run-browser-engines.sh plans every engine run through the limiting wrapper."""
 
 from __future__ import annotations

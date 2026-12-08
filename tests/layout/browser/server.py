@@ -36,9 +36,10 @@ from app.db.sqlite.repositories import AuditEvent
 from app.prototype import Prototype, build_prototype
 from app.runtime.startup_phase import STARTUP
 from app.schemas.capabilities import Capability
+from app.services.diagnostics import DnsReport
 from app.services.dkim_keygen import generate_staged_key
 from app.services.dms_views import LOG_CATEGORIES
-from app.services.dns_status import DNS_CACHE, DNS_REFRESHER
+from app.services.dns_status import DNS_CACHE
 from app.services.drift import TRIGGER_VIEW
 from app.services.quota_demo import DemoQuotaUsage
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
@@ -170,6 +171,94 @@ class KibQuotaUsage:
         return QuotaUsageSnapshot(datetime.now(UTC), rows, available=True, reason=None)
 
 
+class ControlHooks:
+    """Hooks of the control port that change what the application observes, each undone by ``reset``."""
+
+    def __init__(self, prototype: Prototype) -> None:
+        self._services = prototype.services
+        self._connection: str | None = None
+        self._original_observe = container_module.observe_connection
+        self._dkim_dirs = tempfile.TemporaryDirectory(prefix="dms-e2e-dkim-")
+        self._original_dkim_dirs = (self._services.dkim_managed_dir, self._services.dkim_config_dir)
+        self._stored_domains: set[str] = set()
+        self._hidden_domains: set[str] = set()
+        # Services and the staging service look the name up at call time, so one patch covers every caller.
+        container_module.observe_connection = self._observe
+        self._hide_cleared_dns()
+
+    def _observe(self, adapter: object, snapshot: object, *, setup_offered: bool | None = None) -> DmsConnection:
+        if self._connection is None:
+            return self._original_observe(adapter, snapshot, setup_offered=setup_offered)  # type: ignore[arg-type]
+        return connection(ReadinessFacts(setup_offered=setup_offered, **CONNECTION_FACTS[self._connection]))  # type: ignore[arg-type]
+
+    def _hide_cleared_dns(self) -> None:
+        """The shared DNS cache has no clear; a reset hides every domain stored so far until it is stored again."""
+        store, get = DNS_CACHE.store, DNS_CACHE.get
+
+        def hooked_store(report: DnsReport, *, started_at: float | None = None) -> None:
+            self._stored_domains.add(report.domain)
+            self._hidden_domains.discard(report.domain)
+            store(report, started_at=started_at)
+
+        vars(DNS_CACHE)["store"] = hooked_store
+        vars(DNS_CACHE)["get"] = lambda domain: None if domain in self._hidden_domains else get(domain)
+
+    def reset(self) -> None:
+        self._connection = None
+        self._services.dashboard.use_quota_usage(DemoQuotaUsage())
+        self._set_pending("off", "off")
+        self._clear_dkim()
+        self._hidden_domains |= self._stored_domains
+
+    def answer(self, path: str, query: dict[str, str]) -> dict[str, object] | None:
+        """The answer of a hook request, or None when ``path`` and ``query`` name no hook."""
+        state = query.get("state")
+        if path == "/external/connection" and (state in CONNECTION_FACTS or state == "connected"):
+            self._connection = None if state == "connected" else state
+            return {"connection": state}
+        if path == "/external/dkim" and query.get("mode") in {"prepared", "none"}:
+            self._clear_dkim()
+            if query["mode"] == "prepared":
+                self._prepare_dkim(query["domain"], query.get("selector", "mail"))
+            return {"dkim": query["mode"]}
+        flags = {query.get("drift", "on"), query.get("chart", "on")}
+        if path == "/external/pending" and flags <= {"on", "off"}:
+            self._set_pending(query.get("drift"), query.get("chart"))
+            return {"pending": query}
+        return None
+
+    def _set_pending(self, drift: str | None, chart: str | None) -> None:
+        dashboard, timeseries = self._services.dashboard, self._services.timeseries
+
+        def pending_chart(actor: object, metric: str, range_: str = "24h") -> dict[str, object]:
+            answer = type(timeseries).query(timeseries, actor, metric, range_)  # type: ignore[arg-type]
+            empty = {"value": None, "gap": True, "mixed": False, "partial": None}
+            return {**answer, "pending": True, "points": [{**point, **empty} for point in answer["points"]]}  # type: ignore[attr-defined]
+
+        for flag, target, name, hook in (
+            (drift, dashboard, "first_drift_check_pending", lambda: True),
+            (drift, dashboard, "_drift_value", lambda: {"checked": False}),
+            (chart, timeseries, "query", pending_chart),
+        ):
+            if flag == "on":
+                vars(target)[name] = hook
+            elif flag == "off":
+                vars(target).pop(name, None)
+
+    def _clear_dkim(self) -> None:
+        self._services.dkim_managed_dir, self._services.dkim_config_dir = self._original_dkim_dirs
+        for entry in Path(self._dkim_dirs.name).iterdir():
+            shutil.rmtree(entry, ignore_errors=True)
+
+    def _prepare_dkim(self, domain: str, selector: str) -> None:
+        root = Path(self._dkim_dirs.name)
+        managed, config = root / "managed", root / "config"
+        managed.mkdir(mode=0o700, exist_ok=True)
+        config.mkdir(exist_ok=True)
+        generate_staged_key(managed, config, domain, selector, managed_domains=[domain])
+        self._services.dkim_managed_dir, self._services.dkim_config_dir = managed, config
+
+
 def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
     adapter = prototype.services.adapter
     assert isinstance(adapter, SimulatedDmsAdapter)
@@ -204,58 +293,7 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
 
     held = threading.Event()
     held.set()
-    hooked_connection: dict[str, str | None] = {"state": None}
-    original_observe = container_module.observe_connection
-    dashboard = prototype.services.dashboard
-    timeseries = prototype.services.timeseries
-    original_dkim_dirs = (prototype.services.dkim_managed_dir, prototype.services.dkim_config_dir)
-    dkim_dirs = tempfile.TemporaryDirectory(prefix="dms-e2e-dkim-")
-
-    def observe_hooked(adapter_: object, snapshot: object, *, setup_offered: bool | None = None) -> DmsConnection:
-        state = hooked_connection["state"]
-        if state is None:
-            return original_observe(adapter_, snapshot, setup_offered=setup_offered)  # type: ignore[arg-type]
-        return connection(ReadinessFacts(setup_offered=setup_offered, **CONNECTION_FACTS[state]))  # type: ignore[arg-type]
-
-    # Services and the staging service both look the name up at call time, so one patch covers every caller.
-    container_module.observe_connection = observe_hooked
-
-    def pending_chart(actor: object, metric: str, range_: str = "24h") -> dict[str, object]:
-        return {**type(timeseries).query(timeseries, actor, metric, range_), "pending": True}  # type: ignore[arg-type]
-
-    def set_pending(drift: str | None, chart: str | None) -> None:
-        for flag, key, hook in (
-            (drift, "first_drift_check_pending", lambda: True),
-            (chart, "query", pending_chart),
-        ):
-            if flag is None:
-                continue
-            target = dashboard if key == "first_drift_check_pending" else timeseries
-            if flag == "on":
-                vars(target)[key] = hook
-            else:
-                vars(target).pop(key, None)
-
-    def clear_dkim() -> None:
-        services = prototype.services
-        services.dkim_managed_dir, services.dkim_config_dir = original_dkim_dirs
-        for entry in Path(dkim_dirs.name).iterdir():
-            shutil.rmtree(entry, ignore_errors=True)
-
-    def prepare_dkim(domain: str, selector: str) -> None:
-        root = Path(dkim_dirs.name)
-        managed, config = root / "managed", root / "config"
-        managed.mkdir(mode=0o700, exist_ok=True)
-        config.mkdir(exist_ok=True)
-        generate_staged_key(managed, config, domain, selector, managed_domains=[domain])
-        prototype.services.dkim_managed_dir, prototype.services.dkim_config_dir = managed, config
-
-    def reset_dns() -> None:
-        # The shared cache has no public clear; the lookup memo is dropped with it so a recheck starts fresh.
-        with DNS_CACHE._lock:
-            DNS_CACHE._entries.clear()
-        with DNS_REFRESHER._lock:
-            DNS_REFRESHER._attempts.clear()
+    hooks = ControlHooks(prototype)
 
     def take_baseline() -> None:
         """Remember database and simulated adapter as they are now; the next reset returns to this state."""
@@ -275,14 +313,10 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
         adapter.state.__dict__.update(copy.deepcopy(baseline["state"]))  # type: ignore[arg-type]
         for capability, availability in baseline["capabilities"].items():  # type: ignore[attr-defined]
             adapter.set_capability(capability, availability)
-        prototype.services.dashboard.use_quota_usage(DemoQuotaUsage())
         prototype.services.views.forget_queue_reading()
         vars(adapter).pop("run_operation", None)
         prototype.services.drift.refresh_snapshot()
-        hooked_connection["state"] = None
-        set_pending("off", "off")
-        clear_dkim()
-        reset_dns()
+        hooks.reset()
 
     def set_queue(mode: str, query: dict[str, str]) -> None:
         if mode == "unsupported":
@@ -307,9 +341,17 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 elif path == "/external/services":
                     self._service_check()
                 else:
-                    self._control()
+                    self._hook_or_control()
             except (KeyError, ValueError) as error:
                 self._answer(HTTPStatus.BAD_REQUEST, {"error": f"malformed control request: {error!r}"})
+
+        def _hook_or_control(self) -> None:
+            url = urlparse(self.path)
+            hooked = hooks.answer(url.path, {name: values[-1] for name, values in parse_qs(url.query).items()})
+            if hooked is None:
+                self._control()
+            else:
+                self._answer(HTTPStatus.OK, hooked)
 
         def _service_check(self) -> None:
             checked = parse_qs(urlparse(self.path).query).get("checked", [""])[-1]
@@ -368,22 +410,6 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 adapter.state.mailboxes[query["address"]]["quota_bytes"] = int(query["bytes"])
                 prototype.services.drift.check(TRIGGER_VIEW)
                 self._answer(HTTPStatus.OK, {"changed": query["address"]})
-            elif url.path == "/external/connection" and (
-                query.get("state") in CONNECTION_FACTS or query.get("state") == "connected"
-            ):
-                hooked_connection["state"] = None if query["state"] == "connected" else query["state"]
-                self._answer(HTTPStatus.OK, {"connection": query["state"]})
-            elif url.path == "/external/dkim" and query.get("mode") in {"prepared", "none"}:
-                clear_dkim()
-                if query["mode"] == "prepared":
-                    prepare_dkim(query["domain"], query.get("selector", "mail"))
-                self._answer(HTTPStatus.OK, {"dkim": query["mode"]})
-            elif url.path == "/external/pending" and {query.get("drift", "on"), query.get("chart", "on")} <= {
-                "on",
-                "off",
-            }:
-                set_pending(query.get("drift"), query.get("chart"))
-                self._answer(HTTPStatus.OK, {"pending": query})
             elif url.path == "/external/queue":
                 mode = query.get("mode", "")
                 set_queue(mode, query)

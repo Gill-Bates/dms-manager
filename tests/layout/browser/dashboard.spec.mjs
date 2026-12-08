@@ -478,6 +478,32 @@ test.describe("chart tile", () => {
 		await expect(chart.locator("[data-chart-summary]")).toContainText("No valid measurements");
 	});
 });
+// The first drift check and the first chart interval are not finished: the tiles say Analyzing, never a zero or a gap.
+test.describe("first reading pending", () => {
+	test.beforeEach(async ({ page, request }) => {
+		await setSources(request, "normal");
+		await showOptional(page, ["traffic-24h"]);
+	});
+	test.afterEach(async ({ page, request }) => {
+		await request.post(`${CONTROL_URL}/external/pending?drift=off&chart=off`);
+		await resetLayout(page);
+	});
+	test("the drift tile fragment shows Analyzing until the first check completed", async ({ page, request }) => {
+		expect((await request.post(`${CONTROL_URL}/external/pending?drift=on`)).ok()).toBe(true);
+		// The drift tile is not an optional detail tile; the overview reads it and its fragment carries the state.
+		const tile = await page.request.get("/ui/dashboard/tiles/drift");
+		expect(tile.ok()).toBe(true);
+		const html = await tile.text();
+		expect(html).toContain("data-pending-refresh");
+		expect(html).toContain("Analyzing");
+		expect(html).not.toContain("data-drift-empty");
+	});
+	test("a chart whose first interval is pending says so in its summary", async ({ page, request }) => {
+		expect((await request.post(`${CONTROL_URL}/external/pending?chart=on`)).ok()).toBe(true);
+		await page.goto("/ui/dashboard");
+		await expect(page.locator("#tile-traffic-24h [data-chart-summary]")).toContainText("Analyzing: the first measurement interval is being read.");
+	});
+});
 test.describe("Anti-Spam statistics chart", () => {
 	const FRAME = '[data-chart-tile="antispam-statistics"] .tile-chart-frame';
 	const READY = '[data-chart-tile="antispam-statistics"][data-chart-ready]';

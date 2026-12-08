@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#
+# tools/run-browser-engines.sh
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 # Runs the Playwright suite once per browser engine, several engines at the same time, every run
 # through tools/run-limited.sh. The wrapper's slot count caps the concurrency.
 
