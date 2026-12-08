@@ -15,6 +15,7 @@ import copy
 import itertools
 import json
 import os
+import shutil
 import tempfile
 import threading
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,7 @@ from urllib.parse import parse_qs, urlparse
 
 import uvicorn
 
+import app.container as container_module
 from app.adapters.base import Availability, OperationCall, OperationResult
 from app.adapters.contract import OperationStatus
 from app.adapters.simulated import SimulatedDmsAdapter
@@ -34,10 +36,13 @@ from app.db.sqlite.repositories import AuditEvent
 from app.prototype import Prototype, build_prototype
 from app.runtime.startup_phase import STARTUP
 from app.schemas.capabilities import Capability
+from app.services.dkim_keygen import generate_staged_key
 from app.services.dms_views import LOG_CATEGORIES
+from app.services.dns_status import DNS_CACHE, DNS_REFRESHER
 from app.services.drift import TRIGGER_VIEW
 from app.services.quota_demo import DemoQuotaUsage
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
+from app.services.readiness import DmsConnection, ReadinessFacts, connection
 
 LOOPBACK = "127.0.0.1"
 PARTIAL_SOURCES = (
@@ -55,6 +60,7 @@ SOURCE_MODES = {
     "rspamd-failed",
     "stale",
     "profile-gaps",
+    "many-affected",
 }
 STALE_AFTER = timedelta(minutes=10)
 # Services that differ from "every check succeeded" per mode; profile-gaps leaves only core and Rspamd checked.
@@ -63,15 +69,31 @@ SERVICE_OVERRIDES = {
     "core-failed": {"submission": "inactive"},
     "rspamd-failed": {"rspamd": "inactive"},
     "profile-gaps": dict.fromkeys(set(SERVICE_NAMES) - {"smtp", "submission", "imap", "rspamd"}, "unknown"),
+    "many-affected": dict.fromkeys(set(SERVICE_NAMES) - {"smtp", "submission", "imap", "rspamd"}, "inactive"),
 }
+# Facts that make the real derivation answer each hooked connection state; "connected" is the unhooked default.
+CONNECTION_FACTS = {
+    "not-connected": {"dms_reachable": False, "version_confirmed": True},
+    "version-unconfirmed": {"version_confirmed": False, "version_lock": "unconfirmed"},
+    "checking": {"version_confirmed": False, "version_lock": "checking"},
+    "no-adapter": {"adapter_selected": False},
+}
+LOG_STYLES = {"events", "ipv6", "long-title"}
+LONG_TITLE_USER = "a-very-long-mailbox-local-part-" + "x" * 48
 
 
-def event_log_line(number: int) -> str:
-    """One Dovecot line per index: a successful login, a failed authentication or a probe, each with a unique user."""
+def event_log_line(number: int, variant: str = "events") -> str:
+    """One Dovecot line per index: a successful login, a failed authentication or a probe, each with a unique user.
+    ``ipv6`` replaces the client address by an IPv6 one, ``long-title`` the user by a very long address.
+    """
     stamp = (datetime(2026, 12, 2, 18, 0, 0, tzinfo=UTC) + timedelta(seconds=number)).isoformat(timespec="microseconds")
     head = f"{stamp} 9ca7caa6420a dovecot: imap-login:"
     user = f"user{number}@example.org"
     address = f"192.0.2.{number % 250}"
+    if variant == "ipv6":
+        address = f"2001:db8::{number % 250 + 1:x}"
+    elif variant == "long-title":
+        user = f"{LONG_TITLE_USER}{number}@example.org"
     if number % 3 == 0:
         return f"{head} Login: user=<{user}>, method=PLAIN, rip={address}"
     if number % 3 == 1:
@@ -82,9 +104,9 @@ def event_log_line(number: int) -> str:
 
 
 def log_lines(category: str, count: int, style: str | None) -> list[str]:
-    """Plain numbered lines, or Dovecot events when `style` is "events"."""
-    if style == "events":
-        return [event_log_line(number) for number in range(count)]
+    """Plain numbered lines, or Dovecot events for the styles of ``LOG_STYLES``."""
+    if style in LOG_STYLES:
+        return [event_log_line(number, style) for number in range(count)]
     return [f"{category} line {number} from 192.0.2.{number % 250}" for number in range(count)]
 
 
@@ -133,6 +155,21 @@ class HeldQuotaUsage:
         return QuotaUsageSnapshot(demo.observed_at, rows, available=True, reason=None, pending=True)
 
 
+class KibQuotaUsage:
+    """Quota rows that stay below one MiB, so the usage is shown in KiB."""
+
+    _ROWS = (
+        ("anna@example.org", 900 * 1024, 1024 * 1024, "ok"),
+        ("bernd@example.org", 512 * 1024, 1024 * 1024, "ok"),
+        ("carla@example.net", 64 * 1024, 512 * 1024, "ok"),
+        ("erika@example.net", 8 * 1024, None, "unlimited"),
+    )
+
+    def read(self) -> QuotaUsageSnapshot:
+        rows = tuple(MailboxQuotaUsage(address, used, limit, state) for address, used, limit, state in self._ROWS)
+        return QuotaUsageSnapshot(datetime.now(UTC), rows, available=True, reason=None)
+
+
 def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
     adapter = prototype.services.adapter
     assert isinstance(adapter, SimulatedDmsAdapter)
@@ -167,6 +204,58 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
 
     held = threading.Event()
     held.set()
+    hooked_connection: dict[str, str | None] = {"state": None}
+    original_observe = container_module.observe_connection
+    dashboard = prototype.services.dashboard
+    timeseries = prototype.services.timeseries
+    original_dkim_dirs = (prototype.services.dkim_managed_dir, prototype.services.dkim_config_dir)
+    dkim_dirs = tempfile.TemporaryDirectory(prefix="dms-e2e-dkim-")
+
+    def observe_hooked(adapter_: object, snapshot: object, *, setup_offered: bool | None = None) -> DmsConnection:
+        state = hooked_connection["state"]
+        if state is None:
+            return original_observe(adapter_, snapshot, setup_offered=setup_offered)  # type: ignore[arg-type]
+        return connection(ReadinessFacts(setup_offered=setup_offered, **CONNECTION_FACTS[state]))  # type: ignore[arg-type]
+
+    # Services and the staging service both look the name up at call time, so one patch covers every caller.
+    container_module.observe_connection = observe_hooked
+
+    def pending_chart(actor: object, metric: str, range_: str = "24h") -> dict[str, object]:
+        return {**type(timeseries).query(timeseries, actor, metric, range_), "pending": True}  # type: ignore[arg-type]
+
+    def set_pending(drift: str | None, chart: str | None) -> None:
+        for flag, key, hook in (
+            (drift, "first_drift_check_pending", lambda: True),
+            (chart, "query", pending_chart),
+        ):
+            if flag is None:
+                continue
+            target = dashboard if key == "first_drift_check_pending" else timeseries
+            if flag == "on":
+                vars(target)[key] = hook
+            else:
+                vars(target).pop(key, None)
+
+    def clear_dkim() -> None:
+        services = prototype.services
+        services.dkim_managed_dir, services.dkim_config_dir = original_dkim_dirs
+        for entry in Path(dkim_dirs.name).iterdir():
+            shutil.rmtree(entry, ignore_errors=True)
+
+    def prepare_dkim(domain: str, selector: str) -> None:
+        root = Path(dkim_dirs.name)
+        managed, config = root / "managed", root / "config"
+        managed.mkdir(mode=0o700, exist_ok=True)
+        config.mkdir(exist_ok=True)
+        generate_staged_key(managed, config, domain, selector, managed_domains=[domain])
+        prototype.services.dkim_managed_dir, prototype.services.dkim_config_dir = managed, config
+
+    def reset_dns() -> None:
+        # The shared cache has no public clear; the lookup memo is dropped with it so a recheck starts fresh.
+        with DNS_CACHE._lock:
+            DNS_CACHE._entries.clear()
+        with DNS_REFRESHER._lock:
+            DNS_REFRESHER._attempts.clear()
 
     def take_baseline() -> None:
         """Remember database and simulated adapter as they are now; the next reset returns to this state."""
@@ -190,6 +279,10 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
         prototype.services.views.forget_queue_reading()
         vars(adapter).pop("run_operation", None)
         prototype.services.drift.refresh_snapshot()
+        hooked_connection["state"] = None
+        set_pending("off", "off")
+        clear_dkim()
+        reset_dns()
 
     def set_queue(mode: str, query: dict[str, str]) -> None:
         if mode == "unsupported":
@@ -229,7 +322,7 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
 
         def _quota_read(self) -> None:
             mode = parse_qs(urlparse(self.path).query).get("mode", [""])[-1]
-            if mode not in {"pending", "ready"}:
+            if mode not in {"pending", "ready", "kib"}:
                 self._answer(HTTPStatus.NOT_FOUND, {"error": "unknown control request"})
                 return
             if mode == "pending":
@@ -237,6 +330,8 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 prototype.services.dashboard.use_quota_usage(HeldQuotaUsage(held))
             else:
                 held.set()
+                if mode == "kib":
+                    prototype.services.dashboard.use_quota_usage(KibQuotaUsage())
             self._answer(HTTPStatus.OK, {"quota_read": mode})
 
         def _seed_logs(self, query: dict[str, str]) -> None:
@@ -273,6 +368,22 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 adapter.state.mailboxes[query["address"]]["quota_bytes"] = int(query["bytes"])
                 prototype.services.drift.check(TRIGGER_VIEW)
                 self._answer(HTTPStatus.OK, {"changed": query["address"]})
+            elif url.path == "/external/connection" and (
+                query.get("state") in CONNECTION_FACTS or query.get("state") == "connected"
+            ):
+                hooked_connection["state"] = None if query["state"] == "connected" else query["state"]
+                self._answer(HTTPStatus.OK, {"connection": query["state"]})
+            elif url.path == "/external/dkim" and query.get("mode") in {"prepared", "none"}:
+                clear_dkim()
+                if query["mode"] == "prepared":
+                    prepare_dkim(query["domain"], query.get("selector", "mail"))
+                self._answer(HTTPStatus.OK, {"dkim": query["mode"]})
+            elif url.path == "/external/pending" and {query.get("drift", "on"), query.get("chart", "on")} <= {
+                "on",
+                "off",
+            }:
+                set_pending(query.get("drift"), query.get("chart"))
+                self._answer(HTTPStatus.OK, {"pending": query})
             elif url.path == "/external/queue":
                 mode = query.get("mode", "")
                 set_queue(mode, query)

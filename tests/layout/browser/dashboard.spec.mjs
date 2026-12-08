@@ -16,8 +16,6 @@ test.use({ pristine: true });
 test.use({ viewport: { width: 1280, height: 900 } });
 const CARDS = ["system", "mail-flow", "open-issues", "mailboxes"];
 const OPTIONAL = OPTIONAL_TILES;
-// The Services widget is optional and hidden by default; support.mjs lists only the three tiles that the cases below show.
-const ARRANGEABLE_OPTIONAL = [...OPTIONAL_TILES, "dms-status"];
 const QUOTA_KEY = "mailbox.anna@example.org.quota";
 const QUOTA_BYTES = 4096;
 const CHART = "#chart-traffic-24h";
@@ -655,11 +653,11 @@ test.describe("Edit dashboard", () => {
 		await expect(page.locator("#dashboard-overview [data-dashboard-drag-handle], #dashboard-overview .ui-resizable-se")).toHaveCount(0);
 		await expect(page.locator("[data-tile-slot]:visible")).toHaveCount(0);
 		await page.locator("[data-dashboard-widgets]").click();
-		await expect(page.locator("[data-arrange-row]")).toHaveCount(CARDS.length + ARRANGEABLE_OPTIONAL.length);
+		await expect(page.locator("[data-arrange-row]")).toHaveCount(CARDS.length + OPTIONAL.length);
 		for (const id of CARDS) {
 			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("data-visible", "true");
 		}
-		for (const id of ARRANGEABLE_OPTIONAL) {
+		for (const id of OPTIONAL) {
 			await expect(page.locator(`#visible-${id}`)).toHaveAttribute("data-visible", "false");
 		}
 		await expect(page.locator("#dashboard-overview")).toBeVisible();
@@ -956,7 +954,7 @@ test.describe("Edit dashboard", () => {
 		await resetLayout(page);
 		await openWidgets(page);
 		const rows = page.locator("#arrange-form [data-arrange-row]");
-		await expect(rows).toHaveCount(CARDS.length + ARRANGEABLE_OPTIONAL.length);
+		await expect(rows).toHaveCount(CARDS.length + OPTIONAL.length);
 		for (const row of await rows.all()) {
 			await expect(row.locator("button")).toHaveCount(1);
 			await expect(row.locator("button")).toHaveAccessibleName(/^(Add|Remove) widget: \S/);

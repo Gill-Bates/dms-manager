@@ -247,7 +247,7 @@ export async function chartPointsReady(page, chart, expectedPoints, options) {
 	await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
 }
 /** Optional dashboard tiles are hidden by default; the stored layout decides which of them the page renders. */
-export const OPTIONAL_TILES = ["spam-rate", "traffic-24h", "quota-usage"];
+export const OPTIONAL_TILES = ["spam-rate", "traffic-24h", "quota-usage", "dms-status"];
 export const DASHBOARD_LAYOUT_VERSION = 2;
 /** Shows exactly the given optional tiles through the layout API, the way a saved "Edit dashboard" session would. */
 export async function showOptionalTiles(page, ids = OPTIONAL_TILES) {
