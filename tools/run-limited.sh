@@ -18,7 +18,7 @@ LOAD_WAIT_SECONDS="${DMS_MANAGER_TEST_LOAD_WAIT:-60}"
 CGROUP_MODE="${DMS_MANAGER_TEST_CGROUP:-auto}"
 # Long enough for a trapped 'docker compose down' to finish before SIGKILL.
 STOP_GRACE_SECONDS=60
-SLOTS=1 CPUS=1 BUSY=false
+SLOTS=1 CPUS=1 WORKERS=1 BUSY=false
 CGROUP_OK=false
 CGROUP_UNIT=""
 CGROUP_SYSTEMCTL=()
@@ -44,7 +44,8 @@ Environment:
   DMS_MANAGER_TEST_CGROUP     auto (default) or off
   DMS_MANAGER_TEST_LOCK_DIR   lock directory (default ${TMPDIR:-/tmp}/dms-manager-test-slots-$UID)
   Budget overrides are listed in tools/test-budget.mjs.
-The command receives DMS_MANAGER_RUN_LIMITED=1 and DMS_MANAGER_TEST_RUN_CORES.
+The command receives DMS_MANAGER_RUN_LIMITED=1, DMS_MANAGER_TEST_RUN_CORES and DMS_MANAGER_TEST_WORKERS
+(the Playwright worker count from CPU, load and RAM at start).
 
 Exit codes: the command's own; 124 = no slot in time; 125 = setup error; 130/143 = SIGINT/SIGTERM.
 
@@ -80,7 +81,7 @@ function main() {
     prepare_lock_dir || exit 125
     acquire_slot
     wait_for_calm_machine
-    export DMS_MANAGER_RUN_LIMITED=1 DMS_MANAGER_TEST_RUN_CORES="$CPUS"
+    export DMS_MANAGER_RUN_LIMITED=1 DMS_MANAGER_TEST_RUN_CORES="$CPUS" DMS_MANAGER_TEST_WORKERS="$WORKERS"
     build_prefix
     run_command "$@"
 }
@@ -124,6 +125,7 @@ function load_budget() {
         busy) BUSY="$value" ;;
         slots) [[ "$value" =~ ^[0-9]+$ ]] && SLOTS="$value" ;;
         runCores) [[ "$value" =~ ^[0-9]+$ ]] && CPUS="$value" ;;
+        playwrightWorkers) [[ "$value" =~ ^[0-9]+$ ]] && WORKERS="$value" ;;
         esac
     done <<<"$output"
 }
