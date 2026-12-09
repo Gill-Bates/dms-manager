@@ -420,12 +420,12 @@ const overflowOf = (page) => page.evaluate(() => ({
 	page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
 	wide: [...document.querySelectorAll("[data-logs-view] *")].filter((node) => node.getBoundingClientRect().right > document.documentElement.clientWidth + 1).length,
 }));
-test("a collapsed row is one line of 28 to 44 px with the client address shown once", async ({ page, request }) => {
+test("a collapsed row is one line of 30 to 44 px with the client address shown once", async ({ page, request }) => {
 	await openLive(page, request, "imap", 6);
 	for (const number of [3, 4, 5]) {
 		const summary = summaryOf(page, number);
 		const box = await summaryBox(summary);
-		expect(box.height).toBeGreaterThanOrEqual(28);
+		expect(box.height).toBeGreaterThanOrEqual(30);
 		expect(box.height).toBeLessThanOrEqual(44);
 		await expect(summary.locator(".log-client")).toHaveText(`192.0.2.${number}`);
 		expect((await summary.innerText()).split(`192.0.2.${number}`)).toHaveLength(2);

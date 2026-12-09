@@ -3,9 +3,8 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// Mail queue monitoring: the /ui/queue page and the dashboard tile show counts and their meaning, and keep 0,
-// Unknown, Unsupported and an outdated reading apart; the page shows no measurement time, only the tile does. The simulated adapter is driven
-// through the test server's /external/queue control request; the page offers no way to change the queue.
+// Mail queue (/ui/queue and the dashboard tile): 0, Unknown, Unsupported and an outdated reading stay apart; only the tile shows a
+// measurement time. The simulated adapter is driven through /external/queue; the page offers no way to change the queue.
 import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, overflowsHorizontally, overviewValue, setTheme } from "./support.mjs";
 // The spec changes server state (accounts, queue, sources, stored layout); each test starts from the server baseline.
@@ -66,7 +65,7 @@ test("0, Unknown, Unsupported and an outdated reading are four different present
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "unknown");
 	await expect(total).toHaveText(NA);
 	await expect(total).toHaveAttribute("aria-describedby", "queue-state-badge");
-	await expect(badge).toContainText("Unknown");
+	await expect(badge.locator(".ui-status")).toHaveText("Unknown");
 	await expect(badge.locator("[data-queue-reason]")).not.toBeEmpty();
 
 	await setQueue(request, "mode=unsupported");
@@ -93,7 +92,7 @@ test("an unreadable queue after a good reading shows no count", async ({ page, r
 	await page.reload();
 	await expect(pageState(page)).toHaveAttribute("data-queue-state", "unknown");
 	await expect(figure(page, "deferred").locator("[data-queue-value]")).toHaveText(NA);
-	await expect(page.locator(`${PAGE} [data-queue-badge]`)).toContainText("Unknown");
+	await expect(page.locator(`${PAGE} [data-queue-badge] .ui-status`)).toHaveText("Unknown");
 });
 
 test("the page offers no way to change the queue", async ({ page, request }) => {

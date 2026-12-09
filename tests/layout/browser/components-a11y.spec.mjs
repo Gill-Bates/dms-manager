@@ -268,7 +268,7 @@ test("the DMARC tab fills its domain, names the state and offers the suggestion 
 	await expect(panel.locator("dl.key-value dd").first()).toHaveText(`_dmarc.${chosen}`);
 	// The reset clears the DNS cache, so a fresh page never shows the result of an earlier recheck.
 	await expect(panel.locator("#dmarc-panel")).toHaveAttribute("data-dmarc-state", "unknown");
-	await expect(panel.locator("[data-dmarc-result]")).toContainText("Unknown");
+	await expect(panel.locator("[data-dmarc-result] .ui-status")).toHaveText("Unknown");
 	const disclosure = panel.locator("details[data-dmarc-suggestion-disclosure]");
 	await expect(disclosure.locator("summary")).toHaveText(DMARC_SUMMARY.unknown);
 	await expect(panel.locator("#dmarc-record-value")).toBeHidden();

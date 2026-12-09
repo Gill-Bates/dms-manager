@@ -174,6 +174,35 @@ test("antispam switches submit staged values by keyboard and mobile touch", asyn
 	}
 });
 
+// DMS-SIZE-002: a 24 px switch sits in a row of at least 44 px under a coarse pointer, and a tap in the row outside the switch toggles it.
+// Firefox cannot emulate pointer: coarse, so there only the row height and a click in the row are proven (engine gap).
+test("the Anti-Spam switch is 24 px high inside a hit area of at least 44 px under touch", async ({ page, browserName, newContext }) => {
+	await page.request.post(`${CONTROL_URL}/external/sources?mode=healthy`);
+	const touch = browserName !== "firefox";
+	const context = await newContext({ viewport: { width: 375, height: 812 }, ...(touch ? { hasTouch: true } : {}) });
+	const mobilePage = await context.newPage();
+	await visit(mobilePage, "/ui/antispam");
+	await mobilePage.getByRole("tab", { name: "Filtering" }).click();
+	const form = mobilePage.getByRole("form", { name: "Filtering settings", exact: true });
+	const toggle = form.getByRole("switch", { name: "Enable Greylisting" });
+	const row = toggle.locator("xpath=ancestor::label[1]");
+	await expect(toggle).toBeVisible();
+	expect(await mobilePage.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
+	const sizes = await toggle.evaluate((node) => {
+		const control = node.getBoundingClientRect();
+		const label = node.closest("label").getBoundingClientRect();
+		return { visible: control.height, row: label.height, offset: control.top - label.top };
+	});
+	expect(sizes.visible).toBeCloseTo(24, 1);
+	expect(sizes.row).toBeGreaterThanOrEqual(44);
+	// The point lies inside the row but outside the 24 px switch itself.
+	const before = await toggle.isChecked();
+	const position = { x: 20, y: 2 };
+	expect(sizes.offset).toBeGreaterThan(position.y);
+	if (touch) await row.tap({ position });
+	else await row.click({ position });
+	await expect(toggle).toBeChecked({ checked: !before });
+});
 // DMS-AREA-001: the tiles of an option area form a two-column grid above the shell breakpoint and one column below it, with one Stage changes button at the end.
 const boxOf = (locator) => locator.evaluate((el) => {
 	const { left, right, top, width } = el.getBoundingClientRect();
@@ -483,8 +512,10 @@ test("a stream that ends is shown, cannot be mistaken for live data and the cart
 test("the Changes view starts no timer and has no timed or load-triggered fragment", async ({ page }) => {
 	await page.addInitScript(() => {
 		window.__timers = [];
-		const original = window.setInterval;
-		window.setInterval = (...args) => (window.__timers.push(String(args[1])), original(...args));
+		for (const name of ["setInterval", "setTimeout"]) {
+			const original = window[name];
+			window[name] = (...args) => (window.__timers.push({ name, delay: Number(args[1] ?? 0) }), original(...args));
+		}
 	});
 	await visit(page, "/ui/aliases");
 	await stageAliases(page, ["timer@example.org"]);
@@ -495,7 +526,10 @@ test("the Changes view starts no timer and has no timed or load-triggered fragme
 	const triggers = await page.locator("[hx-trigger]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("hx-trigger") ?? ""));
 	expect(triggers.length).toBeGreaterThan(0);
 	expect(triggers.filter((trigger) => /\bevery\b|\bload\b|\bintersect\b/.test(trigger))).toEqual([]);
-	expect(await page.evaluate(() => window.__timers)).toEqual([]);
+	const timers = await page.evaluate(() => window.__timers);
+	expect(timers.filter(({ name }) => name === "setInterval")).toEqual([]);
+	// One-shot delays of the shell only: htmx settle (0, 20), the live coalescing window (300), toast dismissal (6000), the stream heartbeat (45000).
+	expect(timers.filter(({ delay }) => ![0, 20, 300, 6000, 45_000].includes(delay))).toEqual([]);
 });
 test("removing a domain asks for its name and stages it with its mailboxes and aliases", async ({ page }) => {
 	test.setTimeout(SCENARIO_TIMEOUT_MS);

@@ -19,6 +19,21 @@ const OPPOSITE = { light: "dark", dark: "light" };
 test.afterEach(async ({ page }) => {
 	await resetTheme(page);
 });
+// DMS-RESP-004: a Logs title cut by an ellipsis is accepted exactly when the opened row shows the full title.
+async function cutLogTitlesAreReachable(page) {
+	const rows = page.locator(".log-row:has(.log-facts)");
+	const cut = await rows.evaluateAll((nodes) => nodes.flatMap((node, index) => {
+		const title = node.querySelector(".log-summary .log-title");
+		return title && title.scrollWidth > title.clientWidth + 1 ? [index] : [];
+	}));
+	for (const index of cut) {
+		const row = rows.nth(index);
+		const full = (await row.locator(".log-summary .log-title").textContent()).trim();
+		await row.locator("summary").click();
+		await expect(row.locator(".log-facts dt:text-is('Event') + dd")).toHaveText(full);
+		await row.locator("summary").click();
+	}
+}
 function matrixCase(width, theme, os) {
 	// An explicit choice runs under the opposite OS preference, so it proves that the choice and not the system decides.
 	const scheme = os ?? OPPOSITE[theme];
@@ -39,8 +54,10 @@ function matrixCase(width, theme, os) {
 				await expect(page.locator("main#main-content")).toBeVisible();
 				await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 				await expect.poll(async () => (await page.evaluate(themeSnapshot)).scheme, { message: `${title}: resolved scheme` }).toBe(resolved);
+				const logs = title === "Logs";
+				if (logs) await cutLogTitlesAreReachable(page);
 				const { lines } = await layoutIssues(page, { label: `${title} at ${width} px, ${theme}${os ? `/${os}` : ""}` });
-				findings.push(...lines);
+				findings.push(...(logs ? lines.filter((line) => !/: truncated-text \S*\.log-title /.test(line)) : lines));
 			});
 		}
 		expect(findings, findings.join("\n")).toEqual([]);
