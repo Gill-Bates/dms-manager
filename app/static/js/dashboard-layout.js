@@ -392,7 +392,8 @@
 		if (!grid) {
 			return;
 		}
-		stacked = gridElement.clientWidth < minPointerGridWidth;
+		// The pulled-out grid is two margins wider than its column; the stacked grid is not pulled out.
+		stacked = gridElement.clientWidth - (stacked ? 0 : 2 * gridMargin) < minPointerGridWidth;
 		gridElement.classList.toggle("dashboard-grid-stacked", stacked);
 		const pointerEditing = editing && !stacked;
 		grid.enableMove(pointerEditing);

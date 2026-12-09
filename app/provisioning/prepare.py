@@ -226,7 +226,8 @@ def grant_log_access(directory: Path, *, uid: int | None = None, gid: int | None
 
 def _grant_acl(handle: int, directory: Path, info: os.stat_result, uid: int) -> LogAccess:
     mode = stat.S_IMODE(info.st_mode)
-    changed = _set_read_acl(handle, _ACL_DEFAULT, mode, uid, _PERM_READ | _PERM_EXECUTE)
+    # The default entry is read only: it is copied to files, and the directory holds no subdirectories to search.
+    changed = _set_read_acl(handle, _ACL_DEFAULT, mode, uid, _PERM_READ)
     changed |= _set_read_acl(handle, _ACL_ACCESS, mode, uid, _PERM_READ | _PERM_EXECUTE)
     skipped = _grant_files(handle, uid)
     detail = f"uid {uid} has read access to {directory} by ACL" + (" (already set)" if not changed else "")

@@ -353,7 +353,8 @@ def test_the_manager_gets_read_access_by_acl_on_the_directory_its_default_and_ex
     mail_log.chmod(0o640)
     result = grant_log_access(log_directory, uid=MANAGER_UID)
     assert result.state == LOG_ACCESS_ACL
-    assert user_perm(log_directory) == user_perm(log_directory, ACL_DEFAULT) == READ_SEARCH
+    assert user_perm(log_directory) == READ_SEARCH
+    assert user_perm(log_directory, ACL_DEFAULT) == READ_ONLY
     assert user_perm(mail_log) == READ_ONLY
     # Owner, mode bits for others and content of the DMS file stay as they were.
     assert stat.S_IMODE(mail_log.stat().st_mode) & 0o007 == 0
