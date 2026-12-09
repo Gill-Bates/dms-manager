@@ -17,7 +17,6 @@ from typing import Any
 from pydantic import Field
 
 from app.adapters.contract import OPERATION_WRITE_START_SETTINGS
-from app.apply.deployment_export import DeploymentExport
 from app.apply.model import (
     ApplyOutcome,
     Conflict,
@@ -89,7 +88,6 @@ class PublicApplyOutcome(ModelBase):
     reconciliation_offer: bool = False
     message: str = ""
     run_id: int | None = None
-    deployment_export: DeploymentExport | None = None
     affected_keys: list[str] = Field(default_factory=list)
     operator_steps: list[OperatorStep] = Field(default_factory=list)
 

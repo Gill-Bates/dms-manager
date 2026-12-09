@@ -498,21 +498,6 @@ class ApplyRunRepository(Repository):
         return {**dict(row), "plan": json.loads(row["plan"])}
 
 
-class DeploymentExportRepository(Repository):
-    def save(
-        self, change_set_id: int, *, reference: str, base_revision: int | None, wait_until: datetime, manifest: Any
-    ) -> None:
-        self._db.execute(
-            "INSERT INTO deployment_exports (change_set_id, created_at, reference, base_revision, wait_until, manifest)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (change_set_id, self._now(), reference, base_revision, _iso(wait_until), json.dumps(manifest)),
-        )
-
-    def get(self, change_set_id: int) -> Record | None:
-        row = self._db.query_one("SELECT * FROM deployment_exports WHERE change_set_id = ?", (change_set_id,))
-        return None if row is None else {**dict(row), "manifest": json.loads(row["manifest"])}
-
-
 class DriftRepository(Repository):
     """Results of reconciliation checks and Keep_Drift decisions (Requirement 41.1, 44.9)."""
 

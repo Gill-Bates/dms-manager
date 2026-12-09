@@ -491,6 +491,8 @@ class Executor:
             self.after_read()
         previous = self._replace_active(staged)
         steps = self._run_handlers(staged, previous)
+        if steps:
+            log.info("apply steps: %s", json.dumps(steps, sort_keys=True, default=str))
         return {"applied": ordered, "steps": steps}
 
     def _read_staged(self, names: Sequence[str]) -> dict[str, str]:

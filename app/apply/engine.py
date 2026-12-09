@@ -49,20 +49,10 @@ from app.adapters.base import (
 )
 from app.adapters.capability_detector import VERSION_UNKNOWN_TEXT, CapabilityDetector, DetectionResult
 from app.adapters.contract import (
-    OPERATION_EXPORT_DEPLOYMENT,
     OPERATION_WRITE_START_SETTINGS,
     OperationStatus,
     Role,
     StartWriteResult,
-)
-from app.apply.deployment_export import (
-    DEFAULT_COMPOSE_SERVICE,
-    SOURCE_STAGED,
-    DeploymentExport,
-    DeploymentExportError,
-    build_export,
-    build_variables,
-    export_settings,
 )
 from app.apply.model import (
     CODE_EMPTY,
@@ -77,10 +67,8 @@ from app.apply.model import (
     ApplyError,
     ApplyHistory,
     ApplyOutcome,
-    AwaitingView,
     ConfirmationVoidError,
     Conflict,
-    EnvironmentStatus,
     ExecutionPlan,
     Finding,
     JournalWriteError,
@@ -110,7 +98,6 @@ from app.db.sqlite.repositories import (
     AuditEvent,
     ChangeSetRepository,
     ConfigSnapshotRepository,
-    DeploymentExportRepository,
     DesiredStateRepository,
     ExecutionJournalRepository,
     GenerationTarget,
@@ -138,7 +125,6 @@ from app.services.staging import (
     CONFLICT_STALE,
     PERMISSION_APPLY,
     STATUS_APPLYING,
-    STATUS_AWAITING_EXTERNAL,
     STATUS_CONFLICTED,
     STATUS_FAILED,
     STATUS_IN_REVIEW,
@@ -153,7 +139,6 @@ from app.services.staging import (
 from app.settings.registry import (
     KEY_MAILBOX_CREDENTIAL,
     MANAGER_INTERNAL_KEYS,
-    ApplyClass,
     SettingsRegistry,
     UnknownSettingError,
     logical_key,
@@ -205,7 +190,6 @@ class ApplyOptions:
 
     instance: str = "default"
     clock: Callable[[], datetime] = utc_now
-    external_apply_wait: timedelta = DEFAULT_EXTERNAL_WAIT
     # Extra wait after an operation timeout, in seconds; it is not the operation timeout (the contract sets that).
     handler_end_wait: float = DEFAULT_HANDLER_END_WAIT
     management_backup: Callable[[], Any] | None = None
@@ -213,7 +197,6 @@ class ApplyOptions:
     credential_check: CredentialCheck | None = None
     login_verification: LoginVerification | None = None
     drift_hook: Callable[[str], None] | None = None
-    compose_service: str = DEFAULT_COMPOSE_SERVICE
     progress: Callable[[], None] = lambda: None
 
     def __post_init__(self) -> None:
@@ -252,7 +235,6 @@ class _Run:
     plan: ExecutionPlan
     outcomes: list[StepOutcome] = field(default_factory=list)
     interrupted: str | None = None
-    export_reference: str | None = None
     in_doubt: str | None = None
     # When the start-settings write was verified; it is the completion time of the generation, never its start.
     written_at: datetime | None = None
@@ -279,7 +261,6 @@ class ApplyEngine:
         self._snapshots = ConfigSnapshotRepository(dependencies.database, clock)
         self._runs = ApplyRunRepository(dependencies.database, clock)
         self._generations = StartGenerationRepository(dependencies.database, clock)
-        self._exports = DeploymentExportRepository(dependencies.database, clock)
         self._stop = threading.Event()
         self._active = 0
         self._active_lock = threading.Condition()
@@ -471,98 +452,6 @@ class ApplyEngine:
             self._db.close()
         return idle
 
-    # Deployment_Export lifecycle (42.13 to 42.16)
-
-    def export_of(self, change_set_id: int) -> DeploymentExport | None:
-        """The export of a Change_Set rebuilt from its stored manifest."""
-        stored = self._exports.get(change_set_id)
-        if stored is None:
-            return None
-        variables = build_variables(
-            self._adapter,
-            stored["manifest"]["settings"],
-            stored["manifest"]["sources"],
-            self._registry,
-        )
-        return build_export(stored["reference"], variables, compose_service=self._options.compose_service)
-
-    def awaiting_view(self, change_set_id: int) -> AwaitingView:
-        """Show the wait, drift outside the export and the running state; the status stays (Requirement 42.15)."""
-        record, stored = self._awaiting(change_set_id)
-        exported = stored["manifest"]["settings"]
-        running = self._reader.read_running(exported)
-        matches = self._running_matches(running, exported)
-        wait_until = datetime.fromisoformat(stored["wait_until"])
-        return AwaitingView(
-            change_set_id=change_set_id,
-            status=record["status"],
-            wait_until=stored["wait_until"],
-            wait_exceeded=self._clock() > wait_until,
-            drift_outside_export=self._drift_outside(set(exported)),
-            running_matches_export=matches,
-        )
-
-    def environment_status(self, change_set_id: int) -> list[EnvironmentStatus]:
-        """Per variable: declared, set in the container, adopted by the service; active once confirmed (45.4, 45.5)."""
-        _, stored = self._awaiting(change_set_id)
-        settings = stored["manifest"]["settings"]
-        running = self._reader.read_running(settings)
-        services = self._service_states()
-        statuses = []
-        for variable in stored["manifest"]["variables"]:
-            key = variable["key"]
-            observed = running.values[key]
-            confirmed = observed.known and values_equal(settings[key], observed.value)
-            statuses.append(
-                EnvironmentStatus(
-                    key=key,
-                    variable=variable["name"],
-                    exported_value=variable["value"],
-                    in_container=self._container_text(observed.known, confirmed),
-                    adopted_by_service=self._adopted_text(key, settings[key], services),
-                    active=confirmed,
-                )
-            )
-        return statuses
-
-    def verify_external_apply(
-        self, change_set_id: int, *, actor: Actor, reported_applied: bool = False
-    ) -> ApplyOutcome:
-        """Check the Running_Configuration against the export (Requirement 45.11).
-
-        A match completes the Change_Set. A mismatch changes the status only when the operator reported the
-        export as applied; without that report the Change_Set keeps waiting.
-        """
-        if actor is not SYSTEM_ACTOR:
-            self._require(actor, PERMISSION_APPLY, "apply.verify_external", change_set_id)
-            self._require_not_blocked(actor, "apply.verify_external", change_set_id, connected_only=True)
-        record, stored = self._awaiting(change_set_id)
-        latest = self._desired.latest()
-        if record["base_revision"] != self._revision(latest):
-            return self._external_result(actor, record, STATUS_CONFLICTED, "the base revision has changed", [])
-        settings = stored["manifest"]["settings"]
-        running = self._reader.read_running(settings)
-        known_mismatch = [key for key in settings if self._differs(running, key, settings[key])]
-        if not known_mismatch and self._running_matches(running, settings):
-            return self._finalize_external(actor, record, settings)
-        if not reported_applied or not known_mismatch:
-            message = "the running configuration does not match the export yet; the change set keeps waiting"
-            if not known_mismatch and not self._running_observable(running, settings):
-                message = "the running configuration is not observable; the change set stays in AwaitingExternalApply"
-            return ApplyOutcome(
-                change_set_id=change_set_id,
-                status=STATUS_AWAITING_EXTERNAL,
-                journal_id=record["journal_id"] or "",
-                steps=[],
-                message=message,
-            )
-        staged = [key for key, source in stored["manifest"]["sources"].items() if source == SOURCE_STAGED]
-        matched = [key for key in staged if key not in known_mismatch and running.values[key].known]
-        status = STATUS_PARTIAL if matched else STATUS_FAILED
-        return self._external_result(
-            actor, record, status, "verification of the running configuration found a mismatch", sorted(known_mismatch)
-        )
-
     # restore from a configuration snapshot (14.8)
 
     def restore_snapshot(self, actor: Actor, snapshot_id: int) -> RestoreResult:
@@ -695,7 +584,6 @@ class ApplyEngine:
             desired_unknown=snapshot_unknown(latest),
             initialized=latest is not None,
             holds=holds,
-            management_backup_available=self._options.management_backup is not None,
             actual_complete=actual.complete,
             coupled_start_batches_proven=coupled_start_batches_proven(detection.version),
             observed_values=observed,
@@ -827,18 +715,14 @@ class ApplyEngine:
         if run.in_doubt is not None:
             return self._hold_in_doubt(actor, assessment.record, run)
         complete = len(run.outcomes) == len(run.plan.steps) and all(
-            self._step_ok(step, outcome) for step, outcome in zip(run.plan.steps, run.outcomes, strict=True)
+            self._step_ok(outcome) for outcome in run.outcomes
         )
         if complete and run.interrupted is None:
-            if any(step.operation == OPERATION_EXPORT_DEPLOYMENT for step in run.plan.steps):
-                return self._await_external(actor, assessment, run)
             return self._finalize_success(actor, assessment, run)
         return self._conclude_failure(actor, assessment.record, run)
 
     @staticmethod
-    def _step_ok(step: PlanStep, outcome: StepOutcome) -> bool:
-        if step.operation == OPERATION_EXPORT_DEPLOYMENT:
-            return outcome.status == STEP_DONE
+    def _step_ok(outcome: StepOutcome) -> bool:
         return outcome.status == STEP_VERIFIED
 
     def _run_steps(self, actor: Actor, change_set_id: int, run: _Run, items: dict[str, Record]) -> None:
@@ -848,7 +732,7 @@ class ApplyEngine:
                 return
             outcome = self._run_step(actor, change_set_id, run, step, items)
             run.outcomes.append(outcome)
-            if not self._step_ok(step, outcome):
+            if not self._step_ok(outcome):
                 return
 
     def _run_step(
@@ -892,9 +776,6 @@ class ApplyEngine:
                 message=detail,
                 effect=self._write_effect(data),
             )
-        if step.operation == OPERATION_EXPORT_DEPLOYMENT:
-            run.export_reference = data.reference
-            return StepOutcome(index=step.index, operation=step.operation, status=STEP_DONE)
         verification, text = self._verify(step, items)
         if verification is Verification.VERIFIED and step.operation == OPERATION_WRITE_START_SETTINGS:
             run.written_at = self._clock()
@@ -1046,66 +927,6 @@ class ApplyEngine:
         applied = {item["logical_key"] for item in items}
         values = overlay_applied(snapshot_values(latest), items, self._registry)
         return {"values": values, "unknown": sorted(snapshot_unknown(latest) - applied)}
-
-    def _await_external(self, actor: Actor, assessment: _Assessment, run: _Run) -> ApplyOutcome:
-        """Container_Recreate in v1: the export is the result; no snapshot, AwaitingExternalApply (42.13, 42.16)."""
-        record = assessment.record
-        change_set_id = int(record["id"])
-        recreate = [
-            item
-            for item in assessment.items
-            if self._registry.lookup(item["logical_key"])[0].apply_class is ApplyClass.CONTAINER_RECREATE
-        ]
-        try:
-            settings, sources = export_settings(recreate, snapshot_values(assessment.latest), self._registry)
-            variables = build_variables(self._adapter, settings, sources, self._registry)
-            export = build_export(run.export_reference or "", variables, compose_service=self._options.compose_service)
-        except DeploymentExportError as error:
-            run.outcomes[-1] = StepOutcome(
-                index=run.outcomes[-1].index,
-                operation=OPERATION_EXPORT_DEPLOYMENT,
-                status=STEP_FAILED,
-                message=str(error),
-            )
-            return self._conclude_failure(actor, record, run)
-        manifest = {
-            "settings": settings,
-            "sources": sources,
-            "variables": [variable.model_dump() for variable in variables],
-        }
-        try:
-            with self._db.transaction():
-                self._exports.save(
-                    change_set_id,
-                    reference=export.reference,
-                    base_revision=record["base_revision"],
-                    wait_until=self._clock() + self._options.external_apply_wait,
-                    manifest=manifest,
-                )
-                self._log_raw(_Ref(run.journal_id, change_set_id), "export", "deployment_export", export.reference)
-                self._set_status(change_set_id, STATUS_AWAITING_EXTERNAL, result="awaiting external apply")
-                self._audit.record(
-                    self._event(
-                        actor,
-                        "apply.export",
-                        "AwaitingExternalApply",
-                        change_set_id,
-                        target=self._creator_target(record),
-                    )
-                )
-                self._runs.finish(run.run_id, RUN_FINISHED)
-        except _STORE_ERRORS:
-            logger.warning("recording the deployment export failed", exc_info=True)
-            return self._emergency(change_set_id, run, "the export could not be recorded")
-        return ApplyOutcome(
-            change_set_id=change_set_id,
-            status=STATUS_AWAITING_EXTERNAL,
-            journal_id=run.journal_id,
-            steps=run.outcomes,
-            message="deployment export created; the change counts only after the verified external apply",
-            run_id=run.run_id,
-            deployment_export=export,
-        )
 
     def _hold_in_doubt(self, actor: Actor, record: Record, run: _Run) -> ApplyOutcome:
         """A timed-out handler may still write: keep lock and running state until it ends or the app restarts."""
@@ -1434,124 +1255,6 @@ class ApplyEngine:
             logger.warning("the compensation re-verification could not be journaled", exc_info=True)
         status = STEP_DONE if verification is Verification.VERIFIED else STEP_FAILED
         return outcome.model_copy(update={"status": status, "verification": verification, "message": text})
-
-    # AwaitingExternalApply
-
-    def _awaiting(self, change_set_id: int) -> tuple[Record, Record]:
-        record = self._load(change_set_id)
-        stored = self._exports.get(change_set_id)
-        if record["status"] != STATUS_AWAITING_EXTERNAL or stored is None:
-            raise ApplyError("status_conflict", f"change set {change_set_id} is not waiting for an external apply")
-        return record, stored
-
-    @staticmethod
-    def _differs(running: ActualState, key: str, expected: Any) -> bool:
-        observed = running.values[key]
-        return observed.known and not values_equal(expected, observed.value)
-
-    @staticmethod
-    def _running_observable(running: ActualState, settings: dict[str, Any]) -> bool:
-        return all(running.values[key].known for key in settings)
-
-    @staticmethod
-    def _running_matches(running: ActualState, settings: dict[str, Any]) -> bool | None:
-        verdicts = []
-        for key, expected in settings.items():
-            observed = running.values[key]
-            verdicts.append(None if not observed.known else values_equal(expected, observed.value))
-        if any(verdict is False for verdict in verdicts):
-            return False
-        return None if any(verdict is None for verdict in verdicts) else True
-
-    def _drift_outside(self, exported: set[str]) -> list[str]:
-        """Settings that differ from the last approved state and are not part of the export (Requirement 42.15)."""
-        desired = {key: value for key, value in snapshot_values(self._desired.latest()).items() if key not in exported}
-        actual = self._reader.read(desired)
-        return sorted(
-            key
-            for key, value in desired.items()
-            if actual.values[key].known and not values_equal(value, actual.values[key].value)
-        )
-
-    def _service_states(self) -> dict[str, str]:
-        result = self._adapter.run_operation(OperationCall(operation="read-service-status", role=Role.READ_ONLY))
-        if result.status is not OperationStatus.SUCCEEDED:
-            return {}
-        return {entry.service: entry.state for entry in result.data}
-
-    @staticmethod
-    def _container_text(known: bool, confirmed: bool) -> str:
-        if confirmed:
-            return "confirmed"
-        return "mismatch" if known else "unknown"
-
-    @staticmethod
-    def _adopted_text(key: str, expected: Any, services: dict[str, str]) -> str:
-        if not key.startswith("services."):
-            return "not observable"
-        state = services.get(key.split(".")[1], "unknown")
-        if state == "unknown":
-            return "unknown"
-        return "adopted" if (state == "active") == bool(expected) else "not adopted"
-
-    def _finalize_external(self, actor: Actor, record: Record, settings: dict[str, Any]) -> ApplyOutcome:
-        change_set_id = int(record["id"])
-        items = self._change_sets.items(change_set_id)
-        journal_id = record["journal_id"] or ""
-        with self._db.transaction():
-            # BEGIN IMMEDIATE serializes concurrent finalizers; the loser sees the new status here.
-            current = self._load(change_set_id)
-            latest = self._desired.latest()
-            if current["status"] != STATUS_AWAITING_EXTERNAL or current["base_revision"] != self._revision(latest):
-                raise ApplyError("status_conflict", f"change set {change_set_id} has already been completed")
-            revision = self._desired.append(
-                "apply",
-                actor.name,
-                self._payload_after(latest, items),
-                base_revision=record["base_revision"],
-                change_set_id=change_set_id,
-            )
-            for key in sorted(settings):
-                self._log_raw(_Ref(journal_id, change_set_id), "verify", f"running:{key}", Verification.VERIFIED.value)
-            self._log_raw(_Ref(journal_id, change_set_id), "finalize", "desired_state_snapshot", f"revision {revision}")
-            self._set_status(change_set_id, STATUS_SUCCEEDED, result="external apply verified")
-            self._audit.record(
-                self._event(
-                    actor, "apply.finalize", STATUS_SUCCEEDED, change_set_id, target=self._creator_target(record)
-                )
-            )
-        self._hook(TRIGGER_AFTER_APPLY)
-        return ApplyOutcome(
-            change_set_id=change_set_id,
-            status=STATUS_SUCCEEDED,
-            journal_id=journal_id,
-            steps=[],
-            snapshot_revision=revision,
-            message="the running configuration confirms the export",
-        )
-
-    def _external_result(self, actor: Actor, record: Record, status: str, reason: str, keys: list[str]) -> ApplyOutcome:
-        change_set_id = int(record["id"])
-        journal_id = record["journal_id"] or ""
-        message = f"{status}: {reason}" + (f" ({', '.join(keys)})" if keys else "")
-        with self._db.transaction():
-            # Same guard as in `_finalize_external`: a stale failure must not overwrite a completed Change_Set.
-            current = self._load(change_set_id)
-            if current["status"] != STATUS_AWAITING_EXTERNAL or current["base_revision"] != record["base_revision"]:
-                raise ApplyError("status_conflict", f"change set {change_set_id} has already been completed")
-            self._log_raw(_Ref(journal_id, change_set_id), "verify", "running_configuration", status, reason)
-            self._set_status(change_set_id, status, result=message)
-            self._audit.record(
-                self._event(actor, "apply.finalize", status, change_set_id, target=self._creator_target(record))
-            )
-        return ApplyOutcome(
-            change_set_id=change_set_id,
-            status=status,
-            journal_id=journal_id,
-            steps=[],
-            reconciliation_offer=status in {STATUS_PARTIAL, STATUS_FAILED},
-            message=message,
-        )
 
     # bookkeeping
 

@@ -28,10 +28,9 @@ from app.api.v1.models import (
     StageChange,
     StagePassword,
 )
-from app.apply.model import ApplyConfirmation, AwaitingView, OperatorStep
+from app.apply.model import ApplyConfirmation, OperatorStep
 from app.middleware.route_limit import RATE_LIMIT_DEFAULT, RATE_LIMIT_HEAVY, rate_limit
 from app.services.staging import (
-    PERMISSION_APPLY,
     STATUS_SUCCEEDED,
     ChangeItemView,
     ChangeSetView,
@@ -216,17 +215,6 @@ def _operator_steps(services: ServicesDep, actor: ActorDep, status: str, change_
         return []
     plan = services.engine.history_of(actor, change_set_id).plan
     return [] if plan is None else list(plan.operator_steps)
-
-
-@router.get(
-    "/change-sets/{change_set_id}/awaiting",
-    dependencies=[Depends(mark_simulated)],
-    summary="State of a Change_Set that waits for an external apply",
-)
-def awaiting(change_set_id: int, services: ServicesDep, actor: ActorDep) -> AwaitingView:
-    """Shows the wait, drift outside the export and whether the running state matches; the status stays."""
-    services.auth.require(actor, PERMISSION_APPLY)
-    return services.engine.awaiting_view(change_set_id)
 
 
 @router.post(

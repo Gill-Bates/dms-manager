@@ -94,7 +94,6 @@ class ApplyClass(StrEnum):
 
     RUNTIME_CHANGE = "runtime_change"
     SERVICE_RELOAD = "service_reload"
-    CONTAINER_RECREATE = "container_recreate"
     MAIL_SERVER_RECREATE = "mail_server_recreate"
     # Assigned to no key: a restart that applies a start setting needs integration proof first.
     MAIL_SERVER_RESTART = "mail_server_restart"

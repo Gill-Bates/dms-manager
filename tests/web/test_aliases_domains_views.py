@@ -1923,3 +1923,48 @@ def test_domain_list_badges_a_dkim_key_that_is_not_supported_or_unavailable(
     page = Browser(world).get("/ui/domains").text
     assert "data-dkim-problem" in page
     assert label in page[page.index("data-dkim-problem") :]
+
+
+def _install_productive_key(world: ApiWorld, marker: bytes = b"PRODUCTIVE-KEY-MATERIAL") -> Path:
+    assert world.services.dkim_config_dir is not None
+    key = world.services.dkim_config_dir / "rspamd" / "dkim" / "example.org-mail.private"
+    key.write_bytes(marker)
+    key.chmod(0)
+    return key
+
+
+def test_an_existing_productive_dkim_key_offers_reuse_or_a_new_key(dkim_world: ApiWorld) -> None:
+    key = _install_productive_key(dkim_world)
+    body = Browser(dkim_world).get("/ui/domains").text
+    assert 'hx-post="/ui/domains/dkim-reuse"' in body
+    assert 'hx-post="/ui/domains/dkim-regenerate"' in body
+    answer = Browser(dkim_world).post("/ui/domains/dkim-reuse", domain="example.org", selector="mail")
+    assert answer.status_code == HTTPStatus.OK
+    assert key.stat().st_mode & 0o777 == 0
+    assert not _staging(dkim_world).exists()
+    audit = dkim_world.rows("SELECT result, target FROM audit_log WHERE action = 'dkim.reuse'")
+    assert audit == [{"result": "success", "target": "mail._domainkey.example.org"}]
+
+
+@pytest.mark.parametrize("name", ["operator", "viewer"])
+def test_reusing_a_dkim_key_needs_settings_manage(dkim_world: ApiWorld, name: str) -> None:
+    _install_productive_key(dkim_world)
+    browser = Browser(dkim_world, name)
+    assert "dkim-reuse" not in browser.get("/ui/domains").text
+    answer = browser.post("/ui/domains/dkim-reuse", domain="example.org", selector="mail")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _toast_of(answer)["title"] == "Not authorized"
+    audit = dkim_world.rows("SELECT result FROM audit_log WHERE action = 'dkim.reuse'")
+    assert [row["result"] for row in audit] == ["denied"]
+
+
+def test_the_dkim_reuse_choice_shows_no_key_material(dkim_world: ApiWorld) -> None:
+    _install_productive_key(dkim_world, b"-----BEGIN PRIVATE KEY-----SECRET")
+    browser = Browser(dkim_world)
+    pages = [
+        browser.get("/ui/domains").text,
+        browser.post("/ui/domains/dkim-reuse", domain="example.org", selector="mail").text,
+    ]
+    for page in pages:
+        assert "SECRET" not in page
+        assert "PRIVATE KEY" not in page

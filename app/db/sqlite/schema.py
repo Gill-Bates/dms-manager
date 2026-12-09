@@ -32,7 +32,6 @@ CHANGE_SET_STATUSES = (
     "staged",
     "in_review",
     "applying",
-    "awaiting_external_apply",
     "succeeded",
     "partial",
     "failed",
@@ -243,15 +242,6 @@ CREATE TABLE start_setting_generations (
     CHECK ((present = 0) = (value_source = 'never_set'))
 ) STRICT;
 CREATE INDEX start_setting_generations_key ON start_setting_generations (logical_key, id);
-
-CREATE TABLE deployment_exports (
-    change_set_id INTEGER PRIMARY KEY REFERENCES change_sets (id),
-    created_at TEXT NOT NULL,
-    reference TEXT NOT NULL,
-    base_revision INTEGER,
-    wait_until TEXT NOT NULL,
-    manifest TEXT NOT NULL
-);
 
 CREATE TABLE drift_checks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

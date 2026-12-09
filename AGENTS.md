@@ -58,7 +58,7 @@ Every computed value is at least 1, so the budget never rules a run out; a run s
 
 ## Coordination and evidence
 
-- Before changing a file, check the current workflow claims and coordinator ledger (for example a local `COORDINATOR.md`). A claim does not expire merely because its owner is idle or its timestamp is old. When the ledger is unavailable or ownership is uncertain, coordinate first; never overwrite another agent's uncommitted changes.
+- Before changing a file, check the current workflow claims and coordinator ledger (for example a local `COORDINATOR.md`). An active owner refreshes its claim timestamp at least every two hours; a claim not refreshed for more than two hours is orphaned and may be taken over, with the takeover recorded in the ledger. When the ledger is unavailable or ownership is uncertain, coordinate first; never overwrite another agent's uncommitted changes.
 - Keep changes inside the assigned file scope. Do not use `git add .`, stash, checkout or reset to clear another agent's work. Commit only when explicitly authorized by the integrator, with a selective file list.
 - Report tested scope precisely: targeted tests, simulated-adapter tests, live-DMS integration, and release-image checks are different evidence. Do not call a full first start proven merely because a narrower integration gate is green. A skipped check is not a passed check.
 - Call a state "technically verified" or "production ready" only when every defined mandatory check is positively proven. `Unknown`, `Not measured` and an image digest that is merely declared are not a pass. Keep three claims apart: mail server reachable, technical checks passed, production readiness proven (`production_ready` in `app/services/onboarding_progress.py`).

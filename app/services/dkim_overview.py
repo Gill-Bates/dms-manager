@@ -32,6 +32,7 @@ _MISMATCH_WITH_EXPECTED = "The published key does not belong to the key on this 
 _MISMATCH_PLAIN = "The published DKIM key does not match."
 GENERATE_ACTION = "dkim.key.generate"
 REGENERATE_ACTION = "dkim.regenerate"
+REUSE_ACTION = "dkim.reuse"
 GENERATED_RESULT = "success"
 # The origin of a prepared key is proven only by an audit entry of the generator for the same record name.
 ORIGIN_PROVEN = "proven"

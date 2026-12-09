@@ -53,11 +53,11 @@ def _load_driver() -> Any:
 DRIVER = _load_driver()
 
 
-def _emit(data: dict[str, Any]) -> None:
+def emit(data: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(data, sort_keys=True) + "\n")
 
 
-def _sign_in(browser: Any, credentials_file: Path, admin_password: str, *, first: bool) -> None:
+def sign_in(browser: Any, credentials_file: Path, admin_password: str, *, first: bool) -> None:
     """The one-time credential only allows the forced change; later sessions sign in with the chosen password."""
     credentials = json.loads(credentials_file.read_text(encoding="utf-8"))
     name = credentials["username"]
@@ -111,7 +111,7 @@ def change_set_id(cart_html: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _wait_for_manager(browser: Any) -> None:
+def wait_for_manager(browser: Any) -> None:
     deadline = time.monotonic() + HEALTH_WAIT
     while time.monotonic() < deadline:
         try:
@@ -151,15 +151,15 @@ def _activate_and_wait(browser: Any) -> dict[str, Any]:
 def command_wizard(arguments: argparse.Namespace) -> int:
     browser = DRIVER.Browser(arguments.base)
     try:
-        _wait_for_manager(browser)
-        _sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=True)
+        wait_for_manager(browser)
+        sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=True)
         _answers(browser, arguments.hostname, arguments.domain, arguments.postmaster_password)
         progress = _activate_and_wait(browser)
     except (DRIVER.WizardError, OSError, KeyError, ValueError) as error:
-        _emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
+        emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
         return 1
     finished = bool(progress.get("finished"))
-    _emit({"ok": finished, "finished": finished, "phase": progress.get("phase"), "message": progress.get("message")})
+    emit({"ok": finished, "finished": finished, "phase": progress.get("phase"), "message": progress.get("message")})
     return 0 if finished else 1
 
 
@@ -167,12 +167,12 @@ def command_signin(arguments: argparse.Namespace) -> int:
     """Consumes the one-time credential: first sign-in and the forced password change, nothing else."""
     browser = DRIVER.Browser(arguments.base)
     try:
-        _wait_for_manager(browser)
-        _sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=True)
+        wait_for_manager(browser)
+        sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=True)
     except (DRIVER.WizardError, OSError, KeyError, ValueError) as error:
-        _emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
+        emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
         return 1
-    _emit({"ok": True})
+    emit({"ok": True})
     return 0
 
 
@@ -180,18 +180,18 @@ def command_show(arguments: argparse.Namespace) -> int:
     """Looks for the DMS failure text on the pages a user would open; prints the page that showed it."""
     browser = DRIVER.Browser(arguments.base)
     try:
-        _sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=False)
+        sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=False)
         for page in FAILURE_PAGES:
             status, body = browser.call("GET", page)
             text = " ".join(re.sub(r"<[^>]+>", " ", body).split())
             position = text.find(FAILURE_MARKER)
             if status == DRIVER.HTTP_OK and position >= 0:
-                _emit({"ok": True, "page": page, "text": text[position : position + 240]})
+                emit({"ok": True, "page": page, "text": text[position : position + 240]})
                 return 0
     except (DRIVER.WizardError, OSError) as error:
-        _emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
+        emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
         return 1
-    _emit({"ok": False, "error": f"no page of {len(FAILURE_PAGES)} shows '{FAILURE_MARKER}'"})
+    emit({"ok": False, "error": f"no page of {len(FAILURE_PAGES)} shows '{FAILURE_MARKER}'"})
     return 1
 
 
@@ -205,7 +205,7 @@ def _stage_mailbox(browser: Any, address: str, password: str) -> None:
     )
 
 
-def _apply_staged(browser: Any) -> dict[str, Any]:
+def apply_staged(browser: Any) -> dict[str, Any]:
     cart = browser.step("cart", "GET", "/ui/changes/cart")
     identifier = change_set_id(cart)
     if identifier is None:
@@ -222,21 +222,21 @@ def _apply_staged(browser: Any) -> dict[str, Any]:
 def command_mailbox(arguments: argparse.Namespace) -> int:
     browser = DRIVER.Browser(arguments.base)
     try:
-        _sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=False)
+        sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=False)
         _stage_mailbox(browser, arguments.address, arguments.mailbox_password)
-        result = _apply_staged(browser)
+        result = apply_staged(browser)
         listing = browser.step("mailboxes", "GET", "/ui/mailboxes")
     except (DRIVER.WizardError, OSError) as error:
-        _emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
+        emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
         return 1
     listed = arguments.address in listing
     result["listed"] = listed
     result["ok"] = bool(result["ok"] and listed)
-    _emit(result)
+    emit(result)
     return 0 if result["ok"] else 1
 
 
-def _insecure_context() -> ssl.SSLContext:
+def insecure_context() -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
@@ -244,7 +244,7 @@ def _insecure_context() -> ssl.SSLContext:
 
 
 def _imap_count(host: str, port: int, address: str, password: str) -> int:
-    with imaplib.IMAP4_SSL(host, port, ssl_context=_insecure_context(), timeout=NETWORK_TIMEOUT) as imap:
+    with imaplib.IMAP4_SSL(host, port, ssl_context=insecure_context(), timeout=NETWORK_TIMEOUT) as imap:
         imap.login(address, password)
         status, data = imap.select("INBOX", readonly=True)
         return int(data[0]) if status == "OK" else -1
@@ -256,7 +256,7 @@ def command_mail(arguments: argparse.Namespace) -> int:
         before = _imap_count(arguments.host, arguments.imap, arguments.address, arguments.mailbox_password)
         with smtplib.SMTP(arguments.host, arguments.submission, timeout=NETWORK_TIMEOUT) as connection:
             connection.ehlo()
-            connection.starttls(context=_insecure_context())
+            connection.starttls(context=insecure_context())
             connection.ehlo()
             connection.login(arguments.address, arguments.mailbox_password)
             connection.sendmail(
@@ -270,9 +270,9 @@ def command_mail(arguments: argparse.Namespace) -> int:
             time.sleep(POLL_SECONDS)
             after = _imap_count(arguments.host, arguments.imap, arguments.address, arguments.mailbox_password)
     except (OSError, imaplib.IMAP4.error, smtplib.SMTPException) as error:
-        _emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
+        emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
         return 1
-    _emit({"ok": after > before, "inbox_before": before, "inbox_after": after})
+    emit({"ok": after > before, "inbox_before": before, "inbox_after": after})
     return 0 if after > before else 1
 
 

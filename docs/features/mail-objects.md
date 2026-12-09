@@ -71,6 +71,11 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   *Generate a new key anyway (RSA 2048)*. Where no generator is shown, a note says why: a key is already published
   (*Correct*; replacing a proven key is not supported), a key is already prepared and DNS is
   *Unknown*, or the DNS check is still running.
+- When the productive private key for the domain and selector already exists, an Administrator (permission
+  `settings.manage`) is asked whether to *Reuse existing key* or to generate a new key under a new selector. Existence is
+  checked with `stat` only; the key is never read. *Reuse* overwrites nothing and is audited as `dkim.reuse`; the DNS
+  verdict stays *Correct* only against a readable local public key. Other users get no choice, and the action is refused
+  for them.
 - A prepared key (a retained file in the manager's staging directory) is the main content of the tab. The heading shows
   the selector and domain with the existing *Pending* badge; *Staged* is reserved for change-set items. The page then
   shows, in this order:

@@ -175,6 +175,18 @@ def ensure_not_productive(config_dir: Path | None, domain: str, selector: str) -
     return active
 
 
+def productive_key_exists(config_dir: Path | None, domain: str, selector: str) -> bool:
+    """Whether the productive private key file exists; decided by `stat` only, the key is never opened."""
+    if config_dir is None:
+        return False
+    try:
+        key = config_dir / PRODUCTIVE_DIR / key_file_name(normalize_domain(domain), normalize_selector(selector))
+        key.lstat()
+    except OSError, DkimKeyError:
+        return False
+    return True
+
+
 def _mapped_selectors(selector_map: str, domain: str) -> tuple[str, ...]:
     selectors = []
     for line in selector_map.splitlines():

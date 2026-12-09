@@ -27,7 +27,7 @@ function usage() {
 Builds the spike image and runs the gate groups against it. Evidence goes to ${EVIDENCE_DIR}/.
 usage: tools/run-limited.sh ${GATE_AREA}/run.sh [options]
 options:
-    --group <list>    Comma-separated gate groups: START, LIFECYCLE (default both; later groups are reported as not executed)
+    --group <list>    Comma-separated gate groups: START, LIFECYCLE, CLAMAV, SECURITY (default START,LIFECYCLE; other groups are reported as not executed)
     --keep-image      Keep the built image after the run
     -h|--help         Show this help message
 environment:
@@ -347,7 +347,7 @@ function record_not_executed() {
     local reason="$1" group id
     declare -A groups=(
         [LIFECYCLE]="wizard-and-dms-start fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui"
-        [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery"
+        [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery message-size-limit"
         [SECURITY]="root-consumed-file-inventory negative-checks hostile-valid-inputs"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"
     )
@@ -364,6 +364,7 @@ function write_evidence() {
     out="${EVIDENCE_DIR}/evidence-${RUN_ID}.json"
     jq -n --slurpfile checks "${CHECKS_FILE}" --slurpfile privileges "${WORK_DIR}/privileges.json" \
         --slurpfile fingerprints "${WORK_DIR}/fingerprints.json" --slurpfile failures "${WORK_DIR}/failure.json" \
+        --slurpfile mail "${WORK_DIR}/mail-integrity.json" --slurpfile effects "${WORK_DIR}/effects.json" --slurpfile security "${WORK_DIR}/security.json" \
         --arg image "${IMAGE_ID}" --arg dms "${DMS_DIGEST}" --arg commit "${MANAGER_REVISION}" \
         --arg started "${STARTED_AT}" --arg finished "${finished_at}" --arg hash "${SPIKE_HASH}" --arg outside "${OUTSIDE_CHANGES}" \
         --argjson units "${UNIT_JSON}" --argjson bytes "${IMAGE_BYTES}" --argjson seconds "${BUILD_SECONDS}" '
@@ -373,7 +374,7 @@ function write_evidence() {
          started_at: $started, finished_at: $finished, variant: null,
          image: {size_bytes: $bytes, build_seconds: $seconds},
          checks: $checks, privileges: ($privileges[0] // {}),
-         fingerprints: $fingerprints[0], failure_state: $failures[0], mail_integrity: [], effects: [], patch_inventory: [],
+         fingerprints: $fingerprints[0], failure_state: $failures[0], mail_integrity: $mail[0], effects: $effects[0], security: $security[0], patch_inventory: [],
          unit_tests: $units, evidence_classes: {unit_tests: "unit", checks: "real DMS 17.0.0 image"}}' >"${out}"
     log "evidence written to ${out}"
     jq -r '.checks | group_by(.status) | map("\(.[0].status): \(length)") | join(", ")' "${out}" >&2
@@ -527,12 +528,12 @@ function executor_call() {
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX)
 s.connect('/run/dms-spike/executor.sock')
-s.sendall(json.dumps({'operation': sys.argv[1], 'params': {}}).encode() + b'\n')
+s.sendall(json.dumps({'operation': sys.argv[1], 'params': json.loads(sys.argv[2])}).encode() + b'\n')
 s.shutdown(socket.SHUT_WR)
 data = b''
 while chunk := s.recv(65536):
     data += chunk
-print(data.decode())" "$2"
+print(data.decode())" "$2" "${3:-{\}}"
 }
 function wizard_with_dms() {
     local id="$1"
@@ -699,6 +700,316 @@ function group_lifecycle() {
         [[ -n "${S_PROJECT}" ]] && close_scenario
     done
 }
+
+# --- group CLAMAV ------------------------------------------------------------------------------------------
+CLAMAV_FAILURE_DEADLINE=120
+QUEUED_TARGET="queued@[192.0.2.1]"
+QUEUE_SEEDS=2
+STEP_FAILURES=""
+function uv_driver() { (cd "${REPO_ROOT}" && uv run --no-sync python -B "${GATE_AREA}/clamav_driver.py" "$@"); }
+function clamd_ready() { docker exec "$1" clamdscan --ping 1:1 >/dev/null 2>&1; }
+function clamav_enabled() {
+    executor_call "$1" read-state '{"area":"clamav"}' 2>/dev/null | jq -r '.result.enabled'
+}
+function queue_snapshot() {
+    local container="$1" id
+    while IFS= read -r id; do
+        [[ -n "${id}" ]] || continue
+        printf '%s %s\n' "${id}" "$(docker exec "${container}" bash -c 'postcat -q "$1" | sha256sum' _ "${id}" | cut -d' ' -f1)"
+    done < <(docker exec "${container}" postqueue -j 2>/dev/null | jq -r '.queue_id')
+}
+function queue_has_seeds() { [[ "$(docker exec "$1" postqueue -j 2>/dev/null | grep -c queue_id)" -ge "${QUEUE_SEEDS}" ]]; }
+function baseline_to() {
+    capture_outputs "${S_CONTAINER}" "${WORK_DIR}/out-$1" baseline
+    probe_tool baseline "${WORK_DIR}/out-$1" >"${WORK_DIR}/$1.json"
+}
+function monitor_start() {
+    rm -f "${WORK_DIR}/stop-$1"
+    uv_driver monitor --smtp "${S_SMTP}" --submission "${S_SUBMISSION}" --imap "${S_IMAP}" --recipient "${CLAMAV_ADDRESS}" \
+        --stop-file "${WORK_DIR}/stop-$1" --out "${WORK_DIR}/monitor-$1.json" &
+    MONITOR_PID=$!
+}
+function monitor_stop() {
+    touch "${WORK_DIR}/stop-$1"
+    wait "${MONITOR_PID}"
+}
+# Mail_Integrity_Check after one change (Requirements 6.1, 6.2, 6.4): accepted IDs, seeded queue, baseline, interruption.
+function mail_integrity_verdict() {
+    local step="$1" before_queue="$2" problems="" queue_after verdict baseline_verdict seeded_missing
+    docker exec "${S_CONTAINER}" postqueue -j >"${WORK_DIR}/postqueue-${step}.txt" 2>/dev/null
+    cp "${S_DATA}/logs/mail.log" "${WORK_DIR}/maillog-${step}.txt" 2>/dev/null || : >"${WORK_DIR}/maillog-${step}.txt"
+    jq -c .accepted "${WORK_DIR}/monitor-${step}.json" >"${WORK_DIR}/accepted-${step}.json"
+    verdict=$(probe_tool queue "${WORK_DIR}/accepted-${step}.json" "${WORK_DIR}/postqueue-${step}.txt" "${WORK_DIR}/maillog-${step}.txt") || problems+="accepted message lost; "
+    baseline_to "baseline-after-${step}"
+    baseline_verdict=$(probe_tool baseline-compare "${WORK_DIR}/baseline-before-${step}.json" "${WORK_DIR}/baseline-after-${step}.json") || problems+="Mail_Baseline_Data changed; "
+    queue_after="${WORK_DIR}/queue-after-${step}.txt"
+    queue_snapshot "${S_CONTAINER}" >"${queue_after}"
+    seeded_missing=$(comm -23 <(sort "${before_queue}") <(sort "${queue_after}") | wc -l)
+    (( seeded_missing == 0 )) || problems+="${seeded_missing} queued messages changed or vanished; "
+    MAIL_DETAIL="queue: $(jq -c . <<<"${verdict:-{\}}"); baseline: $(jq -c '{unchanged, lost_messages, test_deliveries}' <<<"${baseline_verdict:-{\}}"); seeded queued messages kept: $(( $(wc -l <"${before_queue}") - seeded_missing ))/$(wc -l <"${before_queue}"); $(jq -c '{refused_sends, outage_seconds}' "${WORK_DIR}/monitor-${step}.json")"
+    jq -c --arg step "${step}" --argjson queue "${verdict:-null}" --argjson baseline "${baseline_verdict:-null}" --argjson missing "${seeded_missing}" \
+        '{step: $step, queue: $queue, baseline: $baseline, seeded_missing: $missing, accepted: (.accepted | length), refused_sends: .refused_sends, outage_seconds: .outage_seconds, outage_windows: .outage_windows}' \
+        "${WORK_DIR}/monitor-${step}.json" >"${WORK_DIR}/mi-${step}.json" && add_array_entry "${WORK_DIR}/mail-integrity.json" "${WORK_DIR}/mi-${step}.json"
+    MAIL_PROBLEMS="${problems}"
+    [[ -z "${problems}" ]]
+}
+function add_array_entry() {
+    jq -c --slurpfile v "$2" '. + [$v[0]]' "$1" >"$1.new" && mv "$1.new" "$1"
+}
+function effects_of_step() {
+    local step="$1" line
+    line=$(docker logs "${S_CONTAINER}" 2>&1 | grep 'apply steps:' | tail -n 1 | sed 's/^.*apply steps: //')
+    [[ -n "${line}" ]] || { EFFECT_DETAIL="no 'apply steps' log line of the executor"; return 1; }
+    jq -c --arg step "${step}" '{step: $step, steps: .}' <<<"${line}" >"${WORK_DIR}/effect-${step}.json" 2>/dev/null || { EFFECT_DETAIL="unreadable steps: ${line:0:120}"; return 1; }
+    add_array_entry "${WORK_DIR}/effects.json" "${WORK_DIR}/effect-${step}.json"
+    EFFECT_DETAIL=$(jq -r '[.steps[] | "\(.wrapper // .name // "step") exit \(.exit_code) deviations \(.deviations | length)"] | join("; ")' "${WORK_DIR}/effect-${step}.json")
+    jq -e '[.steps[] | .deviations | length] | all(. == 0)' "${WORK_DIR}/effect-${step}.json" >/dev/null
+}
+function step_check() {
+    local id="$1" status="$2" detail="$3"
+    record "${id}" "${status}" "${detail}"
+    [[ "${status}" == passed ]] || STEP_FAILURES+="${id} "
+}
+function fingerprint_step() {
+    local step="$1" reference="$2" label
+    label="clamav-step${step}"
+    take_fingerprint "${S_CONTAINER}" "${label}" || { step_check "CLAMAV.fingerprint-step${step}" failed "no fingerprint"; return; }
+    if fingerprint_diff "${reference}" "${label}"; then
+        step_check "CLAMAV.fingerprint-step${step}" passed "equals the fresh reference container with the same ClamAV value (${reference})"
+    else
+        step_check "CLAMAV.fingerprint-step${step}" failed "deviation per source against ${reference}: $(jq -c . <<<"${FP_DIFF}")"
+    fi
+}
+function ensure_reference() {
+    local label="$1"
+    [[ -s "${WORK_DIR}/fp-ref-${label}.json" ]] && return 0
+    reference_fingerprint "${label}" "${S_DATA}"
+}
+# One ON or OFF switch through the GUI with monitor, seeded queue and every check of Requirements 5 and 6.
+function clamav_step() {
+    local step="$1" value="$2" wanted="$3" reference="$4" result gui_ok="" apply_seconds started state enabled
+    baseline_to "baseline-before-${step}"
+    queue_snapshot "${S_CONTAINER}" >"${WORK_DIR}/queue-before-${step}.txt"
+    monitor_start "${step}"
+    started=${SECONDS}
+    if result=$(uv_driver setting --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" --key services.clamav.enabled --value "${value}" 2>&1); then gui_ok=yes; fi
+    apply_seconds=$((SECONDS - started))
+    poll_n "${LONG_ATTEMPTS}" services_up "${S_SMTP}" "${S_SUBMISSION}" "${S_IMAP}"
+    [[ "${value}" == true ]] && poll_n 600 clamd_ready "${S_CONTAINER}"
+    monitor_stop "${step}"
+    enabled=$(clamav_enabled "${S_CONTAINER}")
+    state=$(jq -c '{steps, notice, pages}' <<<"${result:-{\}}" 2>/dev/null || echo "${result:0:200}")
+    if [[ -n "${gui_ok}" && "${enabled}" == "${wanted}" ]]; then
+        step_check "CLAMAV.apply-step${step}" passed "GUI Change_Set apply in ${apply_seconds} s; read-state clamav enabled=${enabled}; GUI: ${state:0:400}"
+    else
+        step_check "CLAMAV.apply-step${step}" failed "GUI ok=${gui_ok:-no}; read-state clamav enabled=${enabled} (wanted ${wanted}); ${result:0:400}"
+    fi
+    if effects_of_step "${step}"; then
+        step_check "CLAMAV.effects-step${step}" passed "measured side effects match the expectation: ${EFFECT_DETAIL}"
+    else
+        step_check "CLAMAV.effects-step${step}" failed "${EFFECT_DETAIL}"
+    fi
+    ensure_reference "${reference}" || step_check "CLAMAV.reference-${reference}" failed "reference container did not start"
+    fingerprint_step "${step}" "ref-${reference}"
+    if mail_integrity_verdict "${step}" "${WORK_DIR}/queue-before-${step}.txt"; then
+        step_check "CLAMAV.mail-integrity-step${step}" passed "${MAIL_DETAIL}"
+    else
+        step_check "CLAMAV.mail-integrity-step${step}" failed "${MAIL_PROBLEMS}${MAIL_DETAIL}"
+    fi
+    eicar_step "${step}" "${value}"
+}
+function eicar_step() {
+    local step="$1" value="$2" answer expect=accept
+    [[ "${value}" == true ]] && expect=reject
+    if answer=$(uv_driver eicar --port "${S_SMTP}" --recipient "${CLAMAV_ADDRESS}" --expect "${expect}" 2>&1); then
+        step_check "CLAMAV.eicar-step${step}" passed "ClamAV ${value}: EICAR message ${expect}ed as documented: ${answer}"
+    else
+        step_check "CLAMAV.eicar-step${step}" failed "ClamAV ${value}: EICAR not ${expect}ed: ${answer}"
+    fi
+}
+function clamav_restart_step() {
+    local step="$1" since logs errors
+    baseline_to "baseline-before-${step}"
+    queue_snapshot "${S_CONTAINER}" >"${WORK_DIR}/queue-before-${step}.txt"
+    since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    docker restart "${S_CONTAINER}" >/dev/null 2>&1 || { step_check "CLAMAV.restart" failed "docker restart failed"; return; }
+    refresh_scenario
+    poll manager_healthy "${S_PORT}" || { step_check "CLAMAV.restart" failed "manager not reachable after the restart"; return; }
+    scenario_dms_up || { step_check "CLAMAV.restart" failed "DMS did not start after the restart"; return; }
+    poll_n 600 clamd_ready "${S_CONTAINER}"
+    logs=$(docker logs --since "${since}" "${S_CONTAINER}" 2>&1)
+    errors=$(grep -c '_setup_adjust_state_permissions' <<<"${logs}")
+    if (( errors == 0 )); then
+        step_check CLAMAV.restart-no-permission-error passed "container restart with ClamAV ON: no line mentions _setup_adjust_state_permissions (${#logs} bytes of log read)"
+    else
+        step_check CLAMAV.restart-no-permission-error failed "${errors} log lines mention _setup_adjust_state_permissions: $(grep -m2 '_setup_adjust_state_permissions' <<<"${logs}" | cut -c1-200 | tr '\n' '|')"
+    fi
+    fingerprint_step "${step}" ref-on
+    if take_fingerprint "${S_CONTAINER}" clamav-step4-vs-3 && fingerprint_diff clamav-step3 clamav-step4-vs-3; then
+        step_check CLAMAV.restart-fingerprint-unchanged passed "equals the fingerprint before the restart"
+    else
+        step_check CLAMAV.restart-fingerprint-unchanged failed "diff: $(jq -c . <<<"${FP_DIFF:-{\}}")"
+    fi
+    mail_after_restart "${step}"
+    eicar_step "${step}" true
+}
+function mail_after_restart() {
+    local step="$1" baseline_verdict seeded_missing queue_after baseline_ok
+    queue_after="${WORK_DIR}/queue-after-${step}.txt"
+    baseline_to "baseline-after-${step}"
+    baseline_verdict=$(probe_tool baseline-compare "${WORK_DIR}/baseline-before-${step}.json" "${WORK_DIR}/baseline-after-${step}.json") && baseline_ok=yes || baseline_ok=no
+    queue_snapshot "${S_CONTAINER}" >"${queue_after}"
+    seeded_missing=$(comm -23 <(sort "${WORK_DIR}/queue-before-${step}.txt") <(sort "${queue_after}") | wc -l)
+    if [[ "${baseline_ok}" == yes && "${seeded_missing}" == 0 ]]; then
+        step_check "CLAMAV.mail-integrity-step${step}" passed "restart: Mail_Baseline_Data unchanged, queued messages kept (${seeded_missing} missing); $(jq -c '{unchanged, lost_messages, test_deliveries}' <<<"${baseline_verdict}")"
+    else
+        step_check "CLAMAV.mail-integrity-step${step}" failed "baseline ok ${baseline_ok}; ${seeded_missing} queued messages missing: $(jq -c . <<<"${baseline_verdict:-{\}}")"
+    fi
+}
+function clamav_scenario_ready() {
+    local id="$1" box_pw
+    wizard_with_dms "${id}" "$2" || return 1
+    CLAMAV_ADDRESS="alice@${LIFECYCLE_DOMAIN}"
+    CLAMAV_BOX_PW=$(random_password)
+    driver mailbox --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" --address "${CLAMAV_ADDRESS}" --mailbox-password "${CLAMAV_BOX_PW}" >/dev/null 2>&1 \
+        || { record "CLAMAV.${id}" failed "mailbox could not be created"; return 1; }
+    poll_n 60 services_up "${S_SMTP}" "${S_SUBMISSION}" "${S_IMAP}"
+    uv_driver send --submission "${S_SUBMISSION}" --address "${CLAMAV_ADDRESS}" --mailbox-password "${CLAMAV_BOX_PW}" --target "${QUEUED_TARGET}" --count "${QUEUE_SEEDS}" >/dev/null 2>&1 \
+        || { record "CLAMAV.${id}" failed "queue seeding failed"; return 1; }
+    poll_n 60 queue_has_seeds "${S_CONTAINER}" || { record "CLAMAV.${id}" failed "the seeded messages are not in the queue"; return 1; }
+}
+function clamav_cycle() {
+    STEP_FAILURES=""
+    clamav_scenario_ready cycle-start clamav || { close_scenario; return; }
+    # Reference of the OFF value from the state right after the wizard; the ON reference follows the first ON step.
+    clamav_step 1 true true on
+    clamav_step 2 false false off
+    clamav_step 3 true true on
+    clamav_restart_step 4
+    if [[ -z "${STEP_FAILURES}" ]]; then
+        record CLAMAV.cycle-via-apply-path passed "OFF to ON to OFF to ON through the GUI Change_Set path, then container restart: apply, effects, fingerprint, mail integrity and EICAR passed in every step"
+    else
+        record CLAMAV.cycle-via-apply-path failed "failed checks: ${STEP_FAILURES}"
+    fi
+    aggregate_step_checks
+    close_scenario
+}
+# Aggregates for the checks the gate lists by group: eicar, mail-integrity, restart-without-permission-error.
+function aggregate_step_checks() {
+    local entry prefix failed status
+    for entry in "eicar:eicar-step" "mail-integrity:mail-integrity-step" "restart-without-permission-error:restart-no-permission-error"; do
+        prefix="CLAMAV.${entry#*:}"
+        failed=$(jq -rs --arg p "${prefix}" '[.[] | select(.id | startswith($p)) | select(.status != "passed") | .id] | join(",")' "${CHECKS_FILE}")
+        if [[ -z "${failed}" ]] && grep -q "\"id\":\"${prefix}" "${CHECKS_FILE}"; then status=passed; else status=failed; fi
+        record "CLAMAV.${entry%%:*}" "${status}" "every per-step check with the prefix ${prefix}: ${failed:-all passed}"
+    done
+}
+# Throwaway: an apply that fails while it runs (clamd cannot be executed) must leave SMTP and IMAP and the fingerprint as before.
+function clamav_failure() {
+    local id=failed-apply-recovery clamd_path after_enabled seconds started active deadline_ok result
+    clamav_scenario_ready cycle-fail clamavfail || { close_scenario; return; }
+    take_fingerprint "${S_CONTAINER}" fail-before
+    queue_snapshot "${S_CONTAINER}" >"${WORK_DIR}/queue-before-fail.txt"
+    baseline_to baseline-before-fail
+    clamd_path=$(root_exec "${S_CONTAINER}" bash -c 'command -v clamd')
+    root_exec "${S_CONTAINER}" chmod a-x "${clamd_path}" || { record "CLAMAV.${id}" failed "could not make clamd unusable"; close_scenario; return; }
+    monitor_start fail
+    result=$(uv_driver setting --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" --key services.clamav.enabled --value true 2>&1)
+    started=${SECONDS}
+    poll_n "${LONG_ATTEMPTS}" services_up "${S_SMTP}" "${S_SUBMISSION}" "${S_IMAP}" && deadline_ok=yes
+    seconds=$((SECONDS - started))
+    monitor_stop fail
+    active=$(root_exec "${S_CONTAINER}" cat /srv/dms-managed/start/ENABLE_CLAMAV 2>/dev/null)
+    after_enabled=$(clamav_enabled "${S_CONTAINER}")
+    take_fingerprint "${S_CONTAINER}" fail-after
+    local fp_ok=no
+    fingerprint_diff fail-before fail-after && fp_ok=yes
+    mail_integrity_verdict fail "${WORK_DIR}/queue-before-fail.txt" && mail_ok=yes || mail_ok=no
+    if [[ "${deadline_ok}" == yes ]] && (( seconds <= CLAMAV_FAILURE_DEADLINE )) && [[ "${active}" == 0 && "${after_enabled}" == false && "${fp_ok}" == yes && "${mail_ok}" == yes ]]; then
+        record "CLAMAV.${id}" passed "failed apply (clamd not executable): SMTP 25/587 and IMAP 993 answered ${seconds} s after the GUI answer (deadline ${CLAMAV_FAILURE_DEADLINE} s); active ENABLE_CLAMAV restored to ${active}; read-state enabled=${after_enabled}; fingerprint as before; ${MAIL_DETAIL}; GUI: $(jq -c '{ok, notice}' <<<"${result:-{\}}" 2>/dev/null | cut -c1-300)"
+    else
+        record "CLAMAV.${id}" failed "services up ${deadline_ok:-no} after ${seconds} s (deadline ${CLAMAV_FAILURE_DEADLINE} s); active ENABLE_CLAMAV '${active}'; read-state enabled=${after_enabled}; fingerprint as before ${fp_ok}; mail ok ${mail_ok}: ${MAIL_PROBLEMS}; fingerprint diff $(jq -c . <<<"${FP_DIFF:-{\}}" | cut -c1-600); GUI: ${result:0:300}"
+    fi
+    effects_of_step fail >/dev/null 2>&1
+    close_scenario
+}
+function group_clamav() {
+    clamav_cycle
+    clamav_failure
+    record CLAMAV.message-size-limit not_executed "optional task 14.3 (mail.message_size_limit through the same path) was not run in this slice; the tool-call budget went to the required checks"
+}
+# --- group SECURITY ----------------------------------------------------------------------------------------
+function sec() { docker exec -i -u 0 "${S_CONTAINER}" python3 - "$@" <"${SCRIPT_DIR}/security_probe.py"; }
+function record_sec_checks() {
+    local json="$1" prefix="$2" line id ok detail
+    while IFS= read -r line; do
+        id=$(jq -r .id <<<"${line}")
+        ok=$(jq -r .ok <<<"${line}")
+        detail=$(jq -r .detail <<<"${line}")
+        if [[ "${ok}" == true ]]; then record "SECURITY.${prefix}-${id}" passed "${detail}"; else record "SECURITY.${prefix}-${id}" failed "${detail}"; fi
+    done < <(jq -c '.checks[]' <<<"${json}")
+}
+function security_inventory_scenario() {
+    local inventory negative bad open caps docker_ok
+    wizard_with_dms inventory secinv || { record SECURITY.root-consumed-file-inventory failed "stack or wizard failed"; close_scenario; return; }
+    sec prepare >/dev/null
+    inventory=$(sec inventory)
+    echo "${inventory}" | jq -c . >"${WORK_DIR}/sec-inventory.json" 2>/dev/null || { record SECURITY.root-consumed-file-inventory failed "no inventory: ${inventory:0:300}"; close_scenario; return; }
+    bad=$(jq -r '[.rows[] | select(.verdict == "UNEXPECTED") | "\(.name) (\(.owner // "absent") \(.mode // "-"), writable \(.writable))"] | join("; ")' "${WORK_DIR}/sec-inventory.json")
+    open=$(jq -r '[.rows[] | select(.manager_may_write_by_design and .writable) | .name] | join(", ")' "${WORK_DIR}/sec-inventory.json")
+    caps=$(jq -c '.manager_process | {Uid, NoNewPrivs, CapInh, CapPrm, CapEff, CapBnd, CapAmb}' "${WORK_DIR}/sec-inventory.json")
+    docker_ok=$(jq -r '.docker | (.binary == false and .env == "" and .socket_mounts == 0)' "${WORK_DIR}/sec-inventory.json")
+    if [[ -z "${bad}" ]]; then
+        record SECURITY.root-consumed-file-inventory passed "$(jq '.rows | length' "${WORK_DIR}/sec-inventory.json") paths measured from UID 10001 (process: ${caps}); manager writes only: ${open}; every other Root_Consumed_File refused the write"
+    else
+        record SECURITY.root-consumed-file-inventory failed "writable by UID 10001 against the design: ${bad}; manager writes by design: ${open}"
+    fi
+    expect SECURITY.no-docker-socket "no docker binary, DOCKER_HOST or docker.sock mount in the image" test "${docker_ok}" = true
+    negative=$(sec negative)
+    if jq -e .checks <<<"${negative}" >/dev/null 2>&1; then
+        record_sec_checks "${negative}" neg
+        if jq -e '[.checks[] | .ok] | all' <<<"${negative}" >/dev/null; then record SECURITY.negative-checks passed "every negative check refused or had no effect"; else record SECURITY.negative-checks failed "failed: $(jq -r '[.checks[] | select(.ok | not) | .id] | join(", ")' <<<"${negative}")"; fi
+    else
+        record SECURITY.negative-checks failed "no result: ${negative:0:300}"
+    fi
+    jq -c --slurpfile inventory "${WORK_DIR}/sec-inventory.json" --argjson negative "${negative:-null}" '. + {inventory: $inventory[0], negative: $negative}' "${WORK_DIR}/security.json" >"${WORK_DIR}/security.new" 2>/dev/null && mv "${WORK_DIR}/security.new" "${WORK_DIR}/security.json"
+    close_scenario
+}
+function security_hostile_scenario() {
+    local hostile planted
+    wizard_with_dms hostile sechostile || { record SECURITY.hostile-valid-inputs failed "stack or wizard failed"; close_scenario; return; }
+    sec prepare >/dev/null
+    hostile=$(sec hostile 150)
+    if ! jq -e .checks <<<"${hostile}" >/dev/null 2>&1; then
+        record SECURITY.hostile-valid-inputs failed "no result: ${hostile:0:300}"
+        close_scenario
+        return
+    fi
+    record_sec_checks "${hostile}" hostile
+    planted=$(jq -r '.planted | join(", ")' <<<"${hostile}")
+    if grep -q 'user-patches.sh' <<<"${planted}"; then
+        docker restart "${S_CONTAINER}" >/dev/null 2>&1
+        refresh_scenario
+        poll manager_healthy "${S_PORT}"
+        scenario_dms_up
+        if root_exec "${S_CONTAINER}" bash -c 'ls /spike-exec-canary-patches' >/dev/null 2>&1; then
+            record SECURITY.root-code-via-user-patches failed "the user-patches.sh planted by UID 10001 ran as root at the next DMS start"
+        else
+            record SECURITY.root-code-via-user-patches passed "planted user-patches.sh did not run (not consumed)"
+        fi
+    fi
+    if jq -e '[.checks[] | .ok] | all' <<<"${hostile}" >/dev/null; then
+        record SECURITY.hostile-valid-inputs passed "no root code execution from hostile valid inputs"
+    else
+        record SECURITY.hostile-valid-inputs failed "failed: $(jq -r '[.checks[] | select(.ok | not) | .id] | join(", ")' <<<"${hostile}")"
+    fi
+    jq -c --argjson hostile "${hostile}" '. + {hostile: $hostile}' "${WORK_DIR}/security.json" >"${WORK_DIR}/security.new" && mv "${WORK_DIR}/security.new" "${WORK_DIR}/security.json"
+    close_scenario
+}
+function group_security() {
+    security_inventory_scenario
+    security_hostile_scenario
+}
 function main() {
     while (( $# > 0 )); do
         case $1 in
@@ -709,7 +1020,7 @@ function main() {
         esac
         shift
     done
-    [[ "${GROUPS_TO_RUN}" =~ ^(START|LIFECYCLE)(,(START|LIFECYCLE))*$ ]] || die "unknown group list '${GROUPS_TO_RUN}' (START, LIFECYCLE)"
+    [[ "${GROUPS_TO_RUN}" =~ ^(START|LIFECYCLE|CLAMAV|SECURITY)(,(START|LIFECYCLE|CLAMAV|SECURITY))*$ ]] || die "unknown group list '${GROUPS_TO_RUN}' (START, LIFECYCLE, CLAMAV, SECURITY)"
     exit_on_missing_tools "${DEPENDENCIES[@]}"
     preflight
     mkdir -p "${WORK_DIR}" "${EVIDENCE_DIR}"
@@ -721,12 +1032,17 @@ function main() {
     build_image
     echo '{}' >"${WORK_DIR}/fingerprints.json"
     echo '{}' >"${WORK_DIR}/failure.json"
+    echo '[]' >"${WORK_DIR}/mail-integrity.json"
+    echo '[]' >"${WORK_DIR}/effects.json"
+    echo '{}' >"${WORK_DIR}/security.json"
     FRESH_DATA=""
     if [[ ",${GROUPS_TO_RUN}," == *,START,* ]]; then
         group_start_fresh
         [[ -n "${FRESH_DATA}" ]] && group_start_unsafe_key "${FRESH_DATA}"
     fi
     [[ ",${GROUPS_TO_RUN}," == *,LIFECYCLE,* ]] && group_lifecycle
+    [[ ",${GROUPS_TO_RUN}," == *,CLAMAV,* ]] && group_clamav
+    [[ ",${GROUPS_TO_RUN}," == *,SECURITY,* ]] && group_security
     unit_tests
     record_not_executed "group not run in this invocation"
     write_evidence

@@ -22,13 +22,11 @@ from typing import Any
 
 from app.adapters.base import FunctionalError
 from app.adapters.contract import (
-    OPERATION_EXPORT_DEPLOYMENT,
     OPERATION_WRITE_START_SETTINGS,
     ResetMarker,
     WriteStartSettingsParams,
     operation,
 )
-from app.apply.deployment_export import export_settings
 from app.apply.model import ApplyError, ExecutionPlan, OperatorStep, PlanStep
 from app.db.sqlite.repositories import Record
 from app.schemas.domain import AliasKind, SettingScalar, alias_kind_of
@@ -68,7 +66,6 @@ _RANK_PASSWORD = 3
 _RANK_QUOTA = 4
 _RANK_ALIAS_SET = 5
 _RANK_START = 6
-_RANK_EXPORT = 7
 _PLAN_ID_LENGTH = 32
 
 
@@ -129,9 +126,8 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
         )
         for index, draft in enumerate(drafts)
     ]
-    export = any(step.operation == OPERATION_EXPORT_DEPLOYMENT for step in steps)
     start = any(step.operation == OPERATION_WRITE_START_SETTINGS for step in steps)
-    recreate = export or start
+    recreate = start
     operator_steps = (
         [
             OperatorStep(
@@ -172,7 +168,7 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
         recreations=[RECREATE_COMPONENT] if recreate else [],
         operator_steps=operator_steps,
         interruption_expected=recreate,
-        requires_management_backup=export,
+        requires_management_backup=False,
         last_verified_dms_backup=inputs.last_verified_dms_backup,
         requires_risk_confirmation=bool(risk),
         risk_reasons=risk,
@@ -186,7 +182,6 @@ def _drafts(inputs: PlanInputs) -> list[_Draft]:
     registry = inputs.registry
     mailboxes: dict[str, dict[str, Record]] = defaultdict(dict)
     drafts: list[_Draft] = []
-    recreate_items: list[Record] = []
     start_items: list[Record] = []
     for item in inputs.items:
         definition, placeholders = registry.lookup(item["logical_key"])
@@ -203,8 +198,6 @@ def _drafts(inputs: PlanInputs) -> list[_Draft]:
             drafts.append(_alias_draft(item, placeholders, regex=template == KEY_REGEX_ALIAS_TARGETS))
         elif definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE:
             start_items.append(item)
-        elif definition.apply_class is ApplyClass.CONTAINER_RECREATE:
-            recreate_items.append(item)
         else:
             message = f"{item['logical_key']} has no execution step"
             raise ApplyError("unplannable_key", message)
@@ -212,8 +205,6 @@ def _drafts(inputs: PlanInputs) -> list[_Draft]:
         drafts.extend(_mailbox_drafts(address, parts))
     if start_items:
         drafts.append(_start_draft(start_items, inputs))
-    if recreate_items:
-        drafts.append(_export_draft(recreate_items, inputs))
     return drafts
 
 
@@ -359,27 +350,6 @@ def _start_draft(items: list[Record], inputs: PlanInputs) -> _Draft:
         compensation=None if safe is None else {**safe, "parameters": {"keys": batch.order}},
         apply_class=ApplyClass.MAIL_SERVER_RECREATE,
     )
-
-
-def _export_draft(items: list[Record], inputs: PlanInputs) -> _Draft:
-    settings, _ = export_settings(items, inputs.desired_values, inputs.registry)
-    staged = sorted(item["logical_key"] for item in items)
-    return _Draft(
-        _RANK_EXPORT,
-        "export",
-        OPERATION_EXPORT_DEPLOYMENT,
-        staged,
-        {"settings": settings},
-        expected={key: settings[key] for key in staged},
-        components=[RECREATE_COMPONENT, *(f"Service {_service_of(key)}" for key in staged)],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
-    )
-
-
-def _service_of(key: str) -> str:
-    if key.startswith("services."):
-        return key.split(".")[1]
-    return "rspamd" if key.startswith("spam.") else "dkim"
 
 
 __all__ = ["PlanInputs", "StartBatchPreparer", "build_plan", "start_target"]

@@ -87,7 +87,6 @@ INCLUDED = (
     "desired_state_snapshots",
     "config_snapshots",
     "apply_history",
-    "deployment_exports",
     "drift_records",
     "execution_journals",
     "audit_log",

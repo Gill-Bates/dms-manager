@@ -35,6 +35,22 @@
   <section class="panel" aria-labelledby="dkim-title">
     <h2 id="dkim-title">DKIM</h2>
     {{ shared.domain_picker(domain_options, ov.domain, "DKIM domain", "dkim") }}
+    {% if dkim_reuse_offered %}
+    <div data-dkim-reuse-choice>
+      <h3>A key for this selector already exists</h3>
+      <p class="text-muted">A productive DKIM key for the selector <span class="u-mono">{{ ov.selector|e }}</span> is installed on the mail server. Reuse it, or generate a new key under a new selector. Reusing changes and overwrites nothing; the DNS check is Correct only against a readable local public key.</p>
+      {% call ui.hx_form("/ui/domains/dkim-reuse", "Reuse the existing DKIM key", "dkim-reuse") %}
+        <input type="hidden" name="domain" value="{{ ov.domain|e }}">
+        <input type="hidden" name="selector" value="{{ ov.selector|e }}">
+        <div class="button-row">{{ ui.button("Reuse existing key", type="submit", icon="key") }}</div>
+      {% endcall %}
+      {% call ui.hx_form("/ui/domains/dkim-regenerate", "Generate a new DKIM key", "dkim-choice-regenerate") %}
+        <input type="hidden" name="domain" value="{{ ov.domain|e }}">
+        {{ ui.field("New selector", "selector", value=ov.rotation_selector, required=True, id_prefix="dkim-choice-regenerate", hint="One DNS label of letters, digits and inner hyphens, at most 63 characters.", autocomplete="off") }}
+        <div class="button-row">{{ ui.button("Generate new key", type="submit", icon="autorenew") }}</div>
+      {% endcall %}
+    </div>
+    {% endif %}
     {% set staged_view = dkim_generated or (ov.expected and ov.state.value != "correct") %}
     {% if ov.generator_open %}
     <p class="text-muted">No DKIM key is published for the selector <span class="u-mono">{{ ov.selector|e }}</span>. Generate a key to get the TXT record to publish.</p>

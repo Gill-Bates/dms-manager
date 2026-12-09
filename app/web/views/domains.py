@@ -29,6 +29,7 @@ from app.services.dkim_keygen import (
     generate_staged_key,
     normalize_domain,
     normalize_selector,
+    productive_key_exists,
     staged_record,
 )
 from app.services.dkim_overview import (
@@ -37,6 +38,7 @@ from app.services.dkim_overview import (
     ORIGIN_RESTRICTED,
     ORIGIN_UNAVAILABLE,
     REGENERATE_ACTION,
+    REUSE_ACTION,
     DkimOverview,
     DkimProvenance,
     DkimTarget,
@@ -307,6 +309,7 @@ def _prefill(
     if not rows:
         return {
             "dkim_overview": None,
+            "dkim_reuse_offered": False,
             "spf_overview": None,
             "dmarc_overview": None,
             "domain_options": [],
@@ -324,6 +327,8 @@ def _prefill(
         _request_lookup(ctx, target, dkim_overview.state, spf_overview.state, dmarc_overview.state)
     return {
         "dkim_overview": dkim_overview,
+        "dkim_reuse_offered": ctx.access.settings
+        and productive_key_exists(ctx.services.dkim_config_dir, name, dkim_overview.selector),
         "spf_overview": spf_overview,
         "dmarc_overview": dmarc_overview,
         "domain_options": _options([item["name"] for item in rows]),
@@ -689,3 +694,35 @@ def dkim_regenerate(ctx: Ctx, values: FormValues) -> HTMLResponse:
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
     context = _context(ctx, domain, selector, lookup="key" not in generated)
     return fragment(ctx, BODY, notice, toast=as_toast(notice), dkim_generated=generated.get("key"), **context)
+
+
+_DKIM_REUSE_MISSING = "No productive DKIM key exists for this domain and selector."
+DKIM_REUSE_NOTICE = (
+    "The existing DKIM key is kept; nothing was changed. The DNS check stays Unknown or Missing "
+    "until a readable local public key exists."
+)
+
+
+@router.post("/domains/dkim-reuse", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
+def dkim_reuse(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Administrator decision: keep the productive key for the pair; checks existence with `stat` and writes nothing."""
+    domain, selector = first(values, "domain"), first(values, "selector")
+
+    def work() -> str:
+        target = _dkim_target(domain, selector)
+
+        def audit(result: str) -> None:
+            ctx.services.audit_log.record(AuditEvent(ctx.actor.name, REUSE_ACTION, result, target, ctx.actor.source_ip))
+
+        if not ctx.access.settings:
+            audit("denied")
+            raise PermissionDeniedError(ctx.actor.name, PERMISSION_SETTINGS)
+        require_connected(ctx)
+        if not productive_key_exists(ctx.services.dkim_config_dir, domain, selector):
+            audit("rejected")
+            raise ValueError(_DKIM_REUSE_MISSING)
+        audit("success")
+        return DKIM_REUSE_NOTICE
+
+    notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
+    return fragment(ctx, BODY, notice, toast=as_toast(notice), **_context(ctx, domain, selector))

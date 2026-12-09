@@ -97,7 +97,6 @@ PERMISSION_APPLY = "changeset.apply"
 STATUS_STAGED = "staged"
 STATUS_IN_REVIEW = "in_review"
 STATUS_APPLYING = "applying"
-STATUS_AWAITING_EXTERNAL = "awaiting_external_apply"
 STATUS_SUCCEEDED = "succeeded"
 STATUS_PARTIAL = "partial"
 STATUS_FAILED = "failed"
@@ -108,7 +107,6 @@ STATUS_LABELS = {
     STATUS_STAGED: "staged",
     STATUS_IN_REVIEW: "in review",
     STATUS_APPLYING: "applying",
-    STATUS_AWAITING_EXTERNAL: "awaiting external apply",
     STATUS_SUCCEEDED: "applied",
     STATUS_PARTIAL: "partially applied",
     STATUS_FAILED: "failed",
@@ -122,19 +120,16 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     STATUS_STAGED: frozenset({STATUS_IN_REVIEW, STATUS_DISCARDED}),
     STATUS_IN_REVIEW: frozenset({STATUS_STAGED, STATUS_APPLYING}),
     STATUS_APPLYING: frozenset(
-        {STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED, STATUS_AWAITING_EXTERNAL}
-    ),
-    STATUS_AWAITING_EXTERNAL: frozenset(
-        {STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED, STATUS_DISCARDED}
+        {STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED}
     ),
     STATUS_CONFLICTED: frozenset({STATUS_STAGED}),
 }
 EDITABLE_STATUSES = frozenset({STATUS_STAGED, STATUS_IN_REVIEW})
 # Only the Apply_Engine reaches these: they follow from execution, verification and the Desired_State_Snapshot.
 ENGINE_ONLY_STATUSES = frozenset(
-    {STATUS_APPLYING, STATUS_AWAITING_EXTERNAL, STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED}
+    {STATUS_APPLYING, STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED}
 )
-OPEN_STATUSES = frozenset({STATUS_STAGED, STATUS_IN_REVIEW, STATUS_APPLYING, STATUS_AWAITING_EXTERNAL})
+OPEN_STATUSES = frozenset({STATUS_STAGED, STATUS_IN_REVIEW, STATUS_APPLYING})
 
 VALIDATION_OPEN = "open"
 VALIDATION_VALID = "valid"
@@ -616,14 +611,12 @@ class StagingService:
         return [i for i in items if i["logical_key"].startswith(prefix)]
 
     def discard_change_set(self, actor: Actor, change_set_id: int) -> ChangeSetView:
-        """Discard a whole Change_Set; one in AwaitingExternalApply needs the apply permission (Requirement 42.14)."""
+        """Discard a whole Change_Set."""
 
         def work() -> ChangeSetView:
             change_set = self._load(change_set_id)
             status = change_set["status"]
-            if status == STATUS_AWAITING_EXTERNAL:
-                self._permissions.require(actor, PERMISSION_APPLY)
-            elif status == STATUS_IN_REVIEW:
+            if status == STATUS_IN_REVIEW:
                 self._change_sets.set_status(change_set_id, STATUS_STAGED)
             elif status != STATUS_STAGED:
                 raise StagingError("status_conflict", f"a change set in status {STATUS_LABELS[status]} is kept")

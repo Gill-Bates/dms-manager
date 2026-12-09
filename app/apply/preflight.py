@@ -7,7 +7,7 @@
 """Preflight_Validation: inputs, permissions, capabilities, dependencies and Apply classes (Requirement 43.3).
 
 The check runs before any change reaches DMS. It rejects what the detected version cannot do (43.4), what
-the adapter cannot translate (unknown DMS parameters, 43.5) and Change_Sets that mix Container_Recreate with
+the adapter cannot translate (unknown DMS parameters, 43.5) and Change_Sets that mix Mail_Server_Recreate with
 another Apply class (43.16), and it names the reason of every rejection.
 """
 
@@ -23,7 +23,6 @@ from app.adapters.base import Availability, DmsAdapter, FunctionalError, NotTran
 from app.adapters.capability_detector import DetectionResult
 from app.adapters.capability_matrix import FunctionSupport, contracts_dir
 from app.adapters.version_declaration import REVIEWED_RELEASES
-from app.apply.deployment_export import DeploymentExportError, build_variables, export_settings
 from app.apply.model import (
     CODE_BASELINE_UNKNOWN,
     CODE_CAPABILITY,
@@ -31,11 +30,9 @@ from app.apply.model import (
     CODE_COUPLED_UNPROVEN,
     CODE_DEPENDENCY,
     CODE_EMPTY,
-    CODE_EXPORT_INVALID,
     CODE_INVALID_VALUE,
     CODE_MISSING_CREDENTIAL,
     CODE_MIXED,
-    CODE_NO_BACKUP,
     CODE_NO_SAFE_ORDER,
     CODE_NOT_INITIALIZED,
     CODE_NOT_TRANSLATABLE,
@@ -79,7 +76,6 @@ class PreflightContext:
     desired_unknown: frozenset[str]
     initialized: bool
     holds: Callable[[str], bool]
-    management_backup_available: bool
     actual_complete: bool = True
     coupled_start_batches_proven: bool = False
     # Known written values of keys a staged setting depends on; the Desired_State wins where it holds the key.
@@ -112,14 +108,12 @@ def run_preflight(items: list[Record], context: PreflightContext) -> PreflightRe
     _check_baseline(resolved, context, findings)
     _check_passwords(items, context.registry, findings)
     split = _check_mixed(resolved, findings)
-    _check_recreate(items, resolved, context, findings)
     return PreflightResult(ok=not findings, findings=findings, apply_classes=classes, split_offer=split)
 
 
 # No setting has this class until an integration check proves that a restart adopts the value (Requirement 3.1).
 _NOT_PLANNED = frozenset({ApplyClass.MAIL_SERVER_RESTART})
 _RECREATE_LABELS = {
-    ApplyClass.CONTAINER_RECREATE: "Container_Recreate",
     ApplyClass.MAIL_SERVER_RECREATE: "Mail_Server_Recreate",
 }
 COUPLED_BATCH_CHECK = "SS-10"
@@ -414,7 +408,7 @@ def _check_passwords(items: list[Record], registry: SettingsRegistry, findings: 
 def _check_mixed(
     resolved: Mapping[str, tuple[SettingDefinition, dict[str, str]]], findings: list[Finding]
 ) -> SplitOffer | None:
-    """A recreate class (Container_Recreate, Mail_Server_Recreate) is applied on its own (Requirements 43.16, 3.2)."""
+    """A recreate class (Mail_Server_Recreate) is applied on its own (Requirements 43.16, 3.2)."""
     groups = {
         apply_class: sorted(key for key, (d, _) in resolved.items() if d.apply_class is apply_class)
         for apply_class in _RECREATE_LABELS
@@ -432,38 +426,12 @@ def _check_mixed(
         counterpart = "other apply classes" if other else "each other"
         advice = "one change set per recreate class" + (" and one with the remaining changes" if other else "")
     message = f"the change set mixes {names} with {counterpart} ({', '.join(classes)}); split it into {advice}"
-    container = groups[ApplyClass.CONTAINER_RECREATE]
     mail_server = groups[ApplyClass.MAIL_SERVER_RECREATE]
-    keys = [*container, *mail_server, *other]
+    keys = [*mail_server, *other]
     findings.append(Finding(code=CODE_MIXED, message=message, keys=keys, detail={"classes": classes}))
     return SplitOffer(
-        container_recreate_keys=container, other_keys=other, mail_server_recreate_keys=mail_server, message=message
+        other_keys=other, mail_server_recreate_keys=mail_server, message=message
     )
-
-
-def _check_recreate(
-    items: list[Record],
-    resolved: Mapping[str, tuple[SettingDefinition, dict[str, str]]],
-    context: PreflightContext,
-    findings: list[Finding],
-) -> None:
-    recreate = [
-        item for item in items if item["logical_key"] in resolved and _is_recreate(resolved[item["logical_key"]])
-    ]
-    if not recreate:
-        return
-    if not context.management_backup_available:
-        message = "a management data backup must be possible before the DMS container is recreated"
-        findings.append(Finding(code=CODE_NO_BACKUP, message=message))
-    try:
-        settings, sources = export_settings(recreate, context.desired_values, context.registry)
-        build_variables(context.adapter, settings, sources, context.registry)
-    except DeploymentExportError as error:
-        findings.append(Finding(code=CODE_EXPORT_INVALID, message=str(error)))
-
-
-def _is_recreate(entry: tuple[SettingDefinition, dict[str, str]]) -> bool:
-    return entry[0].apply_class is ApplyClass.CONTAINER_RECREATE
 
 
 def required_capabilities(items: list[Record], registry: SettingsRegistry) -> set[Capability]:
@@ -479,7 +447,4 @@ def required_capabilities(items: list[Record], registry: SettingsRegistry) -> se
 
 
 def needed_capabilities(definition: SettingDefinition) -> list[Capability]:
-    needed = list(definition.capabilities)
-    if definition.apply_class is ApplyClass.CONTAINER_RECREATE:
-        needed.append(Capability.DEPLOYMENT_EXPORT)
-    return list(dict.fromkeys(needed))
+    return list(dict.fromkeys(definition.capabilities))
