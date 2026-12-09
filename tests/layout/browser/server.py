@@ -452,7 +452,8 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                         capability, Availability.UNAVAILABLE if mode == "partial" else original[capability]
                     )
                 adapter.state.operational = dict(original_operational)
-                adapter.state.service_checked_at = None
+                # A fresh stamp: the adapter's own start stamp would age past STALE_AFTER during a long run.
+                adapter.state.service_checked_at = datetime.now(UTC)
                 adapter.state.running_env = dict(original_running_env)
                 apply_service_mode(adapter, mode)
                 prototype.services.dashboard.use_quota_usage(None if mode == "partial" else DemoQuotaUsage())
