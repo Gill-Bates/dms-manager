@@ -715,7 +715,7 @@ function queue_snapshot() {
     local container="$1" id
     while IFS= read -r id; do
         [[ -n "${id}" ]] || continue
-        printf '%s %s\n' "${id}" "$(docker exec "${container}" bash -c 'postcat -q "$1" | sha256sum' _ "${id}" | cut -d' ' -f1)"
+        printf '%s %s\n' "${id}" "$(docker exec "${container}" bash -c 'postcat -hbq "$1" | sha256sum' _ "${id}" | cut -d' ' -f1)"
     done < <(docker exec "${container}" postqueue -j 2>/dev/null | jq -r '.queue_id')
 }
 function queue_has_seeds() { [[ "$(docker exec "$1" postqueue -j 2>/dev/null | grep -c queue_id)" -ge "${QUEUE_SEEDS}" ]]; }
@@ -795,9 +795,9 @@ function clamav_step() {
     if result=$(uv_driver setting --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" --key services.clamav.enabled --value "${value}" 2>&1); then gui_ok=yes; fi
     apply_seconds=$((SECONDS - started))
     poll_n "${LONG_ATTEMPTS}" services_up "${S_SMTP}" "${S_SUBMISSION}" "${S_IMAP}"
-    [[ "${value}" == true ]] && poll_n 600 clamd_ready "${S_CONTAINER}"
-    monitor_stop "${step}"
     enabled=$(clamav_enabled "${S_CONTAINER}")
+    [[ "${value}" == true && "${enabled}" == true ]] && poll_n 600 clamd_ready "${S_CONTAINER}"
+    monitor_stop "${step}"
     state=$(jq -c '{steps, notice, pages}' <<<"${result:-{\}}" 2>/dev/null || echo "${result:0:200}")
     if [[ -n "${gui_ok}" && "${enabled}" == "${wanted}" ]]; then
         step_check "CLAMAV.apply-step${step}" passed "GUI Change_Set apply in ${apply_seconds} s; read-state clamav enabled=${enabled}; GUI: ${state:0:400}"
@@ -866,6 +866,7 @@ function mail_after_restart() {
         step_check "CLAMAV.mail-integrity-step${step}" failed "baseline ok ${baseline_ok}; ${seeded_missing} queued messages missing: $(jq -c . <<<"${baseline_verdict:-{\}}")"
     fi
 }
+function recipient_accepted() { probe_tool send --port "$1" --sender seed@external.example --recipient "${CLAMAV_ADDRESS}" --subject "recipient check" >/dev/null 2>&1; }
 function clamav_scenario_ready() {
     local id="$1" box_pw
     wizard_with_dms "${id}" "$2" || return 1
@@ -873,7 +874,7 @@ function clamav_scenario_ready() {
     CLAMAV_BOX_PW=$(random_password)
     driver mailbox --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" --address "${CLAMAV_ADDRESS}" --mailbox-password "${CLAMAV_BOX_PW}" >/dev/null 2>&1 \
         || { record "CLAMAV.${id}" failed "mailbox could not be created"; return 1; }
-    poll_n 60 services_up "${S_SMTP}" "${S_SUBMISSION}" "${S_IMAP}"
+    poll_n 120 recipient_accepted "${S_SMTP}" || { record "CLAMAV.${id}" failed "Postfix does not accept ${CLAMAV_ADDRESS} as a recipient"; return 1; }
     uv_driver send --submission "${S_SUBMISSION}" --address "${CLAMAV_ADDRESS}" --mailbox-password "${CLAMAV_BOX_PW}" --target "${QUEUED_TARGET}" --count "${QUEUE_SEEDS}" >/dev/null 2>&1 \
         || { record "CLAMAV.${id}" failed "queue seeding failed"; return 1; }
     poll_n 60 queue_has_seeds "${S_CONTAINER}" || { record "CLAMAV.${id}" failed "the seeded messages are not in the queue"; return 1; }

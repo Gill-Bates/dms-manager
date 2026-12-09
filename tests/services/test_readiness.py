@@ -136,14 +136,6 @@ def test_a_failed_activation_is_never_production_ready_even_when_every_check_pas
     assert [(reason.code, reason.status) for reason in readiness.reasons] == [("activation", "failed")]
 
 
-def test_an_activation_awaiting_external_apply_is_never_production_ready() -> None:
-    readiness = assess(dataclasses.replace(ALL_TRUE, activation="awaiting_external_apply"))
-    assert readiness.level is Level.NOT_PRODUCTION_READY
-    [reason] = readiness.reasons
-    assert (reason.code, reason.status) == ("activation", "unknown")
-    assert "External apply pending" in reason.text
-
-
 @pytest.mark.parametrize("field", ["dms_reachable", "tls_trusted", "postmaster_configured"])
 @pytest.mark.parametrize("value", [False, None])
 def test_a_restored_activation_never_stands_in_for_a_measured_check(field: str, value: bool | None) -> None:

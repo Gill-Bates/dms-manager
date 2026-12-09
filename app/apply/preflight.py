@@ -429,9 +429,7 @@ def _check_mixed(
     mail_server = groups[ApplyClass.MAIL_SERVER_RECREATE]
     keys = [*mail_server, *other]
     findings.append(Finding(code=CODE_MIXED, message=message, keys=keys, detail={"classes": classes}))
-    return SplitOffer(
-        other_keys=other, mail_server_recreate_keys=mail_server, message=message
-    )
+    return SplitOffer(other_keys=other, mail_server_recreate_keys=mail_server, message=message)
 
 
 def required_capabilities(items: list[Record], registry: SettingsRegistry) -> set[Capability]:

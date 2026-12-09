@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Builders shared by the Apply_Engine, Deployment_Export and drift tests.
+"""Builders shared by the Apply_Engine and drift tests.
 
 A "world" is a migrated in-memory database, a simulated adapter, the staging service, the Apply_Engine and
 the drift service wired together on the real Auth_Module and the real Audit_Log (`RealSecurity`).

@@ -21,6 +21,9 @@ If you upgrade from an earlier version:
 
 ### Changes that matter on upgrade
 
+- The deployment export and the apply class `container_recreate` are removed, together with the `deployment_exports` table, the
+  status `awaiting_external_apply` and the route `/api/v1/change-sets/{id}/awaiting`. The new database schema rejects an old
+  database and old backups; use a fresh manager database as described above.
 - `dms-prepare` accepts an existing session or backup key only with mode `0400`, `0600` or `0440`. A key with
   another mode, such as `0644`, stops the job at the next `docker compose up` and names the `chmod` command. No key
   is changed or rotated. See [First start](../first-start.md#start-the-stack).

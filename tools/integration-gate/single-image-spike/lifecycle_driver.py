@@ -85,7 +85,8 @@ class _Form(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {name: value or "" for name, value in attrs}
         if tag == "form":
-            self._inside = values.get("action", "").endswith(self._suffix)
+            target = values.get("action") or values.get("hx-post", "")
+            self._inside = target.endswith(self._suffix)
             self.found = self.found or self._inside
         elif tag == "input" and self._inside and values.get("name"):
             kind = values.get("type", "text")

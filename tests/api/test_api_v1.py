@@ -1109,7 +1109,7 @@ def test_check_again_is_refused_with_503_while_the_dms_is_not_connected(
     assert admin.get(f"/change-sets/{change_set}").json()["status"] == "staged"
 
 
-def test_rebase_and_the_external_verification_are_refused_with_503_while_the_dms_is_not_connected(
+def test_rebase_is_refused_with_503_while_the_dms_is_not_connected(
     world: ApiWorld, admin: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     change_set = admin.post("/change-sets").json()["id"]
@@ -1117,8 +1117,6 @@ def test_rebase_and_the_external_verification_are_refused_with_503_while_the_dms
     down = not_connected(world, monkeypatch)
     rebase = admin.post(f"/change-sets/{change_set}/rebase")
     assert assert_unified(rebase, HTTPStatus.SERVICE_UNAVAILABLE, "dms_not_connected")["message"] == down.reason
-    verify = admin.post(f"/change-sets/{change_set}/external-apply/verify", {"reported_applied": True})
-    assert_unified(verify, HTTPStatus.SERVICE_UNAVAILABLE, "dms_not_connected")
     assert admin.get(f"/change-sets/{change_set}").json()["status"] == "staged"
 
 

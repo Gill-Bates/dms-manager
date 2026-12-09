@@ -41,7 +41,7 @@ from app.adapters.contract import (
 )
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
 from app.adapters.v17 import MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile, service_probe
-from app.adapters.v17.adapter import DEPLOYMENT_REASON, LOG_ACCESS_REASON
+from app.adapters.v17.adapter import LOG_ACCESS_REASON
 from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources
 from app.adapters.v17.start_probe import MESSAGE_SIZE_KEY, RunningObservation
@@ -664,7 +664,6 @@ def test_only_unimplemented_capabilities_are_unsupported_whatever_the_sources_ar
         Capability.SPAM_TRAINING,
         Capability.MAIL_QUEUE_WRITE,
         Capability.RSPAMD,
-        Capability.DEPLOYMENT_EXPORT,
         Capability.DEPLOYMENT_STATE_READ,
     }
     assert Capability.LOG_ACCESS not in expected
@@ -1178,25 +1177,6 @@ def test_a_fixed_service_switch_reads_from_the_value_file_the_wizard_wrote_and_c
     refused = _write(adapter, database, {rspamd: False}, {rspamd: "1"})
     assert refused.functional_error == "setting_not_managed"
     assert (root / "start/ENABLE_RSPAMD").read_text() == "1"
-
-
-@pytest.mark.parametrize(
-    ("capability", "operation", "parameters"),
-    [
-        (Capability.DEPLOYMENT_EXPORT, "export-deployment", {"settings": {"services.rspamd.enabled": True}}),
-        (Capability.DEPLOYMENT_STATE_READ, "read-deployment-state", {}),
-    ],
-)
-def test_the_deployment_capabilities_are_not_feasible_in_the_matrix_and_the_adapter(
-    root: Path, capability: Capability, operation: str, parameters: dict[str, Any]
-) -> None:
-    entry = next(f for f in load_matrix().functions if f.id is capability)
-    assert entry.evidence is Evidence.NOT_FEASIBLE
-    assert any(DEPLOYMENT_REASON in text for text in entry.restrictions)
-    adapter = _adapter(root)
-    assert adapter.unsupported_reasons()[capability] == DEPLOYMENT_REASON
-    assert capability in adapter.unsupported_capabilities()
-    assert _call(adapter, operation, **parameters).status is OperationStatus.UNSUPPORTED
 
 
 @pytest.mark.parametrize(

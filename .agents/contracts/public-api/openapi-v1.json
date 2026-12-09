@@ -585,7 +585,6 @@
         "enum": [
           "runtime_change",
           "service_reload",
-          "container_recreate",
           "mail_server_recreate",
           "mail_server_restart",
           "operational_action",
@@ -699,56 +698,6 @@
         ],
         "title": "Availability",
         "type": "string"
-      },
-      "AwaitingView": {
-        "additionalProperties": false,
-        "description": "The display of a Change_Set in AwaitingExternalApply; showing it never changes the status (Requirement 42.15).",
-        "properties": {
-          "change_set_id": {
-            "title": "Change Set Id",
-            "type": "integer"
-          },
-          "drift_outside_export": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Drift Outside Export",
-            "type": "array"
-          },
-          "running_matches_export": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Running Matches Export"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "wait_exceeded": {
-            "title": "Wait Exceeded",
-            "type": "boolean"
-          },
-          "wait_until": {
-            "title": "Wait Until",
-            "type": "string"
-          }
-        },
-        "required": [
-          "change_set_id",
-          "status",
-          "wait_until",
-          "wait_exceeded",
-          "drift_outside_export",
-          "running_matches_export"
-        ],
-        "title": "AwaitingView",
-        "type": "object"
       },
       "BackupCoverageResponse": {
         "description": "App and DMS coverage apart; the recovery coverage is never more than the tested procedures prove.",
@@ -933,7 +882,6 @@
           "log_access",
           "config_state_read",
           "config_change_detection",
-          "deployment_export",
           "deployment_state_read",
           "start_settings"
         ],
@@ -1451,52 +1399,6 @@
           "reason"
         ],
         "title": "DependencyView",
-        "type": "object"
-      },
-      "DeploymentExport": {
-        "additionalProperties": false,
-        "description": "The files and instructions handed to the operator.",
-        "properties": {
-          "compose_service": {
-            "title": "Compose Service",
-            "type": "string"
-          },
-          "compose_text": {
-            "title": "Compose Text",
-            "type": "string"
-          },
-          "env_text": {
-            "title": "Env Text",
-            "type": "string"
-          },
-          "instructions": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Instructions",
-            "type": "array"
-          },
-          "reference": {
-            "title": "Reference",
-            "type": "string"
-          },
-          "variables": {
-            "items": {
-              "$ref": "#/components/schemas/ExportVariable"
-            },
-            "title": "Variables",
-            "type": "array"
-          }
-        },
-        "required": [
-          "reference",
-          "compose_service",
-          "variables",
-          "env_text",
-          "compose_text",
-          "instructions"
-        ],
-        "title": "DeploymentExport",
         "type": "object"
       },
       "DesiredView": {
@@ -2292,47 +2194,6 @@
           }
         },
         "title": "ExportDocument",
-        "type": "object"
-      },
-      "ExportVariable": {
-        "additionalProperties": false,
-        "properties": {
-          "key": {
-            "title": "Key",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "source": {
-            "title": "Source",
-            "type": "string"
-          },
-          "value": {
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "name",
-          "value",
-          "source"
-        ],
-        "title": "ExportVariable",
-        "type": "object"
-      },
-      "ExternalApplyBody": {
-        "additionalProperties": false,
-        "properties": {
-          "reported_applied": {
-            "default": false,
-            "title": "Reported Applied",
-            "type": "boolean"
-          }
-        },
-        "title": "ExternalApplyBody",
         "type": "object"
       },
       "Finding": {
@@ -3331,16 +3192,6 @@
           "change_set_id": {
             "title": "Change Set Id",
             "type": "integer"
-          },
-          "deployment_export": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeploymentExport"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "journal_id": {
             "title": "Journal Id",
@@ -4460,13 +4311,6 @@
         "additionalProperties": false,
         "description": "The split offered for a mixed Change_Set (Requirement 43.16, 3.9).",
         "properties": {
-          "container_recreate_keys": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Container Recreate Keys",
-            "type": "array"
-          },
           "mail_server_recreate_keys": {
             "items": {
               "type": "string"
@@ -4487,7 +4331,6 @@
           }
         },
         "required": [
-          "container_recreate_keys",
           "other_keys",
           "message"
         ],
@@ -7014,97 +6857,6 @@
         ]
       }
     },
-    "/api/v1/change-sets/{change_set_id}/awaiting": {
-      "get": {
-        "description": "Shows the wait, drift outside the export and whether the running state matches; the status stays.",
-        "operationId": "awaiting_api_v1_change_sets__change_set_id__awaiting_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "change_set_id",
-            "required": true,
-            "schema": {
-              "title": "Change Set Id",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AwaitingView"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not authenticated"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Permission, CSRF token or re-authentication missing"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Conflict: duplicate address, stale base revision, busy"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The request violates the schema or a validation rule"
-          },
-          "428": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A required initial password change is pending"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "api_key": []
-          }
-        ],
-        "summary": "State of a Change_Set that waits for an external apply",
-        "tags": [
-          "change-sets"
-        ]
-      }
-    },
     "/api/v1/change-sets/{change_set_id}/changes": {
       "post": {
         "description": "Stage the value or, with `reset_to_default`, the removal of the value of one Logical_Key; DMS stays untouched.",
@@ -7686,107 +7438,6 @@
           }
         ],
         "summary": "The complete Configuration_Diff",
-        "tags": [
-          "change-sets"
-        ]
-      }
-    },
-    "/api/v1/change-sets/{change_set_id}/external-apply/verify": {
-      "post": {
-        "description": "A match completes the Change_Set; a mismatch changes its status only when the export was reported as applied.",
-        "operationId": "verify_external_api_v1_change_sets__change_set_id__external_apply_verify_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "change_set_id",
-            "required": true,
-            "schema": {
-              "title": "Change Set Id",
-              "type": "integer"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExternalApplyBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicApplyOutcome"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not authenticated"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Permission, CSRF token or re-authentication missing"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Conflict: duplicate address, stale base revision, busy"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The request violates the schema or a validation rule"
-          },
-          "428": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A required initial password change is pending"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "api_key": []
-          }
-        ],
-        "summary": "Verify an exported change against the running state",
         "tags": [
           "change-sets"
         ]

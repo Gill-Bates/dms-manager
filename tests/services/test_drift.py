@@ -121,18 +121,6 @@ def test_the_initial_takeover_creates_a_bootstrap_snapshot_without_touching_dms(
     assert world.drift.is_initialized()
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_values_that_cannot_be_observed_stay_marked_unknown_in_the_baseline(world: World) -> None:
-    world.initialize()
-
-    (snapshot,) = world.snapshots()
-    payload = json.loads(snapshot["payload"])
-    assert "dkim.signing.engine" in payload["unknown"]  # not readable: no default is assumed
-    assert "dkim.signing.engine" not in payload["values"]
-    package = world.engine.prepare(ADMIN, world.stage({"dkim.signing.engine": "rspamd"}))
-    assert not package.ready
-
-
 ONBOARDED = {"anna@example.org", "bob@example.org"}
 
 

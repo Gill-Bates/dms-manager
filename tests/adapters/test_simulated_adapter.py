@@ -179,43 +179,6 @@ def test_values_without_a_proven_back_translation_are_unknown() -> None:
     )
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_a_deployment_export_changes_the_declared_environment_but_not_the_running_one() -> None:
-    adapter = SimulatedDmsAdapter()
-    result = change(adapter, "export-deployment", settings={"services.opendmarc.enabled": True})
-    assert result.status is OperationStatus.SUCCEEDED
-    assert result.data.reference.startswith("simulated-export-")
-    assert adapter.state.env["ENABLE_OPENDMARC"] == "1"
-    assert adapter.state.running_env["ENABLE_OPENDMARC"] == "0"
-    running = {v.key: v for v in read(adapter, "read-deployment-state").data}
-    assert running["services.opendmarc.enabled"].value is False
-    adapter.simulate_recreate()
-    running = {v.key: v for v in read(adapter, "read-deployment-state").data}
-    assert running["services.opendmarc.enabled"].value is True
-    status = {s.service: s for s in read(adapter, "read-service-status").data}
-    assert status["rspamd"].state == "active"
-    assert status["rspamd"].role.value == "monitored"
-    assert status["opendkim"].state == "inactive"
-    assert status["opendkim"].observation.value == "disabled"
-    assert status["smtp"].role.value == "core"
-    assert status["smtp"].observation.value == "not_observable"
-    aged = datetime(2026, 1, 1, tzinfo=UTC)
-    adapter.state.service_checked_at = aged
-    assert {s.service: s.checked_at for s in read(adapter, "read-service-status").data}["rspamd"] == aged
-
-
-def test_a_deployment_export_rejects_unmanaged_and_wrongly_classified_settings_and_broken_dependencies() -> None:
-    adapter = SimulatedDmsAdapter()
-    before = adapter.state.snapshot()
-    unmanaged = change(adapter, "export-deployment", settings={"unknown.key": True})
-    runtime = change(adapter, "export-deployment", settings={"mailbox.a@example.org.quota": 5})
-    start_setting = change(adapter, "export-deployment", settings={"spam.greylisting.enabled": True})
-    assert unmanaged.functional_error == "setting_not_managed"
-    assert runtime.functional_error == "setting_not_managed"
-    assert start_setting.functional_error == "setting_not_managed"
-    assert adapter.state.snapshot() == before
-
-
 def test_a_configuration_change_by_an_external_writer_changes_the_fingerprint() -> None:
     adapter = SimulatedDmsAdapter()
     baseline = adapter.fingerprint()

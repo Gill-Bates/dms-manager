@@ -714,9 +714,7 @@ class ApplyEngine:
                 raise
         if run.in_doubt is not None:
             return self._hold_in_doubt(actor, assessment.record, run)
-        complete = len(run.outcomes) == len(run.plan.steps) and all(
-            self._step_ok(outcome) for outcome in run.outcomes
-        )
+        complete = len(run.outcomes) == len(run.plan.steps) and all(self._step_ok(outcome) for outcome in run.outcomes)
         if complete and run.interrupted is None:
             return self._finalize_success(actor, assessment, run)
         return self._conclude_failure(actor, assessment.record, run)

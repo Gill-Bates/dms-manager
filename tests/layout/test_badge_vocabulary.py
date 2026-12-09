@@ -34,7 +34,6 @@ CANONICAL = {
     "started": "Started",
     "offline": "Offline",
     "partial": "Partially applied",
-    "awaiting_external_apply": "Awaiting external apply",
     "concept-preview": "Preview",
     "warning": "Warning",
     "deviating": "Mismatch",

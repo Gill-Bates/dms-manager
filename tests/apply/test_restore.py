@@ -15,7 +15,6 @@ import pytest
 
 from app.apply.model import ApplyError
 from app.db.sqlite.repositories import ConfigSnapshotRepository
-from app.services.ports import Actor, PermissionDeniedError
 from tests.apply.support import build_world
 from tests.services.doubles import ADMIN
 
@@ -66,12 +65,6 @@ def test_regular_snapshot_of_an_apply_can_be_restored() -> None:
     snapshot = ConfigSnapshotRepository(world.database).for_change_set(outcome.change_set_id)[0]
     result = world.engine.restore_snapshot(ADMIN, int(snapshot["id"]))
     assert result.change_set is not None
-
-
-def test_external_verification_without_permission_is_refused_before_anything_else() -> None:
-    world = build_world()
-    with pytest.raises(PermissionDeniedError):
-        world.engine.verify_external_apply(1, actor=Actor("nobody", "10.0.0.2"))
 
 
 def test_restore_names_the_address_of_a_missing_mailbox_even_with_dots_plus_and_percent() -> None:

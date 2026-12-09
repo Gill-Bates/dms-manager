@@ -18,8 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, given, settings
-from hypothesis import strategies as st
+from hypothesis import HealthCheck, settings
 
 from app.adapters.base import Availability
 from app.adapters.capability_matrix import FunctionSupport
@@ -149,48 +148,6 @@ def faulty_world(**options: Any) -> tuple[World, FaultyAdapter]:
     prepared = build_world(adapter, WorldOptions(**options))
     prepared.initialize()
     return prepared, adapter
-
-
-@EXAMPLES
-@given(steps=st.lists(st.sampled_from(["apply", "fail", "adopt", "export"]), max_size=6))
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_verified_applies_create_one(
-    steps: list[str],
-) -> None:
-    world, adapter = faulty_world(management_backup=lambda: None)
-    expected_origins = ["bootstrap"]
-    awaiting: int | None = None
-    for number, step in enumerate(steps, start=1):
-        before = world.snapshots()
-        quota = 100 + number
-        if step == "apply":
-            outcome = world.apply({QUOTA_ANNA: quota})
-            assert outcome.status == "succeeded"
-            expected_origins.append("apply")
-            assert world.snapshots()[-1]["change_set_id"] == outcome.change_set_id
-            assert outcome.snapshot_revision == len(expected_origins)
-        elif step == "fail":
-            adapter.fail.add("set-quota-target")
-            outcome = world.apply({QUOTA_BOB: quota})
-            adapter.fail.clear()
-            assert outcome.status == "failed"
-        elif step == "adopt":
-            adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = quota
-            preview = world.drift.preview_baseline(ADMIN)
-            world.drift.adopt_actual_state(ADMIN, preview.digest)
-            expected_origins.append("adopt")
-        else:
-            if awaiting is not None:
-                # A change set still awaiting its external apply would conflict over the same setting.
-                world.staging.transition(ADMIN, awaiting, "discarded")
-            outcome = world.apply({"services.fail2ban.enabled": bool(number % 2)}, risk=True)
-            assert outcome.status == "awaiting_external_apply"
-            awaiting = outcome.change_set_id
-        after = world.snapshots()
-        assert after[: len(before)] == before
-        assert [row["origin"] for row in after] == expected_origins
-        assert [row["revision"] for row in after] == list(range(1, len(after) + 1))
-    world.database.close()
 
 
 def test_apply_is_refused_while_another_open_change_set_stages_the_same_setting(world: World) -> None:
@@ -1161,20 +1118,6 @@ def test_an_audit_failure_while_finalizing_leaves_no_snapshot_and_an_interrupted
     assert len(prepared.snapshots()) == 1  # the snapshot was part of the failed transaction
     assert prepared.adapter.state.mailboxes["anna@example.org"]["quota_bytes"] == NEW_QUOTA
     assert prepared.database.query_one("SELECT state FROM apply_runs")["state"] == "interrupted"
-
-
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_an_unreadable_mail_inventory_blocks_only_change_sets_with_mail_objects() -> None:
-    prepared, adapter = faulty_world()
-    settings_only = prepared.stage({"services.fail2ban.enabled": False})
-    mail_objects = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
-    adapter.fail.add("list-mailboxes")
-
-    def codes(change_set: int) -> list[str]:
-        return [finding.code for finding in prepared.engine.prepare(ADMIN, change_set).preflight.findings]
-
-    assert "inventory_unavailable" not in codes(settings_only)
-    assert "inventory_unavailable" in codes(mail_objects)
 
 
 def test_apply_state_changes_are_logged_at_info_without_values(caplog: pytest.LogCaptureFixture) -> None:

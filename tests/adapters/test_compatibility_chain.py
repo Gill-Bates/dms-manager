@@ -29,10 +29,8 @@ from app.adapters.registry import (
 )
 from app.adapters.v17 import MANAGED_FILES, DmsAdapterV17
 from app.adapters.version_declaration import DIGEST_ENV, REVIEWED_RELEASES, VERSION_ENV
-from app.apply.deployment_export import DeploymentExportError, build_variables
 from app.config.volume import ManagedVolume
 from app.schemas.capabilities import Capability
-from app.settings.registry import default_registry
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / ".agents" / "contracts"
@@ -172,8 +170,3 @@ def test_the_bootstrap_start_set_exists_only_for_a_released_and_reviewed_version
     for other in ("", "17.0.1", "16.0.0", "latest"):
         with pytest.raises(KeyError):
             start_settings_for(other)
-
-
-def test_a_deployment_export_cannot_be_built_without_a_released_adapter() -> None:
-    with pytest.raises(DeploymentExportError):
-        build_variables(IncompatibleDmsAdapter("no adapter"), {"services.rspamd.enabled": True}, {}, default_registry())

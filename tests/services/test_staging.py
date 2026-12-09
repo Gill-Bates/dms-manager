@@ -45,8 +45,6 @@ from app.services.staging import (
     STATUS_IN_REVIEW,
     STATUS_LABELS,
     STATUS_STAGED,
-    VALIDATION_INVALID,
-    VALIDATION_VALID,
     StagingError,
     StagingOptions,
     StagingService,
@@ -387,24 +385,6 @@ def test_a_stale_base_revision_is_a_conflict_until_the_change_set_is_rebased(
     assert service.create_change_set(ADMIN).base_revision == SECOND_REVISION
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_parallel_change_sets_conflict_over_overlapping_keys_and_shared_dependencies(service: StagingService) -> None:
-    first = service.create_change_set(ADMIN)
-    second = service.create_change_set(ADMIN)
-    service.stage_change(ADMIN, first.id, "spam.greylisting.enabled", False)
-    service.stage_change(ADMIN, second.id, "spam.greylisting.enabled", True)
-    kinds = {(c.kind, c.key, c.other_change_set_id) for c in service.conflicts(ADMIN, first.id)}
-    assert (CONFLICT_OVERLAP, "spam.greylisting.enabled", second.id) in kinds
-    third = service.create_change_set(ADMIN)
-    fourth = service.create_change_set(ADMIN)
-    service.stage_change(ADMIN, third.id, "dkim.signing.engine", "opendkim")
-    service.stage_change(ADMIN, fourth.id, "services.opendkim.enabled", True)
-    shared = service.conflicts(ADMIN, third.id)
-    assert any(c.kind == CONFLICT_DEPENDENCY and c.other_change_set_id == fourth.id for c in shared)
-    service.discard_change_set(ADMIN, fourth.id)
-    assert not [c for c in service.conflicts(ADMIN, third.id) if c.other_change_set_id == fourth.id]
-
-
 def test_review_is_refused_while_a_conflict_is_unresolved_and_allowed_after_resolution(service: StagingService) -> None:
     first = service.create_change_set(ADMIN)
     second = service.create_change_set(ADMIN)
@@ -464,22 +444,6 @@ def test_an_alias_target_and_the_removal_of_that_mailbox_conflict(service: Stagi
             c.kind == CONFLICT_DEPENDENCY and c.other_change_set_id == removal.id
             for c in service.conflicts(ADMIN, alias.id)
         )
-
-
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_dependencies_report_a_violated_service_dependency(service: StagingService) -> None:
-    change_set = service.create_change_set(ADMIN)
-    service.stage_change(ADMIN, change_set.id, "dkim.signing.engine", "opendkim")
-    (dependency,) = service.dependencies(ADMIN, change_set.id)
-    assert (dependency.key, dependency.requires_key, dependency.satisfied) == (
-        "dkim.signing.engine",
-        "services.opendkim.enabled",
-        False,
-    )
-    assert service.get_change_set(ADMIN, change_set.id).validation_status == VALIDATION_INVALID
-    service.stage_change(ADMIN, change_set.id, "services.opendkim.enabled", True)
-    assert service.dependencies(ADMIN, change_set.id)[0].satisfied is True
-    assert service.get_change_set(ADMIN, change_set.id).validation_status == VALIDATION_VALID
 
 
 # Lifecycle, editing, discarding
@@ -565,7 +529,7 @@ def test_an_empty_change_set_cannot_be_moved_into_an_execution_status(service: S
     assert service.get_change_set(ADMIN, change_set.id).status == "in_review"
 
 
-@pytest.mark.parametrize("target", ["succeeded", "partial", "failed", "awaiting_external_apply"])
+@pytest.mark.parametrize("target", ["succeeded", "partial", "failed"])
 def test_the_result_statuses_are_reserved_for_the_apply_engine(
     service: StagingService, db: Database, target: str
 ) -> None:
@@ -575,19 +539,6 @@ def test_the_result_statuses_are_reserved_for_the_apply_engine(
         service.transition(ADMIN, change_set.id, target)
     assert caught.value.code == "transition_reserved"
     assert service.get_change_set(ADMIN, change_set.id).status == "applying"
-
-
-def test_a_change_set_awaiting_external_apply_is_discarded_only_with_the_apply_permission() -> None:
-    database = fresh_database()
-    RealSecurity(database, {"clerk": Role.OPERATOR})
-    service = build_staging(database)
-    clerk = Actor("clerk")
-    change_set = service.create_change_set(clerk)
-    database.execute("UPDATE change_sets SET status = 'awaiting_external_apply' WHERE id = ?", (change_set.id,))
-    with pytest.raises(PermissionDeniedError):
-        service.discard_change_set(clerk, change_set.id)
-    assert service.get_change_set(ADMIN, change_set.id).status == "awaiting_external_apply"
-    assert service.discard_change_set(ADMIN, change_set.id).status == "discarded"
 
 
 def test_every_status_of_the_schema_has_a_label_and_the_other_way_round() -> None:

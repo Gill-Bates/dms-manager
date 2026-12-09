@@ -31,7 +31,6 @@ SMTP_OK = 250
 UNSUPPORTED_OPERATIONS: dict[str, dict[str, Any]] = {
     "read-logs": {"category": "smtp"},
     "read-deployment-state": {},
-    "export-deployment": {"settings": {"dummy": True}},
     "read-dkim-status": {"domain": "example.test"},
     "read-spam-statistics": {},
     "read-quota-usage": {"address": ADDRESS},

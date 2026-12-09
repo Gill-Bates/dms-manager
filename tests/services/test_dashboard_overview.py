@@ -502,7 +502,7 @@ def test_healthy_needs_a_completed_verification_and_the_card_agrees_with_the_hea
 
 
 def test_an_activation_waiting_for_the_postmaster_login_is_pending_and_points_to_the_setup_page():
-    facts = replace(OBSERVED, activation="awaiting_external_apply")
+    facts = replace(OBSERVED, activation="awaiting_recreate")
     overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
     assert overview.state is OperatingState.VERIFICATION_PENDING
     assert figures(card(overview, "system"))["Onboarding verification"] == "Pending"
@@ -533,7 +533,7 @@ def test_open_production_items_of_a_fresh_install_are_not_counted_as_failed_issu
 
 
 def test_a_failed_check_during_an_open_activation_is_verification_pending_not_degraded():
-    facts = replace(OBSERVED, version_confirmed=False, activation="awaiting_external_apply")
+    facts = replace(OBSERVED, version_confirmed=False, activation="awaiting_recreate")
     overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
     assert overview.state is OperatingState.VERIFICATION_PENDING
 
