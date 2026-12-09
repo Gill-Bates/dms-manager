@@ -585,6 +585,12 @@ class DmsAdapterV17:
         """Why an unimplemented capability has no proven path, for the capabilities that have a stated reason."""
         return _UNSUPPORTED_REASONS
 
+    def unreadable_reasons(self) -> Mapping[Capability, str]:
+        """Capabilities whose configured source exists but cannot be read now; an unconfigured source is not listed."""
+        if self._logs is not None and not self._logs.readable():
+            return {Capability.LOG_ACCESS: LOG_ACCESS_REASON}
+        return {}
+
     def service_status_pending(self) -> bool:
         """The first background service check has not finished; a finished check, even a failed one, is not pending."""
         return bool(getattr(self._probe, "pending", False))

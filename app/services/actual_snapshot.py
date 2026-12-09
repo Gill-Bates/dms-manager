@@ -216,6 +216,8 @@ class SnapshotAdapter:
             self.unsupported_capabilities = real.unsupported_capabilities
         if hasattr(real, "unsupported_reasons"):
             self.unsupported_reasons = real.unsupported_reasons
+        if hasattr(real, "unreadable_reasons"):
+            self.unreadable_reasons = real.unreadable_reasons
         if hasattr(real, "service_status_pending"):
             self.service_status_pending = real.service_status_pending
 

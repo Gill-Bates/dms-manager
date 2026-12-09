@@ -33,6 +33,7 @@ from typing import Any, Protocol
 
 from app.adapters.v17.start_probe import RunningObservation, observe_message_size_limit
 from app.adapters.v17.start_set import ALLOWED_VARIABLES, render_start_set
+from app.adapters.version_declaration import SHIPPED_RELEASE
 
 log = logging.getLogger("dms-executor")
 
@@ -88,7 +89,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
 }
 CLAMAV_VARIABLE = "ENABLE_CLAMAV"
 RSPAMD_VARIABLE = "ENABLE_RSPAMD"
-WRAPPER_DIRECTORY = Path("/opt/dms-spike/wrappers")
+GROUP_FIELDS = 4
 WRAPPER_NAMES = frozenset({"clamav-on", "clamav-off"})
 COUNTER_WRAPPER = {"clamav-on": "clamav-off", "clamav-off": "clamav-on"}
 WRAPPER_TIMEOUT = 300
@@ -109,7 +110,7 @@ MONITORED_TREES = (
     "/etc/rspamd",
     "/etc/supervisor",
     "/srv/dms-managed/start",
-    "/tmp/docker-mailserver",
+    SHIPPED_RELEASE.config_root,
 )
 MONITORED_FILES = (
     "/etc/dms-settings",
@@ -247,23 +248,22 @@ class Wrappers(Protocol):
 class SubprocessWrappers:
     """The wrappers as root-owned scripts without arguments; the environment keeps the `NAME__FILE` pointers."""
 
-    def __init__(self, directory: Path = WRAPPER_DIRECTORY) -> None:
-        self._directory = directory
-
     def run(self, name: str) -> WrapperRun:
         if name not in WRAPPER_NAMES:
             message = f"{name} is not a wrapper"
             raise ValueError(message)
+        options: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "timeout": WRAPPER_TIMEOUT,
+            "cwd": "/",
+            "stdin": subprocess.DEVNULL,
+        }
         try:
-            done = subprocess.run(
-                [str(self._directory / name)],
-                capture_output=True,
-                text=True,
-                timeout=WRAPPER_TIMEOUT,
-                check=False,
-                cwd="/",
-                stdin=subprocess.DEVNULL,
-            )
+            if name == "clamav-on":
+                done = subprocess.run(["/opt/dms-spike/wrappers/clamav-on"], check=False, **options)
+            else:
+                done = subprocess.run(["/opt/dms-spike/wrappers/clamav-off"], check=False, **options)
         except subprocess.TimeoutExpired:
             return WrapperRun(124, f"{name} timed out after {WRAPPER_TIMEOUT} s")
         return WrapperRun(done.returncode, (done.stdout + done.stderr)[-WRAPPER_OUTPUT_LIMIT:])
@@ -299,7 +299,7 @@ class Monitor:
         except OSError:
             return
         if stat.S_ISLNK(info.st_mode):
-            found[logical] = f"link:{os.readlink(path)}"
+            found[logical] = f"link:{path.readlink()}"
         elif stat.S_ISDIR(info.st_mode):
             found[logical] = "dir"
         elif stat.S_ISREG(info.st_mode):
@@ -314,7 +314,7 @@ class Monitor:
         groups: dict[str, list[str]] = {}
         for line in text.splitlines():
             fields = line.split(":")
-            if len(fields) == 4:
+            if len(fields) == GROUP_FIELDS:
                 groups[fields[0]] = sorted(member for member in fields[3].split(",") if member)
         return groups
 
@@ -568,7 +568,7 @@ class Executor:
     def _run_handlers(
         self, staged: Mapping[str, str], previous: Sequence[tuple[str, bytes | None]]
     ) -> list[dict[str, Any]]:
-        """Run the ClamAV wrapper when the switch changed after the setup; a failed wrapper is answered by its counterpart."""
+        """Run the ClamAV wrapper when the switch changed after setup; a failed one is answered by its counterpart."""
         text = staged.get(CLAMAV_VARIABLE)
         marker = _lstat(self.paths.setup_marker)
         if text is None or marker is None:
@@ -586,7 +586,10 @@ class Executor:
         finally:
             os.close(directory)
         counter = self._measured_step(COUNTER_WRAPPER[wrapper])
-        message = f"{wrapper} failed with exit code {step['exit_code']}; the previous values are back and {counter['wrapper']} ran"
+        message = (
+            f"{wrapper} failed with exit code {step['exit_code']}; "
+            f"the previous values are back and {counter['wrapper']} ran"
+        )
         raise RefusedError(message, {"steps": [step, counter]})
 
     def _capture(self) -> dict[str, Any]:
@@ -654,12 +657,13 @@ def _read_regular_or_none(path: Path) -> bytes | None:
 
 
 def _expected_effects(wrapper: str, before: Mapping[str, Any], *, dms_running: bool, rspamd: bool) -> dict[str, Any]:
-    """Effect_Bound, measured side, of one wrapper: the paths it may change and the program and group states after it."""
+    """Effect_Bound, measured side: the paths a wrapper may change and the program and group states after it."""
     switching_on = wrapper == "clamav-on"
     members = set(before["groups"].get(RESIDENT_GROUP, []))
-    members = (
-        members | {RSPAMD_USER} if switching_on and rspamd else members - {RSPAMD_USER} if not switching_on else members
-    )
+    if switching_on and rspamd:
+        members.add(RSPAMD_USER)
+    elif not switching_on:
+        members.discard(RSPAMD_USER)
     programs = dict(before["programs"])
     if dms_running:
         programs["clamav"] = "RUNNING" if switching_on else "STOPPED"

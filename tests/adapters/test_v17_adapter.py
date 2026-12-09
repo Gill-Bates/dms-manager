@@ -685,6 +685,7 @@ def test_log_access_follows_the_readability_of_mail_log_at_runtime(root: Path, *
     states = {o.capability: o.state for o in adapter.detect_capabilities()}
     assert states[Capability.LOG_ACCESS] is (Availability.AVAILABLE if readable else Availability.UNAVAILABLE)
     assert adapter.unsupported_reasons()[Capability.LOG_ACCESS] == LOG_ACCESS_REASON
+    assert adapter.unreadable_reasons() == ({} if readable else {Capability.LOG_ACCESS: LOG_ACCESS_REASON})
     if not readable:
         for name, parameters in (("read-logs", {"category": "smtp"}), ("read-log-tail", {"category": "smtp"})):
             result = _call(adapter, name, **parameters)

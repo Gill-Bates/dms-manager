@@ -17,7 +17,7 @@ import pytest
 
 from app.adapters.contract import Role
 from app.adapters.v17.adapter import LOG_ACCESS_REASON
-from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSupportedError
+from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSupportedError, ResourceUnreadableError
 from app.services.log_events import skipped_marker
 from app.services.log_tail import TailState
 from app.web.support import TEMPLATES
@@ -328,7 +328,7 @@ def test_an_unreadable_mail_log_shows_unknown_with_the_adapter_reason_not_a_gene
     )
 
     def refuse(*_args: object, **_kwargs: object) -> None:
-        raise NotSupportedError(status, LOG_ACCESS_REASON)
+        raise ResourceUnreadableError(status, LOG_ACCESS_REASON)
 
     monkeypatch.setattr(world.services.views, "log_lines", refuse)
     text = Browser(world).get("/ui/logs?category=smtp").text

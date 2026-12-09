@@ -26,7 +26,7 @@ from app.services.actual_snapshot import ActualSnapshotStore, ReadState, Snapsho
 from app.services.actual_state import ActualState
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations, DnsReport
 from app.services.dms_connection import observe_connection
-from app.services.dms_views import NotSupportedError
+from app.services.dms_views import CapabilityStatus, NotSupportedError, ResourceUnreadableError
 from app.services.dns_status import DnsStatusCache
 from app.services.onboarding_activation import ActivationState, ActivationStatus
 from app.services.ports import Actor
@@ -437,3 +437,23 @@ def test_a_capability_refusal_keeps_its_wording_while_the_dms_is_connected(world
     assert attempt(_refused, "Staged", connection=connection).text == f"not supported: {LOG_ACCESS_REASON}"
     _, plain = read_view(_refused)
     assert plain is not None and plain.state == "unsupported"
+
+
+def test_an_unreadable_resource_of_a_connected_dms_is_unavailable_with_its_reason() -> None:
+    status = CapabilityStatus(
+        capability="log_access", evidence="unverified", availability="unavailable", simulated=False
+    )
+
+    def unreadable() -> str:
+        raise ResourceUnreadableError(status, LOG_ACCESS_REASON)
+
+    notice = attempt(unreadable, "Staged")
+    assert (notice.kind, notice.title, notice.text) == ("error", "Unavailable", LOG_ACCESS_REASON)
+    view, problem = read_view(unreadable)
+    assert view is None and problem is not None
+    assert (problem.state, problem.reason) == ("unavailable", LOG_ACCESS_REASON)
+
+
+def test_a_genuinely_unsupported_capability_stays_not_supported() -> None:
+    notice = attempt(_refused, "Staged")
+    assert (notice.title, notice.text) == ("Not supported", f"not supported: {LOG_ACCESS_REASON}")

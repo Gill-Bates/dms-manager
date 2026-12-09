@@ -118,6 +118,16 @@ class DmsUnavailableError(Exception):
         )
 
 
+class ResourceUnreadableError(DmsUnavailableError):
+    """The DMS is connected but a resource the adapter was configured to read is unreadable now."""
+
+    CODE = "resource_unreadable"
+
+    def __init__(self, status: CapabilityStatus, reason: str) -> None:
+        super().__init__(self.CODE, reason)
+        self.status = status
+
+
 @dataclass(frozen=True)
 class View:
     status: CapabilityStatus
@@ -541,7 +551,7 @@ class DmsViewService:
         )
         status = self.capability_status(capability)
         if result.status is OperationStatus.UNSUPPORTED:
-            raise NotSupportedError(status, result.message or _REASON_NO_PATH)
+            raise self._refusal(capability, status, result.message)
         if result.status is OperationStatus.SUCCEEDED:
             return View(status, result.data)
         raise DmsUnavailableError(
@@ -552,6 +562,16 @@ class DmsViewService:
         self._permissions.require(actor, PERMISSION_VIEW)
         return self._run_read(self._adapter_role(actor), name, capability, parameters)
 
+    def _refusal(
+        self, capability: Capability, status: CapabilityStatus, message: str
+    ) -> NotSupportedError | ResourceUnreadableError:
+        """Unreadable when the adapter says its configured source is unreadable; otherwise unsupported."""
+        reader = getattr(self._adapter, "unreadable_reasons", None)
+        reason = None if reader is None else reader().get(capability)
+        if reason is not None:
+            return ResourceUnreadableError(status, message or reason)
+        return NotSupportedError(status, message or _REASON_NO_PATH)
+
     def _run_read(
         self, role: Role, name: str, capability: Capability, parameters: dict[str, Any] | None = None
     ) -> View:
@@ -559,7 +579,7 @@ class DmsViewService:
         result = self._adapter.run_operation(call)
         status = self.capability_status(capability)
         if result.status is OperationStatus.UNSUPPORTED:
-            raise NotSupportedError(status, result.message or _REASON_NO_PATH)
+            raise self._refusal(capability, status, result.message)
         if result.status is not OperationStatus.SUCCEEDED:
             raise DmsUnavailableError(
                 result.technical_error or result.functional_error or "unexpected_response",

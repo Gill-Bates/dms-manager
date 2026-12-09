@@ -38,7 +38,12 @@ from app.auth.service import AuthError, Principal
 from app.container import Services
 from app.services.backup import BackupError
 from app.services.diagnostics import DiagnosticsError
-from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSupportedError
+from app.services.dms_views import (
+    CapabilityStatus,
+    DmsUnavailableError,
+    NotSupportedError,
+    ResourceUnreadableError,
+)
 from app.services.drift import PERMISSION_DECIDE
 from app.services.ports import Actor, PermissionDeniedError
 from app.services.read_state import ReadState
@@ -382,6 +387,8 @@ def read_view[T](
         if missing is not None:
             return None, Problem(missing.badge, missing.reason, None)
         return None, Problem("unsupported", str(display_text(error.reason)), error.status)
+    except ResourceUnreadableError as error:
+        return None, Problem("unavailable", error.message, error.status)
     except DmsUnavailableError as error:
         locked = version_lock_text(error.code, error.detail)
         state = ReadState.PENDING.badge_key if error.pending else "unavailable"
@@ -458,6 +465,8 @@ def attempt(
         return Notice("error", "Rejected", text, code in _FIELD_ERROR_CODES, _FIELD_OF_CODE.get(code, field))
     except NotSupportedError as error:
         return _refusal_notice(error, connection)
+    except ResourceUnreadableError as error:
+        return Notice("error", "Unavailable", error.message)
     except DmsUnavailableError as error:
         return Notice("error", "DMS unavailable", error.message or error.code)
     except ValueError as error:

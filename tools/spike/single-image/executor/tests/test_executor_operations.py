@@ -16,10 +16,13 @@ import os
 import re
 import socket
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from app.adapters.v17.start_probe import RunningObservation
 
 _MODULE_PATH = Path(__file__).resolve().parents[1] / "executor.py"
 _SPEC = importlib.util.spec_from_file_location("spike_executor", _MODULE_PATH)
@@ -51,19 +54,41 @@ class FakeSupervisor:
 
     def __init__(self, state: str = STOPPED) -> None:
         self.state = state
+        self.extra = "dovecot                          STOPPED   Not started\nspike-init   EXITED  x\n"
         self.calls: list[tuple[str, str | None]] = []
 
     def status(self, program: str | None = None) -> str:
         self.calls.append(("status", program))
-        return self.state + "dovecot                          STOPPED   Not started\nspike-init   EXITED  x\n"
+        return self.state + self.extra
 
     def start_mailserver(self) -> None:
         self.calls.append(("start", "mailserver"))
         self.state = RUNNING
 
 
+class FakeWrappers:
+    """Stands for the two ClamAV wrappers: records the call and lets a test apply effects to the fake file system."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.effects: dict[str, Any] = {}
+        self.exit_codes: dict[str, int] = {}
+
+    def run(self, name: str) -> Any:
+        self.calls.append(name)
+        effect = self.effects.get(name)
+        if effect is not None:
+            effect()
+        code = self.exit_codes.get(name, 0)
+        return executor_module.WrapperRun(code, "" if code == 0 else f"{name} failed")
+
+
 class Environment:
     def __init__(self, root: Path, supervisor: FakeSupervisor) -> None:
+        self.fs = root / "fs"
+        (self.fs / "etc").mkdir(parents=True)
+        (self.fs / "etc" / "group").write_text("clamav:x:110:\nrspamd:x:111:\n")
+        self.wrappers = FakeWrappers()
         self.paths = executor_module.Paths(run_dir=root / "run", managed_dir=root / "managed", data_dir=root / "data")
         for directory in (self.paths.run_dir, self.paths.active, self.paths.staging):
             directory.mkdir(parents=True)
@@ -76,6 +101,9 @@ class Environment:
             staging_owner=ME,
             active_owner=ME,
             supervisor=supervisor,
+            wrappers=self.wrappers,
+            monitor=executor_module.Monitor(root=self.fs),
+            observe_size=lambda: _size_observation(1024),
         )
 
     def stage(self, name: str, text: str) -> Path:
@@ -91,6 +119,12 @@ class Environment:
 
     def active_listing(self) -> list[str]:
         return sorted(entry.name for entry in self.paths.active.iterdir())
+
+
+def _size_observation(value: int | None) -> Any:
+    now = datetime.now(UTC)
+    state = "known" if value is not None else "unknown"
+    return RunningObservation("mail.message_size_limit", state, value, now, now, "ehlo_size")
 
 
 @pytest.fixture
@@ -240,9 +274,9 @@ def test_read_state_marks_a_broken_failure_file_instead_of_failing(env: Environm
 
 
 @pytest.mark.parametrize(
-    "params", [{}, {"area": "everything"}, {"area": 1}, {"area": "dms", "x": 1}, {"area": "clamav"}]
+    "params", [{}, {"area": "everything"}, {"area": 1}, {"area": "dms", "x": 1}, {"area": "mailbox"}]
 )
-def test_read_state_accepts_one_listed_available_area_only(env: Environment, params: dict[str, Any]) -> None:
+def test_read_state_accepts_one_listed_area_only(env: Environment, params: dict[str, Any]) -> None:
     check(env.executor.handle(ME, {"operation": "read-state", "params": params})["ok"] is False)
 
 
@@ -482,3 +516,201 @@ def test_the_abort_patch_stops_exactly_the_dms_programs_the_executor_knows() -> 
 
     # `mailserver` ends itself through SIGUSR1 and is never stopped through supervisorctl (Requirement 3.7).
     check_equal(set(listed.group(1).split()), set(executor_module.DMS_PROGRAMS) - {"mailserver"})
+
+
+# --- ClamAV handler and side-effect measurement (Requirements 8.9, 8.10, 6.3) ------------------------------
+
+ANTIVIRUS = "etc/rspamd/local.d/antivirus.conf"
+AMAVIS = "etc/amavis/conf.d/61-dms_auto_generated"
+BYPASS = "@bypass_virus_checks_maps = (1);"
+RUNNING_PROGRAMS = (
+    "dovecot                          RUNNING   pid 7, uptime 0:01:00\n"
+    "clamav                           STOPPED   Not started\n"
+    "rspamd                           RUNNING   pid 8, uptime 0:01:00\n"
+)
+CLAMAV_RUNNING = RUNNING_PROGRAMS.replace(
+    "clamav                           STOPPED   Not started",
+    "clamav                           RUNNING   pid 9, uptime 0:00:02",
+)
+
+
+def _fs_write(env: Environment, relative: str, text: str) -> None:
+    path = env.fs / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def _prepare_running_dms(env: Environment, *, switch: str = "0") -> None:
+    """DMS is up with ClamAV off: setup marker, active switch, supervisor state and the OFF files."""
+    env.paths.setup_marker.write_text("")
+    env.active("ENABLE_CLAMAV").write_text(switch)
+    env.active("ENABLE_RSPAMD").write_text("1")
+    env.supervisor.state = RUNNING
+    env.supervisor.extra = RUNNING_PROGRAMS
+    _fs_write(env, ANTIVIRUS, "enabled = false;\n")
+    _fs_write(env, AMAVIS, f"use strict;\n{BYPASS}\n1;  # ensure a defined return\n")
+
+
+def _switch_on_effects(env: Environment) -> Any:
+    def effects() -> None:
+        _fs_write(env, ANTIVIRUS, "enabled = true;\n")
+        _fs_write(env, AMAVIS, "use strict;\n1;  # ensure a defined return\n")
+        _fs_write(env, "etc/cron.d/clamav-freshclam", "17 1-23/6 * * * clamav /usr/bin/freshclam --quiet\n")
+        _fs_write(env, "etc/logrotate.d/clamav-daemon", "/var/log/clamav/clamav.log {}\n")
+        _fs_write(env, "etc/group", "clamav:x:110:_rspamd\nrspamd:x:111:\n")
+        env.supervisor.extra = CLAMAV_RUNNING
+
+    return effects
+
+
+def test_switching_clamav_on_runs_one_wrapper_and_reports_expected_measured_and_deviations(env: Environment) -> None:
+    _prepare_running_dms(env)
+    env.wrappers.effects["clamav-on"] = _switch_on_effects(env)
+    env.stage("ENABLE_CLAMAV", "1")
+
+    answer = env.apply("ENABLE_CLAMAV")
+
+    check(answer["ok"] is True, str(answer))
+    check_equal(env.wrappers.calls, ["clamav-on"])
+    check_equal(env.active("ENABLE_CLAMAV").read_text(), "1")
+    [step] = answer["result"]["steps"]
+    check_equal(step["wrapper"], "clamav-on")
+    check_equal(step["deviations"], [])
+    check(f"/{ANTIVIRUS}" in step["measured"]["changed_paths"], "the measurement missed antivirus.conf")
+    check_equal(step["measured"]["changed_groups"], {"clamav": ["_rspamd"]})
+    check_equal(step["expected"]["programs"]["clamav"], "RUNNING")
+
+
+def test_an_unchanged_switch_a_missing_marker_and_other_variables_run_no_wrapper(env: Environment) -> None:
+    _prepare_running_dms(env, switch="1")
+    env.stage("ENABLE_CLAMAV", "1")
+    env.stage("LOGROTATE_INTERVAL", "weekly")
+    check(env.apply("ENABLE_CLAMAV", "LOGROTATE_INTERVAL")["ok"] is True)
+    env.paths.setup_marker.unlink()
+    env.stage("ENABLE_CLAMAV", "0")
+    check(env.apply("ENABLE_CLAMAV")["ok"] is True)
+
+    check_equal(env.wrappers.calls, [])
+
+
+def test_a_first_write_of_the_default_value_is_not_a_change(env: Environment) -> None:
+    env.paths.setup_marker.write_text("")
+    env.stage("ENABLE_CLAMAV", "0")
+    check(env.apply("ENABLE_CLAMAV")["ok"] is True)
+
+    check_equal(env.wrappers.calls, [])
+
+
+def test_a_change_outside_the_expected_paths_is_a_deviation_not_a_failure(env: Environment) -> None:
+    _prepare_running_dms(env)
+    switch_on = _switch_on_effects(env)
+
+    def effects() -> None:
+        switch_on()
+        _fs_write(env, "etc/postfix/main.cf", "mydestination =\n")
+
+    env.wrappers.effects["clamav-on"] = effects
+    env.stage("ENABLE_CLAMAV", "1")
+
+    [step] = env.apply("ENABLE_CLAMAV")["result"]["steps"]
+
+    check_equal(step["deviations"], ["unexpected change of /etc/postfix/main.cf"])
+
+
+def test_a_program_that_is_not_in_the_expected_state_is_a_deviation(env: Environment) -> None:
+    _prepare_running_dms(env)
+    switch_on = _switch_on_effects(env)
+
+    def effects() -> None:
+        switch_on()
+        env.supervisor.extra = CLAMAV_RUNNING.replace("rspamd                           RUNNING", "rspamd   FATAL  ")
+
+    env.wrappers.effects["clamav-on"] = effects
+    env.stage("ENABLE_CLAMAV", "1")
+
+    [step] = env.apply("ENABLE_CLAMAV")["result"]["steps"]
+
+    check_equal(step["deviations"], ["program rspamd is FATAL, expected RUNNING"])
+
+
+def test_a_failed_wrapper_puts_the_value_back_and_runs_the_counter_wrapper(env: Environment) -> None:
+    _prepare_running_dms(env)
+    env.wrappers.exit_codes["clamav-on"] = 1
+    env.stage("ENABLE_CLAMAV", "1")
+
+    answer = env.apply("ENABLE_CLAMAV")
+
+    check(answer["ok"] is False)
+    check_equal(env.wrappers.calls, ["clamav-on", "clamav-off"])
+    check_equal(env.active("ENABLE_CLAMAV").read_text(), "0")
+    check_equal([step["wrapper"] for step in answer["data"]["steps"]], ["clamav-on", "clamav-off"])
+    check_equal(answer["data"]["steps"][0]["exit_code"], 1)
+
+
+def test_a_failed_wrapper_after_a_first_write_removes_the_file_again(env: Environment) -> None:
+    _prepare_running_dms(env)
+    env.active("ENABLE_CLAMAV").unlink()
+    env.wrappers.exit_codes["clamav-on"] = 1
+    env.stage("ENABLE_CLAMAV", "1")
+
+    check(env.apply("ENABLE_CLAMAV")["ok"] is False)
+
+    check(not env.active("ENABLE_CLAMAV").exists(), "the first write was not taken back")
+
+
+def test_the_wrapper_runner_starts_only_the_two_named_wrappers() -> None:
+    with pytest.raises(ValueError, match="is not a wrapper"):
+        executor_module.SubprocessWrappers().run("clamav-on; id")
+    check_equal(sorted(executor_module.WRAPPER_NAMES), ["clamav-off", "clamav-on"])
+    check_equal(set(executor_module.EXPECTED_CHANGES), executor_module.WRAPPER_NAMES)
+
+
+def _read_clamav(env: Environment) -> dict[str, Any]:
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "clamav"}})
+    check(answer["ok"] is True, str(answer))
+    return answer["result"]
+
+
+def test_the_clamav_observation_confirms_a_state_only_when_every_applicable_check_agrees(env: Environment) -> None:
+    _prepare_running_dms(env)
+    check_equal(_read_clamav(env)["enabled"], False)
+
+    _switch_on_effects(env)()
+    check_equal(_read_clamav(env)["enabled"], True)
+
+
+@pytest.mark.parametrize("damage", ["amavis", "group", "program", "cron"])
+def test_a_half_switched_state_is_neither_on_nor_off(env: Environment, damage: str) -> None:
+    _prepare_running_dms(env)
+    _switch_on_effects(env)()
+    if damage == "amavis":
+        _fs_write(env, AMAVIS, f"use strict;\n{BYPASS}\n1;  # ensure a defined return\n")
+    elif damage == "group":
+        _fs_write(env, "etc/group", "clamav:x:110:\nrspamd:x:111:\n")
+    elif damage == "program":
+        env.supervisor.extra = RUNNING_PROGRAMS
+    else:
+        (env.fs / "etc/cron.d/clamav-freshclam").unlink()
+
+    check_equal(_read_clamav(env)["enabled"], None)
+
+
+def test_the_clamav_observation_is_unknown_while_dms_is_not_running(env: Environment) -> None:
+    _prepare_running_dms(env)
+    env.supervisor.state = STOPPED
+
+    state = _read_clamav(env)
+
+    check_equal(state["enabled"], None)
+    check_equal(state["dms_running"], False)
+
+
+def test_the_message_size_observation_reports_the_announced_value_with_its_time(env: Environment) -> None:
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "message_size"}})
+
+    check_equal(answer["result"]["value"], 1024)
+    check_equal(answer["result"]["state"], "known")
+    check(
+        datetime.fromisoformat(answer["result"]["started_at"])
+        <= datetime.fromisoformat(answer["result"]["observed_at"])
+    )
