@@ -107,10 +107,6 @@ MAILDATA_NOTE = (
 )
 LEARNING_NOTE = "Training any mailbox affects the shared global learning database."
 LEARNING_KEY = "spam.learning.auto.enabled"
-RECREATE_NOTE = (
-    "The DMS container has to be recreated, which DMS Manager cannot do itself. "
-    "The change takes effect only after you recreate it."
-)
 START_RECREATE_NOTE = (
     "A start setting is saved when this is applied, but the mail server uses it only after you recreate its "
     "container. A restart is not enough."
