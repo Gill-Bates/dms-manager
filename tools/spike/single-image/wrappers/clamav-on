@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Purpose: switch ClamAV on in the running container (Variant_L); no arguments, root only.
+# Output: log lines on stderr; exit 0 only when every step and the service state succeeded.
+
+function main() {
+  # shellcheck source=./clamav-common.sh
+  source "${BASH_SOURCE[0]%/*}/clamav-common.sh" || exit 1
+  [[ $# -eq 0 ]] || clamav_fail "this wrapper takes no arguments" 2
+  clamav_load_dms
+  clamav_expect_switch 1
+  clamav_remove_bypass_line || clamav_fail "cannot remove the amavis bypass line"
+  clamav_restore_logrotate || clamav_fail "cannot restore the logrotate files"
+  clamav_link_state_dir || clamav_fail "cannot link the ClamAV state directory"
+  __setup__security__clamav || clamav_fail "__setup__security__clamav failed"
+  if [[ ${ENABLE_RSPAMD:-0} -eq 1 ]]; then
+    __rspamd__setup_clamav || clamav_fail "__rspamd__setup_clamav failed"
+  fi
+  # Without a running DMS only the files change; the next DMS start brings the services up.
+  if clamav_dms_running; then
+    clamav_control start clamav RUNNING
+    clamav_restart_consumers
+  fi
+}
+
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi

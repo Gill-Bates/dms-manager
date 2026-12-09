@@ -12,6 +12,8 @@ Start values reach DMS through a validated copy: staging file (manager-owned) to
 from __future__ import annotations
 
 import contextlib
+import fnmatch
+import hashlib
 import json
 import logging
 import os
@@ -24,9 +26,12 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
+from app.adapters.v17.start_probe import RunningObservation, observe_message_size_limit
 from app.adapters.v17.start_set import ALLOWED_VARIABLES, render_start_set
 
 log = logging.getLogger("dms-executor")
@@ -70,17 +75,81 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     },
     "read-state": {
         "programs": ["supervisorctl status"],
-        "opens_paths": ["<run>/dms-failure.json (read)"],
+        "opens_paths": [
+            "<run>/dms-failure.json (read)",
+            "the ClamAV files of CLAMAV_OBSERVED (read)",
+            "tcp 127.0.0.1:25 (EHLO, QUIT)",
+        ],
     },
     "apply-start-settings": {
-        "programs": [],
-        "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)"],
+        "programs": ["supervisorctl status", "/opt/dms-spike/wrappers/clamav-on", "/opt/dms-spike/wrappers/clamav-off"],
+        "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)", "the monitored paths (read)"],
     },
 }
+CLAMAV_VARIABLE = "ENABLE_CLAMAV"
+RSPAMD_VARIABLE = "ENABLE_RSPAMD"
+WRAPPER_DIRECTORY = Path("/opt/dms-spike/wrappers")
+WRAPPER_NAMES = frozenset({"clamav-on", "clamav-off"})
+COUNTER_WRAPPER = {"clamav-on": "clamav-off", "clamav-off": "clamav-on"}
+WRAPPER_TIMEOUT = 300
+WRAPPER_OUTPUT_LIMIT = 4000
+SMTP_HOST = "127.0.0.1"
+MONITORED_FILE_LIMIT = 2 * 1024 * 1024
+# Effect_Bound, measured side: what the wrappers may touch. Everything else that changes is a deviation.
+MONITORED_TREES = (
+    "/etc/amavis",
+    "/etc/clamav",
+    "/etc/cron.d",
+    "/etc/cron.daily",
+    "/etc/dovecot",
+    "/etc/logrotate.d",
+    "/etc/opendkim",
+    "/etc/opendmarc",
+    "/etc/postfix",
+    "/etc/rspamd",
+    "/etc/supervisor",
+    "/srv/dms-managed/start",
+    "/tmp/docker-mailserver",
+)
+MONITORED_FILES = (
+    "/etc/dms-settings",
+    "/root/.bashrc",
+    "/etc/passwd",
+    "/etc/shadow",
+    "/etc/group",
+    "/etc/gshadow",
+    "/etc/group-",
+    "/etc/gshadow-",
+)
+MONITORED_LINKS = ("/var/lib/clamav", "/var/mail-state/lib-clamav")
+CLAMAV_COMMON_CHANGES = (
+    "/etc/dms-settings",
+    "/root/.bashrc",
+    "/etc/amavis/conf.d/61-dms_auto_generated",
+    "/etc/rspamd/local.d/antivirus.conf",
+    "/etc/cron.d/clamav-freshclam",
+    "/etc/logrotate.d/clamav-*",
+    "/etc/group",
+    "/etc/gshadow",
+    "/etc/group-",
+    "/etc/gshadow-",
+)
+EXPECTED_CHANGES = {
+    "clamav-on": (*CLAMAV_COMMON_CHANGES, "/var/lib/clamav", "/var/mail-state/lib-clamav"),
+    "clamav-off": CLAMAV_COMMON_CHANGES,
+}
+_ANTIVIRUS_ENABLED = re.compile(r"^enabled\s*=\s*(true|false)\s*;?\s*$", re.MULTILINE)
+_BYPASS_LINE = "@bypass_virus_checks_maps = (1);"
+RESIDENT_GROUP = "clamav"
+RSPAMD_USER = "_rspamd"
 
 
 class RefusedError(Exception):
-    """A request that is turned away without any effect; the text goes back to the caller."""
+    """A request that is turned away; the text goes back to the caller, with measured data when a step ran."""
+
+    def __init__(self, message: str, data: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.data = data
 
 
 @dataclass(frozen=True)
@@ -163,6 +232,106 @@ def parse_status(text: str) -> dict[str, str]:
     return states
 
 
+@dataclass(frozen=True)
+class WrapperRun:
+    exit_code: int
+    output: str
+
+
+class Wrappers(Protocol):
+    """Runs one of the two fixed ClamAV wrappers; no other program is reachable through it."""
+
+    def run(self, name: str) -> WrapperRun: ...
+
+
+class SubprocessWrappers:
+    """The wrappers as root-owned scripts without arguments; the environment keeps the `NAME__FILE` pointers."""
+
+    def __init__(self, directory: Path = WRAPPER_DIRECTORY) -> None:
+        self._directory = directory
+
+    def run(self, name: str) -> WrapperRun:
+        if name not in WRAPPER_NAMES:
+            message = f"{name} is not a wrapper"
+            raise ValueError(message)
+        try:
+            done = subprocess.run(
+                [str(self._directory / name)],
+                capture_output=True,
+                text=True,
+                timeout=WRAPPER_TIMEOUT,
+                check=False,
+                cwd="/",
+                stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired:
+            return WrapperRun(124, f"{name} timed out after {WRAPPER_TIMEOUT} s")
+        return WrapperRun(done.returncode, (done.stdout + done.stderr)[-WRAPPER_OUTPUT_LIMIT:])
+
+
+@dataclass(frozen=True)
+class Monitor:
+    """Reads the watched paths and groups; `root` moves every absolute path below a test directory."""
+
+    root: Path = Path("/")
+    trees: Sequence[str] = MONITORED_TREES
+    files: Sequence[str] = MONITORED_FILES
+    links: Sequence[str] = MONITORED_LINKS
+
+    def real(self, logical: str) -> Path:
+        return self.root / logical.lstrip("/")
+
+    def snapshot(self) -> dict[str, str]:
+        """Logical path to a digest, `dir` or `link:<target>`; an absent path has no entry."""
+        found: dict[str, str] = {}
+        for tree in self.trees:
+            for current, directories, names in os.walk(self.real(tree), followlinks=False):
+                for entry in (*directories, *names):
+                    self._record(found, Path(current) / entry)
+        for logical in (*self.files, *self.links):
+            self._record(found, self.real(logical))
+        return found
+
+    def _record(self, found: dict[str, str], path: Path) -> None:
+        logical = "/" + path.relative_to(self.root).as_posix()
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return
+        if stat.S_ISLNK(info.st_mode):
+            found[logical] = f"link:{os.readlink(path)}"
+        elif stat.S_ISDIR(info.st_mode):
+            found[logical] = "dir"
+        elif stat.S_ISREG(info.st_mode):
+            found[logical] = _digest(path, info.st_size)
+
+    def groups(self) -> dict[str, list[str]]:
+        """Group name to its sorted member list, from /etc/group."""
+        try:
+            text = self.real("/etc/group").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return {}
+        groups: dict[str, list[str]] = {}
+        for line in text.splitlines():
+            fields = line.split(":")
+            if len(fields) == 4:
+                groups[fields[0]] = sorted(member for member in fields[3].split(",") if member)
+        return groups
+
+
+def _digest(path: Path, size: int) -> str:
+    if size > MONITORED_FILE_LIMIT:
+        return f"size:{size}"
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return "unreadable"
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
 @dataclass
 class Executor:
     """The operations; the socket server below only transports requests to `handle`."""
@@ -172,6 +341,9 @@ class Executor:
     staging_owner: int = MANAGER_UID
     active_owner: int = 0
     supervisor: Supervisor = field(default_factory=SupervisorCtl)
+    wrappers: Wrappers = field(default_factory=SubprocessWrappers)
+    monitor: Monitor = field(default_factory=Monitor)
+    observe_size: Callable[[], RunningObservation] = field(default=partial(observe_message_size_limit, SMTP_HOST))
     # Test seam: called after the staged text was read and before it is written, to model a swap in that window.
     after_read: Callable[[], None] | None = None
 
@@ -183,7 +355,10 @@ class Executor:
             operation, params = _parse_request(request)
             result = self._dispatch(operation, params)
         except RefusedError as refusal:
-            return {"ok": False, "error": str(refusal)}
+            answer: dict[str, Any] = {"ok": False, "error": str(refusal)}
+            if refusal.data is not None:
+                answer["data"] = refusal.data
+            return answer
         except OSError as error:
             log.exception("operation failed")
             return {"ok": False, "error": f"operation failed: {error.strerror or error}"}
@@ -225,14 +400,64 @@ class Executor:
         if keys != {"area"} or not isinstance(area, str) or area not in READ_STATE_AREAS:
             message = f"read-state takes exactly one area of {', '.join(READ_STATE_AREAS)}"
             raise RefusedError(message)
-        if area != "dms":
-            message = f"read-state area {area} is not available in this build"
-            raise RefusedError(message)
+        if area == "clamav":
+            return self._observe_clamav()
+        if area == "message_size":
+            return self._observe_message_size()
         programs = parse_status(self.supervisor.status())
         return {
             "programs": programs,
             "dms_running": programs.get("mailserver") in _BUSY_STATES,
             "failure_state": self._failure_state(),
+        }
+
+    def _observe_message_size(self) -> dict[str, Any]:
+        """The SIZE announced in the EHLO answer of port 25; unknown unless the conversation is unambiguous."""
+        observation = self.observe_size()
+        return {
+            "state": observation.state,
+            "value": observation.value,
+            "started_at": observation.started_at.isoformat(),
+            "observed_at": observation.observed_at.isoformat(),
+        }
+
+    def _observe_clamav(self) -> dict[str, Any]:
+        """Each ClamAV-related state for both targets; `enabled` is set only when every applicable check agrees."""
+        started_at = _now()
+        programs = parse_status(self.supervisor.status())
+        dms_running = programs.get("mailserver") in _BUSY_STATES
+        clamav = programs.get("clamav")
+        files = self.monitor
+        antivirus = _read_text(files.real("/etc/rspamd/local.d/antivirus.conf"))
+        match = None if antivirus is None else _ANTIVIRUS_ENABLED.search(antivirus)
+        amavis = _read_text(files.real("/etc/amavis/conf.d/61-dms_auto_generated"))
+        members = files.groups().get(RESIDENT_GROUP, [])
+        cron = files.real("/etc/cron.d/clamav-freshclam").is_file()
+        logrotate = any(files.real("/etc/logrotate.d").glob("clamav-*"))
+        checks: dict[str, tuple[bool | None, bool | None]] = {
+            "program": (None, None) if not dms_running else (clamav == "RUNNING", clamav not in _BUSY_STATES),
+            "cron": (cron, not cron),
+            "logrotate": (logrotate, not logrotate),
+            "amavis_bypass": (None, None)
+            if amavis is None
+            else (amavis.splitlines().count(_BYPASS_LINE) == 0, amavis.splitlines().count(_BYPASS_LINE) == 1),
+            "antivirus_conf": (None, None) if match is None else (match.group(1) == "true", match.group(1) == "false"),
+            "rspamd_group": (None, None) if match is None else (RSPAMD_USER in members, RSPAMD_USER not in members),
+        }
+        on = [pair[0] for pair in checks.values() if pair[0] is not None]
+        off = [pair[1] for pair in checks.values() if pair[1] is not None]
+        enabled: bool | None = None
+        if dms_running and on and all(on):
+            enabled = True
+        elif dms_running and off and all(off):
+            enabled = False
+        return {
+            "enabled": enabled,
+            "dms_running": dms_running,
+            "program": clamav,
+            "checks": {name: {"on": pair[0], "off": pair[1]} for name, pair in checks.items()},
+            "started_at": started_at,
+            "observed_at": _now(),
         }
 
     def _failure_state(self) -> dict[str, Any] | None:
@@ -264,8 +489,9 @@ class Executor:
         staged = self._read_staged(ordered)
         if self.after_read is not None:
             self.after_read()
-        self._replace_active(staged)
-        return {"applied": ordered}
+        previous = self._replace_active(staged)
+        steps = self._run_handlers(staged, previous)
+        return {"applied": ordered, "steps": steps}
 
     def _read_staged(self, names: Sequence[str]) -> dict[str, str]:
         """Read and validate every file first; one bad file means nothing is applied."""
@@ -316,7 +542,7 @@ class Executor:
             message = f"{name} is not ASCII text"
             raise RefusedError(message) from error
 
-    def _replace_active(self, staged: Mapping[str, str]) -> None:
+    def _replace_active(self, staged: Mapping[str, str]) -> list[tuple[str, bytes | None]]:
         """Rename root-owned temporary files into place; on a failure every file already replaced goes back."""
         directory = os.open(self.paths.active, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         done: list[tuple[str, bytes | None]] = []
@@ -327,11 +553,71 @@ class Executor:
                 _write_at(directory, name, text.encode("ascii"), self.rename_entry)
                 done.append((name, previous))
         except BaseException:
-            for name, previous in reversed(done):
-                self._restore(directory, name, previous)
+            self._restore_all(directory, done)
             raise
         finally:
             os.close(directory)
+        return done
+
+    def _restore_all(self, directory: int, done: Sequence[tuple[str, bytes | None]]) -> None:
+        for name, previous in reversed(done):
+            self._restore(directory, name, previous)
+
+    # --- runtime handlers (Variant_L) ------------------------------------------------------------------------
+
+    def _run_handlers(
+        self, staged: Mapping[str, str], previous: Sequence[tuple[str, bytes | None]]
+    ) -> list[dict[str, Any]]:
+        """Run the ClamAV wrapper when the switch changed after the setup; a failed wrapper is answered by its counterpart."""
+        text = staged.get(CLAMAV_VARIABLE)
+        marker = _lstat(self.paths.setup_marker)
+        if text is None or marker is None:
+            return []
+        before = dict(previous).get(CLAMAV_VARIABLE)
+        if text == (before.decode("ascii") if before is not None else "0"):
+            return []
+        wrapper = "clamav-on" if text == "1" else "clamav-off"
+        step = self._measured_step(wrapper)
+        if step["exit_code"] == 0:
+            return [step]
+        directory = os.open(self.paths.active, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            self._restore_all(directory, previous)
+        finally:
+            os.close(directory)
+        counter = self._measured_step(COUNTER_WRAPPER[wrapper])
+        message = f"{wrapper} failed with exit code {step['exit_code']}; the previous values are back and {counter['wrapper']} ran"
+        raise RefusedError(message, {"steps": [step, counter]})
+
+    def _capture(self) -> dict[str, Any]:
+        return {
+            "paths": self.monitor.snapshot(),
+            "programs": parse_status(self.supervisor.status()),
+            "groups": self.monitor.groups(),
+        }
+
+    def _measured_step(self, wrapper: str) -> dict[str, Any]:
+        """One wrapper call with the watched state before and after; expected, measured and deviations per step."""
+        before = self._capture()
+        dms_running = before["programs"].get("mailserver") in _BUSY_STATES
+        rspamd = self._active_value(RSPAMD_VARIABLE) == "1"
+        run = self.wrappers.run(wrapper)
+        after = self._capture()
+        expected = _expected_effects(wrapper, before, dms_running=dms_running, rspamd=rspamd)
+        measured = _measured_effects(before, after)
+        return {
+            "wrapper": wrapper,
+            "exit_code": run.exit_code,
+            "output": run.output,
+            "dms_running": dms_running,
+            "expected": expected,
+            "measured": measured,
+            "deviations": _deviations(expected, measured, after),
+        }
+
+    def _active_value(self, name: str) -> str | None:
+        raw = _read_regular_or_none(self.paths.active / name)
+        return None if raw is None else raw.decode("ascii", errors="replace")
 
     def _require_private_directory(self, directory: int) -> None:
         info = os.fstat(directory)
@@ -351,6 +637,71 @@ class Executor:
                 _write_at(directory, name, previous, self.rename_entry)
         except OSError:
             log.exception("could not restore %s", name)
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return _read_regular(path, 1_000_000).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _read_regular_or_none(path: Path) -> bytes | None:
+    try:
+        return _read_regular(path, MAX_STAGED_BYTES + 1)
+    except OSError:
+        return None
+
+
+def _expected_effects(wrapper: str, before: Mapping[str, Any], *, dms_running: bool, rspamd: bool) -> dict[str, Any]:
+    """Effect_Bound, measured side, of one wrapper: the paths it may change and the program and group states after it."""
+    switching_on = wrapper == "clamav-on"
+    members = set(before["groups"].get(RESIDENT_GROUP, []))
+    members = (
+        members | {RSPAMD_USER} if switching_on and rspamd else members - {RSPAMD_USER} if not switching_on else members
+    )
+    programs = dict(before["programs"])
+    if dms_running:
+        programs["clamav"] = "RUNNING" if switching_on else "STOPPED"
+    return {
+        "changed_paths": list(EXPECTED_CHANGES[wrapper]),
+        "programs": programs,
+        "groups": {RESIDENT_GROUP: sorted(members)} if RESIDENT_GROUP in before["groups"] else {},
+    }
+
+
+def _measured_effects(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    paths_before, paths_after = before["paths"], after["paths"]
+    changed = sorted(
+        path for path in paths_before.keys() | paths_after.keys() if paths_before.get(path) != paths_after.get(path)
+    )
+    groups = {
+        name: after["groups"].get(name)
+        for name in before["groups"].keys() | after["groups"].keys()
+        if before["groups"].get(name) != after["groups"].get(name)
+    }
+    return {"changed_paths": changed, "programs": dict(after["programs"]), "changed_groups": groups}
+
+
+def _deviations(expected: Mapping[str, Any], measured: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    found = [
+        f"unexpected change of {path}"
+        for path in measured["changed_paths"]
+        if not any(fnmatch.fnmatchcase(path, pattern) for pattern in expected["changed_paths"])
+    ]
+    for program in sorted(expected["programs"].keys() | measured["programs"].keys()):
+        want, got = expected["programs"].get(program), measured["programs"].get(program)
+        if want != got:
+            found.append(f"program {program} is {got}, expected {want}")
+    for group, members in measured["changed_groups"].items():
+        if group not in expected["groups"]:
+            found.append(f"unexpected change of the group {group}")
+        elif expected["groups"][group] != members:
+            found.append(f"group {group} has the members {members}, expected {expected['groups'][group]}")
+    for group, members in expected["groups"].items():
+        if after["groups"].get(group) != members and group not in measured["changed_groups"]:
+            found.append(f"group {group} has the members {after['groups'].get(group)}, expected {members}")
+    return found
 
 
 def _no_params(params: dict[str, Any]) -> None:
