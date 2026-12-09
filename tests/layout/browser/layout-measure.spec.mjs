@@ -28,6 +28,9 @@ const CASES = [
 	["a status message drawn over table content", `<table style="border-spacing: 0"><tr><td style="padding: 0">first cell</td><td style="padding: 0">second cell</td></tr></table><div role="status" style="position: absolute; left: 0; top: 0">Saved</div>${BUTTON}`, ["text-overlap"]],
 	["two labels drawn on top of each other", `<div style="position: relative; height: 40px"><label style="position: absolute; left: 0; top: 0">Hostname</label><label style="position: absolute; left: 20px; top: 4px">Domain</label></div>${BUTTON}`, ["text-overlap"]],
 	["absolutely positioned text over other text", `<p>Plain paragraph text in the normal flow</p><p style="position: absolute; left: 0; top: 20px; margin: 0">Floating note</p>${BUTTON}`, ["text-overlap"]],
+	["text in a wrapper inside a paragraph drawn over", `<p style="margin: 0"><span style="display: inline-block">Plain paragraph text in a wrapper</span></p><p style="position: absolute; left: 0; top: 4px; margin: 0">Floating note</p>${BUTTON}`, ["text-overlap"]],
+	["a heading nested in a status message drawn over", `<div role="status"><h2 style="margin: 0">Nested heading</h2></div><p style="position: absolute; left: 0; top: 4px; margin: 0">Floating note</p>${BUTTON}`, ["text-overlap"]],
+	["a hidden button inside a paragraph adds no text", `<p style="margin: 0">Plain paragraph text<button type="button" hidden style="position: absolute; left: 0; top: 0">Hidden label</button></p>${BUTTON}`, []],
 ];
 for (const [name, markup, rules] of CASES) {
 	test(`reports ${name} as ${rules.join(", ")}`, async ({ page }) => {

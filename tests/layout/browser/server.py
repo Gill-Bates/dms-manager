@@ -220,6 +220,7 @@ class ControlHooks:
         self._services.dashboard.use_quota_usage(DemoQuotaUsage())
         self._set_pending("off", "off")
         self._clear_dkim()
+        vars(self._services.drift).pop("is_initialized", None)
         self._hidden_domains |= self._stored_domains
 
     def answer(self, path: str, query: dict[str, str]) -> dict[str, object] | None:
@@ -233,6 +234,13 @@ class ControlHooks:
             if query["mode"] == "prepared":
                 self._prepare_dkim(query["domain"], query.get("selector", "mail"))
             return {"dkim": query["mode"]}
+        if path == "/external/starting-point" and query.get("mode") in {"missing", "saved"}:
+            drift = vars(self._services.drift)
+            if query["mode"] == "missing":
+                drift["is_initialized"] = lambda: False
+            else:
+                drift.pop("is_initialized", None)
+            return {"starting_point": query["mode"]}
         flags = {query.get("drift", "on"), query.get("chart", "on")}
         if path == "/external/pending" and flags <= {"on", "off"}:
             self._set_pending(query.get("drift"), query.get("chart"))
@@ -325,7 +333,7 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
         adapter.state.__dict__.update(copy.deepcopy(baseline["state"]))  # type: ignore[arg-type]
         for capability, availability in baseline["capabilities"].items():  # type: ignore[attr-defined]
             adapter.set_capability(capability, availability)
-        prototype.services.views.forget_queue_reading()
+        prototype.services.views.reset_queue_reading()
         vars(adapter).pop("run_operation", None)
         prototype.services.drift.refresh_snapshot()
         hooks.reset()
@@ -337,12 +345,18 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
             adapter.set_capability(Capability.MAIL_QUEUE_READ, Availability.AVAILABLE)
             adapter.state.queue = None if mode == "unreadable" else tuple(int(n) for n in query["counts"].split(","))
             adapter.state.queue_age_seconds = int(query.get("age", "0"))
-        prototype.services.views.forget_queue_reading()
+        prototype.services.views.reset_queue_reading()
         prototype.services.drift.refresh_snapshot()
 
     take_baseline()
 
     class Control(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if urlparse(self.path).path == "/external/identity":
+                self._answer(HTTPStatus.OK, {"token": os.environ.get("DMS_MANAGER_E2E_SERVER_TOKEN", "")})
+            else:
+                self._answer(HTTPStatus.NOT_FOUND, {"error": "unknown control request"})
+
         def do_POST(self) -> None:
             try:
                 path = urlparse(self.path).path

@@ -68,9 +68,13 @@ async function reviewPlan(page) {
 	return review;
 }
 
+/** A written start setting is no verified change: the toast says it is saved, and the result box stays with the operator step. */
 async function expectApplied(page) {
-	await expect(successToast(page).filter({ hasText: /applied and verified/ }).last()).toBeVisible();
-	await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
+	await expect(successToast(page).filter({ hasText: /not effective until you recreate/ }).last()).toBeVisible();
+	const result = page.locator("#changes-results section[id^='changes-result-']").first();
+	await expect(result.locator(".ui-notification-title", { hasText: "Saved, not effective until the recreate" })).toBeVisible();
+	await expect(result.locator("code")).toHaveText(RECREATE_COMMAND);
+	await expect(page.locator("#changes-results")).not.toContainText(/applied and (checked|verified)|Every change was applied/);
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
 	await settled(page);
 }

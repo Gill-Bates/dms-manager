@@ -8,6 +8,7 @@
 // A deliberate negative case declares exactly what it provokes through the `allow` fixture.
 // `newContext` gives a manually created context the same diagnostics; `isolatedTest` gives each worker its own server and session.
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { test as base } from "@playwright/test";
 import { expect } from "@playwright/test";
@@ -102,8 +103,14 @@ function attachPage(page, state, scope, browserName) {
 		activity += 1;
 		const status = response.status();
 		const url = response.url();
-		if (status < 400 || state.statuses.some((rule) => rule.status === status && url.includes(rule.urlPart))) return;
-		state.problems.push(`http ${status}: ${response.request().method()} ${url}`);
+		if (status < 400) return;
+		const method = response.request().method();
+		const rule = state.statuses.find((candidate) => candidate.status === status && url.includes(candidate.urlPart) && (!candidate.method || candidate.method === method) && (candidate.count === undefined || candidate.hits < candidate.count));
+		if (rule) {
+			rule.hits += 1;
+			return;
+		}
+		state.problems.push(`http ${status}: ${method} ${url}`);
 	}));
 	page.on("requestfinished", guard((request) => {
 		activity += 1;
@@ -186,11 +193,18 @@ export const diagnosticsTest = base.extend({
 		};
 		await use(state);
 		state.problems.push(...state.pending.splice(0).map((entry) => entry.problem));
+		for (const rule of state.statuses) {
+			const label = `allow.status(${rule.status}, ${rule.urlPart}${rule.method ? `, ${rule.method}` : ""})`;
+			// A rule with an expected count is exact; a rule without one only has to be used once, and an unused one is reported, not failed.
+			if (rule.count !== undefined && rule.hits !== rule.count) state.problems.push(`${label} expected ${rule.count} response(s), saw ${rule.hits}`);
+			else if (rule.count === undefined && rule.hits === 0) base.info().annotations.push({ type: "allow unused", description: label });
+		}
 		if (state.problems.length) throw new Error(`Unexpected browser diagnostics (${browserName}):\n${state.problems.join("\n")}`);
 	},
 	allow: async ({ diagnostics }, use) => {
 		await use({
-			status: (status, urlPart) => diagnostics.statuses.push({ status, urlPart: requireUrlPart(urlPart) }),
+			// `method` narrows the rule to one HTTP method; `count` makes it exact: more responses than that are unexpected, fewer fail the teardown.
+			status: (status, urlPart, { method, count } = {}) => diagnostics.statuses.push({ status, urlPart: requireUrlPart(urlPart), method, count, hits: 0 }),
 			requestFailure: (urlPart) => diagnostics.failures.push(requireUrlPart(urlPart)),
 			// DMS-EX-004: one exact console error that names `urlPart`, tolerated only until the returned window is ended.
 			console: (pattern, urlPart) => {
@@ -253,8 +267,10 @@ async function startOwnServer() {
 	const [port, controlPort] = await freePorts(2);
 	const server = { port, controlPort, baseUrl: `http://127.0.0.1:${port}`, controlUrl: `http://127.0.0.1:${controlPort}` };
 	let log = "";
+	// The freed ports may be taken by another process before the server binds them; the token proves the answering server is this one.
+	const token = randomUUID();
 	const child = spawn("uv", ["run", "--no-sync", "python", "tests/layout/browser/server.py"], {
-		env: { ...process.env, ...serverEnv(server) },
+		env: { ...process.env, ...serverEnv(server), DMS_MANAGER_E2E_SERVER_TOKEN: token },
 		detached: true,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -278,7 +294,8 @@ async function startOwnServer() {
 	const gone = exited.then(() => {
 		throw new Error(`The worker's test server ended before it served /health:\n${log}`);
 	});
-	const serving = expect.poll(async () => (await fetch(`${server.baseUrl}/health`).catch(() => null))?.status ?? 0, { timeout: READY_TIMEOUT_MS }).toBe(200);
+	const identity = async () => (await (await fetch(`${server.controlUrl}/external/identity`).catch(() => null))?.json().catch(() => null))?.token;
+	const serving = expect.poll(async () => ((await fetch(`${server.baseUrl}/health`).catch(() => null))?.status === 200 && (await identity()) === token ? 200 : 0), { timeout: READY_TIMEOUT_MS }).toBe(200);
 	try {
 		await Promise.race([serving, gone, spawnFailed]);
 	} catch (error) {

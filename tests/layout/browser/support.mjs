@@ -4,8 +4,8 @@
 //
 
 // Constants and helpers shared by the Playwright config and the specs. Waiting is done on state signals only.
-import { availableParallelism } from "node:os";
-import { basename } from "node:path";
+import { availableParallelism, tmpdir, userInfo } from "node:os";
+import { basename, isAbsolute, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { measureContrast } from "./a11y-measure.mjs";
 import { GEOMETRY_TOLERANCE, OVERLAP_MIN, measureLayout } from "./layout-measure.mjs";
@@ -69,7 +69,11 @@ export const serverEnv = (server) => ({
 	DMS_MANAGER_RATE_LIMIT_STATIC: "100000/60",
 });
 // Results and the stored session are kept per port, so two runs on different ports never delete each other's files.
-export const RESULTS_DIR = `test-results/e2e-${PORT}`;
+// CI keeps the repository layout its jobs upload; a local run writes below the temporary directory, never into the working tree.
+export const RESULTS_ROOT = process.env.DMS_MANAGER_E2E_RESULTS_DIR
+	?? (process.env.CI ? "test-results" : join(process.env.TMPDIR || tmpdir(), `dms-manager-e2e-${userInfo().uid}`));
+if (process.env.DMS_MANAGER_E2E_RESULTS_DIR !== undefined && !isAbsolute(RESULTS_ROOT)) throw new Error(`DMS_MANAGER_E2E_RESULTS_DIR must be an absolute path, got: ${RESULTS_ROOT}`);
+export const RESULTS_DIR = `${RESULTS_ROOT}/e2e-${PORT}`;
 // One stored session per engine, so the setup projects of different engines never overwrite each other.
 export const adminState = (engine) => `${RESULTS_DIR}/admin-session-${engine}.json`;
 export const WIDTHS = [360, 768, 1024, 1280, 1920];

@@ -420,17 +420,18 @@ test("DMS-TOK-003, DMS-DESIGN-001: a component resolves its value from the docum
 	for (const binding of BINDINGS) {
 		await test.step(`${binding.selector} ${binding.property} <- ${binding.token}`, async () => {
 			const subject = `${binding.rule} ${binding.selector} ${binding.property}`;
-			let outcome = { found: false };
+			let anyFound = false;
 			for (const href of binding.probe ? ["/ui/domains"] : PAGES) {
 				await page.goto(href);
 				await expect(page.locator("main#main-content")).toBeVisible();
 				if (binding.probe) await page.evaluate(addProbes, [binding.probe]);
-				outcome = await page.evaluate(followsToken, binding);
+				const outcome = await page.evaluate(followsToken, binding);
 				if (binding.probe) await page.evaluate(removeProbes);
-				if (outcome.found) break;
+				if (!outcome.found) continue;
+				anyFound = true;
+				if (outcome.after !== binding.expected) failures.push(`${subject} on ${href}: does not follow ${binding.token} (was ${outcome.before}, stayed ${outcome.after} for the sentinel ${binding.sentinel}; ${outcome.checked} visible match(es) checked)`);
 			}
-			if (!outcome.found) failures.push(`${subject}: no visible element on any page, the binding to ${binding.token} is not verified`);
-			else if (outcome.after !== binding.expected) failures.push(`${subject}: does not follow ${binding.token} (was ${outcome.before}, stayed ${outcome.after} for the sentinel ${binding.sentinel})`);
+			if (!anyFound) failures.push(`${subject}: no visible element on any page, the binding to ${binding.token} is not verified`);
 		});
 	}
 	expect(failures).toEqual([]);

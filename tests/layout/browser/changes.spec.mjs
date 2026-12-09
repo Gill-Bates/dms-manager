@@ -422,6 +422,25 @@ test("Keep needs a reason and marks the difference as known", async ({ page, req
 	});
 });
 
+test("a missing starting point is explained in Changes and badged on the dashboard, and applying stays locked", async ({ page, request }) => {
+	expect((await request.post(`${CONTROL_URL}/external/starting-point?mode=missing`)).ok()).toBe(true);
+	try {
+		await visit(page, "/ui/changes");
+		const panel = page.locator("#changes-starting-point");
+		await expect(panel.getByRole("heading", { name: "Changes can be staged, but not applied yet" })).toBeVisible();
+		await expect(panel).toContainText("No starting point has been saved for this mail server yet.");
+		await visit(page, "/ui/dashboard");
+		const card = page.locator("#card-open-issues");
+		await expect(card.locator(".overview-sub-badge")).toContainText("No starting point");
+		await expect(card.locator('a[href="/ui/changes"]')).toHaveCount(1);
+		expect((await request.post(`${CONTROL_URL}/external/starting-point?mode=saved`)).ok()).toBe(true);
+		await visit(page, "/ui/changes");
+		await expect(page.locator("#changes-starting-point")).toHaveCount(0);
+	} finally {
+		await request.post(`${CONTROL_URL}/external/starting-point?mode=saved`);
+	}
+});
+
 test("an empty cart explains itself, offers no review and has no axe violation", async ({ page }) => {
 	await visit(page, "/ui/changes");
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");

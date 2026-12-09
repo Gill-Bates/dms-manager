@@ -8,10 +8,15 @@
 
 from __future__ import annotations
 
+import socket
 import threading
 import time
 from datetime import UTC, datetime
 
+import dns.flags
+import dns.message
+import dns.resolver
+import dns.rrset
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -26,6 +31,7 @@ from app.services.dkim_overview import (
 )
 from app.services.dmarc_overview import build_dmarc_overview
 from app.services.dns_record_state import MAX_SHOWN_LENGTH, RecordState
+from app.services.dns_resolver import DnspythonResolver
 from app.services.dns_status import (
     DnsRefresher,
     DnsStatusCache,
@@ -608,3 +614,38 @@ def test_the_dmarc_overview_of_an_invalid_domain_suggests_nothing_and_bounds_the
     assert overview.published is not None
     assert len(overview.published) <= MAX_SHOWN_LENGTH + 1
     assert "malformed entry" in overview.reason
+
+
+def test_a_txt_answer_over_512_bytes_is_read_from_a_resolver_that_fails_the_tcp_retry() -> None:
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", 0))
+    server.settimeout(5)
+    port = server.getsockname()[1]
+    chunks = [f"v=spf1 {n}" + "a" * 200 for n in range(4)]
+
+    def serve() -> None:
+        data, peer = server.recvfrom(4096)
+        query = dns.message.from_wire(data)
+        reply = dns.message.make_response(query)
+        if query.edns < 0:
+            reply.flags |= dns.flags.TC
+        else:
+            reply.answer.append(dns.rrset.from_text_list("big.test.", 60, "IN", "TXT", [f'"{c}"' for c in chunks]))
+        server.sendto(reply.to_wire(), peer)
+
+    resolver_class = dns.resolver.Resolver
+
+    def local_resolver() -> dns.resolver.Resolver:
+        resolver = resolver_class(configure=False)
+        resolver.nameservers = ["127.0.0.1"]
+        resolver.nameserver_ports = {"127.0.0.1": port}
+        return resolver
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dns.resolver, "Resolver", local_resolver)
+        texts = DnspythonResolver().txt("big.test", 5.0)
+    thread.join()
+    server.close()
+    assert sorted(texts) == chunks

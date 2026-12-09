@@ -198,12 +198,16 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 	// Important text roles: a heading, description, label, status or table cell must not be drawn over another one.
 	const TEXT_ROLES = 'h1, h2, h3, h4, h5, h6, p, label, legend, caption, figcaption, th, td, dt, dd, li, [role="status"], [role="alert"], [role="heading"]';
 	const INSIDE_CONTROL = 'button, a[href], summary, [role="button"], [role="tab"]';
-	// Only the element's own text is measured, one box per line, clipped to what is visible; a container box would overlap by design.
+	// The text of the element and of its plain descendants is measured, one box per line, clipped to what is visible; a descendant with a role of its own
+	// (heading, control) has its own entry, and a hidden descendant draws nothing.
 	function textLines(element) {
 		const visible = visibleBox(element);
 		const found = [];
-		for (const node of element.childNodes) {
-			if (node.nodeType !== Node.TEXT_NODE || !node.textContent.trim()) continue;
+		const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			if (!node.textContent.trim()) continue;
+			const owner = node.parentElement;
+			if (!owner.checkVisibility() || owner.closest(`${TEXT_ROLES}, ${INSIDE_CONTROL}`) !== element) continue;
 			const range = document.createRange();
 			range.selectNodeContents(node);
 			for (const rect of range.getClientRects()) {

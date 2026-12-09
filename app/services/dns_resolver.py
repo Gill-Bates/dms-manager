@@ -17,6 +17,8 @@ from typing import Protocol
 import dns.exception
 import dns.resolver
 
+EDNS_PAYLOAD = 1232
+
 
 class DnsTimeoutError(Exception):
     """The query did not answer within the time limit."""
@@ -59,6 +61,8 @@ class DnspythonResolver:
         resolver = dns.resolver.Resolver()
         resolver.timeout = timeout
         resolver.lifetime = timeout
+        # Some resolvers truncate over 512 bytes and fail the TCP retry; 1232 avoids fragmentation.
+        resolver.use_edns(0, 0, EDNS_PAYLOAD)
         try:
             return list(resolver.resolve(name, record_type))
         except dns.resolver.NXDOMAIN, dns.resolver.NoAnswer:
