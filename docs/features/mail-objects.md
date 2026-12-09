@@ -55,7 +55,7 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   belong to another server"), never *Correct*; the Domains list shows the same *Unknown*. The productive Rspamd private
   key is not readable by the manager and is never read. A DNS match does not prove that DMS signs mail.
 - For *Mismatch* and for *Unknown* with a published key, an Administrator (permission `settings.manage`) gets *Generate
-  a new key*. It asks for the user's password, proposes a new selector (`mail<yyyymm>`, editable and validated, so the
+  a new key*. It proposes a new selector (`mail<yyyymm>`, editable and validated, so the
   old record stays valid while DNS propagates) and stages a new RSA 2048 key without touching an existing prepared or
   installed one. The page then shows the new TXT record with copy buttons and *Pending* until DNS shows exactly that
   key; remove the old record after the new key signs. Choosing the current selector needs an explicit acknowledgement

@@ -333,7 +333,12 @@ test("fields for a current or confirming password have a toggle but no Copy, Gen
 		await expect(field.locator("[data-password-copy], [data-password-generate], [data-password-requirements]")).toHaveCount(0);
 	}
 	// Every password field is one joined group: the input and its Show/Hide toggle share a row.
-	await expect(page.locator('.ui-input-group:has(input[autocomplete="current-password"]) [data-password-toggle]')).not.toHaveCount(0);
+	const passwords = page.locator('input[autocomplete="current-password"]');
+	expect(await passwords.count()).toBeGreaterThan(0);
+	for (const input of await passwords.all()) {
+		const id = await input.getAttribute("id");
+		await expect(input.locator("xpath=ancestor::*[contains(@class, 'ui-input-group')][1]").locator(`[data-password-toggle="${id}"]`), `${id}: toggle in its own group`).toHaveCount(1);
+	}
 });
 const CHEVRON_MIN_EDGE_PX = 10;
 const CHEVRON_MIN_PADDING_PX = 32;

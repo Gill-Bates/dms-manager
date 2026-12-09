@@ -615,12 +615,10 @@ def _managed_domains(ctx: Ctx) -> frozenset[str] | None:
     return frozenset(item.name for item in view.data)
 
 
-def _dkim_generate(
-    ctx: Ctx, domain: str, selector: str, *, regenerate: bool = False, reauth_password: str | None = None
-) -> StagedKey:
+def _dkim_generate(ctx: Ctx, domain: str, selector: str, *, regenerate: bool = False) -> StagedKey:
     """Stage a key for an Administrator; the audit entry names the DNS record only, never key material.
 
-    A regeneration needs the password of the acting user and is audited as `dkim.regenerate`.
+    A regeneration is audited as `dkim.regenerate`.
     """
     target = _dkim_target(domain, selector)
     action = REGENERATE_ACTION if regenerate else GENERATE_ACTION
@@ -632,8 +630,6 @@ def _dkim_generate(
     if not ctx.access.settings:
         audit("denied")
         raise PermissionDeniedError(ctx.actor.name, PERMISSION_SETTINGS)
-    if regenerate:
-        ctx.services.auth.reauthenticate(ctx.principal, reauth_password, action=action, target=target)
     root = ctx.services.dkim_managed_dir
     if root is None:
         audit("unavailable")
@@ -677,7 +673,7 @@ _DKIM_SAME_SELECTOR_TEXT = (
 
 @router.post("/domains/dkim-regenerate", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
 def dkim_regenerate(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    """Administrator action with re-authentication: stage a new key, by default under a new selector."""
+    """Administrator action: stage a new key, by default under a new selector."""
     generated: dict[str, StagedKey] = {}
     domain, selector = first(values, "domain"), first(values, "selector")
 
@@ -687,9 +683,7 @@ def dkim_regenerate(ctx: Ctx, values: FormValues) -> HTMLResponse:
         current = _dkim_subject(ctx, name, dms_selector, "").selector
         if selector.strip().lower() == current and first(values, "same_selector") != "1":
             raise FieldError(_DKIM_SAME_SELECTOR_TEXT, "selector")
-        generated["key"] = _dkim_generate(
-            ctx, domain, selector, regenerate=True, reauth_password=raw_value(values, "reauth_password") or None
-        )
+        generated["key"] = _dkim_generate(ctx, domain, selector, regenerate=True)
         return DKIM_STAGED_NOTICE
 
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)

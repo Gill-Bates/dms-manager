@@ -43,6 +43,7 @@ for (const [state, title] of Object.entries(TITLES)) {
 			const others = Object.values(TITLES).filter((other) => other !== title).map((other) => `main section.unsupported-panel[aria-label="${other}"]`);
 			await expect(page.locator(others.join(", ")), `${name} shows one title only`).toHaveCount(0);
 			if (state === "checking") await expect(notice.first().locator("[data-pending-only]").first()).toBeVisible();
+			if (state === "version-unconfirmed") await expect(notice.first().locator("[data-pending-only]"), `${name} settled notice has no pending markup`).toHaveCount(0);
 			expect(await overflowsHorizontally(page), `${name} does not overflow`).toBe(false);
 		}
 	});

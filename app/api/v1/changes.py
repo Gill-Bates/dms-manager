@@ -29,7 +29,7 @@ from app.api.v1.models import (
     StagePassword,
 )
 from app.apply.model import ApplyConfirmation, AwaitingView, OperatorStep
-from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
+from app.middleware.route_limit import RATE_LIMIT_DEFAULT, RATE_LIMIT_HEAVY, rate_limit
 from app.services.staging import (
     PERMISSION_APPLY,
     STATUS_SUCCEEDED,
@@ -113,7 +113,11 @@ def discard_change(change_set_id: int, item_id: int, services: ServicesDep, acto
     services.staging.discard_change(actor, change_set_id, item_id)
 
 
-@router.delete("/change-sets/{change_set_id}", summary="Discard a whole Change_Set")
+@router.delete(
+    "/change-sets/{change_set_id}",
+    dependencies=[Depends(rate_limit(RATE_LIMIT_DEFAULT))],
+    summary="Discard a whole Change_Set",
+)
 def discard(change_set_id: int, services: ServicesDep, actor: ActorDep) -> ChangeSetView:
     """The Change_Set becomes "discarded"; DMS and the Desired_State stay as they are."""
     return public.change_set(services.staging.registry, services.staging.discard_change_set(actor, change_set_id))

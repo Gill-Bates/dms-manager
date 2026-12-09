@@ -1219,6 +1219,12 @@ def test_the_deployment_capabilities_are_not_feasible_in_the_matrix_and_the_adap
             "set-alias",
             {"source": "^c.*@example\\.test$", "kind": "regex", "targets": ["b@example.test"]},
         ),
+        (
+            "postfix-accounts.cf",
+            f"a@example.test|{HASH}\nb@example.test|{HASH}",
+            "set-mailbox-password",
+            {"address": "a@example.test", "password_hash": OTHER_HASH},
+        ),
     ],
 )
 def test_an_edited_alias_file_always_ends_with_a_final_newline(
@@ -1228,3 +1234,10 @@ def test_an_edited_alias_file_always_ends_with_a_final_newline(
     adapter = _adapter(root)
     _ok(adapter, operation, **parameters)
     assert (root / file_name).read_text().endswith("\n")
+
+
+def test_an_edited_quota_file_ends_with_a_final_newline(root: Path) -> None:
+    (root / "postfix-accounts.cf").write_text(f"a@example.test|{HASH}\n")
+    (root / "dovecot-quotas.cf").write_text("a@example.test:1024B")
+    _ok(_adapter(root), "set-quota-target", address="a@example.test", limit_bytes=2048)
+    assert (root / "dovecot-quotas.cf").read_text() == "a@example.test:2048B\n"

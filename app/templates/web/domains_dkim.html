@@ -18,7 +18,6 @@
       <input type="hidden" name="domain" value="{{ ov.domain|e }}">
       {{ ui.field("New selector", "selector", value=ov.rotation_selector, required=True, id_prefix="dkim-regenerate", hint="One DNS label of letters, digits and inner hyphens, at most 63 characters.", autocomplete="off") }}
       {{ ui.checkbox("Use the current selector " ~ ov.selector ~ " instead", "same_selector", id_prefix="dkim-regenerate", hint="Warning: signing breaks until DNS and the installed key match.") }}
-      {{ ui.password_field("Your password to confirm", "reauth_password", "dkim-regenerate-password", purpose="current", mark=False, id_prefix="dkim-regenerate") }}
       <div class="button-row">{{ ui.button("Generate new DKIM key", type="submit", icon="autorenew") }}</div>
     {% endcall %}
   </div>

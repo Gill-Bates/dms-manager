@@ -11,6 +11,7 @@ an external writer would, so the drift view has something to show.
 
 from __future__ import annotations
 
+import atexit
 import copy
 import itertools
 import json
@@ -22,12 +23,13 @@ from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import uvicorn
 
 import app.container as container_module
-from app.adapters.base import Availability, OperationCall, OperationResult
+from app.adapters.base import Availability, DmsAdapter, OperationCall, OperationResult
 from app.adapters.contract import OperationStatus
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.v17.definitions import SERVICE_ENV, SERVICE_NAMES
@@ -36,11 +38,13 @@ from app.db.sqlite.repositories import AuditEvent
 from app.prototype import Prototype, build_prototype
 from app.runtime.startup_phase import STARTUP
 from app.schemas.capabilities import Capability
+from app.services.actual_snapshot import ActualSnapshotStore
 from app.services.diagnostics import DnsReport
 from app.services.dkim_keygen import generate_staged_key
 from app.services.dms_views import LOG_CATEGORIES
 from app.services.dns_status import DNS_CACHE
 from app.services.drift import TRIGGER_VIEW
+from app.services.ports import Actor
 from app.services.quota_demo import DemoQuotaUsage
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
 from app.services.readiness import DmsConnection, ReadinessFacts, connection
@@ -73,7 +77,7 @@ SERVICE_OVERRIDES = {
     "many-affected": dict.fromkeys(set(SERVICE_NAMES) - {"smtp", "submission", "imap", "rspamd"}, "inactive"),
 }
 # Facts that make the real derivation answer each hooked connection state; "connected" is the unhooked default.
-CONNECTION_FACTS = {
+CONNECTION_FACTS: dict[str, dict[str, Any]] = {
     "not-connected": {"dms_reachable": False, "version_confirmed": True},
     "version-unconfirmed": {"version_confirmed": False, "version_lock": "unconfirmed"},
     "checking": {"version_confirmed": False, "version_lock": "checking"},
@@ -171,14 +175,20 @@ class KibQuotaUsage:
         return QuotaUsageSnapshot(datetime.now(UTC), rows, available=True, reason=None)
 
 
+# The unpatched callables, kept the first time a hook set is built.
+_ORIGINALS: dict[str, Any] = {}
+
+
 class ControlHooks:
     """Hooks of the control port that change what the application observes, each undone by ``reset``."""
 
     def __init__(self, prototype: Prototype) -> None:
         self._services = prototype.services
         self._connection: str | None = None
-        self._original_observe = container_module.observe_connection
+        # A second instance rebinds the same patches instead of stacking wrappers over the first one's.
+        self._original_observe = _ORIGINALS.setdefault("observe", container_module.observe_connection)
         self._dkim_dirs = tempfile.TemporaryDirectory(prefix="dms-e2e-dkim-")
+        atexit.register(self._dkim_dirs.cleanup)
         self._original_dkim_dirs = (self._services.dkim_managed_dir, self._services.dkim_config_dir)
         self._stored_domains: set[str] = set()
         self._hidden_domains: set[str] = set()
@@ -186,14 +196,16 @@ class ControlHooks:
         container_module.observe_connection = self._observe
         self._hide_cleared_dns()
 
-    def _observe(self, adapter: object, snapshot: object, *, setup_offered: bool | None = None) -> DmsConnection:
+    def _observe(
+        self, adapter: DmsAdapter, snapshot: ActualSnapshotStore, *, setup_offered: bool | None = None
+    ) -> DmsConnection:
         if self._connection is None:
-            return self._original_observe(adapter, snapshot, setup_offered=setup_offered)  # type: ignore[arg-type]
-        return connection(ReadinessFacts(setup_offered=setup_offered, **CONNECTION_FACTS[self._connection]))  # type: ignore[arg-type]
+            return self._original_observe(adapter, snapshot, setup_offered=setup_offered)
+        return connection(ReadinessFacts(setup_offered=setup_offered, **CONNECTION_FACTS[self._connection]))
 
     def _hide_cleared_dns(self) -> None:
         """The shared DNS cache has no clear; a reset hides every domain stored so far until it is stored again."""
-        store, get = DNS_CACHE.store, DNS_CACHE.get
+        store, get = _ORIGINALS.setdefault("dns", (DNS_CACHE.store, DNS_CACHE.get))
 
         def hooked_store(report: DnsReport, *, started_at: float | None = None) -> None:
             self._stored_domains.add(report.domain)
@@ -230,10 +242,10 @@ class ControlHooks:
     def _set_pending(self, drift: str | None, chart: str | None) -> None:
         dashboard, timeseries = self._services.dashboard, self._services.timeseries
 
-        def pending_chart(actor: object, metric: str, range_: str = "24h") -> dict[str, object]:
-            answer = type(timeseries).query(timeseries, actor, metric, range_)  # type: ignore[arg-type]
+        def pending_chart(actor: Actor, metric: str, range_: str = "24h") -> dict[str, Any]:
+            answer = type(timeseries).query(timeseries, actor, metric, range_)
             empty = {"value": None, "gap": True, "mixed": False, "partial": None}
-            return {**answer, "pending": True, "points": [{**point, **empty} for point in answer["points"]]}  # type: ignore[attr-defined]
+            return {**answer, "pending": True, "points": [{**point, **empty} for point in answer["points"]]}
 
         for flag, target, name, hook in (
             (drift, dashboard, "first_drift_check_pending", lambda: True),

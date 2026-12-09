@@ -128,8 +128,9 @@ def test_a_built_spf_record_parses_back_to_its_builder_settings(policy: str) -> 
 HOST = "mail.example.org"
 
 
-def _report(**statuses: CheckStatus) -> DnsReport:
+def _report(*, dkim_expected: str | None = "v=DKIM1; p=KEY", **statuses: CheckStatus) -> DnsReport:
     actual = {"MX": f"10 {HOST}"}
+    expected = {"DKIM": dkim_expected}
     base = {
         "MX": CheckStatus.CORRECT,
         "SPF": CheckStatus.CORRECT,
@@ -139,7 +140,10 @@ def _report(**statuses: CheckStatus) -> DnsReport:
     base |= {name.upper(): status for name, status in statuses.items()}
     return DnsReport(
         "example.org",
-        tuple(DnsCheckItem(record, "example.org", status, None, actual.get(record)) for record, status in base.items()),
+        tuple(
+            DnsCheckItem(record, "example.org", status, expected.get(record), actual.get(record))
+            for record, status in base.items()
+        ),
     )
 
 
@@ -151,6 +155,10 @@ def _verdict(report: DnsReport, host: str = HOST) -> tuple[bool | None, str]:
 
 def test_correct_records_for_the_mail_host_pass() -> None:
     assert _verdict(_report()) == (True, "")
+
+
+def test_a_published_dkim_key_without_a_local_key_is_unknown_never_a_pass() -> None:
+    assert _verdict(_report(dkim_expected=None)) == (None, "DKIM: no local key to compare")
 
 
 def test_missing_and_deviating_records_are_named_and_fail() -> None:

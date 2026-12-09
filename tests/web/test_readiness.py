@@ -156,9 +156,12 @@ class _Diagnostics:
         return DnsReport(domain, ())
 
 
-def _ctx(*, operate: bool = True, diagnostics: object | None = None) -> SimpleNamespace:
+def _ctx(
+    *, operate: bool = True, diagnostics: object | None = None, managed_dir: Path | None = None
+) -> SimpleNamespace:
     services = SimpleNamespace(
         diagnostics=diagnostics,
+        dkim_managed_dir=managed_dir,
         views=SimpleNamespace(
             dkim_status=lambda _actor, _domain: SimpleNamespace(data=SimpleNamespace(selector="mail"))
         ),
@@ -181,7 +184,7 @@ def dns_state(monkeypatch: pytest.MonkeyPatch) -> tuple[DnsStatusCache, list[str
     return cache, started
 
 
-def _stored(cache: DnsStatusCache, **statuses: CheckStatus) -> None:
+def _stored(cache: DnsStatusCache, *, dkim_expected: str | None = "v=DKIM1; p=KEY", **statuses: CheckStatus) -> None:
     base = {
         "MX": CheckStatus.CORRECT,
         "SPF": CheckStatus.CORRECT,
@@ -190,7 +193,13 @@ def _stored(cache: DnsStatusCache, **statuses: CheckStatus) -> None:
     }
     base |= {name.upper(): status for name, status in statuses.items()}
     items = tuple(
-        DnsCheckItem(record, "example.org", status, None, "10 mail.example.org" if record == "MX" else None)
+        DnsCheckItem(
+            record,
+            "example.org",
+            status,
+            dkim_expected if record == "DKIM" else None,
+            "10 mail.example.org" if record == "MX" else None,
+        )
         for record, status in base.items()
     )
     cache.store(DnsReport("example.org", items))
@@ -201,6 +210,22 @@ def test_correct_cached_records_make_the_dns_fact_pass(dns_state: tuple[DnsStatu
     _stored(cache)
     assert web_readiness.dns_fact(_ctx(), "example.org", "mail.example.org") == (True, "")
     assert started == []
+
+
+def test_a_published_dkim_key_without_a_local_key_never_passes_the_dns_fact(
+    dns_state: tuple[DnsStatusCache, list[str]],
+) -> None:
+    cache, _ = dns_state
+    _stored(cache, dkim_expected=None)
+    assert web_readiness.dns_fact(_ctx(), "example.org", "mail.example.org") == (
+        None,
+        "DKIM: no local key to compare",
+    )
+    _stored(cache, dkim_expected=None, dmarc=CheckStatus.TIMEOUT)
+    assert web_readiness.dns_fact(_ctx(), "example.org", "mail.example.org") == (
+        None,
+        "DMARC could not be looked up; DKIM: no local key to compare",
+    )
 
 
 def test_a_missing_record_is_named_in_the_dns_fact(dns_state: tuple[DnsStatusCache, list[str]]) -> None:
@@ -230,6 +255,23 @@ def test_the_background_lookup_expects_the_mail_host_and_the_dkim_selector() -> 
     assert domain == "example.org"
     assert expectations.mx_hosts == ("mail.example.org",)
     assert expectations.dkim_selector == "mail"
+    assert expectations.dkim_record is None
+
+
+def test_the_background_lookup_compares_dkim_with_the_staged_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: list[tuple[Path, str, str]] = []
+
+    def staged(root: Path, domain: str, selector: str) -> SimpleNamespace:
+        seen.append((root, domain, selector))
+        return SimpleNamespace(record_value="v=DKIM1; p=KEY")
+
+    monkeypatch.setattr(web_readiness, "staged_record", staged)
+    diagnostics = _Diagnostics()
+    web_readiness.dns_lookup(_ctx(diagnostics=diagnostics, managed_dir=tmp_path), "example.org", "mail.example.org")
+    assert seen == [(tmp_path, "example.org", "mail")]
+    assert diagnostics.calls[0][1].dkim_record == "v=DKIM1; p=KEY"
 
 
 def test_a_verified_activation_never_turns_a_current_outage_or_version_lock_into_a_pass() -> None:
@@ -340,6 +382,18 @@ def test_the_container_signal_offers_the_setup_while_it_is_offered(world: ApiWor
     assert signal.state is ConnectionState.PENDING
     assert signal.target is not None
     assert signal.target.value == "setup"
+
+
+def test_the_container_signal_does_not_offer_the_setup_again_once_the_setup_is_finished(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attach(world, "fresh")
+    world.services.adapter = _RealAdapter(None)
+    world.services.snapshot.reset()
+    assert world.services.onboarding.offer().offered
+    monkeypatch.setattr(world.services, "activation", SimpleNamespace(setup_finished=lambda: True))
+    signal = world.services.dms_connection()
+    assert signal.target is None or signal.target.value != "setup"
 
 
 def _refused() -> str:

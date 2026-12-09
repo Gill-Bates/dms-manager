@@ -129,10 +129,14 @@ def dns_verdict(status: DnsDomainStatus | None, mx_host: str = "") -> tuple[bool
     """Whether the published records are correct; a missing or timed-out lookup is never a pass.
     False names every missing or deviating record; None means at least one record could not be looked up.
     An MX answer passes only when it lists ``mx_host``, so an unattended explicit check cannot pass a foreign MX.
+    A DKIM answer passes only when it was compared with a local key.
     """
     if status is None:
         return None, ""
     by_record = {"MX": status.mx, "SPF": status.spf, "DKIM": status.dkim, "DMARC": status.dmarc}
+    dkim = by_record["DKIM"]
+    if dkim is not None and dkim.status is CheckStatus.CORRECT and dkim.expected is None:
+        by_record["DKIM"] = DnsCheckItem("DKIM", dkim.name, CheckStatus.UNAVAILABLE, None, dkim.actual)
     mx = by_record["MX"]
     if (
         mx is not None
@@ -154,7 +158,12 @@ def dns_verdict(status: DnsDomainStatus | None, mx_host: str = "") -> tuple[bool
         if (item := by_record[record]) is None or item.status is not CheckStatus.CORRECT
     ]
     if unknown:
-        return None, f"{', '.join(unknown)} could not be looked up"
+        uncompared = "DKIM" in unknown and dkim is not None and dkim.status is CheckStatus.CORRECT
+        lookups = [record for record in unknown if not (uncompared and record == "DKIM")]
+        parts = [f"{', '.join(lookups)} could not be looked up"] if lookups else []
+        if uncompared:
+            parts.append("DKIM: no local key to compare")
+        return None, "; ".join(parts)
     return True, ""
 
 

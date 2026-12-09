@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.provisioning.inputs import directories
 from app.services.diagnostics import DnsExpectations, DnsReport
+from app.services.dkim_keygen import DkimKeyError, staged_record
 from app.services.dms_views import DmsUnavailableError, NotSupportedError
 from app.services.dns_status import DNS_CACHE, DNS_REFRESHER, dns_verdict
 from app.services.drift import StateView
@@ -119,8 +120,22 @@ def dns_lookup(ctx: WebContext, domain: str, hostname: str) -> DnsReport:
     view, _ = read_view(lambda: ctx.services.views.dkim_status(ctx.actor, domain))
     selector = None if view is None else view.data.selector
     return ctx.services.diagnostics.check_dns(
-        ctx.actor, domain, DnsExpectations(mx_hosts=(hostname,), dkim_selector=selector)
+        ctx.actor,
+        domain,
+        DnsExpectations(mx_hosts=(hostname,), dkim_selector=selector, dkim_record=_staged_dkim(ctx, domain, selector)),
     )
+
+
+def _staged_dkim(ctx: WebContext, domain: str, selector: str | None) -> str | None:
+    """The public record of the key staged for this selector, the only thing a published key may be compared with."""
+    root = ctx.services.dkim_managed_dir
+    if root is None or not selector:
+        return None
+    try:
+        staged = staged_record(root, domain, selector)
+    except DkimKeyError:
+        return None
+    return None if staged is None else staged.record_value
 
 
 def readiness_view(ctx: WebContext) -> Readiness | None:
