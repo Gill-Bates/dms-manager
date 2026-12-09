@@ -20,6 +20,7 @@ DEFAULT_CONFIG_DIR = "/srv/dms-config"
 DEFAULT_TLS_DIR = "/srv/dms-tls"
 DEFAULT_MANAGER_SECRETS_DIR = "/srv/manager-secrets"
 DEFAULT_MANAGED_DIR = "/srv/dms-managed"
+DEFAULT_LOG_ACCESS_DIR = "/srv/dms-logs"
 
 _MAX_NAME = 253
 _PLACEHOLDER_SUFFIXES = ("example.com", "example.net", "example.org")
@@ -52,6 +53,11 @@ def directories(environment: Mapping[str, str]) -> tuple[Path, Path, Path]:
         Path(environment.get("DMS_MANAGER_DMS_TLS_DIR") or DEFAULT_TLS_DIR),
         Path(environment.get("DMS_MANAGER_SECRETS_DIR") or DEFAULT_MANAGER_SECRETS_DIR),
     )
+
+
+def log_access_directory(environment: Mapping[str, str]) -> Path:
+    """The DMS log directory as the job mounts it; the manager mounts the same host path at /var/log/mail."""
+    return Path(environment.get("DMS_MANAGER_LOG_ACCESS_DIR") or DEFAULT_LOG_ACCESS_DIR)
 
 
 def managed_directory(environment: Mapping[str, str]) -> Path:

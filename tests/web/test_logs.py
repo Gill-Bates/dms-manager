@@ -320,6 +320,23 @@ def test_log_access_that_is_not_feasible_shows_not_supported_with_its_reason(
     assert "No log events match" not in text and "data-logs-list" not in text
 
 
+def test_an_unreadable_mail_log_shows_unknown_with_the_adapter_reason_not_a_generic_text(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    status = CapabilityStatus(
+        capability="log_access", evidence="unverified", availability="unavailable", simulated=False
+    )
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise NotSupportedError(status, LOG_ACCESS_REASON)
+
+    monkeypatch.setattr(world.services.views, "log_lines", refuse)
+    text = Browser(world).get("/ui/logs?category=smtp").text
+    assert escape(LOG_ACCESS_REASON) in text
+    assert "The log source is not available" not in text
+    assert "data-logs-list" not in text
+
+
 @pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
 def test_logs_show_the_shared_notice_and_read_nothing_when_the_dms_is_not_connected(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str

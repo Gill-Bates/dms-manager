@@ -22,7 +22,7 @@
         {% set live = item.runtime %}
         {% set entry = item.entry %}
         <tr>
-          <th scope="row" id="service-{{ item.name }}" class="u-keep-words">{{ item.name|e }}<br><small class="text-muted">{{ item.description|e }}</small></th>
+          <th scope="row" id="service-{{ item.name }}" class="u-keep-words">{{ item.name|e }}</th>
           <td class="u-nowrap">{{ ui.status_badge(live.badge) }}</td>
           <td class="u-nowrap" data-last-check>
             {% if live.observation is not none and live.observation.value in ["not_observable", "disabled"] %}n/a

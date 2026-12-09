@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .inputs import InputError, directories, managed_directory
+from .inputs import InputError, directories, log_access_directory, managed_directory
 from .keys import KeysInvalidError, KeysMissingError, provision_keys
 from .master import (
     MASTER_USER,
@@ -27,7 +27,14 @@ from .master import (
     provision_credential,
     store_secret,
 )
-from .prepare import link_managed_files, owned_directories, prepare, protect_quota_file
+from .prepare import (
+    LOG_ACCESS_GRANTED,
+    grant_log_access,
+    link_managed_files,
+    owned_directories,
+    prepare,
+    protect_quota_file,
+)
 from .rspamd import provision_rspamd
 from .service import ProvisioningError, StorageError, log
 from .state import detect_installation_state, is_first_install
@@ -127,6 +134,14 @@ def _prepare_manager() -> int:
     if managed in owned:
         protect_quota_file(managed, uid=QUOTA_FILE_OWNER)
     link_managed_files(config_dir)
+    # A state that grants nothing never fails the job: the manager shows the reason on the Logs page.
+    access = grant_log_access(log_access_directory(os.environ))
+    log.log(
+        logging.INFO if access.state in LOG_ACCESS_GRANTED else logging.WARNING,
+        "mail log access for the manager: %s (%s)",
+        access.state,
+        access.detail,
+    )
     if managed in owned:
         log.info("Rspamd controller access: %s", provision_rspamd(manager_secrets, managed, config_dir))
     return EXIT_OK

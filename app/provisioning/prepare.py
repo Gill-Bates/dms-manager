@@ -15,9 +15,11 @@ root-owned and sticky, so the manager can neither remove nor replace the root-ow
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import stat
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -52,6 +54,21 @@ _QUOTA_RECOVERY = (
 )
 _LINK_RECOVERY = "make the config root writable for root (owner root, mode 0755), then run docker compose up again"
 LINK_DIR = "managed"
+
+LOG_ACCESS_ACL = "acl"
+LOG_ACCESS_SETGID = "setgid"
+LOG_ACCESS_UNSUPPORTED = "unsupported"
+LOG_ACCESS_FOREIGN_OWNER = "foreign-owner"
+LOG_ACCESS_NOT_MOUNTED = "not-mounted"
+LOG_ACCESS_GRANTED = frozenset({LOG_ACCESS_ACL, LOG_ACCESS_SETGID})
+_ACL_ACCESS = "system.posix_acl_access"
+_ACL_DEFAULT = "system.posix_acl_default"
+_ACL_VERSION = 2
+_ACL_UNDEFINED_ID = 0xFFFFFFFF
+_ACL_HEADER, _ACL_ENTRY = 4, 8
+_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER = 1, 2, 4, 8, 0x10, 0x20
+_PERM_READ, _PERM_EXECUTE = 4, 1
+_NO_ACL_ERRNOS = frozenset({errno.EOPNOTSUPP, errno.ENOSYS})
 
 log = logging.getLogger("dms-provisioning")
 
@@ -167,6 +184,173 @@ def link_managed_files(config_dir: Path) -> list[Path]:
     for path in created:
         log.info("linked %s -> %s/%s", path, LINK_DIR, path.name)
     return created
+
+
+@dataclass(frozen=True)
+class LogAccess:
+    """Outcome of the log access step: one of the LOG_ACCESS_* states and a sentence the job logs."""
+
+    state: str
+    detail: str
+
+
+def grant_log_access(directory: Path, *, uid: int | None = None, gid: int | None = None) -> LogAccess:
+    """Let the manager user read the DMS log directory; idempotent and never beyond read for that one user.
+
+    A default ACL makes files DMS creates later readable, an access ACL does the same for the files already
+    there. A filesystem without ACLs gets a setgid directory with the manager group instead. Owner, group and
+    mode of DMS files are never changed. A state that grants nothing is returned, not raised.
+    """
+    uid = MANAGER_UID if uid is None else uid
+    gid = MANAGER_GID if gid is None else gid
+    try:
+        handle = os.open(directory, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return LogAccess(LOG_ACCESS_NOT_MOUNTED, f"{directory} does not exist; the job has no log mount")
+    except OSError as error:
+        return LogAccess(LOG_ACCESS_UNSUPPORTED, f"{directory} is a symbolic link or not a directory: {error.strerror}")
+    try:
+        info = os.fstat(handle)
+        if info.st_uid != _effective_uid():
+            owner = f"{directory} is owned by uid {info.st_uid}; the job holds no CAP_FOWNER, so it cannot change it"
+            return LogAccess(LOG_ACCESS_FOREIGN_OWNER, owner)
+        try:
+            return _grant_acl(handle, directory, info, uid)
+        except OSError as error:
+            if error.errno in _NO_ACL_ERRNOS:
+                return _grant_group(handle, directory, info, gid)
+            return LogAccess(LOG_ACCESS_UNSUPPORTED, f"cannot set an ACL on {directory}: {error.strerror or error}")
+    finally:
+        os.close(handle)
+
+
+def _grant_acl(handle: int, directory: Path, info: os.stat_result, uid: int) -> LogAccess:
+    mode = stat.S_IMODE(info.st_mode)
+    changed = _set_read_acl(handle, _ACL_DEFAULT, mode, uid, _PERM_READ | _PERM_EXECUTE)
+    changed |= _set_read_acl(handle, _ACL_ACCESS, mode, uid, _PERM_READ | _PERM_EXECUTE)
+    skipped = _grant_files(handle, uid)
+    detail = f"uid {uid} has read access to {directory} by ACL" + (" (already set)" if not changed else "")
+    if skipped:
+        detail += f"; {len(skipped)} file(s) were left alone: {', '.join(sorted(skipped))}"
+    return LogAccess(LOG_ACCESS_ACL, detail)
+
+
+def _grant_files(handle: int, uid: int) -> list[str]:
+    """Add the read entry on regular files already present, because a default ACL is not retroactive.
+
+    Returns the names left alone (hard-linked, or the ACL call failed); links and directories are not log files.
+    """
+    skipped: list[str] = []
+    try:
+        listing = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=handle)
+    except PermissionError:
+        return ["(directory not listable)"]
+    try:
+        with os.scandir(listing) as entries:
+            names = [entry.name for entry in entries]
+        skipped.extend(name for name in names if not _grant_file(listing, name, uid))
+    finally:
+        os.close(listing)
+    return skipped
+
+
+def _grant_file(listing: int, name: str, uid: int) -> bool:
+    try:
+        file_handle = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=listing)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(file_handle)
+        if not stat.S_ISREG(info.st_mode):
+            return True
+        if info.st_nlink != 1:
+            return False
+        _set_read_acl(file_handle, _ACL_ACCESS, stat.S_IMODE(info.st_mode), uid, _PERM_READ)
+    except OSError:
+        return False
+    finally:
+        os.close(file_handle)
+    return True
+
+
+def _set_read_acl(handle: int, attribute: str, mode: int, uid: int, permission: int) -> bool:
+    path = _proc_path(handle)
+    try:
+        current: bytes | None = os.getxattr(path, attribute)
+    except OSError as error:
+        if error.errno != errno.ENODATA:
+            raise
+        current = None
+    try:
+        updated = _with_user_entry(current, mode, uid, permission)
+    except ValueError as error:
+        raise OSError(errno.EINVAL, str(error)) from error
+    if updated == current:
+        return False
+    os.setxattr(path, attribute, updated)
+    return True
+
+
+def _with_user_entry(current: bytes | None, mode: int, uid: int, permission: int) -> bytes:
+    """The ACL with exactly one entry for ``uid``; every other entry keeps its permissions.
+
+    Without an ACL the base entries mirror the mode bits. The mask is only ever raised to the new permission.
+    """
+    if current is None:
+        entries = [
+            (_ACL_USER_OBJ, (mode >> 6) & 7, _ACL_UNDEFINED_ID),
+            (_ACL_GROUP_OBJ, (mode >> 3) & 7, _ACL_UNDEFINED_ID),
+            (_ACL_OTHER, mode & 7, _ACL_UNDEFINED_ID),
+        ]
+    else:
+        if (
+            len(current) < _ACL_HEADER
+            or (len(current) - _ACL_HEADER) % _ACL_ENTRY
+            or struct.unpack_from("<I", current)[0] != _ACL_VERSION
+        ):
+            message = "the ACL attribute has an unknown format"
+            raise ValueError(message)
+        entries = [
+            struct.unpack_from("<HHI", current, offset) for offset in range(_ACL_HEADER, len(current), _ACL_ENTRY)
+        ]
+    entries = [entry for entry in entries if entry[0] != _ACL_USER or entry[2] != uid]
+    entries.append((_ACL_USER, permission, uid))
+    masks = [entry[1] for entry in entries if entry[0] == _ACL_MASK]
+    group_class = 0
+    for tag, perm, _ in entries:
+        if tag in (_ACL_GROUP_OBJ, _ACL_USER, _ACL_GROUP):
+            group_class |= perm
+    entries = [entry for entry in entries if entry[0] != _ACL_MASK]
+    entries.append((_ACL_MASK, (masks[0] | permission) if masks else group_class, _ACL_UNDEFINED_ID))
+    entries.sort(key=lambda entry: (entry[0], entry[2]))
+    return struct.pack("<I", _ACL_VERSION) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+
+def _grant_group(handle: int, directory: Path, info: os.stat_result, gid: int) -> LogAccess:
+    """Setgid directory in the manager group: files created inside inherit the group (weaker than an ACL).
+
+    The mode is set before the group; a chown first would silently drop the setgid bit.
+    """
+    mode = stat.S_IMODE(info.st_mode)
+    wanted = mode | stat.S_ISGID | 0o050
+    try:
+        if wanted != mode:
+            _chmod_path(_proc_path(handle), wanted)
+        if info.st_gid != gid:
+            _chown_path(_proc_path(handle), -1, gid)
+        after = os.fstat(handle)
+    except OSError as error:
+        return LogAccess(
+            LOG_ACCESS_UNSUPPORTED, f"no ACL and no setgid group on {directory}: {error.strerror or error}"
+        )
+    if after.st_gid != gid or not after.st_mode & stat.S_ISGID:
+        return LogAccess(LOG_ACCESS_UNSUPPORTED, f"no ACL and the setgid group on {directory} did not take effect")
+    note = "only files created from now on are readable"
+    return LogAccess(LOG_ACCESS_SETGID, f"the filesystem of {directory} has no ACLs; setgid group {gid} set; {note}")
+
+
+def _effective_uid() -> int:
+    return os.geteuid()
 
 
 def _lstat_at(handle: int, name: str) -> os.stat_result | None:

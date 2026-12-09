@@ -26,6 +26,7 @@ services:
       - ./manager/data:/var/lib/dms-manager
       - ./manager/backups:/var/backups/dms-manager
       - ./mailserver/managed:/srv/dms-managed
+      - ./mailserver/logs:/srv/dms-logs
   manager:
     image: *manager-image
     container_name: dms-manager

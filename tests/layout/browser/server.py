@@ -360,8 +360,9 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 return
             # One fixed measurement time; the simulation otherwise stamps every read and announces a change each round.
             adapter.state.service_checked_at = datetime.now(UTC) - (STALE_AFTER if checked == "stale" else timedelta(0))
-            # The live watch would announce the new time within 10 s and reload the disclosures of an open page.
-            prototype.services.views.observe_live()
+            # Fresh is the pinned baseline, absorbed so the live watch keeps open disclosures; stale is announced.
+            if checked == "fresh":
+                prototype.services.views.observe_live()
             self._answer(HTTPStatus.OK, {"services": checked})
 
         def _quota_read(self) -> None:

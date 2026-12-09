@@ -83,10 +83,7 @@ def show(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -
 
 
 # SMTP and Submission have no switch; the probe reports them, so the page lists them ahead of the switches.
-_PROBED_ONLY = (
-    ("smtp", "Mail delivery from other servers on port 25."),
-    ("submission", "Mail submission from clients on port 587."),
-)
+_PROBED_ONLY = ("smtp", "submission")
 _COUNTED_BADGES = ("active", "inactive", "unknown")
 
 
@@ -108,13 +105,8 @@ def _services_context(ctx: Ctx) -> dict[str, Any]:
     if runtime is None:
         runtime = ServiceRuntime({}, None if runtime_problem is None else runtime_problem.reason)
     entries = [] if profile is None else profile.entries
-    rows = [
-        {"name": name, "description": text, "entry": None, "runtime": runtime.row(name)} for name, text in _PROBED_ONLY
-    ]
-    rows += [
-        {"name": item.name, "description": item.description, "entry": item, "runtime": runtime.row(item.name)}
-        for item in entries
-    ]
+    rows = [{"name": name, "entry": None, "runtime": runtime.row(name)} for name in _PROBED_ONLY]
+    rows += [{"name": item.name, "entry": item, "runtime": runtime.row(item.name)} for item in entries]
     counts = Counter(row["runtime"].badge for row in rows)
     return {
         "connection": connection,

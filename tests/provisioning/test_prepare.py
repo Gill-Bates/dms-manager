@@ -8,8 +8,10 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
+import struct
 from pathlib import Path
 
 import pytest
@@ -19,11 +21,17 @@ from app.provisioning.__main__ import EXIT_OK, EXIT_STORAGE, main
 from app.provisioning.keys import installation_is_new
 from app.provisioning.prepare import (
     DEFAULT_OWNED_DIRS,
+    LOG_ACCESS_ACL,
+    LOG_ACCESS_FOREIGN_OWNER,
+    LOG_ACCESS_NOT_MOUNTED,
+    LOG_ACCESS_SETGID,
+    LOG_ACCESS_UNSUPPORTED,
     MANAGED_DIR_MODE,
     MANAGER_GID,
     MANAGER_UID,
     OWNED_DIRS_ENV,
     PRIVATE_DIR_MODE,
+    grant_log_access,
     owned_directories,
     prepare,
 )
@@ -285,3 +293,179 @@ def test_a_root_owned_directory_leaves_the_managers_files_inside_with_the_manage
     inside = {name: uid for name, uid, _ in chowns if not name.startswith("/proc/self/fd/")}
     assert inside == {"postfix-accounts.cf": OTHER_UID, ".manager.lock": OTHER_UID}
     assert [uid for name, uid, _ in chowns if name.startswith("/proc/self/fd/")] == [0]
+
+
+ACL_ACCESS = "system.posix_acl_access"
+ACL_DEFAULT = "system.posix_acl_default"
+READ_ONLY, READ_SEARCH = 4, 5
+FOREIGN_UID = 12345
+ACL_USER = 2
+
+
+def acl_entries(path: Path, attribute: str = ACL_ACCESS) -> dict[tuple[int, int], int]:
+    """(tag, id) to permission bits of an ACL attribute; empty when the inode has no extended ACL."""
+    try:
+        raw = os.getxattr(path, attribute)
+    except OSError:
+        return {}
+    return {
+        (tag, qualifier): perm
+        for tag, perm, qualifier in (struct.unpack_from("<HHI", raw, offset) for offset in range(4, len(raw), 8))
+    }
+
+
+def make_acl(base_mode: int, uid: int, permission: int) -> bytes:
+    """A valid access ACL for a file of ``base_mode`` with one named-user entry (kernel binary format, version 2)."""
+    undefined = 0xFFFFFFFF
+    group = (base_mode >> 3) & 7
+    entries = [
+        (1, (base_mode >> 6) & 7, undefined),
+        (ACL_USER, permission, uid),
+        (4, group, undefined),
+        (0x10, group | permission, undefined),
+        (0x20, base_mode & 7, undefined),
+    ]
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+
+def user_perm(path: Path, attribute: str = ACL_ACCESS, uid: int = MANAGER_UID) -> int | None:
+    return acl_entries(path, attribute).get((ACL_USER, uid))
+
+
+@pytest.fixture
+def log_directory(tmp_path: Path) -> Path:
+    directory = tmp_path / "logs"
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+    try:
+        os.setxattr(directory, ACL_DEFAULT, make_acl(0o755, FOREIGN_UID, READ_ONLY))
+    except OSError as error:
+        pytest.skip(f"the test filesystem has no POSIX ACLs: {error}")
+    os.removexattr(directory, ACL_DEFAULT)
+    return directory
+
+
+def test_the_manager_gets_read_access_by_acl_on_the_directory_its_default_and_existing_files(
+    log_directory: Path, chowns: list[tuple[str, int, int]]
+) -> None:
+    mail_log = log_directory / "mail.log"
+    mail_log.write_text("line\n")
+    mail_log.chmod(0o640)
+    result = grant_log_access(log_directory)
+    assert result.state == LOG_ACCESS_ACL
+    assert user_perm(log_directory) == user_perm(log_directory, ACL_DEFAULT) == READ_SEARCH
+    assert user_perm(mail_log) == READ_ONLY
+    # Owner, mode bits for others and content of the DMS file stay as they were.
+    assert stat.S_IMODE(mail_log.stat().st_mode) & 0o007 == 0
+    assert mail_log.read_text() == "line\n"
+    assert chowns == []
+    later = log_directory / "mail.log.1"
+    later.write_text("x")
+    assert user_perm(later) == READ_ONLY
+
+
+def test_a_second_run_changes_nothing_and_keeps_other_entries(
+    log_directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (log_directory / "mail.log").write_text("x")
+    os.setxattr(log_directory, ACL_ACCESS, make_acl(0o755, FOREIGN_UID, READ_ONLY))
+    grant_log_access(log_directory)
+    assert user_perm(log_directory, uid=FOREIGN_UID) == READ_ONLY
+    writes: list[str] = []
+    monkeypatch.setattr(os, "setxattr", lambda _path, attribute, _value: writes.append(attribute))
+    result = grant_log_access(log_directory)
+    assert result.state == LOG_ACCESS_ACL
+    assert "already set" in result.detail
+    assert writes == []
+
+
+def test_nothing_beyond_read_is_ever_granted_to_the_manager(log_directory: Path) -> None:
+    plain = log_directory / "plain.log"
+    plain.write_text("x")
+    plain.chmod(0o600)
+    os.setxattr(plain, ACL_ACCESS, make_acl(0o600, MANAGER_UID, 7))
+    grant_log_access(log_directory)
+    assert user_perm(plain) == READ_ONLY
+    assert user_perm(log_directory) & 0o2 == 0
+    assert user_perm(log_directory, ACL_DEFAULT) & 0o2 == 0
+
+
+def test_a_hard_linked_file_is_left_alone_and_named(log_directory: Path) -> None:
+    original = log_directory / "mail.log"
+    original.write_text("x")
+    (log_directory / "second-name.log").hardlink_to(original)
+    result = grant_log_access(log_directory)
+    assert result.state == LOG_ACCESS_ACL
+    assert "mail.log" in result.detail
+    assert user_perm(original) is None
+
+
+def test_a_filesystem_without_acls_falls_back_to_a_setgid_directory_in_the_manager_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = tmp_path / "logs"
+    directory.mkdir()
+    directory.chmod(0o750)
+    order: list[str] = []
+    monkeypatch.setattr(
+        prepare_module, "_chmod_path", lambda path, mode: (order.append("chmod"), Path(path).chmod(mode))
+    )
+    monkeypatch.setattr(os, "getxattr", lambda *_args: (_ for _ in ()).throw(OSError(errno.EOPNOTSUPP, "no ACLs")))
+    result = grant_log_access(directory, gid=os.getgid())
+    assert result.state == LOG_ACCESS_SETGID
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o2750 | 0o050
+    assert order == ["chmod"]
+
+
+def test_the_setgid_group_is_set_after_the_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory = tmp_path / "logs"
+    directory.mkdir()
+    order: list[str] = []
+    monkeypatch.setattr(os, "getxattr", lambda *_args: (_ for _ in ()).throw(OSError(errno.EOPNOTSUPP, "no ACLs")))
+    monkeypatch.setattr(prepare_module, "_chmod_path", lambda *_args: order.append("chmod"))
+    monkeypatch.setattr(prepare_module, "_chown_path", lambda _path, uid, gid: order.append(f"chown {uid} {gid}"))
+    result = grant_log_access(directory, gid=OTHER_GID)
+    assert order == ["chmod", f"chown -1 {OTHER_GID}"]
+    assert result.state == LOG_ACCESS_UNSUPPORTED
+    assert "did not take effect" in result.detail
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.EINVAL])
+def test_an_acl_call_that_fails_for_another_reason_is_reported_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    directory = tmp_path / "logs"
+    directory.mkdir()
+    monkeypatch.setattr(os, "getxattr", lambda *_args: (_ for _ in ()).throw(OSError(code, "refused")))
+    result = grant_log_access(directory)
+    assert result.state == LOG_ACCESS_UNSUPPORTED
+    assert "refused" in result.detail
+
+
+def test_a_directory_of_another_owner_is_not_touched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory = tmp_path / "logs"
+    directory.mkdir()
+    monkeypatch.setattr(prepare_module, "_effective_uid", lambda: os.getuid() + 1)
+    monkeypatch.setattr(os, "setxattr", lambda *_args: pytest.fail("the ACL of a foreign directory was written"))
+    assert grant_log_access(directory).state == LOG_ACCESS_FOREIGN_OWNER
+
+
+def test_a_missing_log_mount_and_a_symlink_are_states_not_errors(tmp_path: Path) -> None:
+    assert grant_log_access(tmp_path / "absent").state == LOG_ACCESS_NOT_MOUNTED
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    assert grant_log_access(tmp_path / "link").state == LOG_ACCESS_UNSUPPORTED
+    assert acl_entries(real) == {}
+
+
+def test_the_command_logs_the_log_access_state_and_never_fails_on_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(OWNED_DIRS_ENV, str(tmp_path / "data"))
+    monkeypatch.setenv("DMS_MANAGER_LOG_ACCESS_DIR", str(tmp_path / "absent-logs"))
+    monkeypatch.setattr(prepare_module, "MANAGER_UID", os.getuid())
+    monkeypatch.setattr(prepare_module, "MANAGER_GID", os.getgid())
+    with caplog.at_level("INFO", logger="dms-provisioning"):
+        assert main(["prepare"]) == EXIT_OK
+    assert "mail log access for the manager: not-mounted" in caplog.text

@@ -166,7 +166,8 @@ _UNPROVEN_CAPABILITIES = (
 # Gate result 17.0.0 (log-access): DMS can leave mail.log root:root 0640, so the log is checked at runtime.
 LOG_ACCESS_REASON = (
     "The file mail.log is not readable for the manager; DMS 17 can leave it root:root 0640 "
-    "after a restart and a rotation."
+    "after a restart and a rotation. The dms-prepare job grants read access with a POSIX ACL on the log "
+    "directory, which needs a host filesystem with ACL support (not NFS or CIFS); its log names the state."
 )
 DEPLOYMENT_REASON = "replaced by the start-settings operator step"
 # Operations without a handler in this adapter; Rspamd statistics, logs and the queue are implemented.

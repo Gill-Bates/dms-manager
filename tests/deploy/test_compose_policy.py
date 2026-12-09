@@ -43,6 +43,7 @@ MANAGER_WRITABLE = {
     "/srv/dms-tls",
 }
 SECRETS_MOUNT = "/srv/manager-secrets"
+JOB_LOG_MOUNT = "/srv/dms-logs"
 HOST_HOSTNAME_MOUNT = PRODUCTIVE_DEFAULTS[HOST_HOSTNAME_FILE_ENV]
 REMOVED_SETTINGS = (
     "DMS_HOSTNAME",
@@ -309,8 +310,10 @@ def test_the_prepare_job_hands_over_the_manager_directories_and_links_the_config
     services: dict[str, dict[str, Any]],
 ) -> None:
     mounts = _mounts(services["dms-prepare"])
-    assert mounts.keys() == {"/srv/dms-config", SECRETS_MOUNT, *MANAGER_WRITABLE}
+    assert mounts.keys() == {"/srv/dms-config", SECRETS_MOUNT, JOB_LOG_MOUNT, *MANAGER_WRITABLE}
     assert all(not options for _, options in mounts.values())
+    # The job grants the manager read access on the host directory DMS writes its logs to.
+    assert _host(services["dms-prepare"], JOB_LOG_MOUNT) == _host(services["mailserver"], "/var/log/mail")
     manager = _mounts(services["manager"])
     for target in MANAGER_WRITABLE:
         assert mounts[target] == manager[target], target

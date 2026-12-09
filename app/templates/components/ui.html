@@ -129,16 +129,19 @@
   <div class="ui-field" data-password-field="{{ purpose|e }}">
     <label for="{{ control_id|e }}">{{ label|e }}{% if required and mark %} <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span>{% endif %}</label>
     {% set icon_class = button_class('default', size if size in ['compact', 'large'] else None, 'ui-button-icon') %}
+    {% if is_new and generate %}
     <div class="ui-input-group pw-group">
       <input class="ui-input{% if size in ['compact', 'large'] %} ui-input-{{ size }}{% endif %}" id="{{ control_id|e }}" name="{{ name|e }}" type="password"{% if required %} required{% endif %}{% if min_length %} minlength="{{ min_length|e }}"{% endif %}{% if max_length %} maxlength="{{ max_length|e }}"{% endif %}{% if enterkeyhint %} enterkeyhint="{{ enterkeyhint|e }}"{% endif %}{% if autofocus %} autofocus{% endif %} autocomplete="{{ 'current-password' if purpose == 'current' else 'new-password' }}" autocapitalize="none" autocorrect="off" spellcheck="false"{% if is_new %} data-lpignore="true" data-1p-ignore="true"{% endif %}{% if error or invalid %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described|e }}"{% endif %}>
-      {% if is_new and generate %}
       <button class="{{ icon_class }}" type="button" data-password-copy="{{ control_id|e }}" title="Copy to clipboard" aria-label="Copy to clipboard" hidden><span class="material-icons" aria-hidden="true">content_copy</span></button>
-      {% endif %}
       <button class="{{ icon_class }}" type="button" data-password-toggle="{{ control_id|e }}" title="Show password" aria-label="Show password" aria-pressed="false" aria-controls="{{ control_id|e }}" hidden><span class="material-icons" aria-hidden="true">visibility</span></button>
-      {% if is_new and generate %}
       <button class="{{ icon_class }}" type="button" data-password-generate="{{ control_id|e }}"{% if confirm_id %} data-password-confirm="{{ confirm_id|e }}"{% endif %} title="Generate password" aria-label="Generate password" hidden><span class="material-icons" aria-hidden="true">autorenew</span></button>
-      {% endif %}
     </div>
+    {% else %}
+    <div class="pw-input">
+      <input class="ui-input pw-control{% if size in ['compact', 'large'] %} ui-input-{{ size }}{% endif %}" id="{{ control_id|e }}" name="{{ name|e }}" type="password"{% if required %} required{% endif %}{% if min_length %} minlength="{{ min_length|e }}"{% endif %}{% if max_length %} maxlength="{{ max_length|e }}"{% endif %}{% if enterkeyhint %} enterkeyhint="{{ enterkeyhint|e }}"{% endif %}{% if autofocus %} autofocus{% endif %} autocomplete="{{ 'current-password' if purpose == 'current' else 'new-password' }}" autocapitalize="none" autocorrect="off" spellcheck="false"{% if is_new %} data-lpignore="true" data-1p-ignore="true"{% endif %}{% if error or invalid %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described|e }}"{% endif %}>
+      <button class="pw-visibility" type="button" data-password-toggle="{{ control_id|e }}" title="Show password" aria-label="Show password" aria-pressed="false" aria-controls="{{ control_id|e }}" hidden><span class="material-icons" aria-hidden="true">visibility</span></button>
+    </div>
+    {% endif %}
     {% if is_new %}
     {{ password.requirements(requirements_id, min_length, max_length, open=(not not error)) }}
     {% endif %}
