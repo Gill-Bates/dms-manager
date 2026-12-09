@@ -429,7 +429,8 @@ function run_wizard() {
 function services_up() { probe_tool services --smtp "$1" --submission "$2" --imap "$3" >/dev/null 2>&1; }
 function dms_settled() {
     local status
-    status=$(docker exec "$1" supervisorctl status 2>/dev/null) || return 1
+    # supervisorctl exits 3 while any program is stopped, so its exit code says nothing here.
+    status=$(docker exec "$1" supervisorctl status 2>/dev/null)
     [[ "$(awk '$1 == "mailserver" {print $2}' <<<"${status}")" == RUNNING ]] && ! grep -qE ' (STARTING|BACKOFF) ' <<<"${status}"
 }
 function scenario_dms_up() {
@@ -463,7 +464,7 @@ function reference_fingerprint() {
     cp -a "${source}/config" "${ref}/config" && cp -a "${source}/managed" "${ref}/managed" && cp -a "${source}/certs" "${ref}/certs" || return 1
     while IFS= read -r pointer; do env_args+=(-e "${pointer}"); done < <(grep -oE '[A-Z_]+__FILE: /tmp/[^ ]+' "${COMPOSE_FILE}" | sed 's/: /=/')
     docker run -d --name "${name}" --label "org.dms-spike.run=${RUN_ID}" "${env_args[@]}" \
-        -p 127.0.0.1::25 -p 127.0.0.1::587 -p 127.0.0.1::993 \
+        --hostname "$(docker inspect -f '{{.Config.Hostname}}' "${S_CONTAINER}")" -p 127.0.0.1::25 -p 127.0.0.1::587 -p 127.0.0.1::993 \
         -v "${ref}/config:/tmp/docker-mailserver" -v "${ref}/managed:/tmp/docker-mailserver/managed:ro" \
         -v "${ref}/certs:/etc/dms-certs:ro" -v "${ref}/state:/var/mail-state" -v "${ref}/mail:/var/mail" -v "${ref}/logs:/var/log/mail" \
         "${DMS_IMAGE_REF}" >/dev/null || return 1
@@ -654,23 +655,21 @@ function lifecycle_abort_after() {
 }
 # Throwaway: abort while daemons already run (invalid Dovecot override), then a corrected retry.
 function lifecycle_abort_partial() {
-    local id=abort-after-partial-start started_before since started count
+    local id=abort-after-partial-start started_before running started count
     wizard_with_dms "${id}" partial || { close_scenario; return; }
-    printf 'spike_invalid_setting = 1\n' >"${S_DATA}/config/dovecot.cf"
-    root_exec "${S_CONTAINER}" rm -f /CONTAINER_START
-    since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    docker restart "${S_CONTAINER}" >/dev/null 2>&1
+    # An invalid Dovecot override does not abort DMS, so the patched _shutdown is called on the running mailserver itself.
+    running=$(running_dms_programs "${S_CONTAINER}" | grep -v '^mailserver$')
     started_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
-    refresh_scenario
-    poll manager_healthy "${S_PORT}"
-    abort_checks "${id}" "${started_before}" ""
-    started=$(docker logs --since "${since}" "${S_CONTAINER}" 2>&1 | grep -oE "success: [a-z_0-9-]+ entered RUNNING" | awk '{print $2}' | grep -Ev '^(spike-init|dms-executor|dms-manager|mailserver)$' | sort -u)
-    count=$(grep -c . <<<"${started}")
+    root_exec "${S_CONTAINER}" bash -c "SCRIPT_PID=\$(supervisorctl pid mailserver); source /usr/local/bin/helpers/log.sh; source /usr/local/bin/helpers/error.sh; _shutdown 'induced abort with running services'" >/dev/null 2>&1
+    abort_checks "${id}" "${started_before}" "induced abort"
+    count=$(grep -c . <<<"${running}")
+    started="${running}"
     if (( count > 0 )); then
         record LIFECYCLE.partial-start-had-running-daemons passed "${count} DMS programs ran before the abort and were stopped: ${started//$'\n'/,}"
     else
         record LIFECYCLE.partial-start-had-running-daemons failed "no DMS program entered RUNNING before the abort; step 3 of the patch is not shown on running services"
     fi
+    root_exec "${S_CONTAINER}" rm -f /CONTAINER_START
     lifecycle_retry
     close_scenario
 }

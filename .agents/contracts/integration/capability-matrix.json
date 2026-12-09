@@ -398,7 +398,7 @@
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Queue proof 2026-11-29 (tools/integration-gate/run-queue.sh 17.0.0, proof .agents/tasks/queue-monitoring/proof.json): empty queue reads 0, an undeliverable outgoing message reads deferred, delivery lowers the count, restart and recreate keep read access, missing access reads unknown. Rights claim (decision A): the manager has group_add 106 and one read-only public/ directory mount, no cap_add, no Docker socket, cap_drop ALL; harness rerun 20/20 PASS in .agents/reports/queue-manager-access.md and tests/deploy/test_compose_policy.py",
+      "scope": "Queue proof 2026-11-29 (gate tools/integration-gate/run-queue.sh against 17.0.0): empty queue reads 0, an undeliverable outgoing message reads deferred, delivery lowers the count, restart and recreate keep read access, missing access reads unknown. Rights claim (decision A): the manager has group_add 106 and one read-only public/ directory mount, no cap_add, no Docker socket, cap_drop ALL; enforced by tests/deploy/test_compose_policy.py",
       "unverified_parts": [
         "direction (incoming or outbound) is not provable from showq and is not reported",
         "the harness mounts the DMS state volume by volume subpath, not by the host bind used in the compose files; the host bind is covered by docker compose config and the policy tests only",

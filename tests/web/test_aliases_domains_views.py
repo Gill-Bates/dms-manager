@@ -1754,7 +1754,7 @@ def test_create_domain_is_disabled_with_the_reason_and_the_server_refuses_a_post
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
     assert toast["kind"] == "error"
-    assert toast["text"] == ERROR_TEXT["dms_not_connected"]
+    assert toast["text"] == reason
     assert _keys(world) == []
     removal = browser.post("/ui/domains/remove", domain="example.org", confirm_domain="example.org")
     assert removal.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
@@ -1766,7 +1766,7 @@ def test_create_domain_is_disabled_with_the_reason_and_the_server_refuses_a_post
 def test_the_domain_checks_and_the_key_generator_refuse_without_a_connection(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    _without_connection(dkim_world, monkeypatch, case)
+    reason, _title, _badge = _without_connection(dkim_world, monkeypatch, case)
     browser = Browser(dkim_world)
     for path, fields in (
         ("/ui/domains/dkim-generate", {"domain": "example.org", "selector": "mail"}),
@@ -1777,7 +1777,7 @@ def test_the_domain_checks_and_the_key_generator_refuse_without_a_connection(
     ):
         answer = browser.post(path, **fields)
         assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
-        assert _toast_of(answer)["text"] == ERROR_TEXT["dms_not_connected"], path
+        assert _toast_of(answer)["text"] == reason, path
     assert not _staging(dkim_world).exists()
 
 
@@ -1881,7 +1881,7 @@ def test_the_server_refuses_alias_posts_when_the_dms_is_not_connected(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     world = build_world(mailboxes={"anna@example.org": None})
-    _without_connection(world, monkeypatch, case)
+    reason, _title, _badge = _without_connection(world, monkeypatch, case)
     browser = Browser(world)
     for path, fields in (
         ("/ui/aliases/set", {"kind": "address", "source": "info@example.org", "targets": "anna@example.org"}),
@@ -1890,7 +1890,7 @@ def test_the_server_refuses_alias_posts_when_the_dms_is_not_connected(
     ):
         answer = browser.post(path, **fields)
         assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-        assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == ERROR_TEXT["dms_not_connected"]
+        assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == reason
     assert _keys(world) == []
 
 

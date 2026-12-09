@@ -126,6 +126,7 @@ def _wait_for_manager(browser: Any) -> None:
 
 def _answers(browser: Any, hostname: str, domain: str, password: str) -> None:
     browser.step("setup", "GET", "/ui/setup/step")
+    browser.step("version", "POST", "/ui/setup/version")
     identity = {"hostname": hostname, "mail_domain": domain, "postmaster_password": password}
     status, body = browser.call("POST", "/ui/setup/identity", identity)
     if status >= DRIVER.HTTP_REFUSED:

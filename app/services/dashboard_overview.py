@@ -641,9 +641,18 @@ def build_overview(
 
 
 def with_starting_point(overview: Overview, reason: str) -> Overview:
-    """Name why no starting point exists as a fact of the open-issues card; it is not counted as an issue."""
-    fact = f"No starting point saved: {reason}"
-    cards = tuple(
-        replace(card, facts=(*card.facts, fact)) if card.id == "open-issues" else card for card in overview.cards
-    )
-    return replace(overview, cards=cards)
+    """Badge the open-issues card with the missing starting point and its reason; it is not counted as an issue.
+
+    A failed state keeps the card's one badge; the reason then stays only in the hidden detail.
+    """
+    text = f"No starting point saved: {reason}"
+    changes = Link("Review changes", "/ui/changes")
+
+    def mark(card: Card) -> Card:
+        if card.id != "open-issues":
+            return card
+        if card.status not in ("", "action_required", "unknown"):
+            return replace(card, facts=(*card.facts, text))
+        return replace(card, status="no_starting_point", status_text=text, link=changes)
+
+    return replace(overview, cards=tuple(mark(card) for card in overview.cards))

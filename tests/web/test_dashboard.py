@@ -840,4 +840,13 @@ def test_the_overview_names_why_no_starting_point_was_saved(world: ApiWorld, mon
         ),
     )
     overview = _overview_html(Browser(world).get("/ui/dashboard").text)
-    assert "No starting point saved: The mail server already holds mailboxes or aliases" in overview
+    reason = (
+        "No starting point saved: The mail server already holds mailboxes or aliases that the setup did not create."
+    )
+    card = overview[overview.index('id="card-open-issues"') :].split("</article>", 1)[0]
+    assert re.search(
+        rf'<span class="overview-sub-badge" title="{reason}">.*?<span>No starting point</span>', card, re.DOTALL
+    )
+    assert f"<li>{reason}</li>" in card
+    assert 'href="/ui/changes"' in card
+    assert "No starting point" not in card.split("overview-detail", 1)[0].split("<dd", 1)[0]
