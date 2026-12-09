@@ -29,7 +29,6 @@ from app.services.dkim_keygen import (
     generate_staged_key,
     normalize_domain,
     normalize_selector,
-    productive_key_exists,
     staged_record,
 )
 from app.services.dkim_overview import (
@@ -38,7 +37,6 @@ from app.services.dkim_overview import (
     ORIGIN_RESTRICTED,
     ORIGIN_UNAVAILABLE,
     REGENERATE_ACTION,
-    REUSE_ACTION,
     DkimOverview,
     DkimProvenance,
     DkimTarget,
@@ -46,6 +44,7 @@ from app.services.dkim_overview import (
     dkim_provenance,
     record_name,
 )
+from app.services.dkim_reuse import DkimReuseResult
 from app.services.dmarc_overview import DmarcOverview, build_dmarc_overview
 from app.services.dns_record_state import RecordState, bounded
 from app.services.dns_status import (
@@ -327,8 +326,7 @@ def _prefill(
         _request_lookup(ctx, target, dkim_overview.state, spf_overview.state, dmarc_overview.state)
     return {
         "dkim_overview": dkim_overview,
-        "dkim_reuse_offered": ctx.access.settings
-        and productive_key_exists(ctx.services.dkim_config_dir, name, dkim_overview.selector),
+        "dkim_reuse_offered": ctx.services.dkim_reuse_offered(ctx.actor, name, dkim_overview.selector),
         "spf_overview": spf_overview,
         "dmarc_overview": dmarc_overview,
         "domain_options": _options([item["name"] for item in rows]),
@@ -705,23 +703,16 @@ DKIM_REUSE_NOTICE = (
 
 @router.post("/domains/dkim-reuse", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
 def dkim_reuse(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    """Administrator decision: keep the productive key for the pair; checks existence with `stat` and writes nothing."""
+    """Administrator decision: keep the productive key; the application decides, audits and writes nothing."""
     domain, selector = first(values, "domain"), first(values, "selector")
 
     def work() -> str:
-        target = _dkim_target(domain, selector)
-
-        def audit(result: str) -> None:
-            ctx.services.audit_log.record(AuditEvent(ctx.actor.name, REUSE_ACTION, result, target, ctx.actor.source_ip))
-
-        if not ctx.access.settings:
-            audit("denied")
-            raise PermissionDeniedError(ctx.actor.name, PERMISSION_SETTINGS)
         require_connected(ctx)
-        if not productive_key_exists(ctx.services.dkim_config_dir, domain, selector):
-            audit("rejected")
+        result = ctx.services.reuse_dkim_key(ctx.actor, domain, selector)
+        if result is DkimReuseResult.DENIED:
+            raise PermissionDeniedError(ctx.actor.name, PERMISSION_SETTINGS)
+        if result is DkimReuseResult.NO_KEY:
             raise ValueError(_DKIM_REUSE_MISSING)
-        audit("success")
         return DKIM_REUSE_NOTICE
 
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)

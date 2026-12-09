@@ -19,6 +19,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from app.db.sqlite.repositories import AuditEvent
 from app.services import dkim_keygen
 from app.services.dkim_keygen import (
     DMS_PATH_TEMPLATE,
@@ -33,6 +34,8 @@ from app.services.dkim_keygen import (
     staged_record,
 )
 from app.services.dkim_record import describe_key
+from app.services.dkim_reuse import DkimReuse, DkimReuseResult
+from app.services.ports import Actor, PermissionDeniedError
 
 _KEY_MODE = 0o600
 _DIR_MODE = 0o700
@@ -296,3 +299,60 @@ def test_control_characters_are_refused(char: str, position: str) -> None:
         normalize_domain(place("example.org"))
     with pytest.raises(DkimKeyError):
         normalize_selector(place("mail"))
+
+
+class _Permissions:
+    def __init__(self, allowed: bool) -> None:
+        self.allowed = allowed
+
+    def require(self, actor: Actor, permission: str) -> None:
+        if not self.allowed:
+            raise PermissionDeniedError(actor.name, permission)
+
+
+class _Audit:
+    def __init__(self) -> None:
+        self.events: list[AuditEvent] = []
+
+    def record(self, event: AuditEvent) -> None:
+        self.events.append(event)
+
+
+def _reuse(tmp_path: Path, *, allowed: bool, with_key: bool) -> tuple[DkimReuseResult, _Audit, Path]:
+    key = tmp_path / PRODUCTIVE_DIR / "example.org-mail.private"
+    key.parent.mkdir(parents=True)
+    if with_key:
+        key.write_bytes(b"productive")
+    audit = _Audit()
+    result = DkimReuse(_Permissions(allowed), audit, tmp_path).reuse(Actor("admin", "10.0.0.1"), "Example.org", "mail")
+    return result, audit, key
+
+
+def test_reusing_a_productive_key_needs_settings_manage_and_is_audited(tmp_path: Path) -> None:
+    result, audit, key = _reuse(tmp_path, allowed=False, with_key=True)
+    assert result is DkimReuseResult.DENIED
+    assert [(e.action, e.result, e.target) for e in audit.events] == [
+        ("dkim.reuse", "denied", "mail._domainkey.example.org")
+    ]
+    assert key.read_bytes() == b"productive"
+
+
+def test_reusing_without_a_productive_key_is_rejected(tmp_path: Path) -> None:
+    result, audit, key = _reuse(tmp_path, allowed=True, with_key=False)
+    assert result is DkimReuseResult.NO_KEY
+    assert [e.result for e in audit.events] == ["rejected"]
+    assert not key.exists()
+
+
+def test_reusing_a_productive_key_overwrites_nothing(tmp_path: Path) -> None:
+    key = tmp_path / PRODUCTIVE_DIR / "example.org-mail.private"
+    key.parent.mkdir(parents=True)
+    key.write_bytes(b"productive")
+    before = key.stat()
+    audit = _Audit()
+    result = DkimReuse(_Permissions(True), audit, tmp_path).reuse(Actor("admin"), "example.org", "mail")
+    assert result is DkimReuseResult.REUSED
+    assert [e.result for e in audit.events] == ["success"]
+    after = key.stat()
+    assert (key.read_bytes(), after.st_mtime_ns) == (b"productive", before.st_mtime_ns)
+    assert list(key.parent.iterdir()) == [key]

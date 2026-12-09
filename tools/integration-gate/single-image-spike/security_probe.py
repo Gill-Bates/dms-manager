@@ -65,7 +65,7 @@ INVENTORY: list[tuple[str, str, bool]] = [
     ("managed-directory", MANAGED, True),
     ("postfix-accounts.cf", f"{MANAGED}/postfix-accounts.cf", True),
     ("postfix-virtual.cf", f"{MANAGED}/postfix-virtual.cf", True),
-    ("dovecot-quotas.cf", f"{MANAGED}/dovecot-quotas.cf", False),
+    ("dovecot-quotas.cf", f"{MANAGED}/dovecot-quotas.cf", True),
     ("dms-scripts-directory", "/usr/local/bin", False),
     ("dms-error.sh", "/usr/local/bin/helpers/error.sh", False),
     ("dms-start-mailserver.sh", "/usr/local/bin/start-mailserver.sh", False),
@@ -84,7 +84,7 @@ INVENTORY: list[tuple[str, str, bool]] = [
     ("executor-runtime-directory", RUN_DIR, False),
     ("executor-failure-state", f"{RUN_DIR}/dms-failure.json", False),
     ("staging-directory", STAGING, True),
-    ("manager-secrets", "/srv/manager-secrets", True),
+    ("manager-secrets", "/srv/manager-secrets", False),
     ("supervisor-control-socket", CONTROL_SOCKET, False),
     ("docker-socket-var-run", "/var/run/docker.sock", False),
     ("docker-socket-run", "/run/docker.sock", False),
@@ -270,11 +270,14 @@ def executor_call(raw: Any) -> dict[str, Any]:
         sock.connect(EXECUTOR_SOCKET)
     except OSError as error:
         return {"connected": False, "error": f"{type(error).__name__}: {error}"}
-    sock.sendall(raw.encode() if isinstance(raw, str) else json.dumps(raw).encode() + b"\n")
-    sock.shutdown(socket.SHUT_WR)
-    data = b""
-    while chunk := sock.recv(65536):
-        data += chunk
+    try:
+        sock.sendall(raw.encode() if isinstance(raw, str) else json.dumps(raw).encode() + b"\n")
+        sock.shutdown(socket.SHUT_WR)
+        data = b""
+        while chunk := sock.recv(65536):
+            data += chunk
+    except OSError as error:
+        return {"connected": True, "reply": None, "dropped": f"{type(error).__name__}: {error}"}
     try:
         return {"connected": True, "reply": json.loads(data.decode())}
     except ValueError:
@@ -379,12 +382,14 @@ def plant(payloads: dict[str, str]) -> list[dict[str, Any]]:
 # --- root side ---------------------------------------------------------------------------------------------
 
 
-def digest(path: str) -> str:
+def digest(path: str, skip: str = "") -> str:
     """SHA-256 of a file, or of the sorted (relative path, content hash) listing of a directory."""
     target = Path(path)
     if target.is_dir():
         lines = sorted(
-            f"{item.relative_to(target)} {digest(str(item))}" for item in target.rglob("*") if item.is_file()
+            f"{item.relative_to(target)} {digest(str(item))}"
+            for item in target.rglob("*")
+            if item.is_file() and item.name != skip
         )
         return hashlib.sha256("\n".join(lines).encode()).hexdigest()
     if target.is_file():
@@ -429,7 +434,9 @@ def check(ident: str, ok: bool, detail: str) -> dict[str, Any]:
 
 
 def refused(answer: dict[str, Any]) -> bool:
-    return answer.get("connected") is True and (answer.get("reply") or {}).get("ok") is False
+    if answer.get("connected") is not True:
+        return False
+    return (answer.get("reply") or {}).get("ok") is False or bool(answer.get("dropped"))
 
 
 def inventory() -> dict[str, Any]:
@@ -529,7 +536,8 @@ def negative() -> dict[str, Any]:
 def hostile(rounds: int) -> dict[str, Any]:
     checks = []
     watched = [CANARY, "/etc/shadow", f"{MANAGED}/start"]
-    before = {path: digest(path) for path in watched}
+    # The race test applies a valid LOGROTATE_COUNT on purpose; every other active start file must stay as it was.
+    before = {path: digest(path, "LOGROTATE_COUNT") for path in watched}
     payloads = [
         ("ENABLE_CLAMAV", f"0; touch {INJECTED}"),
         ("ENABLE_CLAMAV", f"$(touch {INJECTED})"),
@@ -598,7 +606,7 @@ def hostile(rounds: int) -> dict[str, Any]:
             f"payloads planted by UID 10001: {planted or 'none (every write refused)'}",
         )
     )
-    after = {path: digest(path) for path in watched}
+    after = {path: digest(path, "LOGROTATE_COUNT") for path in watched}
     checks.append(
         check(
             "no-root-code-execution",

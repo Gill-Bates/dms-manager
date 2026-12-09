@@ -62,6 +62,7 @@ from app.services.dashboard_layout import DashboardLayoutService
 from app.services.data_retention import DataRetentionService
 from app.services.deployment_probe import SMTP_PORT, ProbeEndpoints, SocketDeploymentProbe
 from app.services.diagnostics import DiagnosticsDependencies, DiagnosticsService
+from app.services.dkim_reuse import DkimReuse, DkimReuseResult
 from app.services.dms_connection import observe_connection
 from app.services.dms_views import DmsViewService
 from app.services.dns_resolver import DnspythonResolver
@@ -155,6 +156,15 @@ class Services:
     update_check: UpdateCheckService | None = None
 
     metric_store: MetricStore | None = None
+
+    def reuse_dkim_key(self, actor: Actor, domain: str, selector: str) -> DkimReuseResult:
+        return self._dkim_reuse().reuse(actor, domain, selector)
+
+    def dkim_reuse_offered(self, actor: Actor, domain: str, selector: str) -> bool:
+        return self._dkim_reuse().offered(actor, domain, selector)
+
+    def _dkim_reuse(self) -> DkimReuse:
+        return DkimReuse(self.auth, self.audit_log, self.dkim_config_dir)
 
     def use_metric_store(self, store: MetricStore) -> None:
         """Route samples and time-series reads to the embedded store and take over the old SQLite rows once."""

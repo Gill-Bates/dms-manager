@@ -75,7 +75,6 @@ def context(adapter: SimulatedDmsAdapter | FaultyAdapter | None = None, **overri
         desired_unknown=frozenset(),
         initialized=True,
         holds=lambda _permission: True,
-        management_backup_available=True,
     )
     return replace(base, **overrides)
 

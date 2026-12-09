@@ -79,6 +79,7 @@ _PID = re.compile(r"(?i)\bpid[ =:]+\d+")
 _QUEUED_AS = re.compile(r"queued as ([0-9A-Za-z]+)")
 _SENT = re.compile(r"\b([0-9A-Za-z]{6,20}): to=<[^>]*>.*\bstatus=sent\b")
 SMTP_OK = 250
+SMTP_RCPT_FORWARDED = 251
 MIN_STATUS_FIELDS = 2
 NETWORK_TIMEOUT = 30.0
 _SHA_LINE = re.compile(r"^([0-9a-f]{64})\s+\*?(.+)$")
@@ -273,8 +274,10 @@ def send_message(host: str, port: int, sender: str, recipient: str, subject: str
     message.set_content(f"Spike probe message {subject}\n")
     with smtplib.SMTP(host, port, timeout=NETWORK_TIMEOUT) as connection:
         connection.ehlo()
-        connection.mail(sender)
-        connection.rcpt(recipient)
+        for code, reply in (connection.mail(sender), connection.rcpt(recipient)):
+            if code not in {SMTP_OK, SMTP_RCPT_FORWARDED}:
+                text = f"envelope refused: {code} {reply.decode(errors='replace')}"
+                raise smtplib.SMTPResponseException(code, text)
         code, reply = connection.data(message.as_bytes())
     if code != SMTP_OK:
         text = f"message not accepted: {code} {reply.decode(errors='replace')}"

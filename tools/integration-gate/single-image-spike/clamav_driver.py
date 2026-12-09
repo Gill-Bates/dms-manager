@@ -28,6 +28,7 @@ PROBE = Path(__file__).resolve().parents[2] / "spike" / "single-image" / "probe"
 SAMPLE_SECONDS = 0.5
 SERVICE_TIMEOUT = 3.0
 SMTP_REJECT = 500
+SMTP_OK = 250
 KEYWORDS = re.compile(r"appl|effective|recreate|unverified|fail|error|confirm|pending|restart", re.IGNORECASE)
 STATE_WORDS = ("Effective", "Applied", "nverified", "Recreate", "pending", "restart", "force-recreate")
 PAGES = ("/ui/system/mail-server", "/ui/antispam", "/ui/changes")
@@ -96,14 +97,17 @@ def command_setting(arguments: argparse.Namespace) -> int:
 def command_eicar(arguments: argparse.Namespace) -> int:
     """One EICAR message to the local mailbox over port 25; a virus filter answers with a 5xx at the end of DATA."""
     message = (
-        f"From: eicar@external.example\r\nTo: {arguments.recipient}\r\nSubject: eicar probe\r\n"
+        f"From: eicar@iana.org\r\nTo: {arguments.recipient}\r\nSubject: eicar probe\r\n"
         f"Message-ID: <eicar-{time.time_ns()}@spike-probe.invalid>\r\n\r\n{EICAR}\r\n"
     )
     try:
         with smtplib.SMTP(arguments.host, arguments.port, timeout=60) as connection:
             connection.ehlo()
-            connection.mail("eicar@external.example")
-            connection.rcpt(arguments.recipient)
+            connection.mail("eicar@iana.org")
+            code, reply = connection.rcpt(arguments.recipient)
+            if code != SMTP_OK:
+                gui.emit({"ok": False, "error": f"recipient refused: {code} {reply.decode(errors='replace')[:160]}"})
+                return 1
             code, reply = connection.data(message.encode("ascii"))
     except smtplib.SMTPDataError as error:
         code, reply = error.smtp_code, error.smtp_error
@@ -156,7 +160,7 @@ def command_monitor(arguments: argparse.Namespace) -> int:
         try:
             accepted.extend(
                 probe.send_message(
-                    arguments.host, arguments.smtp, "loop@external.example", arguments.recipient, f"loop-{number}"
+                    arguments.host, arguments.smtp, "loop@iana.org", arguments.recipient, f"loop-{number}"
                 )
             )
         except OSError, smtplib.SMTPException:

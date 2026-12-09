@@ -18,7 +18,6 @@ from layout_css import TEMPLATES
 
 from app.services.staging import (
     STATUS_APPLYING,
-    STATUS_AWAITING_EXTERNAL,
     STATUS_CONFLICTED,
     STATUS_DISCARDED,
     STATUS_FAILED,
@@ -156,7 +155,6 @@ def test_status_badges_cover_staging_contract_states() -> None:
         STATUS_STAGED: "warning",
         STATUS_IN_REVIEW: "info",
         STATUS_APPLYING: "info",
-        STATUS_AWAITING_EXTERNAL: "warning",
         STATUS_SUCCEEDED: "success",
         STATUS_PARTIAL: "warning",
         STATUS_FAILED: "danger",
@@ -168,7 +166,6 @@ def test_status_badges_cover_staging_contract_states() -> None:
         STATUS_STAGED: "Staged",
         STATUS_IN_REVIEW: "In review",
         STATUS_APPLYING: "Applying",
-        STATUS_AWAITING_EXTERNAL: "Awaiting external apply",
         STATUS_SUCCEEDED: "Applied",
         STATUS_PARTIAL: "Partially applied",
         STATUS_FAILED: "Failed",

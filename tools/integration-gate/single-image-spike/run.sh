@@ -866,7 +866,7 @@ function mail_after_restart() {
         step_check "CLAMAV.mail-integrity-step${step}" failed "baseline ok ${baseline_ok}; ${seeded_missing} queued messages missing: $(jq -c . <<<"${baseline_verdict:-{\}}")"
     fi
 }
-function recipient_accepted() { probe_tool send --port "$1" --sender seed@external.example --recipient "${CLAMAV_ADDRESS}" --subject "recipient check" >/dev/null 2>&1; }
+function recipient_accepted() { probe_tool send --port "$1" --sender seed@iana.org --recipient "${CLAMAV_ADDRESS}" --subject "recipient check" >/dev/null 2>&1; }
 function clamav_scenario_ready() {
     local id="$1" box_pw
     wizard_with_dms "${id}" "$2" || return 1
