@@ -2,6 +2,7 @@
 // tests/js/worker-limit.test.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
+
 // Contract of workerLimit() in tests/layout/browser/support.mjs: it reads its environment at import time, so each case imports it in a child process.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

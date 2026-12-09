@@ -2,6 +2,7 @@
 // tests/layout/browser/connection-notice.spec.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
+
 // One page-level answer when the DMS is not connected: every page that depends on the mail server shows the same notice
 // for a state, and the write controls it disables point at it. The state comes from /external/connection.
 import { expect, test } from "./fixtures.mjs";
