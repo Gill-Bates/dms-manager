@@ -46,6 +46,8 @@ COPY --chmod=0644 tools/spike/single-image/supervisor/spike.conf /etc/supervisor
 COPY --chmod=0755 tools/spike/single-image/bootstrap/spike-init /opt/dms-spike/bootstrap/spike-init
 COPY --chmod=0755 tools/spike/single-image/executor/executor.py /opt/dms-spike/executor/executor.py
 COPY --chmod=0755 tools/spike/single-image/wrappers/manager-launch /opt/dms-spike/wrappers/manager-launch
+# ClamAV wrappers (task 12): root-owned, no arguments; clamav-common.sh is sourced and never run.
+COPY --chmod=0755 tools/spike/single-image/wrappers/clamav-common.sh tools/spike/single-image/wrappers/clamav-on tools/spike/single-image/wrappers/clamav-off /opt/dms-spike/wrappers/
 # Abort path (task 7): replaced only when the file still is the v17.0.0 original, so a DMS bump cannot silently lose the patch.
 RUN echo "a8334f56531ad55b34692c371577d36d0a0910b475bc438241b6aef73222df5e  /usr/local/bin/helpers/error.sh" | sha256sum -c -
 COPY --chmod=0644 tools/spike/single-image/patches/error.sh /usr/local/bin/helpers/error.sh

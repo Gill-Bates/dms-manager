@@ -465,10 +465,9 @@ def attempt(
         return Notice("error", "Rejected", text, code in _FIELD_ERROR_CODES, _FIELD_OF_CODE.get(code, field))
     except NotSupportedError as error:
         return _refusal_notice(error, connection)
-    except ResourceUnreadableError as error:
-        return Notice("error", "Unavailable", error.message)
     except DmsUnavailableError as error:
-        return Notice("error", "DMS unavailable", error.message or error.code)
+        title = "Unavailable" if isinstance(error, ResourceUnreadableError) else "DMS unavailable"
+        return Notice("error", title, error.message or error.code)
     except ValueError as error:
         return Notice("error", "Invalid input", str(error), True, getattr(error, "field", field))
 

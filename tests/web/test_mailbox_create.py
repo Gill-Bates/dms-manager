@@ -180,9 +180,9 @@ def test_the_create_page_shows_the_shared_notice_and_no_form_when_the_dms_is_not
 def test_creating_a_mailbox_is_refused_before_any_input_check_when_the_dms_is_not_connected(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    _without_connection(world, monkeypatch, case)
+    reason, _title, _badge = _without_connection(world, monkeypatch, case)
     answer = _create(Browser(world), local_part="carl@invalid")
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
-    assert toast["text"] == ERROR_TEXT["dms_not_connected"]
+    assert toast["text"] == f"{reason} Nothing was staged."
     assert _staged_items(world) == []

@@ -91,6 +91,23 @@ class SpikeLink:
         return answer.get("result")
 
 
+def stage_value(link: SpikeLink, name: str, text: str) -> None:
+    """Put one start value into the staging directory (atomic replace); the executor validates and activates it."""
+    target = link.staging_dir / name
+    temporary = target.with_name(f".{name}.{secrets.token_hex(8)}.tmp")
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(text.encode("ascii"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+    except OSError, UnicodeEncodeError:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        raise
+
+
 def mark_setup_complete(link: SpikeLink) -> None:
     """Create the Setup_Marker atomically; call it only after the start values were applied."""
     target = link.setup_marker

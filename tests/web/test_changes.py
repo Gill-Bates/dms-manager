@@ -35,7 +35,6 @@ from app.services.readiness import ReadinessFacts, connection
 from app.services.staging import ChangeItemView
 from app.settings.registry import KEY_METRICS_RAW_DAYS
 from app.web.change_text import group_changes, subject_title
-from app.web.text import ERROR_TEXT
 from tests.api.support import LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
 from tests.apply.support import FaultyAdapter
 from tests.conftest import KEY_TEXT
@@ -1253,7 +1252,7 @@ def test_the_server_refuses_review_apply_update_and_checks_without_a_connection(
     browser.stage_quota()
     fields = browser.review()
     before = world.services.staging.get_change_set(_root(world), 1).status
-    _disconnect(world, monkeypatch, case)
+    reason, _title, _badge = _disconnect(world, monkeypatch, case)
     requests = (
         ("/ui/changes/1/prepare", {}),
         ("/ui/changes/1/confirm", fields),
@@ -1264,7 +1263,7 @@ def test_the_server_refuses_review_apply_update_and_checks_without_a_connection(
     for path, form in requests:
         answer = browser.post(path, **form)
         assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
-        assert _toast(answer)["text"] == ERROR_TEXT["dms_not_connected"], path
+        assert _toast(answer)["text"] == f"{reason} Nothing was staged.", path
     assert world.services.staging.get_change_set(_root(world), 1).status == before
     assert not world.rows("SELECT id FROM execution_journals")
 

@@ -22,6 +22,7 @@ from gillbates_country_flags import bundled_flags_dir
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from . import __version__
+from .adapters.v17.spike_start import register_spike_adapter
 from .api import csp_report, events, health
 from .api import v1 as api_v1
 from .container import DATABASE_ENV, Services, build_services_from_environment, check_database_setting
@@ -55,6 +56,8 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
         check_database_setting(env)
     owned = services is None and bool(env.get(DATABASE_ENV))
     if owned:
+        # Spike overlay: the v17 adapter must write through staging and the executor before it is built.
+        register_spike_adapter()
         services = build_services_from_environment(env)
     # The framework's own documentation routes stay off: the API documentation is served by api_v1 from local assets.
     app = FastAPI(

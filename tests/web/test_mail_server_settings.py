@@ -27,7 +27,6 @@ from app.services.staging import ChangeItemKind
 from app.services.start_adoption import is_start_setting
 from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT, UnknownSettingError
 from app.web.setting_labels import setting_label
-from app.web.text import ERROR_TEXT
 from tests.api.support import LOGIN, ORIGIN, Api, ApiWorld, SignedInBrowser, build_world
 from tests.web.test_views import NOT_CONNECTED_CASES, _without_connection
 
@@ -490,11 +489,11 @@ def test_the_page_shows_the_shared_notice_and_no_setting_when_the_dms_is_not_con
 def test_the_server_refuses_every_mail_server_post_when_the_dms_is_not_connected(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    _without_connection(world, monkeypatch, case)
+    reason, _title, _badge = _without_connection(world, monkeypatch, case)
     browser = Browser(world)
     for answer in (browser.stage(SIZE, "5242880"), browser.post(f"{PAGE}/reset", key=SIZE)):
         assert toast(answer)["kind"] == "error"
-        assert toast(answer)["text"] == ERROR_TEXT["dms_not_connected"]
+        assert toast(answer)["text"] == f"{reason} Nothing was staged."
     assert items(world) == []
 
 

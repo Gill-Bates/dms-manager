@@ -58,6 +58,9 @@ writer_overlay = _load(
     "spike_overlay_dms_start_writer", SPIKE_ROOT / "overlay" / "app" / "services" / "dms_start_writer.py"
 )
 readiness_overlay = _load("spike_overlay_readiness", SPIKE_ROOT / "overlay" / "app" / "services" / "readiness.py")
+spike_start = _load(
+    "app.adapters.v17.spike_start", SPIKE_ROOT / "overlay" / "app" / "adapters" / "v17" / "spike_start.py"
+)
 main_overlay = _load("app.spike_overlay_main", SPIKE_ROOT / "overlay" / "app" / "main.py")
 
 
