@@ -60,7 +60,6 @@ LOG_ACCESS_SETGID = "setgid"
 LOG_ACCESS_UNSUPPORTED = "unsupported"
 LOG_ACCESS_FOREIGN_OWNER = "foreign-owner"
 LOG_ACCESS_NOT_MOUNTED = "not-mounted"
-LOG_ACCESS_GRANTED = frozenset({LOG_ACCESS_ACL, LOG_ACCESS_SETGID})
 _ACL_ACCESS = "system.posix_acl_access"
 _ACL_DEFAULT = "system.posix_acl_default"
 _ACL_VERSION = 2

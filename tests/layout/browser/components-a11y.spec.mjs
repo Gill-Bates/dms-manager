@@ -9,7 +9,8 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, setTheme, signIn } from "./support.mjs";
-test.use({ viewport: { width: 1280, height: 900 } });
+// Rechecks store results in the shared simulated DNS cache; the reset before each case hides them from the next one.
+test.use({ viewport: { width: 1280, height: 900 }, pristine: true });
 const TITLE = "Create domain";
 const TABS = ["Domains", "DKIM", "SPF", "DMARC"];
 test("the create dialog is a named modal dialog with a named form and a named close control", async ({ page }) => {

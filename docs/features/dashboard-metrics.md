@@ -100,11 +100,14 @@ baseline, so there is no data before the first measurement. Log rotation is dete
 rotated file is counted when it is readable.
 
 The manager mounts the log directory read-only (`mailserver/logs`) and checks at runtime whether `mail.log` is readable
-for the manager user. DMS 17 creates `mail.log` as `root:root 0640`, so the manager user could not read it by default.
+for the manager user. DMS 17 creates `mail.log` as `root:root`, `0644` when it is new and `0640` after a restart or a
+rotation, so the manager user cannot read it after that without a grant.
 No manual step is needed: on every `docker compose up`, the one-shot job `dms-prepare` grants the manager user read
-access to the log directory with POSIX ACLs. The directory gets a default entry, so files DMS creates later, including
-after a restart or a rotation, are readable too. Files already in the directory get the same read entry, and no DMS
-file is changed in owner or mode.
+access to the log directory with POSIX ACLs. The directory gets a default entry, so a file DMS creates later inherits
+the read entry. This is the intended effect for a restart and a rotation; it is not yet demonstrated against a real DMS
+container, because the integration gate does not run `dms-prepare`. Files already in the directory get the same read
+entry, and no DMS file is changed in owner or mode. An ACL mask that already exists is raised to include the read
+entry, so other named entries in an existing ACL can gain effective rights.
 
 The job logs one state for the log directory (`docker compose logs dms-prepare`) and always finishes successfully, so
 the stack starts in every state:

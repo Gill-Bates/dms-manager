@@ -1407,8 +1407,9 @@ def test_the_dmarc_tab_follows_the_spf_tab_and_suggests_the_record_for_a_missing
     assert 'data-dmarc-state="missing"' in panel
     assert "No DMARC record is published at _dmarc.example.org." in panel
     assert 'id="dmarc-record-name" type="text" readonly value="_dmarc.example.org"' in panel
-    assert "<textarea " in panel and f">{SUGGESTED}</textarea>" in panel
-    assert re.search(r'<textarea [^>]*id="dmarc-record-value"[^>]* readonly', panel)
+    textarea = panel.split('<textarea class="ui-input ui-textarea-record u-mono" id="dmarc-record-value"', 1)[1]
+    assert " readonly" in textarea.split(">", 1)[0]
+    assert textarea.split(">", 1)[1].startswith(SUGGESTED + "</textarea>")
     assert 'data-copy-text="dmarc-record-name"' in panel
     assert 'data-copy-text="dmarc-record-value"' in panel
     assert "data-copy-fallback" in panel

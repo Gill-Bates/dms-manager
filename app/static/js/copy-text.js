@@ -29,7 +29,7 @@
 			new root.ResizeObserver(() => {
 				if (field.clientWidth !== width) {
 					width = field.clientWidth;
-					fit(field);
+					root.requestAnimationFrame(() => fit(field));
 				}
 			}).observe(field);
 		}

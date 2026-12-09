@@ -28,7 +28,7 @@ from .master import (
     store_secret,
 )
 from .prepare import (
-    LOG_ACCESS_GRANTED,
+    LOG_ACCESS_ACL,
     grant_log_access,
     link_managed_files,
     owned_directories,
@@ -137,7 +137,7 @@ def _prepare_manager() -> int:
     # A state that grants nothing never fails the job: the manager shows the reason on the Logs page.
     access = grant_log_access(log_access_directory(os.environ))
     log.log(
-        logging.INFO if access.state in LOG_ACCESS_GRANTED else logging.WARNING,
+        logging.INFO if access.state == LOG_ACCESS_ACL else logging.WARNING,
         "mail log access for the manager: %s (%s)",
         access.state,
         access.detail,

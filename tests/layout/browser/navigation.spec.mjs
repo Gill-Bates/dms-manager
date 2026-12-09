@@ -97,7 +97,7 @@ test("the services view lists every switch with its access and the queue page re
 	// A healthy row has no Details; the disclosures of the other rows are only reachable while their check is stale.
 	await setServiceCheck(request, "fresh");
 	await page.goto("/ui/system/services");
-	await expect(serviceRow(page, "clamav").locator("details")).toHaveCount(0);
+	await expect(serviceRow(page, "rspamd").locator("details")).toHaveCount(0);
 	await setServiceCheck(request, "stale");
 	await page.goto("/ui/system/services");
 	await expect(page.locator("main h1")).toHaveText("System → Services");
