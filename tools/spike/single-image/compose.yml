@@ -1,0 +1,95 @@
+# Spike stack: one container. Run it only through tools/integration-gate/single-image-spike/run.sh.
+name: single-image-spike
+services:
+  spike:
+    image: ${SPIKE_IMAGE:?set by the gate script}
+    labels:
+      org.dms-spike.run: ${SPIKE_RUN_ID:-manual}
+    stop_grace_period: 1m
+    environment:
+      DMS_MANAGER_HOST: 0.0.0.0
+      DMS_MANAGER_DMS_HOST: 127.0.0.1
+      DMS_MANAGER_DATABASE: /var/lib/dms-manager/manager.sqlite
+      DMS_MANAGER_BACKUP_DIR: /var/backups/dms-manager
+      DMS_MANAGER_SECRETS_DIR: /srv/manager-secrets
+      DMS_MANAGER_DMS_MANAGED_DIR: /srv/dms-managed
+      DMS_MANAGER_DMS_CONFIG_DIR: /srv/dms-config
+      DMS_MANAGER_DMS_TLS_DIR: /srv/dms-tls
+      DMS_MANAGER_LOG_ACCESS_DIR: /var/log/mail
+      DMS_MANAGER_DMS_LOG_DIR: /var/log/mail
+      DMS_MANAGER_SHOWQ_SOCKET: /var/mail-state/spool-postfix/public/showq
+      DMS_MANAGER_HOST_HOSTNAME_FILE: /etc/hostname
+      # --- value file pointers: must equal value_file_pointers() of the v17 adapter ---
+      DEFAULT_RELAY_HOST__FILE: /tmp/docker-mailserver/managed/start/DEFAULT_RELAY_HOST
+      ENABLE_AMAVIS__FILE: /tmp/docker-mailserver/managed/start/ENABLE_AMAVIS
+      ENABLE_CLAMAV__FILE: /tmp/docker-mailserver/managed/start/ENABLE_CLAMAV
+      ENABLE_DNSBL__FILE: /tmp/docker-mailserver/managed/start/ENABLE_DNSBL
+      ENABLE_FETCHMAIL__FILE: /tmp/docker-mailserver/managed/start/ENABLE_FETCHMAIL
+      ENABLE_GETMAIL__FILE: /tmp/docker-mailserver/managed/start/ENABLE_GETMAIL
+      ENABLE_MANAGESIEVE__FILE: /tmp/docker-mailserver/managed/start/ENABLE_MANAGESIEVE
+      ENABLE_OPENDKIM__FILE: /tmp/docker-mailserver/managed/start/ENABLE_OPENDKIM
+      ENABLE_OPENDMARC__FILE: /tmp/docker-mailserver/managed/start/ENABLE_OPENDMARC
+      ENABLE_POLICYD_SPF__FILE: /tmp/docker-mailserver/managed/start/ENABLE_POLICYD_SPF
+      ENABLE_POP3__FILE: /tmp/docker-mailserver/managed/start/ENABLE_POP3
+      ENABLE_POSTGREY__FILE: /tmp/docker-mailserver/managed/start/ENABLE_POSTGREY
+      ENABLE_RSPAMD__FILE: /tmp/docker-mailserver/managed/start/ENABLE_RSPAMD
+      ENABLE_RSPAMD_VALKEY__FILE: /tmp/docker-mailserver/managed/start/ENABLE_RSPAMD_VALKEY
+      ENABLE_SPAMASSASSIN__FILE: /tmp/docker-mailserver/managed/start/ENABLE_SPAMASSASSIN
+      ENABLE_SRS__FILE: /tmp/docker-mailserver/managed/start/ENABLE_SRS
+      LOGROTATE_COUNT__FILE: /tmp/docker-mailserver/managed/start/LOGROTATE_COUNT
+      LOGROTATE_INTERVAL__FILE: /tmp/docker-mailserver/managed/start/LOGROTATE_INTERVAL
+      LOGWATCH_INTERVAL__FILE: /tmp/docker-mailserver/managed/start/LOGWATCH_INTERVAL
+      LOGWATCH_RECIPIENT__FILE: /tmp/docker-mailserver/managed/start/LOGWATCH_RECIPIENT
+      LOGWATCH_SENDER__FILE: /tmp/docker-mailserver/managed/start/LOGWATCH_SENDER
+      MOVE_SPAM_TO_JUNK__FILE: /tmp/docker-mailserver/managed/start/MOVE_SPAM_TO_JUNK
+      OVERRIDE_HOSTNAME__FILE: /tmp/docker-mailserver/managed/start/OVERRIDE_HOSTNAME
+      PFLOGSUMM_RECIPIENT__FILE: /tmp/docker-mailserver/managed/start/PFLOGSUMM_RECIPIENT
+      PFLOGSUMM_SENDER__FILE: /tmp/docker-mailserver/managed/start/PFLOGSUMM_SENDER
+      PFLOGSUMM_TRIGGER__FILE: /tmp/docker-mailserver/managed/start/PFLOGSUMM_TRIGGER
+      POSTFIX_MAILBOX_SIZE_LIMIT__FILE: /tmp/docker-mailserver/managed/start/POSTFIX_MAILBOX_SIZE_LIMIT
+      POSTFIX_MESSAGE_SIZE_LIMIT__FILE: /tmp/docker-mailserver/managed/start/POSTFIX_MESSAGE_SIZE_LIMIT
+      POSTMASTER_ADDRESS__FILE: /tmp/docker-mailserver/managed/start/POSTMASTER_ADDRESS
+      POSTSCREEN_ACTION__FILE: /tmp/docker-mailserver/managed/start/POSTSCREEN_ACTION
+      REPORT_RECIPIENT__FILE: /tmp/docker-mailserver/managed/start/REPORT_RECIPIENT
+      REPORT_SENDER__FILE: /tmp/docker-mailserver/managed/start/REPORT_SENDER
+      RSPAMD_CHECK_AUTHENTICATED__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_CHECK_AUTHENTICATED
+      RSPAMD_GREYLISTING__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_GREYLISTING
+      RSPAMD_LEARN__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_LEARN
+      SPOOF_PROTECTION__FILE: /tmp/docker-mailserver/managed/start/SPOOF_PROTECTION
+      SRS_EXCLUDE_DOMAINS__FILE: /tmp/docker-mailserver/managed/start/SRS_EXCLUDE_DOMAINS
+      SRS_SENDER_CLASSES__FILE: /tmp/docker-mailserver/managed/start/SRS_SENDER_CLASSES
+      SSL_CERT_PATH__FILE: /tmp/docker-mailserver/managed/start/SSL_CERT_PATH
+      SSL_KEY_PATH__FILE: /tmp/docker-mailserver/managed/start/SSL_KEY_PATH
+      SSL_TYPE__FILE: /tmp/docker-mailserver/managed/start/SSL_TYPE
+      TLS_LEVEL__FILE: /tmp/docker-mailserver/managed/start/TLS_LEVEL
+      TZ__FILE: /tmp/docker-mailserver/managed/start/TZ
+    ports:
+      - "127.0.0.1::8000"
+      - "127.0.0.1::25"
+      - "127.0.0.1::465"
+      - "127.0.0.1::587"
+      - "127.0.0.1::993"
+    volumes:
+      - ${SPIKE_DATA:?set by the gate script}/config:/srv/dms-config
+      - ${SPIKE_DATA}/config:/tmp/docker-mailserver
+      - ${SPIKE_DATA}/managed:/srv/dms-managed
+      - ${SPIKE_DATA}/managed:/tmp/docker-mailserver/managed:ro
+      - ${SPIKE_DATA}/certs:/srv/dms-tls
+      - ${SPIKE_DATA}/certs:/etc/dms-certs:ro
+      - ${SPIKE_DATA}/secrets:/srv/manager-secrets
+      - ${SPIKE_DATA}/data:/var/lib/dms-manager
+      - ${SPIKE_DATA}/backups:/var/backups/dms-manager
+      - ${SPIKE_DATA}/logs:/var/log/mail
+      - ${SPIKE_DATA}/state:/var/mail-state
+      - ${SPIKE_DATA}/mail:/var/mail
+    # The DMS health check needs the mail services, which stay stopped until the wizard is done.
+    healthcheck:
+      test:
+        - CMD
+        - /opt/dms-manager/venv/bin/python
+        - -c
+        - import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
