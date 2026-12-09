@@ -156,7 +156,7 @@ test("a written value waits for the operator's recreate; the page says so and ne
 	await expect(step).toContainText("A restart is not enough");
 	// A restart is named only as what does not apply a start setting; the one command shown is the recreate.
 	await expect(step.locator("code")).toHaveText(["docker/", RECREATE_COMMAND]);
-	await expect(step.locator("[data-operator-note]")).toContainText("A restart (docker compose restart) does not apply start settings.");
+	await expect(step.locator("[data-operator-note]")).toContainText("A restart (docker compose restart) does not apply start settings consistently");
 	const restartMentions = await page.locator("#view-body").evaluate((element) => element.textContent.match(/[^.]*docker compose restart[^.]*\./gi) ?? []);
 	for (const sentence of restartMentions) expect(sentence).toMatch(/does not apply/);
 	await expect(page.locator('[data-state-of="adoption"][data-adoption="effective"]')).toHaveCount(0);
