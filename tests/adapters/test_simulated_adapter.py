@@ -179,6 +179,26 @@ def test_values_without_a_proven_back_translation_are_unknown() -> None:
     )
 
 
+def test_the_running_deployment_state_follows_a_recreate_not_the_declared_environment() -> None:
+    adapter = SimulatedDmsAdapter()
+    adapter.state.env["ENABLE_OPENDMARC"] = "1"
+    running = {v.key: v for v in read(adapter, "read-deployment-state").data}
+    assert running["services.opendmarc.enabled"].value is False
+    adapter.simulate_recreate()
+    running = {v.key: v for v in read(adapter, "read-deployment-state").data}
+    assert running["services.opendmarc.enabled"].value is True
+    status = {s.service: s for s in read(adapter, "read-service-status").data}
+    assert status["rspamd"].state == "active"
+    assert status["rspamd"].role.value == "monitored"
+    assert status["opendkim"].state == "inactive"
+    assert status["opendkim"].observation.value == "disabled"
+    assert status["smtp"].role.value == "core"
+    assert status["smtp"].observation.value == "not_observable"
+    aged = datetime(2026, 1, 1, tzinfo=UTC)
+    adapter.state.service_checked_at = aged
+    assert {s.service: s.checked_at for s in read(adapter, "read-service-status").data}["rspamd"] == aged
+
+
 def test_a_configuration_change_by_an_external_writer_changes_the_fingerprint() -> None:
     adapter = SimulatedDmsAdapter()
     baseline = adapter.fingerprint()

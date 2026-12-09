@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, settings
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from app.adapters.base import Availability, FunctionalError
@@ -59,6 +59,7 @@ RUNTIME_DEFINITIONS = [
     for d in REGISTRY.definitions
     if d.apply_class is ApplyClass.RUNTIME_CHANGE and not d.sensitive and not d.key.startswith("domain.")
 ]
+RECREATE_DEFINITIONS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RECREATE]
 
 
 def item(key: str, value: object) -> dict[str, Any]:
@@ -88,10 +89,77 @@ def changes(draw: st.DrawFn, definitions: list[Any], *, minimum: int) -> list[di
     return [item(key, value) for key, value in picked.items()]
 
 
+@EXAMPLES
+@given(recreate=changes(RECREATE_DEFINITIONS, minimum=1), runtime=changes(RUNTIME_DEFINITIONS, minimum=1))
+def test_property_4_a_change_set_mixing_mail_server_recreate_with_another_class_is_rejected(
+    recreate: list[dict[str, Any]], runtime: list[dict[str, Any]]
+) -> None:
+    adapter = SimulatedDmsAdapter()
+    before = adapter.state.snapshot()
+    result = run_preflight([*recreate, *runtime], context(adapter))
+
+    assert not result.ok
+    assert CODE_MIXED in result.codes()
+    finding = next(f for f in result.findings if f.code == CODE_MIXED)
+    assert set(finding.detail["classes"]) == {ApplyClass.MAIL_SERVER_RECREATE.value, ApplyClass.RUNTIME_CHANGE.value}
+    assert result.split_offer is not None
+    assert {i["logical_key"] for i in recreate} <= set(result.split_offer.mail_server_recreate_keys)
+    assert {i["logical_key"] for i in runtime} <= set(result.split_offer.other_keys)
+    assert adapter.state.snapshot() == before
+
+
+@EXAMPLES
+@given(single=st.one_of(changes(RECREATE_DEFINITIONS, minimum=1), changes(RUNTIME_DEFINITIONS, minimum=1)))
+def test_property_4_a_change_set_with_one_class_is_not_rejected_as_mixed(single: list[dict[str, Any]]) -> None:
+    result = run_preflight(single, context())
+
+    assert CODE_MIXED not in result.codes()
+    assert result.split_offer is None
+
+
+def test_the_rejection_of_a_mixed_change_set_leaves_the_simulated_dms_unchanged() -> None:
+    world = build_world()
+    world.initialize()
+    change_set = world.stage({MESSAGE_LIMIT: 5242880, "mailbox.anna@example.org.quota": 100})
+    before = world.adapter.state.snapshot()
+    executed_before = list(world.adapter.executed)
+
+    package = world.engine.prepare(ADMIN, change_set)
+
+    assert not package.ready
+    assert package.plan is None
+    assert package.preflight is not None
+    assert CODE_MIXED in package.preflight.codes()
+    assert "Mail_Server_Recreate" in package.preflight.findings[0].message
+    assert world.adapter.state.snapshot() == before
+    assert not {"set-quota-target", "write-start-settings"} & set(world.adapter.executed[len(executed_before) :])
+    assert world.status(change_set) == "staged"
+
+
 def test_an_empty_change_set_and_an_uninitialized_state_are_rejected() -> None:
     result = run_preflight([], context(initialized=False))
 
     assert {CODE_EMPTY, CODE_NOT_INITIALIZED} <= result.codes()
+
+
+def test_unmanaged_unsupported_and_untranslatable_changes_are_rejected_before_any_effect() -> None:
+    adapter = SimulatedDmsAdapter()
+    before = adapter.state.snapshot()
+    items = [
+        item("made.up.key", True),
+        item("domain.example.org.exists", True),
+        item("dkim.signing.engine", "rspamd"),
+        item("mailbox.anna@example.org.quota", "not a number"),
+    ]
+
+    result = run_preflight(items, context(adapter))
+
+    assert {CODE_UNMANAGED, CODE_UNSUPPORTED, CODE_NOT_TRANSLATABLE, CODE_INVALID_VALUE} <= result.codes()
+    untranslatable = {key for f in result.findings if f.code == CODE_NOT_TRANSLATABLE for key in f.keys}
+    unsupported = {key for f in result.findings if f.code == CODE_UNSUPPORTED for key in f.keys}
+    assert untranslatable == {"domain.example.org.exists"}
+    assert unsupported == {"dkim.signing.engine"}
+    assert adapter.state.snapshot() == before
 
 
 def test_a_domain_created_together_with_its_first_mailbox_is_translatable() -> None:

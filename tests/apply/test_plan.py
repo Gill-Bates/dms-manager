@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-from hypothesis import HealthCheck, assume, settings
+from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 
 from app.adapters.simulated import SimulatedDmsAdapter
@@ -59,9 +59,8 @@ def inputs(items: list[Record], actual: ActualState | None = None) -> PlanInputs
 
 @st.composite
 def staged_items(draw: st.DrawFn) -> list[Record]:
-    """Distinct valid items of one Apply class: a runtime-only or a recreate-only Change_Set."""
-    classes = {ApplyClass.RUNTIME_CHANGE}
-    definitions = [d for d in PLANNABLE if d.apply_class in classes]
+    """Distinct valid items of the runtime-change class."""
+    definitions = [d for d in PLANNABLE if d.apply_class is ApplyClass.RUNTIME_CHANGE]
     picked: dict[str, object] = {}
     for definition in draw(st.lists(st.sampled_from(definitions), min_size=1, max_size=6)):
         picked[draw(keys_for(definition))] = draw(values_for(definition))
@@ -69,6 +68,31 @@ def staged_items(draw: st.DrawFn) -> list[Record]:
 
 
 # Property 7: the execution plan is deterministic
+
+
+@EXAMPLES
+@given(items=staged_items(), data=st.data())
+def test_property_7_the_plan_is_the_same_for_the_same_change_set_and_actual_state(
+    items: list[Record], data: st.DataObject
+) -> None:
+    shuffled = data.draw(st.permutations(items))
+
+    first = build_plan(inputs(items))
+    again = build_plan(inputs(items))
+    reordered = build_plan(inputs(list(shuffled)))
+
+    assert first == again
+    assert first.plan_id == again.plan_id
+    assert [step.model_dump() for step in first.steps] == [step.model_dump() for step in reordered.steps]
+    assert first.plan_id == reordered.plan_id
+
+
+@EXAMPLES
+@given(items=staged_items())
+def test_property_7_the_time_of_the_reading_does_not_change_the_plan(items: list[Record]) -> None:
+    later = ActualState(datetime(2027, 1, 1, tzinfo=UTC), {}, simulated=True)
+
+    assert build_plan(inputs(items)).plan_id == build_plan(inputs(items, later)).plan_id
 
 
 def test_a_different_actual_state_gives_a_different_plan() -> None:
@@ -188,6 +212,31 @@ def staged_start_items(draw: st.DrawFn) -> list[Record]:
 # Property 7: Plan für Start_Settings
 
 
+@EXAMPLES
+@given(items=staged_start_items(), data=st.data())
+def test_property_7_a_start_settings_plan_is_one_write_step_with_one_operator_step(
+    items: list[Record], data: st.DataObject
+) -> None:
+    shuffled = data.draw(st.permutations(items))
+
+    plan = build_plan(start_inputs(items, {}))
+    reordered = build_plan(start_inputs(list(shuffled), {}))
+
+    (step,) = plan.steps
+    assert step.operation == "write-start-settings"
+    for item in items:
+        key = item["logical_key"]
+        if item["kind"] == "reset":
+            assert step.expected[key] == {"present": False}  # never the Registry_Default
+        else:
+            assert step.expected[key] == {"present": True, "value": item["new_value"]}
+    (operator,) = plan.operator_steps
+    assert operator.working_directory == "docker/"
+    assert operator.command == "docker compose up -d --force-recreate mailserver"
+    assert plan.interruption_expected
+    assert plan.plan_id == reordered.plan_id
+
+
 def test_an_srs_exclusion_list_is_written_as_one_file_and_an_empty_list_removes_it() -> None:
     domains = "forwarding.srs.exclude_domains"
     plan = build_plan(
@@ -224,6 +273,18 @@ def test_start_settings_without_a_safe_order_or_a_planner_are_not_planned() -> N
 
     assert unsafe.value.code == "no_safe_write_order"
     assert unplanned.value.code == "unplannable_key"
+
+
+def test_the_plan_id_covers_the_backup_and_risks_the_confirmation_shows() -> None:
+    items = [record(MESSAGE_LIMIT, 20_000_000)]
+    without = build_plan(start_inputs(items, {}))
+    older = build_plan(replace(start_inputs(items, {}), last_verified_dms_backup="2026-01-01T00:00:00+00:00"))
+    newer = build_plan(replace(start_inputs(items, {}), last_verified_dms_backup="2026-02-01T00:00:00+00:00"))
+
+    assert without.risk_reasons != older.risk_reasons
+    assert without.requires_risk_confirmation
+    assert newer.plan_id not in {without.plan_id, older.plan_id}
+    assert without.plan_id != older.plan_id
 
 
 def test_the_steps_do_not_depend_on_the_staging_order_and_a_plan_is_bound_to_its_change_set() -> None:

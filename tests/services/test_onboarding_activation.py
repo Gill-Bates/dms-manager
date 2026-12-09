@@ -162,6 +162,17 @@ def audit_results(rig: Rig, action: str) -> list[str]:
 # --- initial provisioning ----------------------------------------------------------------------------------------
 
 
+def test_initial_provisioning_writes_the_start_values_and_waits_for_the_recreate(rig: Rig) -> None:
+    confirm(rig)
+    status = rig.activation.generate(rig.admin)
+    written = {path.name: path.read_text() for path in values_dir(rig).iterdir()}
+    assert written == expected_variables()
+    assert status.state is ActivationState.AWAITING_RECREATE
+    assert status.restart_required is True
+    assert status.operation == "mail_server_recreate"
+    assert DesiredStateRepository(rig.world.database).latest() is None
+
+
 def supplied_certificate() -> TlsInput:
     authority = issue("Test Root CA", ca=True, valid=(timedelta(days=-4), timedelta(days=3650)))
     leaf = issue(HOSTNAME, authority, san=HOSTNAME, valid=(timedelta(days=-4), timedelta(days=90)))

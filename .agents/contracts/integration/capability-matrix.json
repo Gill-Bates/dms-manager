@@ -331,14 +331,16 @@
       "id": "rspamd",
       "function": "Rspamd-Einstellungen",
       "operations": [],
-      "backend_interface": "Rspamd overrides and deployment configuration",
+      "backend_interface": "Rspamd overrides",
       "apply_class": "unsupported",
       "variables": [],
       "tested_versions": [],
       "evidence": "unverified",
       "scope": null,
       "unverified_parts": [],
-      "restrictions": [],
+      "restrictions": [
+        "only the Rspamd overrides are unsupported; greylisting (RSPAMD_GREYLISTING) and automatic learning (RSPAMD_LEARN) are Start_Settings with apply class mail_server_recreate and belong to service_profile"
+      ],
       "gate_operations": []
     },
     {

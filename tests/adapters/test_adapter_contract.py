@@ -478,6 +478,30 @@ def test_property_2_translation_round_trip_for_every_readable_setting(
     assert back.key == key
 
 
+@pytest.mark.parametrize("name", PROPERTY_2_NAMES)
+@EXAMPLES
+@given(address=addresses, limit=st.integers(min_value=1, max_value=2**40), data=st.data())
+def test_property_2_values_written_by_operations_read_back_through_read_state(
+    name: str, address: str, limit: int, data: st.DataObject
+) -> None:
+    adapter = _adapter_of(name)
+    source = f"x{address}"
+    targets = data.draw(st.lists(addresses, min_size=1, max_size=3, unique=True))
+    calls = [
+        ("create-mailbox", {"address": address, "password_hash": CREDENTIAL.get(name, "h"), "quota_bytes": limit}),
+        ("set-alias", {"source": source, "targets": targets}),
+    ]
+    for operation_name, parameters in calls:
+        answer = adapter.run_operation(call_for(next(op for op in OPERATIONS if op.name == operation_name), parameters))
+        assert answer.status is OperationStatus.SUCCEEDED
+    alias_key = f"alias.{source}.targets"
+    keys = [f"mailbox.{address}.quota", f"mailbox.{address}.exists", alias_key]
+    values = adapter.read_state(keys)
+    assert values[alias_key].value == targets
+    assert values[f"mailbox.{address}.quota"].value == limit
+    assert values[f"mailbox.{address}.exists"].value is True
+
+
 START_VARIABLES = list(MANAGED_START_VARIABLES.values())
 
 
