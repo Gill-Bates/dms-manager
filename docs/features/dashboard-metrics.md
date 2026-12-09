@@ -101,11 +101,15 @@ rotated file is counted when it is readable.
 
 The manager mounts the log directory read-only (`mailserver/logs`) and checks at runtime whether `mail.log` is readable
 for the manager user. DMS 17 creates `mail.log` as `root:root`, `0644` when it is new and `0640` after a restart or a
-rotation, so the manager user cannot read it after that without a grant.
+rotation, so the manager user cannot read it after that without a grant. With the grant in place the group bits show
+the ACL mask instead (`0664` was seen for the new file in the gate).
 No manual step is needed: on every `docker compose up`, the one-shot job `dms-prepare` grants the manager user read
 access to the log directory with POSIX ACLs. The directory gets a default entry, so a file DMS creates later inherits
-the read entry. This is the intended effect for a restart and a rotation; it is not yet demonstrated against a real DMS
-container, because the integration gate does not run `dms-prepare`. Files already in the directory get the same read
+the read entry. The integration gate (`tools/integration-gate/run.sh <dms-version> --log-prepared`) ran the real
+`dms-prepare` job against DMS 17.0.0 and showed that a reader running as user `10001` kept read access to `mail.log`
+and received new lines after a DMS restart (mode `0664` to `0640`, ACL mask lowered to `r--`) and after a rotation.
+The named entry for `10001` survived both. Not demonstrated: filesystems other than the one the gate used, other DMS
+versions, and a read by the production manager container itself. Files already in the directory get the same read
 entry, and no DMS file is changed in owner or mode. An ACL mask that already exists is raised to include the read
 entry, so other named entries in an existing ACL can gain effective rights.
 

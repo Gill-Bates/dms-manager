@@ -258,7 +258,6 @@ const dmarcTab = async (page) => {
 	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DMARC", exact: true }).click();
 	return page.getByRole("tabpanel", { name: "DMARC", exact: true });
 };
-// The shared simulated DNS cache survives across tests, so the load state is Unknown or Correct and the summary follows it.
 const DMARC_SUMMARY = { unknown: "Show a suggested record anyway", correct: "Show the monitoring start record" };
 test("the DMARC tab fills its domain, names the state and offers the suggestion behind a disclosure", async ({ page }) => {
 	const panel = await dmarcTab(page);
@@ -267,11 +266,11 @@ test("the DMARC tab fills its domain, names the state and offers the suggestion 
 	expect(chosen).not.toBe("");
 	await expect(panel.getByRole("heading", { level: 2, name: "DMARC" })).toBeVisible();
 	await expect(panel.locator("dl.key-value dd").first()).toHaveText(`_dmarc.${chosen}`);
-	const state = await panel.locator("#dmarc-panel").getAttribute("data-dmarc-state");
-	expect(Object.keys(DMARC_SUMMARY)).toContain(state);
-	await expect(panel.locator("[data-dmarc-result]")).toContainText(state === "unknown" ? "Unknown" : "Correct");
+	// The reset clears the DNS cache, so a fresh page never shows the result of an earlier recheck.
+	await expect(panel.locator("#dmarc-panel")).toHaveAttribute("data-dmarc-state", "unknown");
+	await expect(panel.locator("[data-dmarc-result]")).toContainText("Unknown");
 	const disclosure = panel.locator("details[data-dmarc-suggestion-disclosure]");
-	await expect(disclosure.locator("summary")).toHaveText(DMARC_SUMMARY[state]);
+	await expect(disclosure.locator("summary")).toHaveText(DMARC_SUMMARY.unknown);
 	await expect(panel.locator("#dmarc-record-value")).toBeHidden();
 	await disclosure.locator("summary").click();
 	await expect(panel.locator("#dmarc-record-name")).toHaveValue(`_dmarc.${chosen}`);
@@ -290,6 +289,13 @@ test("a DMARC recheck swaps the panel in place to the evaluated record without a
 	await expect(result.locator("details[data-dmarc-suggestion-disclosure] summary")).toHaveText(DMARC_SUMMARY.correct);
 	await expect(result.locator("#dmarc-panel")).not.toHaveAttribute("hx-get", /.*/);
 	expect(await page.evaluate(() => window.__sameDocument), "the page was reloaded").toBe(true);
+});
+test("the control reset clears a stored DMARC result", async ({ page, request }) => {
+	const panel = await dmarcTab(page);
+	await panel.getByRole("button", { name: "Check again" }).click();
+	await expect(page.getByRole("tabpanel", { name: "DMARC", exact: true }).locator("#dmarc-panel")).toHaveAttribute("data-dmarc-state", "correct");
+	expect((await request.post(`${CONTROL_URL}/external/reset`)).ok()).toBe(true);
+	await expect((await dmarcTab(page)).locator("#dmarc-panel")).toHaveAttribute("data-dmarc-state", "unknown");
 });
 test("the DMARC copy buttons put the field text on the clipboard and announce it", async ({ page, context, browserName }) => {
 	// Only Chromium gates writeText behind a permission; the other engines allow it for a click.

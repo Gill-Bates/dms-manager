@@ -319,6 +319,37 @@ def test_the_prepare_job_hands_over_the_manager_directories_and_links_the_config
         assert mounts[target] == manager[target], target
 
 
+GATE_DIR = ROOT / "tools" / "integration-gate"
+JOB_HARDENING = (
+    "user",
+    "restart",
+    "read_only",
+    "network_mode",
+    "cap_drop",
+    "cap_add",
+    "security_opt",
+    "pids_limit",
+    "tmpfs",
+    "command",
+)
+
+
+def test_the_gate_log_job_runs_the_production_job_hardening_and_the_real_command(
+    services: dict[str, dict[str, Any]],
+) -> None:
+    overlay = yaml.safe_load((GATE_DIR / "compose.log-prepared.yaml").read_text(encoding="utf-8"))["services"]
+    job, production = overlay["log-prepare"], services["dms-prepare"]
+    assert {key: job[key] for key in JOB_HARDENING} == {key: production[key] for key in JOB_HARDENING}
+    assert set(_mounts(job)) == set(_mounts(production))
+    # The same host directory serves the job, DMS and the reader, as in production.
+    log_host = _host(job, JOB_LOG_MOUNT)
+    assert _host(overlay["dms"], "/var/log/mail") == log_host == _host(overlay["runner"], "/logs")
+    assert overlay["dms"]["depends_on"]["log-prepare"]["condition"] == "service_completed_successfully"
+    assert overlay["runner"]["user"] == "10001:10001"
+    assert "entrypoint" not in overlay["dms"]
+    assert "command" not in overlay["dms"]
+
+
 # The dev Compose files are Git-ignored and never exist in CI; their checks are only collected where a file exists.
 if DEV_COMPOSE.is_file():
 

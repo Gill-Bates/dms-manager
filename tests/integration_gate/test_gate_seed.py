@@ -36,3 +36,12 @@ def test_seed_rejects_non_uuid_controller_password_before_writing_files(tmp_path
 
     assert not (tmp_path / "managed").exists()
     assert not (tmp_path / "rspamd").exists()
+
+
+def test_seed_hands_the_managed_directory_to_the_configured_runner_uid(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("GATE_RUNNER_UID", "10001")
+    owners = []
+    monkeypatch.setattr(gate_seed.os, "chown", lambda path, uid, _gid: owners.append((Path(path).name, uid)))
+    (tmp_path / "managed").mkdir()
+    gate_seed.seed(tmp_path)
+    assert {uid for _, uid in owners} == {10001}

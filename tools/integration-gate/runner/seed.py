@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
-RUNNER_UID = 2000
+DEFAULT_RUNNER_UID = 2000
 MANAGED_FILES = (
     "postfix-accounts.cf",
     "postfix-virtual.cf",
@@ -25,6 +25,7 @@ _UUID_VERSION = 4
 
 
 def seed(config_dir: Path) -> None:
+    runner_uid = int(os.environ.get("GATE_RUNNER_UID", DEFAULT_RUNNER_UID))
     password = os.environ.get("GATE_RSPAMD_PASSWORD", "")
     if password:
         try:
@@ -42,7 +43,7 @@ def seed(config_dir: Path) -> None:
         target.chmod(0o600 if name == "postfix-accounts.cf" else 0o644)
         # Relative link: DMS finds the file at its documented path, the runner sees only managed/.
         (config_dir / name).symlink_to(Path("managed") / name)
-        os.chown(target, RUNNER_UID, RUNNER_UID)
+        os.chown(target, runner_uid, runner_uid)
     # Outside managed/, so the runner cannot change the controller settings.
     if password:
         overrides = config_dir / "rspamd" / "override.d"
@@ -53,7 +54,7 @@ def seed(config_dir: Path) -> None:
         overrides.chmod(0o755)
         overrides.parent.chmod(0o755)
     managed.chmod(0o755)
-    os.chown(managed, RUNNER_UID, RUNNER_UID)
+    os.chown(managed, runner_uid, runner_uid)
 
 
 if __name__ == "__main__":

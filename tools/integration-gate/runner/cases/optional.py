@@ -12,6 +12,8 @@ import os
 import re
 import smtplib
 import stat
+import struct
+from pathlib import Path
 
 from runner.cases.provisioning import ready_mailbox, require
 from runner.core import Case, CaseFailedError, CaseUnsupportedError, Context, Outcome, docker_socket_present
@@ -26,6 +28,9 @@ from runner.mail_probe import (
     tls_context,
     wait_for,
 )
+
+# Set by `run.sh --log-prepared`: dms-prepare handled the log directory, so the cases get their own ids.
+_LOG_PREPARED = os.environ.get("GATE_LOG_PREPARED") == "1"
 
 
 class NoControllerPasswordError(CaseUnsupportedError):
@@ -191,6 +196,27 @@ def shared_log_volume(ctx: Context) -> Outcome:
     )
 
 
+_ACL_XATTR = "system.posix_acl_access"
+_ACL_TAGS = {1: "user", 2: "user", 4: "group", 8: "group", 0x10: "mask", 0x20: "other"}
+_ACL_NAMED = {2, 8}
+_ACL_HEADER = 4
+_ACL_ENTRY = 8
+
+
+def acl_text(path: Path) -> str:
+    """The access ACL of a file as `tag:id:rwx` entries, or the reason it cannot be read."""
+    try:
+        raw = os.getxattr(path, _ACL_XATTR)
+    except OSError as error:
+        return f"acl: {error.strerror or type(error).__name__}"
+    entries = []
+    for offset in range(_ACL_HEADER, len(raw) - _ACL_ENTRY + 1, _ACL_ENTRY):
+        tag, perm, ident = struct.unpack_from("<HHI", raw, offset)
+        bits = "".join(flag if perm & bit else "-" for flag, bit in (("r", 4), ("w", 2), ("x", 1)))
+        entries.append(f"{_ACL_TAGS.get(tag, tag)}:{ident if tag in _ACL_NAMED else ''}:{bits}")
+    return "acl " + ",".join(entries)
+
+
 def _log_state(ctx: Context) -> str:
     """Owner, group, mode and readability of mail.log for the runner; no content leaves the case."""
     path = ctx.log_dir / "mail.log"
@@ -199,7 +225,8 @@ def _log_state(ctx: Context) -> str:
     except OSError as error:
         return f"mail.log: {type(error).__name__}"
     state = f"mail.log {info.st_uid}:{info.st_gid} {stat.filemode(info.st_mode)} readable={os.access(path, os.R_OK)}"
-    return f"{state}; runner {os.getuid()}:{os.getgid()}"
+    state = f"{state}; runner {os.getuid()}:{os.getgid()}"
+    return f"{state}; {acl_text(path)}" if _LOG_PREPARED else state
 
 
 def _log_after(ctx: Context, action: str, what: str) -> Outcome:
@@ -245,6 +272,10 @@ def _case(operation: str, run, variant: str | None, interface: str, permissions:
     )
 
 
+def _log_variant(name: str) -> str:
+    return f"prepared-{name}" if _LOG_PREPARED else name
+
+
 CASES = (
     _case(
         "7",
@@ -256,11 +287,11 @@ CASES = (
     _case(
         "log-access",
         shared_log_volume,
-        "shared-volume",
+        _log_variant("shared-volume"),
         "/var/log/mail volume",
         "ro mount",
     ),
-    _case("log-access", log_after_restart, "after-restart", "/var/log/mail volume", "ro mount"),
-    _case("log-access", log_after_rotation, "after-rotation", "/var/log/mail volume", "ro mount"),
+    _case("log-access", log_after_restart, _log_variant("after-restart"), "/var/log/mail volume", "ro mount"),
+    _case("log-access", log_after_rotation, _log_variant("after-rotation"), "/var/log/mail volume", "ro mount"),
     _case("log-access", docker_logs, "docker-logs", "Docker API", "Docker socket"),
 )

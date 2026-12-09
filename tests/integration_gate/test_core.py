@@ -5,6 +5,7 @@
 #
 
 import contextlib
+import struct
 import sys
 import time
 from dataclasses import replace
@@ -13,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[2] / "tools" / "integration-gate"))
 
 from runner import core
+from runner.cases import optional
 from runner.report import Evidence, Status
 
 
@@ -65,3 +67,10 @@ def test_every_operation_is_reported_without_cases():
     results = core.run_all([], context)
     assert [r.operation for r in results] == [op.id for op in core.OPERATIONS]
     assert all(r.evidence is Evidence.UNVERIFIED for r in results)
+
+
+def test_acl_text_decodes_the_access_acl_entries_with_the_mask(monkeypatch) -> None:
+    entries = [(1, 6, 0xFFFFFFFF), (2, 4, 10001), (4, 0, 0xFFFFFFFF), (0x10, 4, 0xFFFFFFFF), (0x20, 0, 0xFFFFFFFF)]
+    raw = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+    monkeypatch.setattr(optional.os, "getxattr", lambda *_args: raw)
+    assert optional.acl_text(Path("mail.log")) == "acl user::rw-,user:10001:r--,group::---,mask::r--,other::---"

@@ -1,0 +1,54 @@
+# Overlay for `run.sh <version> --log-prepared`: the real dms-prepare code path hands the DMS log directory over
+# before DMS starts. The job mirrors the hardening of docker/docker-compose.yml (tests/deploy checks the match).
+x-job-image: &job-image dms-manager-gate-prepare:local
+services:
+  log-prepare:
+    image: *job-image
+    build:
+      context: ../..
+      dockerfile: docker/Dockerfile
+    command: ["python", "-m", "app.provisioning", "prepare"]
+    user: "0:0"
+    restart: "no"
+    read_only: true
+    network_mode: none
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    tmpfs:
+      - /tmp
+    volumes:
+      - job-config:/srv/dms-config
+      - job-certs:/srv/dms-tls
+      - job-secrets:/srv/manager-secrets
+      - job-data:/var/lib/dms-manager
+      - job-backups:/var/backups/dms-manager
+      - job-managed:/srv/dms-managed
+      - ${GATE_HOST_DIR}/logs:/srv/dms-logs
+  config-init:
+    environment:
+      GATE_RUNNER_UID: "10001"
+  dms:
+    volumes:
+      - ${GATE_HOST_DIR}/logs:/var/log/mail
+    depends_on:
+      log-prepare:
+        condition: service_completed_successfully
+  runner:
+    # The manager's own identity, because the grant is for that user only.
+    user: "10001:10001"
+    environment:
+      GATE_LOG_PREPARED: "1"
+    volumes:
+      - ${GATE_HOST_DIR}/logs:/logs:ro
+volumes:
+  job-config:
+  job-certs:
+  job-secrets:
+  job-data:
+  job-backups:
+  job-managed:

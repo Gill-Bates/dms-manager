@@ -18,7 +18,7 @@ HOST_DIR=""
 
 function usage() {
     cat <<'USAGE'
-Usage: tools/run-limited.sh tools/integration-gate/run.sh <dms-version> > report.json
+Usage: tools/run-limited.sh tools/integration-gate/run.sh <dms-version> [--log-prepared] > report.json
 
 Builds the runner, starts the unchanged official DMS image on an internal network, runs the gate
 cases and removes its containers, networks and volumes again, also on SIGINT and SIGTERM.
@@ -26,6 +26,8 @@ cases and removes its containers, networks and volumes again, also on SIGINT and
 Supported DMS versions: those pinned in app/adapters/dms_release.json
 While the runner works, this script acts as the external DMS administrator: it executes a fixed
 set of actions (setup commands, restart, recreate) on its own throwaway stack on request.
+--log-prepared adds the real dms-prepare job (manager image, its capability and mount) on the host log
+directory before DMS starts and reads the log as the manager user; the log cases get the prefix prepared-.
 Environment: GATE_ENABLE_RSPAMD (default 0) is passed to DMS as ENABLE_RSPAMD.
 Model M2b needs root for a temporary nosymfollow host mount (removed on exit).
 Exit codes: 0 no operation failed (not a gate verdict); 1 an operation failed or timed out;
@@ -36,9 +38,14 @@ USAGE
 }
 
 function main() {
-    (( $# == 1 )) || usage
+    (( $# == 1 || $# == 2 )) || usage
     [[ "$1" == "-h" || "$1" == "--help" ]] && usage
-    local version="$1" digest
+    local version="$1" digest log_prepared=0 services=(config-init)
+    if (( $# == 2 )); then
+        [[ "$2" == "--log-prepared" ]] || usage
+        log_prepared=1
+        services+=(log-prepare)
+    fi
     digest="$(resolve_digest "$version")" || exit 2
     exit_on_missing_tools "${DEPENDENCIES[@]}"
     if [[ -z "${DMS_MANAGER_RUN_LIMITED:-}" ]]; then
@@ -52,13 +59,16 @@ function main() {
     prepare_host_dir || exit 2
     export GATE_HOST_DIR="$HOST_DIR"
     COMPOSE=(docker compose --project-name "dms-gate-inv-$$" --file "$SCRIPT_DIR/compose.yaml" --profile run)
+    (( ! log_prepared )) || COMPOSE+=(--file "$SCRIPT_DIR/compose.log-prepared.yaml")
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    # A bind mount like the production one, so Docker's first-use copy of image content cannot touch it.
+    (( ! log_prepared )) || mkdir -p "$HOST_DIR/logs" || exit 2
 
-    run_step "${COMPOSE[@]}" build config-init >&2 || exit 2
+    run_step "${COMPOSE[@]}" build "${services[@]}" >&2 || exit 2
     if ! run_step "${COMPOSE[@]}" up --detach --wait --wait-timeout 300 dms >&2; then
-        "${COMPOSE[@]}" logs --no-color --tail 60 config-init dms >&2
+        "${COMPOSE[@]}" logs --no-color --tail 60 "${services[@]}" dms >&2
         exit 2
     fi
     serve_external_requests </dev/null >&2 &
