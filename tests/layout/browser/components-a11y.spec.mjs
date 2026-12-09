@@ -8,7 +8,7 @@
 // Control names across all views are in forms.spec.mjs; the macro markup itself is in tests/layout/test_macros.py.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, setTheme, signIn } from "./support.mjs";
+import { CONTROL_URL, overflowsHorizontally, resetTheme, setTheme, signIn } from "./support.mjs";
 // Rechecks store results in the shared simulated DNS cache; the reset before each case hides them from the next one.
 test.use({ viewport: { width: 1280, height: 900 }, pristine: true });
 const TITLE = "Create domain";
@@ -349,54 +349,11 @@ for (const theme of ["light", "dark"]) {
 		});
 	}
 }
-// The disclosure appears after a DNS check; the last row keeps the other tests' Unknown domains untouched.
-const checkLastDomain = async (page) => {
-	const row = page.getByRole("table", { name: "Managed domains" }).getByRole("row").filter({ has: page.getByRole("button", { name: /^Check DNS records / }) }).last();
-	const domain = (await row.getByRole("rowheader").innerText()).split("\n")[0].trim();
-	const posted = page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/domains/dns-refresh" && response.request().method() === "POST");
-	await row.getByRole("button", { name: /^Check DNS records / }).click();
-	expect((await posted).ok()).toBe(true);
-	return domain;
-};
 test("the Domains list has no Change column and names its refresh action with the refresh icon", async ({ page }) => {
 	await page.goto("/ui/domains");
 	const table = page.getByRole("table", { name: "Managed domains" });
 	await expect(table.getByRole("columnheader")).toHaveText(["Domain", "DNS", "DKIM", "SPF", "TLS", "Actions"]);
 	await expect(table.getByRole("button", { name: /^Check DNS records / }).first().locator(".material-icons")).toHaveText("refresh");
-});
-for (const width of [320, 375, 1280]) {
-	test(`the DNS findings disclosure of the Domains list opens by keyboard without overflow at ${width}px`, async ({ page }) => {
-		await page.setViewportSize({ width, height: 900 });
-		await page.goto("/ui/domains");
-		const domain = await checkLastDomain(page);
-		const disclosure = page.locator("details[data-dns-warnings]");
-		const summary = disclosure.locator("summary");
-		await expect(summary).toHaveText(new RegExp(`^DNS details for ${domain}, \\d+ findings?$`));
-		await expect(disclosure).not.toHaveAttribute("open", "");
-		await expect(disclosure.locator("li").first()).toBeHidden();
-		await summary.focus();
-		await page.keyboard.press("Enter");
-		await expect(disclosure).toHaveAttribute("open", "");
-		await expect(disclosure.locator("li").first()).toBeVisible();
-		expect(await overflowsHorizontally(page)).toBe(false);
-		expect((await layoutIssues(page, { root: "main", label: `Domains findings ${width}px` })).lines).toEqual([]);
-		await page.keyboard.press("Space");
-		await expect(disclosure).not.toHaveAttribute("open", "");
-		await expect(summary).toBeFocused();
-	});
-}
-test.describe("touch", () => {
-	test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
-	test("the DNS findings disclosure opens and closes by tap", async ({ page }) => {
-		await page.goto("/ui/domains");
-		await checkLastDomain(page);
-		const disclosure = page.locator("details[data-dns-warnings]");
-		await disclosure.locator("summary").tap();
-		await expect(disclosure).toHaveAttribute("open", "");
-		await expect(disclosure.locator("li").first()).toBeVisible();
-		await disclosure.locator("summary").tap();
-		await expect(disclosure).not.toHaveAttribute("open", "");
-	});
 });
 // The row actions of the Domains list stay on one line in the Actions cell; the table scrolls inside its container on a phone.
 for (const width of [1280, 375]) {

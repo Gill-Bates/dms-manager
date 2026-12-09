@@ -53,7 +53,6 @@ from app.services.dns_status import (
     build_spf_record,
     display_status,
     dkim_display,
-    dns_warnings,
     mx_display,
 )
 from app.services.domain_removal import DomainRemovalPlan
@@ -303,12 +302,10 @@ def _dmarc_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) ->
 def _prefill(
     ctx: Ctx, rows: list[dict[str, Any]], choice: tuple[str, str], *, lookup: bool, requested: set[str]
 ) -> dict[str, Any]:
-    """Findings and the DKIM, SPF and DMARC overviews of the chosen (domain, selector hint)."""
+    """The DKIM, SPF and DMARC overviews of the chosen (domain, selector hint)."""
     domain, hint = choice
     if not rows:
         return {
-            "dns_domain": "",
-            "dns_warnings": [],
             "dkim_overview": None,
             "spf_overview": None,
             "dmarc_overview": None,
@@ -319,8 +316,6 @@ def _prefill(
         }
     row = _chosen_domain(rows, domain or ctx.request.query_params.get("domain", ""))
     name = row["name"]
-    cached = DNS_CACHE.get(name)
-    host = _mail_host(ctx)
     target = _dkim_subject(ctx, name, row.get("selector"), hint)
     dkim_overview = _dkim_overview(ctx, target, 0, lookup=lookup)
     spf_overview = _spf_overview(ctx, target, 0, lookup=lookup)
@@ -328,8 +323,6 @@ def _prefill(
     if name not in requested:
         _request_lookup(ctx, target, dkim_overview.state, spf_overview.state, dmarc_overview.state)
     return {
-        "dns_domain": name,
-        "dns_warnings": dns_warnings(cached, mail_host=host, staged_dkim=target.staged_record),
         "dkim_overview": dkim_overview,
         "spf_overview": spf_overview,
         "dmarc_overview": dmarc_overview,

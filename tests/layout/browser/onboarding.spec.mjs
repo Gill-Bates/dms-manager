@@ -593,9 +593,9 @@ test.describe("guided setup page", () => {
 		const panel = identityForm.locator("[data-password-requirements]");
 		await expect(panel).not.toHaveAttribute("open", "");
 		await expect(panel.locator("[data-req-summary]")).toHaveText("Password requirements");
-		const copy = identityForm.getByRole("button", { name: "Copy", exact: true });
+		const copy = identityForm.getByRole("button", { name: "Copy to clipboard", exact: true });
 		await expect(copy).toBeHidden();
-		await identityForm.getByRole("button", { name: "Generate", exact: true }).click();
+		await identityForm.getByRole("button", { name: "Generate password", exact: true }).click();
 		await expect(input).toHaveValue(/\S{16}/);
 		await expect(copy).toBeVisible();
 		await expect(panel.locator("[data-req-summary]")).toHaveText("All requirements met");

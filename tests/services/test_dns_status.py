@@ -34,8 +34,9 @@ from app.services.dns_status import (
     display_status,
     dkim_display,
     dns_verdict,
-    dns_warnings,
+    mx_display,
     parse_spf,
+    spf_warnings,
 )
 from app.services.spf_overview import build_spf_overview
 
@@ -247,25 +248,18 @@ def _status(**items: tuple[CheckStatus, str | None, str]) -> object:
     return cache.get("example.org")
 
 
-def test_warnings_name_unknown_open_policy_lookup_limit_and_foreign_mx() -> None:
+def test_spf_notes_name_an_open_policy_and_the_lookup_limit_and_a_foreign_mx_is_a_mismatch() -> None:
     lookups = " ".join(f"include:h{n}.example" for n in range(11))
     status = _status(
         spf=(CheckStatus.CORRECT, f"v=spf1 {lookups} +all", ""),
         mx=(CheckStatus.CORRECT, "10 other.example.net", ""),
-        dkim=(CheckStatus.UNAVAILABLE, None, ""),
     )
-    texts = [warning.text for warning in dns_warnings(status, mail_host="mail.example.org")]
+    texts = [warning.text for warning in spf_warnings(status.spf)]
     assert any("+all" in text for text in texts)
     assert any("more than 10 DNS lookups" in text for text in texts)
-    assert any("do not name the mail host mail.example.org" in text for text in texts)
-    assert any("DKIM record could not be looked up" in text for text in texts)
-
-
-def test_multiple_spf_records_are_a_mismatch_warning_and_correct_records_warn_nothing() -> None:
-    status = _status(spf=(CheckStatus.DIVERGENT, "v=spf1 -all | v=spf1 mx -all", "multiple SPF records"))
-    assert "multiple SPF records" in dns_warnings(status)[0].text
-    assert dns_warnings(_status(spf=(CheckStatus.CORRECT, "v=spf1 mx -all", ""))) == []
-    assert dns_warnings(None) == []
+    assert mx_display(status.mx, "mail.example.org") == "mismatch"
+    assert spf_warnings(_status(spf=(CheckStatus.CORRECT, "v=spf1 mx -all", "")).spf) == []
+    assert spf_warnings(None) == []
 
 
 def _dkim_status(status: CheckStatus, actual: str | None = None, detail: str = "", selector: str = "mail"):

@@ -179,7 +179,7 @@ test("creating a domain with a generated password stages the domain and its post
 		element.dataset.events = "";
 		for (const type of ["input", "change"]) element.addEventListener(type, () => { element.dataset.events += `${type} `; });
 	});
-	await form.getByRole("button", { name: "Generate" }).click();
+	await form.getByRole("button", { name: "Generate password" }).click();
 	await expect(secret).toHaveValue(/^(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{16}$/);
 	await expect(secret).toHaveAttribute("data-events", "input change ");
 	await form.getByRole("button", { name: "Show password" }).click();
@@ -192,7 +192,7 @@ test("creating a domain with a generated password stages the domain and its post
 	await expect(page.locator("#domain-add-open")).toBeFocused();
 	await page.locator("#domain-add-open").click();
 	await expect(secret).toHaveValue("");
-	await form.getByRole("button", { name: "Generate" }).click();
+	await form.getByRole("button", { name: "Generate password" }).click();
 	await expect(secret).toHaveValue(/^(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{16}$/);
 	expect(await cspViolations(page)).toEqual([]);
 
@@ -233,71 +233,69 @@ async function openDomainDialog(page) {
 }
 const RECT_TOLERANCE_PX = 1;
 const ROW_TOLERANCE_PX = 2;
-/** Boxes of the new-password field next to a plain text field of the same form; runs in the browser. */
+/** Boxes of the new-password field, its buttons and a plain text field of the same form; runs in the browser. */
 function passwordGeometry([inputId, neighbourId]) {
 	const box = (element) => {
 		const { left, right, top, bottom, width } = element.getBoundingClientRect();
 		return { left, right, top, bottom, width };
 	};
 	const input = document.getElementById(inputId);
-	const toggle = input.parentElement.querySelector("[data-password-toggle]");
-	const generate = input.closest(".pw-row").querySelector("[data-password-generate]");
+	const group = input.closest(".ui-input-group");
 	const dialog = input.closest("dialog");
 	return {
 		input: box(input),
+		group: group ? box(group) : null,
 		neighbour: box(document.getElementById(neighbourId)),
-		toggle: box(toggle),
-		generate: box(generate),
-		reserved: Number.parseFloat(getComputedStyle(input).paddingRight),
+		toggle: box(group.querySelector("[data-password-toggle]")),
+		generate: box(group.querySelector("[data-password-generate]")),
+		padding: [...["Top", "Right", "Bottom", "Left"]].map((side) => Number.parseFloat(getComputedStyle(input)[`padding${side}`])),
 		dialogOverflow: dialog.scrollWidth - dialog.clientWidth,
 	};
 }
-// Generate shares the input's row where the dialog is wide; the input then ends before it and the row ends with Generate.
-const GENERATE_BESIDE_INPUT = { 1280: true, 375: false, 320: false };
+// DMS-FORM-004: the input and its icon buttons are one joined row; the buttons sit behind the input and never over it.
 for (const width of [1280, 375, 320]) {
-	test(`${width}px: a new-password input and Generate fill the width of its neighbour, Show/Hide sits inside it and nothing overflows`, async ({ page }) => {
+	test(`${width}px: a new-password group fills the width of its neighbour, Show/Hide and Generate sit behind the input and nothing overflows`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
 		const form = await openDomainDialog(page);
 		await expect(form.locator("#domain-postmaster-password")).toBeVisible();
-		await expect(form.getByRole("button", { name: "Generate", exact: true })).toBeVisible();
+		await expect(form.getByRole("button", { name: "Generate password", exact: true })).toBeVisible();
 		const measure = () => page.evaluate(passwordGeometry, ["domain-postmaster-password", "add-domain"]);
 		// The dialog animates in; each read is polled until its own geometry has settled.
 		await expect.poll(async () => {
-			const { input, neighbour, generate } = await measure();
-			const beside = generate.left >= input.right && Math.abs(generate.top - input.top) < input.bottom - input.top;
-			const edge = GENERATE_BESIDE_INPUT[width] ? Math.abs(generate.right - neighbour.right) : Math.abs(input.width - neighbour.width);
-			return beside === GENERATE_BESIDE_INPUT[width] ? Math.max(Math.abs(input.left - neighbour.left), edge) : Number.POSITIVE_INFINITY;
-		}, { message: "the row fills the neighbour's width, Generate beside or below the input" }).toBeLessThanOrEqual(RECT_TOLERANCE_PX);
+			const { group, neighbour } = await measure();
+			return Math.max(Math.abs(group.left - neighbour.left), Math.abs(group.right - neighbour.right));
+		}, { message: "the group fills the neighbour's width" }).toBeLessThanOrEqual(RECT_TOLERANCE_PX);
 		await expect.poll(async () => {
-			const { input, toggle } = await measure();
-			return toggle.left >= input.left && toggle.right <= input.right + RECT_TOLERANCE_PX && toggle.top >= input.top - RECT_TOLERANCE_PX && toggle.bottom <= input.bottom + RECT_TOLERANCE_PX;
-		}, { message: "toggle inside the input box" }).toBe(true);
-		const { input, toggle, reserved, dialogOverflow } = await measure();
-		expect(reserved, "text never runs under the toggle").toBeGreaterThanOrEqual(toggle.width);
-		expect(input.right, "input inside the viewport").toBeLessThanOrEqual(width);
+			const { input, toggle, generate } = await measure();
+			const behind = (button) => button.left >= input.right - RECT_TOLERANCE_PX && Math.abs(button.top - input.top) <= ROW_TOLERANCE_PX && Math.abs(button.bottom - input.bottom) <= ROW_TOLERANCE_PX;
+			return behind(toggle) && behind(generate) && generate.left >= toggle.right - RECT_TOLERANCE_PX;
+		}, { message: "Show/Hide then Generate behind the input in one row" }).toBe(true);
+		const { input, group, padding, dialogOverflow } = await measure();
+		expect(padding[1], "no padding reserved for an overlaid button").toBe(padding[3]);
+		expect(input.left, "input starts at the group").toBeGreaterThanOrEqual(group.left - RECT_TOLERANCE_PX);
+		expect(group.right, "group inside the viewport").toBeLessThanOrEqual(width);
 		expect(dialogOverflow, "dialog does not scroll sideways").toBeLessThanOrEqual(0);
 		expect(await overflowsHorizontally(page)).toBe(false);
 	});
 }
-test("Generate is a text button, Copy appears after it and goes again on an edit, and focus never falls with it", async ({ page }) => {
+test("Generate is an icon button, Copy appears in the group after a generated password and goes again on an edit, and focus never falls with it", async ({ page }) => {
 	const form = await openDomainDialog(page);
 	const input = form.locator("#domain-postmaster-password");
-	const generate = form.getByRole("button", { name: "Generate", exact: true });
-	const copy = form.getByRole("button", { name: "Copy", exact: true });
+	const generate = form.getByRole("button", { name: "Generate password", exact: true });
+	const copy = form.getByRole("button", { name: "Copy to clipboard", exact: true });
 	await expect(generate).toBeVisible();
-	await expect(generate).toHaveText(/Generate/);
+	await expect(generate.locator(".material-icons")).toHaveText("autorenew");
 	await expect(copy).toBeHidden();
 	await generate.click();
 	await expect(copy).toBeVisible();
-	const [generateBox, copyBox] = await Promise.all([generate.boundingBox(), copy.boundingBox()]);
-	expect(copyBox.x, "Copy follows Generate").toBeGreaterThan(generateBox.x + generateBox.width - RECT_TOLERANCE_PX);
-	expect(Math.abs(copyBox.y - generateBox.y), "same row").toBeLessThanOrEqual(ROW_TOLERANCE_PX);
+	const [inputBox, copyBox] = await Promise.all([input.boundingBox(), copy.boundingBox()]);
+	expect(copyBox.x, "Copy sits behind the input").toBeGreaterThan(inputBox.x + inputBox.width - RECT_TOLERANCE_PX);
+	expect(Math.abs(copyBox.y - inputBox.y), "same row").toBeLessThanOrEqual(ROW_TOLERANCE_PX);
 	await input.pressSequentially("x");
 	await expect(copy).toBeHidden();
 	await generate.click();
 	await expect(copy).toBeVisible();
-	await generate.focus();
-	await page.keyboard.press("Tab");
+	await copy.focus();
 	await expect(copy).toBeFocused();
 	// A reset hides Copy while it holds focus; focus moves to Generate instead of the page.
 	await form.evaluate((element) => element.reset());
@@ -314,9 +312,9 @@ test("the copy button copies the generated password while it is hidden and annou
 	const form = await openDomainDialog(page);
 	const input = form.locator("#domain-postmaster-password");
 	const status = form.locator("[data-password-status]");
-	await form.getByRole("button", { name: "Generate", exact: true }).click();
+	await form.getByRole("button", { name: "Generate password", exact: true }).click();
 	const secret = await input.inputValue();
-	await form.getByRole("button", { name: "Copy", exact: true }).click();
+	await form.getByRole("button", { name: "Copy to clipboard", exact: true }).click();
 	await expect(status).toHaveText("Password copied.");
 	await expect(input).toHaveAttribute("type", "password");
 	if (browserName === "chromium") {
@@ -334,7 +332,8 @@ test("fields for a current or confirming password have a toggle but no Copy, Gen
 		await expect(field.locator("[data-password-toggle]")).toHaveCount(1);
 		await expect(field.locator("[data-password-copy], [data-password-generate], [data-password-requirements]")).toHaveCount(0);
 	}
-	await expect(page.locator('.ui-input-group:has(input[autocomplete="current-password"])')).toHaveCount(0);
+	// Every password field is one joined group: the input and its Show/Hide toggle share a row.
+	await expect(page.locator('.ui-input-group:has(input[autocomplete="current-password"]) [data-password-toggle]')).not.toHaveCount(0);
 });
 const CHEVRON_MIN_EDGE_PX = 10;
 const CHEVRON_MIN_PADDING_PX = 32;

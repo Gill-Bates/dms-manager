@@ -1,12 +1,4 @@
 {% import "components/ui.html" as ui %}
-{% macro dns_warning_block(domain, warnings) %}
-  {% if warnings %}
-  <details class="ui-disclosure" data-dns-warnings>
-    <summary>DNS details for {{ domain|e }}, {{ warnings|length }} {{ "finding" if warnings|length == 1 else "findings" }}</summary>
-    <ul>{% for item in warnings %}<li><strong>{{ item.record|e }}:</strong> {{ item.text|e }}</li>{% endfor %}</ul>
-  </details>
-  {% endif %}
-{% endmacro %}
 {% macro check_cell(row, key) %}
   {%- if row.lookup_pending -%}{{ ui.pending_slot() }}{%- else -%}{{ ui.status_badge(row[key]) }}{%- endif -%}
 {% endmacro %}
@@ -52,7 +44,6 @@
     {% endfor %}
   {% endcall %}
   {% endif %}
-  {{ dns_warning_block(dns_domain, dns_warnings) }}
 
   {% if access.stage %}
   {% for row in rows %}{% if row.removal_plan and not row.removal_staged %}

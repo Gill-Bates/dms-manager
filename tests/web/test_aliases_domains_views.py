@@ -1128,7 +1128,7 @@ def test_the_check_again_action_refuses_a_domain_the_server_does_not_manage(
     assert calls == []
 
 
-def test_cached_dns_findings_are_warnings_and_a_failed_lookup_is_never_green(
+def test_cached_dns_results_show_as_row_badges_and_a_failed_lookup_is_never_green(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _cache_with(
@@ -1137,19 +1137,11 @@ def test_cached_dns_findings_are_warnings_and_a_failed_lookup_is_never_green(
         dkim=(CheckStatus.TIMEOUT, None),
         dmarc=(CheckStatus.DIVERGENT, "v=DMARC1; p=none"),
     )
-    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
-    assert "No SPF record found at example.org" in page
-    assert "The DKIM record could not be looked up, so its state is unknown" in page
-    assert "Published: v=DMARC1; p=none" in page
-    disclosure = next(part for part in page.split("<details")[1:] if "data-dns-warnings" in part.split(">", 1)[0])
-    findings = disclosure.split("</details>", 1)[0]
-    assert 'class="ui-disclosure"' in disclosure.split(">", 1)[0] and " open" not in disclosure.split(">", 1)[0]
-    summary = findings.split("<summary>", 1)[1].split("</summary>", 1)[0]
-    assert summary == "DNS details for example.org, 3 findings"
-    assert "ui-notification" not in findings
-    assert "No SPF record found at example.org" in findings
-    assert "Published: v=DMARC1; p=none" in findings
-    assert page.index("</table>") < page.index("data-dns-warnings")
+    page = Browser(dkim_world).get("/ui/domains").text
+    row = page.split("<tbody", 1)[1].split("</tr>", 1)[0]
+    assert "Missing" in row and "Unknown" in row and "Correct" not in row
+    assert "data-dns-warnings" not in page
+    assert "DNS details" not in page
 
 
 def test_the_domains_list_shows_cached_dns_dkim_spf_and_tls_status_without_the_old_check_tabs(
@@ -1191,43 +1183,6 @@ def test_an_uncached_lookup_is_analyzing_for_an_operator_and_unknown_for_a_viewe
     viewer_row = Browser(dkim_world, "viewer").get("/ui/domains").text.split("<tbody", 1)[1].split("</tr>", 1)[0]
     assert "Analyzing" not in viewer_row
     assert "Unknown" in viewer_row
-
-
-def test_a_successful_cached_lookup_raises_no_findings(dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    _cache_with(
-        monkeypatch,
-        spf=(CheckStatus.CORRECT, "v=spf1 mx -all"),
-        dkim=(CheckStatus.CORRECT, PUBLISHED),
-        dmarc=(CheckStatus.CORRECT, "v=DMARC1; p=quarantine"),
-    )
-    page = Browser(dkim_world).get("/ui/domains").text
-    assert "data-dns-warnings" not in page
-
-
-def _two_domain_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    cache = DnsStatusCache()
-    monkeypatch.setattr(domains, "DNS_CACHE", cache)
-    for name, text in (("example.org", None), ("beta.org", "v=DMARC1; p=none")):
-        spf = DnsCheckItem("SPF", name, CheckStatus.MISSING if text is None else CheckStatus.CORRECT, None, None)
-        dmarc = DnsCheckItem("DMARC", f"_dmarc.{name}", CheckStatus.DIVERGENT, None, text) if text else None
-        cache.store(DnsReport(name, tuple(item for item in (spf, dmarc) if item is not None)))
-
-
-def _findings(page: str) -> str:
-    return next(part for part in page.split("<details")[1:] if "data-dns-warnings" in part.split(">", 1)[0])
-
-
-def test_the_disclosure_names_the_chosen_domain_and_lists_only_its_findings(monkeypatch: pytest.MonkeyPatch) -> None:
-    _two_domain_cache(monkeypatch)
-    browser = Browser(_cascade_world())
-    first = html.unescape(browser.get("/ui/domains").text)
-    assert "DNS details for beta.org, 1 finding<" in first
-    assert "Published: v=DMARC1; p=none" in _findings(first)
-    assert "No SPF record found at example.org" not in _findings(first)
-    chosen = html.unescape(browser.get("/ui/domains?domain=example.org").text)
-    assert "DNS details for example.org, 1 finding<" in chosen
-    assert "No SPF record found at example.org" in _findings(chosen)
-    assert "Published: v=DMARC1" not in _findings(chosen)
 
 
 def test_a_staged_removal_and_a_staged_new_domain_carry_the_staged_badge_next_to_the_name() -> None:

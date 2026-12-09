@@ -94,15 +94,16 @@ async function signInPending(page, request) {
 	await expect(page).toHaveURL(/\/ui\/change-password$/);
 }
 
-/** The Show/Hide toggle lies inside the border box of its input (Requirement 2.1) and toggles the masking. */
-async function expectToggleInside(page, id) {
+/** The Show/Hide toggle sits behind its input in the same input group (DMS-FORM-004) and toggles the masking. */
+async function expectToggleBehind(page, id) {
 	const input = page.locator(`#${id}`);
 	const toggle = page.locator(`[data-password-toggle="${id}"]`);
 	await expect(toggle).toBeVisible();
 	await expect.poll(async () => {
 		const [field, button] = await Promise.all([input.boundingBox(), toggle.boundingBox()]);
-		return button.x >= field.x && button.x + button.width <= field.x + field.width + 1 && button.y >= field.y - 1 && button.y + button.height <= field.y + field.height + 1;
-	}, { message: `${id}: toggle inside the input` }).toBe(true);
+		return button.x >= field.x + field.width - 1 && button.y >= field.y - 1 && button.y + button.height <= field.y + field.height + 1;
+	}, { message: `${id}: toggle behind the input` }).toBe(true);
+	await expect(input.locator("xpath=ancestor::*[contains(@class, 'ui-input-group')][1]").locator(`[data-password-toggle="${id}"]`)).toHaveCount(1);
 	await toggle.click();
 	await expect(input).toHaveAttribute("type", "text");
 	await expect(toggle).toHaveAccessibleName("Hide password");
@@ -111,14 +112,14 @@ async function expectToggleInside(page, id) {
 }
 
 for (const theme of ["light", "dark"]) {
-	test(`the login password field has its toggle inside the field in the ${theme} theme`, async ({ page }) => {
+	test(`the login password field has its toggle behind the field in the ${theme} theme`, async ({ page }) => {
 		await page.goto("/ui/login");
 		await setTheme(page, theme);
 		await expect(page.locator("#password")).toHaveAttribute("autocomplete", "current-password");
-		await expectToggleInside(page, "password");
+		await expectToggleBehind(page, "password");
 		await expect(page.locator("[data-password-requirements], [data-password-generate], [data-password-copy]")).toHaveCount(0);
 	});
-	test(`required password change shows both fields with the toggle inside and a closed panel in the ${theme} theme`, async ({ page, request }) => {
+	test(`required password change shows both fields with the toggle behind the input and a closed panel in the ${theme} theme`, async ({ page, request }) => {
 		await watchCsp(page);
 		await signInPending(page, request);
 		await setTheme(page, theme);
@@ -127,8 +128,8 @@ for (const theme of ["light", "dark"]) {
 		await expect(page.locator("#confirm_password")).toHaveAttribute("autocomplete", "new-password");
 		await expect(page.getByLabel("New password", { exact: true })).toBeVisible();
 		await expect(page.getByLabel("Confirm new password")).toBeVisible();
-		await expectToggleInside(page, "new_password");
-		await expectToggleInside(page, "confirm_password");
+		await expectToggleBehind(page, "new_password");
+		await expectToggleBehind(page, "confirm_password");
 		const panel = page.locator("#change-password-form [data-password-requirements]");
 		await expect(panel).toHaveCount(1);
 		await expect(panel).not.toHaveAttribute("open", "");
@@ -166,8 +167,8 @@ test("the required password change offers no Generate, Copy or sign-out and keep
 	await signInPending(page, request);
 	const form = page.locator("#change-password-form");
 	await expect(form.locator("#new_password")).toBeVisible();
-	await expect(form.getByRole("button", { name: "Generate", exact: true })).toHaveCount(0);
-	await expect(form.getByRole("button", { name: "Copy", exact: true })).toHaveCount(0);
+	await expect(form.getByRole("button", { name: "Generate password", exact: true })).toHaveCount(0);
+	await expect(form.getByRole("button", { name: "Copy to clipboard", exact: true })).toHaveCount(0);
 	await expect(page.getByRole("button", { name: "Sign out" })).toHaveCount(0);
 	await expect(form.locator("[data-password-requirements]")).toHaveCount(1);
 });

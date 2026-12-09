@@ -24,8 +24,6 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.schemas.domain import DomainName
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
-from app.services.dkim_record import public_key
-from app.services.dns_record_state import bounded
 
 SPF_POLICIES = {"-all": "Reject others (-all)", "~all": "Soft fail others (~all)", "?all": "Neutral (?all)"}
 _INCLUDE_LABEL = r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?"
@@ -257,43 +255,6 @@ def spf_lookup_count(record: str) -> int:
     return sum(1 for term in record.split()[1:] if _SPF_LOOKUP_TERM.match(term))
 
 
-def dns_warnings(
-    status: DnsDomainStatus | None, *, mail_host: str = "", staged_dkim: str | None = None
-) -> list[DnsWarning]:
-    """Plain-language findings of one cached result; a failed lookup says unknown and never reads as fine."""
-    if status is None:
-        return []
-    found: list[DnsWarning] = []
-    for record, item in (("MX", status.mx), ("SPF", status.spf), ("DKIM", status.dkim), ("DMARC", status.dmarc)):
-        if item is not None and (text := _status_text(record, item)):
-            found.append(DnsWarning(record, text))
-    found += spf_warnings(status.spf)
-    if (text := _mx_text(status.mx, mail_host)) is not None:
-        found.append(DnsWarning("MX", text))
-    if (text := _dkim_text(status.dkim, staged_dkim)) is not None:
-        found.append(DnsWarning("DKIM", text))
-    return found
-
-
-def _status_text(record: str, item: DnsCheckItem) -> str:
-    match item.status:
-        case CheckStatus.MISSING:
-            return f"No {record} record found at {item.name}. Publish it at your DNS provider and look it up again."
-        case CheckStatus.DIVERGENT:
-            reason = f" ({item.detail})" if item.detail else ""
-            if item.expected and item.actual:
-                return (
-                    f"The published {record} record{reason} differs from the expected one. "
-                    f"Expected: {bounded(item.expected)}. Published: {bounded(item.actual)}."
-                )
-            published = bounded(item.actual) or "nothing usable"
-            return f"The published {record} record does not match{reason}. Published: {published}."
-        case CheckStatus.TIMEOUT | CheckStatus.UNAVAILABLE:
-            return f"The {record} record could not be looked up, so its state is unknown. Look it up again later."
-        case _:
-            return ""
-
-
 def spf_warnings(spf: DnsCheckItem | None) -> list[DnsWarning]:
     if spf is None or not spf.actual or spf.status not in {CheckStatus.CORRECT, CheckStatus.DIVERGENT}:
         return []
@@ -323,17 +284,6 @@ def _mx_text(mx: DnsCheckItem | None, mail_host: str) -> str | None:
     if mail_host.lower().rstrip(".") in _mx_hosts(mx):
         return None
     return f"The MX records ({mx.actual}) do not name the mail host {mail_host}. Point an MX record at it."
-
-
-def _dkim_text(dkim: DnsCheckItem | None, staged: str | None) -> str | None:
-    if not staged or dkim is None or not dkim.actual or dkim.status is CheckStatus.MISSING:
-        return None
-    if public_key(dkim.actual) == public_key(staged):
-        return None
-    return (
-        "The published DKIM key differs from the staged key. "
-        "Publish the staged record, or generate a key for the published one."
-    )
 
 
 def build_spf_record(*, use_mx: bool, includes: list[str], addresses: list[str], policy: str) -> str:
