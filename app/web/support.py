@@ -430,6 +430,9 @@ def _refusal_notice(error: NotSupportedError, connection: Callable[[], DmsConnec
     return Notice("error", "Not supported", f"not supported: {error.reason}")
 
 
+_NOTHING_STAGED = "Nothing was staged."
+
+
 def attempt(
     action: Callable[[], str],
     title: str,
@@ -448,7 +451,10 @@ def attempt(
     except (StagingError, DiagnosticsError, BackupError, AuthError) as error:
         code = getattr(error, "code", None)
         # The Readiness reason is the specific answer; the generic code text would hide it.
-        text = error.message if code == DMS_NOT_CONNECTED and isinstance(error, StagingError) else error_text(error)
+        if code == DMS_NOT_CONNECTED and isinstance(error, StagingError):
+            text = f"{error.message} {_NOTHING_STAGED}"
+        else:
+            text = error_text(error)
         return Notice("error", "Rejected", text, code in _FIELD_ERROR_CODES, _FIELD_OF_CODE.get(code, field))
     except NotSupportedError as error:
         return _refusal_notice(error, connection)

@@ -23,7 +23,7 @@ from app.auth.roles import Role
 from app.db.sqlite.repositories import DriftRepository
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
 from app.schemas.capabilities import Capability
-from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
+from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview, with_starting_point
 from app.services.dms_views import DmsUnavailableError
 from app.services.onboarding_activation import ActivationState
 from app.services.readiness import ReadinessFacts, assess, connection
@@ -850,3 +850,33 @@ def test_the_overview_names_why_no_starting_point_was_saved(world: ApiWorld, mon
     assert f"<li>{reason}</li>" in card
     assert 'href="/ui/changes"' in card
     assert "No starting point" not in card.split("overview-detail", 1)[0].split("<dd", 1)[0]
+
+
+def _open_issues_card(status: str | None, reason: str) -> str:
+    overview = build_overview(
+        tiles_of(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(12, 7)
+    )
+    if status is not None:
+        cards = tuple(
+            dataclasses.replace(card, status=status) if card.id == "open-issues" else card for card in overview.cards
+        )
+        overview = dataclasses.replace(overview, cards=cards)
+    marked = with_starting_point(overview, reason)
+    html = TEMPLATES.env.get_template("web/dashboard_overview.html").module.view(marked)
+    return html[html.index('id="card-open-issues"') :].split("</article>", 1)[0]
+
+
+def test_a_failed_issues_card_keeps_its_badge_and_names_the_missing_starting_point_in_the_detail() -> None:
+    card = _open_issues_card("failed", "The setup was not allowed to save the starting point.")
+    assert "<span>Failed</span>" in card
+    assert "No starting point</span>" not in card
+    assert "<li>No starting point saved: The setup was not allowed to save the starting point.</li>" in card
+    assert 'href="/ui/changes"' not in card.split("overview-detail", 1)[0].split("ui-card-hero-link", 1)[0]
+
+
+def test_an_unknown_issues_card_shows_the_starting_point_badge_and_keeps_its_unknown_reasons() -> None:
+    card = _open_issues_card("unknown", "The managed files on the mail server volume could not be read.")
+    assert "<span>No starting point</span>" in card
+    assert "<span>Unknown</span>" not in card
+    assert "No starting point saved: The managed files on the mail server volume could not be read." in card
+    assert "pending change" in card

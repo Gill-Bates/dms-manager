@@ -1014,7 +1014,7 @@ def test_antispam_posts_are_refused_when_the_dms_is_not_connected(
         answer = browser.post(url, **fields)
         toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
         assert toast["kind"] == "error", url
-        assert toast["text"] == world.services.dms_connection().reason, url
+        assert toast["text"] == f"{world.services.dms_connection().reason} Nothing was staged.", url
     assert _staged_keys(world) == []
 
 

@@ -1754,7 +1754,7 @@ def test_create_domain_is_disabled_with_the_reason_and_the_server_refuses_a_post
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
     assert toast["kind"] == "error"
-    assert toast["text"] == reason
+    assert toast["text"] == f"{reason} Nothing was staged."
     assert _keys(world) == []
     removal = browser.post("/ui/domains/remove", domain="example.org", confirm_domain="example.org")
     assert removal.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
@@ -1777,7 +1777,7 @@ def test_the_domain_checks_and_the_key_generator_refuse_without_a_connection(
     ):
         answer = browser.post(path, **fields)
         assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
-        assert _toast_of(answer)["text"] == reason, path
+        assert _toast_of(answer)["text"] == f"{reason} Nothing was staged.", path
     assert not _staging(dkim_world).exists()
 
 
@@ -1890,7 +1890,7 @@ def test_the_server_refuses_alias_posts_when_the_dms_is_not_connected(
     ):
         answer = browser.post(path, **fields)
         assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-        assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == reason
+        assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == f"{reason} Nothing was staged."
     assert _keys(world) == []
 
 
