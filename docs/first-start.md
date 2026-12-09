@@ -17,7 +17,8 @@ No mail server file, domain, host name, TLS mode or version is needed for this. 
 come with the released manager and are fixed in the Compose file; you never enter them.
 
 - `dms-prepare` is a one-shot job that runs on every `up`. It creates the manager directories, hands them to the
-  manager user, links the managed files into the DMS config directory and, on a new installation only, generates the
+  manager user, links the managed files into the DMS config directory, makes the DMS log directory readable for the
+  manager (see [Mail log access](features/dashboard-metrics.md#mail-log-access)) and, on a new installation only, generates the
   session key and the backup key in `manager/secrets` (`session-key`, `backup-key`, mode `0400`), the quota master
   credential (see [Quota master account](#quota-master-account)) and the Rspamd controller credential (see
   [Rspamd access](features/dashboard-metrics.md#rspamd-access)). Existing keys and credentials are never overwritten
@@ -175,7 +176,7 @@ excluded from Git.
 | --- | --- |
 | `mailserver/config` | DMS configuration; the managed files appear in it as links |
 | `mailserver/certs` | TLS files; the manager writes the self-signed certificate here |
-| `mailserver/mail`, `state`, `logs` | Mailboxes, state, logs |
+| `mailserver/mail`, `state`, `logs` | Mailboxes, state, logs; `dms-prepare` grants the manager read access to `logs` |
 | `mailserver/managed` | Start value files, accounts and managed files, written by the manager and read-only for DMS |
 | `manager/data`, `manager/backups` | Manager database and backups |
 | `manager/secrets` | Session and backup key, quota master credential (`quota-master.json`), Rspamd controller credential (`rspamd-controller-password`) |

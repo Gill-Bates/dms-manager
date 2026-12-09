@@ -67,7 +67,7 @@ removes it. Both are recorded in the audit log; see [Blocked change sets](featur
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Gaps in mail traffic after a DMS restart | `mail.log` is readable by `root` only. | [Dashboard metrics](features/dashboard-metrics.md#mail-log-access) |
+| Gaps in mail traffic, or the *Logs* page shows that `mail.log` is not readable | `dms-prepare` could not grant read access to `mailserver/logs`, for example on NFS or CIFS without ACL support. Its log names the state. | [Dashboard metrics](features/dashboard-metrics.md#mail-log-access) |
 | Spam statistics unavailable | The Rspamd controller password file is missing. | [Dashboard metrics](features/dashboard-metrics.md#rspamd-access) |
 | Quota usage unavailable | The reason names the step that failed: `master account not provisioned`, `master account credential unreadable`, `imap unreachable`, `imap tls handshake or certificate verification failed` or `master login rejected`. | [First start](first-start.md#quota-master-account) |
 

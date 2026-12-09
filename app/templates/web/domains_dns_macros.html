@@ -31,8 +31,8 @@
   </div>
   <div class="ui-field">
     <label for="{{ prefix }}-record-value">TXT record value</label>
-    <div class="ui-input-group">
-      <input class="ui-input u-mono" id="{{ prefix }}-record-value" type="text" readonly value="{{ value|e }}">
+    <div class="ui-input-group ui-input-group-top">
+      <textarea class="ui-input ui-textarea-record u-mono" id="{{ prefix }}-record-value" rows="3" readonly spellcheck="false" data-fit-text>{{ value|e }}</textarea>
       {{ ui.button("Copy TXT record value", size="compact", icon="content_copy", icon_only=True, data_copy_text=prefix ~ "-record-value", hidden=True) }}
     </div>
   </div>

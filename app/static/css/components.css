@@ -319,6 +319,16 @@
 }
 
 
+/* A wrapped record (DMS-RESP-004): the full value stays readable, the copy button stays at the first line. */
+.ui-input-group-top {
+  align-items: flex-start;
+}
+
+.ui-textarea-record {
+  overflow-wrap: anywhere;
+  resize: none;
+}
+
 .ui-input-group > :not(:first-child) {
   border-inline-start-width: 0;
   border-start-start-radius: 0;

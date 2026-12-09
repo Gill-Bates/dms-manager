@@ -100,9 +100,27 @@ baseline, so there is no data before the first measurement. Log rotation is dete
 rotated file is counted when it is readable.
 
 The manager mounts the log directory read-only (`mailserver/logs`) and checks at runtime whether `mail.log` is readable
-for the manager user. DMS 17 can leave `mail.log` `root:root 0640` after a restart and after a rotation; while it is,
-the Mail traffic tile and the *Logs* page show that reason instead of data, never an empty list, and the chart has a
-gap for that time.
+for the manager user. DMS 17 creates `mail.log` as `root:root 0640`, so the manager user could not read it by default.
+No manual step is needed: on every `docker compose up`, the one-shot job `dms-prepare` grants the manager user read
+access to the log directory with POSIX ACLs. The directory gets a default entry, so files DMS creates later, including
+after a restart or a rotation, are readable too. Files already in the directory get the same read entry, and no DMS
+file is changed in owner or mode.
+
+The job logs one state for the log directory (`docker compose logs dms-prepare`) and always finishes successfully, so
+the stack starts in every state:
+
+| State | Meaning | What you see |
+| --- | --- | --- |
+| `acl` | Read access granted with ACLs. | Mail traffic and *Logs* show data. |
+| `setgid` | The filesystem has no ACL support. The directory was set to group `10001` with the setgid bit instead. | Only files created after the job ran are readable; a `mail.log` that already exists stays unreadable until DMS recreates it. |
+| `unsupported` | The change was refused, for example by the filesystem or because the directory is a symbolic link. | The reason below. |
+| `foreign-owner` | The directory belongs to another user, and the job cannot change it. | The reason below. |
+| `not-mounted` | The log directory does not exist in the job. | The reason below. |
+
+In every state without readable `mail.log`, the Mail traffic tile and the *Logs* page show the reason instead of data,
+never an empty list, and the chart has a gap for that time. The reason names the ACL requirement: the host filesystem
+of `mailserver/logs` must support ACLs, which excludes NFS and CIFS. The access applies to the whole log
+directory, see [Security](../security/overview.md#accepted-risks).
 
 ### Rspamd access
 
