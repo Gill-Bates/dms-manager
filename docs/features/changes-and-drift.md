@@ -130,8 +130,10 @@ Settings fall into three groups by how they take effect:
 
 For a start setting, the review names the part *Start settings* and expects an interruption of the mail services.
 After the apply has finished, recreate the mail server container with
-`docker compose up -d --force-recreate mailserver` in the `docker/` directory; `docker compose restart` does not apply
-start settings. The [Mail server settings](mail-server-settings.md) page shows each setting as *Recreate_Pending*,
+`docker compose up -d --force-recreate mailserver` in the `docker/` directory. A restart (`docker compose restart`)
+takes over only parts of a start setting and can leave the mail server inconsistent; only the recreate is supported.
+Until then the result of the apply reads *Saved, not effective* and shows this step; a written value file is never
+reported as *Verified*. The [Mail server settings](mail-server-settings.md) page shows each setting as *Recreate_Pending*,
 *Effective* or *Applied_Unverified* until you have done so.
 
 An apply of the container recreate class ends in *Saved, not effective yet*: the mail server keeps running with the old

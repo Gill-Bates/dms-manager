@@ -207,6 +207,7 @@ def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_ov
     assert operator.working_directory == "docker/"
     assert operator.command == "docker compose up -d --force-recreate mailserver"
     assert "docker compose restart" in operator.note
+    assert "only the recreate is supported" in operator.note
 
 
 START_KEYS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RECREATE]

@@ -157,7 +157,7 @@ A missing value file is never shown as the default value.
     ```
 
 !!! warning "`docker compose restart` is not enough"
-    DMS skips most of its setup when the same container starts again, so a restart does not apply a changed value file: in the integration check the mail server still showed the old value after a restart and the new one after a recreate. Only recreating the
+    DMS skips most of its setup when the same container starts again, so a restart takes over only parts of a changed value file and can leave the mail server inconsistent: in the integration check the mail server still showed the old value after a restart and the new one after a recreate. Only recreating the
     container makes it read the value files again.
 
 The manager has no Docker access and never recreates the mail server. It also does not claim that you did. Until the

@@ -53,7 +53,8 @@ OPERATOR_RECREATE_DIRECTORY = "docker/"
 OPERATOR_RECREATE_COMMAND = "docker compose up -d --force-recreate mailserver"
 OPERATOR_RECREATE_NOTE = (
     "Run it in the docker/ directory of the installation after the apply has finished. "
-    "A restart (docker compose restart) does not apply start settings."
+    "A restart (docker compose restart) does not apply start settings consistently: it takes over only parts "
+    "of them and can leave DMS inconsistent; only the recreate is supported."
 )
 NOTE_NO_ROLLBACK = "An apply is not a transactional apply and offers no guaranteed rollback."
 NOTE_SIMULATED = "Simulation: the apply changes only the simulated DMS adapter, no real DMS."

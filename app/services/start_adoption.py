@@ -232,6 +232,8 @@ def _evaluate_key(
         return view(Adoption.APPLIED_UNVERIFIED, NOTE_UNOBSERVABLE_VALUE, step=True)
     if contract.observation == OBSERVATION_UNREADABLE:
         return view(Adoption.APPLIED_UNVERIFIED, NOTE_UNREADABLE, step=True)
+    # An observation counts only if DMS produces it solely in _setup(), so a plain restart cannot fake it;
+    # a running daemon never counts.
     evidence = _current_evidence(observations, generation.written_at, now)
     if evidence is not None and _same_value(evidence.value, expected):
         return view(Adoption.EFFECTIVE, NOTE_EFFECTIVE, observed=evidence)

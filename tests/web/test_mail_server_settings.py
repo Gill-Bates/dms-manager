@@ -279,6 +279,15 @@ def test_services_and_mail_server_pages_share_adoption_labels(world: ApiWorld) -
     assert "Applied, not verified" in settings
 
 
+def test_an_applied_start_setting_keeps_the_result_box_with_the_recreate_step(world: ApiWorld) -> None:
+    apply_value(world, SIZE, 5242880)
+    text = Browser(world).get("/ui/changes").text
+    assert "Saved, not effective until the recreate" in text
+    assert "docker compose up -d --force-recreate mailserver" in text
+    assert "only the recreate is supported" in text
+    assert "Every change was applied and checked" not in text
+
+
 @pytest.mark.parametrize("key", ["dkim.signing.engine", "no.such.key", "mail.mailbox.quota.x@example.org", ""])
 def test_the_page_stages_only_start_settings(world: ApiWorld, key: str) -> None:
     answer = Browser(world).stage(key, "true")

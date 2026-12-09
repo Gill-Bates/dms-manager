@@ -114,12 +114,17 @@ RECREATE_NOTE = (
     "The DMS container has to be recreated, which DMS Manager cannot do itself. "
     "The change takes effect only after you recreate it."
 )
+START_RECREATE_NOTE = (
+    "A start setting is saved when this is applied, but the mail server uses it only after you recreate its "
+    "container. A restart is not enough."
+)
 CLASS_HINTS = {
     "service_reload": (
         "pending",
         "Reload",
         "A service is reloaded when this is applied; connections may drop briefly.",
     ),
+    "mail_server_recreate": ("pending", "Recreate", START_RECREATE_NOTE),
     "container_recreate": ("pending", "Restart", RECREATE_NOTE),
     "unsupported": ("unsupported", None, "The current adapter cannot apply this change."),
 }
@@ -412,6 +417,10 @@ def _applied_text(ctx: Ctx, outcome: ApplyOutcome) -> str:
     if is_verified_success(run):
         count = len(run.operations)
         return f"{count} change{'' if count == 1 else 's'} applied and verified."
+    if run.operator_steps:
+        return (
+            "The changes are saved, but a start setting is not effective until you recreate the mail server. See below."
+        )
     return "The changes were applied. The result of each change is shown below."
 
 
