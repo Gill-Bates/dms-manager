@@ -1355,7 +1355,7 @@ class ApplyEngine:
         )
 
     def _management_backup(self, actor: Actor, change_set_id: int, plan: ExecutionPlan) -> str | None:
-        """The Management_Backup before Execute of a Container_Recreate Apply (Requirement 46.8)."""
+        """The Management_Backup before Execute of an Apply that needs one (Requirement 46.8)."""
         if not plan.requires_management_backup:
             return None
         backup = self._options.management_backup

@@ -23,7 +23,6 @@ from typing import Any
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app.apply.deployment_export import DeploymentExportError
 from app.apply.model import ApplyConfirmation, ApplyError, ApplyOutcome, ExecutionPlan, Finding, ReviewPackage
 from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
 from app.services.drift import TRIGGER_VIEW, DriftError, DriftItem
@@ -33,7 +32,6 @@ from app.services.staging import (
     CONFLICT_OVERLAP,
     CONFLICT_STALE,
     STATUS_APPLYING,
-    STATUS_AWAITING_EXTERNAL,
     STATUS_CONFLICTED,
     STATUS_FAILED,
     STATUS_PARTIAL,
@@ -109,7 +107,6 @@ MAILDATA_NOTE = (
 )
 LEARNING_NOTE = "Training any mailbox affects the shared global learning database."
 LEARNING_KEY = "spam.learning.auto.enabled"
-RECREATE_ELSEWHERE = "The DMS container has to be recreated outside DMS Manager."
 RECREATE_NOTE = (
     "The DMS container has to be recreated, which DMS Manager cannot do itself. "
     "The change takes effect only after you recreate it."
@@ -125,7 +122,6 @@ CLASS_HINTS = {
         "A service is reloaded when this is applied; connections may drop briefly.",
     ),
     "mail_server_recreate": ("pending", "Recreate", START_RECREATE_NOTE),
-    "container_recreate": ("pending", "Restart", RECREATE_NOTE),
     "unsupported": ("unsupported", None, "The current adapter cannot apply this change."),
 }
 SUMMARY_LIMIT = 200
@@ -277,7 +273,7 @@ def _cart_context(ctx: Ctx) -> dict[str, Any]:
     connection = ctx.services.dms_connection()
     if not ctx.access.view:
         return {"blocks": [], "own_count": 0, "other_count": 0, "starting_point": None, "connection": connection}
-    everything = staging.list_change_sets(ctx.actor, (*OPEN_STATUSES, STATUS_AWAITING_EXTERNAL))
+    everything = staging.list_change_sets(ctx.actor, OPEN_STATUSES)
     editable = sorted((c for c in everything if c.status in OPEN_STATUSES and c.items), key=lambda c: c.id)
     own = [c for c in editable if c.creator == ctx.actor.name]
     descriptions = _descriptions(ctx, editable)
@@ -344,18 +340,10 @@ def _deviation_context(ctx: Ctx) -> dict[str, Any]:
 
 
 def _result_entry(ctx: Ctx, change_set: ChangeSetView) -> dict[str, Any]:
-    """One change set with its journal-based outcome; the export is shown only to those who may apply."""
+    """One change set with its journal-based outcome."""
     engine = ctx.services.engine
-    export, export_problem = None, False
-    if change_set.status == STATUS_AWAITING_EXTERNAL and ctx.access.apply:
-        try:
-            export = engine.export_of(change_set.id)
-        except DeploymentExportError:
-            export_problem = True
     return {
         "run": describe_run(change_set, engine.history_of(ctx.actor, change_set.id)),
-        "export": export,
-        "export_problem": export_problem,
         "can_check": ctx.access.apply and change_set.status in {STATUS_PARTIAL, STATUS_FAILED},
         "can_update": ctx.access.stage
         and change_set.creator == ctx.actor.name
@@ -380,7 +368,7 @@ def _results_context(ctx: Ctx) -> dict[str, Any]:
     if not ctx.access.view:
         return {"results": None, "connection": connection}
     staging = ctx.services.staging
-    running = staging.list_change_sets(ctx.actor, (STATUS_APPLYING, STATUS_AWAITING_EXTERNAL))
+    running = staging.list_change_sets(ctx.actor, (STATUS_APPLYING,))
     finished = staging.list_change_sets(ctx.actor, FINISHED_STATUSES, newest=FINISHED_WINDOW)
     shown = shown_results(finished)
     entries = [_result_entry(ctx, change_set) for change_set in (*running, *shown)]
@@ -412,10 +400,6 @@ def _apply_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
     """The one sentence after a confirmed apply; the results below carry the detail."""
     texts = {
         STATUS_SUCCEEDED: ("success", _applied_text(ctx, outcome) if outcome.status == STATUS_SUCCEEDED else ""),
-        STATUS_AWAITING_EXTERNAL: (
-            "warning",
-            ("The changes are saved and exported, but they are not effective yet. " + RECREATE_ELSEWHERE),
-        ),
         STATUS_PARTIAL: (
             "warning",
             "Some changes were applied and others were not. Nothing is repeated or undone automatically.",
@@ -428,21 +412,6 @@ def _apply_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
     }
     kind, text = texts.get(outcome.status, ("info", f"Apply finished with status {display_text(outcome.status)}."))
     return Notice(kind, "Apply", text)
-
-
-def _external_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
-    """The answer of the check against the export; an unfinished check names what is not effective yet."""
-    if outcome.status == STATUS_SUCCEEDED:
-        return Notice(
-            "success", "Verification", "The running configuration matches the export. The changes are effective."
-        )
-    if outcome.status != STATUS_AWAITING_EXTERNAL:
-        return _apply_notice(ctx, outcome)
-    return Notice(
-        "warning",
-        "Verification",
-        "The changes are not effective yet. Apply the export and recreate the mailserver using the instructions below.",
-    )
 
 
 def _body_checked(ctx: Ctx, notice: Notice) -> HTMLResponse:
@@ -606,9 +575,7 @@ def discard(change_set_id: int, ctx: Ctx) -> Response:
     """Remove every staged change of a change set; DMS stays unchanged."""
 
     def work() -> str:
-        change_set = ctx.services.staging.get_change_set(ctx.actor, change_set_id)
-        if change_set.status != STATUS_AWAITING_EXTERNAL:
-            _own_open_set(ctx, change_set_id)
+        _own_open_set(ctx, change_set_id)
         ctx.services.staging.discard_change_set(ctx.actor, change_set_id)
         return "The staged changes were removed."
 
@@ -670,13 +637,13 @@ def recheck(change_set_id: int, ctx: Ctx) -> HTMLResponse:
 
 @router.post("/changes/{change_set_id}/split")
 def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    """Move the Container_Recreate changes into a second step of the same administrator (Requirement 49.9)."""
+    """Move the Mail_Server_Recreate changes into a second step of the same administrator (Requirement 49.9)."""
 
     def work() -> str:
         staging, actor = ctx.services.staging, ctx.actor
         with staging.atomic_changes():
             change_set = _own_open_set(ctx, change_set_id)
-            moved = [item for item in change_set.items if item.apply_class == "container_recreate"]
+            moved = [item for item in change_set.items if item.apply_class == "mail_server_recreate"]
             if not moved or len(moved) == len(change_set.items):
                 message = "These changes contain only one apply class; there is nothing to split."
                 raise ValueError(message)
@@ -693,7 +660,7 @@ def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
                 staging.discard_change(actor, change_set_id, item.id)
         return (
             "Your changes are now applied in two steps: first the other changes, then the one that recreates "
-            "the DMS container."
+            "the mail server container."
         )
 
     notice = _run(work, "Two steps")
@@ -701,22 +668,6 @@ def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
 
 
 # Verification of a finished apply; neither route executes an operation again
-
-
-@router.post("/changes/{change_set_id}/verify-external", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
-def verify_external(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
-    result: dict[str, ApplyOutcome] = {}
-
-    def work() -> str:
-        result["outcome"] = ctx.services.engine.verify_external_apply(
-            change_set_id, actor=ctx.actor, reported_applied=confirmed_flag(values, "reported_applied")
-        )
-        return ""
-
-    notice = _run(work, "Verification")
-    if "outcome" in result:
-        notice = _external_notice(ctx, result["outcome"])
-    return _body(ctx, notice)
 
 
 @router.post("/changes/{change_set_id}/reverify", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])

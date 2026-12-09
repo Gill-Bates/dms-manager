@@ -6,8 +6,7 @@
   "succeeded": "Changes applied",
   "partial": "Changes partly applied",
   "failed": "Changes not applied",
-  "conflicted": "Changes not applied",
-  "awaiting_external_apply": "Saved, not effective yet"
+  "conflicted": "Changes not applied"
 } %}
 {% macro technical_details(history, result) %}
       <dl class="key-value">
@@ -47,11 +46,6 @@
     <p>None of the changes could be confirmed on the mail server. The apply is not repeated automatically.</p>
     {% elif status == "conflicted" %}
     <p>The saved configuration changed after these changes were reviewed, so DMS Manager did not confirm them.</p>
-    {% elif status == "awaiting_external_apply" %}
-    <div class="ui-notification ui-notification-warning" role="status">
-      <strong class="ui-notification-title">Not effective yet</strong>
-      <span class="ui-notification-text">These changes are saved and exported, but the mail server still runs with the old settings. The DMS container has to be recreated outside DMS Manager, which cannot do that for you. The checking below only confirms the result; it never applies anything.</span>
-    </div>
     {% endif %}
 
     {% call ui.grid(["Change", "Result"], "Result of the changes by " ~ change_set.creator ~ " (" ~ change_set.id ~ ")", empty=not run.operations, empty_message="No changes are recorded for this run.") %}
@@ -76,27 +70,6 @@
     {% if entry.can_update %}
     <div class="button-row">{{ ui.button("Update to the latest state", kind="primary", hx_post="/ui/changes/" ~ change_set.id ~ "/rebase", hx_target="#view-body", hx_swap="outerHTML", disabled=change_set.blocked or none, aria_describedby=("changes-connection-notice" if change_set.blocked else none)) }}</div>
     {% endif %}
-    {% endif %}
-
-    {% if status == "awaiting_external_apply" and access.apply %}
-    <h3>Apply the export</h3>
-    {% if entry.export %}
-    {% set export = entry.export %}
-    <p>Reference <span class="u-mono">{{ export.reference }}</span>, Compose service <span class="u-mono">{{ export.compose_service }}</span>. Apply the export outside DMS Manager and recreate the container with it.</p>
-    <ol>{% for line in export.instructions %}<li>{{ line }}</li>{% endfor %}</ol>
-    {% call ui.grid(["Variable", "Value", "Source"], "Export variables", empty=not export.variables) %}
-      {% for variable in export.variables %}<tr><th scope="row" class="u-mono">{{ variable.name }}</th><td class="u-mono">{{ variable.value }}</td><td>{{ variable.source }}</td></tr>{% endfor %}
-    {% endcall %}
-    <details class="ui-disclosure"><summary>Environment file</summary><pre class="log-lines">{{ export.env_text }}</pre></details>
-    <details class="ui-disclosure"><summary>Compose override</summary><pre class="log-lines">{{ export.compose_text }}</pre></details>
-    {% elif entry.export_problem %}
-    <p>The export for these changes cannot be shown. Review the changes again or ask an administrator.</p>
-    {% endif %}
-    {% call ui.hx_form("/ui/changes/" ~ change_set.id ~ "/verify-external", "Check the running configuration", "verify-external-" ~ change_set.id) %}
-      <p>After the container was recreated with the export, compare the running configuration with it. A match makes the changes effective. Without the confirmation below, a mismatch keeps the changes waiting.</p>
-      {{ ui.checkbox("I have applied the export.", "reported_applied", id_prefix="verify-" ~ change_set.id) }}
-      <div class="button-row">{{ ui.button("Check running configuration", kind="primary", type="submit", disabled=blocked or none, aria_describedby=("changes-connection-notice" if blocked else none)) }}</div>
-    {% endcall %}
     {% endif %}
 
     {% if run.history.journal_id or change_set.result %}

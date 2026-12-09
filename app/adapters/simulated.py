@@ -42,7 +42,6 @@ from app.adapters.base import (
 )
 from app.adapters.binding import bind
 from app.adapters.contract import (
-    OPERATION_EXPORT_DEPLOYMENT,
     Acknowledged,
     AddressParams,
     CapabilityState,
@@ -51,8 +50,6 @@ from app.adapters.contract import (
     DeleteAliasParams,
     DetectChangeParams,
     DomainParams,
-    ExportBundle,
-    ExportDeploymentParams,
     LogLines,
     LogSourceState,
     LogTail,
@@ -109,7 +106,6 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
-    ApplyClass,
     SettingsRegistry,
     default_registry,
 )
@@ -139,7 +135,6 @@ _DEFAULT_AVAILABLE = (
     Capability.LOG_ACCESS,
     Capability.CONFIG_STATE_READ,
     Capability.CONFIG_CHANGE_DETECTION,
-    Capability.DEPLOYMENT_EXPORT,
     Capability.DEPLOYMENT_STATE_READ,
     Capability.MAIL_QUEUE_READ,
     Capability.START_SETTINGS,
@@ -186,7 +181,6 @@ class SimulatedState:
     aliases: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     logs: dict[str, list[str]] = field(default_factory=dict)
     counters: dict[str, int] = field(default_factory=lambda: {"scanned": 0, "spam": 0, "inbound": 0, "outbound": 0})
-    exports: int = 0
     # Simulated queue counts (total, deferred, active, hold); None simulates an unreadable queue.
     queue: tuple[int, int, int, int] | None = (0, 0, 0, 0)
     # Age of the simulated queue measurement; the browser suite uses it to show an outdated reading.
@@ -214,7 +208,6 @@ class SimulatedState:
                 "service_checked_at": self.service_checked_at,
                 "logs": self.logs,
                 "counters": self.counters,
-                "exports": self.exports,
                 "queue": self.queue,
                 "queue_age_seconds": self.queue_age_seconds,
             }
@@ -512,7 +505,6 @@ class SimulatedDmsAdapter:
             "set-alias": bind(SetAliasParams, self._set_alias),
             "delete-alias": bind(DeleteAliasParams, self._delete_alias),
             "set-quota-target": bind(SetQuotaParams, self._set_quota),
-            OPERATION_EXPORT_DEPLOYMENT: bind(ExportDeploymentParams, self._export_deployment),
             "write-start-settings": bind(WriteStartSettingsParams, self.start.write),
             "restore-start-settings": bind(RestoreStartSettingsParams, self.start.restore),
             "read-start-settings": bind(StartKeysParams, lambda p: self.start.read(p.keys)),
@@ -700,43 +692,8 @@ class SimulatedDmsAdapter:
             self._mailbox(params.address)["quota_bytes"] = params.limit_bytes or None
         return Acknowledged(applied=True)
 
-    def _export_deployment(self, params: ExportDeploymentParams) -> ExportBundle:
-        with self._lock:
-            planned: dict[str, str] = {}
-            effective = self._declared_values()
-            for key, value in params.settings.items():
-                definition = self._known_recreate_setting(key)
-                try:
-                    representation = self.to_dms(key, definition.validate_value(value))
-                except NotTranslatableError as error:
-                    raise FunctionalError("setting_not_managed", str(error)) from error
-                planned[representation.name] = representation.value
-                effective[key] = value
-            if self._registry.check_dependencies(effective):
-                raise FunctionalError("dependency_violated")
-            self.state.env.update(planned)
-            self.state.exports += 1
-            return ExportBundle(reference=f"simulated-export-{self.state.exports}")
-
     def _mailbox(self, address: str) -> dict[str, Any]:
         entry = self.state.mailboxes.get(address)
         if entry is None:
             raise FunctionalError("mailbox_not_found")
         return entry
-
-    def _known_recreate_setting(self, key: str) -> Any:
-        try:
-            definition, _ = self._registry.lookup(key)
-        except KeyError as error:
-            raise FunctionalError("setting_not_managed", "setting is not in the Settings_Registry") from error
-        if definition.apply_class is not ApplyClass.CONTAINER_RECREATE:
-            raise FunctionalError("setting_not_managed", "setting does not need a container recreate")
-        return definition
-
-    def _declared_values(self) -> dict[str, Any]:
-        values: dict[str, Any] = {}
-        for service, variable in SERVICE_ENV.items():
-            text = self.state.env.get(variable)
-            if text in {"0", "1"}:
-                values[f"services.{service}.enabled"] = text == "1"
-        return values

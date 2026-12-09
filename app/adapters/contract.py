@@ -46,7 +46,6 @@ from app.settings.registry import ApplyClass, SettingsRegistry, UnknownSettingEr
 
 SCHEMA_VERSION = 1
 MIN_DMS_VERSION = "17"
-OPERATION_EXPORT_DEPLOYMENT = "export-deployment"
 OPERATION_WRITE_START_SETTINGS = "write-start-settings"
 OPERATION_READ_START_SETTINGS = "read-start-settings"
 
@@ -192,10 +191,6 @@ class QueueEntriesParams(Params):
 class TrainParams(Params):
     address: Address
     verdict: str = Field(pattern=r"^(spam|ham)$")
-
-
-class ExportDeploymentParams(Params):
-    settings: dict[str, bool | int | str | list[str]] = Field(min_length=1, max_length=200, description="Logical_Keys")
 
 
 class ResetMarker(Params):
@@ -433,10 +428,6 @@ class Acknowledged(BaseModel):
     """Result of a changing operation without payload."""
 
     applied: bool
-
-
-class ExportBundle(BaseModel):
-    reference: str = Field(description="Reference to the generated and validated export")
 
 
 class OperationDefinition(BaseModel):
@@ -681,17 +672,6 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         parameters=SetQuotaParams,
         capabilities=[Capability.QUOTA_TARGET],
         functional_errors=["mailbox_not_found"],
-        idempotent=True,
-    ),
-    _change(
-        name=OPERATION_EXPORT_DEPLOYMENT,
-        semantics="Generate and validate a deployment export for settings that need a container recreate.",
-        parameters=ExportDeploymentParams,
-        result=ExportBundle,
-        capabilities=[Capability.DEPLOYMENT_EXPORT],
-        functional_errors=["setting_not_managed", "dependency_violated"],
-        security=[*_WRITE_SECURITY, "changes only settings listed in the Settings_Registry"],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
         idempotent=True,
     ),
     _change(

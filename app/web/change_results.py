@@ -24,7 +24,6 @@ from app.apply.model import (
 )
 from app.services.staging import (
     STATUS_APPLYING,
-    STATUS_AWAITING_EXTERNAL,
     STATUS_CONFLICTED,
     STATUS_DISCARDED,
     STATUS_FAILED,
@@ -104,8 +103,6 @@ def _operation_state(steps: Sequence[StepOutcome], *, running: bool) -> str:
 def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
     """Map the journaled steps of the last run onto the business changes of the set."""
     running = change_set.status == STATUS_APPLYING
-    # The preflight keeps container-recreate changes in a set of their own, so nothing in it is effective yet.
-    waiting = change_set.status == STATUS_AWAITING_EXTERNAL
     steps = {step.index: step for step in history.steps}
     plan_steps = history.plan.steps if history.plan is not None else []
     operations = []
@@ -113,7 +110,7 @@ def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
         keys = {item.logical_key for item in operation.items}
         touching = [steps[step.index] for step in plan_steps if keys & set(step.logical_keys) and step.index in steps]
         written = [step for step in touching if step.operation == OPERATION_WRITE_START_SETTINGS]
-        status = "awaiting_external_apply" if waiting else _operation_state(touching, running=running)
+        status = _operation_state(touching, running=running)
         # A written and read-back value file is not an effective start setting before the recreate.
         if written and status == "verified":
             status = "recreate_pending"
@@ -125,7 +122,7 @@ def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
         steps_done=sum(step.status in APPLIED_STEPS for step in history.steps),
         steps_total=len(history.steps),
         all_verified=bool(operations) and all(item.status == "verified" for item in operations),
-        operator_steps=() if history.plan is None or waiting else tuple(history.plan.operator_steps),
+        operator_steps=() if history.plan is None else tuple(history.plan.operator_steps),
     )
 
 

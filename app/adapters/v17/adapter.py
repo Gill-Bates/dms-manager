@@ -177,13 +177,11 @@ _UNIMPLEMENTED_CAPABILITIES = frozenset(
         Capability.SPAM_TRAINING,
         Capability.MAIL_QUEUE_WRITE,
         Capability.RSPAMD,
-        Capability.DEPLOYMENT_EXPORT,
         Capability.DEPLOYMENT_STATE_READ,
     }
 )
 _UNSUPPORTED_REASONS = {
     Capability.LOG_ACCESS: LOG_ACCESS_REASON,
-    Capability.DEPLOYMENT_EXPORT: DEPLOYMENT_REASON,
     Capability.DEPLOYMENT_STATE_READ: DEPLOYMENT_REASON,
 }
 

@@ -94,7 +94,6 @@ in your changes and are applied one after the other, each with its own confirmat
 | `runtime_change` | Takes effect at once, for example domains, mailboxes, aliases and the metrics retention. |
 | `service_reload` | A service reloads its configuration. |
 | `mail_server_recreate` | A start setting: you recreate the mail server container yourself, see [Settings that need a restart](#settings-that-need-a-restart). |
-| `container_recreate` | The DMS container is recreated outside DMS Manager with an export of the change. No setting of the current list uses this class. |
 | `operational_action` | A single action such as a DNS or TLS check. |
 | `unsupported` | No proven way to write the setting. |
 

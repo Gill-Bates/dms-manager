@@ -8,7 +8,7 @@
 Pure: it adds up facts that their owners observed. A fact nobody observed is None and counts as unknown,
 and the container healthcheck is deliberately no input, so reachability alone never means production ready.
 READY follows only from the freshly measured check facts. The activation state can block READY ("failed",
-"awaiting_external_apply") but never grants it: "restored" and every other state add no reason and imply no success.
+"awaiting_recreate") but never grants it: "restored" and every other state add no reason and imply no success.
 """
 
 from __future__ import annotations
@@ -128,7 +128,7 @@ _LABELS = {
 
 
 _ACTIVATION_FAILED = "failed"
-_ACTIVATION_AWAITING_APPLY = "awaiting_external_apply"
+_ACTIVATION_AWAITING_APPLY = "awaiting_recreate"
 
 
 def production_reasons(readiness: Readiness | None) -> tuple[Reason, ...]:

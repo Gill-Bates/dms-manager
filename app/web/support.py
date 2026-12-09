@@ -53,7 +53,6 @@ from app.services.staging import (
     PERMISSION_APPLY,
     PERMISSION_STAGE,
     PERMISSION_VIEW,
-    STATUS_AWAITING_EXTERNAL,
     STATUS_IN_REVIEW,
     STATUS_STAGED,
     ChangeItemView,
@@ -238,7 +237,7 @@ def pending_count(ctx: WebContext) -> int | None:
     """The number of open changes of every administrator, as the topbar counter shows it (None without view rights)."""
     if not ctx.access.view:
         return None
-    open_sets = ctx.services.staging.list_change_sets(ctx.actor, (*OPEN_STATUSES, STATUS_AWAITING_EXTERNAL))
+    open_sets = ctx.services.staging.list_change_sets(ctx.actor, OPEN_STATUSES)
     return sum(len(group_changes(change_set.items)) for change_set in open_sets)
 
 

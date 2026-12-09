@@ -7,7 +7,7 @@
 """Wizard activation on the existing apply path (design 9, decisions D3, D6).
 
 The wizard writes no settings of its own and has no second apply engine. Initial provisioning (no desired-state
-snapshot yet) writes the DMS start files through the start writer and then waits as AwaitingExternalApply; a
+snapshot yet) writes the DMS start files through the start writer and then waits for the recreate; a
 start-parameter change on an installation with a snapshot is staged as a Change_Set and runs through the
 Apply_Engine. A written file is never a success: only observed running values mark the activation verified,
 and nothing here starts a container.
@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from app.settings.registry import SettingScalar
 
 SETTING_KEY = "onboarding.activation"
-OPERATION = "container_recreate"
+OPERATION = "mail_server_recreate"
 # Audit actor of the activation monitor; it is no user, so it can never log in or hold a permission.
 MONITOR_ACTOR = "system:activation-monitor"
 # Invalidation hint on the event stream; browsers then read the stored progress again.
@@ -72,7 +72,7 @@ RETRYABLE_REFUSAL = "actual_incomplete"
 
 class ActivationState(StrEnum):
     NOT_ACTIVATED = "not_activated"
-    AWAITING_EXTERNAL_APPLY = "awaiting_external_apply"
+    AWAITING_RECREATE = "awaiting_recreate"
     VERIFIED = "verified"
     FAILED = "failed"
     RESTORED = "restored"
@@ -269,7 +269,7 @@ class ActivationService:
         self._login = self._onboarding.postmaster_login(principal)
         self._store(
             {
-                "state": ActivationState.AWAITING_EXTERNAL_APPLY.value,
+                "state": ActivationState.AWAITING_RECREATE.value,
                 "expected": dict(variables),
                 "artifact_sha256": _sha(text),
                 "previous_text": None,
@@ -289,7 +289,7 @@ class ActivationService:
                 "authorized_by": _authorization(principal),
             }
         )
-        self._record(principal, action, ActivationState.AWAITING_EXTERNAL_APPLY.value)
+        self._record(principal, action, ActivationState.AWAITING_RECREATE.value)
         return self._status(self._load())
 
     def status(self, principal: Principal) -> ActivationStatus:
@@ -345,7 +345,7 @@ class ActivationService:
         self._gate(principal, action, apply=True)
         record = self._load()
         if record is not None and record.get("state") in (
-            ActivationState.AWAITING_EXTERNAL_APPLY.value,
+            ActivationState.AWAITING_RECREATE.value,
             ActivationState.VERIFIED.value,
         ):
             return self.progress(principal)
@@ -474,7 +474,7 @@ class ActivationService:
             now = self._options.verification_time().isoformat()
             fresh = {
                 **record,
-                "state": ActivationState.AWAITING_EXTERNAL_APPLY.value,
+                "state": ActivationState.AWAITING_RECREATE.value,
                 "mismatches": [],
                 "unknown": [],
                 "checks": [],
@@ -487,7 +487,7 @@ class ActivationService:
             if was_failed:
                 fresh |= {"window_started_at": now, "retries": int(record.get("retries", 0)) + 1}
             self._store(fresh)
-            self._record(principal, action, ActivationState.AWAITING_EXTERNAL_APPLY.value)
+            self._record(principal, action, ActivationState.AWAITING_RECREATE.value)
         return self.progress(principal)
 
     def verify(self, principal: Principal) -> ActivationStatus:
@@ -519,7 +519,7 @@ class ActivationService:
         """Whether the next paced measurement may run; a failed activation stays as it is until a manual retry."""
         if not self._measurable(record) or record is None:
             return False
-        if record.get("state") != ActivationState.AWAITING_EXTERNAL_APPLY.value:
+        if record.get("state") != ActivationState.AWAITING_RECREATE.value:
             return False
         probe = record.get("probe") or {}
         if probe.get("final"):
@@ -608,7 +608,7 @@ class ActivationService:
         elif not waiting and (self._expired(record) or (was_verified and mismatches)):
             state = ActivationState.FAILED
         else:
-            state = ActivationState.AWAITING_EXTERNAL_APPLY
+            state = ActivationState.AWAITING_RECREATE
         stored = {
             **record,
             "state": state.value,

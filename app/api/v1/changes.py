@@ -23,7 +23,6 @@ from app.api.v1.deps import ActorDep, MailServerDep, ServicesDep, mark_simulated
 from app.api.v1.models import (
     ConfirmationBody,
     EditChange,
-    ExternalApplyBody,
     SettingStatusView,
     StageChange,
     StagePassword,
@@ -215,16 +214,3 @@ def _operator_steps(services: ServicesDep, actor: ActorDep, status: str, change_
         return []
     plan = services.engine.history_of(actor, change_set_id).plan
     return [] if plan is None else list(plan.operator_steps)
-
-
-@router.post(
-    "/change-sets/{change_set_id}/external-apply/verify",
-    dependencies=[Depends(mark_simulated), Depends(rate_limit(RATE_LIMIT_HEAVY))],
-    summary="Verify an exported change against the running state",
-)
-def verify_external(
-    change_set_id: int, body: ExternalApplyBody, services: ServicesDep, actor: ActorDep
-) -> public.PublicApplyOutcome:
-    """A match completes the Change_Set; a mismatch changes its status only when the export was reported as applied."""
-    outcome = services.engine.verify_external_apply(change_set_id, actor=actor, reported_applied=body.reported_applied)
-    return public.outcome(outcome, [])

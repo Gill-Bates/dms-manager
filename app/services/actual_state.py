@@ -173,7 +173,7 @@ class ActualStateReader:
             return SOURCE_WRITTEN
         if definition.readable_actual:
             return SOURCE_STATE
-        return SOURCE_RUNNING if definition.apply_class is ApplyClass.CONTAINER_RECREATE else None
+        return None
 
     def _read_state(self, keys: list[str], values: dict[str, Observed]) -> bool:
         if not keys:
