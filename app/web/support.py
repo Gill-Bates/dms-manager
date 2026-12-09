@@ -44,6 +44,7 @@ from app.services.ports import Actor, PermissionDeniedError
 from app.services.read_state import ReadState
 from app.services.readiness import DmsConnection
 from app.services.staging import (
+    DMS_NOT_CONNECTED,
     PERMISSION_APPLY,
     PERMISSION_STAGE,
     PERMISSION_VIEW,
@@ -446,9 +447,9 @@ def attempt(
         return Notice("error", "Not authorized", _REASON_NO_PERMISSION)
     except (StagingError, DiagnosticsError, BackupError, AuthError) as error:
         code = getattr(error, "code", None)
-        return Notice(
-            "error", "Rejected", error_text(error), code in _FIELD_ERROR_CODES, _FIELD_OF_CODE.get(code, field)
-        )
+        # The Readiness reason is the specific answer; the generic code text would hide it.
+        text = error.message if code == DMS_NOT_CONNECTED and isinstance(error, StagingError) else error_text(error)
+        return Notice("error", "Rejected", text, code in _FIELD_ERROR_CODES, _FIELD_OF_CODE.get(code, field))
     except NotSupportedError as error:
         return _refusal_notice(error, connection)
     except DmsUnavailableError as error:

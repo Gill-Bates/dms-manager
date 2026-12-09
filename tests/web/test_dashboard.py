@@ -25,6 +25,7 @@ from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
 from app.schemas.capabilities import Capability
 from app.services.dashboard_overview import CheckTimes, TrafficSummary, build_overview
 from app.services.dms_views import DmsUnavailableError
+from app.services.onboarding_activation import ActivationState
 from app.services.readiness import ReadinessFacts, assess, connection
 from app.services.service_widget import ServiceWidget, WidgetProblem
 from app.services.tiles import HERO_IDS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILES, Placement, TileKind, default_layout
@@ -827,3 +828,16 @@ def test_a_failed_read_with_a_confirmed_version_is_the_unknown_of_the_dashboard_
         assert answer.status_code == HTTPStatus.SERVICE_UNAVAILABLE
         assert "The tile values could not be read" in answer.text
         assert "permission" not in answer.text
+
+
+def test_the_overview_names_why_no_starting_point_was_saved(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        world.services,
+        "activation",
+        SimpleNamespace(
+            status=lambda _principal: SimpleNamespace(state=ActivationState.NOT_ACTIVATED),
+            starting_point_refusal=lambda _principal: "foreign_configuration",
+        ),
+    )
+    overview = _overview_html(Browser(world).get("/ui/dashboard").text)
+    assert "No starting point saved: The mail server already holds mailboxes or aliases" in overview

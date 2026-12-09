@@ -24,6 +24,7 @@ from app.services.ports import PermissionDeniedError
 from app.services.provisioning_status import prepared_status
 from app.services.readiness import Readiness, ReadinessFacts, assess
 from app.web.support import read_view
+from app.web.text import STARTING_POINT_DEFAULT, STARTING_POINT_REASONS
 
 if TYPE_CHECKING:
     from app.web.support import WebContext
@@ -140,3 +141,15 @@ def _staged_dkim(ctx: WebContext, domain: str, selector: str | None) -> str | No
 
 def readiness_view(ctx: WebContext) -> Readiness | None:
     return assess(collect_facts(ctx)) if ctx.access.view else None
+
+
+def starting_point_reason(ctx: WebContext) -> str:
+    """Why the starting point is missing: the stored refusal of the setup, else the default text."""
+    service = ctx.services.activation
+    if service is None:
+        return STARTING_POINT_DEFAULT
+    try:
+        refusal = service.starting_point_refusal(ctx.principal)
+    except PermissionDeniedError, ActivationError:
+        return STARTING_POINT_DEFAULT
+    return STARTING_POINT_REASONS.get(refusal or "", STARTING_POINT_DEFAULT)

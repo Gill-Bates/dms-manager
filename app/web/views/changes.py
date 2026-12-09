@@ -27,7 +27,6 @@ from app.apply.deployment_export import DeploymentExportError
 from app.apply.model import ApplyConfirmation, ApplyError, ApplyOutcome, ExecutionPlan, Finding, ReviewPackage
 from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
 from app.services.drift import TRIGGER_VIEW, DriftError, DriftItem
-from app.services.onboarding_activation import ActivationError
 from app.services.ports import PermissionDeniedError
 from app.services.staging import (
     CONFLICT_DEPENDENCY,
@@ -55,6 +54,7 @@ from app.web.change_results import (
 )
 from app.web.change_text import Operation, edit_url, format_value, group_changes, subject_title
 from app.web.forms import confirmation as confirmed_flag
+from app.web.readiness import starting_point_reason
 from app.web.support import (
     CHANGES_URL,
     OPEN_STATUSES,
@@ -128,15 +128,6 @@ CLASS_HINTS = {
     "container_recreate": ("pending", "Restart", RECREATE_NOTE),
     "unsupported": ("unsupported", None, "The current adapter cannot apply this change."),
 }
-STARTING_POINT_REASONS = {
-    "foreign_configuration": "The mail server already holds mailboxes or aliases that the setup did not create.",
-    "volume_changed": "Managed files on the mail server volume were changed outside DMS Manager.",
-    "apply_running": "Another apply was running when the setup finished.",
-    "actual_incomplete": "Part of the mail server state could not be read when the setup finished.",
-    "volume_unreadable": "The managed files on the mail server volume could not be read.",
-    "permission_denied": "The setup was not allowed to save the starting point.",
-}
-STARTING_POINT_DEFAULT = "No starting point has been saved for this mail server yet."
 SUMMARY_LIMIT = 200
 
 
@@ -251,14 +242,7 @@ def _starting_point(ctx: Ctx) -> dict[str, Any] | None:
     drift = ctx.services.drift
     if drift.is_initialized():
         return None
-    reason = STARTING_POINT_DEFAULT
-    activation = ctx.services.activation
-    if activation is not None:
-        try:
-            refusal = activation.starting_point_refusal(ctx.principal)
-        except PermissionDeniedError, ActivationError:
-            refusal = None
-        reason = STARTING_POINT_REASONS.get(refusal or "", reason)
+    reason = starting_point_reason(ctx)
     info: dict[str, Any] = {"reason": reason, "preview": None, "problem": None, "can_save": False, "reading": False}
     if not ctx.access.decide:
         return info

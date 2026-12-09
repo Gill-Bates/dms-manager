@@ -146,6 +146,17 @@ ERROR_TEXT = {
 }
 
 
+STARTING_POINT_REASONS = {
+    "foreign_configuration": "The mail server already holds mailboxes or aliases that the setup did not create.",
+    "volume_changed": "Managed files on the mail server volume were changed outside DMS Manager.",
+    "apply_running": "Another apply was running when the setup finished.",
+    "actual_incomplete": "Part of the mail server state could not be read when the setup finished.",
+    "volume_unreadable": "The managed files on the mail server volume could not be read.",
+    "permission_denied": "The setup was not allowed to save the starting point.",
+}
+STARTING_POINT_DEFAULT = "No starting point has been saved for this mail server yet."
+
+
 def display_text(value: object) -> object:
     if not isinstance(value, str):
         return value

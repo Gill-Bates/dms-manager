@@ -45,7 +45,6 @@ from app.services.theme_preference import ThemeChoice
 from app.services.update_check import REASON_NO_MANAGER_RELEASE, HttpStatusError, Subject, UpdateCheckService
 from app.web import views as web_views
 from app.web.locale_format import local_number, local_time
-from app.web.text import ERROR_TEXT
 from tests.api.support import FORM, LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
 
 CREDENTIAL = "Passw0rd-long-enough-1"
@@ -1015,7 +1014,7 @@ def test_antispam_posts_are_refused_when_the_dms_is_not_connected(
         answer = browser.post(url, **fields)
         toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
         assert toast["kind"] == "error", url
-        assert toast["text"] == ERROR_TEXT["dms_not_connected"], url
+        assert toast["text"] == world.services.dms_connection().reason, url
     assert _staged_keys(world) == []
 
 

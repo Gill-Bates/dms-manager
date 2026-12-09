@@ -1,6 +1,7 @@
 # .github/workflows/docker-build.yml
 # Tag release gate: validates the tag, runs ci.yml on the tagged commit and builds the Management_Container
-# image natively per architecture (no QEMU); nothing is pushed yet. Branch and PR checks belong to ci.yml.
+# image natively per architecture (no QEMU), pushes the verified images and the multi-arch manifest to ghcr.io
+# and then publishes the GitHub Release. Branch and PR checks belong to ci.yml.
 name: docker-build
 run-name: docker-build-${{ github.run_number }}
 on:
@@ -79,6 +80,9 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     env:
       IMAGE_TAG: dms-manager:${{ needs.preflight.outputs.version }}-${{ matrix.arch }}
     steps:
@@ -153,6 +157,18 @@ jobs:
           echo "ERROR: /health did not answer within 60 seconds"
           docker logs "$name"
           exit 1
+      - name: Push the verified image to ghcr.io
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          target="ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}-${ARCH}"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE_TAG" "$target"
+          docker push "$target"
+          echo "Pushed ${target}." >> "$GITHUB_STEP_SUMMARY"
       - name: Record job duration and image identity
         if: ${{ !cancelled() }}
         env:
@@ -198,10 +214,30 @@ jobs:
           set -euo pipefail
           echo "Architecture builds: ${IMAGE_RESULT}" >> "$GITHUB_STEP_SUMMARY"
           [[ "$IMAGE_RESULT" == "success" ]]
+  publish:
+    name: Publish multi-arch image
+    needs: [preflight, build]
+    if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Create the multi-arch manifest from the pushed images
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "${repo}:${VERSION}" "${repo}:${VERSION}-amd64" "${repo}:${VERSION}-arm64"
+          docker buildx imagetools inspect "${repo}:${VERSION}" >> "$GITHUB_STEP_SUMMARY"
   # The manager's update check reads the latest GitHub Release; without one it reports Unknown.
   release:
     name: Publish GitHub Release
-    needs: [preflight, build]
+    needs: [preflight, publish]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -28,7 +28,7 @@ from app.auth.roles import Role
 from app.db.sqlite.repositories import ChangeSetRepository
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations, DnsReport
-from app.services.dms_views import DmsUnavailableError
+from app.services.dms_views import DmsUnavailableError, NotSupportedError
 from app.services.dns_status import DnsStatusCache
 from app.services.mail_objects import InventoryUnavailableError
 from app.services.read_state import REASON_REFRESH_EXHAUSTED
@@ -1902,3 +1902,24 @@ def test_the_aliases_page_is_unchanged_with_a_connected_dms(world: ApiWorld) -> 
     assert 'href="/ui/aliases/new"' in page
     assert "connection-notice" not in page
     assert "Stage removal" in page
+
+
+@pytest.mark.parametrize(
+    ("error", "label"),
+    [
+        (NotSupportedError(None, "no integration path"), "Not supported"),
+        (DmsUnavailableError("unavailable", "down"), "Unavailable"),
+    ],
+)
+def test_domain_list_badges_a_dkim_key_that_is_not_supported_or_unavailable(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, label: str
+) -> None:
+    world = _many_domains(1)
+
+    def refuse(_actor, _domain):
+        raise error
+
+    monkeypatch.setattr(world.services.views, "dkim_status", refuse)
+    page = Browser(world).get("/ui/domains").text
+    assert "data-dkim-problem" in page
+    assert label in page[page.index("data-dkim-problem") :]

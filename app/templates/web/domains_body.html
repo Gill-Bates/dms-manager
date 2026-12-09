@@ -21,7 +21,7 @@
     <tr>
       <th scope="row">{{ row.name|e }}{% if row.removal_staged %} {{ ui.status_badge("staged") }}{% endif %}{% if row.not_in_dms %} <span class="text-muted">Not yet effective in DMS</span> {{ ui.status_badge("pending") }}{% endif %}</th>
       <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ check_cell(row, "dns") }}{% endif %}</td>
-      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ check_cell(row, "dkim_dns") }}{% if row.selector %} <span class="u-mono text-muted">{{ row.selector|e }}</span>{% endif %}{% if row.dkim_not_queried %} <span class="text-muted" title="The DKIM key of this domain was not read; the list reads a limited number of domains." data-dkim-not-read>Key not read</span>{% endif %}{% endif %}</td>
+      <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ check_cell(row, "dkim_dns") }}{% if row.selector %} <span class="u-mono text-muted">{{ row.selector|e }}</span>{% endif %}{% if row.dkim_not_queried %} <span class="text-muted" title="The DKIM key of this domain was not read; the list reads a limited number of domains." data-dkim-not-read>Key not read</span>{% elif row.dkim_problem %} <span data-dkim-problem>{{ ui.status_badge(row.dkim_problem) }}</span>{% endif %}{% endif %}</td>
       <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ check_cell(row, "spf_dns") }}{% if row.spf_detail %}<br><span class="u-mono text-muted">{{ row.spf_detail|e }}</span>{% endif %}{% endif %}</td>
       <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ ui.status_badge(row.tls) }}{% endif %}</td>
       <td>

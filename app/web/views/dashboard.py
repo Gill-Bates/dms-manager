@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
 from app.services.dashboard import TileView, settle_tile
-from app.services.dashboard_overview import CheckTimes, Overview, TrafficSummary, build_overview
+from app.services.dashboard_overview import CheckTimes, Overview, TrafficSummary, build_overview, with_starting_point
 from app.services.read_state import REFRESH_LIMIT
 from app.services.readiness import DmsConnection
 from app.services.tiles import HERO_WIDGETS, LAYOUT_VERSION, OPTIONAL_TILE_IDS, TILE_IDS
@@ -75,13 +75,16 @@ def _overview(ctx: Ctx, tiles: dict[str, TileView], problem: Problem | None) -> 
         return None
     checked_at = datetime.now(UTC).isoformat()
     inbound, outbound, coverage = ctx.services.dashboard.traffic_totals()
-    return build_overview(
+    overview = build_overview(
         tiles,
         web_readiness.readiness_view(ctx),
         simulated=ctx.simulated,
         times=CheckTimes(checked_at, ctx.services.dashboard.last_successful_check()),
         traffic=TrafficSummary(inbound, outbound, coverage),
     )
+    if ctx.services.drift.is_initialized():
+        return overview
+    return with_starting_point(overview, web_readiness.starting_point_reason(ctx))
 
 
 def _context(ctx: Ctx, entries: list[arrangement.Entry], *, is_default: bool) -> dict[str, Any]:

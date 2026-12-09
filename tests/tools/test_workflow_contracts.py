@@ -167,6 +167,23 @@ def test_image_build_caches_and_artifacts_are_separated_by_architecture() -> Non
     assert "job_seconds" in _steps_text("docker-build.yml", "image")
 
 
+def _docker_step(job: str, name: str) -> dict[str, object]:
+    return next(step for step in _docker_jobs()[job]["steps"] if step.get("name") == name)
+
+
+def test_release_waits_for_the_registry_push_of_every_architecture() -> None:
+    jobs = _docker_jobs()
+    assert jobs["publish"]["needs"] == ["preflight", "build"]
+    assert jobs["release"]["needs"] == ["preflight", "publish"]
+    assert {"image", "build", "publish"} <= _needs_closure(jobs, "release")
+    push = _docker_step("image", "Push the verified image to ghcr.io")["run"]
+    assert 'docker push "$target"' in push and "${VERSION}-${ARCH}" in push
+    publish = _docker_step("publish", "Create the multi-arch manifest from the pushed images")["run"]
+    assert "imagetools create" in publish
+    assert "${VERSION}-amd64" in publish and "${VERSION}-arm64" in publish
+    assert _workflow("docker-build.yml")["concurrency"] == {"group": "docker-release", "cancel-in-progress": False}
+
+
 def test_image_build_gate_keeps_the_check_name_and_needs_every_architecture() -> None:
     build = _docker_jobs()["build"]
     assert build["name"] == "Build image (amd64 and arm64)"
@@ -423,6 +440,9 @@ def test_workflows_never_run_fork_code_with_the_base_repository_trust() -> None:
         for job, data in workflow["jobs"].items():
             if (name, job) == ("docker-build.yml", "release"):
                 assert data["permissions"] == {"contents": "write"}, (name, job)
+                continue
+            if (name, job) in {("docker-build.yml", "image"), ("docker-build.yml", "publish")}:
+                assert data["permissions"] == {"contents": "read", "packages": "write"}, (name, job)
                 continue
             assert set(data.get("permissions", {})) <= {"pages", "id-token"}, (name, job)
             if "permissions" in data:

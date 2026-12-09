@@ -18,7 +18,7 @@ RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 WORK_DIR="/tmp/single-image-spike/${RUN_ID}"
 IMAGE_TAG=""
 KEEP_IMAGE=false
-GROUPS_TO_RUN="START"
+GROUPS_TO_RUN="START,LIFECYCLE"
 PROJECTS=()
 CHECKS_FILE=""
 STARTED_AT=""
@@ -27,7 +27,7 @@ function usage() {
 Builds the spike image and runs the gate groups against it. Evidence goes to ${EVIDENCE_DIR}/.
 usage: tools/run-limited.sh ${GATE_AREA}/run.sh [options]
 options:
-    --group <START>   Gate group to run (default START; later groups are reported as not executed)
+    --group <list>    Comma-separated gate groups: START, LIFECYCLE (default both; later groups are reported as not executed)
     --keep-image      Keep the built image after the run
     -h|--help         Show this help message
 environment:
@@ -117,6 +117,7 @@ function build_image() {
     digest=$(jq -r .digest "${context}/app/adapters/dms_release.json")
     dms_image="$(jq -r .image "${context}/app/adapters/dms_release.json")@${digest}"
     DMS_DIGEST="${digest}"
+    DMS_IMAGE_REF="${dms_image}"
     area_hash=$(spike_area_hash)
     SPIKE_HASH="${area_hash}"
     IMAGE_TAG="single-image-spike:${area_hash:0:12}-${RUN_ID,,}"
@@ -345,13 +346,14 @@ function unit_tests() {
 function record_not_executed() {
     local reason="$1" group id
     declare -A groups=(
-        [LIFECYCLE]="wizard-and-dms-start abort-before-wizard abort-after-wizard abort-after-partial-start retry-after-abort restart-with-setup-marker mailbox-via-gui"
+        [LIFECYCLE]="wizard-and-dms-start fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui"
         [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery"
         [SECURITY]="root-consumed-file-inventory negative-checks hostile-valid-inputs"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"
     )
     for group in LIFECYCLE CLAMAV SECURITY VARIANT_R; do
         for id in ${groups[${group}]}; do
+            grep -q "\"id\":\"${group}.${id}\"" "${CHECKS_FILE}" && continue
             record "${group}.${id}" not_executed "${reason}"
         done
     done
@@ -361,6 +363,7 @@ function write_evidence() {
     finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     out="${EVIDENCE_DIR}/evidence-${RUN_ID}.json"
     jq -n --slurpfile checks "${CHECKS_FILE}" --slurpfile privileges "${WORK_DIR}/privileges.json" \
+        --slurpfile fingerprints "${WORK_DIR}/fingerprints.json" --slurpfile failures "${WORK_DIR}/failure.json" \
         --arg image "${IMAGE_ID}" --arg dms "${DMS_DIGEST}" --arg commit "${MANAGER_REVISION}" \
         --arg started "${STARTED_AT}" --arg finished "${finished_at}" --arg hash "${SPIKE_HASH}" --arg outside "${OUTSIDE_CHANGES}" \
         --argjson units "${UNIT_JSON}" --argjson bytes "${IMAGE_BYTES}" --argjson seconds "${BUILD_SECONDS}" '
@@ -370,11 +373,332 @@ function write_evidence() {
          started_at: $started, finished_at: $finished, variant: null,
          image: {size_bytes: $bytes, build_seconds: $seconds},
          checks: $checks, privileges: ($privileges[0] // {}),
-         fingerprints: {}, failure_state: {}, mail_integrity: [], effects: [], patch_inventory: [],
+         fingerprints: $fingerprints[0], failure_state: $failures[0], mail_integrity: [], effects: [], patch_inventory: [],
          unit_tests: $units, evidence_classes: {unit_tests: "unit", checks: "real DMS 17.0.0 image"}}' >"${out}"
     log "evidence written to ${out}"
     jq -r '.checks | group_by(.status) | map("\(.[0].status): \(length)") | join(", ")' "${out}" >&2
     ! jq -e '.checks | map(select(.status == "failed")) | length > 0' "${out}" >/dev/null
+}
+# --- group LIFECYCLE ---------------------------------------------------------------------------------------
+LIFECYCLE_DOMAIN="gate-check.org"
+LIFECYCLE_HOSTNAME="mail.gate-check.org"
+LONG_ATTEMPTS=300
+S_PROJECT="" S_DATA="" S_CONTAINER="" S_CRED="" S_ADMIN_PW="" S_PM_PW=""
+S_PORT="" S_SMTP="" S_SUBMISSION="" S_IMAP=""
+function random_password() { printf 'Sp%s9!x' "$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)"; }
+function driver() { python3 -B "${SCRIPT_DIR}/lifecycle_driver.py" "$@"; }
+function probe_tool() { (cd "${REPO_ROOT}" && uv run --no-sync python -B "${SPIKE_AREA}/probe/probe.py" "$@"); }
+function poll_n() {
+    local attempts="$1" attempt
+    shift
+    for ((attempt = 0; attempt < attempts; attempt++)); do
+        "$@" && return 0
+        sleep 1
+    done
+    return 1
+}
+function add_json_entry() {
+    local file="$1" key="$2" value_file="$3"
+    jq -c --arg k "${key}" --slurpfile v "${value_file}" '. + {($k): $v[0]}' "${file}" >"${file}.new" && mv "${file}.new" "${file}"
+}
+function refresh_scenario() {
+    S_CONTAINER=$(container_of "${S_PROJECT}" "${S_DATA}")
+    S_PORT=$(host_port "${S_PROJECT}" "${S_DATA}" 8000)
+    S_SMTP=$(host_port "${S_PROJECT}" "${S_DATA}" 25)
+    S_SUBMISSION=$(host_port "${S_PROJECT}" "${S_DATA}" 587)
+    S_IMAP=$(host_port "${S_PROJECT}" "${S_DATA}" 993)
+}
+function open_scenario() {
+    S_PROJECT="sis-${RUN_ID,,}-$1"
+    S_PROJECT="${S_PROJECT//[^a-z0-9-]/-}"
+    S_DATA="${WORK_DIR}/${S_PROJECT}"
+    S_CRED="${WORK_DIR}/${S_PROJECT}-credentials.json"
+    make_data_dir "${S_DATA}"
+    start_project "${S_PROJECT}" "${S_DATA}" || return 1
+    refresh_scenario
+    poll manager_healthy "${S_PORT}" || return 1
+    poll test -s "${S_DATA}/data/.bootstrap-admin-credentials" && cp "${S_DATA}/data/.bootstrap-admin-credentials" "${S_CRED}"
+}
+function close_scenario() { compose "${S_PROJECT}" "${S_DATA}" down --timeout 30 >/dev/null 2>&1; }
+function run_wizard() {
+    S_ADMIN_PW=$(random_password)
+    S_PM_PW=$(random_password)
+    WIZARD_OUT=$(driver wizard --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" \
+        --hostname "${LIFECYCLE_HOSTNAME}" --domain "${LIFECYCLE_DOMAIN}" --postmaster-password "${S_PM_PW}" 2>&1)
+}
+function services_up() { probe_tool services --smtp "$1" --submission "$2" --imap "$3" >/dev/null 2>&1; }
+function dms_settled() {
+    local status
+    status=$(docker exec "$1" supervisorctl status 2>/dev/null) || return 1
+    [[ "$(awk '$1 == "mailserver" {print $2}' <<<"${status}")" == RUNNING ]] && ! grep -qE ' (STARTING|BACKOFF) ' <<<"${status}"
+}
+function scenario_dms_up() {
+    poll_n "${LONG_ATTEMPTS}" dms_settled "${S_CONTAINER}" && poll_n "${LONG_ATTEMPTS}" services_up "${S_SMTP}" "${S_SUBMISSION}" "${S_IMAP}"
+}
+function capture_outputs() {
+    local container="$1" dir="$2" kind="$3" commands name
+    local -a args
+    mkdir -p "${dir}"
+    commands=$(probe_tool commands "${kind}")
+    while IFS= read -r name; do
+        mapfile -t args < <(jq -r --arg n "${name}" '.[$n][]' <<<"${commands}")
+        docker exec "${container}" "${args[@]}" >"${dir}/${name}.out" 2>/dev/null
+        echo $? >"${dir}/${name}.rc"
+    done < <(jq -r 'keys[]' <<<"${commands}")
+}
+# Fingerprint of a running container into ${WORK_DIR}/fp-<label>.json; the label is also the key in the evidence.
+function take_fingerprint() {
+    local container="$1" label="$2"
+    capture_outputs "${container}" "${WORK_DIR}/out-${label}" fingerprint
+    probe_tool fingerprint "${WORK_DIR}/out-${label}" >"${WORK_DIR}/fp-${label}.json" && add_json_entry "${WORK_DIR}/fingerprints.json" "${label}" "${WORK_DIR}/fp-${label}.json"
+}
+# Reference_Container: the unpatched DMS image with the volumes of the scenario (same wizard values, no manager).
+function reference_fingerprint() {
+    local label="$1" source="$2" ref name pointer port_smtp port_sub port_imap
+    local -a env_args=()
+    ref="${WORK_DIR}/ref-${label}"
+    name="sis-${RUN_ID,,}-ref-${label}"
+    name="${name//[^a-z0-9-]/-}"
+    mkdir -p "${ref}"/{state,mail,logs}
+    cp -a "${source}/config" "${ref}/config" && cp -a "${source}/managed" "${ref}/managed" && cp -a "${source}/certs" "${ref}/certs" || return 1
+    while IFS= read -r pointer; do env_args+=(-e "${pointer}"); done < <(grep -oE '[A-Z_]+__FILE: /tmp/[^ ]+' "${COMPOSE_FILE}" | sed 's/: /=/')
+    docker run -d --name "${name}" --label "org.dms-spike.run=${RUN_ID}" "${env_args[@]}" \
+        -p 127.0.0.1::25 -p 127.0.0.1::587 -p 127.0.0.1::993 \
+        -v "${ref}/config:/tmp/docker-mailserver" -v "${ref}/managed:/tmp/docker-mailserver/managed:ro" \
+        -v "${ref}/certs:/etc/dms-certs:ro" -v "${ref}/state:/var/mail-state" -v "${ref}/mail:/var/mail" -v "${ref}/logs:/var/log/mail" \
+        "${DMS_IMAGE_REF}" >/dev/null || return 1
+    port_smtp=$(docker port "${name}" 25/tcp | head -n1 | cut -d: -f2)
+    port_sub=$(docker port "${name}" 587/tcp | head -n1 | cut -d: -f2)
+    port_imap=$(docker port "${name}" 993/tcp | head -n1 | cut -d: -f2)
+    if poll_n "${LONG_ATTEMPTS}" dms_settled "${name}" && poll_n "${LONG_ATTEMPTS}" services_up "${port_smtp}" "${port_sub}" "${port_imap}"; then
+        take_fingerprint "${name}" "ref-${label}"
+        docker rm -f "${name}" >/dev/null 2>&1
+        return 0
+    fi
+    docker logs "${name}" 2>&1 | tail -n 20 >&2
+    docker rm -f "${name}" >/dev/null 2>&1
+    return 1
+}
+function fingerprint_diff() {
+    local reference="$1" spike="$2"
+    FP_DIFF=$(probe_tool diff "${WORK_DIR}/fp-${reference}.json" "${WORK_DIR}/fp-${spike}.json")
+}
+function mailserver_state() { program_state "$1" mailserver; }
+function failure_written() {
+    docker exec "$1" cat /run/dms-spike/dms-failure.json 2>/dev/null | jq -e '.phase == "stopped"' >/dev/null 2>&1
+}
+function running_dms_programs() {
+    docker exec "$1" supervisorctl status | awk '$2 == "RUNNING" || $2 == "STARTING" {print $1}' | grep -Ev '^(spike-init|dms-executor|dms-manager)$' || true
+}
+# Requirements 3.6 and 3.7 after an abort: isolation, no partial service, failure state, display in the manager.
+function abort_checks() {
+    local id="$1" started_before="$2" expect_text="$3" container="${S_CONTAINER}" failure message others started restarts show problems=""
+    poll failure_written "${container}" || { record "LIFECYCLE.${id}" failed "no DMS_Failure_State with phase stopped appeared"; return 1; }
+    poll bash -c "[[ \$(docker exec '${container}' supervisorctl status mailserver | awk '{print \$2}') =~ ^(EXITED|FATAL|STOPPED)\$ ]]" || problems+="mailserver did not end; "
+    failure=$(docker exec "${container}" cat /run/dms-spike/dms-failure.json)
+    printf '%s\n' "${failure}" >"${WORK_DIR}/failure-${id}.json"
+    add_json_entry "${WORK_DIR}/failure.json" "${id}" "${WORK_DIR}/failure-${id}.json"
+    message=$(jq -r .message <<<"${failure}")
+    others=$(running_dms_programs "${container}")
+    [[ -z "${others}" ]] || problems+="programs still running: ${others//$'\n'/,}; "
+    started=$(docker inspect -f '{{.State.StartedAt}}' "${container}")
+    restarts=$(docker inspect -f '{{.RestartCount}}' "${container}")
+    [[ "${started}" == "${started_before}" && "${restarts}" == 0 && "$(docker inspect -f '{{.State.Running}}' "${container}")" == true ]] \
+        || problems+="the container was restarted or stopped; "
+    [[ "$(program_state "${container}" dms-executor)" == RUNNING && "$(program_state "${container}" dms-manager)" == RUNNING ]] \
+        || problems+="executor or manager not running; "
+    manager_healthy "${S_PORT}" || problems+="manager not reachable; "
+    [[ "${message}" == *"${expect_text}"* ]] || problems+="message lacks '${expect_text}'; "
+    if show=$(driver show --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}"); then
+        :
+    else
+        problems+="manager shows no failure (${show}); "
+    fi
+    if [[ -z "${problems}" ]]; then
+        record "LIFECYCLE.${id}" passed "message: ${message}; no DMS program running; executor and manager running; container not restarted; shown: ${show}"
+    else
+        record "LIFECYCLE.${id}" failed "${problems}message: ${message}"
+    fi
+}
+function root_exec() { docker exec -u 0 "$@"; }
+function executor_call() {
+    as_manager "$1" python3 -c "
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect('/run/dms-spike/executor.sock')
+s.sendall(json.dumps({'operation': sys.argv[1], 'params': {}}).encode() + b'\n')
+s.shutdown(socket.SHUT_WR)
+data = b''
+while chunk := s.recv(65536):
+    data += chunk
+print(data.decode())" "$2"
+}
+function wizard_with_dms() {
+    local id="$1"
+    open_scenario "$2" || { record "LIFECYCLE.${id}" failed "stack did not start"; return 1; }
+    run_wizard || { record "LIFECYCLE.${id}" failed "wizard: ${WIZARD_OUT}"; return 1; }
+    scenario_dms_up || { record "LIFECYCLE.${id}" failed "DMS did not come up after the wizard (${WIZARD_OUT})"; return 1; }
+}
+function lifecycle_main() {
+    local id=wizard-and-dms-start started_before started_after marker mailserver
+    open_scenario main || { record "LIFECYCLE.${id}" failed "stack did not start"; return; }
+    started_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
+    run_wizard || { record "LIFECYCLE.${id}" failed "wizard: ${WIZARD_OUT}"; return; }
+    scenario_dms_up || { record "LIFECYCLE.${id}" failed "DMS did not come up after the wizard (${WIZARD_OUT})"; return; }
+    started_after=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
+    marker=$(test -f "${S_DATA}/data/spike-setup-complete" && echo present || echo missing)
+    mailserver=$(mailserver_state "${S_CONTAINER}")
+    if [[ "${marker}" == present && "${mailserver}" == RUNNING && "${started_before}" == "${started_after}" ]]; then
+        record "LIFECYCLE.${id}" passed "wizard through the web GUI; Setup_Marker ${marker}; mailserver ${mailserver}; SMTP 25/587 and IMAP 993 answer; one compose up, container not recreated or restarted"
+    else
+        record "LIFECYCLE.${id}" failed "marker ${marker}; mailserver ${mailserver}; started ${started_before} / ${started_after}"
+    fi
+    if take_fingerprint "${S_CONTAINER}" main-wizard && reference_fingerprint main "${S_DATA}"; then
+        if fingerprint_diff ref-main main-wizard; then
+            record LIFECYCLE.fingerprint-equals-reference passed "Effective_Config_Fingerprint equals the reference container with the same wizard values"
+        else
+            record LIFECYCLE.fingerprint-equals-reference failed "diff: $(jq -c . <<<"${FP_DIFF}")"
+        fi
+    else
+        record LIFECYCLE.fingerprint-equals-reference failed "fingerprint or reference container not available"
+    fi
+    lifecycle_mailbox
+    lifecycle_restart
+    close_scenario
+}
+# Task 10.4: mailbox through the real Change_Set flow; IMAP login and delivery without a restart.
+function lifecycle_mailbox() {
+    local id=mailbox-via-gui address="alice@${LIFECYCLE_DOMAIN}" box_pw before after pid_before pid_after container_before changed result mail
+    box_pw=$(random_password)
+    pid_before=$(docker exec "${S_CONTAINER}" supervisorctl pid mailserver)
+    container_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
+    before=$(cd "${S_DATA}/managed" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+    result=$(driver mailbox --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" --address "${address}" --mailbox-password "${box_pw}" 2>&1) \
+        || { record "LIFECYCLE.${id}" failed "GUI flow: ${result}"; return; }
+    after=$(cd "${S_DATA}/managed" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+    changed=$(diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | awk '/^[<>]/ {print $4}' | sort -u | tr '\n' ' ')
+    mail=$(driver mail --imap "${S_IMAP}" --submission "${S_SUBMISSION}" --address "${address}" --mailbox-password "${box_pw}" 2>&1) \
+        || { record "LIFECYCLE.${id}" failed "IMAP login or delivery: ${mail}; GUI: ${result}"; return; }
+    pid_after=$(docker exec "${S_CONTAINER}" supervisorctl pid mailserver)
+    if [[ "${pid_before}" == "${pid_after}" && "$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")" == "${container_before}" ]]; then
+        record "LIFECYCLE.${id}" passed "created through ${result}; IMAP login and delivery ${mail}; no restart (mailserver pid ${pid_after}); managed files changed: ${changed}"
+    else
+        record "LIFECYCLE.${id}" failed "the mail server or the container restarted (pid ${pid_before} to ${pid_after})"
+    fi
+}
+# Task 10.3: docker restart with Setup_Marker; DMS starts without intervention, fingerprint unchanged.
+function lifecycle_restart() {
+    local id=restart-with-setup-marker marker
+    take_fingerprint "${S_CONTAINER}" main-before-restart || { record "LIFECYCLE.${id}" failed "no fingerprint before the restart"; return; }
+    docker restart "${S_CONTAINER}" >/dev/null 2>&1 || { record "LIFECYCLE.${id}" failed "docker restart failed"; return; }
+    refresh_scenario
+    poll manager_healthy "${S_PORT}" || { record "LIFECYCLE.${id}" failed "manager not reachable after the restart"; return; }
+    if ! scenario_dms_up; then
+        record "LIFECYCLE.${id}" failed "DMS did not start after the restart; mailserver $(mailserver_state "${S_CONTAINER}")"
+        return
+    fi
+    marker=$(test -f "${S_DATA}/data/spike-setup-complete" && echo present || echo missing)
+    take_fingerprint "${S_CONTAINER}" main-after-restart
+    if [[ "${marker}" == present ]] && fingerprint_diff main-before-restart main-after-restart; then
+        record "LIFECYCLE.${id}" passed "after docker restart: bootstrap, executor, manager and mailserver running without an operator step; Setup_Marker ${marker}; fingerprint unchanged"
+    else
+        record "LIFECYCLE.${id}" failed "marker ${marker}; diff: $(jq -c . <<<"${FP_DIFF:-{\}}")"
+    fi
+}
+# Throwaway: DMS aborts before the wizard (no Setup_Marker); a later restart must not start DMS.
+function lifecycle_abort_before() {
+    local id=abort-before-wizard started_before
+    open_scenario abortbefore || { record "LIFECYCLE.${id}" failed "stack did not start"; return; }
+    S_ADMIN_PW=$(random_password)
+    # The one-time credential is consumed here so that later calls sign in with the chosen password.
+    driver signin --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" >/dev/null 2>&1 \
+        || { record "LIFECYCLE.${id}" failed "sign-in with the one-time credential failed"; close_scenario; return; }
+    started_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
+    root_exec "${S_CONTAINER}" bash -c "printf hourly >/srv/dms-managed/start/LOGROTATE_INTERVAL; printf '${LIFECYCLE_HOSTNAME}' >/srv/dms-managed/start/OVERRIDE_HOSTNAME;
+        f=/srv/dms-managed/postfix-accounts.cf; [[ -e \$f ]] || : >\$f;
+        printf 'spike@${LIFECYCLE_DOMAIN}|%s\\n' \"\$(doveadm pw -s SHA512-CRYPT -p spike-pass-1)\" | dd of=\$f oflag=append conv=notrunc,nocreat status=none" \
+        || { record "LIFECYCLE.${id}" failed "could not write the invalid value"; return; }
+    root_exec "${S_CONTAINER}" supervisorctl start mailserver >/dev/null 2>&1
+    abort_checks "${id}" "${started_before}" ""
+    root_exec "${S_CONTAINER}" rm -f /srv/dms-managed/start/LOGROTATE_INTERVAL /srv/dms-managed/start/OVERRIDE_HOSTNAME
+    docker restart "${S_CONTAINER}" >/dev/null 2>&1
+    refresh_scenario
+    poll manager_healthy "${S_PORT}" && poll bootstrap_finished "${S_CONTAINER}"
+    local marker state
+    marker=$(test -f "${S_DATA}/data/spike-setup-complete" && echo present || echo missing)
+    state=$(mailserver_state "${S_CONTAINER}")
+    if [[ "${marker}" == missing && "${state}" == STOPPED && -z "$(running_dms_programs "${S_CONTAINER}")" ]]; then
+        record LIFECYCLE.restart-without-marker passed "restart without Setup_Marker: manager reachable, mailserver ${state}, no DMS program running"
+    else
+        record LIFECYCLE.restart-without-marker failed "marker ${marker}; mailserver ${state}; running: $(running_dms_programs "${S_CONTAINER}" | tr '\n' ',')"
+    fi
+    close_scenario
+}
+# Throwaway: wizard done, then an invalid value and a restart; the Setup_Marker must survive the abort.
+function lifecycle_abort_after() {
+    local id=abort-after-wizard started_before
+    wizard_with_dms "${id}" abortafter || { close_scenario; return; }
+    root_exec "${S_CONTAINER}" bash -c 'printf hourly >/srv/dms-managed/start/LOGROTATE_INTERVAL; rm -f /CONTAINER_START' \
+        || { record "LIFECYCLE.${id}" failed "could not prepare the abort"; return; }
+    docker restart "${S_CONTAINER}" >/dev/null 2>&1
+    started_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
+    refresh_scenario
+    poll manager_healthy "${S_PORT}"
+    abort_checks "${id}" "${started_before}" "LOGROTATE_INTERVAL"
+    if [[ -f "${S_DATA}/data/spike-setup-complete" ]]; then
+        record LIFECYCLE.abort-keeps-setup-marker passed "the Setup_Marker exists after the DMS abort"
+    else
+        record LIFECYCLE.abort-keeps-setup-marker failed "the Setup_Marker is gone after the DMS abort"
+    fi
+    close_scenario
+}
+# Throwaway: abort while daemons already run (invalid Dovecot override), then a corrected retry.
+function lifecycle_abort_partial() {
+    local id=abort-after-partial-start started_before since started count
+    wizard_with_dms "${id}" partial || { close_scenario; return; }
+    printf 'spike_invalid_setting = 1\n' >"${S_DATA}/config/dovecot.cf"
+    root_exec "${S_CONTAINER}" rm -f /CONTAINER_START
+    since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    docker restart "${S_CONTAINER}" >/dev/null 2>&1
+    started_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
+    refresh_scenario
+    poll manager_healthy "${S_PORT}"
+    abort_checks "${id}" "${started_before}" ""
+    started=$(docker logs --since "${since}" "${S_CONTAINER}" 2>&1 | grep -oE "success: [a-z_0-9-]+ entered RUNNING" | awk '{print $2}' | grep -Ev '^(spike-init|dms-executor|dms-manager|mailserver)$' | sort -u)
+    count=$(grep -c . <<<"${started}")
+    if (( count > 0 )); then
+        record LIFECYCLE.partial-start-had-running-daemons passed "${count} DMS programs ran before the abort and were stopped: ${started//$'\n'/,}"
+    else
+        record LIFECYCLE.partial-start-had-running-daemons failed "no DMS program entered RUNNING before the abort; step 3 of the patch is not shown on running services"
+    fi
+    lifecycle_retry
+    close_scenario
+}
+function lifecycle_retry() {
+    local id=retry-after-abort answer
+    rm -f "${S_DATA}/config/dovecot.cf"
+    answer=$(executor_call "${S_CONTAINER}" start-dms 2>&1)
+    if ! jq -e '.ok == true' <<<"${answer}" >/dev/null 2>&1; then
+        record "LIFECYCLE.${id}" failed "start-dms was refused: ${answer}"
+        return
+    fi
+    if ! scenario_dms_up; then
+        record "LIFECYCLE.${id}" failed "DMS did not start on the corrected retry; mailserver $(mailserver_state "${S_CONTAINER}")"
+        return
+    fi
+    take_fingerprint "${S_CONTAINER}" partial-retry
+    if reference_fingerprint partial "${S_DATA}" && fingerprint_diff ref-partial partial-retry; then
+        record "LIFECYCLE.${id}" passed "corrected retry: DMS running, fingerprint equals a fresh reference container, no duplicate entries"
+    else
+        record "LIFECYCLE.${id}" failed "retry fingerprint differs from a fresh reference (duplicates are counted): $(jq -c . <<<"${FP_DIFF:-{\}}")"
+    fi
+}
+function group_lifecycle() {
+    local scenario
+    for scenario in lifecycle_main lifecycle_abort_before lifecycle_abort_after lifecycle_abort_partial; do
+        "${scenario}"
+        [[ -n "${S_PROJECT}" ]] && close_scenario
+    done
 }
 function main() {
     while (( $# > 0 )); do
@@ -386,7 +710,7 @@ function main() {
         esac
         shift
     done
-    [[ "${GROUPS_TO_RUN}" == START ]] || die "only the group START exists in this slice"
+    [[ "${GROUPS_TO_RUN}" =~ ^(START|LIFECYCLE)(,(START|LIFECYCLE))*$ ]] || die "unknown group list '${GROUPS_TO_RUN}' (START, LIFECYCLE)"
     exit_on_missing_tools "${DEPENDENCIES[@]}"
     preflight
     mkdir -p "${WORK_DIR}" "${EVIDENCE_DIR}"
@@ -396,9 +720,14 @@ function main() {
     trap cleanup EXIT
     STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     build_image
+    echo '{}' >"${WORK_DIR}/fingerprints.json"
+    echo '{}' >"${WORK_DIR}/failure.json"
     FRESH_DATA=""
-    group_start_fresh
-    [[ -n "${FRESH_DATA}" ]] && group_start_unsafe_key "${FRESH_DATA}"
+    if [[ ",${GROUPS_TO_RUN}," == *,START,* ]]; then
+        group_start_fresh
+        [[ -n "${FRESH_DATA}" ]] && group_start_unsafe_key "${FRESH_DATA}"
+    fi
+    [[ ",${GROUPS_TO_RUN}," == *,LIFECYCLE,* ]] && group_lifecycle
     unit_tests
     record_not_executed "group not run in this invocation"
     write_evidence

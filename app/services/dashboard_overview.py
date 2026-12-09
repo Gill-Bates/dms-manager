@@ -12,7 +12,7 @@ data source (guidance only). An unobserved fact is never shown as healthy, zero 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
@@ -638,3 +638,12 @@ def build_overview(
         ),
         gaps=_gaps(tiles, traffic, state=state),
     )
+
+
+def with_starting_point(overview: Overview, reason: str) -> Overview:
+    """Name why no starting point exists as a fact of the open-issues card; it is not counted as an issue."""
+    fact = f"No starting point saved: {reason}"
+    cards = tuple(
+        replace(card, facts=(*card.facts, fact)) if card.id == "open-issues" else card for card in overview.cards
+    )
+    return replace(overview, cards=cards)

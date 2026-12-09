@@ -135,12 +135,15 @@ def test_the_rendered_page_holds_no_dms_representation(world: ApiWorld) -> None:
     assert "file:start" not in page
 
 
-def _gui_contract(world: ApiWorld) -> tuple[str, list[tuple[str, object, ChangeItemKind]]]:
-    """The settings page and the staged change items after one staging of the size limit."""
+GUI_PAGES = (PAGE, "/ui/changes", "/ui/system/services")
+
+
+def _gui_contract(world: ApiWorld) -> tuple[list[str], list[tuple[str, object, ChangeItemKind]]]:
+    """The pages that can show a start setting and the staged change items after one staging of the size limit."""
     browser = Browser(world)
     assert browser.stage(SIZE, "4096").status_code == HTTPStatus.OK
-    page = re.sub(r'(name="csrf[^"]*"[^>]*value=")[^"]*', r"\1", browser.get(PAGE).text)
-    return page, items(world)
+    pages = [re.sub(r'(name="csrf[^"]*"[^>]*value=")[^"]*', r"\1", browser.get(path).text) for path in GUI_PAGES]
+    return pages, items(world)
 
 
 def test_a_different_dms_variable_name_for_the_same_logical_key_leaves_the_gui_unchanged(
@@ -153,7 +156,8 @@ def test_a_different_dms_variable_name_for_the_same_logical_key_leaves_the_gui_u
     monkeypatch.setitem(start_set.MANAGED_START_VARIABLES, renamed.name, renamed)
     monkeypatch.setitem(START_VARIABLE_BY_KEY, SIZE, renamed)
     after = _gui_contract(build_world(users={"viewer": Role.READ_ONLY}))
-    assert renamed.name not in after[0]
+    assert f'data-setting-key="{SIZE}"' in after[0][0]
+    assert not [path for path, page in zip(GUI_PAGES, after[0], strict=True) if renamed.name in page]
     assert after == before
 
 
