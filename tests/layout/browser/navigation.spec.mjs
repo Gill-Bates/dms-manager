@@ -81,8 +81,8 @@ function serviceRow(page, name) {
 	return page.locator("main tr", { has: page.locator("th", { hasText: name }) });
 }
 
-async function setServiceCheck(request, checked) {
-	const answer = await request.post(`${CONTROL_URL}/external/services?checked=${checked}`);
+async function setServiceCheck(request, checked, { announce = false } = {}) {
+	const answer = await request.post(`${CONTROL_URL}/external/services?checked=${checked}${announce ? "&announce=on" : ""}`);
 	expect(answer.ok()).toBe(true);
 }
 /** Opens the Details disclosure of one service row and returns the row; the closed disclosure is not in the accessibility tree. */
@@ -94,8 +94,11 @@ async function openServiceDetails(page, name) {
 }
 
 test("the services view lists every switch with its access and the queue page renders", async ({ page, request }) => {
-	// One fixed measurement time: a live reload of the table would close the disclosures this case opens.
+	// A healthy row has no Details; the disclosures of the other rows are only reachable while their check is stale.
 	await setServiceCheck(request, "fresh");
+	await page.goto("/ui/system/services");
+	await expect(serviceRow(page, "clamav").locator("details")).toHaveCount(0);
+	await setServiceCheck(request, "stale");
 	await page.goto("/ui/system/services");
 	await expect(page.locator("main h1")).toHaveText("System → Services");
 	await expect(page.locator("main")).not.toContainText(/Preview|not connected to a real DMS/);
@@ -163,7 +166,7 @@ test.describe("the services table follows the event stream", () => {
 		await page.evaluate(() => { window.__sameDocument = true; });
 		const rspamd = serviceRow(page, "rspamd");
 		await expect(running(rspamd)).toHaveText("Active");
-		await setServiceCheck(request, "stale");
+		await setServiceCheck(request, "stale", { announce: true });
 		await expect(running(rspamd)).toHaveText("Unknown", { timeout: PUSH_TIMEOUT });
 		await expect(page.locator("[data-services-summary] [data-count='active']")).toHaveText("0");
 		expect(await page.evaluate(() => window.__sameDocument), "the page was reloaded").toBe(true);
@@ -179,7 +182,7 @@ test.describe("the services table follows the event stream", () => {
 		await expect(page.locator("#live-status")).toHaveAttribute("data-state", "reconnecting");
 		const rspamd = serviceRow(page, "rspamd");
 		await expect(running(rspamd)).toHaveText("Active");
-		await setServiceCheck(request, "stale");
+		await setServiceCheck(request, "stale", { announce: true });
 		// No timer stands in for the stream while it is down.
 		expect(fragments).toEqual([]);
 		await expect(running(rspamd)).toHaveText("Active");
@@ -205,7 +208,7 @@ test.describe("staging a service switch", () => {
 		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "1 change staged." }).last()).toBeVisible();
 		await expect(page.locator("#services-clamav-enabled-title")).toContainText("Staged");
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
-		await setServiceCheck(request, "fresh");
+		await setServiceCheck(request, "stale");
 		await page.goto("/ui/system/services");
 		await expect(await openServiceDetails(page, "clamav")).toContainText("Staged");
 	});
@@ -265,7 +268,7 @@ test.describe("conflicting service switches", () => {
 	test("a switch staged in two open change sets shows the conflict hint without values and links to the changes", async ({ page, newContext, request }) => {
 		const hint = serviceRow(page, "clamav").getByRole("link", { name: /Overlapping change: open changes disagree/ });
 		await stageClamav(page);
-		await setServiceCheck(request, "fresh");
+		await setServiceCheck(request, "stale");
 		await visit(page, "/ui/system/services");
 		await expect(await openServiceDetails(page, "clamav")).toContainText("Staged");
 		await expect(hint).toHaveCount(0);

@@ -360,8 +360,8 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 return
             # One fixed measurement time; the simulation otherwise stamps every read and announces a change each round.
             adapter.state.service_checked_at = datetime.now(UTC) - (STALE_AFTER if checked == "stale" else timedelta(0))
-            # Fresh is the pinned baseline, absorbed so the live watch keeps open disclosures; stale is announced.
-            if checked == "fresh":
+            # Absorbed unless announce=on, so the live watch keeps the disclosures of an open page.
+            if parse_qs(urlparse(self.path).query).get("announce", ["off"])[-1] != "on":
                 prototype.services.views.observe_live()
             self._answer(HTTPStatus.OK, {"services": checked})
 

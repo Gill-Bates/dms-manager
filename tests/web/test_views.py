@@ -777,7 +777,7 @@ def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_
     assert "not connected to a real DMS container" not in page
     assert ">Preview<" not in page
     rspamd = _service_row(page, "rspamd")
-    assert "Spam filter" in rspamd and "Desired state" not in rspamd
+    assert "Spam filter" not in rspamd and "Desired state" not in rspamd
     assert rspamd.count("Fixed by the setup") == 1 and "The setup fixes this service" not in rspamd
     assert "Value source" not in page and "Set to the default" not in page
     assert "Not supported" in _service_row(page, "pop3")
@@ -795,10 +795,11 @@ def test_services_page_lists_smtp_and_submission_and_keeps_the_switch_details_ou
     assert [re.sub(r"<[^>]+>|\s+", "", header) for header in headers] == ["Service", "Running", "Lastcheck", "Details"]
     assert _badge_words(_service_cells(page, "smtp")[0]) == ["Active"]
     assert _badge_words(_service_cells(page, "submission")[0]) == ["Inactive"]
-    for name in ("smtp", "submission", "rspamd", "clamav"):
+    for name, details in (("smtp", 0), ("submission", 1)):
         cells = _service_cells(page, name)
         assert len(cells) == len(headers) - 1
-        assert len(re.findall(r'<details class="ui-disclosure">', _service_row(page, name))) == 1
+        # Details open only for a service that is not running or unknown; a healthy row has none.
+        assert len(re.findall(r'<details class="ui-disclosure">', _service_row(page, name))) == details
         assert not re.search(r"Written|Default|Access", "".join(cells[:2]))
 
 

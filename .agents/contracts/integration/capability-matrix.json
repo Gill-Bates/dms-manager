@@ -450,7 +450,7 @@
       "scope": "Gate log-access: mail.log readable only before the first restart; after restart and after rotation root:root 0640 (cases after-restart, after-rotation, S6b)",
       "unverified_parts": [],
       "restrictions": [
-        "Available only while mail.log is readable for the manager (checked at runtime). The file mail.log is not readable for the manager; DMS 17 can leave it root:root 0640 after a restart and a rotation.",
+        "Available only while mail.log is readable for the manager (checked at runtime). The file mail.log is not readable for the manager; DMS 17 can leave it root:root 0640 after a restart and a rotation. The dms-prepare job grants read access with a POSIX ACL on the log directory, which needs a host filesystem with ACL support (not NFS or CIFS); its log names the state.",
         "SECURITY: the reader sees complete log lines including addresses and client IPs",
         "not readable for the manager (uid 10001, group not root) after restart and rotation",
         "Docker logs are not feasible without the Docker API",

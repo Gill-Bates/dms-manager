@@ -16,6 +16,15 @@
 	const DASH_PATTERNS = [[], [6, 4], [2, 3], [10, 3, 2, 3]];
 	// Not in POINT_STYLES, so an incomplete point never looks like another series' marker.
 	const PARTIAL_POINT_STYLE = "rectRounded";
+	const PHONE_MAX_WIDTH = 767;
+	const TABLET_MAX_WIDTH = 991;
+	const WIDE_VIEWPORT_FALLBACK = 1024;
+	const WIDE_POINT_RADIUS = 3;
+	const TABLET_POINT_RADIUS = 1.5;
+	// An incomplete point stays visible on every viewport; the hit radius is separate from the drawn one.
+	const PARTIAL_POINT_RADIUS = 3;
+	const HOVER_POINT_RADIUS = 5;
+	const HIT_POINT_RADIUS = 8;
 
 	/**
 	 * Turns one time-series answer per metric into chart labels and datasets.
@@ -196,6 +205,14 @@
 		const marks = context.chart && context.chart.$partial && context.chart.$partial[context.datasetIndex];
 		return Boolean(marks && marks[context.dataIndex]);
 	}
+	// Chart.js resolves this on every update and resize; at radius 0 the dash pattern is the remaining series cue.
+	function markerRadius() {
+		const width = root.innerWidth || WIDE_VIEWPORT_FALLBACK;
+		if (width <= PHONE_MAX_WIDTH) {
+			return 0;
+		}
+		return width <= TABLET_MAX_WIDTH ? TABLET_POINT_RADIUS : WIDE_POINT_RADIUS;
+	}
 	function createChart(container) {
 		const config = readConfig(container);
 		const canvas = container.querySelector("canvas");
@@ -212,7 +229,9 @@
 					data: [],
 					spanGaps: false,
 					tension: 0,
-					pointRadius: (context) => (isPartial(context) ? 5 : 2),
+					pointRadius: (context) => (isPartial(context) ? PARTIAL_POINT_RADIUS : markerRadius()),
+					pointHoverRadius: HOVER_POINT_RADIUS,
+					pointHitRadius: HIT_POINT_RADIUS,
 					pointStyle: (context) => (isPartial(context) ? PARTIAL_POINT_STYLE : seriesCue(index).pointStyle),
 					borderDash: seriesCue(index).borderDash,
 					borderWidth: 2,

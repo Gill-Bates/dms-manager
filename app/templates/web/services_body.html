@@ -31,6 +31,7 @@
             {% endif %}
           </td>
           <td class="u-keep-words">
+            {% if live.badge in ["inactive", "unknown"] or (entry and entry.conflicting) %}
             <details class="ui-disclosure">
               <summary>Details</summary>
               <ul class="list-unstyled">
@@ -52,6 +53,7 @@
                 {% endif %}
               </ul>
             </details>
+            {% endif %}
           </td>
         </tr>
         {% endfor %}

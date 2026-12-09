@@ -516,8 +516,8 @@ for (const [width, columns] of [[1280, 2], [375, 1]]) {
 }
 // DMS-TABLE-004: a data table column wraps between words, never inside a word, at a normal desktop width.
 test("the services table breaks no word and keeps the Default line of an opened row on one line at 1280 px", async ({ page, request }) => {
-	// One fixed measurement time: a live reload of the table would close the disclosures this case opens.
-	expect((await request.post(`${CONTROL_URL}/external/services?checked=fresh`)).ok()).toBe(true);
+	// Only rows with an Unknown check carry Details; the pinned time keeps a live reload from closing them.
+	expect((await request.post(`${CONTROL_URL}/external/services?checked=stale`)).ok()).toBe(true);
 	await page.setViewportSize({ width: 1280, height: HEIGHT });
 	await page.goto("/ui/system/services");
 	const table = page.locator("main .ui-table");
