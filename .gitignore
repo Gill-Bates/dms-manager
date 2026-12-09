@@ -35,6 +35,8 @@ tests/layout/browser/zz-tmp-rules.spec.mjs
 # Maintainer-local dev stacks (absolute host paths), not part of the repository
 /docker/docker-compose-dev.yml
 /docker/docker-compose-dev-local.yml
+/docker/docker-compose-dev-v2.yml
+/docker/docker-compose-dev-local-v2.yml
 
 # Bind-mount data of local compose stacks under docker/: certificates, secrets, mail and databases
 /docker/data/
