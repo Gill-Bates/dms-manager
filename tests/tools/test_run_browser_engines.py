@@ -43,6 +43,14 @@ def test_every_engine_runs_through_the_wrapper_on_its_own_port(tmp_path: Path) -
     assert len(set(ports)) == ENGINE_COUNT
 
 
+def test_dry_run_creates_nothing(tmp_path: Path) -> None:
+    out = tmp_path / "not-yet-there" / "nested"
+    done = _run(out)
+    assert done.returncode == 0, done.stderr
+    assert not out.exists()
+    assert not out.parent.exists()
+
+
 def test_jobs_never_exceed_the_wrapper_slots(tmp_path: Path) -> None:
     header = _dry_run(tmp_path, "--jobs", "99")[0]
     jobs, slots = (int(v) for v in re.findall(r"=(\d+)", header))

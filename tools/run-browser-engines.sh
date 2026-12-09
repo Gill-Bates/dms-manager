@@ -135,10 +135,8 @@ main() {
         log "Error: --base-port ${BASE_PORT} leaves the port range 1-65535 for ${#engines[@]} engine(s)"
         exit 2
     fi
-    OUT_DIR="${OUT_DIR:-$(mktemp -d /tmp/browser-engines.XXXXXX)}"
-    mkdir -p "${OUT_DIR}" || exit 1
-
     if ((DRY_RUN)); then
+        OUT_DIR="${OUT_DIR:-/tmp/browser-engines.dry-run}"
         printf 'jobs=%s slots=%s\n' "${JOBS}" "${slots}"
         for engine in "${engines[@]}"; do
             engine_command "${engine}" "$((BASE_PORT + 100 * index))"
@@ -146,6 +144,9 @@ main() {
         done
         exit 0
     fi
+
+    OUT_DIR="${OUT_DIR:-$(mktemp -d /tmp/browser-engines.XXXXXX)}"
+    mkdir -p "${OUT_DIR}" || exit 1
 
     trap stop_children INT TERM
     names=()
