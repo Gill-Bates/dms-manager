@@ -31,6 +31,7 @@ options:
     --keep-image      Keep the built image after the run
     -h|--help         Show this help message
 environment:
+    SPIKE_BUILD_NO_CACHE  Set to any value for a cold build (build time measurement)
     RELEASE_TOKEN     Token for the private library repository (BuildKit secret); falls back to 'gh auth token'
 dependencies: ${DEPENDENCIES[*]}
 EOM
@@ -121,7 +122,7 @@ function build_image() {
     IMAGE_TAG="single-image-spike:${area_hash:0:12}-${RUN_ID,,}"
     release_token
     started=$(date +%s)
-    DOCKER_BUILDKIT=1 docker build --quiet --file "${context}/${SPIKE_AREA}/Dockerfile" --tag "${IMAGE_TAG}" \
+    DOCKER_BUILDKIT=1 docker build --quiet ${SPIKE_BUILD_NO_CACHE:+--no-cache} --file "${context}/${SPIKE_AREA}/Dockerfile" --tag "${IMAGE_TAG}" \
         --secret id=release_token,env=RELEASE_TOKEN --build-arg "DMS_IMAGE=${dms_image}" \
         --build-arg "MANAGER_REVISION=${MANAGER_REVISION}" --build-arg "SPIKE_AREA_HASH=${area_hash}" \
         "${context}" >"${WORK_DIR}/build.log" 2>&1 || { tail -n 40 "${WORK_DIR}/build.log" >&2; die "image build failed"; }
@@ -130,12 +131,23 @@ function build_image() {
     IMAGE_ID=$(docker image inspect "${IMAGE_TAG}" --format '{{.Id}}')
     IMAGE_BYTES=$(docker image inspect "${IMAGE_TAG}" --format '{{.Size}}')
     record BUILD.image-built passed "id ${IMAGE_ID}; ${IMAGE_BYTES} bytes; ${BUILD_SECONDS} s; dms ${digest}"
+    image_runtime_checks "${dms_image}"
     # The saved layers must not contain the token in any file; the token is read from a descriptor, not an argument.
     if docker save "${IMAGE_TAG}" | grep -a -q -F -f <(printf '%s\n' "${RELEASE_TOKEN}"); then
         record BUILD.no-token-in-layers failed "the token string occurs in the saved image"
     else
         record BUILD.no-token-in-layers passed "token string absent from all saved layers; secret mounted only for uv sync"
     fi
+}
+function image_runtime_checks() {
+    local dms_image="$1" base own system manager
+    base=$(docker image inspect "${dms_image}" --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}')
+    own=$(docker image inspect "${IMAGE_TAG}" --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}')
+    expect BUILD.entrypoint-cmd-inherited "${own}" test "${base}" = "${own}"
+    system=$(docker run --rm --entrypoint python3 "${IMAGE_TAG}" --version 2>&1)
+    manager=$(docker run --rm --entrypoint /opt/dms-manager/venv/bin/python "${IMAGE_TAG}" --version 2>&1)
+    expect BUILD.runtime-separate "system ${system}; manager ${manager}" \
+        test "${system}" = "Python 3.13.5" -a "${manager%.*}" = "Python 3.14"
 }
 function poll() {
     local attempt
@@ -157,11 +169,14 @@ function container_of() {
 function program_state() {
     docker exec "$1" supervisorctl status "$2" 2>/dev/null | awk '{print $2}'
 }
+function bootstrap_finished() {
+    [[ "$(program_state "$1" spike-init)" == EXITED ]]
+}
 function make_data_dir() {
     mkdir -p "$1"/{config,managed,certs,secrets,data,backups,logs,state,mail}
 }
 function secrets_listing() {
-    (cd "$1/secrets" && find . -type f -print0 | sort -z | xargs -0 stat -c '%n %a %u:%g' && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+    (cd "$1/secrets" && find . -type f -print0 | sort -z | xargs -0 -r stat -c '%n %a %u:%g' && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
 }
 function start_project() {
     local project="$1" data="$2"
@@ -211,12 +226,12 @@ sys.exit(1)" 2>&1) || return 1
     [[ "${output}" == DENIED ]] && ! as_manager "${container}" supervisorctl status >/dev/null 2>&1
 }
 function directory_layout_ok() {
-    local container="$1" data="$2" managed_start staging run_dir
-    managed_start=$(docker exec "${container}" stat -c '%U:%G %a' /srv/dms-managed/start)
+    local container="$1" managed_start staging run_dir
+    managed_start=$(docker exec "${container}" stat -c '%u:%g %a' /srv/dms-managed/start)
     staging=$(docker exec "${container}" stat -c '%u:%g %a' /var/lib/dms-manager/spike-staging/start)
-    run_dir=$(docker exec "${container}" stat -c '%U:%G %a' /run/dms-spike)
+    run_dir=$(docker exec "${container}" stat -c '%u:%g %a' /run/dms-spike)
     LAYOUT_DETAIL="managed/start ${managed_start}; staging ${staging}; /run/dms-spike ${run_dir}"
-    [[ "${managed_start}" == "root:root 755" && "${staging}" == "10001:10001 700" && "${run_dir}" == "root:10001 750" ]]
+    [[ "${managed_start}" == "0:0 755" && "${staging}" == "10001:10001 700" && "${run_dir}" == "0:10001 750" ]]
 }
 function keys_are_secure() {
     local data="$1" name mode owner
@@ -241,10 +256,23 @@ function group_start_fresh() {
     fi
     record START.manager-reachable passed "127.0.0.1:${port} answers /health"
     expect START.ports-loopback "all five published ports bind 127.0.0.1 with a dynamic host port" check_published_ports "${project}" "${data}"
-    expect START.keys-created "session-key and backup-key: mode 400, owner 10001:10001 ($(secrets_listing "${data}" | head -n 2 | tr '\n' ';'))" keys_are_secure "${data}"
-    expect START.directory-layout "${LAYOUT_DETAIL:-}" directory_layout_ok "${container}" "${data}"
-    expect START.wizard-served "wizard page delivered at /" bash -c "curl -fsSL --max-time 10 'http://127.0.0.1:${port}/' | grep -qiE 'wizard|setup|onboarding'"
-    local mailserver others
+    expect START.keys-created "session-key and backup-key exist with mode 400 and owner 10001:10001" keys_are_secure "${data}"
+    if directory_layout_ok "${container}"; then record START.directory-layout passed "${LAYOUT_DETAIL}"; else record START.directory-layout failed "${LAYOUT_DETAIL}"; fi
+    local wizard
+    if wizard=$(python3 -B "${SCRIPT_DIR}/wizard_probe.py" "http://127.0.0.1:${port}" "${data}/data/.bootstrap-admin-credentials"); then
+        record START.wizard-served passed "${wizard}"
+    else
+        record START.wizard-served failed "${wizard}"
+    fi
+    local mailserver others states
+    # The bootstrap ends only after supervisord reports both programs as started, so wait for its state.
+    poll bootstrap_finished "${container}"
+    states="spike-init $(program_state "${container}" spike-init), dms-executor $(program_state "${container}" dms-executor), dms-manager $(program_state "${container}" dms-manager)"
+    if [[ "${states}" == "spike-init EXITED, dms-executor RUNNING, dms-manager RUNNING" ]]; then
+        record START.programs-registered passed "${states}"
+    else
+        record START.programs-registered failed "${states}"
+    fi
     mailserver=$(program_state "${container}" mailserver)
     others=$(docker exec "${container}" supervisorctl status | awk '$2 == "RUNNING" || $2 == "STARTING" {print $1}' | grep -Ev '^(spike-init|dms-executor|dms-manager)$' || true)
     if [[ "${mailserver}" == STOPPED && -z "${others}" ]]; then

@@ -3,22 +3,501 @@
 # tools/spike/single-image/executor/executor.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
-"""Placeholder of the Privileged_Executor until task 6: stays alive, serves and executes nothing."""
+"""Privileged_Executor of the single-image spike: root, one Unix socket, a fixed Operation_Catalog.
+
+It starts no shell and no free program: `supervisorctl` runs with fixed arguments and fixed program names only.
+Start values reach DMS through a validated copy: staging file (manager-owned) to root-owned active file.
+"""
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
+import os
+import re
 import signal
+import socket
+import stat
+import struct
+import subprocess
 import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from app.adapters.v17.start_set import ALLOWED_VARIABLES, render_start_set
 
 log = logging.getLogger("dms-executor")
+
+MANAGER_UID = 10001
+MAX_REQUEST_BYTES = 16384
+MAX_STAGED_BYTES = 1024
+CONNECTION_TIMEOUT = 5.0
+# Programs of dms-services.conf that supervisord can show; the spike's own programs are never listed.
+DMS_PROGRAMS = (
+    "mailserver",
+    "cron",
+    "rsyslog",
+    "fail2ban",
+    "opendkim",
+    "opendmarc",
+    "dovecot",
+    "clamav",
+    "postgrey",
+    "amavis",
+    "rspamd",
+    "rspamd-valkey",
+    "fetchmail",
+    "postfix",
+    "changedetector",
+    "postsrsd",
+    "update-check",
+    "mta-sts-daemon",
+    "getmail",
+    "saslauthd_ldap",
+    "saslauthd_rimap",
+)
+_BUSY_STATES = frozenset({"RUNNING", "STARTING", "BACKOFF", "STOPPING"})
+_STATUS_LINE = re.compile(r"^(\S+)\s+([A-Z]+)\b")
+READ_STATE_AREAS = ("dms", "clamav", "message_size")
+# Per operation: what this code itself starts and opens (enforced); effects of DMS functions are measured elsewhere.
+OPERATION_CATALOG: dict[str, dict[str, Any]] = {
+    "start-dms": {
+        "programs": ["supervisorctl start mailserver", "supervisorctl status mailserver"],
+        "opens_paths": ["<data>/spike-setup-complete (lstat)", "<run>/dms-failure.json (unlink)"],
+    },
+    "read-state": {
+        "programs": ["supervisorctl status"],
+        "opens_paths": ["<run>/dms-failure.json (read)"],
+    },
+    "apply-start-settings": {
+        "programs": [],
+        "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)"],
+    },
+}
+
+
+class RefusedError(Exception):
+    """A request that is turned away without any effect; the text goes back to the caller."""
+
+
+@dataclass(frozen=True)
+class Paths:
+    """Every path the executor opens itself; tests point them below a temporary directory."""
+
+    run_dir: Path = Path("/run/dms-spike")
+    managed_dir: Path = Path("/srv/dms-managed")
+    data_dir: Path = Path("/var/lib/dms-manager")
+
+    @property
+    def socket(self) -> Path:
+        return self.run_dir / "executor.sock"
+
+    @property
+    def failure_state(self) -> Path:
+        return self.run_dir / "dms-failure.json"
+
+    @property
+    def staging(self) -> Path:
+        return self.data_dir / "spike-staging" / "start"
+
+    @property
+    def active(self) -> Path:
+        return self.managed_dir / "start"
+
+    @property
+    def setup_marker(self) -> Path:
+        return self.data_dir / "spike-setup-complete"
+
+
+class Supervisor(Protocol):
+    """The three supervisord calls the executor can make; nothing else reaches the control socket."""
+
+    def status(self, program: str | None = None) -> str: ...
+
+    def start_mailserver(self) -> None: ...
+
+
+class SupervisorCtl:
+    """`supervisorctl` with literal argument lists; the program name of `status` comes from DMS_PROGRAMS only."""
+
+    def status(self, program: str | None = None) -> str:
+        if program is None:
+            return subprocess.run(
+                ["/usr/bin/supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "status"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            ).stdout
+        if program != "mailserver":
+            message = f"{program} cannot be queried alone"
+            raise ValueError(message)
+        return subprocess.run(
+            ["/usr/bin/supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "status", "mailserver"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        ).stdout
+
+    def start_mailserver(self) -> None:
+        subprocess.run(
+            ["/usr/bin/supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "start", "mailserver"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+
+def parse_status(text: str) -> dict[str, str]:
+    """`supervisorctl status` output to program name and state, for the listed DMS programs only."""
+    states: dict[str, str] = {}
+    for line in text.splitlines():
+        match = _STATUS_LINE.match(line)
+        if match and match.group(1) in DMS_PROGRAMS:
+            states[match.group(1)] = match.group(2)
+    return states
+
+
+@dataclass
+class Executor:
+    """The operations; the socket server below only transports requests to `handle`."""
+
+    paths: Paths = field(default_factory=Paths)
+    allowed_uids: frozenset[int] = frozenset({0, MANAGER_UID})
+    staging_owner: int = MANAGER_UID
+    active_owner: int = 0
+    supervisor: Supervisor = field(default_factory=SupervisorCtl)
+    # Test seam: called after the staged text was read and before it is written, to model a swap in that window.
+    after_read: Callable[[], None] | None = None
+
+    def handle(self, caller_uid: int, request: object) -> dict[str, Any]:
+        """One request in, one answer out; every refusal leaves the system as it was."""
+        if caller_uid not in self.allowed_uids:
+            return {"ok": False, "error": f"caller uid {caller_uid} is not allowed"}
+        try:
+            operation, params = _parse_request(request)
+            result = self._dispatch(operation, params)
+        except RefusedError as refusal:
+            return {"ok": False, "error": str(refusal)}
+        except OSError as error:
+            log.exception("operation failed")
+            return {"ok": False, "error": f"operation failed: {error.strerror or error}"}
+        return {"ok": True, "result": result}
+
+    def _dispatch(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        if operation == "start-dms":
+            _no_params(params)
+            return self._start_dms()
+        if operation == "read-state":
+            return self._read_state(params)
+        if operation == "apply-start-settings":
+            return self._apply_start_settings(params)
+        message = f"unknown operation: {operation[:64]!r}"
+        raise RefusedError(message)
+
+    # --- start-dms -------------------------------------------------------------------------------------------
+
+    def _start_dms(self) -> dict[str, Any]:
+        info = _lstat(self.paths.setup_marker)
+        if info is None or not stat.S_ISREG(info.st_mode):
+            message = "the setup is not complete: no setup marker"
+            raise RefusedError(message)
+        states = parse_status(self.supervisor.status("mailserver"))
+        if states.get("mailserver") in _BUSY_STATES:
+            message = f"mailserver is already {states['mailserver']}"
+            raise RefusedError(message)
+        # A failure state of an earlier abort must not be shown for the new start.
+        with contextlib.suppress(FileNotFoundError):
+            self.paths.failure_state.unlink()
+        self.supervisor.start_mailserver()
+        return {"programs": parse_status(self.supervisor.status())}
+
+    # --- read-state ------------------------------------------------------------------------------------------
+
+    def _read_state(self, params: dict[str, Any]) -> dict[str, Any]:
+        keys = set(params)
+        area = params.get("area")
+        if keys != {"area"} or not isinstance(area, str) or area not in READ_STATE_AREAS:
+            message = f"read-state takes exactly one area of {', '.join(READ_STATE_AREAS)}"
+            raise RefusedError(message)
+        if area != "dms":
+            message = f"read-state area {area} is not available in this build"
+            raise RefusedError(message)
+        programs = parse_status(self.supervisor.status())
+        return {
+            "programs": programs,
+            "dms_running": programs.get("mailserver") in _BUSY_STATES,
+            "failure_state": self._failure_state(),
+        }
+
+    def _failure_state(self) -> dict[str, Any] | None:
+        try:
+            raw = _read_regular(self.paths.failure_state, 65536)
+        except FileNotFoundError:
+            return None
+        try:
+            state = json.loads(raw)
+        except ValueError:
+            return {"message": "the failure state file is not valid JSON", "time": None, "phase": "unreadable"}
+        return state if isinstance(state, dict) else None
+
+    # --- apply-start-settings --------------------------------------------------------------------------------
+
+    def _apply_start_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        names = params.get("variables")
+        if set(params) != {"variables"} or not isinstance(names, list) or not names:
+            message = "apply-start-settings takes exactly one non-empty list: variables"
+            raise RefusedError(message)
+        if not all(isinstance(name, str) and name in ALLOWED_VARIABLES for name in names):
+            message = "apply-start-settings names a variable that is not in the start set"
+            raise RefusedError(message)
+        if len(set(names)) != len(names):
+            message = "apply-start-settings names a variable twice"
+            raise RefusedError(message)
+        # DMS stops without OVERRIDE_HOSTNAME, so its file appears last (render_value_files contract).
+        ordered = sorted(names, key=lambda name: (name == "OVERRIDE_HOSTNAME", name))
+        staged = self._read_staged(ordered)
+        if self.after_read is not None:
+            self.after_read()
+        self._replace_active(staged)
+        return {"applied": ordered}
+
+    def _read_staged(self, names: Sequence[str]) -> dict[str, str]:
+        """Read and validate every file first; one bad file means nothing is applied."""
+        directory = os.open(self.paths.staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            staged: dict[str, str] = {}
+            for name in names:
+                text = self._read_staged_file(directory, name)
+                try:
+                    render_start_set({name: text})
+                except ValueError as error:
+                    message = f"{name} is not a valid start value: {error}"
+                    raise RefusedError(message) from error
+                staged[name] = text
+            return staged
+        finally:
+            os.close(directory)
+
+    def _read_staged_file(self, directory: int, name: str) -> str:
+        try:
+            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError as error:
+            message = f"{name} is not staged"
+            raise RefusedError(message) from error
+        except OSError as error:
+            message = f"{name} cannot be opened as a plain staged file ({error.strerror})"
+            raise RefusedError(message) from error
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
+                message = f"{name} is not a regular file"
+                raise RefusedError(message)
+            if info.st_uid != self.staging_owner:
+                message = f"{name} is owned by uid {info.st_uid}, expected {self.staging_owner}"
+                raise RefusedError(message)
+            if info.st_nlink != 1:
+                message = f"{name} has {info.st_nlink} links; a hard link is refused"
+                raise RefusedError(message)
+            if info.st_size > MAX_STAGED_BYTES:
+                message = f"{name} is larger than {MAX_STAGED_BYTES} bytes"
+                raise RefusedError(message)
+            data = os.read(descriptor, MAX_STAGED_BYTES + 1)
+        finally:
+            os.close(descriptor)
+        try:
+            return data.decode("ascii")
+        except UnicodeDecodeError as error:
+            message = f"{name} is not ASCII text"
+            raise RefusedError(message) from error
+
+    def _replace_active(self, staged: Mapping[str, str]) -> None:
+        """Rename root-owned temporary files into place; on a failure every file already replaced goes back."""
+        directory = os.open(self.paths.active, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        done: list[tuple[str, bytes | None]] = []
+        try:
+            self._require_private_directory(directory)
+            for name, text in staged.items():
+                previous = _read_at(directory, name)
+                _write_at(directory, name, text.encode("ascii"), self.rename_entry)
+                done.append((name, previous))
+        except BaseException:
+            for name, previous in reversed(done):
+                self._restore(directory, name, previous)
+            raise
+        finally:
+            os.close(directory)
+
+    def _require_private_directory(self, directory: int) -> None:
+        info = os.fstat(directory)
+        if info.st_uid != self.active_owner or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            message = f"{self.paths.active} is not a root-owned directory without group or other write access"
+            raise RefusedError(message)
+
+    @staticmethod
+    def rename_entry(directory: int, source: str, target: str) -> None:
+        os.rename(source, target, src_dir_fd=directory, dst_dir_fd=directory)
+
+    def _restore(self, directory: int, name: str, previous: bytes | None) -> None:
+        try:
+            if previous is None:
+                os.unlink(name, dir_fd=directory)
+            else:
+                _write_at(directory, name, previous, self.rename_entry)
+        except OSError:
+            log.exception("could not restore %s", name)
+
+
+def _no_params(params: dict[str, Any]) -> None:
+    if params:
+        message = "this operation takes no parameters"
+        raise RefusedError(message)
+
+
+def _parse_request(request: object) -> tuple[str, dict[str, Any]]:
+    if not isinstance(request, dict) or set(request) - {"operation", "params"}:
+        message = "a request is an object with the fields operation and params only"
+        raise RefusedError(message)
+    operation = request.get("operation")
+    params = request.get("params", {})
+    if not isinstance(operation, str) or operation not in OPERATION_CATALOG:
+        message = f"unknown operation: {str(operation)[:64]!r}"
+        raise RefusedError(message)
+    if not isinstance(params, dict):
+        message = "params must be an object"
+        raise RefusedError(message)
+    return operation, params
+
+
+def _lstat(path: Path) -> os.stat_result | None:
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+
+
+def _read_regular(path: Path, limit: int) -> bytes:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            message = f"{path} is not a regular file"
+            raise OSError(message)
+        return os.read(descriptor, limit)
+    finally:
+        os.close(descriptor)
+
+
+def _read_at(directory: int, name: str) -> bytes | None:
+    try:
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        return None
+    try:
+        return os.read(descriptor, MAX_STAGED_BYTES + 1)
+    finally:
+        os.close(descriptor)
+
+
+def _write_at(directory: int, name: str, data: bytes, rename: Callable[[int, str, str], None]) -> None:
+    """Temporary file in the active directory (root, 0644), fsync, rename; none is left behind on a failure."""
+    temporary = f".{name}.{os.getpid()}.tmp"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=directory)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o644)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        rename(directory, temporary, name)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary, dir_fd=directory)
+        raise
+
+
+# --- socket server -------------------------------------------------------------------------------------------
+
+
+def peer_uid(connection: socket.socket) -> int:
+    """The uid of the process on the other end, from the kernel (SO_PEERCRED)."""
+    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    _pid, uid, _gid = struct.unpack("3i", credentials)
+    return uid
+
+
+def serve_connection(executor: Executor, connection: socket.socket) -> None:
+    """One request per connection; an oversized or malformed request is answered with a refusal, not executed."""
+    connection.settimeout(CONNECTION_TIMEOUT)
+    try:
+        uid = peer_uid(connection)
+        data = b""
+        while b"\n" not in data and len(data) <= MAX_REQUEST_BYTES:
+            chunk = connection.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > MAX_REQUEST_BYTES:
+            answer: dict[str, Any] = {"ok": False, "error": "the request is too large"}
+        else:
+            try:
+                request: object = json.loads(data.split(b"\n", 1)[0])
+            except ValueError:
+                request = None
+            answer = executor.handle(uid, request)
+        connection.sendall(json.dumps(answer).encode() + b"\n")
+    except (OSError, TimeoutError) as error:
+        log.warning("connection dropped: %s", error)
+    finally:
+        connection.close()
+
+
+def open_socket(paths: Paths, group: int = MANAGER_UID, owner: int = 0) -> socket.socket:
+    """Socket 0660 for the manager group inside the root-owned directory; a stale socket file is replaced."""
+    info = _lstat(paths.socket)
+    if info is not None:
+        if not stat.S_ISSOCK(info.st_mode):
+            message = f"{paths.socket} exists and is not a socket"
+            raise RuntimeError(message)
+        paths.socket.unlink()
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    previous = os.umask(0o117)
+    try:
+        server.bind(str(paths.socket))
+    finally:
+        os.umask(previous)
+    os.chown(paths.socket, owner, group)
+    server.listen(8)
+    return server
+
+
+def _terminate(_signal: int, _frame: object) -> None:
+    raise SystemExit(0)
 
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s dms-executor: %(message)s")
-    log.info("placeholder running; no operation is available yet")
-    signal.sigwait({signal.SIGTERM, signal.SIGINT})
-    return 0
+    paths = Paths(
+        managed_dir=Path(os.environ.get("DMS_MANAGER_DMS_MANAGED_DIR", "/srv/dms-managed")),
+    )
+    executor = Executor(paths)
+    signal.signal(signal.SIGTERM, _terminate)
+    server = open_socket(paths)
+    log.info("listening on %s", paths.socket)
+    try:
+        while True:
+            connection, _address = server.accept()
+            serve_connection(executor, connection)
+    except SystemExit, KeyboardInterrupt:
+        return 0
+    finally:
+        server.close()
+        with contextlib.suppress(OSError):
+            paths.socket.unlink()
 
 
 if __name__ == "__main__":

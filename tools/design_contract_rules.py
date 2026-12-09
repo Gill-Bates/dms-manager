@@ -222,7 +222,7 @@ RULES: dict[str, tuple[str, str]] = {
     "DASH-003": ("B", "optional tiles: dashboard.spec.mjs"),
     "DASH-004": ("B", "grid and edit mode: dashboard-layout tests, dashboard.spec.mjs"),
     "DASH-005": ("B", "drag and resize handles: dashboard.spec.mjs"),
-    "DASH-006": ("B", "keyboard operation: dashboard.spec.mjs"),
+    "DASH-006": ("B", "widgets dialog: dashboard.spec.mjs"),
     "WIZ-001": ("B", "wizard anatomy: onboarding.spec.mjs"),
     "WIZ-002": ("B", "wizard step states: onboarding.spec.mjs"),
     "WIZ-003": ("B", "wizard layout: onboarding.spec.mjs"),

@@ -35,12 +35,9 @@ RESPONSIVE_DIRS: Final = ("design-contract",)
 # Reference images exist for Chromium only, so these layers run on no other engine.
 ENGINES_OF_DIR: Final = {"visual": ("chromium",)}
 # Layers that stay out of the required set until the user's baseline release exists (Amendment 5 item 3).
-# .agents/tasks/... is Git-ignored, so a clean CI checkout sees the release only through the tracked marker.
+# A clean CI checkout sees the release only through this tracked marker.
 HELD_LAYERS: Final = ("visual",)
-RELEASE_MARKERS: Final = (
-    ".agents/tasks/gui-layout-tests/baseline-release.md",
-    ".agents/reference/visual-baseline-release.md",
-)
+RELEASE_MARKERS: Final = (".agents/reference/visual-baseline-release.md",)
 REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 WAITING_STATE: Final = "waiting for approved baselines"
 

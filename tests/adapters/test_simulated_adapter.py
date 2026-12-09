@@ -446,3 +446,10 @@ def test_a_fixed_service_switch_reads_from_the_wizard_file_and_a_missing_file_is
     del adapter.state.wizard_files["ENABLE_RSPAMD"]
     missing = read(adapter, "read-start-settings", keys=["services.rspamd.enabled"]).data[0]
     assert (missing.state, missing.value, missing.error) == ("unknown", None, "value_file_missing")
+
+
+def test_an_unset_service_stamp_is_fixed_by_the_first_read() -> None:
+    adapter = SimulatedDmsAdapter()
+    first = {s.service: s.checked_at for s in read(adapter, "read-service-status").data}
+    second = {s.service: s.checked_at for s in read(adapter, "read-service-status").data}
+    assert first == second

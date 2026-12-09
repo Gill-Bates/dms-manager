@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-# Start_Settings proof against the pinned DMS image (.kiro/specs/dms-parameter, gate SS-xx). Uses valid values
+# Start_Settings proof against the pinned DMS image (gate SS-xx). Uses valid values
 # only; the gate may use Docker, the manager never does. Prints PASS/FAIL/NOT_RUN lines and writes a result file.
 # SS-01, SS-02 and SS-09 run against a plain DMS container; SS-11 uses both; SS-12 runs two plain containers and a state volume; SS-13 and SS-15A run a plain container and the sink. SS-03 to SS-08, SS-10, SS-15B and SS-16 run against a throwaway
 # compose stack (copy of docker/docker-compose.yml) and drive the manager's Management_API; the gate tool, never

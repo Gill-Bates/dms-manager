@@ -1,10 +1,10 @@
 # ADR-004: Zero-configuration first start (manager first, generated `dms.env`)
 
-Status: superseded. This record preserves the historical decision of 2026-11-29; it is not the current first-start contract. See [AGENTS.md](../../AGENTS.md) and [Requirement 52](../../.kiro/specs/dms-management-platform/requirements.md#requirement-52-automated-dms-first-start).
+Status: superseded. This record preserves the historical decision of 2026-11-29; it is not the current first-start contract. See [AGENTS.md](../../AGENTS.md).
 
 Relation to earlier ADRs: ADR-001 (two-container architecture, model M2b) stays valid and unchanged. ADR-002 (automated first provisioning, job `dms-bootstrap`) is amended: its start order and input path are superseded as described below; its text is not rewritten. Historical gate results (`gate-result-17.0.0`) are not touched.
 
-Spec changes: `.kiro/specs/dms-management-platform/requirements.md` (3.1, 3.5, 12.10, 12.11, 27.5, 41.10, 41.14, 42.1, 42.17, 43.23, 45.10, 45.11, 45.13, 52.2, 52.7, 52.11, 52.21 to 52.23, 52.26, 52.28 to 52.31), `design.md` (section "Erststart Variante B") and `tasks.md` (task 27).
+Spec changes: the requirements, design and task list of the local, untracked platform spec were revised for this decision (requirement 52 and related items). Other clones do not have that spec.
 
 ## Decision
 

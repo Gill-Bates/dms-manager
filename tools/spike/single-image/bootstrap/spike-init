@@ -40,7 +40,9 @@ function prepare_directories() {
     ensure_directory "${MANAGED_DIR}/start" root root 0755 || return 1
     ensure_directory "${DATA_DIR}/spike-staging" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${STAGING_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
-    ensure_directory "${RUN_DIR}" root "${MANAGER_ID}" 0750
+    ensure_directory "${RUN_DIR}" root "${MANAGER_ID}" 0750 || return 1
+    # A restarted container is a new start: the failure state of the last run must not be shown again.
+    rm -f "${RUN_DIR}/dms-failure.json"
 }
 function main() {
     (( $# == 0 )) || usage

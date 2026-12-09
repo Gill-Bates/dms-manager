@@ -180,7 +180,7 @@ class SimulatedState:
     # What the running mail server reports per start setting, and since when it runs.
     running: dict[str, SettingScalar] = field(default_factory=default_running_values)
     running_started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-    # When the simulated service states were checked; None means now (the browser suite sets it to age them).
+    # When the simulated service states were checked; None means the stamp fixed at construction.
     service_checked_at: datetime | None = None
     mailboxes: dict[str, dict[str, Any]] = field(default_factory=dict)
     aliases: dict[tuple[str, str], list[str]] = field(default_factory=dict)
@@ -304,6 +304,7 @@ class SimulatedDmsAdapter:
         self._allowed_domains = options.allowed_domains
         self._query_failure = False
         self._lock = threading.RLock()
+        self._service_stamp = datetime.now(UTC)
         self.start = SimulatedStartSettings(self.state, self._lock)
         self.executed: list[str] = []
         self._capabilities = self._initial_capabilities(options.capabilities)
@@ -551,7 +552,7 @@ class SimulatedDmsAdapter:
 
     def _read_service_status(self, _params: NoParams) -> list[ServiceState]:
         with self._lock:
-            checked_at = self.state.service_checked_at or datetime.now(UTC)
+            checked_at = self.state.service_checked_at or self._service_stamp
             states = []
             for name in SERVICE_NAMES:
                 variable = SERVICE_ENV.get(name)

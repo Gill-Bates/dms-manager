@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+#
+# tools/spike/single-image/executor/tests/test_executor_operations.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+"""Unit checks of the Privileged_Executor (Requirements 8.6, 8.7, 8.8, 8.13, 9.5): evidence class unit.
+
+The gate script checks the same boundaries against the real image; these tests only fix the logic.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import socket
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+_MODULE_PATH = Path(__file__).resolve().parents[1] / "executor.py"
+_SPEC = importlib.util.spec_from_file_location("spike_executor", _MODULE_PATH)
+if _SPEC is None or _SPEC.loader is None:
+    raise ImportError(_MODULE_PATH)
+executor_module = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = executor_module
+_SPEC.loader.exec_module(executor_module)
+
+ME = os.getuid()
+FAILING_RENAME = 3
+RUNNING = "mailserver                       RUNNING   pid 42, uptime 0:00:05\n"
+STOPPED = "mailserver                       STOPPED   Dec 09 03:00 PM\n"
+EXITED = "mailserver                       EXITED    Dec 09 03:00 PM\n"
+
+
+def check(condition: object, message: str = "check failed") -> None:
+    if not condition:
+        pytest.fail(message)
+
+
+def check_equal(actual: object, expected: object) -> None:
+    if actual != expected:
+        pytest.fail(f"expected {expected!r}, got {actual!r}")
+
+
+class FakeSupervisor:
+    """Records every call; the executor can reach supervisord only through these methods."""
+
+    def __init__(self, state: str = STOPPED) -> None:
+        self.state = state
+        self.calls: list[tuple[str, str | None]] = []
+
+    def status(self, program: str | None = None) -> str:
+        self.calls.append(("status", program))
+        return self.state + "dovecot                          STOPPED   Not started\nspike-init   EXITED  x\n"
+
+    def start_mailserver(self) -> None:
+        self.calls.append(("start", "mailserver"))
+        self.state = RUNNING
+
+
+class Environment:
+    def __init__(self, root: Path, supervisor: FakeSupervisor) -> None:
+        self.paths = executor_module.Paths(run_dir=root / "run", managed_dir=root / "managed", data_dir=root / "data")
+        for directory in (self.paths.run_dir, self.paths.active, self.paths.staging):
+            directory.mkdir(parents=True)
+            directory.chmod(0o755)
+        self.paths.staging.chmod(0o700)
+        self.supervisor = supervisor
+        self.executor = executor_module.Executor(
+            self.paths,
+            allowed_uids=frozenset({ME}),
+            staging_owner=ME,
+            active_owner=ME,
+            supervisor=supervisor,
+        )
+
+    def stage(self, name: str, text: str) -> Path:
+        path = self.paths.staging / name
+        path.write_text(text, encoding="ascii")
+        return path
+
+    def active(self, name: str) -> Path:
+        return self.paths.active / name
+
+    def apply(self, *names: str) -> dict[str, Any]:
+        return self.executor.handle(ME, {"operation": "apply-start-settings", "params": {"variables": list(names)}})
+
+    def active_listing(self) -> list[str]:
+        return sorted(entry.name for entry in self.paths.active.iterdir())
+
+
+@pytest.fixture
+def env(tmp_path: Path) -> Environment:
+    return Environment(tmp_path, FakeSupervisor())
+
+
+# --- request validation and caller -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "request_body",
+    [
+        None,
+        [],
+        "start-dms",
+        {},
+        {"operation": 7},
+        {"operation": "start-dms", "params": []},
+        {"operation": "start-dms", "params": {"program": "clamav"}},
+        {"operation": "start-dms", "extra": 1},
+        {"operation": "shell", "params": {"command": "id"}},
+        {"operation": "supervisorctl", "params": {"arguments": ["stop", "all"]}},
+        {"operation": "checksum-baseline", "params": {}},
+    ],
+)
+def test_malformed_and_unknown_requests_have_no_effect(env: Environment, request_body: object) -> None:
+    answer = env.executor.handle(ME, request_body)
+
+    check(answer["ok"] is False)
+    check_equal(env.supervisor.calls, [])
+    check_equal(env.active_listing(), [])
+
+
+def test_foreign_uid_is_refused_before_anything_is_parsed(env: Environment) -> None:
+    env.stage("ENABLE_CLAMAV", "1")
+
+    answer = env.executor.handle(
+        ME + 1, {"operation": "apply-start-settings", "params": {"variables": ["ENABLE_CLAMAV"]}}
+    )
+
+    check(answer == {"ok": False, "error": f"caller uid {ME + 1} is not allowed"})
+    check_equal(env.active_listing(), [])
+
+
+def _roundtrip(env: Environment, request: dict[str, Any]) -> dict[str, Any]:
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    with client, server:
+        client.sendall(json.dumps(request).encode() + b"\n")
+        executor_module.serve_connection(env.executor, server)
+        return json.loads(client.recv(65536))
+
+
+def test_socket_server_takes_the_caller_uid_from_the_kernel(env: Environment) -> None:
+    request = {"operation": "read-state", "params": {"area": "dms"}}
+
+    check(_roundtrip(env, request)["ok"] is True)
+
+    env.executor.allowed_uids = frozenset({ME + 1})
+    check(_roundtrip(env, request) == {"ok": False, "error": f"caller uid {ME} is not allowed"})
+
+
+def test_socket_server_answers_garbage_and_oversize_without_effect(env: Environment) -> None:
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    with client, server:
+        client.sendall(b"not json\n")
+        executor_module.serve_connection(env.executor, server)
+        check(json.loads(client.recv(65536))["ok"] is False)
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    with client, server:
+        client.sendall(b"x" * (executor_module.MAX_REQUEST_BYTES + 5000))
+        executor_module.serve_connection(env.executor, server)
+        check(json.loads(client.recv(65536))["error"] == "the request is too large")
+    check_equal(env.supervisor.calls, [])
+
+
+def test_open_socket_replaces_a_stale_socket_and_refuses_other_files(env: Environment) -> None:
+    server = executor_module.open_socket(env.paths, group=os.getgid(), owner=ME)
+    server.close()
+    check_equal(oct(env.paths.socket.stat().st_mode & 0o777), "0o660")
+    again = executor_module.open_socket(env.paths, group=os.getgid(), owner=ME)
+    again.close()
+    env.paths.socket.unlink()
+    env.paths.socket.write_text("not a socket")
+
+    with pytest.raises(RuntimeError):
+        executor_module.open_socket(env.paths, group=os.getgid(), owner=ME)
+
+
+# --- start-dms and read-state ------------------------------------------------------------------------------
+
+
+def test_start_dms_needs_the_setup_marker(env: Environment) -> None:
+    answer = env.executor.handle(ME, {"operation": "start-dms"})
+
+    check(answer["ok"] is False)
+    check(("start", "mailserver") not in env.supervisor.calls)
+
+
+def test_start_dms_refuses_a_marker_that_is_not_a_regular_file(env: Environment) -> None:
+    env.paths.setup_marker.symlink_to(env.paths.run_dir)
+
+    check(env.executor.handle(ME, {"operation": "start-dms"})["ok"] is False)
+    check(("start", "mailserver") not in env.supervisor.calls)
+
+
+def test_start_dms_starts_only_mailserver_and_drops_the_stale_failure_state(env: Environment) -> None:
+    env.paths.setup_marker.write_text("")
+    env.paths.failure_state.write_text('{"message": "old"}')
+    env.supervisor.state = EXITED
+
+    answer = env.executor.handle(ME, {"operation": "start-dms"})
+
+    check(answer["ok"] is True)
+    check_equal(answer["result"]["programs"]["mailserver"], "RUNNING")
+    check(not env.paths.failure_state.exists())
+    check_equal(env.supervisor.calls, [("status", "mailserver"), ("start", "mailserver"), ("status", None)])
+
+
+def test_start_dms_refuses_a_running_mailserver(env: Environment) -> None:
+    env.paths.setup_marker.write_text("")
+    env.supervisor.state = RUNNING
+
+    check(env.executor.handle(ME, {"operation": "start-dms"})["ok"] is False)
+    check(("start", "mailserver") not in env.supervisor.calls)
+
+
+def test_read_state_dms_reports_programs_and_the_failure_state(env: Environment) -> None:
+    env.paths.failure_state.write_text(json.dumps({"phase": "stopped", "message": "boom", "time": "t"}))
+    env.supervisor.state = EXITED
+
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "dms"}})
+
+    check(answer["ok"] is True)
+    check(answer["result"]["dms_running"] is False)
+    check_equal(answer["result"]["failure_state"]["message"], "boom")
+    # Only listed DMS programs are reported; the spike's own programs never are.
+    check("spike-init" not in answer["result"]["programs"])
+
+
+def test_read_state_marks_a_broken_failure_file_instead_of_failing(env: Environment) -> None:
+    env.paths.failure_state.write_text("{broken")
+
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "dms"}})
+
+    check_equal(answer["result"]["failure_state"]["phase"], "unreadable")
+
+
+@pytest.mark.parametrize(
+    "params", [{}, {"area": "everything"}, {"area": 1}, {"area": "dms", "x": 1}, {"area": "clamav"}]
+)
+def test_read_state_accepts_one_listed_available_area_only(env: Environment, params: dict[str, Any]) -> None:
+    check(env.executor.handle(ME, {"operation": "read-state", "params": params})["ok"] is False)
+
+
+# --- apply-start-settings ----------------------------------------------------------------------------------
+
+
+def test_apply_replaces_the_active_files_with_the_staged_text_and_the_hostname_last(
+    env: Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.stage("OVERRIDE_HOSTNAME", "mail.example.org")
+    env.stage("ENABLE_CLAMAV", "1")
+    env.stage("LOGROTATE_INTERVAL", "weekly")
+    order: list[str] = []
+    original = executor_module.Executor.rename_entry
+    monkeypatch.setattr(
+        executor_module.Executor,
+        "rename_entry",
+        staticmethod(lambda directory, source, target: (order.append(target), original(directory, source, target))[1]),
+    )
+
+    answer = env.apply("OVERRIDE_HOSTNAME", "ENABLE_CLAMAV", "LOGROTATE_INTERVAL")
+
+    check_equal(answer["result"]["applied"], ["ENABLE_CLAMAV", "LOGROTATE_INTERVAL", "OVERRIDE_HOSTNAME"])
+    check_equal(order, answer["result"]["applied"])
+    check_equal(env.active("ENABLE_CLAMAV").read_text(), "1")
+    check_equal(env.active("OVERRIDE_HOSTNAME").read_text(), "mail.example.org")
+    check_equal(oct(env.active("ENABLE_CLAMAV").stat().st_mode & 0o777), "0o644")
+    check_equal(env.active_listing(), ["ENABLE_CLAMAV", "LOGROTATE_INTERVAL", "OVERRIDE_HOSTNAME"])
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"variables": []},
+        {"variables": "ENABLE_CLAMAV"},
+        {"variables": [1]},
+        {"variables": ["../ENABLE_CLAMAV"]},
+        {"variables": ["NOT_A_START_VARIABLE"]},
+        {"variables": ["ENABLE_CLAMAV", "ENABLE_CLAMAV"]},
+        {"variables": ["ENABLE_CLAMAV"], "path": "/etc/passwd"},
+    ],
+)
+def test_apply_takes_only_names_of_the_start_set(env: Environment, params: dict[str, Any]) -> None:
+    env.stage("ENABLE_CLAMAV", "1")
+
+    check(env.executor.handle(ME, {"operation": "apply-start-settings", "params": params})["ok"] is False)
+    check_equal(env.active_listing(), [])
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("ENABLE_CLAMAV", "1; id"),
+        ("ENABLE_CLAMAV", "$(id)"),
+        ("ENABLE_CLAMAV", "1\n"),
+        ("ENABLE_CLAMAV", "1 "),
+        ("ENABLE_CLAMAV", "2"),
+        ("ENABLE_CLAMAV", ""),
+        ("LOGROTATE_INTERVAL", "hourly"),
+        ("LOGROTATE_INTERVAL", "weekly'; touch /x; '"),
+        ("OVERRIDE_HOSTNAME", "mail.example.org`id`"),
+        ("OVERRIDE_HOSTNAME", "a b"),
+        ("TZ", "Europe/Berlin"),
+    ],
+)
+def test_shell_unsafe_and_invalid_values_never_reach_the_active_directory(
+    env: Environment, name: str, text: str
+) -> None:
+    env.stage(name, text)
+
+    check(env.apply(name)["ok"] is False)
+    check_equal(env.active_listing(), [])
+
+
+def test_one_invalid_file_applies_nothing(env: Environment) -> None:
+    env.stage("ENABLE_CLAMAV", "1")
+    env.stage("LOGROTATE_INTERVAL", "hourly")
+
+    check(env.apply("ENABLE_CLAMAV", "LOGROTATE_INTERVAL")["ok"] is False)
+    check_equal(env.active_listing(), [])
+
+
+def test_missing_staged_file_is_refused(env: Environment) -> None:
+    check(env.apply("ENABLE_CLAMAV")["ok"] is False)
+
+
+def test_symlink_in_staging_is_not_followed(env: Environment, tmp_path: Path) -> None:
+    secret = tmp_path / "root-file"
+    secret.write_text("1")
+    (env.paths.staging / "ENABLE_CLAMAV").symlink_to(secret)
+
+    answer = env.apply("ENABLE_CLAMAV")
+
+    check(answer["ok"] is False)
+    check_equal(env.active_listing(), [])
+
+
+def test_hard_link_in_staging_is_refused(env: Environment, tmp_path: Path) -> None:
+    target = tmp_path / "other-name"
+    target.write_text("1")
+    os.link(target, env.paths.staging / "ENABLE_CLAMAV")
+
+    answer = env.apply("ENABLE_CLAMAV")
+
+    check(answer["ok"] is False)
+    check("links" in answer["error"])
+    check_equal(env.active_listing(), [])
+
+
+def test_staging_file_of_a_foreign_owner_is_refused(env: Environment) -> None:
+    env.stage("ENABLE_CLAMAV", "1")
+    env.executor.staging_owner = ME + 1
+
+    answer = env.apply("ENABLE_CLAMAV")
+
+    check(answer["ok"] is False)
+    check("owned by uid" in answer["error"])
+    check_equal(env.active_listing(), [])
+
+
+def test_staging_entries_that_are_not_regular_files_or_are_too_large_are_refused(env: Environment) -> None:
+    os.mkfifo(env.paths.staging / "ENABLE_CLAMAV")
+    env.stage("LOGROTATE_INTERVAL", "weekly" + " " * executor_module.MAX_STAGED_BYTES)
+
+    check(env.apply("ENABLE_CLAMAV")["ok"] is False)
+    check(env.apply("LOGROTATE_INTERVAL")["ok"] is False)
+    check_equal(env.active_listing(), [])
+
+
+def test_staging_directory_that_is_a_symlink_is_refused(env: Environment, tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "ENABLE_CLAMAV").write_text("1")
+    env.paths.staging.rmdir()
+    env.paths.staging.symlink_to(elsewhere)
+
+    check(env.apply("ENABLE_CLAMAV")["ok"] is False)
+    check_equal(env.active_listing(), [])
+
+
+def test_active_directory_the_manager_can_write_is_refused(env: Environment) -> None:
+    env.stage("ENABLE_CLAMAV", "1")
+    env.paths.active.chmod(0o775)
+
+    answer = env.apply("ENABLE_CLAMAV")
+
+    check(answer["ok"] is False)
+    check_equal(env.active_listing(), [])
+
+
+def test_swapping_the_staging_file_after_it_was_read_changes_nothing(env: Environment) -> None:
+    staged = env.stage("ENABLE_CLAMAV", "1")
+
+    def swap() -> None:
+        staged.unlink()
+        staged.write_text("0")
+
+    env.executor.after_read = swap
+
+    check(env.apply("ENABLE_CLAMAV")["ok"] is True)
+    check_equal(env.active("ENABLE_CLAMAV").read_text(), "1")
+    check_equal(staged.read_text(), "0")
+
+
+def test_a_failed_replacement_restores_the_previous_active_files(
+    env: Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.active("ENABLE_CLAMAV").write_text("0")
+    env.stage("ENABLE_CLAMAV", "1")
+    env.stage("LOGROTATE_INTERVAL", "daily")
+    env.stage("OVERRIDE_HOSTNAME", "mail.example.org")
+    original = executor_module.Executor.rename_entry
+    calls: list[str] = []
+
+    def failing(directory: int, source: str, target: str) -> None:
+        calls.append(target)
+        if target == "OVERRIDE_HOSTNAME" and len(calls) == FAILING_RENAME:
+            raise OSError(28, "No space left on device")
+        original(directory, source, target)
+
+    monkeypatch.setattr(executor_module.Executor, "rename_entry", staticmethod(failing))
+
+    answer = env.apply("ENABLE_CLAMAV", "LOGROTATE_INTERVAL", "OVERRIDE_HOSTNAME")
+
+    check(answer["ok"] is False)
+    # The earlier active value is back, files that did not exist are gone again, and no temporary file is left.
+    check_equal(env.active("ENABLE_CLAMAV").read_text(), "0")
+    check_equal(env.active_listing(), ["ENABLE_CLAMAV"])
+
+
+# --- no program outside the list ---------------------------------------------------------------------------
+
+
+def test_catalog_and_dispatch_cover_the_same_operations(env: Environment) -> None:
+    for operation in executor_module.OPERATION_CATALOG:
+        env.executor.handle(ME, {"operation": operation, "params": {}})
+    answer = env.executor.handle(ME, {"operation": "checksum-baseline", "params": {}})
+
+    check(answer["ok"] is False)
+    check_equal(set(executor_module.OPERATION_CATALOG), {"start-dms", "read-state", "apply-start-settings"})
+    for entry in executor_module.OPERATION_CATALOG.values():
+        check_equal(set(entry), {"programs", "opens_paths"})
+
+
+def test_hostile_requests_start_no_program_besides_mailserver(env: Environment) -> None:
+    env.paths.setup_marker.write_text("")
+    hostile = [
+        {"operation": "start-dms", "params": {"program": "clamav"}},
+        {"operation": "start-dms", "params": {"arguments": ["start", "all"]}},
+        {"operation": "read-state", "params": {"area": "dms; supervisorctl stop all"}},
+        {"operation": "apply-start-settings", "params": {"variables": ["ENABLE_CLAMAV"], "restart": "clamav"}},
+        {"operation": "restart", "params": {"program": "postfix"}},
+    ]
+    for request in hostile:
+        check(env.executor.handle(ME, request)["ok"] is False)
+
+    check_equal(env.supervisor.calls, [])
+
+
+def test_supervisorctl_wrapper_queries_only_listed_programs() -> None:
+    with pytest.raises(ValueError, match="cannot be queried alone"):
+        executor_module.SupervisorCtl().status("clamav")
+
+
+def test_status_parser_keeps_dms_programs_only() -> None:
+    text = "mailserver   RUNNING  pid 1\ndms-manager  RUNNING  pid 2\nclamav       FATAL  x\nspike-init   EXITED  y\n"
+
+    check_equal(executor_module.parse_status(text), {"mailserver": "RUNNING", "clamav": "FATAL"})
+
+
+def test_the_abort_patch_stops_exactly_the_dms_programs_the_executor_knows() -> None:
+    patch = (Path(__file__).resolve().parents[2] / "patches" / "error.sh").read_text()
+    listed = re.search(r"SPIKE_DMS_PROGRAMS=\(([^)]*)\)", patch)
+    if listed is None:
+        pytest.fail("the patch has no SPIKE_DMS_PROGRAMS list")
+
+    # `mailserver` ends itself through SIGUSR1 and is never stopped through supervisorctl (Requirement 3.7).
+    check_equal(set(listed.group(1).split()), set(executor_module.DMS_PROGRAMS) - {"mailserver"})
