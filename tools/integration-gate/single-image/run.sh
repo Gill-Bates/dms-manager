@@ -233,12 +233,22 @@ sys.exit(1)" 2>&1) || return 1
     [[ "${output}" == DENIED ]] && ! as_manager "${container}" supervisorctl status >/dev/null 2>&1
 }
 function directory_layout_ok() {
-    local container="$1" managed_start staging run_dir
+    local container="$1" managed_start staging run_dir tls_dir
     managed_start=$(docker exec "${container}" stat -c '%u:%g %a' /srv/dms-managed/start)
     staging=$(docker exec "${container}" stat -c '%u:%g %a' /var/lib/dms-manager/executor-staging/start)
     run_dir=$(docker exec "${container}" stat -c '%u:%g %a' /run/dms-executor)
-    LAYOUT_DETAIL="managed/start ${managed_start}; staging ${staging}; /run/dms-executor ${run_dir}"
-    [[ "${managed_start}" == "0:0 755" && "${staging}" == "10001:10001 700" && "${run_dir}" == "0:10001 750" ]]
+    tls_dir=$(docker exec "${container}" stat -c '%u:%g %a' /srv/dms-tls)
+    LAYOUT_DETAIL="managed/start ${managed_start}; staging ${staging}; /run/dms-executor ${run_dir}; tls ${tls_dir}"
+    [[ "${managed_start}" == "0:0 755" && "${staging}" == "10001:10001 700" && "${run_dir}" == "0:10001 750" ]] || return 1
+    # Root-owned and not writable by group or others: the manager cannot plant a file the executor would trust.
+    [[ "${tls_dir%% *}" == "0:0" ]] && (((8#${tls_dir##* } & 8#022) == 0))
+}
+function tls_key_is_root_owned() {
+    local container="$1" key chain
+    key=$(docker exec "${container}" stat -c '%u:%g %a' /srv/dms-tls/privkey.pem) || return 1
+    chain=$(docker exec "${container}" stat -c '%u:%g %a' /srv/dms-tls/fullchain.pem) || return 1
+    TLS_DETAIL="privkey.pem ${key}; fullchain.pem ${chain}"
+    [[ "${key}" == "0:10001 440" && "${chain%% *}" == "0:0" ]]
 }
 function keys_are_secure() {
     local data="$1" name mode owner
@@ -352,7 +362,7 @@ function unit_tests() {
 function record_not_executed() {
     local reason="$1" group id
     declare -A groups=(
-        [LIFECYCLE]="wizard-and-dms-start fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui"
+        [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui"
         [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery message-size-limit"
         [SECURITY]="root-consumed-file-inventory negative-checks hostile-valid-inputs"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"
@@ -566,6 +576,11 @@ function lifecycle_main() {
         record "LIFECYCLE.${id}" passed "wizard through the web GUI; Setup_Marker ${marker}; mailserver ${mailserver}; SMTP 25/587 and IMAP 993 answer; one compose up, container not recreated or restarted"
     else
         record "LIFECYCLE.${id}" failed "marker ${marker}; mailserver ${mailserver}; started ${started_before} / ${started_after}"
+    fi
+    if tls_key_is_root_owned "${S_CONTAINER}"; then
+        record LIFECYCLE.tls-key-ownership passed "${TLS_DETAIL}"
+    else
+        record LIFECYCLE.tls-key-ownership failed "${TLS_DETAIL:-key or chain missing}"
     fi
     if take_fingerprint "${S_CONTAINER}" main-wizard && reference_fingerprint main "${S_DATA}"; then
         if fingerprint_diff ref-main main-wizard; then
