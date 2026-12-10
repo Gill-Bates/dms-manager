@@ -40,6 +40,42 @@ come with the released manager and are fixed in the Compose file; you never ente
 
 Later changes are staged and applied on the Changes page, not through the setup page, see [Changes and drift](features/changes-and-drift.md).
 
+## Initial administrator
+
+On an empty user table the manager creates the user `admin` and prints a random initial password to the container
+output; every start prints it again until it is changed:
+
+```bash
+docker logs dms-manager
+```
+
+Sign in at `http://127.0.0.1:8000/`. Until you change the password, only the password change is allowed; API and
+administration access stay locked (`password_change_required`), and you sign in again with the new password. Existing
+users are never replaced or reset on a restart.
+
+The password is also kept in `.bootstrap-admin-credentials` (mode `0600`) in the manager data directory until it is
+changed. The file is not part of the management backup.
+
+Lines already written stay in the container log until log rotation or a container recreate. After the change, the
+old password is invalid.
+
+For HTTPS and access beyond localhost, see [Reverse proxy](configuration/reverse-proxy.md).
+
+## Build the image
+
+The Dockerfile pins private libraries in `uv.lock`. The build needs the BuildKit secret `release_token`, a token with
+read access to the private `python-libraries` repository. Without it the build stops with a message naming the
+secret. The token never lands in an image layer; pass it from an environment variable and never write it into a
+file of the repository:
+
+```bash
+export RELEASE_TOKEN=<token>
+docker build --secret id=release_token,env=RELEASE_TOKEN -f docker/Dockerfile -t dms-manager:local .
+```
+
+In Compose, declare a top-level `secrets` entry `release_token` with `environment: RELEASE_TOKEN` and list
+`release_token` under `build.secrets` of the service.
+
 ## Directories and rights
 
 All data are bind mounts below `docker/`, next to the Compose file. The `mailserver/` and `manager/` directories are
