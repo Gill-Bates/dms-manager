@@ -100,11 +100,6 @@ class DmsStartWriter:
             self._write(plan)
             self._finish_setup()
 
-    def remove_value_files(self) -> None:
-        """Not available in the single image: the active start values belong to root there."""
-        message = "the active start values are root-owned in the single image; removing them is not available"
-        raise StartWriteError(message)
-
     @contextlib.contextmanager
     def _exclusive(self) -> Iterator[None]:
         stack = contextlib.ExitStack()

@@ -85,6 +85,7 @@ class Rig:
     onboarding: OnboardingService
     activation: ActivationService
     directory: Path
+    executor: ExecutorWorld
     facts: dict[str, RunningFacts | None]
     starting_points: list[str] = field(default_factory=list)
     refusal: list[str | None] = field(default_factory=lambda: [None])
@@ -124,7 +125,7 @@ def rig(tmp_path: Path, executor_world: ExecutorWorld) -> Rig:
             on_verified=starting_point,
         ),
     )
-    return Rig(world, onboarding, activation, tmp_path, facts, calls, refusal)
+    return Rig(world, onboarding, activation, tmp_path, executor_world, facts, calls, refusal)
 
 
 def observe(service: ActivationService, principal: Principal) -> ActivationProgress:
@@ -153,7 +154,7 @@ def matching_facts() -> RunningFacts:
 
 
 def values_dir(rig: Rig) -> Path:
-    return rig.directory / "start"
+    return rig.executor.paths.active
 
 
 def audit_results(rig: Rig, action: str) -> list[str]:
@@ -573,49 +574,6 @@ def test_an_interrupted_apply_restarts_cleanly(rig: Rig) -> None:
     assert again.state is ActivationState.AWAITING_RECREATE
     assert again.mismatches == ()
     assert service.verify(rig.admin).state is ActivationState.VERIFIED
-
-
-def test_restoring_removes_the_written_start_values(rig: Rig) -> None:
-    confirm(rig)
-    rig.activation.generate(rig.admin)
-    status = rig.activation.restore_previous(rig.admin)
-    assert list(values_dir(rig).iterdir()) == []
-    assert status.restart_required is True
-    assert audit_results(rig, "onboarding.activation.restore") == ["restored"]
-    assert status.state is ActivationState.RESTORED
-
-
-def test_after_the_setup_is_completed_the_start_values_are_no_longer_removed(rig: Rig) -> None:
-    confirm(rig)
-    rig.activation.generate(rig.admin)
-    before = {path.name: path.read_text() for path in values_dir(rig).iterdir()}
-    seed_snapshot(rig)
-    with pytest.raises(ActivationError) as caught:
-        rig.activation.restore_previous(rig.admin)
-    assert caught.value.code is ActivationErrorCode.USE_CHANGE_SET
-    assert {path.name: path.read_text() for path in values_dir(rig).iterdir()} == before
-
-
-def test_restoring_needs_the_rights_and_a_generation(rig: Rig) -> None:
-    confirm(rig)
-    with pytest.raises(ActivationError) as caught:
-        rig.activation.restore_previous(rig.admin)
-    assert caught.value.code is ActivationErrorCode.NOT_GENERATED
-    rig.activation.generate(rig.admin)
-    assert values_dir(rig).is_dir()
-    rig.world.add_user("limited", Role.OPERATOR.value)
-    with pytest.raises(PermissionDeniedError):
-        rig.activation.restore_previous(rig.world.login("limited"))
-
-
-def test_a_restored_activation_cannot_be_verified_against_the_replaced_target(rig: Rig) -> None:
-    confirm(rig)
-    service = deep_service(rig, {"now": deep_observation()})
-    service.generate(rig.admin)
-    service.restore_previous(rig.admin)
-    with pytest.raises(ActivationError) as caught:
-        service.verify(rig.admin)
-    assert caught.value.code is ActivationErrorCode.NOT_GENERATED
 
 
 def test_the_wizard_password_logs_in_to_the_written_postmaster_account(rig: Rig) -> None:

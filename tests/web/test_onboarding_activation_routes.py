@@ -54,8 +54,11 @@ def _toast(answer: Response) -> dict[str, str]:
     return json.loads(answer.headers["HX-Trigger"])["dms-toast"]
 
 
+pytestmark = pytest.mark.usefixtures("executor_world")
+
+
 @pytest.fixture
-def world(tmp_path: Path, executor_world: ExecutorWorld) -> ApiWorld:
+def world(tmp_path: Path) -> ApiWorld:
     built = build_world(users={"operator": Role.OPERATOR})
     onboarding = attach(built)
     services = built.services
@@ -279,7 +282,7 @@ def test_an_api_key_cannot_use_a_sensitive_route(world: ApiWorld, tmp_path: Path
 
 
 def test_the_primary_action_writes_the_files_and_reports_the_ordered_checklist(
-    world: ApiWorld, tmp_path: Path, executor_world: ExecutorWorld
+    world: ApiWorld, executor_world: ExecutorWorld
 ) -> None:
     browser = Browser(world)
     to_step(browser, "summary")
@@ -398,7 +401,7 @@ class WebProbe:
 
 
 @pytest.fixture
-def restarted_world(tmp_path: Path, executor_world: ExecutorWorld) -> tuple[ApiWorld, WebProbe, Browser]:
+def restarted_world(tmp_path: Path) -> tuple[ApiWorld, WebProbe, Browser]:
     """The wizard was activated, then the manager restarted: new service objects, same data, no plaintext password."""
     built = build_world(users={"operator": Role.OPERATOR})
     first = attach(built)

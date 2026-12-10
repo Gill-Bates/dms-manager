@@ -5,10 +5,10 @@
 #
 
 """What the GUI says about operational readiness (Requirements 8 and 12 of the first-start task).
-Pure apart from the DMS abort text read from the executor: it adds up facts that their owners observed. A fact nobody observed is None and counts as unknown,
-and the container healthcheck is deliberately no input, so reachability alone never means production ready.
-READY follows only from the freshly measured check facts. The activation state can block READY ("failed",
-"awaiting_recreate") but never grants it: "restored" and every other state add no reason and imply no success.
+Pure apart from the DMS abort text read from the executor: it adds up facts that their owners observed.
+A fact nobody observed is None and counts as unknown, and the container healthcheck is deliberately no input,
+so reachability alone never means production ready. READY follows only from the freshly measured check facts.
+The activation state can block READY ("failed", "awaiting_recreate") but never grants it.
 """
 
 from __future__ import annotations

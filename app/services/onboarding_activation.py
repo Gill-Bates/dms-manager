@@ -66,7 +66,7 @@ MIN_PROBE_INTERVAL = 2.0
 _BACKOFF = 1.5
 _INTERVAL_DIVISOR = 60
 _CAP_DIVISOR = 10
-_NOT_VERIFIABLE = ("not_activated", "restored")
+_NOT_VERIFIABLE = ("not_activated",)
 RETRYABLE_REFUSAL = "actual_incomplete"
 
 
@@ -75,7 +75,6 @@ class ActivationState(StrEnum):
     AWAITING_RECREATE = "awaiting_recreate"
     VERIFIED = "verified"
     FAILED = "failed"
-    RESTORED = "restored"
 
 
 class ActivationErrorCode(StrEnum):
@@ -618,33 +617,6 @@ class ActivationService:
             "login_proven": proven,
         }
         return _Evaluation(stored, probe_failed)
-
-    def restore_previous(self, principal: Principal) -> ActivationStatus:
-        """Put the artifact that was replaced back (or remove the generated one); a new external apply is needed."""
-        action = "onboarding.activation.restore"
-        self._gate(principal, action, apply=True)
-        record = self._load()
-        if record is None or record.get("state") in (None, ActivationState.NOT_ACTIVATED.value):
-            self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
-        if self._snapshots.latest() is not None:
-            self._deny(principal, action, ActivationErrorCode.USE_CHANGE_SET)
-        try:
-            self._writer.remove_value_files()
-        except (StartWriteError, OSError) as error:
-            self._record(principal, action, "failed: artifact not restored")
-            raise ActivationError(ActivationErrorCode.ARTIFACT_UNWRITABLE, str(error)) from error
-        self._store(
-            {
-                **record,
-                "state": ActivationState.RESTORED.value,
-                "reason": "the start values were removed; DMS keeps the values it already read until it restarts",
-                "mismatches": [],
-                "unknown": [],
-                "checks": [],
-            }
-        )
-        self._record(principal, action, ActivationState.RESTORED.value)
-        return self._status(self._load())
 
     def stage_start_change(self, principal: Principal, values: Mapping[str, SettingScalar]) -> ChangeSetView:
         """Stage a start-parameter change as a Change_Set; review, apply and verification stay with the engine."""

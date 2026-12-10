@@ -147,14 +147,6 @@ def test_an_activation_awaiting_the_recreate_is_never_production_ready() -> None
     assert "External apply pending" in reason.text
 
 
-@pytest.mark.parametrize("field", ["dms_reachable", "tls_trusted", "postmaster_configured"])
-@pytest.mark.parametrize("value", [False, None])
-def test_a_restored_activation_never_stands_in_for_a_measured_check(field: str, value: bool | None) -> None:
-    readiness = assess(dataclasses.replace(ALL_TRUE, activation="restored", **{field: value}))
-    assert readiness.level is Level.NOT_PRODUCTION_READY
-    assert "activation" not in {reason.code for reason in readiness.reasons}
-
-
 def test_the_dns_reason_names_the_missing_record_and_the_unknown_reason_says_so() -> None:
     failed = assess(dataclasses.replace(ALL_TRUE, dns_configured=False, dns_detail="SPF missing"))
     [reason] = failed.reasons

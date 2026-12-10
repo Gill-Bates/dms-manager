@@ -181,8 +181,9 @@ _TLS_PRIORITY = (
     CheckName.IMAGE_DIGEST,
     CheckName.TARGET_STATE,
 )
-_NOT_STARTED = {None, "not_activated", "restored"}
+_NOT_STARTED = {None, "not_activated"}
 _REFUSED_FLAG = "login_refused"
+_PENDING_TEXT = "Waiting for the summary to be confirmed. Until then the mail server restarts without configuration."
 
 
 def build_progress(
@@ -199,7 +200,7 @@ def build_progress(
         return _assemble(
             record,
             login_needed,
-            (_item(ItemName.CONFIGURATION_WRITTEN, ItemState.PENDING, _pending_text(state)),),
+            (_item(ItemName.CONFIGURATION_WRITTEN, ItemState.PENDING, _PENDING_TEXT),),
         )
     if record.get("failed_stage") == StageName.CONFIGURATION_WRITTEN.value:
         problem = StageProblem(
@@ -249,12 +250,6 @@ def record_checks(record: Mapping[str, Any]) -> tuple[Check, ...]:
 
 def _item(name: ItemName, state: ItemState, detail: str, problem: StageProblem | None = None) -> ProgressItem:
     return ProgressItem(name, _LABELS[name], state, detail, problem)
-
-
-def _pending_text(state: object) -> str:
-    if state == "restored":
-        return "The start values were removed; confirm the summary again to write them."
-    return "Waiting for the summary to be confirmed. Until then the mail server restarts without configuration."
 
 
 def _all_passed(group: list[Check]) -> bool:
