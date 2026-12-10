@@ -157,7 +157,10 @@ def test_every_job_prints_the_agent_banner_right_after_the_checkout() -> None:
             assert first["name"] in CHECKOUT_STEP_NAMES.values(), (name, job)
             assert "if" not in first, (name, job)
             assert second["name"] == SETUP_STEP, (name, job)
-            assert re.fullmatch(r"\./(?:repo/)?\.github/actions/agent-banner", second["uses"].split(" ")[0]), (name, job)
+            assert re.fullmatch(r"\./(?:repo/)?\.github/actions/agent-banner", second["uses"].split(" ")[0]), (
+                name,
+                job,
+            )
 
 
 def test_jobs_with_registry_or_release_credentials_run_in_the_release_environment() -> None:

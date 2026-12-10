@@ -3,10 +3,12 @@ description: Print the agent banner of the job. Run it right after the checkout.
 runs:
   using: composite
   steps:
- The banner script needs only# The banner script needs only the interpreter; fail with a clear message where it is missing.
- The banner script needs only- name: Check the interpreter
- The banner script needs only  shell: bash
- The banner script needs only  run: command -v python3 >/dev/null || { echo "::error::python3 is required on the agent for the job banner" >&2; exit 1; }
- The banner script needs only- name: Print the agent banner
- The banner script needs only  shell: bash
- The banner script needs only  run: python3 "$GITHUB_ACTION_PATH/../../../tools/ci_agent_banner.py"
+    # The banner script needs only the interpreter; fail with a clear message where it is missing.
+    - name: Check the interpreter
+      shell: bash
+      run: |
+        set -euo pipefail
+        command -v python3 >/dev/null || { echo "::error::python3 is required on the agent for the job banner" >&2; exit 1; }
+    - name: Print the agent banner
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/../../../tools/ci_agent_banner.py"
