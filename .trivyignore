@@ -1,19 +1,5 @@
-# Debian 13.8 findings in the pinned DMS base image with no fixed package version (re-checked on 2026-12-10 against the unified image). Re-check at expiry and remove each entry once Debian ships a fix.
-# Root runs only DMS daemons, Supervisord and the executor, none of which call the affected helpers; the manager runs as UID 10001 with no capabilities and NoNewPrivs.
-# util-linux (also bsdutils, login, mount and the libblkid/libmount/libsmartcols/libuuid/liblastlog2 packages)
-CVE-2026-76642 exp:2027-03-06
-CVE-2026-78408 exp:2027-03-06
-CVE-2026-78409 exp:2027-03-06
-CVE-2026-78410 exp:2027-03-06
-# libacl1
-CVE-2026-54369 exp:2027-03-06
-# ncurses
-CVE-2025-69720 exp:2027-03-06
-# libsqlite3-0 (needed by the Python sqlite3 module)
-CVE-2026-119373 exp:2027-03-06
-CVE-2026-119374 exp:2027-03-06
-CVE-2026-119379 exp:2027-03-06
-# libsystemd0 and libudev1
-CVE-2026-16742 exp:2027-03-06
-# perl-base
-CVE-2026-9538 exp:2027-03-06
+# The image gate scans CRITICAL without --ignore-unfixed: one entry per CVE, reason above it, short expiry.
+# HIGH findings are gated with --ignore-unfixed and need no entry.
+# CVE-2026-6653 libxml2: no fix in Debian. Users: libclamav12, libarchive13t64, shared-mime-info, bind9-libs;
+# reachable through ClamAV only when services.clamav.enabled is on (default off).
+CVE-2026-6653 exp:2027-01-09
