@@ -18,13 +18,13 @@ hide:
 DMS Manager is a web GUI and REST API for the unmodified
 [Docker Mailserver](https://github.com/docker-mailserver/docker-mailserver) (DMS) image. You stage changes to
 domains, mailboxes, aliases and settings, review the resulting plan and confirm it before anything is written to DMS.
-It runs as one container next to DMS and stores its data in SQLite.
+It runs in the same container as DMS and stores its data in SQLite.
 
 | Part | Role |
 | --- | --- |
-| DMS | The official upstream image, pinned to a reviewed version and digest. |
-| Management API and web GUI | One FastAPI application in one container, with a SQLite database. |
-| `dms-prepare` | One-shot job that prepares the manager directories and links the managed files into the DMS config directory. On a new installation it also creates the session and backup key, the quota master credential and the Rspamd controller credential. |
+| DMS | The official upstream image, pinned to a reviewed version and digest, as the base of the unified image. |
+| Management API and web GUI | One FastAPI application with a SQLite database, running without privileges next to DMS. |
+| `image-init` and the executor | Root start script and a small root service of the same container. The script prepares the manager directories and, on a new installation, creates the session and backup key, the quota master credential and the Rspamd controller credential; the executor applies what the manager stages and starts DMS after the wizard. |
 
 ## Features
 
@@ -59,7 +59,7 @@ docker compose up -d
     The DMS version is part of the release; you do not enter it.
 
 !!! danger "Keep the keys"
-    On a new installation `dms-prepare` generates the session and backup key in `docker/manager/secrets`. Copy
+    On a new installation the start script generates the session and backup key in `docker/manager/secrets`. Copy
     `backup-key` to a place apart from the backups: without it, backups cannot be decrypted. To bring your own
     keys, see [Environment variables](configuration/environment.md#keys).
 

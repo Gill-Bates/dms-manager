@@ -8,7 +8,7 @@ the `environment` section of the `manager` service.
 
 ## Keys
 
-Without a valid key the manager does not start. On a new installation the `dms-prepare` job generates both keys as
+Without a valid key the manager does not start. On a new installation the start script of the image generates both keys as
 `session-key` and `backup-key` in `manager/secrets`, and the manager reads them from there. A key you set in the
 environment wins. Set at most one form per key; setting both is refused.
 

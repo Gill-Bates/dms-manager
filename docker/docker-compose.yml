@@ -1,7 +1,7 @@
 name: dms-manager
 
 # One container: DMS, the manager and the root executor of the unified image (ADR-005).
-# Start values reach DMS through the NAME__FILE pointers the image sets; Compose carries none.
+# The image sets the start value pointers for DMS; Compose carries none.
 services:
   dms-manager:
     image: docker.cirrio.de/dms-manager:latest

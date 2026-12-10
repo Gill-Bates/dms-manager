@@ -22,8 +22,8 @@ _IMAGE = re.compile(
 )
 _ANCHOR = re.compile(r"^x-[\w-]+:\s*&([\w-]+)\s+(.+)$", re.MULTILINE)
 _MANAGER_REF = re.compile(r"(?:[\w.-]+(?::\d+)?/)*dms-manager:[^\s]+")
-# The release file runs the manager image in exactly these services (the one-shot preparation job and the manager).
-_MANAGER_SERVICES = frozenset({"dms-prepare", "manager"})
+# The release file runs the unified image in exactly this one service.
+_MANAGER_SERVICES = frozenset({"dms-manager"})
 # The image tag is free (end users may follow `latest`); only pyproject.toml carries the version.
 _RELEASE_COMPOSE = "docker-compose.yml"
 
