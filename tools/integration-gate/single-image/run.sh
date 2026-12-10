@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Script: run.sh
-# Description: Gate script of the single-image image; builds the image image and checks it against the real DMS image.
+# Description: Gate script of the unified image; builds the unified image and checks it against the real DMS image.
 # Start it only through tools/run-limited.sh, never next to a browser run or another Docker-backed run.
 DEPENDENCIES=(docker git jq curl tar sha256sum pgrep uv stat awk)
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +23,7 @@ CHECKS_FILE=""
 STARTED_AT=""
 function usage() {
     cat <<EOM
-Builds the image image and runs the gate groups against it. Evidence goes to ${EVIDENCE_DIR}/.
+Builds the unified image and runs the gate groups against it. Evidence goes to ${EVIDENCE_DIR}/.
 usage: tools/run-limited.sh ${GATE_AREA}/run.sh [options]
 options:
     --group <list>    Comma-separated gate groups: START, LIFECYCLE, CLAMAV, SECURITY (default START,LIFECYCLE; other groups are reported as not executed)

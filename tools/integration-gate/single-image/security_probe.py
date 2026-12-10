@@ -3,7 +3,7 @@
 # tools/integration-gate/single-image/security_probe.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
-"""Probe of the SECURITY gate group, run inside a throwaway container of the image image as root.
+"""Probe of the SECURITY gate group, run inside a throwaway container of the unified image as root.
 
 The gate script pipes this file into `python3 - <command>` through `docker exec`. Probes that stand for the
 compromised Manager_Process run in a forked child that drops to UID 10001 the way manager-launch does: bounding
