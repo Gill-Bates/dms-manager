@@ -475,3 +475,23 @@ def test_the_command_logs_the_log_access_state_and_never_fails_on_it(
     with caplog.at_level("INFO", logger="dms-provisioning"):
         assert main(["prepare"]) == EXIT_OK
     assert "mail log access for the manager: not-mounted" in caplog.text
+
+
+def test_bootstrap_provisions_every_root_step_and_survives_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    managed = tmp_path / "managed"
+    secrets = tmp_path / "secrets"
+    config = tmp_path / "dms-config"
+    config.mkdir()
+    monkeypatch.setenv("DMS_MANAGER_DMS_CONFIG_DIR", str(config))
+    monkeypatch.setenv("DMS_MANAGER_DMS_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("DMS_MANAGER_SECRETS_DIR", str(secrets))
+    monkeypatch.setenv("DMS_MANAGER_LOG_ACCESS_DIR", str(tmp_path / "absent-logs"))
+    monkeypatch.setenv(OWNED_DIRS_ENV, os.pathsep.join([str(tmp_path / "data"), str(managed)]))
+    assert main(["bootstrap"]) == EXIT_OK
+    first = {path.name: path.read_bytes() for path in secrets.iterdir()}
+    assert {"session-key", "backup-key", "quota-master.json"} <= set(first)
+    assert (managed / "dovecot-quotas.cf").is_file()
+    assert main(["bootstrap"]) == EXIT_OK
+    assert {path.name: path.read_bytes() for path in secrets.iterdir()} == first

@@ -10,7 +10,6 @@ TLS_DIR="${DMS_MANAGER_DMS_TLS_DIR:-/srv/dms-tls}"
 STAGING_DIR="${DATA_DIR}/executor-staging/start"
 RUN_DIR=/run/dms-executor
 PYTHON=/opt/dms-manager/venv/bin/python
-SECRETS_DIR="${DMS_MANAGER_SECRETS_DIR:-/srv/manager-secrets}"
 SUPERVISOR_CONF=/etc/supervisor/supervisord.conf
 MANAGER_ID=10001
 function usage() {
@@ -55,8 +54,8 @@ function prepare_directories() {
 function main() {
     (( $# == 0 )) || usage
     exit_on_missing_tools "${DEPENDENCIES[@]}"
-    if ! "${PYTHON}" -m app.provisioning keys --directory "${SECRETS_DIR}"; then
-        echo "${SCRIPT_NAME}: key provisioning failed; the manager and the executor stay stopped" >&2
+    if ! "${PYTHON}" -m app.provisioning bootstrap; then
+        echo "${SCRIPT_NAME}: root bootstrap (keys, quota master credential, links) failed; the manager and the executor stay stopped" >&2
         exit 3
     fi
     if ! prepare_directories; then
