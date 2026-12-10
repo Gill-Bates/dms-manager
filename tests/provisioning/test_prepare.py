@@ -215,7 +215,10 @@ def test_the_manager_uid_matches_the_dockerfile() -> None:
     dockerfile = (Path(__file__).resolve().parents[2] / "docker" / "Dockerfile").read_text(encoding="utf-8")
     assert f"--gid {MANAGER_GID} dmsmanager" in dockerfile
     assert f"--uid {MANAGER_UID} --gid {MANAGER_GID}" in dockerfile
-    assert f"USER {MANAGER_UID}:{MANAGER_GID}" in dockerfile
+    # Root is PID 1 for DMS; the manager drops to its UID in the launch wrapper, not through USER.
+    launcher = Path(__file__).resolve().parents[2] / "docker" / "image" / "wrappers" / "manager-launch"
+    assert f"--reuid={MANAGER_UID} --regid={MANAGER_GID}" in launcher.read_text(encoding="utf-8")
+    assert "\nUSER " not in dockerfile
 
 
 QUOTA_FILE_NAME = prepare_module.QUOTA_FILE_NAME

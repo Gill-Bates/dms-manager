@@ -157,12 +157,13 @@ def test_the_image_fixes_the_secrets_and_managed_directories() -> None:
     }
 
 
-def test_the_dockerfile_pins_python_314_and_upgrades_apt_in_both_stages() -> None:
+def test_the_dockerfile_pins_python_314_and_upgrades_apt_in_the_build_stage() -> None:
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    stages = re.findall(r"^FROM \$\{PYTHON_IMAGE\} AS (builder|runtime)$", dockerfile, re.MULTILINE)
+    stages = re.findall(r"^FROM (\S+)(?: AS (\S+))?$", dockerfile, re.MULTILINE)
     assert re.search(r"^ARG PYTHON_IMAGE=python:3\.14\.\d+-slim@sha256:[0-9a-f]{64}$", dockerfile, re.MULTILINE)
-    assert stages == ["builder", "runtime"]
-    assert len(re.findall(r"RUN apt-get update\s*&&\s*apt-get upgrade -y", dockerfile)) == len(stages)
+    # The final stage is the digest-pinned DMS image, which the project does not upgrade itself.
+    assert stages == [("${PYTHON_IMAGE}", "manager-build"), ("${DMS_IMAGE}", "")]
+    assert len(re.findall(r"RUN apt-get update\s*&&\s*apt-get upgrade -y", dockerfile)) == 1
 
 
 def test_build_credentials_are_limited_to_the_private_git_repository(tmp_path: Path) -> None:

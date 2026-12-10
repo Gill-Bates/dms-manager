@@ -131,6 +131,16 @@
 		}
 	});
 
+	// An htmx request still in flight when the page is left would be reported by the browser as an aborted request.
+	root.addEventListener("pagehide", () => {
+		if (!root.htmx) {
+			return;
+		}
+		for (const element of doc.querySelectorAll(".htmx-request")) {
+			root.htmx.trigger(element, "htmx:abort");
+		}
+	});
+
 	if (doc.readyState === "loading") {
 		doc.addEventListener("DOMContentLoaded", watchPage, { once: true });
 	} else {

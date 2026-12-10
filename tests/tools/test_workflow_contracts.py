@@ -804,6 +804,13 @@ def test_uv_version_is_pinned_in_one_place_and_every_job_uses_it() -> None:
     assert any(step.get("uses", "").startswith("./.github/actions/setup-uv") for step in setup_env)
 
 
+def test_dockerfile_pins_the_dms_base_to_the_release_metadata() -> None:
+    release = json.loads((ROOT / "app/adapters/dms_release.json").read_text(encoding="utf-8"))
+    dockerfile = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
+    assert f"ARG DMS_IMAGE={release['image']}@{release['digest']}\n" in dockerfile
+    assert "FROM ${DMS_IMAGE}" in dockerfile
+
+
 def test_playwright_artifacts_are_required_only_when_the_specs_started() -> None:
     specs = _step("e2e", "Playwright specs")
     assert specs["id"] == "specs"

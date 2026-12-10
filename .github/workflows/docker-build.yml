@@ -1,6 +1,6 @@
 # .github/workflows/docker-build.yml
-# Tag release gate: validates the tag, runs ci.yml on the tagged commit and builds the Management_Container
-# image natively per architecture (no QEMU), pushes the verified images and the multi-arch manifest to the registry
+# Tag release gate: validates the tag, runs ci.yml on the tagged commit and builds the unified image (DMS plus manager)
+# natively per architecture (no QEMU), pushes the verified images and the multi-arch manifest to the registry
 # in vars.REGISTRY, then publishes the GitHub Release; without that variable the release fails closed.
 # Branch and PR checks belong to ci.yml.
 name: docker-build
@@ -121,7 +121,7 @@ jobs:
         run: |
           set -euo pipefail
           built="$(docker image inspect --format '{{.Architecture}}' "$IMAGE_TAG")"
-          machine="$(docker run --rm --entrypoint python "$IMAGE_TAG" -c 'import platform; print(platform.machine())')"
+          machine="$(docker run --rm --entrypoint /opt/dms-manager/venv/bin/python "$IMAGE_TAG" -c 'import platform; print(platform.machine())')"
           echo "image architecture: ${built}, container machine: ${machine}, image id: ${IMAGE_ID}"
           [[ "$built" == "$ARCH" ]]
           case "$ARCH" in
@@ -133,20 +133,19 @@ jobs:
         run: |
           set -euo pipefail
           name="dms-manager-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          envfile="$(mktemp)"
           # The image stops on cleanup, also when a check below fails.
-          trap 'docker rm --force "$name" >/dev/null 2>&1 || true; rm -f "$envfile"' EXIT
-          # Temporary keys only; the image otherwise boots with its own defaults, without the wizard.
-          printf 'DMS_MANAGER_SESSION_KEY=%s\nDMS_MANAGER_BACKUP_KEY=%s\n' \
-            "$(openssl rand -hex 32)" "$(openssl rand -base64 32)" > "$envfile"
-          docker run --detach --name "$name" --env-file "$envfile" "$IMAGE_TAG" >/dev/null
+          trap 'docker rm --force "$name" >/dev/null 2>&1 || true' EXIT
+          # Anonymous volumes stand in for the Compose mounts; the bootstrap creates the keys itself.
+          docker run --detach --name "$name" \
+            --volume /srv/dms-config --volume /srv/dms-managed --volume /srv/dms-tls --volume /srv/manager-secrets \
+            --volume /var/lib/dms-manager --volume /var/backups/dms-manager "$IMAGE_TAG" >/dev/null
           for _ in $(seq 1 30); do
             if [[ "$(docker inspect --format '{{.State.Running}}' "$name")" != "true" ]]; then
               echo "ERROR: the container exited before /health answered"
               docker logs "$name"
               exit 1
             fi
-            if docker exec "$name" python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)" 2>/dev/null; then
+            if docker exec "$name" /opt/dms-manager/venv/bin/python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)" 2>/dev/null; then
               echo "/health answered"
               exit 0
             fi
