@@ -114,19 +114,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       # These files were folded into pyproject.toml; a returning copy gives two sources of truth.
       - name: Reject reintroduced manifests
@@ -160,19 +154,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       # actionlint skips the shellcheck pass over run blocks when the binary is missing.
       - name: shellcheck is available
@@ -230,19 +218,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       # Same context as the release build; needs no secret, so fork runs get it too.
       - name: docker build --check
@@ -254,19 +236,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Install checksum-verified Trivy
         uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -299,19 +275,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up pinned uv
         uses: ./.github/actions/setup-uv # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -343,19 +313,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up pinned uv
         uses: ./.github/actions/setup-uv # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -380,19 +344,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Python and install locked dependencies
         id: setup
@@ -441,19 +399,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -516,19 +468,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -598,19 +544,13 @@ jobs:
       SHARD_INDEX: ${{ matrix.shard }}
       SHARD_TOTAL: "2"
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -681,8 +621,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Require every Playwright shard to succeed
         env:
@@ -737,19 +677,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -769,19 +703,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -807,8 +735,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Report executed and skipped checks
         env:

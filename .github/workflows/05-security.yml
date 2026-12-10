@@ -16,6 +16,9 @@ on:
       - .dockerignore
       - .trivyignore
       - .github/workflows/security.yml
+      - .github/actions/job-setup/action.yml
+      - tools/ci_agent_banner.py
+      - tools/pipeline_output.py
       - .github/actions/install-trivy/action.yml
       - tools/trivy_report.py
   pull_request:
@@ -30,6 +33,9 @@ on:
       - .dockerignore
       - .trivyignore
       - .github/workflows/security.yml
+      - .github/actions/job-setup/action.yml
+      - tools/ci_agent_banner.py
+      - tools/pipeline_output.py
       - .github/actions/install-trivy/action.yml
       - tools/trivy_report.py
   schedule:
@@ -50,19 +56,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Install checksum-verified Trivy
         uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -97,19 +97,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -127,19 +121,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Install checksum-verified Trivy
         uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/

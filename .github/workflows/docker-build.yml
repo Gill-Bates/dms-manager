@@ -2,6 +2,8 @@
 # Tag release gate: validates the tag, runs ci.yml on the tagged commit and builds the unified image (DMS plus manager)
 # natively per architecture (no QEMU), pushes the verified images and the multi-arch manifest to the registry
 # in vars.REGISTRY, then publishes the GitHub Release; without that variable the release fails closed.
+# Jobs that hold registry or release credentials run in the `release` environment; restrict it to v* tags and keep
+# REGISTRY_USERNAME, REGISTRY_TOKEN there (a repository setting, not visible in this file).
 # Branch and PR checks belong to ci.yml.
 name: docker-build
 run-name: docker-build-${{ github.run_number }}
@@ -23,6 +25,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.tag.outputs.version }}
+      is_newest: ${{ steps.tag.outputs.is_newest }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,6 +34,10 @@ jobs:
           # Full commit history (no blobs) for the main-ancestry check below.
           fetch-depth: 0
           filter: blob:none
+
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Validate tag, version and main ancestry
         id: tag
         shell: bash
@@ -58,7 +65,13 @@ jobs:
             echo "ERROR: ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not contained in main."
             exit 1
           fi
+          # A rerun on an older tag must not move latest backwards: only the highest stable tag may.
+          newest="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | grep -v -- '-' | sort -V | tail -n 1 || true)"
+          is_newest=false
+          if [[ "$VERSION" != *-* && "$newest" == "$GITHUB_REF_NAME" ]]; then is_newest=true; fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "is_newest=${is_newest}" >> "$GITHUB_OUTPUT"
+
   # Release gate: the checks of ci.yml on the tagged commit; the ancestry check only proves the commit is on main.
   ci:
     name: CI gate
@@ -81,23 +94,24 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    environment: release
     env:
       IMAGE_TAG: dms-manager:${{ needs.preflight.outputs.version }}-${{ matrix.arch }}
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          printf 'JOB_START=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - name: Dockerfile check before the build
         run: docker build --check -f docker/Dockerfile .
+
       - name: Build image for linux/${{ matrix.arch }}
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -114,6 +128,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=docker-build-${{ matrix.arch }}
           secrets: |
             release_token=${{ secrets.RELEASE_TOKEN }}
+
       - name: Verify the image runs natively on ${{ matrix.arch }}
         env:
           ARCH: ${{ matrix.arch }}
@@ -129,6 +144,7 @@ jobs:
             arm64) [[ "$machine" == "aarch64" ]] ;;
             *) exit 1 ;;
           esac
+
       - name: Smoke test the image with its regular command
         run: |
           set -euo pipefail
@@ -154,6 +170,7 @@ jobs:
           echo "ERROR: /health did not answer within 60 seconds"
           docker logs "$name"
           exit 1
+
       # The registry is a repository variable because the image holds private-library code and must not go public.
       - name: Push the verified image to the registry
         if: ${{ vars.REGISTRY != '' }}
@@ -166,10 +183,18 @@ jobs:
         run: |
           set -euo pipefail
           target="${REGISTRY%/}/dms-manager:${VERSION}-${ARCH}"
+          # The credential stays on the agent only for the push.
+          trap 'docker logout "${REGISTRY%%/*}" >/dev/null 2>&1 || true' EXIT
           printf '%s' "$REGISTRY_TOKEN" | docker login "${REGISTRY%%/*}" --username "$REGISTRY_USERNAME" --password-stdin
           docker tag "$IMAGE_TAG" "$target"
           docker push "$target"
+          docker logout "${REGISTRY%%/*}" >/dev/null
+          # The manifest job builds from this digest, not from the tag, which could be overwritten meanwhile.
+          mkdir -p "${RUNNER_TEMP}/image-digest"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$target" > "${RUNNER_TEMP}/image-digest/${ARCH}.txt"
+          grep -Eq '@sha256:[0-9a-f]{64}$' "${RUNNER_TEMP}/image-digest/${ARCH}.txt"
           echo "Pushed ${target}." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Record job duration and image identity
         if: ${{ !cancelled() }}
         env:
@@ -193,6 +218,7 @@ jobs:
             echo "- Seconds from job start to this step (checkout, Buildx, build with cache, native check): ${seconds}"
             echo "- Build outcome: ${BUILD_OUTCOME}; image id: \`${IMAGE_ID}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload build metrics
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -201,6 +227,17 @@ jobs:
           path: ${{ runner.temp }}/docker-build-metrics/
           if-no-files-found: error
           retention-days: 14
+      # 30 days is the GitHub rerun window, so a rerun of publish still finds the digests.
+      - name: Upload the pushed image digest
+        if: ${{ vars.REGISTRY != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image-digest/${{ matrix.arch }}.txt
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
   build:
     name: Build image (amd64 and arm64)
     needs: image
@@ -208,6 +245,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - name: Check out the job setup files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            tools
+
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Require both architecture builds to succeed
         env:
           IMAGE_RESULT: ${{ needs.image.result }}
@@ -215,16 +263,36 @@ jobs:
           set -euo pipefail
           echo "Architecture builds: ${IMAGE_RESULT}" >> "$GITHUB_STEP_SUMMARY"
           [[ "$IMAGE_RESULT" == "success" ]]
+
   publish:
     name: Publish multi-arch image
     needs: [preflight, build]
     if: ${{ vars.REGISTRY != '' && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    environment: release
     steps:
+      - name: Check out the job setup files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            tools
+
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
+      - name: Download the pushed image digests
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: image-digest-*
+          path: ${{ runner.temp }}/image-digest
+          merge-multiple: true
       - name: Create the multi-arch manifest from the pushed images
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
+          IS_NEWEST: ${{ needs.preflight.outputs.is_newest }}
           REGISTRY: ${{ vars.REGISTRY }}
           REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
@@ -232,11 +300,15 @@ jobs:
           set -euo pipefail
           repo="${REGISTRY%/}/dms-manager"
           tags=(--tag "${repo}:${VERSION}")
-          # A version with a suffix is a prerelease and never becomes latest.
-          if [[ "$VERSION" != *-* ]]; then tags+=(--tag "${repo}:latest"); fi
+          # A prerelease never becomes latest, and neither does a rerun of an older stable tag.
+          if [[ "$VERSION" != *-* ]] && [[ "$IS_NEWEST" == "true" ]]; then tags+=(--tag "${repo}:latest"); fi
+          amd64="$(cat "${RUNNER_TEMP}/image-digest/amd64.txt")"
+          arm64="$(cat "${RUNNER_TEMP}/image-digest/arm64.txt")"
+          trap 'docker logout "${REGISTRY%%/*}" >/dev/null 2>&1 || true' EXIT
           printf '%s' "$REGISTRY_TOKEN" | docker login "${REGISTRY%%/*}" --username "$REGISTRY_USERNAME" --password-stdin
-          docker buildx imagetools create "${tags[@]}" "${repo}:${VERSION}-amd64" "${repo}:${VERSION}-arm64"
+          docker buildx imagetools create "${tags[@]}" "$amd64" "$arm64"
           docker buildx imagetools inspect "${repo}:${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+
   # The manager's update check reads the latest GitHub Release; without one it reports Unknown.
   release:
     name: Publish GitHub Release
@@ -245,9 +317,21 @@ jobs:
     if: ${{ always() && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    environment: release
     permissions:
       contents: write
     steps:
+      - name: Check out the job setup files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            tools
+
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Require the pushed multi-arch image
         env:
           PUBLISH_RESULT: ${{ needs.publish.result }}
@@ -258,6 +342,7 @@ jobs:
             echo "Set the repository variable REGISTRY and the secrets REGISTRY_USERNAME and REGISTRY_TOKEN, then re-run."
             exit 1
           fi
+
       - name: Create the release for the tag when it does not exist yet
         env:
           GH_TOKEN: ${{ github.token }}

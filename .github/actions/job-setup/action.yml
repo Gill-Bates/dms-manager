@@ -1,0 +1,25 @@
+name: Job setup
+description: Point the temp variables at the per-job temp directory and print the agent banner. Run it right after the checkout.
+inputs:
+  pip-cache:
+    description: "true also points PIP_CACHE_DIR into the per-job temp directory."
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    # The banner script is the only Python this action needs; fail with a clear message where it is missing.
+    - name: Point temp variables at the job temp directory
+      shell: bash
+      env:
+        PIP_CACHE: ${{ inputs.pip-cache }}
+      run: |
+        set -euo pipefail
+        command -v python3 >/dev/null || { echo "::error::python3 is required on the agent for the job banner" >&2; exit 1; }
+        printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\nJOB_START=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" "$(date +%s)" >> "$GITHUB_ENV"
+        if [ "$PIP_CACHE" = "true" ]; then
+          printf 'PIP_CACHE_DIR=%s/pip-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+        fi
+    - name: Print the agent banner
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/../../../tools/ci_agent_banner.py"

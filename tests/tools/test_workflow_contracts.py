@@ -140,6 +140,30 @@ def test_browser_gate_cannot_pass_on_failed_or_skipped_shards() -> None:
     assert "browser_shards.py" in _steps_text("ci.yml", "e2e-gate")
 
 
+SETUP_STEP = "Set up the job (temp directory and agent banner)"
+CHECKOUT_STEP_NAMES = {"full": "Check out repository", "sparse": "Check out the job setup files"}
+
+
+def test_every_job_sets_up_the_temp_directory_and_prints_the_agent_banner_right_after_the_checkout() -> None:
+    for name in WORKFLOWS:
+        for job, data in _workflow(name)["jobs"].items():
+            if "uses" in data:
+                continue
+            first, second = data["steps"][:2]
+            assert first["name"] in CHECKOUT_STEP_NAMES.values(), (name, job)
+            assert "if" not in first, (name, job)
+            assert second["name"] == SETUP_STEP, (name, job)
+            assert re.fullmatch(r"\./(?:repo/)?\.github/actions/job-setup", second["uses"].split(" ")[0]), (name, job)
+            for step in data["steps"][2:]:
+                assert step.get("name") != "Point temp variables at the job temp directory", (name, job)
+
+
+def test_jobs_with_registry_or_release_credentials_run_in_the_release_environment() -> None:
+    jobs = _workflow("docker-build.yml")["jobs"]
+    for job in ("image", "publish", "release"):
+        assert jobs[job]["environment"] == "release", job
+
+
 def _docker_jobs() -> dict[str, dict[str, object]]:
     return _workflow("docker-build.yml")["jobs"]
 
@@ -184,7 +208,9 @@ def test_release_fails_closed_until_a_registry_push_succeeded() -> None:
     gate = _docker_step("release", "Require the pushed multi-arch image")
     assert gate["env"]["PUBLISH_RESULT"] == "${{ needs.publish.result }}"
     assert '"$PUBLISH_RESULT" != "success"' in gate["run"] and "exit 1" in gate["run"]
-    assert jobs["release"]["steps"][0]["name"] == gate["name"]
+    steps = jobs["release"]["steps"]
+    before_gate = [step["name"] for step in steps[: steps.index(gate)]]
+    assert before_gate == [CHECKOUT_STEP_NAMES["sparse"], SETUP_STEP]
     assert _workflow("docker-build.yml")["concurrency"] == {"group": "docker-release", "cancel-in-progress": False}
 
 
@@ -199,8 +225,11 @@ def test_registry_push_is_gated_by_the_variable_and_uses_generic_secrets_and_tag
             assert step["env"][secret] == "${{ secrets." + secret + " }}"
     manifest = _docker_step("publish", "Create the multi-arch manifest from the pushed images")["run"]
     assert '--tag "${repo}:${VERSION}"' in manifest
-    assert "${VERSION}-amd64" in manifest and "${VERSION}-arm64" in manifest
-    assert '[[ "$VERSION" != *-* ]]' in manifest and ":latest" in manifest
+    assert 'imagetools create "${tags[@]}" "$amd64" "$arm64"' in manifest
+    assert "${VERSION}-amd64" not in manifest and "${VERSION}-arm64" not in manifest
+    assert '[[ "$VERSION" != *-* ]]' in manifest and '"$IS_NEWEST" == "true"' in manifest and ":latest" in manifest
+    for run in (push["run"], manifest):
+        assert "docker logout" in run
 
 
 def test_image_build_gate_keeps_the_check_name_and_needs_every_architecture() -> None:
@@ -460,7 +489,8 @@ def test_workflows_never_run_fork_code_with_the_base_repository_trust() -> None:
             if (name, job) == ("docker-build.yml", "release"):
                 assert data["permissions"] == {"contents": "write"}, (name, job)
                 continue
-            assert set(data.get("permissions", {})) <= {"pages", "id-token"}, (name, job)
+            assert set(data.get("permissions", {})) <= {"contents", "pages", "id-token"}, (name, job)
+            assert data.get("permissions", {}).get("contents", "read") == "read", (name, job)
             if "permissions" in data:
                 assert name == "docs-build.yml" and job == "deploy", (name, job)
 

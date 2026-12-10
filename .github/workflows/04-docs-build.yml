@@ -9,8 +9,8 @@ on:
     branches:
       - main
     paths:
-      - .github/workflows/04-docs-build.yml
-      - .github/actions/agent-banner/action.yml
+      - .github/workflows/docs-build.yml
+      - .github/actions/job-setup/action.yml
       - tools/ci_agent_banner.py
       - tools/pipeline_output.py
       - LICENSE
@@ -22,8 +22,8 @@ on:
     branches:
       - main
     paths:
-      - .github/workflows/04-docs-build.yml
-      - .github/actions/agent-banner/action.yml
+      - .github/workflows/docs-build.yml
+      - .github/actions/job-setup/action.yml
       - tools/ci_agent_banner.py
       - tools/pipeline_output.py
       - LICENSE
@@ -49,21 +49,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\nPIP_CACHE_DIR=%s/pip-cache\n' \
-            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repo
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./repo/.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./repo/.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+        with:
+          pip-cache: "true"
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -104,21 +99,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\nPIP_CACHE_DIR=%s/pip-cache\n' \
-            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repo
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./repo/.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./repo/.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+        with:
+          pip-cache: "true"
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -220,13 +210,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\nPIP_CACHE_DIR=%s/pip-cache\n' \
-            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       # The scan action creates scratch files in GITHUB_WORKSPACE; keep the checkout in a child directory.
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -234,8 +217,10 @@ jobs:
           path: repo
           persist-credentials: false
 
-      - name: Print the agent banner
-        uses: ./repo/.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./repo/.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+        with:
+          pip-cache: "true"
 
       - name: Download the resolved dependency set
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -312,12 +297,17 @@ jobs:
       group: pages
       cancel-in-progress: false
     steps:
-      - name: Point temp variables at the job temp directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' \
-            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Check out the job setup files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            tools
+          path: repo
+
+      - name: Set up the job (temp directory and agent banner)
+        uses: ./repo/.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Check out the banner files
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
