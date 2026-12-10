@@ -52,6 +52,10 @@ class ExecutorLink:
         )
 
     @property
+    def available(self) -> bool:
+        return (self.run_dir / "executor.sock").exists()
+
+    @property
     def staging_dir(self) -> Path:
         return self.data_dir / "executor-staging" / "start"  # must equal the executor's staging path
 
@@ -140,6 +144,12 @@ def failure_summary(read: Callable[[], dict[str, Any] | None] = read_dms_state) 
         return None
     when = failure.get("time")
     return f"DMS aborted at {when}: {failure['message']}" if when else f"DMS aborted: {failure['message']}"
+
+
+def current_failure() -> str | None:
+    """The abort text when an executor is present on this host; without one nothing is asked."""
+    link = ExecutorLink.from_environment()
+    return failure_summary(lambda: read_dms_state(link)) if link.available else None
 
 
 def ensure_started(link: ExecutorLink, *, after_failure: bool) -> str:

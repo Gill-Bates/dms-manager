@@ -13,11 +13,11 @@ The activation state can block READY ("failed", "awaiting_recreate") but never g
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from app.adapters.version_declaration import LockState
-from app.executor_link import failure_summary
+from app.executor_link import current_failure
 from app.services.read_state import BADGE_KEY_PENDING
 
 
@@ -65,6 +65,7 @@ class ReadinessFacts:
     dms_pending: bool | None = None
     version_lock: str | None = None
     dms_partial: bool | None = None
+    dms_failure: str = ""
 
 
 @dataclass(frozen=True)
@@ -139,7 +140,16 @@ def production_reasons(readiness: Readiness | None) -> tuple[Reason, ...]:
     return tuple(reason for reason in readiness.reasons if reason.code in PRODUCTION_CODES)
 
 
+def _with_executor_failure(facts: ReadinessFacts) -> ReadinessFacts:
+    """The executor knows an abort at once; the cached snapshot may still show the DMS that was running before it."""
+    failure = current_failure()
+    if not failure:
+        return facts
+    return replace(facts, dms_reachable=False, dms_partial=False, dms_pending=False, dms_failure=failure)
+
+
 def assess(facts: ReadinessFacts) -> Readiness:
+    facts = _with_executor_failure(facts)
     reasons = tuple(
         Reason(
             code,
@@ -184,8 +194,8 @@ def _text(code: str, text: str, facts: ReadinessFacts) -> str:
     """The DNS reason names the records that were found missing or could not be looked up; the DMS reason the abort."""
     if code == "dns" and facts.dns_detail:
         return f"{text.rstrip('.')}: {facts.dns_detail}."
-    if code == "dms" and facts.dms_reachable is False and (failure := failure_summary()):
-        return f"{text.rstrip('.')}: {failure}."
+    if code == "dms" and facts.dms_failure:
+        return f"{text.rstrip('.')}: {facts.dms_failure}."
     return text
 
 
@@ -242,6 +252,7 @@ _REASONS = {code: (failed, unknown) for code, _name, failed, unknown in _CHECKS}
 def connection(facts: ReadinessFacts) -> DmsConnection:
     """Derives the DMS connection from the facts alone: no adapter, unconfirmed version, first read, unreachable DMS.
     An unconfirmed version outranks reachability because its reads fail for that very reason."""
+    facts = _with_executor_failure(facts)
     dms_failed, dms_unknown = _REASONS["dms"]
     version_failed, version_unknown = _REASONS["version"]
     if facts.adapter_selected is False:
@@ -257,7 +268,7 @@ def connection(facts: ReadinessFacts) -> DmsConnection:
             facts, ConnectionState.VERSION_NOT_CONFIRMED, TITLE_VERSION_NOT_CONFIRMED, "unknown", version_failed
         )
     if facts.version_confirmed is False or (facts.dms_reachable is False and not facts.dms_partial):
-        failure = failure_summary() if facts.dms_reachable is False else None
+        failure = facts.dms_failure
         reason = f"{dms_failed.rstrip('.')}: {failure}." if failure else dms_failed
         return _signal(facts, ConnectionState.NOT_CONNECTED, TITLE_NOT_CONNECTED, "unavailable", reason)
     if facts.dms_partial or facts.dms_pending:

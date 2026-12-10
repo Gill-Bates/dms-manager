@@ -252,6 +252,16 @@ def test_the_failed_dms_reason_names_time_and_message_of_the_abort(executor_worl
     assert expected in connection(facts).reason
 
 
+def test_an_abort_outranks_a_cached_snapshot_that_still_shows_a_reachable_dms(executor_world: ExecutorWorld) -> None:
+    executor_world.write_failure_state()
+    stale = dataclasses.replace(ALL_TRUE, dms_partial=True)
+    expected = "DMS aborted at 2026-12-09T15:00:00+00:00: Invalid value for LOGROTATE_INTERVAL!"
+    assert expected in _dms_reason(stale)
+    signal = connection(stale)
+    assert signal.state is ConnectionState.NOT_CONNECTED
+    assert expected in signal.reason
+
+
 def test_the_dms_reason_stays_plain_without_an_abort_or_while_dms_runs(executor_world: ExecutorWorld) -> None:
     facts = ReadinessFacts(dms_reachable=False, setup_offered=False)
     plain = _dms_reason(facts)
