@@ -596,10 +596,17 @@ class Executor:
             message = f"the TLS staging directory cannot be opened ({error.strerror})"
             raise RefusedError(message) from error
         try:
-            chain_bytes = self._read_staged_bytes(staging, CERT_FILE, MAX_TLS_BYTES)
-            key_bytes = self._read_staged_bytes(staging, KEY_FILE, MAX_TLS_BYTES)
+            return self._install_tls_from(staging)
         finally:
+            for name in (KEY_FILE, CERT_FILE):
+                # Unlinking by name on the opened directory removes a planted link itself, never its target.
+                with contextlib.suppress(OSError):
+                    os.unlink(name, dir_fd=staging)
             os.close(staging)
+
+    def _install_tls_from(self, staging: int) -> dict[str, Any]:
+        chain_bytes = self._read_staged_bytes(staging, CERT_FILE, MAX_TLS_BYTES)
+        key_bytes = self._read_staged_bytes(staging, KEY_FILE, MAX_TLS_BYTES)
         chain_pem, key_pem = _validated_pair(chain_bytes, key_bytes)
         try:
             target = os.open(self.paths.tls_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

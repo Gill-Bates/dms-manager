@@ -857,8 +857,22 @@ def test_install_tls_refuses_a_staged_symlink_and_a_group_writable_target(env: E
     (env.paths.tls_staging / "privkey.pem").write_bytes(key)
     check(_install(env)["ok"] is False)
 
-    (env.paths.tls_staging / "fullchain.pem").unlink()
-    (env.paths.tls_staging / "fullchain.pem").write_bytes(chain)
+    _stage_pair(env, chain, key)
     env.paths.tls_dir.chmod(0o775)
     check(_install(env)["ok"] is False)
     check_equal(list(env.paths.tls_dir.iterdir()), [])
+
+
+def test_install_tls_deletes_the_staged_files_and_never_follows_a_staged_link(env: Environment, tmp_path: Path) -> None:
+    chain, key = _pair()
+    _stage_pair(env, chain, key)
+    check(_install(env)["ok"] is True)
+    check_equal(list(env.paths.tls_staging.iterdir()), [])
+
+    outside = tmp_path / "outside.pem"
+    outside.write_bytes(chain)
+    (env.paths.tls_staging / "fullchain.pem").symlink_to(outside)
+    (env.paths.tls_staging / "privkey.pem").write_bytes(key)
+    check(_install(env)["ok"] is False)
+    check_equal(list(env.paths.tls_staging.iterdir()), [])
+    check_equal(outside.read_bytes(), chain)
