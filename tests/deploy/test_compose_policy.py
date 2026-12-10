@@ -24,6 +24,12 @@ from app.adapters.version_declaration import SHIPPED_RELEASE
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = ROOT / "docker" / "docker-compose.yml"
+# Git-ignored maintainer stacks: checked only where the file exists, so a missing one means parity was not checked.
+DEV_COMPOSE_FILES = [
+    path
+    for path in (ROOT / "docker" / "docker-compose-dev.yml", ROOT / "docker" / "docker-compose-dev-local.yml")
+    if path.is_file()
+]
 DOCKERFILE = ROOT / "docker" / "Dockerfile"
 SERVICE = "dms-manager"
 DMS_CONFIG_MOUNT = "/".join(("", "tmp", "docker-mailserver"))
@@ -282,3 +288,59 @@ def test_compose_validates_without_any_variable_set(tmp_path: Path) -> None:
     if _compose_exit_code([docker, "compose", "version"], log) != 0:
         pytest.skip("the docker compose plugin is not available")
     assert _compose_exit_code([docker, "compose", "-f", str(COMPOSE), "config", "-q"], log) == 0, log.read_text()
+
+
+@pytest.fixture(params=DEV_COMPOSE_FILES, ids=lambda path: path.name)
+def dev_compose(request: pytest.FixtureRequest) -> tuple[Path, dict[str, Any]]:
+    return request.param, yaml.safe_load(request.param.read_text(encoding="utf-8"))
+
+
+def test_a_dev_stack_is_one_container_with_the_security_rules_of_the_shipped_file(
+    dev_compose: tuple[Path, dict[str, Any]], service: dict[str, Any]
+) -> None:
+    path, stack = dev_compose
+    assert list(stack["services"]) == [SERVICE]
+    dev = stack["services"][SERVICE]
+    text = path.read_text(encoding="utf-8")
+    for removed in REMOVED_SETTINGS:
+        assert removed not in text, removed
+    assert "__FILE" not in text
+    for key in ("privileged", "cap_add", "devices", "pid", "network_mode", "ipc", "userns_mode", "profiles"):
+        assert key not in dev, key
+    assert "docker.sock" not in str(dev.get("volumes", []))
+    # The same capability set as the shipped file: both declare the same capability keys.
+    assert dev.get("cap_drop") == service.get("cap_drop")
+    assert dev.get("security_opt") == service.get("security_opt")
+    assert dev.get("read_only") == service.get("read_only")
+
+
+def test_a_dev_stack_mounts_what_the_shipped_file_mounts_and_publishes_no_controller_or_open_manager_port(
+    dev_compose: tuple[Path, dict[str, Any]], service: dict[str, Any]
+) -> None:
+    dev = dev_compose[1]["services"][SERVICE]
+    assert set(_mounts(dev)) == set(_mounts(service))
+    assert {target: options for target, (_, options) in _mounts(dev).items()} == {
+        target: options for target, (_, options) in _mounts(service).items()
+    }
+    published = _published(dev)
+    assert CONTROLLER_PORT not in published
+    assert set(published) <= {"8000", *MAIL_PORTS}
+    if "8000" in published:
+        assert published["8000"].startswith("127.0.0.1:")
+    environment = dev["environment"]
+    assert {name: environment[name] for name in REQUIRED_ENVIRONMENT} == REQUIRED_ENVIRONMENT
+    assert not [name for name in environment if name.endswith("__FILE") or name.startswith(("ENABLE_", "SSL_"))]
+    command = " ".join(str(part) for part in dev["healthcheck"]["test"])
+    assert "http://127.0.0.1:8000/health" in command
+
+
+def test_a_dev_stack_validates_without_any_variable_set(
+    dev_compose: tuple[Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("docker is not installed")
+    log = tmp_path / "compose.log"
+    if _compose_exit_code([docker, "compose", "version"], log) != 0:
+        pytest.skip("the docker compose plugin is not available")
+    assert _compose_exit_code([docker, "compose", "-f", str(dev_compose[0]), "config", "-q"], log) == 0, log.read_text()
