@@ -494,6 +494,9 @@ def test_workflows_never_run_fork_code_with_the_base_repository_trust() -> None:
             if (name, job) == ("docker-build.yml", "release"):
                 assert data["permissions"] == {"contents": "write"}, (name, job)
                 continue
+            if (name, job) == ("dms-digest-watch.yml", "check"):
+                assert data["permissions"] == {"contents": "read", "issues": "write"}, (name, job)
+                continue
             assert set(data.get("permissions", {})) <= {"contents", "pages", "id-token"}, (name, job)
             assert data.get("permissions", {}).get("contents", "read") == "read", (name, job)
             if "permissions" in data:
