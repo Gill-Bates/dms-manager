@@ -521,6 +521,12 @@ function abort_checks() {
         :
     else
         problems+="manager shows no failure (${show}); "
+        {
+            echo "--- read-state dms as manager uid"; executor_call "${container}" read-state '{"area":"dms"}' 2>&1
+            echo "--- supervisorctl status"; docker exec "${container}" supervisorctl status 2>&1
+            echo "--- manager log files"; docker exec "${container}" bash -c 'tail -n 60 /var/lib/dms-manager/logs/* /var/log/dms-manager/* 2>/dev/null'
+        } >"${WORK_DIR}/show-diagnostics-${id}.txt" 2>&1
+        mkdir -p "${EVIDENCE_DIR}/logs-${RUN_ID}" && cp "${WORK_DIR}/show-diagnostics-${id}.txt" "${EVIDENCE_DIR}/logs-${RUN_ID}/"
     fi
     if [[ -z "${problems}" ]]; then
         record "LIFECYCLE.${id}" passed "message: ${message}; no DMS program running; executor and manager running; container not restarted; shown: ${show}"
