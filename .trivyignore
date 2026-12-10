@@ -1,5 +1,5 @@
-# Debian 13.8 base image findings without a fixed package version. Re-check at expiry and remove each entry once Debian ships a fix.
-# The container runs as UID 10001 and uses no mount helper, nsenter, systemd-homed or tar processing.
+# Debian 13.8 findings in the pinned DMS base image with no fixed package version (re-checked on 2026-12-10 against the unified image). Re-check at expiry and remove each entry once Debian ships a fix.
+# Root runs only DMS daemons, Supervisord and the executor, none of which call the affected helpers; the manager runs as UID 10001 with no capabilities and NoNewPrivs.
 # util-linux (also bsdutils, login, mount and the libblkid/libmount/libsmartcols/libuuid/liblastlog2 packages)
 CVE-2026-76642 exp:2027-03-06
 CVE-2026-78408 exp:2027-03-06

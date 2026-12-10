@@ -1,0 +1,7 @@
+# Used only by the source misconfiguration scan (--ignorefile in ci.yml); the CVE entries stay in .trivyignore.
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - docker/Dockerfile
+    expired_at: 2027-03-06
+    statement: Root as PID 1 is required for DMS, Supervisord and the executor; the manager runs as UID 10001 with no capabilities and NoNewPrivs.
