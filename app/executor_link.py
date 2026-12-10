@@ -14,6 +14,8 @@ import logging
 import os
 import secrets
 import socket
+import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +27,8 @@ RUN_DIR_ENV = "DMS_MANAGER_EXECUTOR_RUN_DIR"
 DATA_DIR_ENV = "DMS_MANAGER_EXECUTOR_DATA_DIR"
 _MAX_ANSWER_BYTES = 1_000_000
 _DISPLAY_TIMEOUT = 3.0
+_PROBE_TIMEOUT = 1.0
+_PROBE_TTL = 2.0
 
 
 class ExecutorError(RuntimeError):
@@ -126,10 +130,10 @@ def mark_setup_complete(link: ExecutorLink) -> None:
         raise
 
 
-def read_dms_state(link: ExecutorLink | None = None) -> dict[str, Any] | None:
+def read_dms_state(link: ExecutorLink | None = None, *, timeout: float = _DISPLAY_TIMEOUT) -> dict[str, Any] | None:
     """`read-state dms` of the executor, or None when it cannot be asked."""
     try:
-        state = (link or ExecutorLink.from_environment()).call("read-state", {"area": "dms"}, timeout=_DISPLAY_TIMEOUT)
+        state = (link or ExecutorLink.from_environment()).call("read-state", {"area": "dms"}, timeout=timeout)
     except ExecutorError as error:
         log.warning("DMS state not readable: %s", error)
         return None
@@ -146,10 +150,27 @@ def failure_summary(read: Callable[[], dict[str, Any] | None] = read_dms_state) 
     return f"DMS aborted at {when}: {failure['message']}" if when else f"DMS aborted: {failure['message']}"
 
 
-def current_failure() -> str | None:
-    """The abort text when an executor is present on this host; without one nothing is asked."""
+_probe_lock = threading.Lock()
+_probe_cache: dict[Path, tuple[float, tuple[bool, str | None]]] = {}
+
+
+def probe_failure() -> tuple[bool, str | None]:
+    """(known, abort text) for page rendering: 1 s bound, answer reused for 2 s, never raises.
+
+    The executor serves one request at a time and a wrapper run can take minutes, so a busy or silent executor
+    yields known=False instead of blocking the page. Without an executor on this host nothing is asked: (True, None).
+    """
     link = ExecutorLink.from_environment()
-    return failure_summary(lambda: read_dms_state(link)) if link.available else None
+    if not link.available:
+        return True, None
+    with _probe_lock:  # one caller waits for the executor, the others reuse its answer
+        cached = _probe_cache.get(link.run_dir)
+        if cached is not None and time.monotonic() - cached[0] < _PROBE_TTL:
+            return cached[1]
+        state = read_dms_state(link, timeout=_PROBE_TIMEOUT)
+        result = (False, None) if state is None else (True, failure_summary(lambda: state))
+        _probe_cache[link.run_dir] = (time.monotonic(), result)
+        return result
 
 
 def ensure_started(link: ExecutorLink, *, after_failure: bool) -> str:

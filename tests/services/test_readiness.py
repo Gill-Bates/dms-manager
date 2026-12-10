@@ -277,3 +277,11 @@ def test_an_unreachable_executor_leaves_the_dms_reason_unchanged(
     monkeypatch.setenv(RUN_DIR_ENV, str(tmp_path / "nothing"))
     facts = ReadinessFacts(dms_reachable=False, setup_offered=False)
     assert _dms_reason(facts) == "DMS could not be read; the mail server is down or unreachable."
+
+
+@pytest.mark.usefixtures("silent_executor")
+def test_a_busy_executor_turns_a_cached_reachable_dms_into_unknown() -> None:
+    result = assess(dataclasses.replace(ALL_TRUE, setup_offered=False))
+    dms = next(item for item in result.reasons if item.code == "dms")
+    assert dms.status == "unknown"
+    assert result.level is not Level.READY

@@ -8,10 +8,17 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
-from app.executor_link import failure_summary, mark_setup_complete, run_start_hook
+import pytest
+
+from app.executor_link import RUN_DIR_ENV, failure_summary, mark_setup_complete, probe_failure, run_start_hook
 from tests.executor_world import ME, RUNNING, ExecutorWorld
+
+
+PROBE_BOUND_SECONDS = 2.5
+CACHED_SECONDS = 0.5
 
 
 def test_the_start_hook_without_the_setup_marker_starts_nothing(executor_world: ExecutorWorld) -> None:
@@ -67,3 +74,23 @@ def test_the_failure_summary_reads_the_executor_state(executor_world: ExecutorWo
     assert failure_summary() is None
     executor_world.supervisor.state = "mailserver   STOPPED   Not started\n"
     assert failure_summary() == "DMS aborted at 2026-12-09T15:00:00+00:00: Invalid value for LOGROTATE_INTERVAL!"
+
+
+@pytest.mark.usefixtures("silent_executor")
+def test_a_busy_executor_makes_the_failure_probe_return_unknown_within_the_bound() -> None:
+    started = time.monotonic()
+    assert probe_failure() == (False, None)
+    assert time.monotonic() - started < PROBE_BOUND_SECONDS
+
+
+@pytest.mark.usefixtures("silent_executor")
+def test_the_failure_probe_answer_is_reused_instead_of_asking_again() -> None:
+    assert probe_failure() == (False, None)
+    started = time.monotonic()
+    assert probe_failure() == (False, None)
+    assert time.monotonic() - started < CACHED_SECONDS
+
+
+def test_the_failure_probe_asks_nothing_without_an_executor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(RUN_DIR_ENV, str(tmp_path / "none"))
+    assert probe_failure() == (True, None)

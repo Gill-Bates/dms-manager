@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from app.adapters.version_declaration import LockState
-from app.executor_link import current_failure
+from app.executor_link import probe_failure
 from app.services.read_state import BADGE_KEY_PENDING
 
 
@@ -142,7 +142,10 @@ def production_reasons(readiness: Readiness | None) -> tuple[Reason, ...]:
 
 def _with_executor_failure(facts: ReadinessFacts) -> ReadinessFacts:
     """The executor knows an abort at once; the cached snapshot may still show the DMS that was running before it."""
-    failure = current_failure()
+    known, failure = probe_failure()
+    if not known:
+        # The executor did not answer in time: a cached "reachable" can no longer be vouched for.
+        return replace(facts, dms_reachable=None) if facts.dms_reachable else facts
     if not failure:
         return facts
     return replace(facts, dms_reachable=False, dms_partial=False, dms_pending=False, dms_failure=failure)
