@@ -128,6 +128,7 @@ def test_an_existing_key_with_an_unsafe_mode_is_refused_with_a_recovery_hint_and
     ):
         generate(secrets_dir, fresh=True)
     assert snapshot(secrets_dir) == recorded
+    (secrets_dir / name).chmod(0o440)
     assert {p.name: p.read_bytes() for p in secrets_dir.iterdir()} == before
 
 
@@ -154,12 +155,13 @@ def test_a_group_readable_key_of_a_foreign_group_is_refused_and_left_alone(
     assert snapshot(secrets_dir) == recorded
 
 
-def snapshot(directory: Path) -> dict[str, tuple[bytes, int, int, int, int, int]]:
+def snapshot(directory: Path) -> dict[str, tuple[int, int, int, int, int, int, int]]:
+    # Metadata only: a key with mode 0000 is unreadable for a non-root user.
     result = {}
     for path in directory.iterdir():
         info = path.stat()
         owner = (info.st_uid, info.st_gid, info.st_ino, info.st_mtime_ns)
-        result[path.name] = (path.read_bytes(), stat.S_IMODE(info.st_mode), *owner)
+        result[path.name] = (info.st_size, stat.S_IMODE(info.st_mode), *owner)
     return result
 
 
