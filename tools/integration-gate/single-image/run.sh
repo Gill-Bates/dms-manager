@@ -497,9 +497,12 @@ function reference_fingerprint() {
     docker rm -f "${name}" >/dev/null 2>&1
     return 1
 }
+# ADR-005 §11 (a), owner decision 2026-12-10: the virus database stays after OFF.
+# With after-on, only the source clamav.lib_clamav may deviate; every other source stays strict.
 function fingerprint_diff() {
-    local reference="$1" image="$2"
-    FP_DIFF=$(probe_tool diff "${WORK_DIR}/fp-${reference}.json" "${WORK_DIR}/fp-${image}.json")
+    local reference="$1" image="$2" after_on="${3:-}"
+    FP_DIFF=$(probe_tool diff "${WORK_DIR}/fp-${reference}.json" "${WORK_DIR}/fp-${image}.json") && return 0
+    [[ "${after_on}" == after-on ]] && jq -e 'del(."clamav.lib_clamav") | length == 0' <<<"${FP_DIFF}" >/dev/null 2>&1
 }
 function mailserver_state() { program_state "$1" mailserver; }
 function failure_written() {
@@ -798,19 +801,12 @@ function step_check() {
     record "${id}" "${status}" "${detail}"
     [[ "${status}" == passed ]] || STEP_FAILURES+="${id} "
 }
-# ADR-005 §11 (a), owner decision 2026-12-10: the virus database stays after OFF.
-# Only source clamav.lib_clamav, only in an OFF check that follows an earlier ON; every other source stays strict.
-function offstate_deviation_only() {
-    jq -e 'del(."clamav.lib_clamav") | length == 0' <<<"${FP_DIFF}" >/dev/null 2>&1
-}
 function fingerprint_step() {
     local step="$1" reference="$2" after_on="${3:-}" label
     label="clamav-step${step}"
     take_fingerprint "${S_CONTAINER}" "${label}" || { step_check "CLAMAV.fingerprint-step${step}" failed "no fingerprint"; return; }
-    if fingerprint_diff "${reference}" "${label}"; then
-        step_check "CLAMAV.fingerprint-step${step}" passed "equals the fresh reference container with the same ClamAV value (${reference})"
-    elif [[ "${after_on}" == after-on ]] && offstate_deviation_only; then
-        step_check "CLAMAV.fingerprint-step${step}" passed "equals ${reference} except the expected clamav.lib_clamav remainder after OFF (ADR-005 11 a): $(jq -c . <<<"${FP_DIFF}")"
+    if fingerprint_diff "${reference}" "${label}" "${after_on}"; then
+        step_check "CLAMAV.fingerprint-step${step}" passed "equals the fresh reference container with the same ClamAV value (${reference}); tolerated deviation: ${FP_DIFF:-none}"
     else
         step_check "CLAMAV.fingerprint-step${step}" failed "deviation per source against ${reference}: $(jq -c . <<<"${FP_DIFF}")"
     fi
@@ -961,8 +957,7 @@ function clamav_failure() {
     after_enabled=$(clamav_enabled "${S_CONTAINER}")
     take_fingerprint "${S_CONTAINER}" fail-after
     local fp_ok=no
-    # The attempted ON leaves the virus database behind although the apply failed back to OFF (ADR-005 11 a).
-    if fingerprint_diff fail-before fail-after || offstate_deviation_only; then fp_ok=yes; fi
+    fingerprint_diff fail-before fail-after after-on && fp_ok=yes
     mail_integrity_verdict fail "${WORK_DIR}/queue-before-fail.txt" && mail_ok=yes || mail_ok=no
     if [[ "${deadline_ok}" == yes ]] && (( seconds <= CLAMAV_FAILURE_DEADLINE )) && [[ "${active}" == 0 && "${after_enabled}" == false && "${fp_ok}" == yes && "${mail_ok}" == yes ]]; then
         record "CLAMAV.${id}" passed "failed apply (clamd not executable): SMTP 25/587 and IMAP 993 answered ${seconds} s after the GUI answer (deadline ${CLAMAV_FAILURE_DEADLINE} s); active ENABLE_CLAMAV restored to ${active}; read-state enabled=${after_enabled}; fingerprint as before; ${MAIL_DETAIL}; GUI: $(jq -c '{ok, notice}' <<<"${result:-{\}}" 2>/dev/null | cut -c1-300)"
