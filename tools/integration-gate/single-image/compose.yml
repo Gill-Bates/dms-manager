@@ -1,10 +1,10 @@
-# Spike stack: one container. Run it only through tools/integration-gate/single-image-spike/run.sh.
-name: single-image-spike
+# Gate stack: one container. Run it only through tools/integration-gate/single-image/run.sh.
+name: single-image
 services:
-  spike:
-    image: ${SPIKE_IMAGE:?set by the gate script}
+  image:
+    image: ${IMAGE_GATE_IMAGE:?set by the gate script}
     labels:
-      org.dms-spike.run: ${SPIKE_RUN_ID:-manual}
+      org.dms-image.run: ${IMAGE_GATE_RUN_ID:-manual}
     stop_grace_period: 1m
     environment:
       DMS_MANAGER_HOST: 0.0.0.0
@@ -70,18 +70,18 @@ services:
       - "127.0.0.1::587"
       - "127.0.0.1::993"
     volumes:
-      - ${SPIKE_DATA:?set by the gate script}/config:/srv/dms-config
-      - ${SPIKE_DATA}/config:/tmp/docker-mailserver
-      - ${SPIKE_DATA}/managed:/srv/dms-managed
-      - ${SPIKE_DATA}/managed:/tmp/docker-mailserver/managed:ro
-      - ${SPIKE_DATA}/certs:/srv/dms-tls
-      - ${SPIKE_DATA}/certs:/etc/dms-certs:ro
-      - ${SPIKE_DATA}/secrets:/srv/manager-secrets
-      - ${SPIKE_DATA}/data:/var/lib/dms-manager
-      - ${SPIKE_DATA}/backups:/var/backups/dms-manager
-      - ${SPIKE_DATA}/logs:/var/log/mail
-      - ${SPIKE_DATA}/state:/var/mail-state
-      - ${SPIKE_DATA}/mail:/var/mail
+      - ${IMAGE_GATE_DATA:?set by the gate script}/config:/srv/dms-config
+      - ${IMAGE_GATE_DATA}/config:/tmp/docker-mailserver
+      - ${IMAGE_GATE_DATA}/managed:/srv/dms-managed
+      - ${IMAGE_GATE_DATA}/managed:/tmp/docker-mailserver/managed:ro
+      - ${IMAGE_GATE_DATA}/certs:/srv/dms-tls
+      - ${IMAGE_GATE_DATA}/certs:/etc/dms-certs:ro
+      - ${IMAGE_GATE_DATA}/secrets:/srv/manager-secrets
+      - ${IMAGE_GATE_DATA}/data:/var/lib/dms-manager
+      - ${IMAGE_GATE_DATA}/backups:/var/backups/dms-manager
+      - ${IMAGE_GATE_DATA}/logs:/var/log/mail
+      - ${IMAGE_GATE_DATA}/state:/var/mail-state
+      - ${IMAGE_GATE_DATA}/mail:/var/mail
     # The DMS health check needs the mail services, which stay stopped until the wizard is done.
     healthcheck:
       test:

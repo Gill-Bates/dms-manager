@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 #
-# tools/spike/single-image/probe/probe.py
+# tools/integration-gate/single-image/probe/probe.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
-"""Fingerprint and mail integrity tool of the single-image spike (Requirements 3.5, 5.3, 6.1 to 6.4).
+"""Fingerprint and mail integrity tool of the single-image image (Requirements 3.5, 5.3, 6.1 to 6.4).
 
 The tool starts no process. The gate script runs the listed commands in a container (`probe.py commands`),
 stores their output in a directory and hands the directory back; everything else here parses and compares.
@@ -27,7 +27,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
-SPIKE_PROGRAMS = frozenset({"spike-init", "dms-executor", "dms-manager"})
+IMAGE_GATE_PROGRAMS = frozenset({"image-init", "dms-executor", "dms-manager"})
 FINGERPRINT_COMMANDS: dict[str, list[str]] = {
     "postconf": ["postconf", "-n"],
     "doveconf": ["doveconf", "-n"],
@@ -97,7 +97,7 @@ def normalize(source: str, text: str, returncode: int = 0) -> list[str]:
             continue
         if source == "supervisor":
             fields = line.split()
-            if len(fields) < MIN_STATUS_FIELDS or fields[0] in SPIKE_PROGRAMS:
+            if len(fields) < MIN_STATUS_FIELDS or fields[0] in IMAGE_GATE_PROGRAMS:
                 continue
             line = f"{fields[0]} {fields[1]}"
         elif "freshclam" in line and not line.startswith("#"):
@@ -128,16 +128,16 @@ def read_outputs(directory: Path, names: Sequence[str]) -> dict[str, tuple[int, 
 
 
 def diff_fingerprints(
-    reference: Mapping[str, list[str]], spike: Mapping[str, list[str]]
+    reference: Mapping[str, list[str]], image: Mapping[str, list[str]]
 ) -> dict[str, dict[str, list[str]]]:
-    """Per source the lines only the reference has and the lines only the spike has; duplicates count."""
+    """Per source the lines only the reference has and the lines only the image has; duplicates count."""
     result: dict[str, dict[str, list[str]]] = {}
-    for source in sorted(set(reference) | set(spike)):
-        left, right = Counter(reference.get(source, [])), Counter(spike.get(source, []))
+    for source in sorted(set(reference) | set(image)):
+        left, right = Counter(reference.get(source, [])), Counter(image.get(source, []))
         only_reference = sorted((left - right).elements())
-        only_spike = sorted((right - left).elements())
-        if only_reference or only_spike:
-            result[source] = {"only_reference": only_reference, "only_spike": only_spike}
+        only_image = sorted((right - left).elements())
+        if only_reference or only_image:
+            result[source] = {"only_reference": only_reference, "only_image": only_image}
     return result
 
 
@@ -270,8 +270,8 @@ def send_message(host: str, port: int, sender: str, recipient: str, subject: str
     """Deliver one test message; returns the queue IDs of the `250` reply, or raises when it was not accepted."""
     message = EmailMessage()
     message["From"], message["To"], message["Subject"] = sender, recipient, subject
-    message["Message-ID"] = f"<{uuid.uuid4()}@spike-probe.invalid>"
-    message.set_content(f"Spike probe message {subject}\n")
+    message["Message-ID"] = f"<{uuid.uuid4()}@image-probe.invalid>"
+    message.set_content(f"Probe message {subject}\n")
     with smtplib.SMTP(host, port, timeout=NETWORK_TIMEOUT) as connection:
         connection.ehlo()
         for code, reply in (connection.mail(sender), connection.rcpt(recipient)):
@@ -337,7 +337,7 @@ def _command_fingerprint(arguments: argparse.Namespace) -> int:
 
 
 def _command_diff(arguments: argparse.Namespace) -> int:
-    difference = diff_fingerprints(_load(arguments.reference), _load(arguments.spike))
+    difference = diff_fingerprints(_load(arguments.reference), _load(arguments.image))
     _write(difference)
     return 1 if difference else 0
 
@@ -394,7 +394,7 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("kind", choices=["fingerprint", "baseline"])
     listing.set_defaults(handler=_command_commands)
     add("fingerprint", _command_fingerprint, "outputs")
-    add("diff", _command_diff, "reference", "spike")
+    add("diff", _command_diff, "reference", "image")
     add("baseline", _command_baseline, "outputs")
     add("baseline-compare", _command_baseline_compare, "before", "after")
     add("queue", _command_queue, "accepted", "postqueue", "log")
@@ -409,7 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--port", type=int, required=True)
     send.add_argument("--sender", required=True)
     send.add_argument("--recipient", required=True)
-    send.add_argument("--subject", default="spike probe")
+    send.add_argument("--subject", default="image probe")
     send.set_defaults(handler=_command_send)
     return parser
 

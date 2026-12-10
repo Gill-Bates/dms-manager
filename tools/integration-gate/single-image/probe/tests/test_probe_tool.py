@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# tools/spike/single-image/probe/tests/test_probe_tool.py
+# tools/integration-gate/single-image/probe/tests/test_probe_tool.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 """Unit checks of the fingerprint and mail integrity tool (Requirements 6.4, 6.6, 9.6): evidence class unit.
@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 _PATH = Path(__file__).resolve().parents[1] / "probe.py"
-_SPEC = importlib.util.spec_from_file_location("spike_probe", _PATH)
+_SPEC = importlib.util.spec_from_file_location("image_probe", _PATH)
 if _SPEC is None or _SPEC.loader is None:
     raise ImportError(str(_PATH))
 probe = importlib.util.module_from_spec(_SPEC)
@@ -50,7 +50,7 @@ SUPERVISOR_A = """\
 clamav                           RUNNING   pid 812, uptime 0:00:31
 dovecot                          RUNNING   pid 640, uptime 0:01:02
 mailserver                       RUNNING   pid 101, uptime 0:01:10
-spike-init                       EXITED    Dec 09 03:01 PM
+image-init                       EXITED    Dec 09 03:01 PM
 dms-executor                     RUNNING   pid 55, uptime 0:09:00
 dms-manager                      RUNNING   pid 56, uptime 0:09:00
 cron                             STOPPED   Not started
@@ -75,7 +75,7 @@ MAIL_LOG = (
 )
 
 
-def test_supervisor_normalization_drops_spike_programs_pids_and_dates() -> None:
+def test_supervisor_normalization_drops_image_programs_pids_and_dates() -> None:
     check_equal(probe.normalize("supervisor", SUPERVISOR_A), probe.normalize("supervisor", SUPERVISOR_B))
     lines = probe.normalize("supervisor", SUPERVISOR_A)
     check_equal(lines, ["clamav RUNNING", "cron STOPPED", "dovecot RUNNING", "mailserver RUNNING"])
@@ -112,20 +112,20 @@ def test_group_membership_is_compared_as_a_set() -> None:
 
 def test_fingerprint_diff_names_the_source_and_finds_duplicate_entries() -> None:
     reference = {"postconf": ["a = 1", "b = 2"], "clamav.amavis_bypass": ["1"]}
-    spike = {"postconf": ["a = 1", "b = 2"], "clamav.amavis_bypass": ["2"], "doveconf": ["x"]}
+    image = {"postconf": ["a = 1", "b = 2"], "clamav.amavis_bypass": ["2"], "doveconf": ["x"]}
     duplicated = {"postconf": ["a = 1", "a = 1", "b = 2"]}
 
     check_equal(probe.diff_fingerprints(reference, reference), {})
     check_equal(
-        probe.diff_fingerprints(reference, spike),
+        probe.diff_fingerprints(reference, image),
         {
-            "clamav.amavis_bypass": {"only_reference": ["1"], "only_spike": ["2"]},
-            "doveconf": {"only_reference": [], "only_spike": ["x"]},
+            "clamav.amavis_bypass": {"only_reference": ["1"], "only_image": ["2"]},
+            "doveconf": {"only_reference": [], "only_image": ["x"]},
         },
     )
     check_equal(
         probe.diff_fingerprints({"postconf": ["a = 1", "b = 2"]}, duplicated),
-        {"postconf": {"only_reference": [], "only_spike": ["a = 1"]}},
+        {"postconf": {"only_reference": [], "only_image": ["a = 1"]}},
     )
 
 

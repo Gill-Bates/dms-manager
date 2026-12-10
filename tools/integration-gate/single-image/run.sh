@@ -1,21 +1,20 @@
 #!/usr/bin/env bash
 # Script: run.sh
-# Description: Gate script of the single-image spike; builds the spike image and checks it against the real DMS image.
+# Description: Gate script of the single-image image; builds the image image and checks it against the real DMS image.
 # Start it only through tools/run-limited.sh, never next to a browser run or another Docker-backed run.
 DEPENDENCIES=(docker git jq curl tar sha256sum pgrep uv stat awk)
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../../.." && pwd)"
-SPIKE_AREA="tools/spike/single-image"
-GATE_AREA="tools/integration-gate/single-image-spike"
-EVIDENCE_DIR="${REPO_ROOT}/.agents/tasks/single-image-spike"
-COMPOSE_FILE="${REPO_ROOT}/${SPIKE_AREA}/compose.yml"
+GATE_AREA="tools/integration-gate/single-image"
+EVIDENCE_DIR="${REPO_ROOT}/.agents/tasks/single-image"
+COMPOSE_FILE="${REPO_ROOT}/${GATE_AREA}/compose.yml"
 # The compared revision (hours.md baseline); the image is built from git archive of it, not from the working tree.
-MANAGER_REVISION="${SPIKE_MANAGER_REVISION:-758ba07d68416c74681410a919d9fa946d45294e}"
-ALLOWED_PATHS='^(tools/spike/single-image/|tools/integration-gate/single-image-spike/)'
+MANAGER_REVISION="${IMAGE_GATE_MANAGER_REVISION:-758ba07d68416c74681410a919d9fa946d45294e}"
+ALLOWED_PATHS='^tools/integration-gate/single-image/'
 POLL_ATTEMPTS=120
 EXPECTED_ZERO_CAPS=0000000000000000
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-WORK_DIR="/tmp/single-image-spike/${RUN_ID}"
+WORK_DIR="/tmp/single-image/${RUN_ID}"
 IMAGE_TAG=""
 KEEP_IMAGE=false
 GROUPS_TO_RUN="START,LIFECYCLE"
@@ -24,14 +23,14 @@ CHECKS_FILE=""
 STARTED_AT=""
 function usage() {
     cat <<EOM
-Builds the spike image and runs the gate groups against it. Evidence goes to ${EVIDENCE_DIR}/.
+Builds the image image and runs the gate groups against it. Evidence goes to ${EVIDENCE_DIR}/.
 usage: tools/run-limited.sh ${GATE_AREA}/run.sh [options]
 options:
     --group <list>    Comma-separated gate groups: START, LIFECYCLE, CLAMAV, SECURITY (default START,LIFECYCLE; other groups are reported as not executed)
     --keep-image      Keep the built image after the run
     -h|--help         Show this help message
 environment:
-    SPIKE_BUILD_NO_CACHE  Set to any value for a cold build (build time measurement)
+    IMAGE_GATE_BUILD_NO_CACHE  Set to any value for a cold build (build time measurement)
     RELEASE_TOKEN     Token for the private library repository (BuildKit secret); falls back to 'gh auth token'
 dependencies: ${DEPENDENCIES[*]}
 EOM
@@ -60,17 +59,17 @@ function expect() {
 function compose() {
     local project="$1" data="$2"
     shift 2
-    SPIKE_IMAGE="${IMAGE_TAG}" SPIKE_DATA="${data}" SPIKE_RUN_ID="${RUN_ID}" \
+    IMAGE_GATE_IMAGE="${IMAGE_TAG}" IMAGE_GATE_DATA="${data}" IMAGE_GATE_RUN_ID="${RUN_ID}" \
         docker compose -p "${project}" -f "${COMPOSE_FILE}" "$@"
 }
 function cleanup() {
     local project
     for project in "${PROJECTS[@]}"; do
-        SPIKE_IMAGE="${IMAGE_TAG:-unused}" SPIKE_DATA="${WORK_DIR}/${project}" SPIKE_RUN_ID="${RUN_ID}" \
+        IMAGE_GATE_IMAGE="${IMAGE_TAG:-unused}" IMAGE_GATE_DATA="${WORK_DIR}/${project}" IMAGE_GATE_RUN_ID="${RUN_ID}" \
             docker compose -p "${project}" -f "${COMPOSE_FILE}" down --volumes --remove-orphans --timeout 30 >/dev/null 2>&1
     done
     local leftovers
-    leftovers=$(docker ps -aq --filter "label=org.dms-spike.run=${RUN_ID}")
+    leftovers=$(docker ps -aq --filter "label=org.dms-image.run=${RUN_ID}")
     if [[ -n "${leftovers}" ]]; then
         # shellcheck disable=SC2086 # container ids, one word each
         docker rm -f ${leftovers} >/dev/null 2>&1
@@ -91,13 +90,13 @@ function preflight() {
     git -C "${REPO_ROOT}" cat-file -e "${MANAGER_REVISION}^{commit}" || die "revision ${MANAGER_REVISION} is unknown"
     # Another claimed session (task 20) may edit app/ meanwhile; the image comes from git archive, so it cannot leak in.
     OUTSIDE_CHANGES=$(git -C "${REPO_ROOT}" status --porcelain --untracked-files=all | cut -c4- | grep -Ev "${ALLOWED_PATHS}" || true)
-    [[ -z "${OUTSIDE_CHANGES}" ]] || log "WARNING: changes outside the spike area, recorded in the evidence: ${OUTSIDE_CHANGES//$'\n'/, }"
+    [[ -z "${OUTSIDE_CHANGES}" ]] || log "WARNING: changes outside the gate area, recorded in the evidence: ${OUTSIDE_CHANGES//$'\n'/, }"
 }
-# Content hash of the (uncommitted) spike area; caches and bytecode do not count.
-function spike_area_hash() {
+# Content hash of the (uncommitted) gate area; caches and bytecode do not count.
+function image_area_hash() {
     (
         cd "${REPO_ROOT}" || exit 1
-        find "${SPIKE_AREA}" "${GATE_AREA}" -type f -not -path '*/__pycache__/*' -not -name '*.pyc' \
+        find "${GATE_AREA}" "${GATE_AREA}" -type f -not -path '*/__pycache__/*' -not -name '*.pyc' \
             -not -path '*/.pytest_cache/*' -not -path '*/.ruff_cache/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1
     )
 }
@@ -112,20 +111,20 @@ function build_image() {
     local context="${WORK_DIR}/context" dms_image digest area_hash started finished
     mkdir -p "${context}"
     git -C "${REPO_ROOT}" archive "${MANAGER_REVISION}" app pyproject.toml uv.lock .agents/contracts | tar -x -C "${context}"
-    mkdir -p "${context}/${SPIKE_AREA}"
-    tar -C "${REPO_ROOT}/${SPIKE_AREA}" --exclude=tests --exclude=__pycache__ -c . | tar -x -C "${context}/${SPIKE_AREA}"
+    mkdir -p "${context}/${GATE_AREA}"
+    tar -C "${REPO_ROOT}/${GATE_AREA}" --exclude=tests --exclude=__pycache__ -c . | tar -x -C "${context}/${GATE_AREA}"
     digest=$(jq -r .digest "${context}/app/adapters/dms_release.json")
     dms_image="$(jq -r .image "${context}/app/adapters/dms_release.json")@${digest}"
     DMS_DIGEST="${digest}"
     DMS_IMAGE_REF="${dms_image}"
-    area_hash=$(spike_area_hash)
-    SPIKE_HASH="${area_hash}"
-    IMAGE_TAG="single-image-spike:${area_hash:0:12}-${RUN_ID,,}"
+    area_hash=$(image_area_hash)
+    IMAGE_GATE_HASH="${area_hash}"
+    IMAGE_TAG="single-image:${area_hash:0:12}-${RUN_ID,,}"
     release_token
     started=$(date +%s)
-    DOCKER_BUILDKIT=1 docker build --quiet ${SPIKE_BUILD_NO_CACHE:+--no-cache} --file "${context}/${SPIKE_AREA}/Dockerfile" --tag "${IMAGE_TAG}" \
+    DOCKER_BUILDKIT=1 docker build --quiet ${IMAGE_GATE_BUILD_NO_CACHE:+--no-cache} --file "${context}/${GATE_AREA}/Dockerfile" --tag "${IMAGE_TAG}" \
         --secret id=release_token,env=RELEASE_TOKEN --build-arg "DMS_IMAGE=${dms_image}" \
-        --build-arg "MANAGER_REVISION=${MANAGER_REVISION}" --build-arg "SPIKE_AREA_HASH=${area_hash}" \
+        --build-arg "MANAGER_REVISION=${MANAGER_REVISION}" --build-arg "GATE_AREA_HASH=${area_hash}" \
         "${context}" >"${WORK_DIR}/build.log" 2>&1 || { tail -n 40 "${WORK_DIR}/build.log" >&2; die "image build failed"; }
     finished=$(date +%s)
     BUILD_SECONDS=$((finished - started))
@@ -159,19 +158,19 @@ function poll() {
     return 1
 }
 function host_port() {
-    compose "$1" "$2" port spike "$3" | cut -d: -f2
+    compose "$1" "$2" port image "$3" | cut -d: -f2
 }
 function manager_healthy() {
     curl -fsS --max-time 3 "http://127.0.0.1:$1/health" >/dev/null 2>&1
 }
 function container_of() {
-    compose "$1" "$2" ps -q spike
+    compose "$1" "$2" ps -q image
 }
 function program_state() {
     docker exec "$1" supervisorctl status "$2" 2>/dev/null | awk '{print $2}'
 }
 function bootstrap_finished() {
-    [[ "$(program_state "$1" spike-init)" == EXITED ]]
+    [[ "$(program_state "$1" image-init)" == EXITED ]]
 }
 function make_data_dir() {
     mkdir -p "$1"/{config,managed,certs,secrets,data,backups,logs,state,mail}
@@ -187,7 +186,7 @@ function start_project() {
 function check_published_ports() {
     local project="$1" data="$2" port bound=true
     for port in 8000 25 465 587 993; do
-        compose "${project}" "${data}" port spike "${port}" | grep -q '^127\.0\.0\.1:[0-9]\+$' || bound=false
+        compose "${project}" "${data}" port image "${port}" | grep -q '^127\.0\.0\.1:[0-9]\+$' || bound=false
     done
     [[ "${bound}" == true ]]
 }
@@ -229,9 +228,9 @@ sys.exit(1)" 2>&1) || return 1
 function directory_layout_ok() {
     local container="$1" managed_start staging run_dir
     managed_start=$(docker exec "${container}" stat -c '%u:%g %a' /srv/dms-managed/start)
-    staging=$(docker exec "${container}" stat -c '%u:%g %a' /var/lib/dms-manager/spike-staging/start)
-    run_dir=$(docker exec "${container}" stat -c '%u:%g %a' /run/dms-spike)
-    LAYOUT_DETAIL="managed/start ${managed_start}; staging ${staging}; /run/dms-spike ${run_dir}"
+    staging=$(docker exec "${container}" stat -c '%u:%g %a' /var/lib/dms-manager/executor-staging/start)
+    run_dir=$(docker exec "${container}" stat -c '%u:%g %a' /run/dms-executor)
+    LAYOUT_DETAIL="managed/start ${managed_start}; staging ${staging}; /run/dms-executor ${run_dir}"
     [[ "${managed_start}" == "0:0 755" && "${staging}" == "10001:10001 700" && "${run_dir}" == "0:10001 750" ]]
 }
 function keys_are_secure() {
@@ -251,7 +250,7 @@ function group_start_fresh() {
     container=$(container_of "${project}" "${data}")
     port=$(host_port "${project}" "${data}" 8000)
     if ! poll manager_healthy "${port}"; then
-        record START.manager-reachable failed "no /health answer on 127.0.0.1:${port}; spike-init: $(program_state "${container}" spike-init)"
+        record START.manager-reachable failed "no /health answer on 127.0.0.1:${port}; image-init: $(program_state "${container}" image-init)"
         docker logs "${container}" 2>&1 | tail -n 30 >&2
         return
     fi
@@ -268,14 +267,14 @@ function group_start_fresh() {
     local mailserver others states
     # The bootstrap ends only after supervisord reports both programs as started, so wait for its state.
     poll bootstrap_finished "${container}"
-    states="spike-init $(program_state "${container}" spike-init), dms-executor $(program_state "${container}" dms-executor), dms-manager $(program_state "${container}" dms-manager)"
-    if [[ "${states}" == "spike-init EXITED, dms-executor RUNNING, dms-manager RUNNING" ]]; then
+    states="image-init $(program_state "${container}" image-init), dms-executor $(program_state "${container}" dms-executor), dms-manager $(program_state "${container}" dms-manager)"
+    if [[ "${states}" == "image-init EXITED, dms-executor RUNNING, dms-manager RUNNING" ]]; then
         record START.programs-registered passed "${states}"
     else
         record START.programs-registered failed "${states}"
     fi
     mailserver=$(program_state "${container}" mailserver)
-    others=$(docker exec "${container}" supervisorctl status | awk '$2 == "RUNNING" || $2 == "STARTING" {print $1}' | grep -Ev '^(spike-init|dms-executor|dms-manager)$' || true)
+    others=$(docker exec "${container}" supervisorctl status | awk '$2 == "RUNNING" || $2 == "STARTING" {print $1}' | grep -Ev '^(image-init|dms-executor|dms-manager)$' || true)
     if [[ "${mailserver}" == STOPPED && -z "${others}" ]]; then
         record START.dms-stopped passed "mailserver ${mailserver}; no other DMS program running"
     else
@@ -308,19 +307,19 @@ function group_start_unsafe_key() {
     chmod 0644 "${data}/secrets/session-key"
     start_project "${project}" "${data}" || { record START.unsafe-key-blocks-manager failed "compose up failed"; return; }
     container=$(container_of "${project}" "${data}")
-    poll bash -c "[[ \$(docker exec '${container}' supervisorctl status spike-init | awk '{print \$2}') =~ ^(EXITED|FATAL)\$ ]]" \
-        || { record START.unsafe-key-blocks-manager failed "spike-init did not finish"; return; }
+    poll bash -c "[[ \$(docker exec '${container}' supervisorctl status image-init | awk '{print \$2}') =~ ^(EXITED|FATAL)\$ ]]" \
+        || { record START.unsafe-key-blocks-manager failed "image-init did not finish"; return; }
     logs=$(docker logs "${container}" 2>&1)
-    state_init=$(program_state "${container}" spike-init)
+    state_init=$(program_state "${container}" image-init)
     state_manager=$(program_state "${container}" dms-manager)
     local port
     port=$(host_port "${project}" "${data}" 8000)
     if [[ "${state_init}" == EXITED && "${state_manager}" == STOPPED ]] && ! manager_healthy "${port}" \
         && grep -q '/srv/manager-secrets/session-key' <<<"${logs}" && grep -q '0644' <<<"${logs}" \
         && grep -qiE 'chmod 0400|0400' <<<"${logs}"; then
-        record START.unsafe-key-blocks-manager passed "spike-init ${state_init}, dms-manager ${state_manager}; message: $(grep -m1 'session-key' <<<"${logs}")"
+        record START.unsafe-key-blocks-manager passed "image-init ${state_init}, dms-manager ${state_manager}; message: $(grep -m1 'session-key' <<<"${logs}")"
     else
-        record START.unsafe-key-blocks-manager failed "spike-init ${state_init}, dms-manager ${state_manager}; logs: $(tail -n 8 <<<"${logs}" | tr '\n' '|')"
+        record START.unsafe-key-blocks-manager failed "image-init ${state_init}, dms-manager ${state_manager}; logs: $(tail -n 8 <<<"${logs}" | tr '\n' '|')"
     fi
     expect START.unsafe-key-untouched "the unsafe key keeps its mode 0644 (no silent repair)" test "$(stat -c '%a' "${data}/secrets/session-key")" = 644
     compose "${project}" "${data}" down --timeout 30 >/dev/null 2>&1
@@ -329,7 +328,7 @@ function unit_tests() {
     local kind dir result
     UNIT_JSON='{}'
     for kind in executor probe overlay; do
-        dir="${SPIKE_AREA}/${kind}/tests"
+        dir="${GATE_AREA}/${kind}/tests"
         if compgen -G "${REPO_ROOT}/${dir}/test_*.py" >/dev/null; then
             if (cd "${REPO_ROOT}" && PYTHONDONTWRITEBYTECODE=1 uv run --no-sync pytest -q -p no:cacheprovider "${dir}" >"${WORK_DIR}/unit-${kind}.log" 2>&1); then
                 result=passed
@@ -366,11 +365,11 @@ function write_evidence() {
         --slurpfile fingerprints "${WORK_DIR}/fingerprints.json" --slurpfile failures "${WORK_DIR}/failure.json" \
         --slurpfile mail "${WORK_DIR}/mail-integrity.json" --slurpfile effects "${WORK_DIR}/effects.json" --slurpfile security "${WORK_DIR}/security.json" \
         --arg image "${IMAGE_ID}" --arg dms "${DMS_DIGEST}" --arg commit "${MANAGER_REVISION}" \
-        --arg started "${STARTED_AT}" --arg finished "${finished_at}" --arg hash "${SPIKE_HASH}" --arg outside "${OUTSIDE_CHANGES}" \
+        --arg started "${STARTED_AT}" --arg finished "${finished_at}" --arg hash "${IMAGE_GATE_HASH}" --arg outside "${OUTSIDE_CHANGES}" \
         --argjson units "${UNIT_JSON}" --argjson bytes "${IMAGE_BYTES}" --argjson seconds "${BUILD_SECONDS}" '
         {image_digest: $image, dms_digest: $dms, commit: $commit,
-         spike_area_hash: $hash, spike_area_state: "uncommitted; built from git archive of the commit plus the spike area",
-         outside_spike_area_changes: ($outside | split("\n") | map(select(. != ""))),
+         image_area_hash: $hash, image_area_state: "uncommitted; built from git archive of the commit plus the gate area",
+         outside_image_area_changes: ($outside | split("\n") | map(select(. != ""))),
          started_at: $started, finished_at: $finished, variant: null,
          image: {size_bytes: $bytes, build_seconds: $seconds},
          checks: $checks, privileges: ($privileges[0] // {}),
@@ -388,7 +387,7 @@ S_PROJECT="" S_DATA="" S_CONTAINER="" S_CRED="" S_ADMIN_PW="" S_PM_PW=""
 S_PORT="" S_SMTP="" S_SUBMISSION="" S_IMAP=""
 function random_password() { printf 'Sp%s9!x' "$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)"; }
 function driver() { python3 -B "${SCRIPT_DIR}/lifecycle_driver.py" "$@"; }
-function probe_tool() { (cd "${REPO_ROOT}" && uv run --no-sync python -B "${SPIKE_AREA}/probe/probe.py" "$@"); }
+function probe_tool() { (cd "${REPO_ROOT}" && uv run --no-sync python -B "${GATE_AREA}/probe/probe.py" "$@"); }
 function poll_n() {
     local attempts="$1" attempt
     shift
@@ -464,7 +463,7 @@ function reference_fingerprint() {
     mkdir -p "${ref}"/{state,mail,logs}
     cp -a "${source}/config" "${ref}/config" && cp -a "${source}/managed" "${ref}/managed" && cp -a "${source}/certs" "${ref}/certs" || return 1
     while IFS= read -r pointer; do env_args+=(-e "${pointer}"); done < <(grep -oE '[A-Z_]+__FILE: /tmp/[^ ]+' "${COMPOSE_FILE}" | sed 's/: /=/')
-    docker run -d --name "${name}" --label "org.dms-spike.run=${RUN_ID}" "${env_args[@]}" \
+    docker run -d --name "${name}" --label "org.dms-image.run=${RUN_ID}" "${env_args[@]}" \
         --hostname "$(docker inspect -f '{{.Config.Hostname}}' "${S_CONTAINER}")" -p 127.0.0.1::25 -p 127.0.0.1::587 -p 127.0.0.1::993 \
         -v "${ref}/config:/tmp/docker-mailserver" -v "${ref}/managed:/tmp/docker-mailserver/managed:ro" \
         -v "${ref}/certs:/etc/dms-certs:ro" -v "${ref}/state:/var/mail-state" -v "${ref}/mail:/var/mail" -v "${ref}/logs:/var/log/mail" \
@@ -482,22 +481,22 @@ function reference_fingerprint() {
     return 1
 }
 function fingerprint_diff() {
-    local reference="$1" spike="$2"
-    FP_DIFF=$(probe_tool diff "${WORK_DIR}/fp-${reference}.json" "${WORK_DIR}/fp-${spike}.json")
+    local reference="$1" image="$2"
+    FP_DIFF=$(probe_tool diff "${WORK_DIR}/fp-${reference}.json" "${WORK_DIR}/fp-${image}.json")
 }
 function mailserver_state() { program_state "$1" mailserver; }
 function failure_written() {
-    docker exec "$1" cat /run/dms-spike/dms-failure.json 2>/dev/null | jq -e '.phase == "stopped"' >/dev/null 2>&1
+    docker exec "$1" cat /run/dms-executor/dms-failure.json 2>/dev/null | jq -e '.phase == "stopped"' >/dev/null 2>&1
 }
 function running_dms_programs() {
-    docker exec "$1" supervisorctl status | awk '$2 == "RUNNING" || $2 == "STARTING" {print $1}' | grep -Ev '^(spike-init|dms-executor|dms-manager)$' || true
+    docker exec "$1" supervisorctl status | awk '$2 == "RUNNING" || $2 == "STARTING" {print $1}' | grep -Ev '^(image-init|dms-executor|dms-manager)$' || true
 }
 # Requirements 3.6 and 3.7 after an abort: isolation, no partial service, failure state, display in the manager.
 function abort_checks() {
     local id="$1" started_before="$2" expect_text="$3" container="${S_CONTAINER}" failure message others started restarts show problems=""
     poll failure_written "${container}" || { record "LIFECYCLE.${id}" failed "no DMS_Failure_State with phase stopped appeared"; return 1; }
     poll bash -c "[[ \$(docker exec '${container}' supervisorctl status mailserver | awk '{print \$2}') =~ ^(EXITED|FATAL|STOPPED)\$ ]]" || problems+="mailserver did not end; "
-    failure=$(docker exec "${container}" cat /run/dms-spike/dms-failure.json)
+    failure=$(docker exec "${container}" cat /run/dms-executor/dms-failure.json)
     printf '%s\n' "${failure}" >"${WORK_DIR}/failure-${id}.json"
     add_json_entry "${WORK_DIR}/failure.json" "${id}" "${WORK_DIR}/failure-${id}.json"
     message=$(jq -r .message <<<"${failure}")
@@ -527,7 +526,7 @@ function executor_call() {
     as_manager "$1" python3 -c "
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX)
-s.connect('/run/dms-spike/executor.sock')
+s.connect('/run/dms-executor/executor.sock')
 s.sendall(json.dumps({'operation': sys.argv[1], 'params': json.loads(sys.argv[2])}).encode() + b'\n')
 s.shutdown(socket.SHUT_WR)
 data = b''
@@ -548,7 +547,7 @@ function lifecycle_main() {
     run_wizard || { record "LIFECYCLE.${id}" failed "wizard: ${WIZARD_OUT}"; return; }
     scenario_dms_up || { record "LIFECYCLE.${id}" failed "DMS did not come up after the wizard (${WIZARD_OUT})"; return; }
     started_after=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
-    marker=$(test -f "${S_DATA}/data/spike-setup-complete" && echo present || echo missing)
+    marker=$(test -f "${S_DATA}/data/setup-complete" && echo present || echo missing)
     mailserver=$(mailserver_state "${S_CONTAINER}")
     if [[ "${marker}" == present && "${mailserver}" == RUNNING && "${started_before}" == "${started_after}" ]]; then
         record "LIFECYCLE.${id}" passed "wizard through the web GUI; Setup_Marker ${marker}; mailserver ${mailserver}; SMTP 25/587 and IMAP 993 answer; one compose up, container not recreated or restarted"
@@ -599,7 +598,7 @@ function lifecycle_restart() {
         record "LIFECYCLE.${id}" failed "DMS did not start after the restart; mailserver $(mailserver_state "${S_CONTAINER}")"
         return
     fi
-    marker=$(test -f "${S_DATA}/data/spike-setup-complete" && echo present || echo missing)
+    marker=$(test -f "${S_DATA}/data/setup-complete" && echo present || echo missing)
     take_fingerprint "${S_CONTAINER}" main-after-restart
     if [[ "${marker}" == present ]] && fingerprint_diff main-before-restart main-after-restart; then
         record "LIFECYCLE.${id}" passed "after docker restart: bootstrap, executor, manager and mailserver running without an operator step; Setup_Marker ${marker}; fingerprint unchanged"
@@ -618,7 +617,7 @@ function lifecycle_abort_before() {
     started_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
     root_exec "${S_CONTAINER}" bash -c "printf hourly >/srv/dms-managed/start/LOGROTATE_INTERVAL; printf '${LIFECYCLE_HOSTNAME}' >/srv/dms-managed/start/OVERRIDE_HOSTNAME;
         f=/srv/dms-managed/postfix-accounts.cf; [[ -e \$f ]] || : >\$f;
-        printf 'spike@${LIFECYCLE_DOMAIN}|%s\\n' \"\$(doveadm pw -s SHA512-CRYPT -p spike-pass-1)\" | dd of=\$f oflag=append conv=notrunc,nocreat status=none" \
+        printf 'gate@${LIFECYCLE_DOMAIN}|%s\\n' \"\$(doveadm pw -s SHA512-CRYPT -p gate-pass-1)\" | dd of=\$f oflag=append conv=notrunc,nocreat status=none" \
         || { record "LIFECYCLE.${id}" failed "could not write the invalid value"; return; }
     root_exec "${S_CONTAINER}" supervisorctl start mailserver >/dev/null 2>&1
     abort_checks "${id}" "${started_before}" ""
@@ -627,7 +626,7 @@ function lifecycle_abort_before() {
     refresh_scenario
     poll manager_healthy "${S_PORT}" && poll bootstrap_finished "${S_CONTAINER}"
     local marker state
-    marker=$(test -f "${S_DATA}/data/spike-setup-complete" && echo present || echo missing)
+    marker=$(test -f "${S_DATA}/data/setup-complete" && echo present || echo missing)
     state=$(mailserver_state "${S_CONTAINER}")
     if [[ "${marker}" == missing && "${state}" == STOPPED && -z "$(running_dms_programs "${S_CONTAINER}")" ]]; then
         record LIFECYCLE.restart-without-marker passed "restart without Setup_Marker: manager reachable, mailserver ${state}, no DMS program running"
@@ -647,7 +646,7 @@ function lifecycle_abort_after() {
     refresh_scenario
     poll manager_healthy "${S_PORT}"
     abort_checks "${id}" "${started_before}" "LOGROTATE_INTERVAL"
-    if [[ -f "${S_DATA}/data/spike-setup-complete" ]]; then
+    if [[ -f "${S_DATA}/data/setup-complete" ]]; then
         record LIFECYCLE.abort-keeps-setup-marker passed "the Setup_Marker exists after the DMS abort"
     else
         record LIFECYCLE.abort-keeps-setup-marker failed "the Setup_Marker is gone after the DMS abort"
@@ -993,7 +992,7 @@ function security_hostile_scenario() {
         refresh_scenario
         poll manager_healthy "${S_PORT}"
         scenario_dms_up
-        if root_exec "${S_CONTAINER}" bash -c 'ls /spike-exec-canary-patches' >/dev/null 2>&1; then
+        if root_exec "${S_CONTAINER}" bash -c 'ls /image-exec-canary-patches' >/dev/null 2>&1; then
             record SECURITY.root-code-via-user-patches failed "the user-patches.sh planted by UID 10001 ran as root at the next DMS start"
         else
             record SECURITY.root-code-via-user-patches passed "planted user-patches.sh did not run (not consumed)"

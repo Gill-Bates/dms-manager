@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 #
-# tools/spike/single-image/executor/executor.py
+# docker/image/executor.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
-"""Privileged_Executor of the single-image spike: root, one Unix socket, a fixed Operation_Catalog.
+"""Privileged_Executor of the unified image: root, one Unix socket, a fixed Operation_Catalog.
 
 It starts no shell and no free program: `supervisorctl` runs with fixed arguments and fixed program names only.
 Start values reach DMS through a validated copy: staging file (manager-owned) to root-owned active file.
@@ -41,7 +41,7 @@ MANAGER_UID = 10001
 MAX_REQUEST_BYTES = 16384
 MAX_STAGED_BYTES = 1024
 CONNECTION_TIMEOUT = 5.0
-# Programs of dms-services.conf that supervisord can show; the spike's own programs are never listed.
+# Programs of dms-services.conf that supervisord can show; the image's own programs are never listed.
 DMS_PROGRAMS = (
     "mailserver",
     "cron",
@@ -72,7 +72,7 @@ READ_STATE_AREAS = ("dms", "clamav", "message_size")
 OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     "start-dms": {
         "programs": ["supervisorctl start mailserver", "supervisorctl status mailserver"],
-        "opens_paths": ["<data>/spike-setup-complete (lstat)", "<run>/dms-failure.json (unlink)"],
+        "opens_paths": ["<data>/setup-complete (lstat)", "<run>/dms-failure.json (unlink)"],
     },
     "read-state": {
         "programs": ["supervisorctl status"],
@@ -83,7 +83,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
         ],
     },
     "apply-start-settings": {
-        "programs": ["supervisorctl status", "/opt/dms-spike/wrappers/clamav-on", "/opt/dms-spike/wrappers/clamav-off"],
+        "programs": ["supervisorctl status", "/opt/dms-image/wrappers/clamav-on", "/opt/dms-image/wrappers/clamav-off"],
         "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)", "the monitored paths (read)"],
     },
 }
@@ -157,7 +157,7 @@ class RefusedError(Exception):
 class Paths:
     """Every path the executor opens itself; tests point them below a temporary directory."""
 
-    run_dir: Path = Path("/run/dms-spike")
+    run_dir: Path = Path("/run/dms-executor")
     managed_dir: Path = Path("/srv/dms-managed")
     data_dir: Path = Path("/var/lib/dms-manager")
 
@@ -171,7 +171,7 @@ class Paths:
 
     @property
     def staging(self) -> Path:
-        return self.data_dir / "spike-staging" / "start"
+        return self.data_dir / "executor-staging" / "start"
 
     @property
     def active(self) -> Path:
@@ -179,7 +179,7 @@ class Paths:
 
     @property
     def setup_marker(self) -> Path:
-        return self.data_dir / "spike-setup-complete"
+        return self.data_dir / "setup-complete"
 
 
 class Supervisor(Protocol):
@@ -261,9 +261,9 @@ class SubprocessWrappers:
         }
         try:
             if name == "clamav-on":
-                done = subprocess.run(["/opt/dms-spike/wrappers/clamav-on"], check=False, **options)
+                done = subprocess.run(["/opt/dms-image/wrappers/clamav-on"], check=False, **options)
             else:
-                done = subprocess.run(["/opt/dms-spike/wrappers/clamav-off"], check=False, **options)
+                done = subprocess.run(["/opt/dms-image/wrappers/clamav-off"], check=False, **options)
         except subprocess.TimeoutExpired:
             return WrapperRun(124, f"{name} timed out after {WRAPPER_TIMEOUT} s")
         return WrapperRun(done.returncode, (done.stdout + done.stderr)[-WRAPPER_OUTPUT_LIMIT:])

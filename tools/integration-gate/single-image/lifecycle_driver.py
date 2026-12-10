@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# tools/integration-gate/single-image-spike/lifecycle_driver.py
+# tools/integration-gate/single-image/lifecycle_driver.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 """Web GUI driver of the LIFECYCLE gate group: wizard, failure display, mailbox through the Change_Set flow, IMAP.

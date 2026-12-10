@@ -74,17 +74,17 @@ function _dms_panic__general       { dms_panic 'general'       "${1:-}" "${2:-}"
 # `dms_panic` methods should be preferred if your failure type is supported.
 trap "exit 1" SIGUSR1
 SCRIPT_PID=${$}
-# Single-image spike: DMS never signals PID 1 (supervisord) and never stops itself through supervisorctl.
-SPIKE_FAILURE_FILE=/run/dms-spike/dms-failure.json
-SPIKE_DMS_PROGRAMS=(cron rsyslog fail2ban opendkim opendmarc dovecot clamav postgrey amavis rspamd rspamd-valkey
+# Unified image: DMS never signals PID 1 (supervisord) and never stops itself through supervisorctl.
+DMS_FAILURE_FILE=/run/dms-executor/dms-failure.json
+DMS_PROGRAMS=(cron rsyslog fail2ban opendkim opendmarc dovecot clamav postgrey amavis rspamd rspamd-valkey
   fetchmail postfix changedetector postsrsd update-check mta-sts-daemon getmail saslauthd_ldap saslauthd_rimap)
 
 # Writes the DMS_Failure_State atomically: root-owned, readable for the manager group.
-function _spike_write_failure_state() {
+function _write_failure_state() {
   local PHASE=${1} MESSAGE=${2} STATUS TEMP_FILE
-  [[ -d ${SPIKE_FAILURE_FILE%/*} ]] || return 0
+  [[ -d ${DMS_FAILURE_FILE%/*} ]] || return 0
   STATUS=$(supervisorctl status 2>&1 || true)
-  TEMP_FILE=$(mktemp "${SPIKE_FAILURE_FILE}.XXXXXX") || return 0
+  TEMP_FILE=$(mktemp "${DMS_FAILURE_FILE}.XXXXXX") || return 0
   if python3 -c '
 import json, sys, datetime
 programs = {}
@@ -95,7 +95,7 @@ for line in sys.argv[3].splitlines():
 state = {"phase": sys.argv[1], "message": sys.argv[2], "programs": programs,
          "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
 json.dump(state, sys.stdout)' "${PHASE}" "${MESSAGE}" "${STATUS}" >"${TEMP_FILE}" 2>/dev/null \
-    && chgrp 10001 "${TEMP_FILE}" && chmod 0640 "${TEMP_FILE}" && mv -f "${TEMP_FILE}" "${SPIKE_FAILURE_FILE}"; then
+    && chgrp 10001 "${TEMP_FILE}" && chmod 0640 "${TEMP_FILE}" && mv -f "${TEMP_FILE}" "${DMS_FAILURE_FILE}"; then
     return 0
   fi
   rm -f "${TEMP_FILE}"
@@ -106,11 +106,11 @@ function _shutdown() {
   local PROGRAM
   _log 'error' "${1:-_shutdown called without message}"
   _log 'error' 'Shutting down'
-  _spike_write_failure_state 'aborting' "${1:-_shutdown called without message}"
-  for PROGRAM in "${SPIKE_DMS_PROGRAMS[@]}"; do
+  _write_failure_state 'aborting' "${1:-_shutdown called without message}"
+  for PROGRAM in "${DMS_PROGRAMS[@]}"; do
     supervisorctl stop "${PROGRAM}" >/dev/null 2>&1 || true
   done
-  _spike_write_failure_state 'stopped' "${1:-_shutdown called without message}"
+  _write_failure_state 'stopped' "${1:-_shutdown called without message}"
   sleep 1
   kill -SIGUSR1 "${SCRIPT_PID}" # Stop start-mailserver.sh execution, even when _shutdown() is called from a subshell.
 }

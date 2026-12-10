@@ -46,16 +46,28 @@ THEMES: Final = ("light", "dark", "system")
 OS_SCHEMES: Final = ("light", "dark")
 # Combinations a suite legitimately lacks on an engine; empty because every suite has specs for every engine.
 ABSENT_JOBS: Final[dict[tuple[str, str], str]] = {}
-# Specs that skip on an engine because Playwright cannot emulate the feature there; any other skip fails the gate.
+ANY_TITLE: Final = "*"
+_WEBKIT_ABORT: Final = "a WebKit stream abort is tolerated only when that request was open at persisted pagehide"
+_LIVE_TAIL_ABORT: Final = (
+    "a live-tail fetch aborted on its own is reported at once by Chromium even when a navigation follows directly"
+)
+_PAGEHIDE_ABORTS: Final = (
+    "is not recorded after a persisted pagehide with the request in flight",
+    "is recorded when the stream is closed without a pagehide or a navigation",
+    "a refused connection and an HTTP 503 are recorded",
+)
+# (spec file, engine, test title) of tests that skip because Playwright cannot emulate the feature on that engine;
+# any other skip fails the gate. The title is ANY_TITLE for a whole spec file.
 DECLARED_SKIPS: Final = frozenset(
     {
-        ("design-contract/layout-rules.spec.mjs", "firefox"),
-        ("design-contract/layout-rules.spec.mjs", "webkit"),
-        # Three engine-specific tests: WebKit's "Load request cancelled" and two Chromium-only pagehide abort tests.
-        # Each skips on the other engines because they report navigation aborts differently.
-        ("diagnostics.spec.mjs", "chromium"),
-        ("diagnostics.spec.mjs", "firefox"),
-        ("diagnostics.spec.mjs", "webkit"),
+        ("design-contract/layout-rules.spec.mjs", "firefox", ANY_TITLE),
+        ("design-contract/layout-rules.spec.mjs", "webkit", ANY_TITLE),
+        # Engine-specific diagnostics tests report navigation aborts differently and skip on the other engines.
+        ("diagnostics.spec.mjs", "chromium", _WEBKIT_ABORT),
+        ("diagnostics.spec.mjs", "firefox", _WEBKIT_ABORT),
+        ("diagnostics.spec.mjs", "firefox", _LIVE_TAIL_ABORT),
+        ("diagnostics.spec.mjs", "webkit", _LIVE_TAIL_ABORT),
+        *(("diagnostics.spec.mjs", engine, title) for engine in ("firefox", "webkit") for title in _PAGEHIDE_ABORTS),
     }
 )
 
@@ -91,8 +103,9 @@ def in_dir(file: str, directory: str) -> bool:
     return _norm(file).startswith(f"{directory}/")
 
 
-def is_declared_skip(file: str, browser: str) -> bool:
-    return (_norm(file), browser) in DECLARED_SKIPS
+def is_declared_skip(file: str, browser: str, title: str) -> bool:
+    spec = _norm(file)
+    return (spec, browser, title) in DECLARED_SKIPS or (spec, browser, ANY_TITLE) in DECLARED_SKIPS
 
 
 def suite_of(file: str) -> str:

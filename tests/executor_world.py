@@ -25,7 +25,7 @@ from typing import Any
 from app.executor_link import ExecutorLink
 from app.provisioning.master import build_master, store_secret
 
-EXECUTOR_SOURCE = Path(__file__).resolve().parents[1] / "tools" / "spike" / "single-image" / "executor" / "executor.py"
+EXECUTOR_SOURCE = Path(__file__).resolve().parents[1] / "docker" / "image" / "executor.py"
 ME = os.getuid()
 RUNNING = "mailserver   RUNNING   pid 42, uptime 0:00:05\n"
 STOPPED = "mailserver   STOPPED   Not started\n"

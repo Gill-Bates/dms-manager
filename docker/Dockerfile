@@ -48,24 +48,23 @@ ENV GIT_SHA=${GIT_SHA} \
     DMS_MANAGER_BACKUP_DIR=/var/backups/dms-manager \
     DMS_MANAGER_SECRETS_DIR=/srv/manager-secrets \
     DMS_MANAGER_DMS_MANAGED_DIR=/srv/dms-managed \
-    DMS_MANAGER_EXECUTOR_RUN_DIR=/run/dms-spike \
+    DMS_MANAGER_EXECUTOR_RUN_DIR=/run/dms-executor \
     DMS_MANAGER_EXECUTOR_DATA_DIR=/var/lib/dms-manager
 COPY --from=manager-build /opt/dms-manager /opt/dms-manager
-COPY --chmod=0644 docker/image/supervisor/spike.conf /etc/supervisor/conf.d/spike.conf
-COPY --chmod=0755 docker/image/bootstrap/spike-init /opt/dms-spike/bootstrap/spike-init
-# The executor source stays in the spike area until task 49.11 moves it; the tests load it from there.
-COPY --chmod=0755 tools/spike/single-image/executor/executor.py /opt/dms-spike/executor/executor.py
-COPY --chmod=0755 docker/image/wrappers/manager-launch /opt/dms-spike/wrappers/manager-launch
+COPY --chmod=0644 docker/image/supervisor/image.conf /etc/supervisor/conf.d/image.conf
+COPY --chmod=0755 docker/image/bootstrap/image-init /opt/dms-image/bootstrap/image-init
+COPY --chmod=0755 docker/image/executor.py /opt/dms-image/executor/executor.py
+COPY --chmod=0755 docker/image/wrappers/manager-launch /opt/dms-image/wrappers/manager-launch
 # ClamAV wrappers: root-owned, no arguments; clamav-common.sh is sourced and never run.
-COPY --chmod=0755 docker/image/wrappers/clamav-common.sh docker/image/wrappers/clamav-on docker/image/wrappers/clamav-off /opt/dms-spike/wrappers/
+COPY --chmod=0755 docker/image/wrappers/clamav-common.sh docker/image/wrappers/clamav-on docker/image/wrappers/clamav-off /opt/dms-image/wrappers/
 # Abort path: replaced only when the file still is the v17.0.0 original, so a DMS bump cannot silently lose the patch.
 RUN echo "a8334f56531ad55b34692c371577d36d0a0910b475bc438241b6aef73222df5e  /usr/local/bin/helpers/error.sh" | sha256sum -c -
 COPY --chmod=0644 docker/image/patches/error.sh /usr/local/bin/helpers/error.sh
 # The manager user has the postdrop group for the showq socket; the manager itself starts through setpriv without capabilities.
 RUN groupadd --system --gid 10001 dmsmanager \
     && useradd --system --uid 10001 --gid 10001 --groups postdrop --no-create-home --shell /usr/sbin/nologin dmsmanager \
-    && echo /opt/dms-manager/python/lib >/etc/ld.so.conf.d/dms-spike-python.conf && ldconfig \
-    && mkdir -p /usr/local/lib/dms-spike/pristine && cp -a /etc/logrotate.d/clamav-* /usr/local/lib/dms-spike/pristine/ \
+    && echo /opt/dms-manager/python/lib >/etc/ld.so.conf.d/dms-image-python.conf && ldconfig \
+    && mkdir -p /usr/local/lib/dms-image/pristine && cp -a /etc/logrotate.d/clamav-* /usr/local/lib/dms-image/pristine/ \
     && install -d -o 10001 -g 10001 -m 0700 /var/lib/dms-manager /var/backups/dms-manager \
     && sed -i '/^\[program:mailserver\]/,/^\[program:cron\]/ s/^autostart=true$/autostart=false/' \
         /etc/supervisor/conf.d/dms-services.conf \

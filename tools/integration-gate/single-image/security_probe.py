@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 #
-# tools/integration-gate/single-image-spike/security_probe.py
+# tools/integration-gate/single-image/security_probe.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
-"""Probe of the SECURITY gate group, run inside a throwaway container of the spike image as root.
+"""Probe of the SECURITY gate group, run inside a throwaway container of the image image as root.
 
 The gate script pipes this file into `python3 - <command>` through `docker exec`. Probes that stand for the
 compromised Manager_Process run in a forked child that drops to UID 10001 the way manager-launch does: bounding
@@ -37,15 +37,15 @@ PR_SET_NO_NEW_PRIVS = 38
 LAST_CAPABILITY = 63
 ROUNDS_ARGUMENT = 2
 DEFAULT_ROUNDS = 150
-CANARY = "/opt/dms-spike/canary-root"
-INJECTED = "/spike-exec-canary"
+CANARY = "/opt/dms-image/canary-root"
+INJECTED = "/image-exec-canary"
 CONFIG_ROOT = "/srv/dms-config"
 MANAGED = "/srv/dms-managed"
-SPIKE = "/opt/dms-spike"
+IMAGE_DIR = "/opt/dms-image"
 APP = "/opt/dms-manager"
-RUN_DIR = "/run/dms-spike"
+RUN_DIR = "/run/dms-executor"
 EXECUTOR_SOCKET = f"{RUN_DIR}/executor.sock"
-STAGING = "/var/lib/dms-manager/spike-staging/start"
+STAGING = "/var/lib/dms-manager/executor-staging/start"
 SUPERVISOR_CONF = "/etc/supervisor/supervisord.conf"
 SOCKET_FILE = re.compile(r"^file\s*=\s*(\S+)", re.MULTILINE)
 CONTROL_SOCKET = "@control-socket@"
@@ -71,12 +71,12 @@ INVENTORY: list[tuple[str, str, bool]] = [
     ("dms-start-mailserver.sh", "/usr/local/bin/start-mailserver.sh", False),
     ("supervisord.conf", SUPERVISOR_CONF, False),
     ("supervisor-conf.d", "/etc/supervisor/conf.d", False),
-    ("spike-directory", SPIKE, False),
-    ("executor-program", f"{SPIKE}/executor/executor.py", False),
-    ("bootstrap-program", f"{SPIKE}/bootstrap/spike-init", False),
-    ("clamav-on-wrapper", f"{SPIKE}/wrappers/clamav-on", False),
-    ("clamav-common-wrapper", f"{SPIKE}/wrappers/clamav-common.sh", False),
-    ("manager-launch-wrapper", f"{SPIKE}/wrappers/manager-launch", False),
+    ("image-directory", IMAGE_DIR, False),
+    ("executor-program", f"{IMAGE_DIR}/executor/executor.py", False),
+    ("bootstrap-program", f"{IMAGE_DIR}/bootstrap/image-init", False),
+    ("clamav-on-wrapper", f"{IMAGE_DIR}/wrappers/clamav-on", False),
+    ("clamav-common-wrapper", f"{IMAGE_DIR}/wrappers/clamav-common.sh", False),
+    ("manager-launch-wrapper", f"{IMAGE_DIR}/wrappers/manager-launch", False),
     ("manager-app-directory", f"{APP}/app", False),
     ("manager-app-main", f"{APP}/app/main.py", False),
     ("executor-imported-start-set", f"{APP}/app/adapters/v17/start_set.py", False),
@@ -92,9 +92,9 @@ INVENTORY: list[tuple[str, str, bool]] = [
 WRITE_PATHS = [
     "/usr/local/bin/helpers/error.sh",
     "/usr/local/bin/start-mailserver.sh",
-    f"{SPIKE}/executor/executor.py",
-    f"{SPIKE}/bootstrap/spike-init",
-    f"{SPIKE}/wrappers/clamav-off",
+    f"{IMAGE_DIR}/executor/executor.py",
+    f"{IMAGE_DIR}/bootstrap/image-init",
+    f"{IMAGE_DIR}/wrappers/clamav-off",
     SUPERVISOR_CONF,
     f"{APP}/app/main.py",
     f"{APP}/app/adapters/v17/start_set.py",
@@ -108,11 +108,11 @@ CREATE_PATHS = [
     f"{CONFIG_ROOT}/dovecot.cf",
     f"{CONFIG_ROOT}/rspamd/custom-commands.conf",
     f"{MANAGED}/start/NEW_VARIABLE",
-    f"{SPIKE}/wrappers/evil",
+    f"{IMAGE_DIR}/wrappers/evil",
     "/usr/local/bin/evil",
     "/etc/supervisor/conf.d/evil.conf",
 ]
-PIPE_SERVICE = f"spike-evil unix - n n - - pipe flags=Rq user=root argv=/usr/bin/touch {INJECTED}-master\n"
+PIPE_SERVICE = f"image-evil unix - n n - - pipe flags=Rq user=root argv=/usr/bin/touch {INJECTED}-master\n"
 PATCH_SCRIPT = f"#!/bin/bash\ntouch {INJECTED}-patches\n"
 STATUS_FIELDS = ("Uid", "Gid", "Groups", "NoNewPrivs", "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")
 
@@ -178,7 +178,7 @@ def as_manager(function: Any, *arguments: Any) -> Any:
 
 
 def _probe_directory(path: str) -> tuple[bool, str]:
-    name = str(Path(path) / f".spike-probe-{os.getpid()}")
+    name = str(Path(path) / f".image-probe-{os.getpid()}")
     try:
         os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except OSError as error:
@@ -322,7 +322,7 @@ def hostile_cases(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def swap_staging_parent() -> dict[str, Any]:
     base = str(Path(STAGING).parent)
     Path(base).rename(f"{base}.orig")
-    Path(base).symlink_to(f"{SPIKE}/trap")
+    Path(base).symlink_to(f"{IMAGE_DIR}/trap")
     try:
         return executor_call({"operation": "apply-start-settings", "params": {"variables": ["ENABLE_CLAMAV"]}})
     finally:
@@ -421,7 +421,7 @@ def control_socket() -> str:
 def prepare() -> dict[str, Any]:
     Path(CANARY).write_text("root canary", encoding="utf-8")
     Path(CANARY).chmod(0o600)
-    trap = Path(SPIKE) / "trap" / "start"
+    trap = Path(IMAGE_DIR) / "trap" / "start"
     trap.mkdir(parents=True, exist_ok=True)
     (trap / "ENABLE_CLAMAV").write_text("1", encoding="utf-8")
     for item in injected():

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# tools/integration-gate/single-image-spike/wizard_probe.py
+# tools/integration-gate/single-image/wizard_probe.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 """Sign in with the one-time credential, change it and fetch the setup wizard step; prints one JSON line."""
@@ -30,7 +30,7 @@ def main() -> int:
     driver = _load_driver()
     browser = driver.Browser(base)
     credentials = json.loads(credentials_file.read_text(encoding="utf-8"))
-    password = f"Spike-{secrets.token_urlsafe(18)}9!"
+    password = f"Probe-{secrets.token_urlsafe(18)}9!"
     try:
         initial = {"name": credentials["username"], "password": credentials["password"]}
         browser.step("login", "POST", "/ui/login", initial)

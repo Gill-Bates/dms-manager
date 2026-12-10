@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 #
-# tools/spike/single-image/probe/tests/test_compose.py
+# tools/integration-gate/single-image/probe/tests/test_compose.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
-"""Unit checks of the spike compose file (Requirements 1.3, 3.3); the gate script checks the real image."""
+"""Unit checks of the image compose file (Requirements 1.3, 3.3); the gate script checks the real image."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ LOOPBACK_DYNAMIC = "127.0.0.1::"
 
 @pytest.fixture(scope="module")
 def service() -> dict[str, Any]:
-    return yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["spike"]
+    return yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["image"]
 
 
 def test_value_file_pointers_equal_the_adapter(service: dict[str, Any]) -> None:

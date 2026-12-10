@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 #
-# tools/integration-gate/single-image-spike/clamav_driver.py
+# tools/integration-gate/single-image/clamav_driver.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 """Web GUI and mail driver of the CLAMAV gate group: staged switch through the Change_Set flow, EICAR, load monitor.
 
 Every command prints one JSON line. Run it with the project interpreter (`uv run --no-sync python -B`), because it
-imports the probe tool of the spike.
+imports the probe tool of the image.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from typing import Any
 
 import lifecycle_driver as gui
 
-PROBE = Path(__file__).resolve().parents[2] / "spike" / "single-image" / "probe" / "probe.py"
+PROBE = Path(__file__).resolve().parents[1] / "single-image" / "probe" / "probe.py"
 SAMPLE_SECONDS = 0.5
 SERVICE_TIMEOUT = 3.0
 SMTP_REJECT = 500
@@ -37,7 +37,7 @@ EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H
 
 
 def _probe() -> Any:
-    spec = importlib.util.spec_from_file_location("spike_probe", PROBE)
+    spec = importlib.util.spec_from_file_location("image_probe", PROBE)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -98,7 +98,7 @@ def command_eicar(arguments: argparse.Namespace) -> int:
     """One EICAR message to the local mailbox over port 25; a virus filter answers with a 5xx at the end of DATA."""
     message = (
         f"From: eicar@iana.org\r\nTo: {arguments.recipient}\r\nSubject: eicar probe\r\n"
-        f"Message-ID: <eicar-{time.time_ns()}@spike-probe.invalid>\r\n\r\n{EICAR}\r\n"
+        f"Message-ID: <eicar-{time.time_ns()}@image-probe.invalid>\r\n\r\n{EICAR}\r\n"
     )
     try:
         with smtplib.SMTP(arguments.host, arguments.port, timeout=60) as connection:

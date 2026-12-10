@@ -38,7 +38,7 @@ class ExecutorUnavailableError(ExecutorError):
 class ExecutorLink:
     """Where the manager meets the executor: its socket, the staging directory and the Setup_Marker."""
 
-    run_dir: Path = Path("/run/dms-spike")  # fixed by the executor's own paths
+    run_dir: Path = Path("/run/dms-executor")  # fixed by the executor's own paths
     data_dir: Path = Path("/var/lib/dms-manager")
     timeout: float = 30.0
 
@@ -52,11 +52,11 @@ class ExecutorLink:
 
     @property
     def staging_dir(self) -> Path:
-        return self.data_dir / "spike-staging" / "start"  # must equal the executor's staging path
+        return self.data_dir / "executor-staging" / "start"  # must equal the executor's staging path
 
     @property
     def setup_marker(self) -> Path:
-        return self.data_dir / "spike-setup-complete"  # must equal the executor's marker path
+        return self.data_dir / "setup-complete"  # must equal the executor's marker path
 
     def call(self, operation: str, params: Mapping[str, Any] | None = None, *, timeout: float | None = None) -> Any:
         """One request on a fresh connection; a refusal or an unreachable executor raises ExecutorError."""

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# tools/spike/single-image/executor/tests/test_executor_operations.py
+# tests/executor/test_executor_operations.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 """Unit checks of the Privileged_Executor (Requirements 8.6, 8.7, 8.8, 8.13, 9.5): evidence class unit.
@@ -25,7 +25,7 @@ import pytest
 from app.adapters.v17.start_probe import RunningObservation
 
 _MODULE_PATH = Path(__file__).resolve().parents[1] / "executor.py"
-_SPEC = importlib.util.spec_from_file_location("spike_executor", _MODULE_PATH)
+_SPEC = importlib.util.spec_from_file_location("image_executor", _MODULE_PATH)
 if _SPEC is None or _SPEC.loader is None:
     raise ImportError(_MODULE_PATH)
 executor_module = importlib.util.module_from_spec(_SPEC)
@@ -54,7 +54,7 @@ class FakeSupervisor:
 
     def __init__(self, state: str = STOPPED) -> None:
         self.state = state
-        self.extra = "dovecot                          STOPPED   Not started\nspike-init   EXITED  x\n"
+        self.extra = "dovecot                          STOPPED   Not started\nimage-init   EXITED  x\n"
         self.calls: list[tuple[str, str | None]] = []
 
     def status(self, program: str | None = None) -> str:
@@ -261,8 +261,8 @@ def test_read_state_dms_reports_programs_and_the_failure_state(env: Environment)
     check(answer["ok"] is True)
     check(answer["result"]["dms_running"] is False)
     check_equal(answer["result"]["failure_state"]["message"], "boom")
-    # Only listed DMS programs are reported; the spike's own programs never are.
-    check("spike-init" not in answer["result"]["programs"])
+    # Only listed DMS programs are reported; the image's own programs never are.
+    check("image-init" not in answer["result"]["programs"])
 
 
 def test_read_state_marks_a_broken_failure_file_instead_of_failing(env: Environment) -> None:
@@ -503,16 +503,16 @@ def test_supervisorctl_wrapper_queries_only_listed_programs() -> None:
 
 
 def test_status_parser_keeps_dms_programs_only() -> None:
-    text = "mailserver   RUNNING  pid 1\ndms-manager  RUNNING  pid 2\nclamav       FATAL  x\nspike-init   EXITED  y\n"
+    text = "mailserver   RUNNING  pid 1\ndms-manager  RUNNING  pid 2\nclamav       FATAL  x\nimage-init   EXITED  y\n"
 
     check_equal(executor_module.parse_status(text), {"mailserver": "RUNNING", "clamav": "FATAL"})
 
 
 def test_the_abort_patch_stops_exactly_the_dms_programs_the_executor_knows() -> None:
     patch = (Path(__file__).resolve().parents[2] / "patches" / "error.sh").read_text()
-    listed = re.search(r"SPIKE_DMS_PROGRAMS=\(([^)]*)\)", patch)
+    listed = re.search(r"DMS_PROGRAMS=\(([^)]*)\)", patch)
     if listed is None:
-        pytest.fail("the patch has no SPIKE_DMS_PROGRAMS list")
+        pytest.fail("the patch has no DMS_PROGRAMS list")
 
     # `mailserver` ends itself through SIGUSR1 and is never stopped through supervisorctl (Requirement 3.7).
     check_equal(set(listed.group(1).split()), set(executor_module.DMS_PROGRAMS) - {"mailserver"})

@@ -5,7 +5,7 @@
 # cleanups DMS does not do and neutralizes the abort path of the sourced helpers.
 
 CLAMAV_AMAVIS_FILE=/etc/amavis/conf.d/61-dms_auto_generated
-CLAMAV_PRISTINE_DIR=/usr/local/lib/dms-spike/pristine
+CLAMAV_PRISTINE_DIR=/usr/local/lib/dms-image/pristine
 CLAMAV_STATE_DIR=/var/mail-state
 CLAMAV_BYPASS_PATTERN='^@bypass_virus_checks_maps = (1);$'
 CLAMAV_AMAVIS_END='1;  # ensure a defined return'

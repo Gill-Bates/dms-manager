@@ -7,4 +7,3 @@
 **/*.pyc
 docker/docker-compose-dev.yml
 !docker/image/
-!tools/spike/single-image/executor/executor.py

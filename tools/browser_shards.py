@@ -100,7 +100,7 @@ def _identity_problems(report: dict[str, Any], browser: str, index: int, total: 
 
 def _suite_problems(report: dict[str, Any], suite: str, browser: str) -> list[str]:
     """A required shard must not be empty and must hold only tests of its suite; the sign-in setup is no suite test."""
-    files = {file for file, project, _ in _tests(report.get("suites")) if project == browser}
+    files = {file for file, project, _, _ in _tests(report.get("suites")) if project == browser}
     if not files:
         return [f"empty required shard: the report holds no test of suite {suite!r}"]
     foreign = sorted(file for file in files if matrix.suite_of(file) != suite)
@@ -129,8 +129,8 @@ def check_shard(directory: Path, browser: str, index: int, total: int, suite: st
     undeclared = sorted(
         {
             file
-            for file, project, status in _tests(report.get("suites"))
-            if status == "skipped" and not matrix.is_declared_skip(file, project)
+            for file, project, status, title in _tests(report.get("suites"))
+            if status == "skipped" and not matrix.is_declared_skip(file, project, title)
         }
     )
     if undeclared:
@@ -149,11 +149,11 @@ def check_shards(results: Path, browsers: list[str], total: int, suites: list[st
     return problems
 
 
-def _tests(suites: Any) -> Iterator[tuple[str, str, str]]:
-    """Yield (spec file below the test root, project name, status) of every test in a JSON report."""
-    for file, _, test in walk_tests(suites):
+def _tests(suites: Any) -> Iterator[tuple[str, str, str, str]]:
+    """Yield (spec file below the test root, project name, status, test title) of every test in a JSON report."""
+    for file, spec, test in walk_tests(suites):
         if isinstance(test.get("projectName"), str):
-            yield file, test["projectName"], str(test.get("status"))
+            yield file, test["projectName"], str(test.get("status")), str(spec.get("title"))
 
 
 def check_layers(
@@ -168,9 +168,9 @@ def check_layers(
                 report = json.loads(path.read_text(encoding="utf-8"))
             except UNREADABLE_REPORT:
                 continue
-            for file, project, status in _tests(report.get("suites") if isinstance(report, dict) else None):
+            for file, project, status, title in _tests(report.get("suites") if isinstance(report, dict) else None):
                 for layer in layers:
-                    if status == "skipped" and matrix.is_declared_skip(file, project):
+                    if status == "skipped" and matrix.is_declared_skip(file, project, title):
                         continue
                     if project in browsers and matrix.in_dir(file, layer):
                         (skipped if status == "skipped" else executed)[(layer, project)] += 1
