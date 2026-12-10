@@ -6,9 +6,9 @@
 
 """Manager-side writer of everything DMS needs for its first start (decision D1, file-based settings).
 After the wizard is confirmed the manager writes the postmaster account with the wizard's password hash, the
-empty managed files, the self-signed certificate, the quota master account and one value file per start
-variable. The value files go last: DMS reads them through its `NAME__FILE` pointers at its next container start,
-so every file they refer to exists by then. Nothing here starts a container.
+empty managed files, the self-signed certificate and the quota master account. The start values go last: the
+manager stages one file per variable and the Privileged_Executor validates and activates them (`managed/start/`
+is root-owned), so every file they refer to exists by then. A finished write sets the Setup_Marker and starts DMS.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from app.adapters.formats import ACCOUNTS_FORMAT, AccountEntry, ConfigFormatErro
 from app.adapters.v17 import MANAGED_FILES
 from app.adapters.v17.start_set import START_VALUE_DIR, render_value_files
 from app.config.volume import LockTimeoutError, ManagedVolume
+from app.executor_link import ExecutorError, ExecutorLink, ensure_started, mark_setup_complete
 from app.provisioning.master import CREDENTIAL_FILE, MASTER_USER, MASTERS_FILE, build_master, verify_masters_file
 from app.provisioning.tls import CERT_FILE, KEY_FILE, CertificateError, generate_self_signed, validate_pair
 
@@ -82,6 +83,7 @@ class DmsStartWriter:
         *,
         volume: ManagedVolume | None = None,
         setup_completed: Callable[[], bool] | None = None,
+        link: ExecutorLink | None = None,
     ) -> None:
         """``volume`` supplies the lock (default: the lock file of the managed directory, which apply uses too).
 
@@ -90,16 +92,18 @@ class DmsStartWriter:
         self._dirs = directories
         self._volume = volume if volume is not None else ManagedVolume(directories.managed, ())
         self._setup_completed = setup_completed
+        self._link = link if link is not None else ExecutorLink.from_environment()
 
     def write(self, plan: StartPlan) -> None:
         """Write every file of the plan; safe to repeat, never overwrites a different postmaster password."""
         with self._exclusive():
             self._write(plan)
+            self._finish_setup()
 
     def remove_value_files(self) -> None:
-        """Remove the start values again; DMS keeps running with the values it already read."""
-        with self._exclusive():
-            self._remove_value_files()
+        """Not available in the single image: the active start values belong to root there."""
+        message = "the active start values are root-owned in the single image; removing them is not available"
+        raise StartWriteError(message)
 
     @contextlib.contextmanager
     def _exclusive(self) -> Iterator[None]:
@@ -132,18 +136,33 @@ class DmsStartWriter:
             self._require_certificate(plan.hostname)
         self._ensure_master()
         self._link_config()
-        # render_value_files fixes the commit order (hostname last); do not reorder.
-        for name, value in values.items():
-            _write_file(managed, name, value.encode(), _PUBLIC_FILE)
+        self._apply_start_values(values)
 
-    def _remove_value_files(self) -> None:
-        directory = self._dirs.managed / START_VALUE_DIR
-        if _lstat(directory) is None:
-            return
-        _require_directory(directory)
-        for entry in directory.iterdir():
-            _require_regular(entry)
-            entry.unlink()
+    def _apply_start_values(self, values: Mapping[str, str]) -> None:
+        """Stage one file per variable and let the executor validate and activate them (hostname last)."""
+        names = []
+        for relative, value in values.items():
+            name = relative.removeprefix(f"{START_VALUE_DIR}/")
+            _write_file(self._link.staging_dir, name, value.encode(), _PUBLIC_FILE)
+            names.append(name)
+        try:
+            self._link.call("apply-start-settings", {"variables": names})
+        except ExecutorError as error:
+            message = f"the start values were not applied: {error}"
+            raise StartWriteError(message) from error
+
+    def _finish_setup(self) -> None:
+        """The wizard is done once the start values are active: set the Setup_Marker, then start DMS."""
+        try:
+            mark_setup_complete(self._link)
+        except OSError as error:
+            message = f"the setup marker could not be written: {error.strerror}; check the manager data directory"
+            raise StartWriteError(message) from error
+        try:
+            ensure_started(self._link, after_failure=True)
+        except ExecutorError as error:
+            message = f"DMS could not be started: {error}"
+            raise StartWriteError(message) from error
 
     def _ensure_accounts(self, plan: StartPlan) -> None:
         path = self._dirs.managed / ACCOUNTS_FILE

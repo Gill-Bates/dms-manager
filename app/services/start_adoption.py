@@ -85,6 +85,8 @@ NOTE_PENDING = "the running mail server does not show the written value yet"
 NOTE_EFFECTIVE = "the running mail server shows the written value"
 NOTE_DIFFERS = "the written value differs from the last recorded write"
 NOTE_REPORTED = "reported by the operator, not proven"
+# Keys the Privileged_Executor applies at runtime: there is no container recreation to wait for or to ask for.
+RUNTIME_HANDLER_KEYS = frozenset({"services.clamav.enabled"})
 # DMS announces a bare SIZE without a number for a limit of 0 (RFC 1870), which the reader maps to Unknown.
 UNOBSERVABLE_VALUES: Mapping[str, frozenset[Any]] = {KEY_MESSAGE_SIZE_LIMIT: frozenset({0})}
 NOTE_UNOBSERVABLE_VALUE = f"{NOTE_UNCONFIRMED}: the running mail server shows no number for this value"
@@ -210,7 +212,11 @@ def _evaluate_key(
     target = generation.target
     expected = target.value if target.present else contract.default
 
+    runtime = generation.key in RUNTIME_HANDLER_KEYS
+
     def view(state: Adoption, note: str, *, observed: Observation | None = None, step: bool = False) -> AdoptionView:
+        if runtime and state is Adoption.RECREATE_PENDING:
+            state, note = Adoption.APPLIED_UNVERIFIED, f"{NOTE_UNCONFIRMED}: {note}"
         unconfirmed = state is Adoption.APPLIED_UNVERIFIED
         unreadable = unconfirmed and contract.observation == OBSERVATION_UNREADABLE
         return AdoptionView(
@@ -222,7 +228,7 @@ def _evaluate_key(
             covers=contract.covers if state is Adoption.EFFECTIVE else None,
             note=note,
             operator_step=recreate_step(generation.written_at, unconfirmed=unconfirmed, unreadable=unreadable)
-            if step
+            if step and not runtime
             else None,
         )
 

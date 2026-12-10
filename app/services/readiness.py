@@ -5,7 +5,7 @@
 #
 
 """What the GUI says about operational readiness (Requirements 8 and 12 of the first-start task).
-Pure: it adds up facts that their owners observed. A fact nobody observed is None and counts as unknown,
+Pure apart from the DMS abort text read from the executor: it adds up facts that their owners observed. A fact nobody observed is None and counts as unknown,
 and the container healthcheck is deliberately no input, so reachability alone never means production ready.
 READY follows only from the freshly measured check facts. The activation state can block READY ("failed",
 "awaiting_recreate") but never grants it: "restored" and every other state add no reason and imply no success.
@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from app.adapters.version_declaration import LockState
+from app.executor_link import failure_summary
 from app.services.read_state import BADGE_KEY_PENDING
 
 
@@ -180,9 +181,11 @@ def assess(facts: ReadinessFacts) -> Readiness:
 
 
 def _text(code: str, text: str, facts: ReadinessFacts) -> str:
-    """The DNS reason names the records that were found missing or could not be looked up."""
+    """The DNS reason names the records that were found missing or could not be looked up; the DMS reason the abort."""
     if code == "dns" and facts.dns_detail:
         return f"{text.rstrip('.')}: {facts.dns_detail}."
+    if code == "dms" and facts.dms_reachable is False and (failure := failure_summary()):
+        return f"{text.rstrip('.')}: {failure}."
     return text
 
 
@@ -254,7 +257,9 @@ def connection(facts: ReadinessFacts) -> DmsConnection:
             facts, ConnectionState.VERSION_NOT_CONFIRMED, TITLE_VERSION_NOT_CONFIRMED, "unknown", version_failed
         )
     if facts.version_confirmed is False or (facts.dms_reachable is False and not facts.dms_partial):
-        return _signal(facts, ConnectionState.NOT_CONNECTED, TITLE_NOT_CONNECTED, "unavailable", dms_failed)
+        failure = failure_summary() if facts.dms_reachable is False else None
+        reason = f"{dms_failed.rstrip('.')}: {failure}." if failure else dms_failed
+        return _signal(facts, ConnectionState.NOT_CONNECTED, TITLE_NOT_CONNECTED, "unavailable", reason)
     if facts.dms_partial or facts.dms_pending:
         reason = PARTIAL_READ_REASON if facts.dms_partial else dms_unknown
         return _signal(facts, ConnectionState.PENDING, TITLE_PENDING, BADGE_KEY_PENDING, reason)

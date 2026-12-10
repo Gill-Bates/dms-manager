@@ -22,9 +22,11 @@ from gillbates_country_flags import bundled_flags_dir
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from . import __version__
+from .adapters.v17.executor_start import register_executor_adapter
 from .api import csp_report, events, health
 from .api import v1 as api_v1
 from .container import DATABASE_ENV, Services, build_services_from_environment, check_database_setting
+from .executor_link import run_start_hook
 from .middleware.body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
 from .middleware.csrf import CsrfMiddleware
 from .middleware.rate_limit import RateLimitConfigError, RateLimitMiddleware, rules_from_environment
@@ -54,6 +56,8 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
         check_database_setting(env)
     owned = services is None and bool(env.get(DATABASE_ENV))
     if owned:
+        # The v17 adapter must write through staging and the executor before the services are built.
+        register_executor_adapter()
         services = build_services_from_environment(env)
     # The framework's own documentation routes stay off: the API documentation is served by api_v1 from local assets.
     app = FastAPI(
@@ -100,6 +104,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     services: Services = app.state.services
     try:
         await asyncio.to_thread(services.start)
+        # After a container restart DMS stays down until the wizard was completed; start it once that is the case.
+        await asyncio.to_thread(run_start_hook)
         # The GeoIP files live on tmpfs, so every container start downloads them again.
         await asyncio.to_thread(app.state.ip_enrichment.start)
         stop = asyncio.Event()
