@@ -665,9 +665,10 @@ function lifecycle_abort_partial() {
     local id=abort-after-partial-start started_before running started count
     wizard_with_dms "${id}" partial || { close_scenario; return; }
     # An invalid Dovecot override does not abort DMS, so the patched _shutdown is called on the running mailserver itself.
+    # error.sh sets SCRIPT_PID to its own shell when sourced, so the mailserver PID is assigned after sourcing.
     running=$(running_dms_programs "${S_CONTAINER}" | grep -v '^mailserver$')
     started_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
-    root_exec "${S_CONTAINER}" bash -c "SCRIPT_PID=\$(supervisorctl pid mailserver); source /usr/local/bin/helpers/log.sh; source /usr/local/bin/helpers/error.sh; _shutdown 'induced abort with running services'" >/dev/null 2>&1
+    root_exec "${S_CONTAINER}" bash -c "source /usr/local/bin/helpers/log.sh; source /usr/local/bin/helpers/error.sh; SCRIPT_PID=\$(supervisorctl pid mailserver); _shutdown 'induced abort with running services'" >/dev/null 2>&1
     abort_checks "${id}" "${started_before}" "induced abort"
     count=$(grep -c . <<<"${running}")
     started="${running}"
