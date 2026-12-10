@@ -35,8 +35,8 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - name: Set up the job (temp directory and agent banner)
-        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Validate tag, version and main ancestry
         id: tag
@@ -98,13 +98,20 @@ jobs:
     env:
       IMAGE_TAG: dms-manager:${{ needs.preflight.outputs.version }}-${{ matrix.arch }}
     steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'JOB_START=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up the job (temp directory and agent banner)
-        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -245,7 +252,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Check out the job setup files
+      - name: Check out the banner files
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -253,8 +260,8 @@ jobs:
             .github/actions
             tools
 
-      - name: Set up the job (temp directory and agent banner)
-        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Require both architecture builds to succeed
         env:
@@ -272,7 +279,7 @@ jobs:
     timeout-minutes: 10
     environment: release
     steps:
-      - name: Check out the job setup files
+      - name: Check out the banner files
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -280,8 +287,8 @@ jobs:
             .github/actions
             tools
 
-      - name: Set up the job (temp directory and agent banner)
-        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Download the pushed image digests
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -321,7 +328,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out the job setup files
+      - name: Check out the banner files
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -329,8 +336,8 @@ jobs:
             .github/actions
             tools
 
-      - name: Set up the job (temp directory and agent banner)
-        uses: ./.github/actions/job-setup # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Require the pushed multi-arch image
         env:

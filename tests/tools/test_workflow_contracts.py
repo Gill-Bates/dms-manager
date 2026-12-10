@@ -140,22 +140,24 @@ def test_browser_gate_cannot_pass_on_failed_or_skipped_shards() -> None:
     assert "browser_shards.py" in _steps_text("ci.yml", "e2e-gate")
 
 
-SETUP_STEP = "Set up the job (temp directory and agent banner)"
-CHECKOUT_STEP_NAMES = {"full": "Check out repository", "sparse": "Check out the job setup files"}
+SETUP_STEP = "Print the agent banner"
+TEMP_STEP = "Point temp variables at the job temp directory"
+CHECKOUT_STEP_NAMES = {"full": "Check out repository", "sparse": "Check out the banner files"}
 
 
-def test_every_job_sets_up_the_temp_directory_and_prints_the_agent_banner_right_after_the_checkout() -> None:
+def test_every_job_prints_the_agent_banner_right_after_the_checkout() -> None:
     for name in WORKFLOWS:
         for job, data in _workflow(name)["jobs"].items():
             if "uses" in data:
                 continue
-            first, second = data["steps"][:2]
+            steps = data["steps"]
+            if steps[0]["name"] == TEMP_STEP:
+                steps = steps[1:]
+            first, second = steps[:2]
             assert first["name"] in CHECKOUT_STEP_NAMES.values(), (name, job)
             assert "if" not in first, (name, job)
             assert second["name"] == SETUP_STEP, (name, job)
-            assert re.fullmatch(r"\./(?:repo/)?\.github/actions/job-setup", second["uses"].split(" ")[0]), (name, job)
-            for step in data["steps"][2:]:
-                assert step.get("name") != "Point temp variables at the job temp directory", (name, job)
+            assert re.fullmatch(r"\./(?:repo/)?\.github/actions/agent-banner", second["uses"].split(" ")[0]), (name, job)
 
 
 def test_jobs_with_registry_or_release_credentials_run_in_the_release_environment() -> None:
