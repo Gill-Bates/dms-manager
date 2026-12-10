@@ -496,3 +496,45 @@ def test_the_operator_report_writes_one_audit_entry_and_changes_no_state() -> No
     assert StartGenerationRepository(rig.world.database).latest_per_key() == generations_before
     assert rig.adapter.inner.state.start_values == stored_before
     assert rig.adapter.inner.state.running[SIZE] != NEW_SIZE
+
+
+CLAMAV = "services.clamav.enabled"
+
+
+def _runtime_view(observation: Observation | None, *, contract: ObservationContract | None = None) -> Any:
+    target = GenerationTarget(present=True, value=True, value_source="user_override")
+    generation = Generation(CLAMAV, 1, BASE, target)
+    views = evaluate_adoption(
+        {CLAMAV: generation},
+        {CLAMAV: Observed(ObservationState.KNOWN, True)},
+        {CLAMAV: [] if observation is None else [observation]},
+        {CLAMAV: contract or ObservationContract("executor", None, False)},
+        now=at(5),
+    )
+    return views[CLAMAV]
+
+
+def test_a_confirming_observation_makes_a_runtime_key_effective_without_a_recreate_step() -> None:
+    view = _runtime_view(Observation("known", True, at(2), at(3)))
+    assert view.state is Adoption.EFFECTIVE
+    assert view.operator_step is None
+
+
+@pytest.mark.parametrize(
+    ("observation", "contract"),
+    [
+        (None, None),
+        (Observation("unknown", None, at(2), at(3)), None),
+        (Observation("known", False, at(2), at(3)), None),
+        (Observation("known", True, at(-9), at(-8)), None),
+        (None, ObservationContract("unreadable", None, False)),
+        (None, ObservationContract("none", None, False)),
+    ],
+    ids=["no observation", "unknown reading", "other value", "older than the write", "unreadable", "no contract"],
+)
+def test_without_a_confirmation_a_runtime_key_stays_unconfirmed_and_asks_for_no_recreate(
+    observation: Observation | None, contract: ObservationContract | None
+) -> None:
+    view = _runtime_view(observation, contract=contract)
+    assert view.state is Adoption.APPLIED_UNVERIFIED
+    assert view.operator_step is None

@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import ValidationError
 
 from app.auth.service import AuthError
+from app.executor_link import failure_summary
 from app.middleware.route_limit import RATE_LIMIT_OUTBOUND, rate_limit
 from app.services.onboarding import (
     IdentityInput,
@@ -128,6 +129,8 @@ def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any
         "owner": None,
         "login_needed": False,
         "hostname_suggested": False,
+        # An abort before the wizard has no other page to show on: every page redirects here.
+        "dms_failure": failure_summary(),
     }
     if progress is not None and progress.step in {OnboardingStep.SUMMARY, OnboardingStep.CONFIRMED}:
         context |= _summary(ctx, progress)

@@ -27,6 +27,7 @@ from app.services.onboarding_verification import DeploymentObservation, ProbeErr
 from app.services.ports import Actor, PermissionDeniedError
 from app.services.tls_probe import CertificateInfo
 from tests.api.support import LOGIN, ORIGIN, ApiWorld, build_world
+from tests.executor_world import ExecutorWorld
 from tests.web.test_onboarding import POSTMASTER_CREDENTIAL, SETUP, attach, to_step
 from tests.web.test_views import Browser
 
@@ -54,7 +55,7 @@ def _toast(answer: Response) -> dict[str, str]:
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> ApiWorld:
+def world(tmp_path: Path, executor_world: ExecutorWorld) -> ApiWorld:
     built = build_world(users={"operator": Role.OPERATOR})
     onboarding = attach(built)
     services = built.services
@@ -171,7 +172,7 @@ def test_a_login_check_announces_a_hint_only_for_a_visible_change(
 def test_a_failed_write_keeps_the_progress_page_with_a_retry(world: ApiWorld, tmp_path: Path) -> None:
     browser = Browser(world)
     to_step(browser, "summary")
-    (tmp_path / "start").write_text("in the way")
+    (tmp_path / "postfix-accounts.cf").symlink_to(tmp_path / "elsewhere")
     assert browser.post(ACTIVATE).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     page = browser.get(SETUP).text
     assert "data-activation-started" in page
@@ -277,7 +278,9 @@ def test_an_api_key_cannot_use_a_sensitive_route(world: ApiWorld, tmp_path: Path
     _nothing_happened(world, tmp_path, answer)
 
 
-def test_the_primary_action_writes_the_files_and_reports_the_ordered_checklist(world: ApiWorld, tmp_path: Path) -> None:
+def test_the_primary_action_writes_the_files_and_reports_the_ordered_checklist(
+    world: ApiWorld, tmp_path: Path, executor_world: ExecutorWorld
+) -> None:
     browser = Browser(world)
     to_step(browser, "summary")
     done = browser.post(ACTIVATE)
@@ -294,7 +297,7 @@ def test_the_primary_action_writes_the_files_and_reports_the_ordered_checklist(w
     assert body["technical"] is None
     assert body["mail_server_running"] is False
     assert body["production_ready"] is False
-    assert (tmp_path / "start" / "POSTMASTER_ADDRESS").is_file()
+    assert (executor_world.paths.active / "POSTMASTER_ADDRESS").is_file()
     polled = monitored(browser)
     assert polled.status_code == HTTPStatus.OK
     assert polled.json()["finished"] is False
@@ -314,16 +317,16 @@ def test_activating_before_the_summary_names_cause_value_and_correction(world: A
 def test_a_failed_write_is_reported_and_retried_through_the_routes(world: ApiWorld, tmp_path: Path) -> None:
     browser = Browser(world)
     to_step(browser, "summary")
-    (tmp_path / "start").write_text("in the way")
+    (tmp_path / "postfix-accounts.cf").symlink_to(tmp_path / "elsewhere")
     refused = browser.post(ACTIVATE)
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert refused.json()["error"]["value"] == str(tmp_path)
+    assert refused.json()["error"]["value"] == str(tmp_path / "postfix-accounts.cf")
     failed = monitored(browser).json()
     assert failed["items"][0]["state"] == "failed"
     assert failed["phase"] == "action_required"
     assert failed["error"]["item"] == "configuration_written"
     assert failed["error"]["retry_sensible"] is True
-    (tmp_path / "start").unlink()
+    (tmp_path / "postfix-accounts.cf").unlink()
     assert browser.post(RETRY).json()["items"][0]["state"] == "passed"
 
 
@@ -395,7 +398,7 @@ class WebProbe:
 
 
 @pytest.fixture
-def restarted_world(tmp_path: Path) -> tuple[ApiWorld, WebProbe, Browser]:
+def restarted_world(tmp_path: Path, executor_world: ExecutorWorld) -> tuple[ApiWorld, WebProbe, Browser]:
     """The wizard was activated, then the manager restarted: new service objects, same data, no plaintext password."""
     built = build_world(users={"operator": Role.OPERATOR})
     first = attach(built)

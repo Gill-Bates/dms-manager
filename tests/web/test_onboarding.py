@@ -21,6 +21,7 @@ from app.auth.roles import Role
 from app.security.crypto import EncryptionKey, KeyRing, generate_key_text
 from app.services.onboarding import OnboardingOptions, OnboardingService
 from app.services.onboarding_profile import assess_profile
+from app.web.views import onboarding as onboarding_view
 from tests.api.support import LOGIN, ORIGIN, ApiWorld, build_world
 from tests.web.test_views import OTHER_CREDENTIAL, Browser
 
@@ -437,3 +438,16 @@ def test_the_page_assets_are_served_and_the_page_loads_them(world: ApiWorld, ass
     browser = Browser(world)
     assert browser.get(asset).status_code == HTTPStatus.OK
     assert asset in browser.get(SETUP).text
+
+
+def test_a_dms_abort_before_the_wizard_is_shown_in_the_wizard(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(onboarding_view, "failure_summary", lambda: "DMS aborted at 12:00: Invalid value <b>")
+    page = Browser(world).get(SETUP).text
+    assert page.count('id="wizard-step"') == 1
+    assert "The mail server stopped." in page
+    assert "DMS aborted at 12:00: Invalid value &lt;b&gt;" in page
+
+
+def test_the_wizard_shows_no_failure_notice_without_an_abort(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(onboarding_view, "failure_summary", lambda: None)
+    assert "The mail server stopped." not in Browser(world).get(SETUP).text

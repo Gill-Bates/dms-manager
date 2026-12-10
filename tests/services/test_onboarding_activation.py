@@ -55,6 +55,7 @@ from app.services.ports import Actor, PermissionDeniedError
 from app.services.staging import STATUS_STAGED
 from app.services.tls_probe import CertificateInfo
 from tests.auth.support import GOOD_LOGIN, World, build_world
+from tests.executor_world import ExecutorWorld
 from tests.services.doubles import build_staging
 from tests.services.test_onboarding import DOMAIN, HOSTNAME, POSTMASTER_CREDENTIAL, identity
 from tests.services.test_onboarding_tls import ca_file, existing, issue
@@ -94,7 +95,7 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path: Path) -> Rig:
+def rig(tmp_path: Path, executor_world: ExecutorWorld) -> Rig:
     world = build_world()
     onboarding = OnboardingService(world.database, world.auth, world.audit, lambda: "fresh", world.clock).with_options(
         OnboardingOptions(tls_dir=tmp_path / "tls")

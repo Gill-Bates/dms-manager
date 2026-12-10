@@ -27,6 +27,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import __main__ as entry_point
+from app import main as main_module
 from app.adapters import registry
 from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.adapters.registry import MANAGED_DIR_ENV
@@ -643,3 +644,12 @@ def test_a_failing_release_still_ends_the_tasks_and_shuts_the_services_down(
     with pytest.raises(LifecycleFailureError, match=failing), TestClient(app):
         assert started.wait(READY_WITHIN_SECONDS)
     assert events == ["sampler ended", "services shut down"]
+
+
+def test_lifespan_runs_the_dms_start_hook_after_the_services_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    services = build_in_memory_services()
+    calls: list[str] = []
+    monkeypatch.setattr(services, "start", lambda: calls.append("services"))
+    monkeypatch.setattr(main_module, "run_start_hook", lambda: calls.append("hook"))
+    with TestClient(create_app({SESSION_KEY_ENV: KEY}, services)):
+        assert calls == ["services", "hook"]

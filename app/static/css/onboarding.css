@@ -114,6 +114,7 @@
 @media (width > 48rem) {
   .wizard-with-progress { grid-template-columns: 15rem minmax(0, 1fr); align-items: start; gap: var(--space-5); }
   .wizard-with-progress .wizard-progress { position: sticky; top: 0; }
+  .wizard-with-progress .wizard-failure { grid-column: 1 / -1; }
   .wizard-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 

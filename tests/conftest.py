@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Shared fixtures: a private SQLite database, a key ring and a backup service."""
+"""Shared fixtures: a private SQLite database, a key ring, a backup service and a served executor."""
 
 from __future__ import annotations
 
@@ -16,8 +16,10 @@ from gillbates_geoip import GeoIPDatabases
 
 from app.db.sqlite.connection import Database
 from app.db.sqlite.schema import initialize_schema
+from app.executor_link import DATA_DIR_ENV, RUN_DIR_ENV
 from app.security.crypto import EncryptionKey, KeyRing
 from app.services.backup import BackupConfig, BackupService
+from tests.executor_world import ExecutorWorld
 
 KEY_TEXT = "q83vEjQ0cWt1b0gk3Cj2mXxY0rVfS6dUo1nZ9aHhP4A="
 OTHER_KEY_TEXT = "7mYb3VtKq0oXr2NfD8uLwE5sGzJc1HaPiT6yBvQxRk4="
@@ -61,3 +63,18 @@ class _IdleUpdater:
 def no_geoip_download(monkeypatch: pytest.MonkeyPatch) -> None:
     """The app lifespan starts the GeoIP updater; tests must neither use the network nor share the temp directory."""
     monkeypatch.setattr(GeoIPDatabases, "start_auto_update", lambda *_args, **_kwargs: _IdleUpdater())
+
+
+@pytest.fixture
+def executor_world(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[ExecutorWorld]:
+    """A served executor; the environment points every default ExecutorLink at it."""
+    world = ExecutorWorld(tmp_path_factory.mktemp("executor"))
+    world.serve()
+    monkeypatch.setenv(RUN_DIR_ENV, str(world.paths.run_dir))
+    monkeypatch.setenv(DATA_DIR_ENV, str(world.paths.data_dir))
+    try:
+        yield world
+    finally:
+        world.stop()

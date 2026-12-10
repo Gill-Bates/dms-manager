@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+#
+# tests/test_executor_link.py
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
+"""The manager's client of the Privileged_Executor: Setup_Marker, start hook and the text of a DMS abort."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.executor_link import failure_summary, mark_setup_complete, run_start_hook
+from tests.executor_world import ME, RUNNING, ExecutorWorld
+
+
+def test_the_start_hook_without_the_setup_marker_starts_nothing(executor_world: ExecutorWorld) -> None:
+    assert run_start_hook(executor_world.link) == "no-setup-marker"
+    assert executor_world.supervisor.starts == 0
+
+
+def test_the_start_hook_starts_a_stopped_dms_once_the_setup_is_complete(executor_world: ExecutorWorld) -> None:
+    mark_setup_complete(executor_world.link)
+    assert run_start_hook(executor_world.link) == "started"
+    assert run_start_hook(executor_world.link) == "already-running"
+    assert executor_world.supervisor.starts == 1
+
+
+def test_the_start_hook_leaves_an_aborted_dms_stopped(executor_world: ExecutorWorld) -> None:
+    mark_setup_complete(executor_world.link)
+    executor_world.write_failure_state()
+    assert run_start_hook(executor_world.link) == "failed-before"
+    assert executor_world.supervisor.starts == 0
+    assert executor_world.link.setup_marker.is_file()
+
+
+def test_the_start_hook_never_raises_when_the_executor_is_down(executor_world: ExecutorWorld) -> None:
+    mark_setup_complete(executor_world.link)
+    executor_world.stop()
+    assert run_start_hook(executor_world.link) == "executor-unavailable"
+
+
+def test_the_start_hook_reports_a_refused_peer_without_raising(executor_world: ExecutorWorld) -> None:
+    mark_setup_complete(executor_world.link)
+    executor_world.executor.allowed_uids = frozenset({ME + 1})
+    assert run_start_hook(executor_world.link) == "executor-unavailable"
+
+
+def test_a_marker_that_is_a_symlink_does_not_count(executor_world: ExecutorWorld, tmp_path: Path) -> None:
+    target = tmp_path / "somewhere"
+    target.write_text("")
+    executor_world.link.setup_marker.symlink_to(target)
+    assert run_start_hook(executor_world.link) == "no-setup-marker"
+
+
+def test_the_failure_summary_names_the_abort_only_while_dms_is_not_running() -> None:
+    state = {"dms_running": False, "failure_state": {"message": "boom", "time": None}}
+    assert failure_summary(lambda: state) == "DMS aborted: boom"
+    assert failure_summary(lambda: {**state, "dms_running": True}) is None
+    assert failure_summary(lambda: None) is None
+    assert failure_summary(lambda: {"dms_running": False, "failure_state": None}) is None
+
+
+def test_the_failure_summary_reads_the_executor_state(executor_world: ExecutorWorld) -> None:
+    executor_world.write_failure_state("Invalid value for LOGROTATE_INTERVAL!")
+    executor_world.supervisor.state = RUNNING
+    assert failure_summary() is None
+    executor_world.supervisor.state = "mailserver   STOPPED   Not started\n"
+    assert failure_summary() == "DMS aborted at 2026-12-09T15:00:00+00:00: Invalid value for LOGROTATE_INTERVAL!"

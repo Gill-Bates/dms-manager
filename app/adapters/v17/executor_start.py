@@ -17,8 +17,6 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from app.executor_link import ExecutorError, ExecutorLink, stage_value
-
 from app.adapters import registry
 from app.adapters.base import FunctionalError, TechnicalError
 from app.adapters.contract import (
@@ -32,6 +30,7 @@ from app.adapters.v17.adapter import DmsAdapterV17
 from app.adapters.v17.start_operations import APPLY_CHANGE_SET, StartSettingsOperations, _Target, start_variable
 from app.adapters.v17.start_set import START_VARIABLE_BY_KEY
 from app.config.volume import LockTimeoutError
+from app.executor_link import ExecutorError, ExecutorLink, stage_value
 from app.settings.registry import KEY_MESSAGE_SIZE_LIMIT
 
 log = logging.getLogger(__name__)

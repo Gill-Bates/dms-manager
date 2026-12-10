@@ -9,10 +9,12 @@
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 
 import pytest
 
 from app.adapters.version_declaration import LockState
+from app.executor_link import RUN_DIR_ENV
 from app.services.readiness import (
     PARTIAL_READ_REASON,
     ConnectionState,
@@ -24,6 +26,7 @@ from app.services.readiness import (
     connection,
     production_reasons,
 )
+from tests.executor_world import RUNNING, ExecutorWorld
 
 ALL_TRUE = ReadinessFacts(
     setup_offered=False,
@@ -243,3 +246,32 @@ def test_the_next_step_links_to_the_setup_only_while_it_is_offered() -> None:
     setup = connection(dataclasses.replace(down, setup_offered=True))
     assert setup.target is NextStepTarget.SETUP
     assert connection(LIVE).target is None
+
+
+def _dms_reason(facts: ReadinessFacts) -> str:
+    return next(item.text for item in assess(facts).reasons if item.code == "dms")
+
+
+def test_the_failed_dms_reason_names_time_and_message_of_the_abort(executor_world: ExecutorWorld) -> None:
+    executor_world.write_failure_state()
+    facts = ReadinessFacts(dms_reachable=False, setup_offered=False)
+    expected = "DMS aborted at 2026-12-09T15:00:00+00:00: Invalid value for LOGROTATE_INTERVAL!"
+    assert expected in _dms_reason(facts)
+    assert expected in connection(facts).reason
+
+
+def test_the_dms_reason_stays_plain_without_an_abort_or_while_dms_runs(executor_world: ExecutorWorld) -> None:
+    facts = ReadinessFacts(dms_reachable=False, setup_offered=False)
+    plain = _dms_reason(facts)
+    assert "aborted" not in plain
+    executor_world.write_failure_state()
+    executor_world.supervisor.state = RUNNING
+    assert _dms_reason(facts) == plain
+
+
+def test_an_unreachable_executor_leaves_the_dms_reason_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(RUN_DIR_ENV, str(tmp_path / "nothing"))
+    facts = ReadinessFacts(dms_reachable=False, setup_offered=False)
+    assert _dms_reason(facts) == "DMS could not be read; the mail server is down or unreachable."

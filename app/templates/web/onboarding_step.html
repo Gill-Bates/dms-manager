@@ -14,6 +14,9 @@
 {% endmacro %}
 {% set in_progress = view not in ("unavailable", "activation") %}
 <div id="wizard-step" class="wizard{% if in_progress %} wizard-with-progress{% endif %}" data-wizard>
+  {% if dms_failure %}
+  <div class="wizard-failure">{{ ui.notice({"kind": "error", "title": "The mail server stopped.", "text": dms_failure}) }}</div>
+  {% endif %}
   {% if view == "unavailable" %}
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
     <header class="wizard-card-header">
