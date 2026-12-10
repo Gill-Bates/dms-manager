@@ -55,6 +55,15 @@ function record() {
     jq -nc --arg id "${id}" --arg status "${status}" --arg detail "${detail}" \
         '{id: $id, variant: null, status: $status, detail: $detail}' >>"${CHECKS_FILE}"
     log "${status}: ${id}${detail:+ (${detail:0:160})}"
+    [[ "${status}" != failed ]] || save_failure_logs "${id}"
+}
+# Full container logs of this run next to the evidence, so a failed start keeps its cause.
+function save_failure_logs() {
+    local id="$1" name dir="${EVIDENCE_DIR}/logs-${RUN_ID}"
+    mkdir -p "${dir}"
+    while IFS= read -r name; do
+        docker logs "${name}" >"${dir}/${id}--${name}.log" 2>&1
+    done < <(docker ps -a --filter "label=org.dms-image.run=${RUN_ID}" --format '{{.Names}}')
 }
 function expect() {
     local id="$1" detail="$2"
