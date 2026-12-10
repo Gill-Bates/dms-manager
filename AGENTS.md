@@ -15,6 +15,7 @@ tools/run-limited.sh tools/integration-gate/run.sh <dms-version>
 
 The Ruff CI gate is `uv run --no-sync ruff check --output-format=github .` followed by `uv run --no-sync ruff format --check --diff .`.
 
+- A gate run or a complete suite is a slice of its own with no further assignment; the agent that starts it records the SHA, keeps the log under `.agents/tasks/` and reports. Follow-up work (fixes, measurements, the next gate) is a separate slice.
 - Start only the tests and specs the change affects. Run complete suites and browser matrices once the related changes are integrated in the working copy and before the final commit or release, or for a justified final check.
 - Run at most three implementation agents at the same time, two by default. Parallel work does not mean parallel full suites.
 - Do not start a suite in a second session when a running one already gives the same evidence.
