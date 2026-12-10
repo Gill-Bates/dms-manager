@@ -60,6 +60,8 @@ COPY --chmod=0755 docker/image/wrappers/clamav-common.sh docker/image/wrappers/c
 # Abort path: replaced only when the file still is the v17.0.0 original, so a DMS bump cannot silently lose the patch.
 RUN echo "a8334f56531ad55b34692c371577d36d0a0910b475bc438241b6aef73222df5e  /usr/local/bin/helpers/error.sh" | sha256sum -c -
 COPY --chmod=0644 docker/image/patches/error.sh /usr/local/bin/helpers/error.sh
+# step-cli is unused by DMS and the manager; purged to drop its Go findings (ADR-005 Patch_Inventory holds the search to repeat).
+RUN dpkg --purge step-cli && ! test -e /usr/bin/step-cli && ! test -L /usr/bin/step
 # The manager user has the postdrop group for the showq socket; the manager itself starts through setpriv without capabilities.
 RUN groupadd --system --gid 10001 dmsmanager \
     && useradd --system --uid 10001 --gid 10001 --groups postdrop --no-create-home --shell /usr/sbin/nologin dmsmanager \
