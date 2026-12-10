@@ -642,7 +642,7 @@ class Executor:
                         + f". Restore the matching {KEY_FILE} and {CERT_FILE} from backup before starting DMS"
                     )
                     raise RefusedError(message) from error
-                message = f"TLS pair installation failed; the previous certificate and key were restored ({error.strerror})"
+                message = f"TLS pair installation failed; previous pair restored ({error.strerror or 'unknown error'})"
                 raise RefusedError(message) from error
         finally:
             os.close(target)

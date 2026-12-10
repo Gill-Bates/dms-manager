@@ -860,7 +860,7 @@ def test_install_tls_restores_the_previous_pair_when_certificate_replace_fails(e
     answer = _install(env)
 
     check(answer["ok"] is False)
-    check("previous certificate and key were restored" in answer["error"])
+    check("previous pair restored" in answer["error"])
     check_equal((env.paths.tls_dir / "fullchain.pem").read_bytes(), old_chain)
     check_equal((env.paths.tls_dir / "privkey.pem").read_bytes(), old_key)
     check_equal(list(env.paths.tls_staging.iterdir()), [])
