@@ -23,6 +23,10 @@ WORK_DIR="/tmp/single-image/${RUN_ID}"
 IMAGE_TAG=""
 KEEP_IMAGE=false
 GROUPS_TO_RUN="START,LIFECYCLE"
+CAP_ADD_SET=""
+CAP_MODE="docker-default"
+COMPOSE_ARGS=(-f "${COMPOSE_FILE}")
+CAP_DOCKER_ARGS=()
 PROJECTS=()
 CHECKS_FILE=""
 STARTED_AT=""
@@ -32,9 +36,11 @@ Builds the unified image from docker/Dockerfile at HEAD and runs the gate groups
 usage: tools/run-limited.sh ${GATE_AREA}/run.sh [options]
 options:
     --group <list>    Comma-separated gate groups: START, LIFECYCLE, CLAMAV, SECURITY (default START,LIFECYCLE; other groups are reported as not executed)
+    --cap-add <list>  Comma-separated capabilities (CAP_ prefix optional; "none" for an empty list). Every container of the run starts with cap_drop ALL plus exactly this list. Without it the Docker default set applies
     --keep-image      Keep the built image after the run
     -h|--help         Show this help message
 environment:
+    IMAGE_GATE_CAP_ADD         Same as --cap-add; the option wins
     IMAGE_GATE_BUILD_NO_CACHE  Set to any value for a cold build (build time measurement)
     RELEASE_TOKEN     Token for the private library repository (BuildKit secret); falls back to 'gh auth token'
 dependencies: ${DEPENDENCIES[*]}
@@ -74,13 +80,41 @@ function compose() {
     local project="$1" data="$2"
     shift 2
     IMAGE_GATE_IMAGE="${IMAGE_TAG}" IMAGE_GATE_DATA="${data}" IMAGE_GATE_RUN_ID="${RUN_ID}" \
-        docker compose -p "${project}" -f "${COMPOSE_FILE}" "$@"
+        docker compose -p "${project}" "${COMPOSE_ARGS[@]}" "$@"
+}
+# Normalizes the list, writes the compose override and the docker run arguments, so every stack and reference container gets one capability set.
+function setup_capabilities() {
+    local raw="${CAP_ADD_SET}" cap override="${WORK_DIR}/cap-override.yml"
+    local -a caps=()
+    [[ -n "${raw}" ]] || return 0
+    if [[ "${raw}" != none ]]; then
+        while IFS= read -r cap; do
+            cap="${cap^^}"
+            cap="${cap#CAP_}"
+            [[ "${cap}" =~ ^[A-Z_]+$ ]] || die "invalid capability name '${cap}'"
+            caps+=("${cap}")
+        done < <(tr ',' '\n' <<<"${raw}" | sed '/^$/d')
+    fi
+    CAP_ADD_SET=$(IFS=,; echo "${caps[*]}")
+    CAP_MODE="cap_drop ALL + cap_add [${CAP_ADD_SET}]"
+    CAP_DOCKER_ARGS=(--cap-drop ALL)
+    {
+        echo "services:"
+        echo "  image:"
+        echo "    cap_drop: [ALL]"
+        if (( ${#caps[@]} > 0 )); then
+            echo "    cap_add:"
+            for cap in "${caps[@]}"; do echo "      - ${cap}"; CAP_DOCKER_ARGS+=(--cap-add "${cap}"); done
+        fi
+    } >"${override}"
+    COMPOSE_ARGS+=(-f "${override}")
+    log "capability set: ${CAP_MODE}"
 }
 function cleanup() {
     local project
     for project in "${PROJECTS[@]}"; do
         IMAGE_GATE_IMAGE="${IMAGE_TAG:-unused}" IMAGE_GATE_DATA="${WORK_DIR}/${project}" IMAGE_GATE_RUN_ID="${RUN_ID}" \
-            docker compose -p "${project}" -f "${COMPOSE_FILE}" down --volumes --remove-orphans --timeout 30 >/dev/null 2>&1
+            docker compose -p "${project}" "${COMPOSE_ARGS[@]}" down --volumes --remove-orphans --timeout 30 >/dev/null 2>&1
     done
     local leftovers
     leftovers=$(docker ps -aq --filter "label=org.dms-image.run=${RUN_ID}")
@@ -382,12 +416,13 @@ function write_evidence() {
         --slurpfile fingerprints "${WORK_DIR}/fingerprints.json" --slurpfile failures "${WORK_DIR}/failure.json" \
         --slurpfile mail "${WORK_DIR}/mail-integrity.json" --slurpfile effects "${WORK_DIR}/effects.json" --slurpfile security "${WORK_DIR}/security.json" \
         --arg image "${IMAGE_ID}" --arg dms "${DMS_DIGEST}" --arg commit "${MANAGER_REVISION}" \
-        --arg started "${STARTED_AT}" --arg finished "${finished_at}" --arg hash "${IMAGE_GATE_HASH}" --arg outside "${OUTSIDE_CHANGES}" \
+        --arg started "${STARTED_AT}" --arg finished "${finished_at}" --arg hash "${IMAGE_GATE_HASH}" --arg outside "${OUTSIDE_CHANGES}" --arg capmode "${CAP_MODE}" --arg capadd "${CAP_ADD_SET}" \
         --argjson units "${UNIT_JSON}" --argjson bytes "${IMAGE_BYTES}" --argjson seconds "${BUILD_SECONDS}" '
         {image_digest: $image, dms_digest: $dms, commit: $commit,
          image_area_hash: $hash, image_area_state: "built from git archive of the commit",
          outside_image_area_changes: ($outside | split("\n") | map(select(. != ""))),
          started_at: $started, finished_at: $finished, variant: null,
+         capabilities: {mode: $capmode, cap_add: ($capadd | split(",") | map(select(. != "")))},
          image: {size_bytes: $bytes, build_seconds: $seconds},
          checks: $checks, privileges: ($privileges[0] // {}),
          fingerprints: $fingerprints[0], failure_state: $failures[0], mail_integrity: $mail[0], effects: $effects[0], security: $security[0], patch_inventory: [],
@@ -480,7 +515,7 @@ function reference_fingerprint() {
     mkdir -p "${ref}"/{state,mail,logs}
     cp -a "${source}/config" "${ref}/config" && cp -a "${source}/managed" "${ref}/managed" && cp -a "${source}/certs" "${ref}/certs" || return 1
     while IFS= read -r pointer; do env_args+=(-e "${pointer}"); done < <(grep -oE '[A-Z_]+__FILE: /tmp/[^ ]+' "${COMPOSE_FILE}" | sed 's/: /=/')
-    docker run -d --name "${name}" --label "org.dms-image.run=${RUN_ID}" "${env_args[@]}" \
+    docker run -d --name "${name}" --label "org.dms-image.run=${RUN_ID}" "${CAP_DOCKER_ARGS[@]}" "${env_args[@]}" \
         --hostname "$(docker inspect -f '{{.Config.Hostname}}' "${S_CONTAINER}")" -p 127.0.0.1::25 -p 127.0.0.1::587 -p 127.0.0.1::993 \
         -v "${ref}/config:/tmp/docker-mailserver" -v "${ref}/managed:/tmp/docker-mailserver/managed:ro" \
         -v "${ref}/certs:/etc/dms-certs:ro" -v "${ref}/state:/var/mail-state" -v "${ref}/mail:/var/mail" -v "${ref}/logs:/var/log/mail" \
@@ -1048,6 +1083,7 @@ function main() {
     while (( $# > 0 )); do
         case $1 in
         --group) shift; GROUPS_TO_RUN="${1:-}" ;;
+        --cap-add) shift; CAP_ADD_SET="${1:-}"; [[ -n "${CAP_ADD_SET}" ]] || die "--cap-add needs a list" ;;
         --keep-image) KEEP_IMAGE=true ;;
         -h | --help) usage ;;
         *) echo "Error: unknown option '$1'" >&2; usage ;;
@@ -1055,9 +1091,11 @@ function main() {
         shift
     done
     [[ "${GROUPS_TO_RUN}" =~ ^(START|LIFECYCLE|CLAMAV|SECURITY)(,(START|LIFECYCLE|CLAMAV|SECURITY))*$ ]] || die "unknown group list '${GROUPS_TO_RUN}' (START, LIFECYCLE, CLAMAV, SECURITY)"
+    CAP_ADD_SET="${CAP_ADD_SET:-${IMAGE_GATE_CAP_ADD:-}}"
     exit_on_missing_tools "${DEPENDENCIES[@]}"
     preflight
     mkdir -p "${WORK_DIR}" "${EVIDENCE_DIR}"
+    setup_capabilities
     CHECKS_FILE="${WORK_DIR}/checks.jsonl"
     : >"${CHECKS_FILE}"
     echo '{}' >"${WORK_DIR}/privileges.json"
