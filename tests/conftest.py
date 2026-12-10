@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+import shutil
 import socket
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -67,11 +69,19 @@ def no_geoip_download(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def executor_world(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[ExecutorWorld]:
+def short_dir() -> Iterator[Path]:
+    """A private directory with a short path: a Unix socket path is limited to about 108 bytes."""
+    path = Path(tempfile.mkdtemp(prefix="dms-"))
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture
+def executor_world(short_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ExecutorWorld]:
     """A served executor; the environment points every default ExecutorLink at it."""
-    world = ExecutorWorld(tmp_path_factory.mktemp("executor"))
+    world = ExecutorWorld(short_dir)
     world.serve()
     monkeypatch.setenv(RUN_DIR_ENV, str(world.paths.run_dir))
     monkeypatch.setenv(DATA_DIR_ENV, str(world.paths.data_dir))
@@ -82,12 +92,12 @@ def executor_world(
 
 
 @pytest.fixture
-def silent_executor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+def silent_executor(short_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A socket that accepts connections (backlog) but never answers, like an executor busy in a wrapper run."""
-    run_dir = tmp_path / "busy"
+    run_dir = short_dir / "busy"
     run_dir.mkdir()
     monkeypatch.setenv(RUN_DIR_ENV, str(run_dir))
-    monkeypatch.setenv(DATA_DIR_ENV, str(tmp_path / "data"))
+    monkeypatch.setenv(DATA_DIR_ENV, str(short_dir / "data"))
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         server.bind(str(run_dir / "executor.sock"))
         server.listen(8)

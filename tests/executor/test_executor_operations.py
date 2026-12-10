@@ -154,8 +154,8 @@ def _size_observation(value: int | None) -> Any:
 
 
 @pytest.fixture
-def env(tmp_path: Path) -> Environment:
-    return Environment(tmp_path, FakeSupervisor())
+def env(short_dir: Path) -> Environment:
+    return Environment(short_dir, FakeSupervisor())
 
 
 # --- request validation and caller -------------------------------------------------------------------------
