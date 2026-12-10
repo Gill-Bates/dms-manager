@@ -1,9 +1,7 @@
-#!/usr/bin/env bash
-#
-# docker/image/patches/error.sh
+#!/bin/bash
+# Derived from docker-mailserver target/scripts/helpers/error.sh (v17.0.0), MIT License,
+# Copyright (c) the docker-mailserver contributors. Changes: _shutdown (ADR-005 Patch_Inventory).
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
-#
-
 function _exit_with_error() {
   if [[ -n ${1:-} ]]; then
     _log 'error' "${1}"
