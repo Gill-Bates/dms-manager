@@ -16,7 +16,6 @@ import pytest
 from app.executor_link import RUN_DIR_ENV, failure_summary, mark_setup_complete, probe_failure, run_start_hook
 from tests.executor_world import ME, RUNNING, ExecutorWorld
 
-
 PROBE_BOUND_SECONDS = 2.5
 CACHED_SECONDS = 0.5
 

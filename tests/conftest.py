@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 from gillbates_geoip import GeoIPDatabases
 
-from app import executor_link
 from app.db.sqlite.connection import Database
 from app.db.sqlite.schema import initialize_schema
 from app.executor_link import DATA_DIR_ENV, RUN_DIR_ENV
@@ -89,9 +88,7 @@ def silent_executor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator
     run_dir.mkdir()
     monkeypatch.setenv(RUN_DIR_ENV, str(run_dir))
     monkeypatch.setenv(DATA_DIR_ENV, str(tmp_path / "data"))
-    executor_link._probe_cache.clear()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         server.bind(str(run_dir / "executor.sock"))
         server.listen(8)
         yield run_dir
-    executor_link._probe_cache.clear()
