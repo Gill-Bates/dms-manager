@@ -839,6 +839,57 @@ def test_install_tls_installs_the_staged_pair_with_a_group_readable_key(env: Env
     check_equal(sorted(entry.name for entry in env.paths.tls_dir.iterdir()), ["fullchain.pem", "privkey.pem"])
 
 
+def test_install_tls_restores_the_previous_pair_when_certificate_replace_fails(env: Environment, monkeypatch) -> None:
+    old_chain, old_key = _pair()
+    new_chain, new_key = _pair()
+    (env.paths.tls_dir / "fullchain.pem").write_bytes(old_chain)
+    (env.paths.tls_dir / "privkey.pem").write_bytes(old_key)
+    _stage_pair(env, new_chain, new_key)
+    rename = env.executor.rename_entry
+    failed = False
+
+    def fail_certificate(directory: int, source: str, target: str) -> None:
+        nonlocal failed
+        if target == "fullchain.pem" and not failed:
+            failed = True
+            message = "injected certificate rename failure"
+            raise OSError(message)
+        rename(directory, source, target)
+
+    monkeypatch.setattr(env.executor, "rename_entry", fail_certificate)
+    answer = _install(env)
+
+    check(answer["ok"] is False)
+    check("previous certificate and key were restored" in answer["error"])
+    check_equal((env.paths.tls_dir / "fullchain.pem").read_bytes(), old_chain)
+    check_equal((env.paths.tls_dir / "privkey.pem").read_bytes(), old_key)
+    check_equal(list(env.paths.tls_staging.iterdir()), [])
+
+
+def test_install_tls_keeps_the_old_pair_when_certificate_rollback_fails(env: Environment, monkeypatch) -> None:
+    old_chain, old_key = _pair()
+    new_chain, new_key = _pair()
+    (env.paths.tls_dir / "fullchain.pem").write_bytes(old_chain)
+    (env.paths.tls_dir / "privkey.pem").write_bytes(old_key)
+    _stage_pair(env, new_chain, new_key)
+    rename = env.executor.rename_entry
+
+    def fail_certificate(directory: int, source: str, target: str) -> None:
+        if target == "fullchain.pem" and source.startswith("."):
+            message = "injected certificate rename failure"
+            raise OSError(message)
+        rename(directory, source, target)
+
+    monkeypatch.setattr(env.executor, "rename_entry", fail_certificate)
+    answer = _install(env)
+
+    check(answer["ok"] is False)
+    check("TLS pair installation failed and rollback was incomplete" in answer["error"])
+    check_equal((env.paths.tls_dir / "privkey.pem").read_bytes(), old_key)
+    check_equal((env.paths.tls_dir / "fullchain.pem").read_bytes(), old_chain)
+    check_equal(list(env.paths.tls_staging.iterdir()), [])
+
+
 def test_install_tls_refuses_a_key_of_another_certificate_and_installs_nothing(env: Environment) -> None:
     chain, _key = _pair()
     _stage_pair(env, chain, _pair()[1])

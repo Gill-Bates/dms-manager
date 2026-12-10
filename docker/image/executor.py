@@ -618,9 +618,32 @@ class Executor:
             if info.st_uid != self.active_owner or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
                 message = f"{self.paths.tls_dir} is not a root-owned directory without group or other write access"
                 raise RefusedError(message)
-            # The key goes first, so a reader never sees a new chain with an old key.
-            _write_at(target, KEY_FILE, key_pem, self.rename_entry, (0o440, self.paths.tls_group))
-            _write_at(target, CERT_FILE, chain_pem, self.rename_entry)
+            previous = {name: _read_at(target, name) for name in (KEY_FILE, CERT_FILE)}
+            try:
+                _write_at(target, KEY_FILE, key_pem, self.rename_entry, (0o440, self.paths.tls_group))
+                _write_at(target, CERT_FILE, chain_pem, self.rename_entry)
+            except OSError as error:
+                failures = []
+                for name in (CERT_FILE, KEY_FILE):
+                    try:
+                        old = previous[name]
+                        if old is None:
+                            with contextlib.suppress(FileNotFoundError):
+                                os.unlink(name, dir_fd=target)
+                        else:
+                            access = (0o440, self.paths.tls_group) if name == KEY_FILE else (0o644, None)
+                            _write_at(target, name, old, self.rename_entry, access)
+                    except OSError as rollback_error:
+                        failures.append(f"{name} could not be restored ({rollback_error.strerror})")
+                if failures:
+                    message = (
+                        "TLS pair installation failed and rollback was incomplete; "
+                        + "; ".join(failures)
+                        + f". Restore the matching {KEY_FILE} and {CERT_FILE} from backup before starting DMS"
+                    )
+                    raise RefusedError(message) from error
+                message = f"TLS pair installation failed; the previous certificate and key were restored ({error.strerror})"
+                raise RefusedError(message) from error
         finally:
             os.close(target)
         return {"installed": [KEY_FILE, CERT_FILE]}
