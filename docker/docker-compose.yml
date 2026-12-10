@@ -79,7 +79,7 @@ services:
         condition: service_completed_successfully
 
   mailserver:
-    image: ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2
+    image: ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:ba792084209b4b88340583553f2a8dba051dbc56ce84389fd267e0606d72efd5
     container_name: mailserver
     environment:
       # --- DANGER AREA - DON'T CHANGE THE PATHS! ---

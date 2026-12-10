@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Unified image (ADR-005): the pinned DMS image plus the manager, the bootstrap, the Privileged_Executor and the wrappers.
 # The digest must equal app/adapters/dms_release.json; tests/tools/test_workflow_contracts.py enforces it.
-ARG DMS_IMAGE=ghcr.io/docker-mailserver/docker-mailserver@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2
+ARG DMS_IMAGE=ghcr.io/docker-mailserver/docker-mailserver@sha256:ba792084209b4b88340583553f2a8dba051dbc56ce84389fd267e0606d72efd5
 ARG PYTHON_IMAGE=python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
 FROM ${PYTHON_IMAGE} AS manager-build

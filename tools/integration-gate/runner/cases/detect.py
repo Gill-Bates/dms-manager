@@ -157,7 +157,7 @@ def _log_markers(ctx: Context) -> tuple[list[str], int]:
 
 
 # Declared release and its reviewed image digest; a pair not listed here locks writing (13.5).
-SUPPORTED_RELEASES = {"17.0.0": "sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2"}
+SUPPORTED_RELEASES = {"17.0.0": "sha256:ba792084209b4b88340583553f2a8dba051dbc56ce84389fd267e0606d72efd5"}
 # Plausibility only: stable markers every supported release shows; they do not pin a release.
 _EXPECTED_IMAP = ("IMAP4rev1",)
 _EXPECTED_SMTP = ("starttls", "size", "8bitmime")
