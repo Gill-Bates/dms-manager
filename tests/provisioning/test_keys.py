@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 import os
-import secrets
 import stat
 from pathlib import Path
 
@@ -27,10 +26,10 @@ from app.provisioning.keys import (
     installation_is_new,
     provision_keys,
 )
-from app.security.crypto import KEY_FILE_ENV, generate_key_text, load_keyring
+from app.security.crypto import generate_key_text, load_keyring
 from app.startup import MIN_SESSION_KEY_LENGTH, load_session_key
 
-OWNER_ONLY = 0o400
+KEY_MODE = 0o440
 KEY_HANDOVER_CALL = 2
 UID = os.getuid()
 GID = os.getgid()
@@ -50,7 +49,7 @@ def generate(directory: Path, *, fresh: bool) -> list[str]:
 SESSION_TEXT = "operator-chosen-session-key-0123456789abcdef\n"
 
 
-def place_key(directory: Path, name: str, text: str, mode: int = OWNER_ONLY) -> Path:
+def place_key(directory: Path, name: str, text: str, mode: int = KEY_MODE) -> Path:
     path = directory / name
     path.unlink(missing_ok=True)
     path.write_text(text)
@@ -67,7 +66,8 @@ def place_valid_keys(directory: Path) -> dict[str, bytes]:
 def test_empty_fresh_installation_gets_both_keys_the_manager_accepts(secrets_dir: Path) -> None:
     assert sorted(generate(secrets_dir, fresh=True)) == [BACKUP_KEY_FILE, SESSION_KEY_FILE]
     for name in (SESSION_KEY_FILE, BACKUP_KEY_FILE):
-        assert stat.S_IMODE((secrets_dir / name).stat().st_mode) == OWNER_ONLY
+        info = (secrets_dir / name).stat()
+        assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (UID, GID, KEY_MODE)
     session = load_session_key({"DMS_MANAGER_SESSION_KEY_FILE": str(secrets_dir / SESSION_KEY_FILE)})
     ring = load_keyring({"DMS_MANAGER_BACKUP_KEY_FILE": str(secrets_dir / BACKUP_KEY_FILE)})
     assert len(session) >= MIN_SESSION_KEY_LENGTH
@@ -101,16 +101,6 @@ def test_an_empty_or_corrupt_existing_key_is_refused_and_left_alone(secrets_dir:
     assert {p.name: p.read_bytes() for p in secrets_dir.iterdir()} == before
 
 
-@pytest.mark.parametrize("mode", [0o200, 0o000])
-def test_an_existing_key_the_manager_cannot_read_is_refused(secrets_dir: Path, mode: int) -> None:
-    before = place_valid_keys(secrets_dir)
-    (secrets_dir / SESSION_KEY_FILE).chmod(mode)
-    with pytest.raises(KeysInvalidError, match=rf"{SESSION_KEY_FILE}.*unreadable"):
-        generate(secrets_dir, fresh=False)
-    (secrets_dir / SESSION_KEY_FILE).chmod(OWNER_ONLY)
-    assert {p.name: p.read_bytes() for p in secrets_dir.iterdir()} == before
-
-
 def test_a_key_the_job_may_not_read_but_the_manager_owns_gives_no_unusable_warning(
     secrets_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -123,24 +113,19 @@ def test_a_key_the_job_may_not_read_but_the_manager_owns_gives_no_unusable_warni
     assert {p.name: p.read_bytes() for p in secrets_dir.iterdir()} == before
 
 
-@pytest.mark.parametrize("mode", [0o400, 0o440, 0o600])
-def test_existing_keys_with_an_accepted_mode_stay_valid(secrets_dir: Path, mode: int) -> None:
-    before = place_valid_keys(secrets_dir)
-    for name in (SESSION_KEY_FILE, BACKUP_KEY_FILE):
-        (secrets_dir / name).chmod(mode)
-    assert generate(secrets_dir, fresh=False) == []
-    assert {p.name: p.read_bytes() for p in secrets_dir.iterdir()} == before
-
-
 @pytest.mark.parametrize("name", [SESSION_KEY_FILE, BACKUP_KEY_FILE])
-@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o660, 0o666, 0o640 | stat.S_ISUID, 0o700, 0o500])
+@pytest.mark.parametrize(
+    "mode", [0o400, 0o600, 0o200, 0o000, 0o644, 0o640, 0o604, 0o660, 0o666, 0o440 | stat.S_ISUID, 0o700, 0o500]
+)
 def test_an_existing_key_with_an_unsafe_mode_is_refused_with_a_recovery_hint_and_left_alone(
     secrets_dir: Path, name: str, mode: int
 ) -> None:
     before = place_valid_keys(secrets_dir)
     (secrets_dir / name).chmod(mode)
     recorded = snapshot(secrets_dir)
-    with pytest.raises(KeysInvalidError, match=rf"{name}.*unsafe permissions.*chmod 0400 .*{name}.*rotate"):
+    with pytest.raises(
+        KeysInvalidError, match=rf"{name}.*unsafe permissions.*chown {UID}:{GID} .*{name} && chmod 0440 .*rotate"
+    ):
         generate(secrets_dir, fresh=True)
     assert snapshot(secrets_dir) == recorded
     assert {p.name: p.read_bytes() for p in secrets_dir.iterdir()} == before
@@ -169,14 +154,6 @@ def test_a_group_readable_key_of_a_foreign_group_is_refused_and_left_alone(
     assert snapshot(secrets_dir) == recorded
 
 
-def write_like_the_first_provisioning(path: Path, text: str) -> None:
-    # The first version created each key with O_EXCL, mode 0400 and "<token>\n" as ASCII.
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, OWNER_ONLY)
-    with os.fdopen(descriptor, "wb") as stream:
-        os.fchmod(stream.fileno(), OWNER_ONLY)
-        stream.write((text + "\n").encode("ascii"))
-
-
 def snapshot(directory: Path) -> dict[str, tuple[bytes, int, int, int, int, int]]:
     result = {}
     for path in directory.iterdir():
@@ -186,21 +163,18 @@ def snapshot(directory: Path) -> dict[str, tuple[bytes, int, int, int, int, int]
     return result
 
 
-def test_keys_written_by_the_first_provisioning_version_pass_unchanged(secrets_dir: Path) -> None:
-    write_like_the_first_provisioning(secrets_dir / SESSION_KEY_FILE, secrets.token_urlsafe(48))
-    write_like_the_first_provisioning(secrets_dir / BACKUP_KEY_FILE, generate_key_text())
-    before = snapshot(secrets_dir)
-    assert generate(secrets_dir, fresh=False) == []
-    assert snapshot(secrets_dir) == before
-    assert {name: values[1] for name, values in before.items()} == dict.fromkeys(before, OWNER_ONLY)
-    load_session_key({"DMS_MANAGER_SESSION_KEY_FILE": str(secrets_dir / SESSION_KEY_FILE)})
-    load_keyring({KEY_FILE_ENV: str(secrets_dir / BACKUP_KEY_FILE)})
-
-
-def test_a_key_only_another_owner_can_read_is_refused(secrets_dir: Path) -> None:
+def test_a_key_of_another_manager_group_is_refused(secrets_dir: Path) -> None:
     place_valid_keys(secrets_dir)
-    with pytest.raises(KeysInvalidError, match=rf"{SESSION_KEY_FILE}.*unreadable"):
+    with pytest.raises(KeysInvalidError, match=rf"{SESSION_KEY_FILE}.*group {GID}"):
         provision_keys(secrets_dir, fresh=False, uid=UID + 1, gid=GID + 1)
+
+
+def test_a_key_owned_by_the_manager_is_refused_and_left_alone(secrets_dir: Path) -> None:
+    place_valid_keys(secrets_dir)
+    recorded = snapshot(secrets_dir)
+    with pytest.raises(KeysInvalidError, match=rf"unsafe permissions.*owner {UID}; only {UID + 5} may own it"):
+        provision_keys(secrets_dir, fresh=False, uid=UID, gid=GID, owner=UID + 5)
+    assert snapshot(secrets_dir) == recorded
 
 
 def test_a_failed_handover_withdraws_the_published_key_and_a_rerun_completes(

@@ -47,7 +47,7 @@ def prepare(root: Path) -> None:
     secrets_dir = root / SECRETS_DIR
     if not secrets_dir.exists():
         secrets_dir.mkdir(mode=0o700, parents=True)
-        provision_keys(secrets_dir, fresh=True, uid=os.getuid(), gid=os.getgid())
+        provision_keys(secrets_dir, fresh=True, uid=os.getuid(), gid=os.getgid(), owner=os.getuid())
     (root / CONFIG_DIR).mkdir(mode=0o700, exist_ok=True)
     if os.environ.get(EXISTING_ENV) == "1":
         (root / CONFIG_DIR / "postfix-accounts.cf").write_text("", encoding="utf-8")
