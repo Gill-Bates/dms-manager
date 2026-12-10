@@ -1,7 +1,7 @@
 # Troubleshooting
 
-Find the symptom, then follow the link or the fix. Problems of the one-shot `dms-prepare` job, such as exit code 4, are described in
-[First start](first-start.md#directories-and-rights).
+Find the symptom, then follow the link or the fix. Problems of the root bootstrap (`image-init`) at the start of the container, such as exit code 4, are described in
+[First start](first-start.md#directories-and-rights); its messages are in `docker compose logs`.
 
 ## The manager does not start
 
@@ -9,14 +9,14 @@ The manager logs one line that names the cause and exits.
 
 | Log message | Cause | Fix |
 | --- | --- | --- |
-| `no session signing key: set DMS_MANAGER_SESSION_KEY or DMS_MANAGER_SESSION_KEY_FILE` | No session key in the environment and none in `manager/secrets`. | Run `docker compose up -d` so `dms-prepare` generates it on a new installation, or set a key, see [Environment variables](configuration/environment.md#keys). On an existing installation restore `session-key` from your recovery copy. |
+| `no session signing key: set DMS_MANAGER_SESSION_KEY or DMS_MANAGER_SESSION_KEY_FILE` | No session key in the environment and none in `manager/secrets`. | Run `docker compose up -d` so the root bootstrap generates it on a new installation, or set a key, see [Environment variables](configuration/environment.md#keys). On an existing installation restore `session-key` from your recovery copy. |
 | `set only one of DMS_MANAGER_SESSION_KEY and DMS_MANAGER_SESSION_KEY_FILE` | Both forms of a key are set. The same message exists for the backup key. | Remove one. |
 | `the session signing key must have at least 32 characters`, `... at least 10 distinct characters` | The key is too short or too uniform. | Use a longer, random key. |
 | `no backup key: set DMS_MANAGER_BACKUP_KEY or DMS_MANAGER_BACKUP_KEY_FILE` | No backup key in the environment and none in `manager/secrets`. The manager never runs without one. | On a new installation run `docker compose up -d`; on an existing one restore `backup-key` from your recovery copy, or set a key, see [Environment variables](configuration/environment.md#keys). |
 | `a key is base64 text of 32 bytes` | The backup key has the wrong format. | Generate a key with `python3 -c 'import base64,secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())'`. |
 | `DMS_MANAGER_TRUSTED_PROXIES requires IP addresses or CIDR networks` | The list contains a name, `*` or another invalid entry. | List addresses or networks only. |
 | `DMS_MANAGER_RATE_LIMIT_<GROUP> must be <requests>/<seconds> ...` | Invalid limit. | See [Rate limiting](security/rate-limiting.md#change-a-limit). |
-| `cannot write <path> as uid <n>: permission denied on <directory>` | The data directories are not writable for the manager user. | Run `docker compose up -d`: the `dms-prepare` job hands the directories to the manager user. |
+| `cannot write <path> as uid <n>: permission denied on <directory>` | The data directories are not writable for the manager user. | Run `docker compose up -d`: the root bootstrap hands the directories to the manager user. |
 | `<path> cannot use the WAL journal mode (SQLite kept '<mode>')` | The database lies on a file system that cannot provide SQLite's write-ahead log, for example one without shared memory. | Put the database directory on a local disk. |
 
 ## Sign-in and requests
@@ -67,7 +67,7 @@ removes it. Both are recorded in the audit log; see [Blocked change sets](featur
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Gaps in mail traffic, or the *Logs* page shows that `mail.log` is not readable | `dms-prepare` could not grant read access to `mailserver/logs`, for example on NFS or CIFS without ACL support (not tested; the grant is proven only for the filesystem and DMS 17.0.0 of the integration gate). Its log names the state. | [Dashboard metrics](features/dashboard-metrics.md#mail-log-access) |
+| Gaps in mail traffic, or the *Logs* page shows that `mail.log` is not readable | The root bootstrap could not grant read access to `mailserver/logs`, for example on NFS or CIFS without ACL support (not tested; the grant is proven only for the filesystem and DMS 17.0.0 of the integration gate). Its log line `mail log access for the manager` in `docker compose logs` names the state. | [Dashboard metrics](features/dashboard-metrics.md#mail-log-access) |
 | Spam statistics unavailable | The Rspamd controller password file is missing. | [Dashboard metrics](features/dashboard-metrics.md#rspamd-access) |
 | Quota usage unavailable | The reason names the step that failed: `master account not provisioned`, `master account credential unreadable`, `imap unreachable`, `imap tls handshake or certificate verification failed` or `master login rejected`. | [First start](first-start.md#quota-master-account) |
 
@@ -96,8 +96,8 @@ manager repeats that warning at most once per minute. When it ends, one `INFO` l
 ```text
 2026-12-04 16:20:20 UTC | DEBUG    | dms-manager | event stream subscribed subscribers=1
 2026-12-04 16:20:25 UTC | DEBUG    | dms-manager | event published type=dashboard.changed subscribers=1
-2026-12-04 16:21:05 UTC | WARNING  | dms-manager | version probe failed protocol=imap host=mailserver port=143 error=TimeoutError duration_ms=5003 repeated=3 first_seen_ago=12s
-2026-12-04 16:21:40 UTC | INFO     | dms-manager | version probe ok protocol=imap host=mailserver port=143 recovered after 5 failures in 47s
+2026-12-04 16:21:05 UTC | WARNING  | dms-manager | version probe failed protocol=imap host=127.0.0.1 port=143 error=TimeoutError duration_ms=5003 repeated=3 first_seen_ago=12s
+2026-12-04 16:21:40 UTC | INFO     | dms-manager | version probe ok protocol=imap host=127.0.0.1 port=143 recovered after 5 failures in 47s
 ```
 
 ## Stopping and restarting

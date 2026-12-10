@@ -22,7 +22,7 @@ The *Rules* tab shows *Allow lists, block lists and scores* and *Filter rules* w
 ## Logs
 The *Logs* page shows the DMS log events in the categories SMTP, IMAP, Spam and Security, newest first. It reads the
 log directory described in [Mail log access](dashboard-metrics.md#mail-log-access). The manager checks at runtime
-whether `mail.log` is readable. `dms-prepare` grants that read access automatically; while it is not readable, for
+whether `mail.log` is readable. The root bootstrap grants that read access automatically; while it is not readable, for
 example on a filesystem without ACL support, the page shows the reason instead of an empty list.
 
 - Each event is one row: the time (`HH:mm:ss` in the time zone of your browser), a badge with its type as text

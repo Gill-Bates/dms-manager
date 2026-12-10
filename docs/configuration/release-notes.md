@@ -27,8 +27,8 @@ If you upgrade from an earlier version:
 - A setting the manager does not support is now rejected when it is staged, not only at review or preflight. The API
   answers `422` with the error code `unsupported_setting` instead of accepting the change.
 - The setting `dkim.signing.engine` is rejected as `unsupported`, no longer as `not_translatable`.
-- `dms-prepare` accepts an existing session or backup key only with mode `0400`, `0600` or `0440`. A key with
-  another mode, such as `0644`, stops the job at the next `docker compose up` and names the `chmod` command. No key
+- The root bootstrap accepts an existing session or backup key only with mode `0400`, `0600` or `0440`. A key with
+  another mode, such as `0644`, stops the start at the next `docker compose up` and names the `chmod` command. No key
   is changed or rotated. See [First start](../first-start.md#start-the-stack).
 
 The full list of changes is in the [changelog](https://github.com/Gill-Bates/dms-manager/blob/main/CHANGELOG.md).

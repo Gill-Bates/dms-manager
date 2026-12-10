@@ -103,26 +103,25 @@ The manager mounts the log directory read-only (`mailserver/logs`) and checks at
 for the manager user. DMS 17 creates `mail.log` as `root:root`, `0644` when it is new and `0640` after a restart or a
 rotation, so the manager user cannot read it after that without a grant. With the grant in place the group bits show
 the ACL mask instead (`0664` was seen for the new file in the gate).
-No manual step is needed: on every `docker compose up`, the one-shot job `dms-prepare` grants the manager user read
+No manual step is needed: on every container start, the root bootstrap (`image-init`) grants the manager user read
 access to the log directory with POSIX ACLs. The directory gets a default entry, so a file DMS creates later inherits
-the read entry. The integration gate (`tools/integration-gate/run.sh <dms-version> --log-prepared`) ran the real
-`dms-prepare` job against DMS 17.0.0 and showed that a reader running as user `10001` kept read access to `mail.log`
+the read entry. The former two-container integration gate ran the real grant against DMS 17.0.0 and showed that a reader running as user `10001` kept read access to `mail.log`
 and received new lines after a DMS restart (mode `0664` to `0640`, ACL mask lowered to `r--`) and after a rotation.
 The named entry for `10001` survived both. Not demonstrated: filesystems other than the one the gate used, other DMS
-versions, and a read by the production manager container itself. Files already in the directory get the same read
+versions, a read by the production manager container itself, and the unified image. Files already in the directory get the same read
 entry, and no DMS file is changed in owner or mode. An ACL mask that already exists is raised to include the read
 entry, so other named entries in an existing ACL can gain effective rights.
 
-The job logs one state for the log directory (`docker compose logs dms-prepare`) and always finishes successfully, so
-the stack starts in every state:
+The bootstrap logs one state for the log directory (`mail log access for the manager` in `docker compose logs`) and does not fail on it, so
+the container starts in every state:
 
 | State | Meaning | What you see |
 | --- | --- | --- |
 | `acl` | Read access granted with ACLs. | Mail traffic and *Logs* show data. |
-| `setgid` | The filesystem has no ACL support. The directory was set to group `10001` with the setgid bit instead. | Only files created after the job ran are readable; a `mail.log` that already exists stays unreadable until DMS recreates it. |
+| `setgid` | The filesystem has no ACL support. The directory was set to group `10001` with the setgid bit instead. | Only files created after the bootstrap ran are readable; a `mail.log` that already exists stays unreadable until DMS recreates it. |
 | `unsupported` | The change was refused, for example by the filesystem or because the directory is a symbolic link. | The reason below. |
-| `foreign-owner` | The directory belongs to another user, and the job cannot change it. | The reason below. |
-| `not-mounted` | The log directory does not exist in the job. | The reason below. |
+| `foreign-owner` | The directory belongs to another user, and the bootstrap cannot change it. | The reason below. |
+| `not-mounted` | The log directory does not exist in the container. | The reason below. |
 
 In every state without readable `mail.log`, the Mail traffic tile and the *Logs* page show the reason instead of data,
 never an empty list, and the chart has a gap for that time. The reason names the ACL requirement: the host filesystem
@@ -132,9 +131,9 @@ directory, see [Security](../security/overview.md#accepted-risks).
 ### Rspamd access
 
 The spam rate reads the Rspamd controller of DMS. The controller publishes no port and is reachable on the internal
-management network only. The `dms-prepare` job generates a read credential on the first start and stores it as
+management network only. The root bootstrap generates a read credential on the first start and stores it as
 `/srv/manager-secrets/rspamd-controller-password` (host path `manager/secrets`, root-owned, readable for the manager
-group). DMS receives only salted password hashes, through a root-owned file in `mailserver/managed` that the job links as
+group). DMS receives only salted password hashes, through a root-owned file in `mailserver/managed` that the bootstrap links as
 `mailserver/config/rspamd/custom-commands.conf`. A second, discarded credential protects the privileged controller
 actions, so the manager credential can only read statistics. You create nothing by hand. An existing
 `rspamd/custom-commands.conf` of your own is never replaced; the statistics then stay unavailable until you set the

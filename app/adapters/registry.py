@@ -152,7 +152,7 @@ def build_real_adapter(
         if probe
         else None,
         sources=V17Sources(
-            _cached(rspamd_from_environment(environ, host or "mailserver")),
+            _cached(rspamd_from_environment(environ, host or "127.0.0.1")),
             logs_from_environment(environ),
             queue_from_environment(environ),
             profile,
