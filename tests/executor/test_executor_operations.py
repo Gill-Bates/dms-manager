@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from app.adapters.v17.start_probe import RunningObservation
+from app.provisioning.tls import generate_self_signed
 
 _MODULE_PATH = Path(__file__).resolve().parents[2] / "docker" / "image" / "executor.py"
 sys.path.insert(0, str(_MODULE_PATH.parent))
@@ -106,8 +107,16 @@ class Environment:
             pristine_dir=root / "pristine",
             config_root=self.live,
             pristine_owner=ME,
+            tls_dir=root / "tls",
+            tls_group=os.getgid(),
         )
-        for directory in (self.paths.run_dir, self.paths.active, self.paths.staging):
+        for directory in (
+            self.paths.run_dir,
+            self.paths.active,
+            self.paths.staging,
+            self.paths.tls_staging,
+            self.paths.tls_dir,
+        ):
             directory.mkdir(parents=True)
             directory.chmod(0o755)
         self.paths.staging.chmod(0o700)
@@ -560,7 +569,9 @@ def test_catalog_and_dispatch_cover_the_same_operations(env: Environment) -> Non
     answer = env.executor.handle(ME, {"operation": "checksum-baseline", "params": {}})
 
     check(answer["ok"] is False)
-    check_equal(set(executor_module.OPERATION_CATALOG), {"start-dms", "read-state", "apply-start-settings"})
+    check_equal(
+        set(executor_module.OPERATION_CATALOG), {"start-dms", "read-state", "apply-start-settings", "install-tls"}
+    )
     for entry in executor_module.OPERATION_CATALOG.values():
         check_equal(set(entry), {"programs", "opens_paths"})
 
@@ -797,3 +808,57 @@ def test_the_message_size_observation_reports_the_announced_value_with_its_time(
         datetime.fromisoformat(answer["result"]["started_at"])
         <= datetime.fromisoformat(answer["result"]["observed_at"])
     )
+
+
+# --- install-tls -------------------------------------------------------------------------------------------
+
+
+def _pair() -> tuple[bytes, bytes]:
+    return generate_self_signed("mail.example.org")
+
+
+def _stage_pair(env: Environment, chain: bytes, key: bytes) -> None:
+    (env.paths.tls_staging / "fullchain.pem").write_bytes(chain)
+    (env.paths.tls_staging / "privkey.pem").write_bytes(key)
+
+
+def _install(env: Environment) -> dict[str, Any]:
+    return env.executor.handle(ME, {"operation": "install-tls", "params": {}})
+
+
+def test_install_tls_installs_the_staged_pair_with_a_group_readable_key(env: Environment) -> None:
+    chain, key = _pair()
+    _stage_pair(env, chain, key)
+
+    answer = _install(env)
+
+    check(answer["ok"] is True)
+    check_equal((env.paths.tls_dir / "fullchain.pem").read_bytes(), chain)
+    check_equal((env.paths.tls_dir / "privkey.pem").stat().st_mode & 0o777, 0o440)
+    check_equal((env.paths.tls_dir / "fullchain.pem").stat().st_mode & 0o777, 0o644)
+    check_equal(sorted(entry.name for entry in env.paths.tls_dir.iterdir()), ["fullchain.pem", "privkey.pem"])
+
+
+def test_install_tls_refuses_a_key_of_another_certificate_and_installs_nothing(env: Environment) -> None:
+    chain, _key = _pair()
+    _stage_pair(env, chain, _pair()[1])
+
+    answer = _install(env)
+
+    check(answer["ok"] is False)
+    check_equal(list(env.paths.tls_dir.iterdir()), [])
+
+
+def test_install_tls_refuses_a_staged_symlink_and_a_group_writable_target(env: Environment, tmp_path: Path) -> None:
+    chain, key = _pair()
+    outside = tmp_path / "outside.pem"
+    outside.write_bytes(chain)
+    (env.paths.tls_staging / "fullchain.pem").symlink_to(outside)
+    (env.paths.tls_staging / "privkey.pem").write_bytes(key)
+    check(_install(env)["ok"] is False)
+
+    (env.paths.tls_staging / "fullchain.pem").unlink()
+    (env.paths.tls_staging / "fullchain.pem").write_bytes(chain)
+    env.paths.tls_dir.chmod(0o775)
+    check(_install(env)["ok"] is False)
+    check_equal(list(env.paths.tls_dir.iterdir()), [])

@@ -33,16 +33,21 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import pristine
+from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
 
 from app.adapters.v17.start_probe import RunningObservation, observe_message_size_limit
 from app.adapters.v17.start_set import ALLOWED_VARIABLES, render_start_set
 from app.adapters.version_declaration import SHIPPED_RELEASE
+from app.provisioning.tls import CERT_FILE, KEY_FILE
 
 log = logging.getLogger("dms-executor")
 
 MANAGER_UID = 10001
 MAX_REQUEST_BYTES = 16384
 MAX_STAGED_BYTES = 1024
+MAX_TLS_BYTES = 65536
 CONNECTION_TIMEOUT = 5.0
 # Programs of dms-services.conf that supervisord can show; the image's own programs are never listed.
 DMS_PROGRAMS = (
@@ -88,6 +93,13 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     "apply-start-settings": {
         "programs": ["supervisorctl status", "/opt/dms-image/wrappers/clamav-on", "/opt/dms-image/wrappers/clamav-off"],
         "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)", "the monitored paths (read)"],
+    },
+    "install-tls": {
+        "programs": [],
+        "opens_paths": [
+            "<data>/executor-staging/tls/fullchain.pem, privkey.pem (read)",
+            "<tls>/fullchain.pem, privkey.pem (replace)",
+        ],
     },
 }
 CLAMAV_VARIABLE = "ENABLE_CLAMAV"
@@ -166,6 +178,8 @@ class Paths:
     pristine_dir: Path = Path("/opt/dms-image/pristine")
     config_root: Path = Path("/")
     pristine_owner: int = 0
+    tls_dir: Path = Path("/srv/dms-tls")
+    tls_group: int = MANAGER_UID
 
     @property
     def socket(self) -> Path:
@@ -178,6 +192,10 @@ class Paths:
     @property
     def staging(self) -> Path:
         return self.data_dir / "executor-staging" / "start"
+
+    @property
+    def tls_staging(self) -> Path:
+        return self.data_dir / "executor-staging" / "tls"
 
     @property
     def active(self) -> Path:
@@ -378,6 +396,9 @@ class Executor:
             return self._read_state(params)
         if operation == "apply-start-settings":
             return self._apply_start_settings(params)
+        if operation == "install-tls":
+            _no_params(params)
+            return self._install_tls()
         message = f"unknown operation: {operation[:64]!r}"
         raise RefusedError(message)
 
@@ -531,6 +552,14 @@ class Executor:
             os.close(directory)
 
     def _read_staged_file(self, directory: int, name: str) -> str:
+        data = self._read_staged_bytes(directory, name, MAX_STAGED_BYTES)
+        try:
+            return data.decode("ascii")
+        except UnicodeDecodeError as error:
+            message = f"{name} is not ASCII text"
+            raise RefusedError(message) from error
+
+    def _read_staged_bytes(self, directory: int, name: str, limit: int) -> bytes:
         try:
             descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         except FileNotFoundError as error:
@@ -550,17 +579,44 @@ class Executor:
             if info.st_nlink != 1:
                 message = f"{name} has {info.st_nlink} links; a hard link is refused"
                 raise RefusedError(message)
-            if info.st_size > MAX_STAGED_BYTES:
-                message = f"{name} is larger than {MAX_STAGED_BYTES} bytes"
+            if info.st_size > limit:
+                message = f"{name} is larger than {limit} bytes"
                 raise RefusedError(message)
-            data = os.read(descriptor, MAX_STAGED_BYTES + 1)
+            return os.read(descriptor, limit + 1)
         finally:
             os.close(descriptor)
+
+    # --- install-tls -----------------------------------------------------------------------------------------
+
+    def _install_tls(self) -> dict[str, Any]:
+        """Validate the staged pair and replace the root-owned TLS files; no staged path is followed as a link."""
         try:
-            return data.decode("ascii")
-        except UnicodeDecodeError as error:
-            message = f"{name} is not ASCII text"
+            staging = os.open(self.paths.tls_staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            message = f"the TLS staging directory cannot be opened ({error.strerror})"
             raise RefusedError(message) from error
+        try:
+            chain_bytes = self._read_staged_bytes(staging, CERT_FILE, MAX_TLS_BYTES)
+            key_bytes = self._read_staged_bytes(staging, KEY_FILE, MAX_TLS_BYTES)
+        finally:
+            os.close(staging)
+        chain_pem, key_pem = _validated_pair(chain_bytes, key_bytes)
+        try:
+            target = os.open(self.paths.tls_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            message = f"the TLS directory cannot be opened ({error.strerror})"
+            raise RefusedError(message) from error
+        try:
+            info = os.fstat(target)
+            if info.st_uid != self.active_owner or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                message = f"{self.paths.tls_dir} is not a root-owned directory without group or other write access"
+                raise RefusedError(message)
+            # The key goes first, so a reader never sees a new chain with an old key.
+            _write_at(target, KEY_FILE, key_pem, self.rename_entry, (0o440, self.paths.tls_group))
+            _write_at(target, CERT_FILE, chain_pem, self.rename_entry)
+        finally:
+            os.close(target)
+        return {"installed": [KEY_FILE, CERT_FILE]}
 
     def _replace_active(self, staged: Mapping[str, str]) -> list[tuple[str, bytes | None]]:
         """Rename root-owned temporary files into place; on a failure every file already replaced goes back."""
@@ -778,13 +834,41 @@ def _read_at(directory: int, name: str) -> bytes | None:
         os.close(descriptor)
 
 
-def _write_at(directory: int, name: str, data: bytes, rename: Callable[[int, str, str], None]) -> None:
-    """Temporary file in the active directory (root, 0644), fsync, rename; none is left behind on a failure."""
+def _validated_pair(chain_bytes: bytes, key_bytes: bytes) -> tuple[bytes, bytes]:
+    """Normalized PEM of a readable chain and an unencrypted key that belongs to its first certificate."""
+    try:
+        chain = x509.load_pem_x509_certificates(chain_bytes)
+        key = serialization.load_pem_private_key(key_bytes, None)
+    except (ValueError, TypeError, UnsupportedAlgorithm) as error:
+        message = "the staged certificate chain or private key cannot be read"
+        raise RefusedError(message) from error
+    public = serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    if chain[0].public_key().public_bytes(*public) != key.public_key().public_bytes(*public):
+        message = "the staged private key does not belong to the staged certificate"
+        raise RefusedError(message)
+    chain_pem = b"".join(item.public_bytes(serialization.Encoding.PEM) for item in chain)
+    key_pem = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    return chain_pem, key_pem
+
+
+def _write_at(
+    directory: int,
+    name: str,
+    data: bytes,
+    rename: Callable[[int, str, str], None],
+    access: tuple[int, int | None] = (0o644, None),
+) -> None:
+    """Temporary file in the directory (root-owned, mode 0644 unless given), fsync, rename; none is left on failure."""
+    mode, group = access
     temporary = f".{name}.{os.getpid()}.tmp"
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=directory)
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=directory)
     try:
         with os.fdopen(descriptor, "wb") as stream:
-            os.fchmod(stream.fileno(), 0o644)
+            os.fchmod(stream.fileno(), mode)
+            if group is not None:
+                os.fchown(stream.fileno(), -1, group)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())

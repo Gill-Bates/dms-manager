@@ -151,7 +151,6 @@ class OnboardingOptions:
     key_ring: Callable[[], KeyRing] | None = None
     matrix: Callable[[], CapabilityMatrix] = load_matrix
     tls_trust_cafile: Path | None = None
-    tls_dir: Path | None = None
     declaration: Callable[[], Declaration] = _shipped_declaration
 
 
@@ -263,7 +262,6 @@ class OnboardingService:
         self._key_ring: Callable[[], KeyRing] | None = None
         self._matrix: Callable[[], CapabilityMatrix] = load_matrix
         self._trust_cafile: Path | None = None
-        self._tls_dir: Path | None = None
         self._declaration: Callable[[], Declaration] = _shipped_declaration
         self._db = database
         self._auth = auth
@@ -281,7 +279,6 @@ class OnboardingService:
         self._key_ring = options.key_ring
         self._matrix = options.matrix
         self._trust_cafile = options.tls_trust_cafile
-        self._tls_dir = options.tls_dir
         self._declaration = options.declaration
         return self
 
@@ -455,7 +452,7 @@ class OnboardingService:
     def _take_over_certificate(self, data: TlsInput) -> StartWriteError | None:
         """Write the validated pair into the TLS directory now; the database never holds the key."""
         try:
-            install_certificate(self._tls_dir, data.certificate_pem, data.private_key_pem.get_secret_value())
+            install_certificate(data.certificate_pem, data.private_key_pem.get_secret_value())
         except StartWriteError as error:
             return error
         return None

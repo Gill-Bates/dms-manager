@@ -76,7 +76,7 @@ def late() -> None:
     CLOCK[0] = START + timedelta(hours=1)
 
 
-PRIVATE_MODE = 0o600
+PRIVATE_MODE = 0o440
 
 
 @dataclass
@@ -99,7 +99,7 @@ class Rig:
 def rig(tmp_path: Path, executor_world: ExecutorWorld) -> Rig:
     world = build_world()
     onboarding = OnboardingService(world.database, world.auth, world.audit, lambda: "fresh", world.clock).with_options(
-        OnboardingOptions(tls_dir=tmp_path / "tls")
+        OnboardingOptions()
     )
     facts: dict[str, RunningFacts | None] = {"now": None}
     CLOCK[0] = START
@@ -120,7 +120,7 @@ def rig(tmp_path: Path, executor_world: ExecutorWorld) -> Rig:
             staging=build_staging(world.database),
             probe=lambda: facts["now"],
             clock=world.clock,
-            tls_dir=tmp_path / "tls",
+            tls_dir=executor_world.paths.tls_dir,
             verification_time=lambda: CLOCK[0],
             on_verified=starting_point,
         ),
@@ -189,13 +189,13 @@ def test_an_existing_certificate_is_activated_and_the_start_set_points_at_it(rig
     assert written["SSL_TYPE"] == "manual"
     assert written["SSL_CERT_PATH"] == "/etc/dms-certs/fullchain.pem"
     assert written["SSL_KEY_PATH"] == "/etc/dms-certs/privkey.pem"
-    assert (rig.directory / "tls" / "privkey.pem").stat().st_mode & 0o777 == PRIVATE_MODE
+    assert (rig.executor.paths.tls_dir / "privkey.pem").stat().st_mode & 0o777 == PRIVATE_MODE
     assert data.private_key_pem.get_secret_value().splitlines()[1] not in "".join(written.values())
 
 
 def test_activation_refuses_when_the_taken_over_certificate_vanished(rig: Rig) -> None:
     confirm(rig, supplied_certificate())
-    (rig.directory / "tls" / "privkey.pem").unlink()
+    (rig.executor.paths.tls_dir / "privkey.pem").unlink()
     with pytest.raises(ActivationError) as caught:
         rig.activation.generate(rig.admin)
     assert caught.value.code is ActivationErrorCode.ARTIFACT_UNWRITABLE
@@ -483,7 +483,7 @@ def deep_service(rig: Rig, holder: dict[str, object], **options: object) -> Acti
         rig.world.auth,
         rig.world.audit,
         rig.onboarding,
-        ActivationOptions(rig.directory, clock=rig.world.clock, tls_dir=rig.directory / "tls", **settings),  # type: ignore[arg-type]
+        ActivationOptions(rig.directory, clock=rig.world.clock, tls_dir=rig.executor.paths.tls_dir, **settings),  # type: ignore[arg-type]
     )
 
 
@@ -631,9 +631,7 @@ def test_before_the_wizard_the_progress_says_nothing_is_configured(rig: Rig) -> 
 def test_trusted_tls_does_not_make_unmeasured_deployment_production_ready(rig: Rig) -> None:
     authority = issue("Test Root CA", ca=True, valid=(timedelta(days=-2), timedelta(days=3650)))
     leaf = issue(HOSTNAME, authority, san=HOSTNAME, valid=(timedelta(days=-2), timedelta(days=90)))
-    rig.onboarding.with_options(
-        OnboardingOptions(tls_dir=rig.directory / "tls", tls_trust_cafile=ca_file(rig.directory, authority))
-    )
+    rig.onboarding.with_options(OnboardingOptions(tls_trust_cafile=ca_file(rig.directory, authority)))
     trusted_tls = existing(leaf, authority)
     at_summary(rig, trusted_tls)
     assert rig.onboarding.progress(rig.admin).tls.production_ready is True
@@ -840,7 +838,7 @@ def restarted(rig: Rig, probe: LoginProbe) -> ActivationService:
     """A manager restart: new service objects on the same data, so no plaintext password is left in memory."""
     onboarding = OnboardingService(
         rig.world.database, rig.world.auth, rig.world.audit, lambda: "fresh", rig.world.clock
-    ).with_options(OnboardingOptions(tls_dir=rig.directory / "tls"))
+    ).with_options(OnboardingOptions())
     return ActivationService(
         rig.world.database,
         rig.world.auth,
@@ -849,7 +847,7 @@ def restarted(rig: Rig, probe: LoginProbe) -> ActivationService:
         ActivationOptions(
             rig.directory,
             clock=rig.world.clock,
-            tls_dir=rig.directory / "tls",
+            tls_dir=rig.executor.paths.tls_dir,
             deployment_probe=probe,
             declared_version="17.0.0",
             declared_digest=DIGEST,

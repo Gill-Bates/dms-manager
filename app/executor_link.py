@@ -64,6 +64,10 @@ class ExecutorLink:
         return self.data_dir / "executor-staging" / "start"  # must equal the executor's staging path
 
     @property
+    def tls_staging_dir(self) -> Path:
+        return self.data_dir / "executor-staging" / "tls"  # must equal the executor's TLS staging path
+
+    @property
     def setup_marker(self) -> Path:
         return self.data_dir / "setup-complete"  # must equal the executor's marker path
 

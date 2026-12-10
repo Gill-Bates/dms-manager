@@ -66,11 +66,25 @@ class ExecutorWorld:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.supervisor = RecordingSupervisor()
-        self.paths = executor_module.Paths(run_dir=root / "run", managed_dir=root / "managed", data_dir=root / "data")
-        for directory in (self.paths.run_dir, self.paths.active, self.paths.staging, root / "tls", root / "secrets"):
+        self.paths = executor_module.Paths(
+            run_dir=root / "run",
+            managed_dir=root / "managed",
+            data_dir=root / "data",
+            tls_dir=root / "tls",
+            tls_group=os.getgid(),
+        )
+        for directory in (
+            self.paths.run_dir,
+            self.paths.active,
+            self.paths.staging,
+            self.paths.tls_staging,
+            root / "tls",
+            root / "secrets",
+        ):
             directory.mkdir(parents=True)
             directory.chmod(0o755)
         self.paths.staging.chmod(0o700)
+        self.paths.tls_staging.chmod(0o700)
         (root / "config").mkdir()
         store_secret(root / "secrets", build_master(), uid=os.getuid(), gid=os.getgid())
         self.executor = executor_module.Executor(

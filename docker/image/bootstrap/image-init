@@ -43,9 +43,10 @@ function prepare_directories() {
     ensure_directory "${DATA_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${BACKUP_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${MANAGED_DIR}" root "${MANAGER_ID}" 1775 || return 1
-    ensure_directory "${TLS_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0755 || return 1
+    ensure_directory "${TLS_DIR}" root root 0755 || return 1
     ensure_directory "${MANAGED_DIR}/start" root root 0755 || return 1
     ensure_directory "${DATA_DIR}/executor-staging" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
+    ensure_directory "${DATA_DIR}/executor-staging/tls" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${STAGING_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${RUN_DIR}" root "${MANAGER_ID}" 0750 || return 1
     # A restarted container is a new start: the failure state of the last run must not be shown again.

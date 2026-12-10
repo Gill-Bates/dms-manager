@@ -191,15 +191,14 @@ class DmsStartWriter:
                 pass
             message = (
                 f"{directory} holds a certificate that does not fit {hostname}; "
-                f"remove {CERT_FILE} and {KEY_FILE} there, then retry"
+                f"remove {CERT_FILE} and {KEY_FILE} there as root, then retry"
             )
             raise StartWriteError(message)
         if cert is not None or key is not None:
             message = f"{directory} holds only one of {CERT_FILE} and {KEY_FILE}; remove it, then retry"
             raise StartWriteError(message)
         cert_pem, key_pem = generate_self_signed(hostname)
-        _write_file(directory, KEY_FILE, key_pem, _PRIVATE_FILE)
-        _write_file(directory, CERT_FILE, cert_pem, _PUBLIC_FILE)
+        _install_pair(self._link, cert_pem, key_pem)
 
     def _require_certificate(self, hostname: str) -> None:
         """The wizard took over a supplied pair earlier; it must still be there, valid and fit the host name."""
@@ -273,9 +272,19 @@ def _prepared_password(path: Path) -> str:
     return password
 
 
-def install_certificate(tls_dir: Path | None, certificate_pem: str, private_key_pem: str) -> None:
-    """Take over a supplied chain and key: normalized PEM, key (mode 0600) before chain, atomic, no symlinks."""
-    tls_dir = _require_tls_dir(tls_dir)
+def _install_pair(link: ExecutorLink, certificate_pem: bytes, private_key_pem: bytes) -> None:
+    """Stage the pair in the manager's staging directory; the executor validates it and installs it for root."""
+    _write_file(link.tls_staging_dir, KEY_FILE, private_key_pem, _PRIVATE_FILE)
+    _write_file(link.tls_staging_dir, CERT_FILE, certificate_pem, _PUBLIC_FILE)
+    try:
+        link.call("install-tls")
+    except ExecutorError as error:
+        message = f"the certificate was not installed: {error}"
+        raise StartWriteError(message) from error
+
+
+def install_certificate(certificate_pem: str, private_key_pem: str, link: ExecutorLink | None = None) -> None:
+    """Take over a supplied chain and key: normalized PEM, staged for the executor, which installs it."""
     try:
         chain = x509.load_pem_x509_certificates(certificate_pem.encode())
         key = serialization.load_pem_private_key(private_key_pem.encode(), None)
@@ -286,8 +295,7 @@ def install_certificate(tls_dir: Path | None, certificate_pem: str, private_key_
     key_pem = key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     )
-    _write_file(tls_dir, KEY_FILE, key_pem, _PRIVATE_FILE)
-    _write_file(tls_dir, CERT_FILE, chain_pem, _PUBLIC_FILE)
+    _install_pair(link if link is not None else ExecutorLink.from_environment(), chain_pem, key_pem)
 
 
 def _require_tls_dir(directory: Path | None) -> Path:

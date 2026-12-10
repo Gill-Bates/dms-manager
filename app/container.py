@@ -483,7 +483,6 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         ).with_options(
             OnboardingOptions(
                 key_ring=lambda: keyring,
-                tls_dir=_optional_path(environ, TLS_DIR_ENV),
                 declaration=lambda: declaration_from_environment(environ),
             )
         )

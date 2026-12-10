@@ -31,12 +31,13 @@ from app.services.onboarding import (
 )
 from app.services.onboarding_tls import TlsAssessment, TlsInput, TlsMode
 from tests.auth.support import World, build_world
+from tests.executor_world import ExecutorWorld
 from tests.services.test_onboarding import HOSTNAME, identity, second_admin
 from tests.services.test_onboarding_tls import existing, issue
 
 SELF_SIGNED = TlsInput(mode=TlsMode.SELF_SIGNED)
 VALID_START = timedelta(days=-4)
-PRIVATE_MODE, PUBLIC_MODE, CHAIN_LENGTH = 0o600, 0o644, 2
+PRIVATE_MODE, PUBLIC_MODE, CHAIN_LENGTH = 0o440, 0o644, 2
 FILE_BITS = 0o777
 
 
@@ -50,13 +51,13 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path: Path) -> Rig:
+def rig(executor_world: ExecutorWorld) -> Rig:
     world = build_world()
     ring = KeyRing(EncryptionKey.from_text(generate_key_text()), (EncryptionKey.from_text(generate_key_text()),))
     service = OnboardingService(world.database, world.auth, world.audit, lambda: "fresh", world.clock).with_options(
-        OnboardingOptions(key_ring=lambda: ring, tls_dir=tmp_path / "tls")
+        OnboardingOptions(key_ring=lambda: ring)
     )
-    return Rig(world, service, ring, world.admin, tmp_path / "tls")
+    return Rig(world, service, ring, world.admin, executor_world.paths.tls_dir)
 
 
 def to_tls(rig: Rig) -> None:
@@ -132,12 +133,12 @@ def test_the_external_mode_is_recorded_without_material(rig: Rig) -> None:
     assert progress.tls is not None
     assert (progress.tls.mode, progress.tls.trust) == ("external", "unverified")
     assert "Externally managed" in progress.tls.warnings[0]
-    assert not rig.tls.exists()
+    assert not list(rig.tls.iterdir())
 
 
 def test_the_self_signed_choice_writes_nothing_in_the_tls_step(rig: Rig) -> None:
     to_profile(rig)
-    assert not rig.tls.exists()
+    assert not list(rig.tls.iterdir())
 
 
 def supplied(*, san: str = HOSTNAME) -> tuple[TlsInput, object]:
@@ -186,12 +187,13 @@ def test_a_refused_certificate_installs_nothing(rig: Rig, fault: str) -> None:
     with pytest.raises(OnboardingError) as caught:
         rig.service.submit_tls(rig.admin, data)
     assert caught.value.code is OnboardingErrorCode.INVALID_INPUT
-    assert not rig.tls.exists()
+    assert not list(rig.tls.iterdir())
 
 
 def test_a_blocked_tls_directory_refuses_the_step_and_keeps_it_open(rig: Rig) -> None:
     to_tls(rig)
-    rig.tls.parent.joinpath("tls").symlink_to(rig.tls.parent)
+    rig.tls.rmdir()
+    rig.tls.symlink_to(rig.tls.parent)
     data, _ = supplied()
     with pytest.raises(OnboardingError) as caught:
         rig.service.submit_tls(rig.admin, data)
@@ -219,7 +221,7 @@ def test_a_session_taken_over_during_the_tls_step_installs_no_certificate(
     with pytest.raises(OnboardingError) as caught:
         rig.service.submit_tls(rig.admin, data)
     assert caught.value.code is OnboardingErrorCode.NOT_OWNER
-    assert not rig.tls.exists()
+    assert not list(rig.tls.iterdir())
 
 
 def test_choosing_tls_again_resets_the_later_steps(rig: Rig) -> None:
