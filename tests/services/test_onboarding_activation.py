@@ -214,15 +214,14 @@ def test_generating_before_the_confirmation_is_refused_and_writes_nothing(rig: R
     with pytest.raises(ActivationError) as caught:
         rig.activation.generate(rig.admin)
     assert caught.value.code is ActivationErrorCode.NOT_CONFIRMED
-    assert not values_dir(rig).exists()
+    assert not any(values_dir(rig).iterdir())
 
 
 def test_an_unsafe_target_fails_without_touching_it_and_says_so(rig: Rig, tmp_path: Path) -> None:
     confirm(rig)
     outside = tmp_path / "elsewhere"
     outside.write_text("keep")
-    values_dir(rig).mkdir()
-    (values_dir(rig) / "OVERRIDE_HOSTNAME").symlink_to(outside)
+    (rig.directory / "postfix-accounts.cf").symlink_to(outside)
     with pytest.raises(ActivationError) as caught:
         rig.activation.generate(rig.admin)
     assert caught.value.code is ActivationErrorCode.ARTIFACT_UNWRITABLE
@@ -240,7 +239,7 @@ def test_a_user_without_the_rights_cannot_activate(rig: Rig, role: str) -> None:
     rig.world.add_user("limited", role)
     with pytest.raises(PermissionDeniedError):
         rig.activation.generate(rig.world.login("limited"))
-    assert not values_dir(rig).exists()
+    assert not any(values_dir(rig).iterdir())
     assert "denied: permission" in audit_results(rig, "onboarding.activation.generate")
 
 
@@ -422,7 +421,7 @@ def test_with_an_existing_snapshot_initial_provisioning_is_not_allowed(rig: Rig)
     with pytest.raises(ActivationError) as caught:
         rig.activation.generate(rig.admin)
     assert caught.value.code is ActivationErrorCode.USE_CHANGE_SET
-    assert not values_dir(rig).exists()
+    assert not any(values_dir(rig).iterdir())
 
 
 def test_a_start_parameter_change_is_staged_as_a_change_set_and_applies_nothing(rig: Rig) -> None:
@@ -430,7 +429,7 @@ def test_a_start_parameter_change_is_staged_as_a_change_set_and_applies_nothing(
     view = rig.activation.stage_start_change(rig.admin, {"services.clamav.enabled": True})
     assert [item.logical_key for item in view.items] == ["services.clamav.enabled"]
     assert view.status == STATUS_STAGED
-    assert not values_dir(rig).exists()
+    assert not any(values_dir(rig).iterdir())
     assert audit_results(rig, "onboarding.activation.stage") == ["success"]
 
 
@@ -702,8 +701,8 @@ def test_a_retry_after_a_failure_measures_again_with_a_fresh_window(rig: Rig) ->
 
 def test_an_unwritable_target_fails_the_first_stage_and_a_retry_writes_after_the_fix(rig: Rig) -> None:
     at_summary(rig)
-    blocker = rig.directory / "start"
-    blocker.write_text("not a directory")
+    blocker = rig.directory / "postfix-accounts.cf"
+    blocker.symlink_to(rig.directory / "elsewhere")
     with pytest.raises(ActivationError) as caught:
         rig.activation.activate(rig.admin)
     assert caught.value.code is ActivationErrorCode.ARTIFACT_UNWRITABLE

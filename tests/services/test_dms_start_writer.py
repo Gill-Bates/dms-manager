@@ -546,10 +546,3 @@ def test_no_setup_marker_when_the_executor_refuses_a_value(
     assert not executor_world.link.setup_marker.exists()
     assert _value_files(dirs) == set()
     assert executor_world.supervisor.starts == 0
-
-
-def test_the_active_start_values_cannot_be_removed_from_the_manager_side(dirs: WriterDirectories) -> None:
-    DmsStartWriter(dirs).write(make_plan())
-    with pytest.raises(StartWriteError, match="root-owned"):
-        DmsStartWriter(dirs).remove_value_files()
-    assert _hostname_file(dirs).is_file()

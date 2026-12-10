@@ -1,54 +1,78 @@
 # syntax=docker/dockerfile:1
-
+# Unified image (ADR-005): the pinned DMS image plus the manager, the bootstrap, the Privileged_Executor and the wrappers.
+# The digest must equal app/adapters/dms_release.json; tests/tools/test_workflow_contracts.py enforces it.
+ARG DMS_IMAGE=ghcr.io/docker-mailserver/docker-mailserver@sha256:95c253916e477c3dcd5caadf182978489f40cfdb29d694ca2bc6a0b51915bbe2
 ARG PYTHON_IMAGE=python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
-FROM ${PYTHON_IMAGE} AS builder
-ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
-    UV_LINK_MODE=copy \
+FROM ${PYTHON_IMAGE} AS manager-build
+ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/dms-manager/venv \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 # git is needed only here for the Git-based dependencies in uv.lock.
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install --yes --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir uv==0.13.10
+# The interpreter lives under /opt/dms-manager, apart from the system Python of the DMS image.
+RUN mkdir -p /opt/dms-manager/python/bin /opt/dms-manager/python/lib \
+    && cp -a /usr/local/bin/python3.14 /opt/dms-manager/python/bin/ \
+    && cp -a /usr/local/lib/python3.14 /usr/local/lib/libpython3.14.so* /opt/dms-manager/python/lib/ \
+    && rm -rf /opt/dms-manager/python/lib/python3.14/site-packages/* \
+        /opt/dms-manager/python/lib/python3.14/test /opt/dms-manager/python/lib/python3.14/idlelib \
+        /opt/dms-manager/python/lib/python3.14/tkinter /opt/dms-manager/python/lib/python3.14/turtledemo
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
-# The token of the private library repository is a BuildKit secret and never lands in a layer.
-RUN --mount=type=secret,id=release_token,required=true \
-    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+# uv.lock pins gillbates-* libraries from a private repository. Without the release_token secret this build fails
+# with a clear message; it never falls back to another source. The token is a BuildKit secret and never lands in a layer.
+RUN --mount=type=secret,id=release_token,required=false \
+    if [ ! -s /run/secrets/release_token ]; then \
+        echo "ERROR: build secret 'release_token' is missing or empty; it must grant read access to github.com/Gill-Bates/python-libraries (docker build --secret id=release_token,env=RELEASE_TOKEN)." >&2; \
+        exit 1; \
+    fi \
+    && GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
     GIT_CONFIG_KEY_0=credential.https://github.com/Gill-Bates/python-libraries.git.helper \
     GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/release_token)"; }; f' \
     GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true \
-    uv sync --locked --no-dev --no-install-project
+    uv sync --locked --no-dev --no-install-project --python /opt/dms-manager/python/bin/python3.14
+COPY --chmod=u=rwX,go=rX app /opt/dms-manager/app
+COPY --chmod=u=rwX,go=rX pyproject.toml /opt/dms-manager/pyproject.toml
+COPY --chmod=u=rwX,go=rX .agents/contracts /opt/dms-manager/.agents/contracts
 
-FROM ${PYTHON_IMAGE} AS runtime
-ENV PATH=/opt/venv/bin:$PATH \
-    PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
+FROM ${DMS_IMAGE}
+ARG GIT_SHA="unknown"
+ENV GIT_SHA=${GIT_SHA} \
     DMS_MANAGER_HOST=0.0.0.0 \
     DMS_MANAGER_DATABASE=/var/lib/dms-manager/manager.sqlite \
     DMS_MANAGER_BACKUP_DIR=/var/backups/dms-manager \
     DMS_MANAGER_SECRETS_DIR=/srv/manager-secrets \
-    DMS_MANAGER_DMS_MANAGED_DIR=/srv/dms-managed
-# pip is removed: the runtime never installs packages, and pip vendors urllib3, msgpack and setuptools.
-RUN apt-get update && apt-get upgrade -y \
-    && rm -rf /var/lib/apt/lists/* \
-    && pip uninstall --yes --root-user-action=ignore pip \
-    && groupadd --system --gid 10001 dmsmanager \
-    && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin dmsmanager \
-    && install -d -o 10001 -g 10001 -m 0700 /var/lib/dms-manager /var/backups/dms-manager
-COPY --from=builder /opt/venv /opt/venv
-WORKDIR /srv
-# A checkout with owner-only file modes must still be readable for the runtime user.
-COPY --chmod=u=rwX,go=rX app ./app
-COPY --chmod=u=rwX,go=rX pyproject.toml ./
-COPY --chmod=u=rwX,go=rX .agents/contracts ./.agents/contracts
-ARG GIT_SHA="unknown"
-ENV GIT_SHA=${GIT_SHA}
-USER 10001:10001
+    DMS_MANAGER_DMS_MANAGED_DIR=/srv/dms-managed \
+    DMS_MANAGER_EXECUTOR_RUN_DIR=/run/dms-spike \
+    DMS_MANAGER_EXECUTOR_DATA_DIR=/var/lib/dms-manager
+COPY --from=manager-build /opt/dms-manager /opt/dms-manager
+COPY --chmod=0644 docker/image/supervisor/spike.conf /etc/supervisor/conf.d/spike.conf
+COPY --chmod=0755 docker/image/bootstrap/spike-init /opt/dms-spike/bootstrap/spike-init
+# The executor source stays in the spike area until task 49.11 moves it; the tests load it from there.
+COPY --chmod=0755 tools/spike/single-image/executor/executor.py /opt/dms-spike/executor/executor.py
+COPY --chmod=0755 docker/image/wrappers/manager-launch /opt/dms-spike/wrappers/manager-launch
+# ClamAV wrappers: root-owned, no arguments; clamav-common.sh is sourced and never run.
+COPY --chmod=0755 docker/image/wrappers/clamav-common.sh docker/image/wrappers/clamav-on docker/image/wrappers/clamav-off /opt/dms-spike/wrappers/
+# Abort path: replaced only when the file still is the v17.0.0 original, so a DMS bump cannot silently lose the patch.
+RUN echo "a8334f56531ad55b34692c371577d36d0a0910b475bc438241b6aef73222df5e  /usr/local/bin/helpers/error.sh" | sha256sum -c -
+COPY --chmod=0644 docker/image/patches/error.sh /usr/local/bin/helpers/error.sh
+# The manager user has the postdrop group for the showq socket; the manager itself starts through setpriv without capabilities.
+RUN groupadd --system --gid 10001 dmsmanager \
+    && useradd --system --uid 10001 --gid 10001 --groups postdrop --no-create-home --shell /usr/sbin/nologin dmsmanager \
+    && echo /opt/dms-manager/python/lib >/etc/ld.so.conf.d/dms-spike-python.conf && ldconfig \
+    && mkdir -p /usr/local/lib/dms-spike/pristine && cp -a /etc/logrotate.d/clamav-* /usr/local/lib/dms-spike/pristine/ \
+    && install -d -o 10001 -g 10001 -m 0700 /var/lib/dms-manager /var/backups/dms-manager \
+    && sed -i '/^\[program:mailserver\]/,/^\[program:cron\]/ s/^autostart=true$/autostart=false/' \
+        /etc/supervisor/conf.d/dms-services.conf \
+    && awk '/^\[program:mailserver\]/{f=1;next} /^\[/{f=0} f&&/^autostart=false$/{ok=1} END{exit !ok}' \
+        /etc/supervisor/conf.d/dms-services.conf \
+    && cd /opt/dms-manager && /opt/dms-manager/venv/bin/python -c "import app, fastapi, sqlite3, ssl, uvicorn"
+# ENTRYPOINT, CMD and USER of the DMS image stay unchanged: root as PID 1 is required for DMS, Supervisord and the executor.
 EXPOSE 8000
-STOPSIGNAL SIGTERM
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
-CMD ["python", "-m", "app"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/opt/dms-manager/venv/bin/python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]

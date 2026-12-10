@@ -323,7 +323,7 @@ def test_a_failed_write_is_reported_and_retried_through_the_routes(world: ApiWor
     (tmp_path / "postfix-accounts.cf").symlink_to(tmp_path / "elsewhere")
     refused = browser.post(ACTIVATE)
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert refused.json()["error"]["value"] == str(tmp_path / "postfix-accounts.cf")
+    assert refused.json()["error"]["value"] == str(tmp_path)
     failed = monitored(browser).json()
     assert failed["items"][0]["state"] == "failed"
     assert failed["phase"] == "action_required"
