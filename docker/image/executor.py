@@ -32,6 +32,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
+import pristine
+
 from app.adapters.v17.start_probe import RunningObservation, observe_message_size_limit
 from app.adapters.v17.start_set import ALLOWED_VARIABLES, render_start_set
 from app.adapters.version_declaration import SHIPPED_RELEASE
@@ -161,6 +163,9 @@ class Paths:
     run_dir: Path = Path("/run/dms-executor")
     managed_dir: Path = Path("/srv/dms-managed")
     data_dir: Path = Path("/var/lib/dms-manager")
+    pristine_dir: Path = Path("/opt/dms-image/pristine")
+    config_root: Path = Path("/")
+    pristine_owner: int = 0
 
     @property
     def socket(self) -> Path:
@@ -387,11 +392,23 @@ class Executor:
         if states.get("mailserver") in _BUSY_STATES:
             message = f"mailserver is already {states['mailserver']}"
             raise RefusedError(message)
+        if _lstat(self.paths.failure_state) is not None:
+            self._restore_pristine()
         # A failure state of an earlier abort must not be shown for the new start.
         with contextlib.suppress(FileNotFoundError):
             self.paths.failure_state.unlink()
         self.supervisor.start_mailserver()
         return {"programs": parse_status(self.supervisor.status())}
+
+    def _restore_pristine(self) -> None:
+        """DMS `_setup()` is not idempotent: after an abort its trees go back to the image state (ADR-005 3.6)."""
+        try:
+            handled = pristine.restore(self.paths.pristine_dir, self.paths.config_root, self.paths.pristine_owner)
+        except (pristine.PristineError, OSError) as error:
+            log.exception("pristine restore failed")
+            message = "the configuration of the failed start could not be reset to the image state"
+            raise RefusedError(message) from error
+        log.info("restored the pristine trees %s", ", ".join(handled))
 
     # --- read-state ------------------------------------------------------------------------------------------
 

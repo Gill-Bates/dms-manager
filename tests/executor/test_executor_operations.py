@@ -26,6 +26,7 @@ import pytest
 from app.adapters.v17.start_probe import RunningObservation
 
 _MODULE_PATH = Path(__file__).resolve().parents[2] / "docker" / "image" / "executor.py"
+sys.path.insert(0, str(_MODULE_PATH.parent))
 _SPEC = importlib.util.spec_from_file_location("image_executor", _MODULE_PATH)
 if _SPEC is None or _SPEC.loader is None:
     raise ImportError(_MODULE_PATH)
@@ -33,6 +34,7 @@ executor_module = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = executor_module
 _SPEC.loader.exec_module(executor_module)
 
+pristine_module = sys.modules["pristine"]
 ME = os.getuid()
 FAILING_RENAME = 3
 RUNNING = "mailserver                       RUNNING   pid 42, uptime 0:00:05\n"
@@ -90,7 +92,21 @@ class Environment:
         (self.fs / "etc").mkdir(parents=True)
         (self.fs / "etc" / "group").write_text("clamav:x:110:\nrspamd:x:111:\n")
         self.wrappers = FakeWrappers()
-        self.paths = executor_module.Paths(run_dir=root / "run", managed_dir=root / "managed", data_dir=root / "data")
+        self.live = root / "live"
+        (self.live / "etc" / "postfix").mkdir(parents=True)
+        (self.live / "etc" / "postfix" / "main.cf").write_text("smtpd_recipient_restrictions = a\n")
+        (self.live / "etc" / "dovecot").mkdir()
+        (self.live / "etc" / "dovecot" / "dovecot.conf").write_text("protocols = lmtp imap\n")
+        (self.live / "etc" / "dovecot" / "link").symlink_to("dovecot.conf")
+        pristine_module.build(root / "pristine", ["/etc/postfix", "/etc/dovecot", "/etc/opendkim"], ME, self.live)
+        self.paths = executor_module.Paths(
+            run_dir=root / "run",
+            managed_dir=root / "managed",
+            data_dir=root / "data",
+            pristine_dir=root / "pristine",
+            config_root=self.live,
+            pristine_owner=ME,
+        )
         for directory in (self.paths.run_dir, self.paths.active, self.paths.staging):
             directory.mkdir(parents=True)
             directory.chmod(0o755)
@@ -243,6 +259,72 @@ def test_start_dms_starts_only_mailserver_and_drops_the_stale_failure_state(env:
     check_equal(answer["result"]["programs"]["mailserver"], "RUNNING")
     check(not env.paths.failure_state.exists())
     check_equal(env.supervisor.calls, [("status", "mailserver"), ("start", "mailserver"), ("status", None)])
+
+
+def _dirty_live_tree(env: Environment) -> None:
+    (env.live / "etc" / "postfix" / "main.cf").write_text("smtpd_recipient_restrictions = a b b\n")
+    (env.live / "etc" / "postfix" / "extra.cf").write_text("x")
+    (env.live / "etc" / "dovecot" / "dovecot.conf").write_text("protocols = lmtp imap imap\n")
+    (env.live / "etc" / "dovecot" / "link").unlink()
+    (env.live / "etc" / "dovecot" / "link").write_text("not a link")
+    (env.live / "etc" / "opendkim").mkdir()
+    (env.live / "etc" / "opendkim" / "key").write_text("k")
+
+
+def test_start_dms_after_a_failure_restores_the_pristine_trees_completely(env: Environment) -> None:
+    env.paths.setup_marker.write_text("")
+    env.paths.failure_state.write_text('{"message": "aborted"}')
+    env.supervisor.state = EXITED
+    _dirty_live_tree(env)
+
+    answer = env.executor.handle(ME, {"operation": "start-dms"})
+
+    check(answer["ok"] is True)
+    check_equal((env.live / "etc" / "postfix" / "main.cf").read_text(), "smtpd_recipient_restrictions = a\n")
+    check_equal(sorted(p.name for p in (env.live / "etc" / "postfix").iterdir()), ["main.cf"])
+    check_equal((env.live / "etc" / "dovecot" / "dovecot.conf").read_text(), "protocols = lmtp imap\n")
+    check_equal((env.live / "etc" / "dovecot" / "link").readlink(), Path("dovecot.conf"))
+    check(not (env.live / "etc" / "opendkim").exists())
+
+
+def test_start_dms_without_a_failure_state_leaves_the_trees_alone(env: Environment) -> None:
+    env.paths.setup_marker.write_text("")
+    env.supervisor.state = EXITED
+    _dirty_live_tree(env)
+
+    check(env.executor.handle(ME, {"operation": "start-dms"})["ok"] is True)
+    check((env.live / "etc" / "postfix" / "extra.cf").exists())
+
+
+def test_restore_never_follows_a_link_out_of_the_tree(env: Environment, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("keep")
+    postfix = env.live / "etc" / "postfix"
+    (postfix / "extra").symlink_to(outside)
+    (postfix / "main.cf").unlink()
+    (postfix / "main.cf").symlink_to(outside / "keep")
+    env.paths.setup_marker.write_text("")
+    env.paths.failure_state.write_text("{}")
+    env.supervisor.state = EXITED
+
+    check(env.executor.handle(ME, {"operation": "start-dms"})["ok"] is True)
+    check_equal((outside / "keep").read_text(), "keep")
+    check_equal((postfix / "main.cf").read_text(), "smtpd_recipient_restrictions = a\n")
+    check(not (postfix / "extra").exists())
+
+
+def test_start_dms_refuses_and_does_not_start_when_the_store_is_untrusted(env: Environment) -> None:
+    env.paths.setup_marker.write_text("")
+    env.paths.failure_state.write_text("{}")
+    env.supervisor.state = EXITED
+    env.paths.pristine_dir.chmod(0o777)
+
+    answer = env.executor.handle(ME, {"operation": "start-dms"})
+
+    check(answer["ok"] is False)
+    check(("start", "mailserver") not in env.supervisor.calls)
+    check(env.paths.failure_state.exists())
 
 
 def test_start_dms_refuses_a_running_mailserver(env: Environment) -> None:

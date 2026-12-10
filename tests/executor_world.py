@@ -43,6 +43,7 @@ def _load(name: str, path: Path) -> ModuleType:
     return module
 
 
+sys.path.insert(0, str(EXECUTOR_SOURCE.parent))
 executor_module = _load("executor_under_test", EXECUTOR_SOURCE)
 
 

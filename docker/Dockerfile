@@ -54,9 +54,16 @@ COPY --from=manager-build /opt/dms-manager /opt/dms-manager
 COPY --chmod=0644 docker/image/supervisor/image.conf /etc/supervisor/conf.d/image.conf
 COPY --chmod=0755 docker/image/bootstrap/image-init /opt/dms-image/bootstrap/image-init
 COPY --chmod=0755 docker/image/executor.py /opt/dms-image/executor/executor.py
+COPY --chmod=0644 docker/image/pristine.py /opt/dms-image/executor/pristine.py
 COPY --chmod=0755 docker/image/wrappers/manager-launch /opt/dms-image/wrappers/manager-launch
 # ClamAV wrappers: root-owned, no arguments; clamav-common.sh is sourced and never run.
 COPY --chmod=0755 docker/image/wrappers/clamav-common.sh docker/image/wrappers/clamav-on docker/image/wrappers/clamav-off /opt/dms-image/wrappers/
+# Pristine store of the trees DMS _setup() modifies, taken before any change of this image; a DMS update changes the manifest
+# hash and fails the build on purpose (ADR-005 Patch_Inventory). The executor restores it before a retried start.
+RUN /opt/dms-manager/venv/bin/python /opt/dms-image/executor/pristine.py build /opt/dms-image/pristine \
+        /etc/amavis /etc/clamav /etc/cron.d /etc/cron.daily /etc/cron.weekly /etc/dovecot /etc/fail2ban /etc/logrotate.d \
+        /etc/opendkim /etc/opendmarc /etc/postfix /etc/postgrey /etc/rspamd \
+    && echo "be7c0472b8423f4264b8a83ef2adbe32b08e9261a15ba55adc2121718b1a449e  /opt/dms-image/pristine/manifest.json" | sha256sum -c -
 # Abort path: replaced only when the file still is the v17.0.0 original, so a DMS bump cannot silently lose the patch.
 RUN echo "a8334f56531ad55b34692c371577d36d0a0910b475bc438241b6aef73222df5e  /usr/local/bin/helpers/error.sh" | sha256sum -c -
 COPY --chmod=0644 docker/image/patches/error.sh /usr/local/bin/helpers/error.sh
