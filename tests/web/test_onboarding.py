@@ -441,7 +441,7 @@ def test_the_page_assets_are_served_and_the_page_loads_them(world: ApiWorld, ass
 
 
 def test_a_dms_abort_before_the_wizard_is_shown_in_the_wizard(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(onboarding_view, "failure_summary", lambda: "DMS aborted at 12:00: Invalid value <b>")
+    monkeypatch.setattr(onboarding_view, "probe_failure", lambda: (True, "DMS aborted at 12:00: Invalid value <b>"))
     page = Browser(world).get(SETUP).text
     assert page.count('id="wizard-step"') == 1
     assert "The mail server stopped." in page
@@ -449,5 +449,16 @@ def test_a_dms_abort_before_the_wizard_is_shown_in_the_wizard(world: ApiWorld, m
 
 
 def test_the_wizard_shows_no_failure_notice_without_an_abort(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(onboarding_view, "failure_summary", lambda: None)
-    assert "The mail server stopped." not in Browser(world).get(SETUP).text
+    monkeypatch.setattr(onboarding_view, "probe_failure", lambda: (True, None))
+    page = Browser(world).get(SETUP).text
+    assert "The mail server stopped." not in page
+    assert "state is unknown" not in page
+
+
+def test_the_wizard_shows_an_unknown_state_when_the_executor_does_not_answer(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(onboarding_view, "probe_failure", lambda: (False, None))
+    page = Browser(world).get(SETUP).text
+    assert "The mail server state is unknown." in page
+    assert "The mail server stopped." not in page

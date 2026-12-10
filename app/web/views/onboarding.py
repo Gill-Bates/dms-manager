@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import ValidationError
 
 from app.auth.service import AuthError
-from app.executor_link import failure_summary
+from app.executor_link import probe_failure
 from app.middleware.route_limit import RATE_LIMIT_OUTBOUND, rate_limit
 from app.services.onboarding import (
     IdentityInput,
@@ -116,6 +116,7 @@ _LOGIN_NOTICES = {
 
 def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any]:
     """What every step template needs; secrets are never part of it."""
+    dms_known, dms_failure = probe_failure()
     context: dict[str, Any] = {
         "view": "unavailable" if progress is None else progress.step.value,
         "progress": progress,
@@ -130,7 +131,8 @@ def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any
         "login_needed": False,
         "hostname_suggested": False,
         # An abort before the wizard has no other page to show on: every page redirects here.
-        "dms_failure": failure_summary(),
+        "dms_failure": dms_failure,
+        "dms_state_unknown": not dms_known,
     }
     if progress is not None and progress.step in {OnboardingStep.SUMMARY, OnboardingStep.CONFIRMED}:
         context |= _summary(ctx, progress)

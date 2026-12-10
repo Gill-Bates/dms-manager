@@ -16,6 +16,8 @@
 <div id="wizard-step" class="wizard{% if in_progress %} wizard-with-progress{% endif %}" data-wizard>
   {% if dms_failure %}
   <div class="wizard-failure">{{ ui.notice({"kind": "error", "title": "The mail server stopped.", "text": dms_failure}) }}</div>
+  {% elif dms_state_unknown %}
+  <div class="wizard-failure">{{ ui.notice({"kind": "warning", "title": "The mail server state is unknown.", "text": "The mail server controller did not answer in time."}) }}</div>
   {% endif %}
   {% if view == "unavailable" %}
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
