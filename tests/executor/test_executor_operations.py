@@ -24,7 +24,7 @@ import pytest
 
 from app.adapters.v17.start_probe import RunningObservation
 
-_MODULE_PATH = Path(__file__).resolve().parents[1] / "executor.py"
+_MODULE_PATH = Path(__file__).resolve().parents[2] / "docker" / "image" / "executor.py"
 _SPEC = importlib.util.spec_from_file_location("image_executor", _MODULE_PATH)
 if _SPEC is None or _SPEC.loader is None:
     raise ImportError(_MODULE_PATH)
@@ -509,7 +509,7 @@ def test_status_parser_keeps_dms_programs_only() -> None:
 
 
 def test_the_abort_patch_stops_exactly_the_dms_programs_the_executor_knows() -> None:
-    patch = (Path(__file__).resolve().parents[2] / "patches" / "error.sh").read_text()
+    patch = (Path(__file__).resolve().parents[2] / "docker" / "image" / "patches" / "error.sh").read_text()
     listed = re.search(r"DMS_PROGRAMS=\(([^)]*)\)", patch)
     if listed is None:
         pytest.fail("the patch has no DMS_PROGRAMS list")
