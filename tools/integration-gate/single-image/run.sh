@@ -245,7 +245,7 @@ function keys_are_secure() {
     for name in session-key backup-key; do
         mode=$(stat -c '%a' "${data}/secrets/${name}") || return 1
         owner=$(stat -c '%u:%g' "${data}/secrets/${name}")
-        [[ "${mode}" == 400 && "${owner}" == 10001:10001 ]] || return 1
+        [[ "${mode}" == 440 && "${owner}" == 0:10001 ]] || return 1
     done
 }
 function group_start_fresh() {
@@ -263,7 +263,7 @@ function group_start_fresh() {
     fi
     record START.manager-reachable passed "127.0.0.1:${port} answers /health"
     expect START.ports-loopback "all five published ports bind 127.0.0.1 with a dynamic host port" check_published_ports "${project}" "${data}"
-    expect START.keys-created "session-key and backup-key exist with mode 400 and owner 10001:10001" keys_are_secure "${data}"
+    expect START.keys-created "session-key and backup-key exist with mode 440 and owner 0:10001" keys_are_secure "${data}"
     if directory_layout_ok "${container}"; then record START.directory-layout passed "${LAYOUT_DETAIL}"; else record START.directory-layout failed "${LAYOUT_DETAIL}"; fi
     local wizard
     if wizard=$(python3 -B "${SCRIPT_DIR}/wizard_probe.py" "http://127.0.0.1:${port}" "${data}/data/.bootstrap-admin-credentials"); then
@@ -323,7 +323,7 @@ function group_start_unsafe_key() {
     port=$(host_port "${project}" "${data}" 8000)
     if [[ "${state_init}" == EXITED && "${state_manager}" == STOPPED ]] && ! manager_healthy "${port}" \
         && grep -q '/srv/manager-secrets/session-key' <<<"${logs}" && grep -q '0644' <<<"${logs}" \
-        && grep -qiE 'chmod 0400|0400' <<<"${logs}"; then
+        && grep -qiE 'chmod 0440|0440' <<<"${logs}"; then
         record START.unsafe-key-blocks-manager passed "image-init ${state_init}, dms-manager ${state_manager}; message: $(grep -m1 'session-key' <<<"${logs}")"
     else
         record START.unsafe-key-blocks-manager failed "image-init ${state_init}, dms-manager ${state_manager}; logs: $(tail -n 8 <<<"${logs}" | tr '\n' '|')"
