@@ -32,6 +32,7 @@ from app.adapters.v17.start_set import (
 from app.adapters.version_declaration import REVIEWED_RELEASES, SHIPPED_RELEASE, load_shipped_release
 from app.config import volume as volume_module
 from app.config.volume import LockTimeoutError, ManagedVolume
+from app.executor_link import ExecutorLink
 from app.provisioning.master import CREDENTIAL_FILE, MASTER_USER, MASTERS_FILE, build_master, verify_masters_file
 from app.provisioning.tls import CERT_FILE, KEY_FILE, validate_pair
 from app.security.dms_password_hash import Sha512CryptHasher
@@ -422,16 +423,26 @@ def test_every_write_commits_the_hostname_file_last_also_when_it_is_replaced(
 
 
 def test_a_supplied_pair_is_installed_by_the_executor_with_group_readable_key(
-    dirs: WriterDirectories, executor_world: ExecutorWorld
+    dirs: WriterDirectories, executor_world: ExecutorWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert dirs.tls is not None
+    staged_key_modes: list[int] = []
+    real_call = ExecutorLink.call
+
+    def recording_call(link: ExecutorLink, operation: str, *args: object, **kwargs: object) -> object:
+        if operation == "install-tls":
+            staged_key_modes.append((link.tls_staging_dir / KEY_FILE).stat().st_mode & 0o777)
+        return real_call(link, operation, *args, **kwargs)
+
+    monkeypatch.setattr(ExecutorLink, "call", recording_call)
     cert_pem, key_pem = writer_module.generate_self_signed(HOSTNAME)
     install_certificate(cert_pem.decode(), key_pem.decode())
     assert (dirs.tls / KEY_FILE).stat().st_mode & 0o777 == KEY_MODE
     assert (dirs.tls / CERT_FILE).stat().st_mode & 0o777 == PUBLIC_MODE
     assert not validate_pair((dirs.tls / CERT_FILE).read_bytes(), (dirs.tls / KEY_FILE).read_bytes(), HOSTNAME).expired
     assert not [path for path in dirs.tls.iterdir() if path.name.endswith(".tmp")]
-    assert (executor_world.paths.tls_staging / KEY_FILE).stat().st_mode & 0o777 == PRIVATE_MODE
+    assert staged_key_modes == [PRIVATE_MODE]
+    assert not list(executor_world.paths.tls_staging.iterdir())
 
 
 def test_an_unreadable_pair_is_refused_before_anything_is_staged(dirs: WriterDirectories) -> None:
