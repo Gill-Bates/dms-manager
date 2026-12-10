@@ -51,6 +51,11 @@ DECLARED_SKIPS: Final = frozenset(
     {
         ("design-contract/layout-rules.spec.mjs", "firefox"),
         ("design-contract/layout-rules.spec.mjs", "webkit"),
+        # Three engine-specific tests: WebKit's "Load request cancelled" and two Chromium-only pagehide abort tests.
+        # Each skips on the other engines because they report navigation aborts differently.
+        ("diagnostics.spec.mjs", "chromium"),
+        ("diagnostics.spec.mjs", "firefox"),
+        ("diagnostics.spec.mjs", "webkit"),
     }
 )
 
