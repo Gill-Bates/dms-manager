@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Script: run.sh
-# Description: Gate script of the unified image; builds the unified image and checks it against the real DMS image.
+# Description: Gate script of the unified image; builds docker/Dockerfile from HEAD and checks the image against the real DMS image.
 # Start it only through tools/run-limited.sh, never next to a browser run or another Docker-backed run.
 DEPENDENCIES=(docker git jq curl tar sha256sum pgrep uv stat awk)
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,8 +8,9 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../../.." && pwd)"
 GATE_AREA="tools/integration-gate/single-image"
 EVIDENCE_DIR="${REPO_ROOT}/.agents/tasks/single-image"
 COMPOSE_FILE="${REPO_ROOT}/${GATE_AREA}/compose.yml"
-# The compared revision (hours.md baseline); the image is built from git archive of it, not from the working tree.
-MANAGER_REVISION="${IMAGE_GATE_MANAGER_REVISION:-758ba07d68416c74681410a919d9fa946d45294e}"
+# The image is built from git archive of this revision (default HEAD), not from the working tree.
+MANAGER_REVISION="${IMAGE_GATE_MANAGER_REVISION:-HEAD}"
+IMAGE_PATHS=(app pyproject.toml uv.lock .dockerignore .agents/contracts docker/Dockerfile docker/image)
 ALLOWED_PATHS='^tools/integration-gate/single-image/'
 POLL_ATTEMPTS=120
 EXPECTED_ZERO_CAPS=0000000000000000
@@ -23,7 +24,7 @@ CHECKS_FILE=""
 STARTED_AT=""
 function usage() {
     cat <<EOM
-Builds the unified image and runs the gate groups against it. Evidence goes to ${EVIDENCE_DIR}/.
+Builds the unified image from docker/Dockerfile at HEAD and runs the gate groups against it. Evidence goes to ${EVIDENCE_DIR}/.
 usage: tools/run-limited.sh ${GATE_AREA}/run.sh [options]
 options:
     --group <list>    Comma-separated gate groups: START, LIFECYCLE, CLAMAV, SECURITY (default START,LIFECYCLE; other groups are reported as not executed)
@@ -87,32 +88,25 @@ function preflight() {
     if pgrep -f '(^|/)(chrome|chromium|firefox|headless_shell|WebKitWebProcess|playwright)' >/dev/null; then
         die "a browser or Playwright process is running; the gate network would break it"
     fi
-    git -C "${REPO_ROOT}" cat-file -e "${MANAGER_REVISION}^{commit}" || die "revision ${MANAGER_REVISION} is unknown"
-    # Another claimed session (task 20) may edit app/ meanwhile; the image comes from git archive, so it cannot leak in.
+    MANAGER_REVISION=$(git -C "${REPO_ROOT}" rev-parse --verify "${MANAGER_REVISION}^{commit}") || die "revision ${MANAGER_REVISION} is unknown"
+    # Another session may edit app/ meanwhile; the image comes from git archive, so it cannot leak in.
     OUTSIDE_CHANGES=$(git -C "${REPO_ROOT}" status --porcelain --untracked-files=all | cut -c4- | grep -Ev "${ALLOWED_PATHS}" || true)
     [[ -z "${OUTSIDE_CHANGES}" ]] || log "WARNING: changes outside the gate area, recorded in the evidence: ${OUTSIDE_CHANGES//$'\n'/, }"
 }
-# Content hash of the (uncommitted) gate area; caches and bytecode do not count.
+# Content hash of the archived image sources of the revision; the same commit gives the same hash.
 function image_area_hash() {
-    (
-        cd "${REPO_ROOT}" || exit 1
-        find "${GATE_AREA}" "${GATE_AREA}" -type f -not -path '*/__pycache__/*' -not -name '*.pyc' \
-            -not -path '*/.pytest_cache/*' -not -path '*/.ruff_cache/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1
-    )
+    git -C "${REPO_ROOT}" archive "${MANAGER_REVISION}" "${IMAGE_PATHS[@]}" | sha256sum | cut -d' ' -f1
 }
 function release_token() {
     if [[ -z "${RELEASE_TOKEN:-}" ]] && command -v gh >/dev/null 2>&1; then
         RELEASE_TOKEN=$(gh auth token 2>/dev/null)
     fi
     [[ -n "${RELEASE_TOKEN:-}" ]] || die "set RELEASE_TOKEN for the private library repository"
-    export RELEASE_TOKEN
 }
 function build_image() {
     local context="${WORK_DIR}/context" dms_image digest area_hash started finished
     mkdir -p "${context}"
-    git -C "${REPO_ROOT}" archive "${MANAGER_REVISION}" app pyproject.toml uv.lock .agents/contracts | tar -x -C "${context}"
-    mkdir -p "${context}/${GATE_AREA}"
-    tar -C "${REPO_ROOT}/${GATE_AREA}" --exclude=tests --exclude=__pycache__ -c . | tar -x -C "${context}/${GATE_AREA}"
+    git -C "${REPO_ROOT}" archive "${MANAGER_REVISION}" "${IMAGE_PATHS[@]}" | tar -x -C "${context}"
     digest=$(jq -r .digest "${context}/app/adapters/dms_release.json")
     dms_image="$(jq -r .image "${context}/app/adapters/dms_release.json")@${digest}"
     DMS_DIGEST="${digest}"
@@ -122,9 +116,9 @@ function build_image() {
     IMAGE_TAG="single-image:${area_hash:0:12}-${RUN_ID,,}"
     release_token
     started=$(date +%s)
-    DOCKER_BUILDKIT=1 docker build --quiet ${IMAGE_GATE_BUILD_NO_CACHE:+--no-cache} --file "${context}/${GATE_AREA}/Dockerfile" --tag "${IMAGE_TAG}" \
+    RELEASE_TOKEN="${RELEASE_TOKEN}" DOCKER_BUILDKIT=1 docker build --quiet ${IMAGE_GATE_BUILD_NO_CACHE:+--no-cache} --file "${context}/docker/Dockerfile" --tag "${IMAGE_TAG}" \
         --secret id=release_token,env=RELEASE_TOKEN --build-arg "DMS_IMAGE=${dms_image}" \
-        --build-arg "MANAGER_REVISION=${MANAGER_REVISION}" --build-arg "GATE_AREA_HASH=${area_hash}" \
+        --build-arg "GIT_SHA=${MANAGER_REVISION}" \
         "${context}" >"${WORK_DIR}/build.log" 2>&1 || { tail -n 40 "${WORK_DIR}/build.log" >&2; die "image build failed"; }
     finished=$(date +%s)
     BUILD_SECONDS=$((finished - started))
@@ -368,7 +362,7 @@ function write_evidence() {
         --arg started "${STARTED_AT}" --arg finished "${finished_at}" --arg hash "${IMAGE_GATE_HASH}" --arg outside "${OUTSIDE_CHANGES}" \
         --argjson units "${UNIT_JSON}" --argjson bytes "${IMAGE_BYTES}" --argjson seconds "${BUILD_SECONDS}" '
         {image_digest: $image, dms_digest: $dms, commit: $commit,
-         image_area_hash: $hash, image_area_state: "uncommitted; built from git archive of the commit plus the gate area",
+         image_area_hash: $hash, image_area_state: "built from git archive of the commit",
          outside_image_area_changes: ($outside | split("\n") | map(select(. != ""))),
          started_at: $started, finished_at: $finished, variant: null,
          image: {size_bytes: $bytes, build_seconds: $seconds},
