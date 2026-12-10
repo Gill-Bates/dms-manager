@@ -85,7 +85,9 @@ def test_image_scan_binds_report_to_the_built_image() -> None:
     assert "--severity CRITICAL --exit-code 1" in text
     assert "--severity HIGH --ignore-unfixed --exit-code 1" in text
     assert text.count("--ignore-unfixed") == 1
-    assert "trivy_report.py" in text and '--scan-status "${!status_var}"' in text
+    assert "trivy_report.py" in text and '--scan-status "$2"' in text
+    assert 'judge "$CRITICAL_REPORT" "$critical_status"' in text
+    assert 'judge "$HIGH_REPORT" "$high_status"' in text
     assert "image-trivy-critical.json" in text and "image-trivy-high.json" in text
 
 
