@@ -82,7 +82,11 @@ def test_image_scan_binds_report_to_the_built_image() -> None:
     text = _steps_text("security.yml", "image")
     assert "--image-id" in text
     assert "--artifact-type container_image" in text
-    assert "--severity HIGH,CRITICAL --exit-code 1" in text
+    assert "--severity CRITICAL --exit-code 1" in text
+    assert "--severity HIGH --ignore-unfixed --exit-code 1" in text
+    assert text.count("--ignore-unfixed") == 1
+    assert "trivy_report.py" in text and '--scan-status "${!status_var}"' in text
+    assert "image-trivy-critical.json" in text and "image-trivy-high.json" in text
 
 
 def _step(job: str, name: str) -> dict[str, object]:

@@ -192,16 +192,16 @@ jobs:
             --list-all-pkgs --format json --output "$HIGH_REPORT" dms-manager:scan || high_status=$?
           # Both reports are judged before the step ends, so one failure never hides the other.
           verdict=0
-          judge() {
-            local judged=0
-            python3 tools/trivy_report.py "$1" \
+          for kind in critical high; do
+            report_var="${kind^^}_REPORT"
+            status_var="${kind}_status"
+            judged=0
+            python3 tools/trivy_report.py "${!report_var}" \
               --artifact-type container_image --artifact-name dms-manager:scan --image-id "$image_id" \
               --class os-pkgs --class lang-pkgs --package libc6 --package fastapi \
-              --scan-status "$2" || judged=$?
+              --scan-status "${!status_var}" || judged=$?
             if [ "$judged" -gt "$verdict" ]; then verdict="$judged"; fi
-          }
-          judge "$CRITICAL_REPORT" "$critical_status"
-          judge "$HIGH_REPORT" "$high_status"
+          done
           exit "$verdict"
 
       - name: Upload Trivy reports
