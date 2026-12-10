@@ -3,3 +3,9 @@
 # CVE-2026-6653 libxml2: no fix in Debian. Users: libclamav12, libarchive13t64, shared-mime-info, bind9-libs;
 # reachable through ClamAV only when services.clamav.enabled is on (default off).
 CVE-2026-6653 exp:2027-01-09
+# CVE-2019-16224, -16225, -16227 liblmdb0 (D15a, owner consent 2026-12-10): Debian security tracker, trixie "vulnerable",
+# <no-dsa> (minor issue), only reachable through an attacker-supplied or corrupted LMDB database file; no upstream fix.
+# Only bind9-libs (DNS client tools) links liblmdb0 in this image, and no LMDB file comes from outside.
+CVE-2019-16224 exp:2027-03-10
+CVE-2019-16225 exp:2027-03-10
+CVE-2019-16227 exp:2027-03-10
