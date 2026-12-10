@@ -844,6 +844,13 @@ def test_install_tls_restores_the_previous_pair_when_certificate_replace_fails(e
     new_chain, new_key = _pair()
     (env.paths.tls_dir / "fullchain.pem").write_bytes(old_chain)
     (env.paths.tls_dir / "privkey.pem").write_bytes(old_key)
+    (env.paths.tls_dir / "fullchain.pem").chmod(0o640)
+    (env.paths.tls_dir / "privkey.pem").chmod(0o600)
+    old_metadata = {
+        name: (path.stat().st_mode & 0o777, path.stat().st_uid, path.stat().st_gid)
+        for name in ("fullchain.pem", "privkey.pem")
+        for path in (env.paths.tls_dir / name,)
+    }
     _stage_pair(env, new_chain, new_key)
     rename = env.executor.rename_entry
     failed = False
@@ -863,19 +870,66 @@ def test_install_tls_restores_the_previous_pair_when_certificate_replace_fails(e
     check("previous pair restored" in answer["error"])
     check_equal((env.paths.tls_dir / "fullchain.pem").read_bytes(), old_chain)
     check_equal((env.paths.tls_dir / "privkey.pem").read_bytes(), old_key)
+    check_equal(
+        {
+            name: (
+                (env.paths.tls_dir / name).stat().st_mode & 0o777,
+                (env.paths.tls_dir / name).stat().st_uid,
+                (env.paths.tls_dir / name).stat().st_gid,
+            )
+            for name in old_metadata
+        },
+        old_metadata,
+    )
     check_equal(list(env.paths.tls_staging.iterdir()), [])
 
 
-def test_install_tls_keeps_the_old_pair_when_certificate_rollback_fails(env: Environment, monkeypatch) -> None:
+def test_install_tls_first_write_failure_preserves_the_original_pair(env: Environment, monkeypatch) -> None:
+    old_chain, old_key = _pair()
+    new_chain, new_key = _pair()
+    for name, data, mode in (("fullchain.pem", old_chain, 0o640), ("privkey.pem", old_key, 0o600)):
+        path = env.paths.tls_dir / name
+        path.write_bytes(data)
+        path.chmod(mode)
+    _stage_pair(env, new_chain, new_key)
+    before = {
+        name: ((env.paths.tls_dir / name).read_bytes(), (env.paths.tls_dir / name).stat().st_mode & 0o777)
+        for name in ("fullchain.pem", "privkey.pem")
+    }
+    rename = env.executor.rename_entry
+
+    def fail_key(directory: int, source: str, target: str) -> None:
+        if target == "privkey.pem":
+            message = "injected key rename failure"
+            raise OSError(message)
+        rename(directory, source, target)
+
+    monkeypatch.setattr(env.executor, "rename_entry", fail_key)
+    answer = _install(env)
+
+    check(answer["ok"] is False)
+    after = {
+        name: ((env.paths.tls_dir / name).read_bytes(), (env.paths.tls_dir / name).stat().st_mode & 0o777)
+        for name in before
+    }
+    check_equal(after, before)
+    check_equal(list(env.paths.tls_staging.iterdir()), [])
+
+
+def test_install_tls_preserves_staging_and_can_retry_when_key_rollback_fails(env: Environment, monkeypatch) -> None:
     old_chain, old_key = _pair()
     new_chain, new_key = _pair()
     (env.paths.tls_dir / "fullchain.pem").write_bytes(old_chain)
     (env.paths.tls_dir / "privkey.pem").write_bytes(old_key)
     _stage_pair(env, new_chain, new_key)
     rename = env.executor.rename_entry
+    key_renames = 0
 
     def fail_certificate(directory: int, source: str, target: str) -> None:
-        if target == "fullchain.pem" and source.startswith("."):
+        nonlocal key_renames
+        if target == "privkey.pem":
+            key_renames += 1
+        if target == "fullchain.pem" or (target == "privkey.pem" and key_renames > 1):
             message = "injected certificate rename failure"
             raise OSError(message)
         rename(directory, source, target)
@@ -885,9 +939,47 @@ def test_install_tls_keeps_the_old_pair_when_certificate_rollback_fails(env: Env
 
     check(answer["ok"] is False)
     check("TLS pair installation failed and rollback was incomplete" in answer["error"])
-    check_equal((env.paths.tls_dir / "privkey.pem").read_bytes(), old_key)
+    check_equal((env.paths.tls_dir / "privkey.pem").read_bytes(), new_key)
     check_equal((env.paths.tls_dir / "fullchain.pem").read_bytes(), old_chain)
+    check_equal(sorted(path.name for path in env.paths.tls_staging.iterdir()), ["fullchain.pem", "privkey.pem"])
+    monkeypatch.setattr(env.executor, "rename_entry", rename)
+    answer = _install(env)
+    check(answer["ok"] is True)
+    check_equal((env.paths.tls_dir / "fullchain.pem").read_bytes(), new_chain)
+    check_equal((env.paths.tls_dir / "privkey.pem").read_bytes(), new_key)
     check_equal(list(env.paths.tls_staging.iterdir()), [])
+
+
+def test_install_tls_removes_the_new_key_after_failed_first_pair_install(env: Environment, monkeypatch) -> None:
+    chain, key = _pair()
+    _stage_pair(env, chain, key)
+    rename = env.executor.rename_entry
+
+    def fail_certificate(directory: int, source: str, target: str) -> None:
+        if target == "fullchain.pem":
+            message = "injected first certificate rename failure"
+            raise OSError(message)
+        rename(directory, source, target)
+
+    monkeypatch.setattr(env.executor, "rename_entry", fail_certificate)
+    check(_install(env)["ok"] is False)
+    check_equal(list(env.paths.tls_dir.iterdir()), [])
+    check_equal(list(env.paths.tls_staging.iterdir()), [])
+
+
+def test_install_tls_refuses_an_existing_foreign_writable_key(env: Environment) -> None:
+    old_chain, old_key = _pair()
+    new_chain, new_key = _pair()
+    (env.paths.tls_dir / "fullchain.pem").write_bytes(old_chain)
+    path = env.paths.tls_dir / "privkey.pem"
+    path.write_bytes(old_key)
+    path.chmod(0o660)
+    _stage_pair(env, new_chain, new_key)
+
+    check(_install(env)["ok"] is False)
+    check_equal(path.read_bytes(), old_key)
+    check_equal(path.stat().st_mode & 0o777, 0o660)
+    check_equal((env.paths.tls_dir / "fullchain.pem").read_bytes(), old_chain)
 
 
 def test_install_tls_refuses_a_key_of_another_certificate_and_installs_nothing(env: Environment) -> None:

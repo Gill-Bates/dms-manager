@@ -168,6 +168,10 @@ class RefusedError(Exception):
         self.data = data
 
 
+class TLSRollbackError(RefusedError):
+    """The active TLS pair could not be restored; keep the validated staged pair for recovery."""
+
+
 @dataclass(frozen=True)
 class Paths:
     """Every path the executor opens itself; tests point them below a temporary directory."""
@@ -595,13 +599,18 @@ class Executor:
         except OSError as error:
             message = f"the TLS staging directory cannot be opened ({error.strerror})"
             raise RefusedError(message) from error
+        preserve_staged_pair = False
         try:
             return self._install_tls_from(staging)
+        except TLSRollbackError:
+            preserve_staged_pair = True
+            raise
         finally:
-            for name in (KEY_FILE, CERT_FILE):
-                # Unlinking by name on the opened directory removes a planted link itself, never its target.
-                with contextlib.suppress(OSError):
-                    os.unlink(name, dir_fd=staging)
+            if not preserve_staged_pair:
+                for name in (KEY_FILE, CERT_FILE):
+                    # Unlinking by name on the opened directory removes a planted link itself, never its target.
+                    with contextlib.suppress(OSError):
+                        os.unlink(name, dir_fd=staging)
             os.close(staging)
 
     def _install_tls_from(self, staging: int) -> dict[str, Any]:
@@ -618,35 +627,66 @@ class Executor:
             if info.st_uid != self.active_owner or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
                 message = f"{self.paths.tls_dir} is not a root-owned directory without group or other write access"
                 raise RefusedError(message)
-            previous = {name: _read_at(target, name) for name in (KEY_FILE, CERT_FILE)}
+            previous = {}
+            for name in (KEY_FILE, CERT_FILE):
+                previous[name] = self._snapshot_tls_file(target, name)
+            replaced: list[str] = []
             try:
                 _write_at(target, KEY_FILE, key_pem, self.rename_entry, (0o440, self.paths.tls_group))
+                replaced.append(KEY_FILE)
                 _write_at(target, CERT_FILE, chain_pem, self.rename_entry)
+                replaced.append(CERT_FILE)
             except OSError as error:
                 failures = []
-                for name in (CERT_FILE, KEY_FILE):
+                for name in reversed(replaced):
                     try:
                         old = previous[name]
                         if old is None:
                             with contextlib.suppress(FileNotFoundError):
                                 os.unlink(name, dir_fd=target)
                         else:
-                            access = (0o440, self.paths.tls_group) if name == KEY_FILE else (0o644, None)
-                            _write_at(target, name, old, self.rename_entry, access)
+                            _write_at(target, name, old["content"], self.rename_entry, (old["mode"], old["gid"]))
                     except OSError as rollback_error:
                         failures.append(f"{name} could not be restored ({rollback_error.strerror})")
                 if failures:
                     message = (
                         "TLS pair installation failed and rollback was incomplete; "
                         + "; ".join(failures)
-                        + f". Restore the matching {KEY_FILE} and {CERT_FILE} from backup before starting DMS"
+                        + f". The validated staged pair remains in {self.paths.tls_staging}; "
+                        + f"restore the matching {KEY_FILE} and {CERT_FILE} before starting DMS"
                     )
-                    raise RefusedError(message) from error
+                    raise TLSRollbackError(message) from error
                 message = f"TLS pair installation failed; previous pair restored ({error.strerror or 'unknown error'})"
                 raise RefusedError(message) from error
         finally:
             os.close(target)
         return {"installed": [KEY_FILE, CERT_FILE]}
+
+    def _snapshot_tls_file(self, directory: int, name: str) -> dict[str, Any] | None:
+        try:
+            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            return None
+        try:
+            info = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != self.active_owner
+                or info.st_nlink != 1
+                or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            ):
+                message = f"{name} is not a root-owned regular file with one link and no foreign write access"
+                raise RefusedError(message)
+            if info.st_size > MAX_TLS_BYTES:
+                message = f"{name} is larger than {MAX_TLS_BYTES} bytes"
+                raise RefusedError(message)
+            data = os.read(descriptor, MAX_TLS_BYTES + 1)
+            if len(data) > MAX_TLS_BYTES:
+                message = f"{name} changed while it was being read"
+                raise RefusedError(message)
+            return {"content": data, "mode": stat.S_IMODE(info.st_mode), "gid": info.st_gid}
+        finally:
+            os.close(descriptor)
 
     def _replace_active(self, staged: Mapping[str, str]) -> list[tuple[str, bytes | None]]:
         """Rename root-owned temporary files into place; on a failure every file already replaced goes back."""
