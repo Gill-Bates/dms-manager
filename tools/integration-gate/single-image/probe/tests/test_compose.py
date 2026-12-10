@@ -3,6 +3,7 @@
 # tools/integration-gate/single-image/probe/tests/test_compose.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """Unit checks of the image compose file (Requirements 1.3, 3.3); the gate script checks the real image."""
 
 from __future__ import annotations

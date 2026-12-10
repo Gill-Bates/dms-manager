@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#
+# docker/image/wrappers/clamav-common.sh
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 # Shared functions of clamav-on and clamav-off. Sourced, never run; root only, called by the Privileged_Executor.
 #
 # DMS functions of v17.0.0 (setup.d/security/misc.sh, rspamd.sh) are called as they are; this file adds the

@@ -3,6 +3,7 @@
 # tools/integration-gate/single-image/probe/tests/test_probe_tool.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """Unit checks of the fingerprint and mail integrity tool (Requirements 6.4, 6.6, 9.6): evidence class unit.
 
 Sample outputs stand in for the container; the gate script feeds the tool with real output.

@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Script: run.sh
+#
+# tools/integration-gate/single-image/run.sh
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 # Description: Gate script of the unified image; builds docker/Dockerfile from HEAD and checks the image against the real DMS image.
 # Start it only through tools/run-limited.sh, never next to a browser run or another Docker-backed run.
 DEPENDENCIES=(docker git jq curl tar sha256sum pgrep uv stat awk)

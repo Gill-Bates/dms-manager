@@ -3,6 +3,7 @@
 # app/executor_link.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """Client of the Privileged_Executor: requests, staged start values, Setup_Marker, start hook and failure text."""
 
 from __future__ import annotations

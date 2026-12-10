@@ -3,6 +3,7 @@
 # tools/integration-gate/single-image/wizard_probe.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """Sign in with the one-time credential, change it and fetch the setup wizard step; prints one JSON line."""
 
 from __future__ import annotations

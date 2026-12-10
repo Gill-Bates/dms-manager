@@ -3,6 +3,7 @@
 # tests/executor/test_executor_operations.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """Unit checks of the Privileged_Executor (Requirements 8.6, 8.7, 8.8, 8.13, 9.5): evidence class unit.
 
 The gate script checks the same boundaries against the real image; these tests only fix the logic.

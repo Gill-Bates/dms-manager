@@ -3,6 +3,7 @@
 # app/adapters/v17/executor_start.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """Derivation of the v17 start-settings operations: the manager stages, the Privileged_Executor activates.
 
 `managed/start/` belongs to root in the single image, so a write goes to the staging directory and one

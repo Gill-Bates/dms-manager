@@ -3,6 +3,7 @@
 # docker/image/executor.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """Privileged_Executor of the unified image: root, one Unix socket, a fixed Operation_Catalog.
 
 It starts no shell and no free program: `supervisorctl` runs with fixed arguments and fixed program names only.

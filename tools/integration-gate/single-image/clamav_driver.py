@@ -3,6 +3,7 @@
 # tools/integration-gate/single-image/clamav_driver.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """Web GUI and mail driver of the CLAMAV gate group: staged switch through the Change_Set flow, EICAR, load monitor.
 
 Every command prints one JSON line. Run it with the project interpreter (`uv run --no-sync python -B`), because it

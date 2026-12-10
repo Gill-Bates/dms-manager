@@ -3,6 +3,7 @@
 # tools/integration-gate/single-image/lifecycle_driver.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
+
 """Web GUI driver of the LIFECYCLE gate group: wizard, failure display, mailbox through the Change_Set flow, IMAP.
 
 Every command prints one JSON line and exits 0 only when the step held. It reuses the browser client of the
