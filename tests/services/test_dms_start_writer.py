@@ -54,6 +54,7 @@ CREDENTIAL = "Tr1cky-Postmaster-Pass"
 PREFIX = "{SHA512-CRYPT}"
 PRIVATE_MODE = 0o600
 PUBLIC_MODE = 0o644
+KEY_MODE = 0o440
 
 
 def make_plan(password_hash: str | None = None, *, self_signed: bool = True) -> StartPlan:
@@ -142,7 +143,7 @@ def test_the_self_signed_certificate_fits_the_host_and_the_key_stays_private(dir
     DmsStartWriter(dirs).write(make_plan())
     assert dirs.tls is not None
     validate_pair((dirs.tls / CERT_FILE).read_bytes(), (dirs.tls / KEY_FILE).read_bytes(), HOSTNAME)
-    assert stat.S_IMODE((dirs.tls / KEY_FILE).stat().st_mode) == PRIVATE_MODE
+    assert stat.S_IMODE((dirs.tls / KEY_FILE).stat().st_mode) == KEY_MODE
 
 
 def _secrets_snapshot(directory: Path) -> dict[str, tuple[bytes, int]]:
@@ -420,33 +421,33 @@ def test_every_write_commits_the_hostname_file_last_also_when_it_is_replaced(
         assert set(replaced) == set(plan.variables)
 
 
-def test_a_supplied_pair_is_installed_atomically_with_private_key_modes(dirs: WriterDirectories) -> None:
+def test_a_supplied_pair_is_installed_by_the_executor_with_group_readable_key(
+    dirs: WriterDirectories, executor_world: ExecutorWorld
+) -> None:
     assert dirs.tls is not None
     cert_pem, key_pem = writer_module.generate_self_signed(HOSTNAME)
-    install_certificate(dirs.tls, cert_pem.decode(), key_pem.decode())
-    assert (dirs.tls / KEY_FILE).stat().st_mode & 0o777 == PRIVATE_MODE
+    install_certificate(cert_pem.decode(), key_pem.decode())
+    assert (dirs.tls / KEY_FILE).stat().st_mode & 0o777 == KEY_MODE
     assert (dirs.tls / CERT_FILE).stat().st_mode & 0o777 == PUBLIC_MODE
     assert not validate_pair((dirs.tls / CERT_FILE).read_bytes(), (dirs.tls / KEY_FILE).read_bytes(), HOSTNAME).expired
     assert not [path for path in dirs.tls.iterdir() if path.name.endswith(".tmp")]
+    assert (executor_world.paths.tls_staging / KEY_FILE).stat().st_mode & 0o777 == PRIVATE_MODE
 
 
-def test_installing_over_a_symlink_is_refused_and_leaves_the_target_alone(
-    dirs: WriterDirectories, tmp_path: Path
-) -> None:
+def test_an_unreadable_pair_is_refused_before_anything_is_staged(dirs: WriterDirectories) -> None:
     assert dirs.tls is not None
-    outside = tmp_path / "elsewhere"
-    outside.write_text("keep")
-    (dirs.tls / KEY_FILE).symlink_to(outside)
-    cert_pem, key_pem = writer_module.generate_self_signed(HOSTNAME)
-    with pytest.raises(StartWriteError):
-        install_certificate(dirs.tls, cert_pem.decode(), key_pem.decode())
-    assert outside.read_text() == "keep"
-    assert not (dirs.tls / CERT_FILE).exists()
+    with pytest.raises(StartWriteError, match="cannot be read"):
+        install_certificate("x", "y")
+    assert not list(dirs.tls.iterdir())
 
 
-def test_installing_without_a_tls_mount_names_the_cause() -> None:
-    with pytest.raises(StartWriteError, match="no TLS directory"):
-        install_certificate(None, "x", "y")
+def test_a_refused_installation_by_the_executor_is_reported_and_installs_nothing(dirs: WriterDirectories) -> None:
+    assert dirs.tls is not None
+    cert_pem, _ = writer_module.generate_self_signed(HOSTNAME)
+    _, other_key = writer_module.generate_self_signed(HOSTNAME)
+    with pytest.raises(StartWriteError, match="does not belong"):
+        install_certificate(cert_pem.decode(), other_key.decode())
+    assert not list(dirs.tls.iterdir())
 
 
 def test_a_writer_waits_for_a_volume_user_in_another_thread_and_writes_after_the_release(
