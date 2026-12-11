@@ -249,9 +249,155 @@ function handlers_h4() {
     fi
     close_scenario
 }
+# H5: the ten report and log rotation keys through the executor; the files that cron and logrotate read are the evidence.
+# No cron run is awaited: DMS ships no anacron, so /etc/crontab calls run-parts, which reads the directories at every run.
+H5_PF_CRON=/etc/cron.daily/postfix-summary
+H5_LW_DAILY=/etc/cron.daily/logwatch
+H5_LW_WEEKLY=/etc/cron.weekly/logwatch
+function h5_state() {
+    executor_call "${S_CONTAINER}" read-state '{"area":"reports"}' | jq -c '.result | del(.started_at, .observed_at)'
+}
+function h5_exists() {
+    local rc=0
+    timeout 60 docker exec "${S_CONTAINER}" test -e "$1" || rc=$?
+    case ${rc} in
+        0) echo present ;;
+        1) echo absent ;;
+        *) echo "error-${rc}" ;;
+    esac
+}
+function h5_pf_line() { timeout 60 docker exec "${S_CONTAINER}" grep -E '^/usr/local/bin/report-pflogsumm-yesterday ' "${H5_PF_CRON}" 2>&1; }
+function h5_lw_line() { timeout 60 docker exec "${S_CONTAINER}" grep -E '^/usr/sbin/logwatch .*--mailto ' "${H5_LW_DAILY}" 2>&1; }
+function h5_blocks() {
+    timeout 60 docker exec "${S_CONTAINER}" bash -c 'grep -c -E "^[[:space:]]*postrotate[[:space:]]*\$" /etc/logrotate.d/maillog; true'
+}
+function h5_conf_counts() {
+    timeout 60 docker exec "${S_CONTAINER}" bash -c 'f=/etc/logwatch/conf/logwatch.conf; echo "mailfrom=$(grep -c -E "^[[:space:]]*MailFrom[[:space:]]*=" "$f") mailer=$(grep -c -E "^[[:space:]]*Mailer[[:space:]]*=" "$f")"'
+}
+function h5_conf_hashes() {
+    timeout 60 docker exec "${S_CONTAINER}" bash -c 'sha256sum /etc/logwatch/conf/logwatch.conf /etc/logwatch/conf/logfiles/clam-update.conf | cut -c1-16 | tr "\n" " "'
+}
+# The logrotate files that exist (Rspamd and Fail2Ban only when enabled) with a short hash each.
+function h5_hashes() {
+    timeout 60 docker exec "${S_CONTAINER}" bash -c 'for n in maillog rspamd fail2ban; do f=/etc/logrotate.d/$n; [[ -f $f ]] && echo "$n $(sha256sum <"$f" | cut -c1-16)"; done; true' | tr '\n' ' '
+}
+# All ten keys back to the DMS defaults; the optional ones are emptied, which resets them.
+function h5_reset() {
+    h3_apply LOGROTATE_INTERVAL=weekly LOGROTATE_COUNT=4 PFLOGSUMM_TRIGGER= PFLOGSUMM_RECIPIENT= PFLOGSUMM_SENDER= \
+        LOGWATCH_INTERVAL=none LOGWATCH_RECIPIENT= LOGWATCH_SENDER= REPORT_RECIPIENT= REPORT_SENDER=
+}
+function h5_diag() {
+    echo "state: $(h5_state | cut -c1-600); pflogsumm cron $(h5_exists "${H5_PF_CRON}"), logwatch cron daily $(h5_exists "${H5_LW_DAILY}") weekly $(h5_exists "${H5_LW_WEEKLY}"); postrotate blocks $(h5_blocks); logwatch.conf $(h5_conf_counts); logrotate files ${*:-$(h5_hashes)}; mail log: $(timeout 60 docker exec "${S_CONTAINER}" tail -n 15 /var/log/mail/mail.log 2>&1 | cut -c1-200 | tr '\n' '|')"
+}
+function h5_short() { jq -c . <<<"$1" 2>/dev/null | cut -c1-500; }
+function handlers_h5() {
+    local base conf_base on gone rot1 rot2 state state_none state_rot cron line blocks_cron blocks1 blocks2 blocks3 rc=0
+    local interval want got counts seen answer trace lw_ok
+    local list_pf=a@example.org,b@example.org list_lw=c@example.org,d@example.org lw_to
+    local -a parts fb_parts
+    open_scenario h5 && run_wizard && scenario_dms_up || { record HANDLERS.h5-pflogsumm failed "stack, wizard or DMS start failed (${WIZARD_OUT:-})"; close_scenario; return; }
+    base=$(h5_hashes)
+    conf_base=$(h5_conf_hashes)
+
+    on=$(h3_apply PFLOGSUMM_TRIGGER=daily_cron PFLOGSUMM_RECIPIENT=report@example.org)
+    state=$(h5_state)
+    cron=$(h5_exists "${H5_PF_CRON}")
+    line=$(h5_pf_line)
+    read -r -a parts <<<"${line}"
+    blocks_cron=$(h5_blocks)
+    gone=$(h3_apply PFLOGSUMM_TRIGGER=)
+    state_none=$(h5_state)
+    rot1=$(h3_apply PFLOGSUMM_TRIGGER=logrotate)
+    state_rot=$(h5_state)
+    blocks1=$(h5_blocks)
+    rot2=$(h3_apply PFLOGSUMM_TRIGGER=logrotate)
+    blocks2=$(h5_blocks)
+    timeout 300 docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/reports-apply >"${WORK_DIR}/h5-again.log" 2>&1 || rc=$?
+    blocks3=$(h5_blocks)
+    if h4_answer_ok "${on}" && h4_answer_ok "${gone}" && h4_answer_ok "${rot1}" && h4_answer_ok "${rot2}" \
+        && [[ "${cron}" == present && "${#parts[@]}" == 4 && "${parts[2]}" == report@example.org && "${blocks_cron}" == 0 ]] \
+        && jq -e '.pflogsumm_trigger == "daily_cron" and .pflogsumm_recipient == ["report@example.org"]' <<<"${state}" >/dev/null \
+        && [[ "$(h5_exists "${H5_PF_CRON}")" == absent ]] && jq -e '.pflogsumm_trigger == ""' <<<"${state_none}" >/dev/null \
+        && jq -e '.pflogsumm_trigger == "logrotate" and .pflogsumm_recipient == ["report@example.org"]' <<<"${state_rot}" >/dev/null \
+        && [[ "${blocks1}" == 1 && "${blocks2}" == 1 && "${rc}" == 0 && "${blocks3}" == 1 ]]; then
+        record HANDLERS.h5-pflogsumm passed "daily_cron with report@example.org: ${H5_PF_CRON} present, ${#parts[@]} arguments, recipient ${parts[2]}; empty trigger: file gone (${state_none}); logrotate: postrotate blocks ${blocks1}, after a second apply ${blocks2}, after reports-apply directly (exit ${rc}) ${blocks3}"
+    else
+        record HANDLERS.h5-pflogsumm failed "daily_cron answer: $(h5_short "${on}"); cron ${cron}, line '${line}', blocks ${blocks_cron}, state ${state}; none answer: $(h5_short "${gone}"), state ${state_none}; logrotate answers: $(h5_short "${rot1}") / $(h5_short "${rot2}"); blocks ${blocks1}/${blocks2}/${blocks3}, direct exit ${rc}: $(tail -n 3 "${WORK_DIR}/h5-again.log" | tr '\n' ' '); $(h5_diag)"
+    fi
+
+    lw_ok=1
+    trace=
+    answer=
+    for interval in daily weekly none; do
+        case ${interval} in
+            daily) want="present absent" ;;
+            weekly) want="absent present" ;;
+            *) want="absent absent" ;;
+        esac
+        answer=$(h3_apply LOGWATCH_INTERVAL="${interval}")
+        got="$(h5_exists "${H5_LW_DAILY}") $(h5_exists "${H5_LW_WEEKLY}")"
+        counts=$(h5_conf_counts)
+        seen=$(h5_state | jq -r '.logwatch_interval')
+        trace+="${interval}: cron files daily/weekly ${got}, logwatch.conf ${counts}, observed ${seen}; "
+        if ! h4_answer_ok "${answer}" || [[ "${got}" != "${want}" || "${counts}" != "mailfrom=1 mailer=1" || "${seen}" != "${interval}" ]]; then
+            lw_ok=0
+            break
+        fi
+    done
+    if [[ ${lw_ok} -eq 1 ]]; then
+        record HANDLERS.h5-logwatch passed "LOGWATCH_INTERVAL daily, weekly, none through the executor, one apply each: ${trace}with none the file still holds exactly one MailFrom and one Mailer line"
+    else
+        record HANDLERS.h5-logwatch failed "${trace}last answer: $(h5_short "${answer}"); with LOGWATCH_INTERVAL=none the logwatch.conf lines are ${counts}; $(h5_diag)"
+    fi
+
+    on=$(h3_apply PFLOGSUMM_TRIGGER=daily_cron PFLOGSUMM_RECIPIENT="${list_pf}" PFLOGSUMM_SENDER=pf@example.org LOGWATCH_INTERVAL=daily LOGWATCH_RECIPIENT="${list_lw}" LOGWATCH_SENDER=lw@example.org)
+    state=$(h5_state)
+    line=$(h5_pf_line)
+    read -r -a parts <<<"${line}"
+    lw_to=$(h5_lw_line)
+    lw_to=${lw_to##*--mailto }
+    gone=$(h3_apply PFLOGSUMM_RECIPIENT= PFLOGSUMM_SENDER= LOGWATCH_RECIPIENT= LOGWATCH_SENDER= REPORT_RECIPIENT=fallback@example.org REPORT_SENDER=reports@example.org)
+    state_none=$(h5_state)
+    rot1=$(h5_pf_line)
+    read -r -a fb_parts <<<"${rot1}"
+    cron=$(h5_lw_line)
+    cron=${cron##*--mailto }
+    if h4_answer_ok "${on}" && h4_answer_ok "${gone}" \
+        && [[ "${#parts[@]}" == 4 && "${parts[2]}" == "${list_pf}" && "${parts[3]}" == pf@example.org && "${lw_to}" == "${list_lw}" ]] \
+        && jq -e '.pflogsumm_recipient == ["a@example.org","b@example.org"] and .pflogsumm_sender == "pf@example.org" and .logwatch_recipient == ["c@example.org","d@example.org"] and .logwatch_sender == "lw@example.org"' <<<"${state}" >/dev/null \
+        && [[ "${#fb_parts[@]}" == 4 && "${fb_parts[2]}" == fallback@example.org && "${fb_parts[3]}" == reports@example.org && "${cron}" == fallback@example.org ]] \
+        && jq -e '.report_recipient == "fallback@example.org" and .report_sender == "reports@example.org"' <<<"${state_none}" >/dev/null; then
+        record HANDLERS.h5-addresses passed "a comma separated list arrives as one argument (SS-15A): ${H5_PF_CRON} has ${#parts[@]} words, recipients ${parts[2]}, sender ${parts[3]}; logwatch --mailto ${lw_to}; own addresses emptied, REPORT_RECIPIENT and REPORT_SENDER take over: ${fb_parts[2]} ${fb_parts[3]}, logwatch ${cron}, observed ${state_none}"
+    else
+        record HANDLERS.h5-addresses failed "list answer: $(h5_short "${on}"); pflogsumm line '${line}' (${#parts[@]} words); logwatch mailto '${lw_to}'; state ${state}; fallback answer: $(h5_short "${gone}"); pflogsumm line '${rot1}'; logwatch mailto '${cron}'; state ${state_none}; $(h5_diag)"
+    fi
+
+    h5_reset >/dev/null
+    local daily7 monthly3 reset hashes_daily hashes_monthly hashes_reset
+    daily7=$(h3_apply LOGROTATE_INTERVAL=daily LOGROTATE_COUNT=7)
+    state=$(h5_state)
+    hashes_daily=$(h5_hashes)
+    monthly3=$(h3_apply LOGROTATE_INTERVAL=monthly LOGROTATE_COUNT=3)
+    state_none=$(h5_state)
+    hashes_monthly=$(h5_hashes)
+    reset=$(h5_reset)
+    state_rot=$(h5_state)
+    hashes_reset=$(h5_hashes)
+    if h4_answer_ok "${daily7}" && h4_answer_ok "${monthly3}" && h4_answer_ok "${reset}" \
+        && jq -e '.logrotate_interval == "daily" and .logrotate_count == 7' <<<"${state}" >/dev/null \
+        && jq -e '.logrotate_interval == "monthly" and .logrotate_count == 3' <<<"${state_none}" >/dev/null \
+        && jq -e '.logrotate_interval == "weekly" and .logrotate_count == 4' <<<"${state_rot}" >/dev/null \
+        && [[ -n "${base}" && "${hashes_daily}" != "${base}" && "${hashes_monthly}" != "${hashes_daily}" && "${hashes_reset}" == "${base}" ]]; then
+        record HANDLERS.h5-logrotate passed "daily 7 and monthly 3 observed in every present logrotate file, then weekly 4: the files are byte-identical to the first start (${base}); logwatch.conf and clam-update.conf hashes at the end ${conf_base} at first start, now $(h5_conf_hashes) (information only)"
+    else
+        record HANDLERS.h5-logrotate failed "daily 7 answer: $(h5_short "${daily7}"), state ${state}, files ${hashes_daily}; monthly 3 answer: $(h5_short "${monthly3}"), state ${state_none}, files ${hashes_monthly}; reset answer: $(h5_short "${reset}"), state ${state_rot}; first start files ${base}; $(h5_diag "${hashes_reset}")"
+    fi
+    close_scenario
+}
 function group_handlers() {
     handlers_h1
     handlers_h2
     handlers_h3
     handlers_h4
+    handlers_h5
 }
