@@ -141,7 +141,54 @@ function handlers_h2() {
     fi
     close_scenario
 }
+# NAME=value pairs staged by the manager user and applied in one executor call
+function h3_apply() {
+    local pair names=()
+    for pair in "$@"; do names+=("\"${pair%%=*}\""); done
+    as_manager "${S_CONTAINER}" bash -c '
+        dir=$1; shift
+        for pair in "$@"; do printf %s "${pair#*=}" >"${dir}/${pair%%=*}"; done' _ "${H1_STAGING}" "$@" || return 1
+    executor_call "${S_CONTAINER}" apply-start-settings "{\"variables\":[$(IFS=,; echo "${names[*]}")]}"
+}
+function h3_state() {
+    executor_call "${S_CONTAINER}" read-state '{"area":"postfix"}' | jq -r '.result | "\(.tls_level) \(.postscreen_action) \(.relay_default_host)"'
+}
+# the SIZE the SMTP service announces; every wait is bounded
+function h3_ehlo_size() {
+    timeout 60 docker exec "${S_CONTAINER}" bash -c '
+        exec 3<>/dev/tcp/127.0.0.1/25 || exit 1
+        read -r -t 10 _ <&3
+        printf "EHLO h3.test\r\n" >&3
+        while read -r -t 10 line <&3; do
+            [[ ${line} == "250-SIZE "* || ${line} == "250 SIZE "* ]] && { echo "${line##*SIZE }" | tr -dc "0-9"; break; }
+            [[ ${line} == "250 "* ]] && break
+        done
+        printf "QUIT\r\n" >&3'
+}
+function h3_postfix_running() { timeout 120 docker exec "${S_CONTAINER}" supervisorctl -c /etc/supervisor/supervisord.conf status postfix dovecot | grep -c RUNNING; }
+# One checkpoint for the group: three easily observed keys plus the postscreen action; the rest is covered by the unit tests.
+function handlers_h3() {
+    local on off state size relay running_on running_off
+    open_scenario h3 && run_wizard && scenario_dms_up || { record HANDLERS.h3 failed "stack, wizard or DMS start failed (${WIZARD_OUT:-})"; close_scenario; return; }
+    on=$(h3_apply TLS_LEVEL=intermediate POSTFIX_MESSAGE_SIZE_LIMIT=20480000 DEFAULT_RELAY_HOST=relay.example.test POSTSCREEN_ACTION=drop)
+    state=$(h3_state)
+    size=$(h3_ehlo_size)
+    relay=$(timeout 120 docker exec "${S_CONTAINER}" postconf -h relayhost)
+    running_on=$(h3_postfix_running)
+    off=$(h3_apply TLS_LEVEL=modern POSTFIX_MESSAGE_SIZE_LIMIT=10240000 POSTSCREEN_ACTION=enforce)
+    running_off=$(h3_postfix_running)
+    if jq -e '.ok == true and (.result.steps[0].deviations | length == 0)' <<<"${on}" >/dev/null 2>&1 \
+        && [[ "${state}" == "intermediate drop relay.example.test" && "${size}" == 20480000 && "${relay}" == relay.example.test && "${running_on}" == 2 ]] \
+        && jq -e '.ok == true and (.result.steps[0].deviations | length == 0)' <<<"${off}" >/dev/null 2>&1 \
+        && [[ "$(h3_state)" == "modern enforce relay.example.test" && "$(h3_ehlo_size)" == 10240000 && "${running_off}" == 2 ]]; then
+        record HANDLERS.h3 passed "tls.level, mail.message_size_limit, relay.default_host and smtp.postscreen.action through the executor: observed ${state}; EHLO SIZE ${size}; postconf relayhost ${relay}; postfix and dovecot RUNNING; reset to modern, enforce and SIZE 10240000 (a relay host cannot be cleared through the executor)"
+    else
+        record HANDLERS.h3 failed "on: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-600); state: ${state}; SIZE: ${size}; relayhost: ${relay}; running ${running_on}; off: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-400); running ${running_off}"
+    fi
+    close_scenario
+}
 function group_handlers() {
     handlers_h1
     handlers_h2
+    handlers_h3
 }
