@@ -322,7 +322,7 @@ def _tls_problem(open_checks: list[Check], context: _Context) -> StageProblem:
         return StageProblem(
             f"The running mail server does not use the wizard's values ({measured}: {detail})",
             hostname,
-            "The hostname and mail domain come only from the wizard. Press Try again so the staged values are applied again.",
+            "The hostname and mail domain come only from the wizard; press Try again to apply the staged values again.",
             _technical(open_checks),
         )
     label = "the configuration" if lead is None else lead.name.value

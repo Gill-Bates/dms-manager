@@ -114,7 +114,7 @@ class _QuotaFailingVolume(ManagedVolume):
 
     def update(self, name: str, change: Callable[[str], str]) -> None:
         if name in self.failing:
-            raise LockTimeoutError("simulated write failure")
+            raise LockTimeoutError(0.1)
         super().update(name, change)
 
 
@@ -134,7 +134,7 @@ def test_a_mailbox_that_stays_without_its_quota_is_reported_as_such(root: Path) 
     def update(name: str, change: Callable[[str], str]) -> None:
         # The first accounts write (the create) works; the undo of it fails like the quota write.
         if name == "postfix-accounts.cf" and (root / name).exists():
-            raise LockTimeoutError("simulated write failure")
+            raise LockTimeoutError(0.1)
         original(name, change)
 
     volume.update = update  # type: ignore[method-assign]

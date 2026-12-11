@@ -663,7 +663,7 @@ def test_a_hostname_mismatch_is_named_with_cause_value_and_correction_after_the_
     assert HOSTNAME in problem.cause
     assert problem.value == HOSTNAME
     assert "hostname" in problem.correction
-    assert any("docker compose up -d" in line for line in problem.technical)
+    assert not any("docker compose" in line for line in problem.technical)
     assert "docker compose" not in problem.correction
 
 
