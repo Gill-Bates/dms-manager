@@ -133,8 +133,13 @@ RUN groupadd --system --gid 10001 dmsmanager \
     # The DMS image ships neither file; its setup only appends to them, so the clean state is an empty file.
     && : >/usr/local/lib/dms-image/pristine/reports/logwatch.conf && : >/usr/local/lib/dms-image/pristine/reports/clam-update.conf \
     && install -d -o 10001 -g 10001 -m 0700 /var/lib/dms-manager /var/backups/dms-manager \
-    && sed -i '/^\[program:mailserver\]/,/^\[program:cron\]/ s/^autostart=true$/autostart=false/' \
-        /etc/supervisor/conf.d/dms-services.conf \
+    # Only [program:mailserver] changes; the pinned DMS file has 18 autostart=false and this one autostart=true, so a DMS bump that
+    # moves or adds one fails the count. `cat >` keeps the owner and mode of the original file.
+    && awk '/^\[/{s=($0=="[program:mailserver]")} s&&/^autostart=true$/{$0="autostart=false"} 1' \
+        /etc/supervisor/conf.d/dms-services.conf >/tmp/dms-services.conf \
+    && cat /tmp/dms-services.conf >/etc/supervisor/conf.d/dms-services.conf && rm /tmp/dms-services.conf \
+    && test "$(grep -c '^autostart=false$' /etc/supervisor/conf.d/dms-services.conf)" = 19 \
+    && ! grep -q '^autostart=true$' /etc/supervisor/conf.d/dms-services.conf \
     && awk '/^\[program:mailserver\]/{f=1;next} /^\[/{f=0} f&&/^autostart=false$/{ok=1} END{exit !ok}' \
         /etc/supervisor/conf.d/dms-services.conf \
     && cd /opt/dms-manager && /opt/dms-manager/venv/bin/python -c "import app, fastapi, sqlite3, ssl, uvicorn"
