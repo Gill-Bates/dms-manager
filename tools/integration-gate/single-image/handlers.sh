@@ -80,6 +80,68 @@ function handlers_h1() {
     fi
     close_scenario
 }
+# H2: the four Rspamd and Sieve keys, applied together and reset through the executor path (HD4: observed with rspamadm configdump).
+H2_VARIABLES='"RSPAMD_GREYLISTING","RSPAMD_LEARN","MOVE_SPAM_TO_JUNK","RSPAMD_CHECK_AUTHENTICATED"'
+function h2_apply() {
+    as_manager "${S_CONTAINER}" bash -c '
+        printf %s "$1" >"$5/RSPAMD_GREYLISTING"; printf %s "$2" >"$5/RSPAMD_LEARN"
+        printf %s "$3" >"$5/MOVE_SPAM_TO_JUNK"; printf %s "$4" >"$5/RSPAMD_CHECK_AUTHENTICATED"' _ "$1" "$2" "$3" "$4" "${H1_STAGING}" || return 1
+    executor_call "${S_CONTAINER}" apply-start-settings "{\"variables\":[${H2_VARIABLES}]}"
+}
+# greylisting, learning, move_to_junk, check_authenticated as the observation of the running service reports them
+function h2_state() {
+    executor_call "${S_CONTAINER}" read-state '{"area":"rspamd"}' | jq -r '.result | "\(.greylisting) \(.learning) \(.move_to_junk) \(.check_authenticated)"'
+}
+function h2_dump() { timeout 120 docker exec "${S_CONTAINER}" rspamadm configdump "$1" 2>&1; }
+function h2_rspamd_running() { timeout 120 docker exec "${S_CONTAINER}" supervisorctl -c /etc/supervisor/supervisord.conf status rspamd | grep -q RUNNING; }
+function h2_counts() {
+    timeout 120 docker exec "${S_CONTAINER}" bash -c 'f=/etc/dovecot/conf.d/90-sieve.conf; echo "learn_spam=$(grep -c "sieve_script learn_spam" $f) learn_ham=$(grep -c "sieve_script learn_ham" $f) spam_to_junk=$(grep -c "sieve_script spam_to_junk" $f)"'
+}
+function handlers_h2() {
+    local on off state dump_grey dump_settings counts mail queue_before queue_after rc
+    open_scenario h2 && run_wizard && scenario_dms_up || { record HANDLERS.h2-on failed "stack, wizard or DMS start failed (${WIZARD_OUT:-})"; close_scenario; return; }
+    queue_before=$(h1_queue)
+    on=$(h2_apply 1 1 0 1)
+    state=$(h2_state)
+    dump_grey=$(h2_dump greylist | grep -E '^\s*enabled' | head -n 1 | tr -d ' ')
+    dump_settings=$(h2_dump settings | grep -c -E '^\s*"?authenticated"?\s*[=:]?\s*\{')
+    counts=$(h2_counts)
+    if jq -e '.ok == true and (.result.steps[0].deviations | length == 0)' <<<"${on}" >/dev/null 2>&1 \
+        && [[ "${state}" == "true true false true" && "${dump_grey}" == enabled=true* && "${dump_settings}" == 0 ]] \
+        && [[ "${counts}" == "learn_spam=1 learn_ham=1 spam_to_junk=0" ]] && h2_rspamd_running; then
+        record HANDLERS.h2-on passed "the four keys through the executor: observed ${state}; rspamadm configdump greylist ${dump_grey}, settings with ${dump_settings} authenticated blocks; ${counts}; rspamd RUNNING"
+    else
+        record HANDLERS.h2-on failed "answer: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-600); state: ${state}; greylist: ${dump_grey}; authenticated blocks: ${dump_settings}; ${counts}"
+    fi
+    timeout 300 docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/rspamd-apply >"${WORK_DIR}/h2-again-1.log" 2>&1
+    rc=$?
+    timeout 300 docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/rspamd-apply >"${WORK_DIR}/h2-again-2.log" 2>&1
+    rc="${rc}/$?"
+    state=$(h2_state)
+    counts=$(h2_counts)
+    if [[ "${rc}" == "0/0" && "${state}" == "true true false true" && "${counts}" == "learn_spam=1 learn_ham=1 spam_to_junk=0" ]]; then
+        record HANDLERS.h2-idempotent passed "rspamd-apply twice more on the applied values, exit ${rc}: ${state}; ${counts}"
+    else
+        record HANDLERS.h2-idempotent failed "exit ${rc}; ${state}; ${counts}; $(tail -n 3 "${WORK_DIR}/h2-again-2.log" | tr '\n' ' ')"
+    fi
+    off=$(h2_apply 0 0 1 0)
+    state=$(h2_state)
+    dump_grey=$(h2_dump greylist | grep -E '^\s*enabled' | head -n 1 | tr -d ' ')
+    dump_settings=$(h2_dump settings | grep -c -E '^\s*"?authenticated"?\s*[=:]?\s*\{')
+    counts=$(h2_counts)
+    mail=$(h1_mail_accepted)
+    queue_after=$(h1_queue)
+    if jq -e '.ok == true and (.result.steps[0].deviations | length == 0)' <<<"${off}" >/dev/null 2>&1 \
+        && [[ "${state}" == "false false true false" && "${dump_grey}" == enabled=false* && "${dump_settings}" -ge 1 ]] \
+        && [[ "${counts}" == "learn_spam=0 learn_ham=0 spam_to_junk=1" ]] && h2_rspamd_running \
+        && [[ "${mail}" == accepted && "${queue_after}" == "${queue_before}" ]]; then
+        record HANDLERS.h2-off passed "reset through the executor: observed ${state}; greylist ${dump_grey}, ${dump_settings} authenticated blocks; ${counts}; mail ${mail}; queue entries ${queue_before} before, ${queue_after} after"
+    else
+        record HANDLERS.h2-off failed "answer: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-600); state: ${state}; greylist: ${dump_grey}; authenticated blocks: ${dump_settings}; ${counts}; mail: ${mail}; queue ${queue_before}/${queue_after}"
+    fi
+    close_scenario
+}
 function group_handlers() {
     handlers_h1
+    handlers_h2
 }

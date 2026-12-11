@@ -411,7 +411,7 @@ function record_not_executed() {
     local reason="$1" group id
     declare -A groups=(
         [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root manager-reads-mail-log"
-        [HANDLERS]="h1-on h1-idempotent h1-off"
+        [HANDLERS]="h1-on h1-idempotent h1-off h2-on h2-idempotent h2-off"
         [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery message-size-limit"
         [SECURITY]="root-consumed-file-inventory negative-checks hostile-valid-inputs"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"

@@ -92,6 +92,16 @@ Handler H1 (`services.postgrey.enabled`, task 49.6, `.agents/tasks/single-image/
 | Reproduced: per-directory state link `/var/lib/postgrey` to `/var/mail-state/lib-postgrey` (shape of `mail_state.sh:76-101`, idempotent) and its chown to `postgrey` (`mail_state.sh:124`) | about 15 lines | 3 | medium: same shape as the ClamAV link; the shared helper is `dms_link_state_dir` |
 | Service control: `supervisorctl start|stop postgrey`, port 10023 wait (startsecs is 0, so RUNNING alone proves nothing) | 3 lines | 1 | low |
 The greylist database and the link stay after OFF, like the ClamAV database (section 11 a). ON without `/var/mail-state` is refused with a reason (HD9).
+Handler H2 (`spam.greylisting.enabled`, `spam.learning.auto.enabled`, `spam.move_to_junk.enabled`, `spam.check_authenticated.enabled`, task 49.6, handler design section 5):
+| Item | Lines | Depth | DMS-update effort (not verified) |
+|---|---|---|---|
+| DMS functions called as they are: `_setup_spam_to_junk` (`setup.d/security/misc.sh`), `__rspamd__setup_learning`, `__rspamd__setup_greylisting`, `__rspamd__setup_check_authenticated` (`setup.d/security/rspamd.sh`), `_rspamd_get_envs` (`helpers/rspamd.sh`) | 0 copied | 1 | medium: private functions; the learning and move-to-Junk functions append blocks on every call |
+| New file `rspamd-apply` (convergent wrapper, its own counter wrapper) in `/opt/dms-image/wrappers/` | 1 file | 1 | low |
+| Neutralising by the HD3 store: `greylist.conf` and `settings.conf` are copied back from `/opt/dms-image/pristine/tree/etc/rspamd/local.d/`; the `imap_sieve` value is read from the pristine `20-imap.conf` | about 12 lines | 3 | low: no DMS text is copied, the store is re-taken per DMS update |
+| Reproduced: awk filter that drops the top-level blocks `sieve_script learn_spam`, `learn_ham`, `spam_to_junk` and the comment line `# Moves e-mails marked with spam headers into Junk` from `90-sieve.conf` (HD1, matched by block name and that comment text) | about 15 lines | 3 | medium: re-check the block and comment text after every DMS update |
+| Reproduced: removal of `learn-{spam,ham}.{sieve,svbin}`, `70-spam_to_junk.{sieve,svbin}`, the `rspamc` link in `sieve-pipe`, and the two `touch` lines of `_setup_post` | 5 lines | 3 | low |
+| Service control: `dovecot reload`, `supervisorctl restart rspamd` (HD4) and a wait for the Rspamd controller port 11334 (startsecs is not proof) | 4 lines | 1 | low |
+Before `/CONTAINER_START` exists the wrapper changes nothing, because the first DMS start applies the values (HD6, design D6). Keys that need Rspamd report null (not applicable) while `ENABLE_RSPAMD` is not 1 (design D7). Observation: `rspamadm configdump greylist|settings`, the Dovecot files and the compiled Sieve files with Rspamd and Dovecot RUNNING; Dovecot behaviour under `dovecot reload` is not measured (design D10).
 
 ## 4. Security comparison (requirement 8.16)
 | Aspect | Two containers today | Spike image (measured or declared) |
