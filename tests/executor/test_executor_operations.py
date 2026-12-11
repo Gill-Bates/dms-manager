@@ -95,6 +95,7 @@ class Environment:
         self.wrappers = FakeWrappers()
         self.restrictions: str | None = "permit_mynetworks, reject_unauth_destination"
         self.port_listening = False
+        self.configdump: dict[str, str] = {}
         self.live = root / "live"
         (self.live / "etc" / "postfix").mkdir(parents=True)
         (self.live / "etc" / "postfix" / "main.cf").write_text("smtpd_recipient_restrictions = a\n")
@@ -133,6 +134,7 @@ class Environment:
             monitor=executor_module.Monitor(root=self.fs),
             observe_size=lambda: _size_observation(1024),
             read_restrictions=lambda: self.restrictions,
+            read_configdump=self.configdump.get,
             port_open=lambda port: port == executor_module.POSTGREY_PORT and self.port_listening,
         )
 
@@ -768,7 +770,10 @@ def test_a_failed_wrapper_after_a_first_write_removes_the_file_again(env: Enviro
 def test_the_wrapper_runner_starts_only_the_named_wrappers() -> None:
     with pytest.raises(ValueError, match="is not a wrapper"):
         executor_module.SubprocessWrappers().run("clamav-on; id")
-    check_equal(sorted(executor_module.WRAPPER_NAMES), ["clamav-off", "clamav-on", "postgrey-off", "postgrey-on"])
+    check_equal(
+        sorted(executor_module.WRAPPER_NAMES),
+        ["clamav-off", "clamav-on", "postgrey-off", "postgrey-on", "rspamd-apply"],
+    )
     check_equal(set(executor_module.EXPECTED_CHANGES), executor_module.WRAPPER_NAMES)
 
 
@@ -964,6 +969,137 @@ def test_the_postgrey_observation_is_unknown_while_dms_is_not_running(env: Envir
     state = _read_services(env)
 
     check_equal((state["enabled"], state["dms_running"]), (None, False))
+
+
+# --- Rspamd and Sieve handler (H2) -------------------------------------------------------------------------
+GREYLIST_CONF = "etc/rspamd/local.d/greylist.conf"
+SIEVE_CONF = "etc/dovecot/conf.d/90-sieve.conf"
+IMAP_CONF = "etc/dovecot/conf.d/20-imap.conf"
+LEARN_BLOCKS = (
+    "mailbox Junk {\n  sieve_script learn_spam {\n  }\n}\nimapsieve_from Junk {\n  sieve_script learn_ham {\n  }\n}\n"
+)
+
+
+def _prepare_rspamd(env: Environment) -> None:
+    """DMS is up, Rspamd on, every key of the group at its neutral value."""
+    env.paths.setup_marker.write_text("")
+    env.active("ENABLE_RSPAMD").write_text("1")
+    env.supervisor.state = RUNNING
+    env.supervisor.extra = RUNNING_PROGRAMS
+    _rspamd_files(env, greylisting=False, learning=False, junk=False, authenticated=True)
+
+
+def _rspamd_files(env: Environment, *, greylisting: bool, learning: bool, junk: bool, authenticated: bool) -> None:
+    _fs_write(env, GREYLIST_CONF, f"enabled = {'true' if greylisting else 'false'};\n")
+    _fs_write(env, IMAP_CONF, f"  imap_sieve = {'yes' if learning else 'no'}\n")
+    _fs_write(
+        env,
+        SIEVE_CONF,
+        (LEARN_BLOCKS if learning else "") + ("sieve_script spam_to_junk {\n    type = after\n}\n" if junk else ""),
+    )
+    for name in ("learn-spam.svbin",):
+        path = env.fs / "usr/lib/dovecot/sieve-pipe" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        if learning:
+            path.write_text("x")
+    junk_file = env.fs / "usr/lib/dovecot/sieve-global/after/70-spam_to_junk.svbin"
+    junk_file.parent.mkdir(parents=True, exist_ok=True)
+    junk_file.unlink(missing_ok=True)
+    if junk:
+        junk_file.write_text("x")
+    env.configdump.clear()
+    env.configdump |= {
+        "greylist": f"greylist {{\n  enabled = {'true' if greylisting else 'false'};\n}}\n",
+        "settings": "settings {\n  other {\n  }\n" + ("  authenticated {\n  }\n" if authenticated else "") + "}\n",
+    }
+
+
+def _rspamd_effects(env: Environment, **state: bool) -> Any:
+    def effects() -> None:
+        _rspamd_files(env, **state)
+
+    return effects
+
+
+def _read_rspamd(env: Environment) -> dict[str, Any]:
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "rspamd"}})
+    check(answer["ok"] is True, str(answer))
+    return answer["result"]
+
+
+def test_changing_two_rspamd_keys_runs_the_convergent_wrapper_once_and_each_key_is_observed(env: Environment) -> None:
+    _prepare_rspamd(env)
+    env.wrappers.effects["rspamd-apply"] = _rspamd_effects(
+        env, greylisting=True, learning=True, junk=False, authenticated=True
+    )
+    env.stage("RSPAMD_GREYLISTING", "1")
+    env.stage("RSPAMD_LEARN", "1")
+    env.stage("MOVE_SPAM_TO_JUNK", "0")
+    answer = env.apply("RSPAMD_GREYLISTING", "RSPAMD_LEARN", "MOVE_SPAM_TO_JUNK")
+    check(answer["ok"] is True, str(answer))
+    check_equal(env.wrappers.calls, ["rspamd-apply"])
+    check_equal(answer["result"]["steps"][0]["deviations"], [])
+    check_equal(answer["result"]["steps"][0]["expected"]["programs"]["rspamd"], "RUNNING")
+    state = _read_rspamd(env)
+    check_equal(
+        {key: state[key] for key in ("greylisting", "learning", "move_to_junk", "check_authenticated")},
+        {"greylisting": True, "learning": True, "move_to_junk": False, "check_authenticated": False},
+    )
+
+
+def test_a_value_equal_to_the_dms_default_of_an_absent_file_runs_no_rspamd_wrapper(env: Environment) -> None:
+    _prepare_rspamd(env)
+    env.stage("MOVE_SPAM_TO_JUNK", "1")
+    env.stage("RSPAMD_GREYLISTING", "0")
+    check(env.apply("MOVE_SPAM_TO_JUNK", "RSPAMD_GREYLISTING")["ok"] is True)
+    check_equal(env.wrappers.calls, [])
+
+
+def test_a_failing_rspamd_wrapper_is_its_own_counter_after_the_previous_values_are_back(env: Environment) -> None:
+    _prepare_rspamd(env)
+    env.active("RSPAMD_GREYLISTING").write_text("0")
+    env.wrappers.exit_codes["rspamd-apply"] = 3
+    env.stage("RSPAMD_GREYLISTING", "1")
+    answer = env.apply("RSPAMD_GREYLISTING")
+    check(answer["ok"] is False)
+    check("rspamd-apply failed with exit code 3" in answer["error"], answer["error"])
+    check_equal(env.wrappers.calls, ["rspamd-apply", "rspamd-apply"])
+    check_equal(env.active("RSPAMD_GREYLISTING").read_text(), "0")
+
+
+def test_an_rspamd_that_is_not_running_after_the_wrapper_fails_the_apply_and_the_observation(env: Environment) -> None:
+    _prepare_rspamd(env)
+    stopped = RUNNING_PROGRAMS.replace(
+        "rspamd                           RUNNING   pid 8", "rspamd  STOPPED   Not started"
+    )
+
+    def effects() -> None:
+        _rspamd_files(env, greylisting=True, learning=False, junk=False, authenticated=True)
+        env.supervisor.extra = stopped
+
+    env.wrappers.effects["rspamd-apply"] = effects
+    env.stage("RSPAMD_GREYLISTING", "1")
+    answer = env.apply("RSPAMD_GREYLISTING")
+    check(answer["ok"] is False)
+    check_equal(answer["data"]["steps"][0]["deviations"], ["program rspamd is STOPPED, expected RUNNING"])
+    effects()
+    check_equal(_read_rspamd(env)["greylisting"], None)
+
+
+def test_the_rspamd_observation_is_not_applicable_without_rspamd_and_unknown_without_a_running_dms(
+    env: Environment,
+) -> None:
+    _prepare_rspamd(env)
+    _rspamd_files(env, greylisting=True, learning=False, junk=True, authenticated=True)
+    check_equal(_read_rspamd(env)["greylisting"], True)
+    check_equal(_read_rspamd(env)["move_to_junk"], True)
+    env.active("ENABLE_RSPAMD").write_text("0")
+    state = _read_rspamd(env)
+    check_equal((state["greylisting"], state["learning"], state["rspamd_enabled"]), (None, None, False))
+    check_equal(state["move_to_junk"], True)
+    env.supervisor.state = STOPPED
+    check_equal(_read_rspamd(env)["move_to_junk"], None)
 
 
 def test_the_message_size_observation_reports_the_announced_value_with_its_time(env: Environment) -> None:

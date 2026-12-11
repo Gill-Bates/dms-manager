@@ -57,8 +57,8 @@ function dms_control() {
 
 # A program with startsecs=0 is RUNNING at once, so the listening port is the proof that it came up (or went down).
 function dms_wait_port() {
-  local PORT=${1} WANT=${2}
-  for _ in {1..40}; do
+  local PORT=${1} WANT=${2} TRIES=${3:-40}
+  for ((TRY = 0; TRY < TRIES; TRY++)); do
     if (exec 3<>"/dev/tcp/127.0.0.1/${PORT}") 2>/dev/null; then
       [[ ${WANT} == open ]] && return 0
     else
@@ -66,7 +66,7 @@ function dms_wait_port() {
     fi
     sleep 0.5
   done
-  dms_fail "port ${PORT} is not ${WANT} after 20 s"
+  dms_fail "port ${PORT} is not ${WANT} after $((TRIES / 2)) s"
 }
 
 # Same steps as the matching entry of `_setup_save_states` (mail_state.sh), for this one directory and idempotent.

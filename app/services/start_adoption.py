@@ -86,7 +86,16 @@ NOTE_EFFECTIVE = "the running mail server shows the written value"
 NOTE_DIFFERS = "the written value differs from the last recorded write"
 NOTE_REPORTED = "reported by the operator, not proven"
 # Keys the Privileged_Executor applies at runtime: there is no container recreation to wait for or to ask for.
-RUNTIME_HANDLER_KEYS = frozenset({"services.clamav.enabled", "services.postgrey.enabled"})
+RUNTIME_HANDLER_KEYS = frozenset(
+    {
+        "services.clamav.enabled",
+        "services.postgrey.enabled",
+        "spam.greylisting.enabled",
+        "spam.learning.auto.enabled",
+        "spam.move_to_junk.enabled",
+        "spam.check_authenticated.enabled",
+    }
+)
 # DMS announces a bare SIZE without a number for a limit of 0 (RFC 1870), which the reader maps to Unknown.
 UNOBSERVABLE_VALUES: Mapping[str, frozenset[Any]] = {KEY_MESSAGE_SIZE_LIMIT: frozenset({0})}
 NOTE_UNOBSERVABLE_VALUE = f"{NOTE_UNCONFIRMED}: the running mail server shows no number for this value"

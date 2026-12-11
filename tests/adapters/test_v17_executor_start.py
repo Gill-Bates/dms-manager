@@ -289,6 +289,24 @@ def test_the_postgrey_reading_is_known_only_when_fragment_program_and_port_agree
     check_equal((unknown.state, unknown.value), ("unknown", None))
 
 
+def test_the_rspamd_group_readings_come_from_one_observation_and_are_unknown_when_a_check_is_missing(rig: Rig) -> None:
+    keys = [
+        "spam.greylisting.enabled",
+        "spam.learning.auto.enabled",
+        "spam.move_to_junk.enabled",
+        "spam.check_authenticated.enabled",
+    ]
+    rig.world.supervisor.state = RUNNING
+    rig.world.executor.read_configdump = lambda section: (
+        "greylist {\n enabled = true;\n}\n" if section == "greylist" else None
+    )
+    readings = {reading.key: reading for reading in rig.operations.running(keys)}
+    check_equal(
+        (readings[keys[0]].state, readings[keys[0]].value, readings[keys[0]].source), ("unknown", None, "executor")
+    )
+    check_equal(readings[keys[3]].state, "unknown")
+
+
 def test_an_unreachable_executor_gives_an_unknown_reading_not_an_error(rig: Rig) -> None:
     rig.world.stop()
 

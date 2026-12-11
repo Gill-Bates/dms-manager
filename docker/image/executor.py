@@ -75,7 +75,7 @@ DMS_PROGRAMS = (
 )
 _BUSY_STATES = frozenset({"RUNNING", "STARTING", "BACKOFF", "STOPPING"})
 _STATUS_LINE = re.compile(r"^(\S+)\s+([A-Z]+)\b")
-READ_STATE_AREAS = ("dms", "clamav", "message_size", "services")
+READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd")
 # Per operation: what this code itself starts and opens (enforced); effects of DMS functions are measured elsewhere.
 OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     "start-dms": {
@@ -83,12 +83,18 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
         "opens_paths": ["<data>/setup-complete (lstat)", "<run>/dms-failure.json (unlink)"],
     },
     "read-state": {
-        "programs": ["supervisorctl status", "postconf -h smtpd_recipient_restrictions"],
+        "programs": [
+            "supervisorctl status",
+            "postconf -h smtpd_recipient_restrictions",
+            "rspamadm configdump greylist",
+            "rspamadm configdump settings",
+        ],
         "opens_paths": [
             "<run>/dms-failure.json (read)",
             "the ClamAV files of CLAMAV_OBSERVED (read)",
             "tcp 127.0.0.1:25 (EHLO, QUIT)",
             "tcp 127.0.0.1:10023 (connect, close)",
+            "the Dovecot Sieve files of RSPAMD_OBSERVED (read)",
         ],
     },
     "apply-start-settings": {
@@ -98,6 +104,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "/opt/dms-image/wrappers/clamav-off",
             "/opt/dms-image/wrappers/postgrey-on",
             "/opt/dms-image/wrappers/postgrey-off",
+            "/opt/dms-image/wrappers/rspamd-apply",
         ],
         "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)", "the monitored paths (read)"],
     },
@@ -119,9 +126,34 @@ HANDLERS: dict[str, tuple[str, str, str]] = {
     CLAMAV_VARIABLE: ("clamav-on", "clamav-off", "clamav"),
     POSTGREY_VARIABLE: ("postgrey-on", "postgrey-off", "postgrey"),
 }
-WRAPPER_NAMES = frozenset(name for on, off, _ in HANDLERS.values() for name in (on, off))
-COUNTER_WRAPPER = {name: counter for on, off, _ in HANDLERS.values() for name, counter in ((on, off), (off, on))}
-WRAPPER_PROGRAM = {name: program for on, off, program in HANDLERS.values() for name in (on, off)}
+# Convergent wrapper to the variables it reads (with the DMS default of an absent file) and the program it restarts.
+RSPAMD_WRAPPER = "rspamd-apply"
+CONVERGENT: dict[str, tuple[dict[str, str], str]] = {
+    RSPAMD_WRAPPER: (
+        {"RSPAMD_GREYLISTING": "0", "RSPAMD_LEARN": "0", "MOVE_SPAM_TO_JUNK": "1", "RSPAMD_CHECK_AUTHENTICATED": "0"},
+        "rspamd",
+    ),
+}
+WRAPPER_NAMES = frozenset(
+    (*(name for on, off, _ in HANDLERS.values() for name in (on, off)), *CONVERGENT),
+)
+# A convergent wrapper is its own counter: after the previous value files are back, the same call converges again.
+COUNTER_WRAPPER = {
+    **{name: counter for on, off, _ in HANDLERS.values() for name, counter in ((on, off), (off, on))},
+    **{name: name for name in CONVERGENT},
+}
+WRAPPER_PROGRAM = {
+    **{name: program for on, off, program in HANDLERS.values() for name in (on, off)},
+    **{name: program for name, (_, program) in CONVERGENT.items()},
+}
+RSPAMD_GREYLIST_CONF = "/etc/rspamd/local.d/greylist.conf"
+RSPAMD_SIEVE_CONF = "/etc/dovecot/conf.d/90-sieve.conf"
+RSPAMD_IMAP_CONF = "/etc/dovecot/conf.d/20-imap.conf"
+RSPAMD_SIEVE_PIPE = "/usr/lib/dovecot/sieve-pipe"
+RSPAMD_SIEVE_AFTER = "/usr/lib/dovecot/sieve-global/after"
+RSPAMD_CONFIGDUMP_TIMEOUT = 30
+_CONFIGDUMP_ENABLED = re.compile(r"^\s*enabled\s*=\s*(true|false)\s*;?\s*$", re.MULTILINE)
+_AUTHENTICATED_SETTING = re.compile(r'^\s*"?authenticated"?\s*[=:]?\s*\{', re.MULTILINE)
 POSTGREY_FRAGMENT = "check_policy_service inet:127.0.0.1:10023"
 POSTGREY_PORT = 10023
 WRAPPER_TIMEOUT = 300
@@ -141,6 +173,8 @@ MONITORED_TREES = (
     "/etc/postfix",
     "/etc/rspamd",
     "/etc/supervisor",
+    "/usr/lib/dovecot/sieve-global",
+    "/usr/lib/dovecot/sieve-pipe",
     SHIPPED_RELEASE.config_root,
 )
 MONITORED_FILES = (
@@ -184,6 +218,16 @@ EXPECTED_CHANGES = {
     ),
     # The edits of /etc/default/postgrey and the state link are kept after OFF, so a repeated switch stays idempotent.
     "postgrey-off": POSTGREY_COMMON_CHANGES,
+    RSPAMD_WRAPPER: (
+        "/etc/dms-settings",
+        "/root/.bashrc",
+        RSPAMD_GREYLIST_CONF,
+        "/etc/rspamd/local.d/settings.conf",
+        RSPAMD_SIEVE_CONF,
+        RSPAMD_IMAP_CONF,
+        f"{RSPAMD_SIEVE_PIPE}/*",
+        f"{RSPAMD_SIEVE_AFTER}/*",
+    ),
 }
 _ANTIVIRUS_ENABLED = re.compile(r"^enabled\s*=\s*(true|false)\s*;?\s*$", re.MULTILINE)
 _BYPASS_LINE = "@bypass_virus_checks_maps = (1);"
@@ -324,6 +368,8 @@ class SubprocessWrappers:
                     done = subprocess.run(["/opt/dms-image/wrappers/clamav-on"], check=False, **options)
                 case "clamav-off":
                     done = subprocess.run(["/opt/dms-image/wrappers/clamav-off"], check=False, **options)
+                case "rspamd-apply":
+                    done = subprocess.run(["/opt/dms-image/wrappers/rspamd-apply"], check=False, **options)
                 case "postgrey-on":
                     done = subprocess.run(["/opt/dms-image/wrappers/postgrey-on"], check=False, **options)
                 case _:
@@ -410,6 +456,7 @@ class Executor:
     observe_size: Callable[[], RunningObservation] = field(default=partial(observe_message_size_limit, SMTP_HOST))
     # Read-only probes of the services area; tests replace them.
     read_restrictions: Callable[[], str | None] = field(default_factory=lambda: _postfix_restrictions)
+    read_configdump: Callable[[str], str | None] = field(default_factory=lambda: _rspamd_configdump)
     port_open: Callable[[int], bool] = field(default_factory=lambda: _port_open)
     # Test seam: called after the staged text was read and before it is written, to model a swap in that window.
     after_read: Callable[[], None] | None = None
@@ -488,6 +535,8 @@ class Executor:
             return self._observe_message_size()
         if area == "services":
             return self._observe_postgrey()
+        if area == "rspamd":
+            return self._observe_rspamd()
         programs = parse_status(self.supervisor.status())
         return {
             "programs": programs,
@@ -568,6 +617,82 @@ class Executor:
             "program": postgrey,
             "fragment_count": count,
             "checks": {name: {"on": pair[0], "off": pair[1]} for name, pair in checks.items()},
+            "started_at": started_at,
+            "observed_at": _now(),
+        }
+
+    def _observe_rspamd(self) -> dict[str, Any]:
+        """Per key of the Rspamd and Sieve group, each check for both targets; a key is set only when the checks agree.
+
+        A key that needs Rspamd is not applicable (null) while ENABLE_RSPAMD is not 1, and all stay null without
+        a running DMS; a restarted Rspamd or a Dovecot that is not RUNNING leaves the key unknown.
+        """
+        started_at = _now()
+        programs = parse_status(self.supervisor.status())
+        dms_running = programs.get("mailserver") in _BUSY_STATES
+        rspamd_enabled = self._active_value(RSPAMD_VARIABLE) == "1"
+        files = self.monitor
+        sieve = _read_text(files.real(RSPAMD_SIEVE_CONF))
+        imap = _read_text(files.real(RSPAMD_IMAP_CONF))
+        running = {name: (programs.get(name) == "RUNNING",) * 2 for name in ("rspamd", "dovecot")}
+
+        def count(text: str | None, needle: str) -> int | None:
+            return None if text is None else text.count(needle)
+
+        def present(count_: int | None) -> tuple[bool | None, bool | None]:
+            return (None, None) if count_ is None else (count_ == 1, count_ == 0)
+
+        def file_state(path: str) -> tuple[bool | None, bool | None]:
+            exists = files.real(path).is_file()
+            return exists, not exists
+
+        imap_sieve = None if imap is None else re.search(r"^\s*imap_sieve\s*=\s*(yes|no)\s*$", imap, re.MULTILINE)
+        junk = file_state(f"{RSPAMD_SIEVE_AFTER}/70-spam_to_junk.svbin")
+        checks: dict[str, dict[str, tuple[bool | None, bool | None]]] = {
+            "move_to_junk": {
+                "dovecot": running["dovecot"],
+                "sieve_conf": present(count(sieve, "sieve_script spam_to_junk {")),
+                "compiled": junk,
+            },
+        }
+        if rspamd_enabled:
+            grey = self.read_configdump("greylist") if dms_running else None
+            grey_match = None if grey is None else _CONFIGDUMP_ENABLED.search(grey)
+            settings = self.read_configdump("settings") if dms_running else None
+            authenticated = None if settings is None else bool(_AUTHENTICATED_SETTING.search(settings))
+            checks["greylisting"] = {
+                "rspamd": running["rspamd"],
+                "configdump": (None, None)
+                if grey_match is None
+                else (grey_match.group(1) == "true", grey_match.group(1) == "false"),
+            }
+            checks["check_authenticated"] = {
+                "rspamd": running["rspamd"],
+                "configdump": (None, None) if authenticated is None else (not authenticated, authenticated),
+            }
+            checks["learning"] = {
+                "rspamd": running["rspamd"],
+                "dovecot": running["dovecot"],
+                "imap_sieve": (None, None)
+                if imap_sieve is None
+                else (imap_sieve.group(1) == "yes", imap_sieve.group(1) == "no"),
+                "learn_spam": present(count(sieve, "sieve_script learn_spam {")),
+                "learn_ham": present(count(sieve, "sieve_script learn_ham {")),
+                "compiled": file_state(f"{RSPAMD_SIEVE_PIPE}/learn-spam.svbin"),
+            }
+        keys: dict[str, bool | None] = {}
+        for key in ("greylisting", "learning", "move_to_junk", "check_authenticated"):
+            pairs = checks.get(key)
+            readable = dms_running and pairs is not None and all(pair != (None, None) for pair in pairs.values())
+            keys[key] = _agreed(pairs) if readable and pairs is not None else None
+        return {
+            **keys,
+            "dms_running": dms_running,
+            "rspamd_enabled": rspamd_enabled,
+            "checks": {
+                key: {name: {"on": pair[0], "off": pair[1]} for name, pair in pairs.items()}
+                for key, pairs in checks.items()
+            },
             "started_at": started_at,
             "observed_at": _now(),
         }
@@ -791,6 +916,12 @@ class Executor:
             old = before.get(variable)
             if text != (old.decode("ascii") if old is not None else "0"):
                 wanted.append(wrapper_on if text == "1" else wrapper_off)
+        for wrapper, (defaults, _program) in CONVERGENT.items():
+            if any(
+                name in staged and staged[name] != _text_of(before.get(name), default)
+                for name, default in defaults.items()
+            ):
+                wanted.append(wrapper)
         steps: list[dict[str, Any]] = []
         for index, wrapper in enumerate(wanted):
             step = self._measured_step(wrapper)
@@ -865,6 +996,10 @@ class Executor:
             log.exception("could not restore %s", name)
 
 
+def _text_of(raw: bytes | None, default: str) -> str:
+    return default if raw is None else raw.decode("ascii", errors="replace")
+
+
 def _agreed(checks: Mapping[str, tuple[bool | None, bool | None]]) -> bool | None:
     """True when every applicable "on" check holds, False when every applicable "off" check holds, else None."""
     on = [pair[0] for pair in checks.values() if pair[0] is not None]
@@ -890,6 +1025,27 @@ def _postfix_restrictions() -> str | None:
     except OSError, subprocess.TimeoutExpired:
         return None
     return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _rspamd_configdump(section: str) -> str | None:
+    """`rspamadm configdump <section>`: the configuration Rspamd would load; None when it cannot be read."""
+    options: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": RSPAMD_CONFIGDUMP_TIMEOUT,
+        "stdin": subprocess.DEVNULL,
+    }
+    try:
+        match section:
+            case "greylist":
+                done = subprocess.run(["/usr/bin/rspamadm", "configdump", "greylist"], check=False, **options)
+            case "settings":
+                done = subprocess.run(["/usr/bin/rspamadm", "configdump", "settings"], check=False, **options)
+            case _:
+                return None
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    return done.stdout if done.returncode == 0 else None
 
 
 def _port_open(port: int) -> bool:
@@ -918,7 +1074,11 @@ def _expected_effects(wrapper: str, before: Mapping[str, Any], *, dms_running: b
     """Effect_Bound, measured side: the paths a wrapper may change and the program and group states after it."""
     switching_on = wrapper.endswith("-on")
     programs = dict(before["programs"])
-    if dms_running:
+    if wrapper in CONVERGENT:
+        # The program is restarted only when it is configured; after the restart it has to be RUNNING again.
+        if dms_running and rspamd:
+            programs[WRAPPER_PROGRAM[wrapper]] = "RUNNING"
+    elif dms_running:
         programs[WRAPPER_PROGRAM[wrapper]] = "RUNNING" if switching_on else "STOPPED"
     groups: dict[str, list[str]] = {}
     if wrapper.startswith("clamav") and RESIDENT_GROUP in before["groups"]:

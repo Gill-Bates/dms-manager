@@ -38,6 +38,10 @@ log = logging.getLogger(__name__)
 
 KEY_CLAMAV = "services.clamav.enabled"
 KEY_POSTGREY = "services.postgrey.enabled"
+KEY_GREYLISTING = "spam.greylisting.enabled"
+KEY_LEARNING = "spam.learning.auto.enabled"
+KEY_MOVE_TO_JUNK = "spam.move_to_junk.enabled"
+KEY_CHECK_AUTHENTICATED = "spam.check_authenticated.enabled"
 APPLY_TIMEOUT = 330.0
 OBSERVE_TIMEOUT = 20.0
 SOURCE = "executor"
@@ -50,13 +54,41 @@ COVERS = {
         "The Postfix policy fragment, the Postgrey program and its policy port as the executor measured them together; "
         "not a greylisting decision for a message"
     ),
+    KEY_GREYLISTING: (
+        "The Rspamd greylisting module as `rspamadm configdump` shows it and a running Rspamd; not a greylisting "
+        "decision for a message"
+    ),
+    KEY_LEARNING: (
+        "The Dovecot IMAP Sieve learning scripts and their compiled files with a running Rspamd and Dovecot; "
+        "not a learned message"
+    ),
+    KEY_MOVE_TO_JUNK: (
+        "The Dovecot Sieve script that files marked spam into Junk and its compiled file with a running Dovecot; "
+        "not the filing of a message"
+    ),
+    KEY_CHECK_AUTHENTICATED: (
+        "Whether the Rspamd settings, as `rspamadm configdump` shows them, still exempt authenticated senders, "
+        "with a running Rspamd; not a check of a message"
+    ),
     KEY_MESSAGE_SIZE_LIMIT: (
         "The largest single message the SMTP service accepts, as announced in its greeting; not a quota"
     ),
 }
 SWITCH_KEYS = (KEY_CLAMAV, KEY_POSTGREY)
-OBSERVED_KEYS = (*SWITCH_KEYS, KEY_MESSAGE_SIZE_LIMIT)
-_AREA = {KEY_CLAMAV: "clamav", KEY_POSTGREY: "services", KEY_MESSAGE_SIZE_LIMIT: "message_size"}
+# Rspamd and Sieve keys: one area, one field per key; the field is true, false or null (unknown or not applicable).
+RSPAMD_FIELDS = {
+    KEY_GREYLISTING: "greylisting",
+    KEY_LEARNING: "learning",
+    KEY_MOVE_TO_JUNK: "move_to_junk",
+    KEY_CHECK_AUTHENTICATED: "check_authenticated",
+}
+OBSERVED_KEYS = (*SWITCH_KEYS, *RSPAMD_FIELDS, KEY_MESSAGE_SIZE_LIMIT)
+_AREA = {
+    KEY_CLAMAV: "clamav",
+    KEY_POSTGREY: "services",
+    KEY_MESSAGE_SIZE_LIMIT: "message_size",
+    **dict.fromkeys(RSPAMD_FIELDS, "rspamd"),
+}
 
 
 class ExecutorStartSettingsOperations(StartSettingsOperations):
@@ -154,8 +186,11 @@ class ExecutorStartSettingsOperations(StartSettingsOperations):
                 source=SOURCE,
                 covers=COVERS[key],
             )
-        value = state.get("enabled") if key in SWITCH_KEYS else state.get("value")
-        known = value is not None and (key in SWITCH_KEYS or state.get("state") == "known")
+        if key in RSPAMD_FIELDS:
+            value = state.get(RSPAMD_FIELDS[key])
+        else:
+            value = state.get("enabled") if key in SWITCH_KEYS else state.get("value")
+        known = value is not None and (key != KEY_MESSAGE_SIZE_LIMIT or state.get("state") == "known")
         return RunningSettingReading(
             key=key,
             state="known" if known else "unknown",
