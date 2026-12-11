@@ -11,8 +11,8 @@ cannot write or redirect it. Writers that follow this protocol serialize on the 
 that does not (a host administrator) is detected by the ledger hash and by the exchange check. A
 privileged host administrator stays outside the model.
 
-The protected quota file does not depend on nosymfollow: the root-owned sticky directory that dms-prepare
-creates is what stops the manager from removing or replacing it (see app.config.inplace).
+The protected quota file does not depend on nosymfollow: the root-owned sticky directory that the image
+bootstrap creates is what stops the manager from removing or replacing it (see app.config.inplace).
 
 A managed name may sit one directory below the root (``start/<NAME>``). Such a file is reached through an opened
 parent directory (no component is a symlink) and every operation on it is relative to that descriptor.
@@ -425,7 +425,9 @@ class ManagedVolume:
             problems.append("writable by everyone")
         if not problems:
             return None
-        return f"the managed directory {self._root} is not the layout dms-prepare creates ({', '.join(problems)})"
+        return (
+            f"the managed directory {self._root} is not the layout the image bootstrap creates ({', '.join(problems)})"
+        )
 
     def recover_in_place(self) -> list[str]:
         """Finish or discard an interrupted in-place write of every protected file; returns the files handled.
@@ -479,11 +481,11 @@ class ManagedVolume:
     ) -> None:
         """Rewrite the protected file in place; NOT atomic. A failed write is rolled back, else the record stays."""
         if current is None:
-            message = f"{name} is missing; the dms-prepare job creates it"
+            message = f"{name} is missing; the image bootstrap creates it"
             raise InPlaceError(message)
         problem = self.layout_problem()
         if problem is not None:
-            message = f"{problem}; quota writes are refused until the dms-prepare job has run"
+            message = f"{problem}; quota writes are refused until the image bootstrap has run"
             raise UnsafeTargetError(message)
         data = text.encode("utf-8")
         inplace.validate_content(name, data)

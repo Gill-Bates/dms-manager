@@ -161,7 +161,7 @@ def test_a_missing_layout_refuses_quota_writes_and_changes_nothing(tmp_path: Pat
         volume = _volume(root)
         root.chmod(mode)
         assert volume.layout_problem() is not None, label
-        with pytest.raises(UnsafeTargetError, match="dms-prepare"):
+        with pytest.raises(UnsafeTargetError, match="image bootstrap"):
             volume.update(QUOTAS_FILE, _set(NEW))
         assert (root / QUOTAS_FILE).read_text() == OLD
         assert not (root / inplace.pending_name(QUOTAS_FILE)).exists()
@@ -317,7 +317,7 @@ def test_a_missing_file_is_not_created_by_the_manager(tmp_path: Path) -> None:
     root = tmp_path / "m"
     volume = _volume(root)
     (root / QUOTAS_FILE).unlink()
-    with pytest.raises(InPlaceError, match="dms-prepare"):
+    with pytest.raises(InPlaceError, match="image bootstrap"):
         volume.update(QUOTAS_FILE, _set(NEW))
     assert not (root / QUOTAS_FILE).exists()
 

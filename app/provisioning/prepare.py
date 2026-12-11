@@ -45,12 +45,14 @@ QUOTA_FILE_NAME = QUOTAS_FILE
 # DMS reads the certificate files as root; the key file keeps its own 0600 mode.
 TLS_DIR_MODE = 0o755
 DIR_MODES = {"/srv/dms-managed": MANAGED_DIR_MODE, "/srv/dms-tls": TLS_DIR_MODE}
-_RECOVERY = "run the dms-prepare job with CAP_CHOWN on this volume, or give the directory to the manager user by hand"
+_RECOVERY = (
+    "the image bootstrap needs CAP_CHOWN on this volume; otherwise give the directory to the manager user by hand"
+)
 
 _QUOTA_RECOVERY = (
     "a link, a hard link (another name for the same file, for example one made by the manager) or a non-regular "
     "file is never replaced; find and remove the other names or move the file away after saving its content, "
-    "then run the dms-prepare job again"
+    "then restart the container so the image bootstrap runs again"
 )
 _LINK_RECOVERY = "make the config root writable for root (owner root, mode 0755), then run docker compose up again"
 LINK_DIR = "managed"

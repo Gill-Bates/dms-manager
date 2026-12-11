@@ -172,7 +172,7 @@ def test_a_missing_or_unusable_prepared_credential_stops_the_activation_with_a_r
     plan = make_plan()
     for damage in (path.unlink, lambda: (path.write_text("not json"), path.chmod(0o440))):
         damage()
-        with pytest.raises(StartWriteError, match="dms-prepare generates it"):
+        with pytest.raises(StartWriteError, match="image bootstrap generates it"):
             DmsStartWriter(dirs).write(plan)
         assert not (dirs.managed / MASTERS_FILE).exists()
         assert _value_files(dirs) == set()

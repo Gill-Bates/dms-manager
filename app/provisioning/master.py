@@ -6,7 +6,7 @@
 
 """Dovecot master account for the quota read (Requirements 12.12, 52.27).
 
-The `dms-prepare` job generates the credential on a demonstrably first installation, before the wizard runs,
+The image bootstrap generates the credential on a demonstrably first installation, before the wizard runs,
 and stores it as `quota-master.json` (owner root, group manager, mode 0440) in the root-owned `manager-secrets`
 directory: the manager reads it through its group and can neither replace it nor change its mode. The wizard
 later installs the matching salted SHA512-CRYPT entry in `dovecot-masters.cf`. An existing installation is

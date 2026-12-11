@@ -139,7 +139,7 @@ def build_real_adapter(
     )
     problem = volume.layout_problem()
     if problem is not None:
-        log.error("%s; quota writes are refused: run the dms-prepare job", problem)
+        log.error("%s; quota writes are refused until the image bootstrap has prepared the layout", problem)
     else:
         volume.recover_in_place()
     profile = StartProfile(Path(root))

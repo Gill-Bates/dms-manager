@@ -41,7 +41,7 @@ def test_unwritable_directory_ends_with_one_hint_and_no_traceback(
     message = caplog.records[0].getMessage()
     assert str(tmp_path / "data" / "manager.sqlite") in message
     assert f"uid {os.geteuid()}" in message
-    assert "dms-prepare" in message
+    assert "image bootstrap" in message
     assert caplog.records[0].exc_info is None
 
 
@@ -73,7 +73,7 @@ def test_an_invalid_imap_port_in_productive_mode_stops_the_start_with_one_log_li
 ) -> None:
     managed = tmp_path / "managed"
     managed.mkdir()
-    # The test directory is not the dms-prepare layout; its own error line would hide the one under test.
+    # The test directory is not the bootstrap layout; its own error line would hide the one under test.
     monkeypatch.setattr(ManagedVolume, "layout_problem", lambda _volume: None)
     values = {
         entry.DATABASE_ENV: str(tmp_path / "manager.sqlite"),

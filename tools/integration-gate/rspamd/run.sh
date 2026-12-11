@@ -27,7 +27,7 @@ function cleanup() {
 function prepare_job() {
     DMS_MANAGER_DMS_CONFIG_DIR="$WORK/config" DMS_MANAGER_DMS_MANAGED_DIR="$WORK/managed" \
         DMS_MANAGER_SECRETS_DIR="$WORK/secrets" DMS_MANAGER_DMS_TLS_DIR="$WORK/tls" \
-        DMS_MANAGER_OWNED_DIRS="$WORK/managed:$WORK/tls" uv run --no-sync python -m app.provisioning prepare 2>&1 | tail -3
+        DMS_MANAGER_OWNED_DIRS="$WORK/managed:$WORK/tls" uv run --no-sync python -m app.provisioning bootstrap 2>&1 | tail -3
 }
 function start_dms() {
     docker run -d --name "$NAME" --network "$NET_MGMT" -h mail.example.test \

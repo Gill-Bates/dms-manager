@@ -123,7 +123,7 @@ def _seed(host_dir: Path) -> None:
     for name in MANAGED_FILES:
         (managed / name).write_text(SEED_ACCOUNT if name == "postfix-accounts.cf" else "")
         (config / name).symlink_to(Path("managed") / name)
-    # The layout dms-prepare creates; the manager's group (here the test's) keeps write access.
+    # The layout the image bootstrap creates; the manager's group (here the test's) keeps write access.
     group = os.getegid()
     _privileged("chown", f"0:{group}", str(managed / QUOTAS_FILE), str(managed))
     _privileged("chmod", f"{QUOTA_FILE_MODE:o}", str(managed / QUOTAS_FILE))

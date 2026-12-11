@@ -7,7 +7,7 @@
 """In-place write of a protected managed file, with a roll-forward record for a crash. NOT atomic.
 
 DMS 17 runs `: >dovecot-quotas.cf` as root when `-f` is false for it. The file is therefore a regular file
-owned by root inside a sticky managed directory (set by dms-prepare), which the unprivileged manager can write
+owned by root inside a sticky managed directory (set by the image bootstrap), which the unprivileged manager can write
 but neither unlink, rename nor replace. The temp-and-rename protocol cannot work for such a file, so it is
 rewritten in place: readers can see a mix of old and new content while a write runs, and a crash can leave
 a torn file. Before touching the file the full new content is stored in a pending record (written atomically,
@@ -118,7 +118,8 @@ def _check(descriptor: int, name: str, owner: int) -> None:
         problems.append("writable by everyone")
     if problems:
         message = (
-            f"{name} is not the protected file dms-prepare creates ({', '.join(problems)}); run the dms-prepare job"
+            f"{name} is not the protected file the image bootstrap creates ({', '.join(problems)}); "
+            "restart the container so the image bootstrap runs again"
         )
         raise UnsafeTargetError(message)
 

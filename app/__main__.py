@@ -78,8 +78,8 @@ def check_storage_access() -> None:
         blocked = _writable_target(path, is_file=is_file)
         if blocked is not None:
             _log.error(
-                "cannot write %s as uid %d: permission denied on %s; run the dms-prepare job "
-                "(docker compose up -d) to prepare the directories",
+                "cannot write %s as uid %d: permission denied on %s; restart the container "
+                "so the image bootstrap prepares the directories",
                 path,
                 os.geteuid(),
                 blocked,

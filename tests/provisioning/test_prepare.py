@@ -189,7 +189,9 @@ def test_permission_errors_name_the_path_and_the_recovery(tmp_path: Path, monkey
         raise PermissionError(1, "Operation not permitted")
 
     monkeypatch.setattr(prepare_module, "_chown_path", deny)
-    with pytest.raises(StorageError, match=r"cannot prepare .*data: Operation not permitted; run the dms-prepare"):
+    with pytest.raises(
+        StorageError, match=r"cannot prepare .*data: Operation not permitted; the image bootstrap needs"
+    ):
         prepare([target], uid=OTHER_UID, gid=OTHER_GID)
 
 
@@ -201,11 +203,11 @@ def test_the_command_exits_with_storage_code_and_leaves_protected_volumes_alone(
     (config / "postfix-accounts.cf").write_bytes(b"x")
     monkeypatch.setenv("DMS_MANAGER_DMS_CONFIG_DIR", str(config))
     monkeypatch.setenv(OWNED_DIRS_ENV, str(config))
-    assert main(["prepare"]) == EXIT_STORAGE
+    assert main(["bootstrap"]) == EXIT_STORAGE
     monkeypatch.setenv(OWNED_DIRS_ENV, str(tmp_path / "data"))
     monkeypatch.setattr(prepare_module, "MANAGER_UID", os.getuid())
     monkeypatch.setattr(prepare_module, "MANAGER_GID", os.getgid())
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     assert (tmp_path / "data").is_dir()
     assert (config / "postfix-accounts.cf").read_bytes() == b"x"
     assert not (config / "postfix-accounts.cf").is_symlink()
@@ -473,7 +475,7 @@ def test_the_command_logs_the_log_access_state_and_never_fails_on_it(
     monkeypatch.setattr(prepare_module, "MANAGER_UID", os.getuid())
     monkeypatch.setattr(prepare_module, "MANAGER_GID", os.getgid())
     with caplog.at_level("INFO", logger="dms-provisioning"):
-        assert main(["prepare"]) == EXIT_OK
+        assert main(["bootstrap"]) == EXIT_OK
     assert "mail log access for the manager: not-mounted" in caplog.text
 
 

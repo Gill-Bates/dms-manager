@@ -216,7 +216,7 @@ class DmsStartWriter:
             raise StartWriteError(message)
 
     def _ensure_master(self) -> None:
-        """Install the hash of the credential dms-prepare generated; never generate or replace a credential here."""
+        """Install the hash of the credential the image bootstrap generated; never generate or replace one here."""
         secrets_dir = self._dirs.manager_secrets
         if secrets_dir is None:
             log.warning("no manager secrets directory: the quota master account is not provisioned")
@@ -247,9 +247,9 @@ class DmsStartWriter:
 
 
 def _prepared_password(path: Path) -> str:
-    """The password dms-prepare stored for the manager; a missing or unusable file stops the activation."""
+    """The password the image bootstrap stored for the manager; a missing or unusable file stops the activation."""
     recovery = (
-        "dms-prepare generates it on a fresh installation: remove the manager and DMS data directories of this "
+        "the image bootstrap generates it on a fresh installation: remove the manager and DMS data directories of this "
         "unused installation and run docker compose up again, or see the quota master section of docs/first-start.md"
     )
     try:

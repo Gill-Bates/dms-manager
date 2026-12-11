@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""DKIM selector map for Rspamd, prepared by `dms-prepare`; not called by the job yet.
+"""DKIM selector map for Rspamd, for the image bootstrap; not called by it yet.
 
 The map lives in a root-owned `managed/rspamd/` so the manager user cannot rename or replace it inside the sticky
 `managed/` directory, and reaches DMS through the link `rspamd/dkim_selectors.map`. An existing file or link of the

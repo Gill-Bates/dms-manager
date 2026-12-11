@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""`python -m app.provisioning {bootstrap|prepare|keys|installation-state|quota-master}`: the root preparation steps."""
+"""`python -m app.provisioning {bootstrap|keys|installation-state|quota-master}`: the root preparation steps."""
 
 from __future__ import annotations
 
@@ -53,17 +53,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.provisioning", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser(
-        "prepare",
-        help="hand the manager directories over, create keys on a new installation and link the managed files",
-    )
-    commands.add_parser(
         "bootstrap",
         help="root steps of the unified image: keys, quota master credential, directories, links, log access, Rspamd",
     )
     commands.add_parser("installation-state", help="print fresh, partial or existing without writing")
-    key_step = commands.add_parser(
-        "keys", help="create the session and backup key on a new installation; run it before prepare"
-    )
+    key_step = commands.add_parser("keys", help="create the session and backup key on a new installation")
     key_step.add_argument("--directory", type=Path, required=True, help="the manager-secrets directory")
     commands.add_parser(
         "quota-master", help="store the Dovecot master password for the quota read (existing installations)"
@@ -72,8 +66,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s dms-provisioning: %(message)s")
     try:
         commands_by_name = {
-            "prepare": _prepare_manager,
-            "bootstrap": lambda: _prepare_manager(strict_keys=True),
+            "bootstrap": _bootstrap,
             "keys": lambda: _keys(arguments.directory),
             "installation-state": _installation_state,
             "quota-master": _quota_master,
@@ -100,12 +93,11 @@ def _prepare_manager_secrets(directory: Path) -> None:
         raise StorageError(message) from error
 
 
-def _keys(directory: Path, *, fresh: bool | None = None, strict: bool = True) -> int:
-    """Existing installations may bring their keys through the environment, so a missing key only warns.
+def _keys(directory: Path, *, fresh: bool | None = None) -> int:
+    """Create the keys on a first installation; a missing or unusable key on an existing one fails.
 
     `fresh` is the first-install evidence taken before anything was written; without it, it is taken now with the
-    same definition as the quota master credential. An existing key file the manager cannot use always fails: it
-    is never replaced and the manager would not start.
+    same definition as the quota master credential. An existing key file is never replaced.
     """
     if fresh is None:
         config_dir = directories(os.environ)[0]
@@ -115,16 +107,12 @@ def _keys(directory: Path, *, fresh: bool | None = None, strict: bool = True) ->
     except KeysInvalidError:
         raise
     except KeysMissingError as error:
-        if strict:
-            return _fail(EXIT_STATE, str(error))
-        log.warning("%s", error)
+        return _fail(EXIT_STATE, str(error))
     return EXIT_OK
 
 
-def _prepare_manager(*, strict_keys: bool = False) -> int:
+def _bootstrap() -> int:
     """Hand over the manager directories, keys and quota master credential, then link the managed files.
-
-    With `strict_keys` (bootstrap of the unified image) a missing key on an existing installation fails.
 
     Needs no domain, hostname or certificate. The first-install evidence is taken before anything is written and
     the credential is created before the directories are handed over, so a rerun after an interruption sees it.
@@ -134,7 +122,8 @@ def _prepare_manager(*, strict_keys: bool = False) -> int:
     _prepare_manager_secrets(manager_secrets)
     # The credential comes first: a contradiction aborts before any other file is created.
     _quota_master_credential(manager_secrets, first_install=first_install)
-    _keys(manager_secrets, fresh=first_install, strict=strict_keys)
+    # A missing key stops only the manager, which names the file at its start; the other root steps still run.
+    _keys(manager_secrets, fresh=first_install)
     owned = owned_directories(os.environ)
     prepare(owned, protected=(config_dir, manager_secrets))
     managed = managed_directory(os.environ)
