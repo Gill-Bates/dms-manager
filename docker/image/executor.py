@@ -25,7 +25,7 @@ import stat
 import struct
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -75,7 +75,7 @@ DMS_PROGRAMS = (
 )
 _BUSY_STATES = frozenset({"RUNNING", "STARTING", "BACKOFF", "STOPPING"})
 _STATUS_LINE = re.compile(r"^(\S+)\s+([A-Z]+)\b")
-READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd", "postfix", "srs")
+READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd", "postfix", "srs", "reports")
 # Per operation: what this code itself starts and opens (enforced); effects of DMS functions are measured elsewhere.
 OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     "start-dms": {
@@ -90,6 +90,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "rspamadm configdump settings",
             "postconf -h <the parameters of POSTFIX_PARAMETERS>",
             "postconf -h <the parameters of SRS_PARAMETERS>",
+            "supervisorctl status (the cron program of the reports area)",
         ],
         "opens_paths": [
             "<run>/dms-failure.json (read)",
@@ -100,6 +101,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "the Dovecot quota file POSTFIX_QUOTA_CONF (read)",
             "the postsrsd defaults file SRS_DEFAULTS_FILE (read)",
             "tcp 127.0.0.1:10001 and 127.0.0.1:10002 (connect, close)",
+            "the logrotate files, report cron files and logwatch.conf of REPORTS_* (read)",
         ],
     },
     "apply-start-settings": {
@@ -112,6 +114,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "/opt/dms-image/wrappers/rspamd-apply",
             "/opt/dms-image/wrappers/postfix-apply",
             "/opt/dms-image/wrappers/srs-apply",
+            "/opt/dms-image/wrappers/reports-apply",
         ],
         "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)", "the monitored paths (read)"],
     },
@@ -137,6 +140,7 @@ HANDLERS: dict[str, tuple[str, str, str]] = {
 RSPAMD_WRAPPER = "rspamd-apply"
 POSTFIX_WRAPPER = "postfix-apply"
 SRS_WRAPPER = "srs-apply"
+REPORTS_WRAPPER = "reports-apply"
 CONVERGENT: dict[str, tuple[dict[str, str], str]] = {
     RSPAMD_WRAPPER: (
         {"RSPAMD_GREYLISTING": "0", "RSPAMD_LEARN": "0", "MOVE_SPAM_TO_JUNK": "1", "RSPAMD_CHECK_AUTHENTICATED": "0"},
@@ -155,6 +159,22 @@ CONVERGENT: dict[str, tuple[dict[str, str], str]] = {
         "postfix",
     ),
     SRS_WRAPPER: ({"ENABLE_SRS": "0", "SRS_EXCLUDE_DOMAINS": "", "SRS_SENDER_CLASSES": "envelope_sender"}, "postsrsd"),
+    # The wrapper restarts nothing; "cron" is the program that has to stay RUNNING because it picks the files up.
+    REPORTS_WRAPPER: (
+        {
+            "LOGROTATE_INTERVAL": "weekly",
+            "LOGROTATE_COUNT": "4",
+            "PFLOGSUMM_TRIGGER": "",
+            "PFLOGSUMM_RECIPIENT": "",
+            "PFLOGSUMM_SENDER": "",
+            "LOGWATCH_INTERVAL": "none",
+            "LOGWATCH_RECIPIENT": "",
+            "LOGWATCH_SENDER": "",
+            "REPORT_RECIPIENT": "",
+            "REPORT_SENDER": "",
+        },
+        "cron",
+    ),
 }
 WRAPPER_NAMES = frozenset(
     (*(name for on, off, _ in HANDLERS.values() for name in (on, off)), *CONVERGENT),
@@ -218,6 +238,19 @@ SRS_PARAMETERS = (
     "recipient_canonical_classes",
 )
 _SRS_EXCLUDE_LINE = re.compile(r"^SRS_EXCLUDE_DOMAINS=(\S*)\s*$", re.MULTILINE)
+REPORTS_LOGROTATE_FILES = tuple(f"/etc/logrotate.d/{name}" for name in ("maillog", "rspamd", "fail2ban"))
+REPORTS_PFLOGSUMM_CRON = "/etc/cron.daily/postfix-summary"
+REPORTS_LOGWATCH_CRON = {"daily": "/etc/cron.daily/logwatch", "weekly": "/etc/cron.weekly/logwatch"}
+REPORTS_LOGWATCH_CONF = "/etc/logwatch/conf/logwatch.conf"
+REPORTS_CLAM_UPDATE_CONF = "/etc/logwatch/conf/logfiles/clam-update.conf"
+_ROTATE_COUNT = re.compile(r"^[ \t]*rotate[ \t]+([0-9]+)[ \t]*$", re.MULTILINE)
+_ROTATE_INTERVAL = re.compile(r"^[ \t]*(daily|weekly|monthly)[ \t]*$", re.MULTILINE)
+_POSTROTATE = re.compile(r"^[ \t]*postrotate[ \t]*$", re.MULTILINE)
+_PFLOGSUMM_CRON_LINE = re.compile(r"^/usr/local/bin/report-pflogsumm-yesterday (\S+) (\S+) (\S+)[ \t]*$", re.MULTILINE)
+_PFLOGSUMM_ROTATE_LINE = re.compile(r"^[ \t]*/usr/local/bin/postfix-summary (\S+) (\S+) (\S+)[ \t]*$", re.MULTILINE)
+_LOGWATCH_CRON_LINE = re.compile(r"^/usr/sbin/logwatch .*--mailto (\S+)[ \t]*$", re.MULTILINE)
+_LOGWATCH_MAIL_FROM = re.compile(r"^[ \t]*MailFrom[ \t]*=[ \t]*(\S+)[ \t]*$", re.MULTILINE)
+_LOGWATCH_MAILER = re.compile(r"^[ \t]*Mailer[ \t]*=", re.MULTILINE)
 POSTGREY_FRAGMENT = "check_policy_service inet:127.0.0.1:10023"
 POSTGREY_PORT = 10023
 WRAPPER_TIMEOUT = 300
@@ -230,8 +263,10 @@ MONITORED_TREES = (
     "/etc/clamav",
     "/etc/cron.d",
     "/etc/cron.daily",
+    "/etc/cron.weekly",
     "/etc/dovecot",
     "/etc/logrotate.d",
+    "/etc/logwatch",
     "/etc/opendkim",
     "/etc/opendmarc",
     "/etc/postfix",
@@ -304,6 +339,18 @@ EXPECTED_CHANGES = {
         SRS_KEYFILE_LINK,
         SRS_KEYFILE_STATE,
         *SRS_STATE_LINKS,
+    ),
+    # Both logwatch files are rebuilt from the image copy and then appended to, so every run may rewrite them.
+    REPORTS_WRAPPER: (
+        "/etc/dms-settings",
+        "/root/.bashrc",
+        "/etc/logrotate.d/maillog",
+        "/etc/logrotate.d/rspamd",
+        "/etc/logrotate.d/fail2ban",
+        REPORTS_PFLOGSUMM_CRON,
+        *REPORTS_LOGWATCH_CRON.values(),
+        REPORTS_LOGWATCH_CONF,
+        REPORTS_CLAM_UPDATE_CONF,
     ),
     RSPAMD_WRAPPER: (
         "/etc/dms-settings",
@@ -461,6 +508,8 @@ class SubprocessWrappers:
                     done = subprocess.run(["/opt/dms-image/wrappers/postfix-apply"], check=False, **options)
                 case "srs-apply":
                     done = subprocess.run(["/opt/dms-image/wrappers/srs-apply"], check=False, **options)
+                case "reports-apply":
+                    done = subprocess.run(["/opt/dms-image/wrappers/reports-apply"], check=False, **options)
                 case "postgrey-on":
                     done = subprocess.run(["/opt/dms-image/wrappers/postgrey-on"], check=False, **options)
                 case _:
@@ -629,6 +678,7 @@ class Executor:
             "rspamd": self._observe_rspamd,
             "postfix": self._observe_postfix,
             "srs": self._observe_srs,
+            "reports": self._observe_reports,
         }
         if area in observers:
             return observers[area]()
@@ -788,6 +838,21 @@ class Executor:
                     # A commented or absent line is the empty list.
                     fields["exclude_domains"] = match.group(1).split(",") if match and match.group(1) else []
         return {**fields, "dms_running": dms_running, "started_at": started_at, "observed_at": _now()}
+
+    def _observe_reports(self) -> dict[str, Any]:
+        """The ten H5 keys, read from the files; a field is null while cron is not RUNNING or the files disagree."""
+        started_at = _now()
+        programs = parse_status(self.supervisor.status())
+        dms_running = programs.get("mailserver") in _BUSY_STATES
+        fields = dict.fromkeys(REPORTS_FIELDS)
+        if dms_running and programs.get("cron") == "RUNNING":
+            texts = {path: _read_text(self.monitor.real(path)) for path in REPORTS_FILES}
+            fields = _reports_fields(texts, self._report_defaults_unset())
+        return {**fields, "dms_running": dms_running, "started_at": started_at, "observed_at": _now()}
+
+    def _report_defaults_unset(self) -> frozenset[str]:
+        """The variables whose own value file is empty or absent, so the REPORT_* default decides their address."""
+        return frozenset(name for name in REPORTS_OWN_ADDRESSES if not (self._active_value(name) or "").strip())
 
     def _observe_rspamd(self) -> dict[str, Any]:
         """Per key of the Rspamd and Sieve group, each check for both targets; a key is set only when the checks agree.
@@ -1296,6 +1361,114 @@ def _read_text(path: Path) -> str | None:
         return _read_regular(path, 1_000_000).decode("utf-8", errors="replace")
     except OSError:
         return None
+
+
+REPORTS_FILES = (
+    *REPORTS_LOGROTATE_FILES,
+    REPORTS_PFLOGSUMM_CRON,
+    *REPORTS_LOGWATCH_CRON.values(),
+    REPORTS_LOGWATCH_CONF,
+)
+REPORTS_OWN_ADDRESSES = ("PFLOGSUMM_RECIPIENT", "PFLOGSUMM_SENDER", "LOGWATCH_RECIPIENT", "LOGWATCH_SENDER")
+REPORTS_FIELDS = (
+    "logrotate_interval",
+    "logrotate_count",
+    "pflogsumm_trigger",
+    "pflogsumm_recipient",
+    "pflogsumm_sender",
+    "logwatch_interval",
+    "logwatch_recipient",
+    "logwatch_sender",
+    "report_recipient",
+    "report_sender",
+)
+
+
+def _agreeing(values: Iterable[Any]) -> Any:
+    """The one value all entries share; None for no entry, a missing value or a disagreement."""
+    found = set(values)
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _rotation(texts: Mapping[str, str | None]) -> tuple[Any, Any]:
+    """Interval word and rotate count that every present logrotate file shows; maillog is always required."""
+    present = [texts[path] for path in REPORTS_LOGROTATE_FILES if texts[path] is not None]
+    if texts[REPORTS_LOGROTATE_FILES[0]] is None:
+        return None, None
+    intervals = [m.group(1) if (m := _ROTATE_INTERVAL.search(text)) else None for text in present]
+    counts = [int(m.group(1)) if (m := _ROTATE_COUNT.search(text)) else None for text in present]
+    return _agreeing(intervals), _agreeing(counts)
+
+
+def _pflogsumm(texts: Mapping[str, str | None]) -> tuple[Any, list[str] | None, Any]:
+    """Trigger, recipients and sender; the trigger is None when the cron file and the postrotate block disagree."""
+    cron, maillog = texts[REPORTS_PFLOGSUMM_CRON], texts[REPORTS_LOGROTATE_FILES[0]]
+    if maillog is None:
+        return None, None, None
+    blocks = len(_POSTROTATE.findall(maillog))
+    if cron is not None and blocks == 0:
+        trigger, found = "daily_cron", _PFLOGSUMM_CRON_LINE.search(cron)
+    elif cron is None and blocks == 1:
+        trigger, found = "logrotate", _PFLOGSUMM_ROTATE_LINE.search(maillog)
+    else:
+        return ("" if cron is None and blocks == 0 else None), None, None
+    return trigger, (found.group(2).split(",") if found else None), (found.group(3) if found else None)
+
+
+def _logwatch(texts: Mapping[str, str | None]) -> tuple[Any, list[str] | None, Any]:
+    """Interval, recipients and sender; MailFrom and Mailer must each appear exactly once."""
+    daily, weekly = (texts[REPORTS_LOGWATCH_CRON[name]] for name in ("daily", "weekly"))
+    interval = "none" if daily is None and weekly is None else None
+    cron = None
+    if (daily is None) != (weekly is None):
+        interval, cron = ("daily", daily) if daily is not None else ("weekly", weekly)
+    found = None if cron is None else _LOGWATCH_CRON_LINE.search(cron)
+    conf = texts[REPORTS_LOGWATCH_CONF] or ""
+    senders = _LOGWATCH_MAIL_FROM.findall(conf)
+    exact = len(senders) == 1 and len(_LOGWATCH_MAILER.findall(conf)) == 1
+    return interval, (found.group(1).split(",") if found else None), (senders[0] if exact else None)
+
+
+def _reports_fields(texts: Mapping[str, str | None], unset: frozenset[str]) -> dict[str, Any]:
+    """The ten report fields; REPORT_* shows only as the address the reports fall back to, and only when they agree."""
+    rotation_interval, rotation_count = _rotation(texts)
+    trigger, pf_recipient, pf_sender = _pflogsumm(texts)
+    interval, lw_recipient, lw_sender = _logwatch(texts)
+    pf_active, lw_active = trigger in {"daily_cron", "logrotate"}, interval in {"daily", "weekly"}
+    recipients = [
+        ",".join(recipient)
+        for recipient, active, name in (
+            (pf_recipient, pf_active, "PFLOGSUMM_RECIPIENT"),
+            (lw_recipient, lw_active, "LOGWATCH_RECIPIENT"),
+        )
+        if active and name in unset and recipient
+    ]
+    senders = [
+        sender
+        for sender, active, name in (
+            (pf_sender, pf_active, "PFLOGSUMM_SENDER"),
+            (lw_sender, interval is not None, "LOGWATCH_SENDER"),
+        )
+        if active and name in unset and sender
+    ]
+    return dict(
+        zip(
+            REPORTS_FIELDS,
+            (
+                rotation_interval,
+                rotation_count,
+                trigger,
+                pf_recipient if pf_active else None,
+                pf_sender if pf_active else None,
+                interval,
+                lw_recipient,
+                lw_sender,
+                _agreeing(recipients) if recipients else None,
+                _agreeing(senders) if senders else None,
+            ),
+            strict=True,
+        )
+    )
 
 
 def _read_regular_or_none(path: Path) -> bytes | None:

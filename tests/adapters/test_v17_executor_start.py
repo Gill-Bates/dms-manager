@@ -389,3 +389,49 @@ def test_the_srs_readings_come_from_one_observation(rig: Rig) -> None:
         [(readings[key].state, readings[key].value) for key in keys],
         [("known", True), ("known", ["a.example"]), ("known", "header_sender")],
     )
+
+
+def test_the_report_readings_come_from_the_reports_area_and_an_empty_trigger_is_unknown(rig: Rig) -> None:
+    rig.world.supervisor.state = RUNNING
+    original = rig.world.supervisor.status
+    rig.world.supervisor.status = lambda program=None: (
+        original(program) + ("cron   RUNNING   pid 6, uptime 0:00:01\n" if program is None else "")
+    )
+    (rig.fs / "etc" / "logrotate.d").mkdir(parents=True)
+    (rig.fs / "etc" / "logrotate.d" / "maillog").write_text("/x {\n  rotate 7\n  monthly\n}\n")
+    keys = ["logs.rotation.interval", "logs.rotation.count", "reports.pflogsumm.trigger", "reports.logwatch.interval"]
+    readings = {reading.key: reading for reading in rig.operations.running(keys)}
+    check_equal(
+        [(readings[key].state, readings[key].value) for key in keys],
+        [("known", "monthly"), ("known", 7), ("unknown", None), ("known", "none")],
+    )
+
+
+def test_the_optional_report_variables_reset_to_empty_files_and_the_others_cannot_be_reset(rig: Rig) -> None:
+    before = {
+        "reports.pflogsumm.trigger": "daily_cron",
+        "reports.pflogsumm.recipient": "a@example.org",
+        "reports.pflogsumm.sender": "s@example.org",
+        "reports.logwatch.recipient": "a@example.org",
+        "reports.logwatch.sender": "s@example.org",
+        "reports.recipient": "a@example.org",
+        "reports.sender": "s@example.org",
+    }
+    names = (
+        "PFLOGSUMM_TRIGGER",
+        "PFLOGSUMM_RECIPIENT",
+        "PFLOGSUMM_SENDER",
+        "LOGWATCH_RECIPIENT",
+        "LOGWATCH_SENDER",
+        "REPORT_RECIPIENT",
+        "REPORT_SENDER",
+    )
+    for name, text in zip(names, before.values(), strict=True):
+        (rig.world.paths.active / name).write_text(text)
+        (rig.world.paths.active / name).chmod(0o644)
+    result = rig.write(dict.fromkeys(before, ResetMarker(reset=True)), before)
+    check_equal(result.state, StartWriteState.APPLIED)
+    check_equal([rig.active(name) for name in names], [""] * len(names))
+    for key in ("logs.rotation.interval", "logs.rotation.count", "reports.logwatch.interval"):
+        with pytest.raises(FunctionalError, match="cannot be reset"):
+            rig.write({key: ResetMarker(reset=True)}, {key: "x"})

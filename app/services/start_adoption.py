@@ -104,6 +104,16 @@ RUNTIME_HANDLER_KEYS = frozenset(
         "forwarding.srs.enabled",
         "forwarding.srs.exclude_domains",
         "forwarding.srs.sender_classes",
+        "logs.rotation.interval",
+        "logs.rotation.count",
+        "reports.pflogsumm.trigger",
+        "reports.pflogsumm.recipient",
+        "reports.pflogsumm.sender",
+        "reports.logwatch.interval",
+        "reports.logwatch.recipient",
+        "reports.logwatch.sender",
+        "reports.recipient",
+        "reports.sender",
     }
 )
 # DMS announces a bare SIZE without a number for a limit of 0 (RFC 1870), which the reader maps to Unknown.

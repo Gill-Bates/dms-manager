@@ -110,6 +110,8 @@ PORT_MAX = 65535
 REPORT_ADDRESS_MAX = 254
 REPORT_LIST_VARIABLES = ("PFLOGSUMM_RECIPIENT", "LOGWATCH_RECIPIENT")
 REPORT_VARIABLES = (*REPORT_LIST_VARIABLES, "PFLOGSUMM_SENDER", "LOGWATCH_SENDER", "REPORT_RECIPIENT", "REPORT_SENDER")
+# Variables whose DMS default is empty, so an empty file text is their reset and no other variable takes one.
+EMPTY_RESET_VARIABLES = frozenset(("DEFAULT_RELAY_HOST", "SRS_EXCLUDE_DOMAINS", "PFLOGSUMM_TRIGGER", *REPORT_VARIABLES))
 REPORT_RECIPIENTS_MAX = 10
 RELAY_TEXT_MAX = 255
 RELAY_HOSTS = ("smtp.example.org", "smtp.example.org:587", "[smtp.example.org]:587", "[192.0.2.10]:25", "[2001:db8::1]")
@@ -301,8 +303,8 @@ def test_srs_settings_render_their_own_file_text_and_an_empty_list_removes_the_f
     assert classify_value_source("SRS_EXCLUDE_DOMAINS", None) is ValueSource.NEVER_SET
     assert classify_value_source("SRS_EXCLUDE_DOMAINS", "a.org") is ValueSource.USER_OVERRIDE
     assert classify_value_source("SRS_SENDER_CLASSES", "envelope_sender") is ValueSource.EXPLICIT_DEFAULT
-    with pytest.raises(StartValueError):
-        classify_value_source("SRS_EXCLUDE_DOMAINS", "")
+    # An empty file is the DMS default of the list, so it classifies as the explicit default.
+    assert classify_value_source("SRS_EXCLUDE_DOMAINS", "") is ValueSource.EXPLICIT_DEFAULT
 
 
 def test_list_values_with_characters_a_sed_replacement_acts_on_are_refused_by_the_validator() -> None:
@@ -349,10 +351,9 @@ def test_relay_default_host_renders_its_own_file_text_and_a_reset_removes_the_fi
     assert render_managed_values({KEY_RELAY_DEFAULT_HOST: RESET}) == [("start/DEFAULT_RELAY_HOST", None)]
     assert classify_value_source("DEFAULT_RELAY_HOST", None) is ValueSource.NEVER_SET
     assert classify_value_source("DEFAULT_RELAY_HOST", "[smtp.example.org]:587") is ValueSource.USER_OVERRIDE
-    # The DMS default is "no relay", which the registry shows as no value; an empty file is no valid value.
+    # The DMS default is "no relay", which the registry shows as no value; an empty file is that default.
     assert default_registry().lookup(KEY_RELAY_DEFAULT_HOST)[0].default is None
-    with pytest.raises(StartValueError):
-        classify_value_source("DEFAULT_RELAY_HOST", "")
+    assert classify_value_source("DEFAULT_RELAY_HOST", "") is ValueSource.EXPLICIT_DEFAULT
 
 
 def test_relay_default_host_refuses_text_that_is_no_host_and_any_login() -> None:
@@ -400,7 +401,9 @@ def test_report_settings_render_their_own_files_and_a_reset_or_empty_list_remove
     assert classify_value_source("LOGROTATE_COUNT", "4") is ValueSource.EXPLICIT_DEFAULT
     assert classify_value_source("LOGWATCH_INTERVAL", "none") is ValueSource.EXPLICIT_DEFAULT
     assert classify_value_source("LOGROTATE_INTERVAL", "daily") is ValueSource.USER_OVERRIDE
-    for name in ("PFLOGSUMM_SENDER", "REPORT_RECIPIENT", "PFLOGSUMM_TRIGGER"):
+    for name in ("PFLOGSUMM_SENDER", "REPORT_RECIPIENT", "PFLOGSUMM_TRIGGER", "LOGWATCH_RECIPIENT", "REPORT_SENDER"):
+        assert classify_value_source(name, "") is ValueSource.EXPLICIT_DEFAULT
+    for name in ("LOGROTATE_COUNT", "LOGROTATE_INTERVAL", "LOGWATCH_INTERVAL"):
         with pytest.raises(StartValueError):
             classify_value_source(name, "")
 
@@ -466,10 +469,10 @@ def test_write_order_keeps_every_intermediate_state_valid_or_returns_no_plan() -
 
 def _is_valid_text(variable_name: str, text: str) -> bool:
     """Independent oracle for a valid managed value file text."""
+    if text == "":
+        return variable_name in EMPTY_RESET_VARIABLES
     if variable_name.startswith("POSTFIX_"):
         return re.fullmatch(r"0|[1-9][0-9]*", text) is not None and int(text) <= LONG_MAX
-    if variable_name in ENUM_TEXTS:
-        return text in ENUM_TEXTS[variable_name]
     if variable_name == "SRS_EXCLUDE_DOMAINS":
         return (
             DOMAIN_LIST_ORACLE.fullmatch(text) is not None
@@ -481,7 +484,7 @@ def _is_valid_text(variable_name: str, text: str) -> bool:
         return _is_valid_relay_text(text)
     if variable_name in REPORT_VARIABLES or variable_name == "LOGROTATE_COUNT":
         return _is_valid_report_text(variable_name, text)
-    return text in {"0", "1"}
+    return text in ENUM_TEXTS.get(variable_name, {"0", "1"})
 
 
 def _is_valid_report_text(variable_name: str, text: str) -> bool:
@@ -521,6 +524,9 @@ def test_property_every_accepted_managed_text_is_shell_safe_and_canonical(name: 
             variable.parse(text)
         return
     value = variable.parse(text)
+    if text == "":
+        assert value in (None, [])
+        return
     assert re.fullmatch(r"[\x21-\x26\x28-\x7e]{1,256}", text)
     assert not set(text) & set("&\\|/'")
     assert variable.render(value) == text
@@ -538,6 +544,9 @@ def test_property_the_start_set_accepts_only_shell_safe_values_when_writing_and_
                 parse_start_set(f"{name}={text}\n")
         return
     assert parse_start_set(rendered) == {name: text}
+    if text == "":
+        assert name in EMPTY_RESET_VARIABLES
+        return
     assert re.fullmatch(r"[\x21-\x26\x28-\x7e]{1,256}", text)
     assert not set(text) & set("&\\|")
     if name in MANAGED_START_VARIABLES:

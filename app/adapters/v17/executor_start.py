@@ -33,9 +33,19 @@ from app.adapters.v17.start_set import START_VARIABLE_BY_KEY
 from app.config.volume import LockTimeoutError
 from app.executor_link import ExecutorError, ExecutorLink, stage_value
 from app.settings.registry import (
+    KEY_LOGROTATE_COUNT,
+    KEY_LOGROTATE_INTERVAL,
+    KEY_LOGWATCH_INTERVAL,
+    KEY_LOGWATCH_RECIPIENT,
+    KEY_LOGWATCH_SENDER,
     KEY_MAILBOX_SIZE_LIMIT,
     KEY_MESSAGE_SIZE_LIMIT,
+    KEY_PFLOGSUMM_RECIPIENT,
+    KEY_PFLOGSUMM_SENDER,
+    KEY_PFLOGSUMM_TRIGGER,
     KEY_RELAY_DEFAULT_HOST,
+    KEY_REPORT_RECIPIENT,
+    KEY_REPORT_SENDER,
     KEY_SRS_EXCLUDE_DOMAINS,
 )
 
@@ -114,6 +124,37 @@ COVERS = {
         "The Postfix parameter `sender_canonical_classes` as `postconf -h` shows it while SRS is on; "
         "not the rewriting of a message"
     ),
+    KEY_LOGROTATE_INTERVAL: (
+        "The interval word of the logrotate files of Postfix, Rspamd and Fail2Ban as the executor read them while cron "
+        "runs; not a completed rotation"
+    ),
+    KEY_LOGROTATE_COUNT: (
+        "The `rotate` count of the logrotate files of Postfix, Rspamd and Fail2Ban as the executor read them while "
+        "cron runs; not a completed rotation"
+    ),
+    KEY_PFLOGSUMM_TRIGGER: (
+        "The pflogsumm cron file and the `postrotate` block of the Postfix logrotate file as the executor read them; "
+        "not a sent report"
+    ),
+    KEY_PFLOGSUMM_RECIPIENT: (
+        "The recipients named by the pflogsumm cron file or postrotate line while a trigger is set; not a sent report"
+    ),
+    KEY_PFLOGSUMM_SENDER: (
+        "The sender named by the pflogsumm cron file or postrotate line while a trigger is set; not a sent report"
+    ),
+    KEY_LOGWATCH_INTERVAL: ("The logwatch cron files as the executor read them; not a sent report"),
+    KEY_LOGWATCH_RECIPIENT: (
+        "The `--mailto` list of the logwatch cron file while an interval is set; not a sent report"
+    ),
+    KEY_LOGWATCH_SENDER: (
+        "The single `MailFrom` line of logwatch.conf, which DMS writes whatever the interval; not a sent report"
+    ),
+    KEY_REPORT_RECIPIENT: (
+        "The address that every active report without an own recipient names, when they agree; not a sent report"
+    ),
+    KEY_REPORT_SENDER: (
+        "The sender that every active report without an own sender names, when they agree; not a sent report"
+    ),
     KEY_MESSAGE_SIZE_LIMIT: (
         "The largest single message the SMTP service accepts, as announced in its greeting; not a quota"
     ),
@@ -141,7 +182,20 @@ SRS_FIELDS = {
     KEY_SRS_EXCLUDE_DOMAINS: "exclude_domains",
     KEY_SRS_SENDER_CLASSES: "sender_classes",
 }
-OBSERVED_KEYS = (*SWITCH_KEYS, *RSPAMD_FIELDS, *POSTFIX_FIELDS, *SRS_FIELDS, KEY_MESSAGE_SIZE_LIMIT)
+# Report keys: one area, one field per key; null is unknown, also while cron is not running.
+REPORTS_FIELDS = {
+    KEY_LOGROTATE_INTERVAL: "logrotate_interval",
+    KEY_LOGROTATE_COUNT: "logrotate_count",
+    KEY_PFLOGSUMM_TRIGGER: "pflogsumm_trigger",
+    KEY_PFLOGSUMM_RECIPIENT: "pflogsumm_recipient",
+    KEY_PFLOGSUMM_SENDER: "pflogsumm_sender",
+    KEY_LOGWATCH_INTERVAL: "logwatch_interval",
+    KEY_LOGWATCH_RECIPIENT: "logwatch_recipient",
+    KEY_LOGWATCH_SENDER: "logwatch_sender",
+    KEY_REPORT_RECIPIENT: "report_recipient",
+    KEY_REPORT_SENDER: "report_sender",
+}
+OBSERVED_KEYS = (*SWITCH_KEYS, *RSPAMD_FIELDS, *POSTFIX_FIELDS, *SRS_FIELDS, *REPORTS_FIELDS, KEY_MESSAGE_SIZE_LIMIT)
 _AREA = {
     KEY_CLAMAV: "clamav",
     KEY_POSTGREY: "services",
@@ -149,6 +203,7 @@ _AREA = {
     **dict.fromkeys(RSPAMD_FIELDS, "rspamd"),
     **dict.fromkeys(POSTFIX_FIELDS, "postfix"),
     **dict.fromkeys(SRS_FIELDS, "srs"),
+    **dict.fromkeys(REPORTS_FIELDS, "reports"),
 }
 
 
@@ -256,11 +311,13 @@ class ExecutorStartSettingsOperations(StartSettingsOperations):
             value = state.get(POSTFIX_FIELDS[key])
         elif key in SRS_FIELDS:
             value = state.get(SRS_FIELDS[key])
+        elif key in REPORTS_FIELDS:
+            value = state.get(REPORTS_FIELDS[key])
         else:
             value = state.get("enabled") if key in SWITCH_KEYS else state.get("value")
         known = value is not None and (key != KEY_MESSAGE_SIZE_LIMIT or state.get("state") == "known")
-        if key == KEY_RELAY_DEFAULT_HOST and value == "":
-            # The registry shows no relay as no value, which a known reading cannot carry.
+        if value == "" and key in (KEY_RELAY_DEFAULT_HOST, KEY_PFLOGSUMM_TRIGGER):
+            # The registry shows no relay and no trigger as no value, which a known reading cannot carry.
             known = False
         return RunningSettingReading(
             key=key,

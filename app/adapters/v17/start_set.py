@@ -167,7 +167,7 @@ class StartVariable:
     dms_default: str
     observation: Literal["none", "ehlo_size"] = "none"
     covers: str = ""
-    # An empty value file is the DMS default (no relay, no exclusion), so it is the way back to it for this variable.
+    # An empty value file is the DMS default (no relay, exclusion or report address) and so the way back to it.
     empty_resets: bool = False
 
     def check_text(self, text: str) -> None:
@@ -292,6 +292,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_optional_text,
             _PFLOGSUMM_TRIGGER_CHARSET,
             "",
+            empty_resets=True,
         ),
         StartVariable(
             KEY_PFLOGSUMM_RECIPIENT,
@@ -300,6 +301,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_recipients,
             _REPORT_RECIPIENTS_CHARSET,
             "",
+            empty_resets=True,
         ),
         StartVariable(
             KEY_PFLOGSUMM_SENDER,
@@ -308,6 +310,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_optional_text,
             _REPORT_ADDRESS_CHARSET,
             "",
+            empty_resets=True,
         ),
         StartVariable(
             KEY_LOGWATCH_INTERVAL,
@@ -324,6 +327,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_recipients,
             _REPORT_RECIPIENTS_CHARSET,
             "",
+            empty_resets=True,
         ),
         StartVariable(
             KEY_LOGWATCH_SENDER,
@@ -332,6 +336,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_optional_text,
             _REPORT_ADDRESS_CHARSET,
             "",
+            empty_resets=True,
         ),
         StartVariable(
             KEY_REPORT_RECIPIENT,
@@ -340,6 +345,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_optional_text,
             _REPORT_ADDRESS_CHARSET,
             "",
+            empty_resets=True,
         ),
         StartVariable(
             KEY_REPORT_SENDER,
@@ -348,6 +354,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_optional_text,
             _REPORT_ADDRESS_CHARSET,
             "",
+            empty_resets=True,
         ),
         StartVariable(
             KEY_LOGROTATE_INTERVAL,

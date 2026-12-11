@@ -781,7 +781,16 @@ def test_the_wrapper_runner_starts_only_the_named_wrappers() -> None:
         executor_module.SubprocessWrappers().run("clamav-on; id")
     check_equal(
         sorted(executor_module.WRAPPER_NAMES),
-        ["clamav-off", "clamav-on", "postfix-apply", "postgrey-off", "postgrey-on", "rspamd-apply", "srs-apply"],
+        [
+            "clamav-off",
+            "clamav-on",
+            "postfix-apply",
+            "postgrey-off",
+            "postgrey-on",
+            "reports-apply",
+            "rspamd-apply",
+            "srs-apply",
+        ],
     )
     check_equal(set(executor_module.EXPECTED_CHANGES), executor_module.WRAPPER_NAMES)
 
@@ -1645,6 +1654,157 @@ def test_an_empty_relay_host_is_the_reset_to_no_relay_and_no_other_variable_take
     check_equal(env.active("DEFAULT_RELAY_HOST").read_text(), "")
     check_equal(env.wrappers.calls, ["postfix-apply"])
     for name in ("TLS_LEVEL", "SRS_SENDER_CLASSES", "POSTFIX_MESSAGE_SIZE_LIMIT"):
+        env.stage(name, "")
+        refused = env.apply(name)
+        check(refused["ok"] is False, f"{name}: {refused}")
+        check("not a valid start value" in refused["error"], refused["error"])
+
+
+# --- Reports and log rotation handler (H5) -----------------------------------------------------------------
+REPORT_KEYS = (
+    "PFLOGSUMM_TRIGGER",
+    "PFLOGSUMM_RECIPIENT",
+    "PFLOGSUMM_SENDER",
+    "LOGWATCH_RECIPIENT",
+    "LOGWATCH_SENDER",
+    "REPORT_RECIPIENT",
+    "REPORT_SENDER",
+)
+MAILLOG = (
+    "/var/log/mail/mail.log {\n  rotate 7\n  daily\n  postrotate\n"
+    "    /usr/local/bin/postfix-summary mail.example.test a@example.org,b@example.org s@example.org\n"
+    "  endscript\n}\n"
+)
+
+
+def _prepare_reports(env: Environment, cron: str = "RUNNING") -> None:
+    env.paths.setup_marker.write_text("")
+    env.supervisor.state = RUNNING
+    env.supervisor.extra = RUNNING_PROGRAMS + f"cron                             {cron}   pid 12, uptime 0:00:01\n"
+
+
+def _read_reports(env: Environment) -> dict[str, Any]:
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "reports"}})
+    check(answer["ok"] is True, str(answer))
+    return answer["result"]
+
+
+def test_a_report_key_runs_the_convergent_wrapper_once_for_all_changed_keys_and_expects_cron_to_run(
+    env: Environment,
+) -> None:
+    _prepare_reports(env)
+    env.stage("LOGROTATE_COUNT", "7")
+    env.stage("REPORT_SENDER", "reports@example.org")
+    answer = env.apply("LOGROTATE_COUNT", "REPORT_SENDER")
+    check(answer["ok"] is True, str(answer))
+    check_equal(env.wrappers.calls, ["reports-apply"])
+    step = answer["result"]["steps"][0]
+    check_equal(step["expected"]["programs"]["cron"], "RUNNING")
+    check_equal(step["deviations"], [])
+    env.stage("LOGROTATE_COUNT", "4")
+    env.active("LOGROTATE_COUNT").unlink()
+    check(env.apply("LOGROTATE_COUNT")["ok"] is True)
+    check_equal(env.wrappers.calls, ["reports-apply"])
+
+
+def test_a_failing_reports_wrapper_restores_the_values_and_runs_itself_as_the_counter(env: Environment) -> None:
+    _prepare_reports(env)
+    env.active("LOGROTATE_INTERVAL").write_text("weekly")
+    env.wrappers.exit_codes["reports-apply"] = 4
+    env.stage("LOGROTATE_INTERVAL", "daily")
+    answer = env.apply("LOGROTATE_INTERVAL")
+    check(answer["ok"] is False, str(answer))
+    check("reports-apply failed with exit code 4" in answer["error"], answer["error"])
+    check_equal(env.wrappers.calls, ["reports-apply", "reports-apply"])
+    check_equal(env.active("LOGROTATE_INTERVAL").read_text(), "weekly")
+
+
+def test_the_reports_wrapper_may_not_touch_other_files_or_stop_cron(env: Environment) -> None:
+    _prepare_reports(env, "STOPPED")
+    env.wrappers.effects["reports-apply"] = lambda: _fs_write(env, "etc/postfix/main.cf", "changed\n")
+    env.stage("LOGWATCH_INTERVAL", "daily")
+    answer = env.apply("LOGWATCH_INTERVAL")
+    check(answer["ok"] is False, str(answer))
+    check_equal(
+        answer["data"]["steps"][0]["deviations"],
+        ["unexpected change of /etc/postfix/main.cf", "program cron is STOPPED, expected RUNNING"],
+    )
+
+
+def test_the_reports_wrapper_may_change_its_own_files(env: Environment) -> None:
+    _prepare_reports(env)
+    for directory in ("etc/logrotate.d", "etc/cron.weekly", "etc/logwatch/conf"):
+        (env.fs / directory).mkdir(parents=True)
+
+    def write_reports() -> None:
+        _fs_write(env, "etc/logrotate.d/maillog", MAILLOG)
+        _fs_write(env, "etc/cron.weekly/logwatch", "#!/bin/bash\n")
+        _fs_write(env, "etc/logwatch/conf/logwatch.conf", "MailFrom = s@example.org\n")
+
+    env.wrappers.effects["reports-apply"] = write_reports
+    env.stage("LOGWATCH_INTERVAL", "weekly")
+    answer = env.apply("LOGWATCH_INTERVAL")
+    check(answer["ok"] is True, str(answer))
+    check_equal(answer["result"]["steps"][0]["deviations"], [])
+
+
+def test_the_reports_observation_reads_the_files_and_derives_the_report_addresses(env: Environment) -> None:
+    _prepare_reports(env)
+    _fs_write(env, "etc/logrotate.d/maillog", MAILLOG)
+    _fs_write(env, "etc/logrotate.d/rspamd", "/var/log/rspamd/rspamd.log {\n  rotate 7\n  daily\n}\n")
+    _fs_write(
+        env,
+        "etc/cron.weekly/logwatch",
+        "#!/bin/bash\n/usr/sbin/logwatch --range 'x' --hostname h --mailto w@example.org,v@example.org\n",
+    )
+    _fs_write(
+        env, "etc/logwatch/conf/logwatch.conf", 'MailFrom = s@example.org\nMailer = "sendmail -t -f s@example.org"\n'
+    )
+    state = _read_reports(env)
+    check_equal(
+        {key: state[key] for key in executor_module.REPORTS_FIELDS},
+        {
+            "logrotate_interval": "daily",
+            "logrotate_count": 7,
+            "pflogsumm_trigger": "logrotate",
+            "pflogsumm_recipient": ["a@example.org", "b@example.org"],
+            "pflogsumm_sender": "s@example.org",
+            "logwatch_interval": "weekly",
+            "logwatch_recipient": ["w@example.org", "v@example.org"],
+            "logwatch_sender": "s@example.org",
+            "report_recipient": None,
+            "report_sender": "s@example.org",
+        },
+    )
+    env.active("PFLOGSUMM_RECIPIENT").write_text("a@example.org,b@example.org")
+    env.active("LOGWATCH_RECIPIENT").write_text("w@example.org,v@example.org")
+    check_equal(_read_reports(env)["report_recipient"], None)
+    check_equal(_read_reports(env)["report_sender"], "s@example.org")
+
+
+def test_the_reports_observation_is_null_when_files_disagree_or_cron_does_not_run(env: Environment) -> None:
+    _prepare_reports(env)
+    _fs_write(env, "etc/logrotate.d/maillog", MAILLOG)
+    _fs_write(env, "etc/logrotate.d/rspamd", "/x {\n  rotate 3\n  daily\n}\n")
+    _fs_write(env, "etc/cron.daily/postfix-summary", "#!/bin/bash\n")
+    state = _read_reports(env)
+    check_equal(
+        (state["logrotate_count"], state["logrotate_interval"], state["pflogsumm_trigger"]), (None, "daily", None)
+    )
+    _prepare_reports(env, "STOPPED")
+    stopped = _read_reports(env)
+    check(all(stopped[key] is None for key in executor_module.REPORTS_FIELDS), str(stopped))
+
+
+def test_an_empty_value_resets_only_the_optional_report_variables(env: Environment) -> None:
+    _prepare_reports(env)
+    for name in REPORT_KEYS:
+        env.active(name).write_text("daily_cron" if name == "PFLOGSUMM_TRIGGER" else "x@example.org")
+        env.stage(name, "")
+        answer = env.apply(name)
+        check(answer["ok"] is True, f"{name}: {answer}")
+        check_equal(env.active(name).read_text(), "")
+    for name in ("LOGROTATE_INTERVAL", "LOGROTATE_COUNT", "LOGWATCH_INTERVAL"):
         env.stage(name, "")
         refused = env.apply(name)
         check(refused["ok"] is False, f"{name}: {refused}")
