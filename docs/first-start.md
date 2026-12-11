@@ -169,8 +169,8 @@ chmod: cannot access '/var/mail-state/spool-postfix/maildrop': No such file or d
 WARN  start-mailserver.sh: File '/tmp/docker-mailserver/postfix-virtual.cf' is missing a final newline - it is not writable, hence it was not fixed - the last line will not be processed!
 ```
 DMS fixes the permissions of the Postfix spool before Postfix has created `maildrop` and `public`; Postfix creates them
-right after, and later starts log no such line. The `postfix-virtual.cf` warning appears because the file is still empty
-and the managed directory is read-only for DMS. If the `chgrp` or `chmod` lines
+right after, and later starts log no such line. The `postfix-virtual.cf` warning is harmless while the file is still
+empty: it has no last line to skip. If the `chgrp` or `chmod` lines
 come back on a later start, check the owner and mode of `mailserver/state`.
 ## Restarts and existing installations
 
