@@ -137,50 +137,33 @@ DMS update steps, Option_Separate: new digest, adapter parts that map renamed pa
 Existing installations before 1.0: no migration and no legacy compatibility for either option (AGENTS.md SQLite and deployment policy). Option_Single changes the deployment shape (one container, other volumes and Compose file), so an existing two-container installation is recreated from scratch; the manager does not detect or convert the old layout.
 
 ## 7. Simplification_Assessment
-| Part | Effect under Option_Single |
-|---|---|
-| `dms-prepare` job and its `CAP_CHOWN` path | drops; the bootstrap is part of the image (it reuses `app.provisioning prepare`) |
-| Doubled bind mounts (`/srv/dms-config` next to `/tmp/docker-mailserver` and so on) | one path per directory is possible; the spike kept both for the manager code and did not simplify them |
-| ACL log access (`grant_log_access`) | not needed if the manager can read the logs locally; in the spike `DMS_MANAGER_LOG_ACCESS_DIR` pointed at `/var/log/mail`, ACL behaviour not examined |
-| `postdrop` group and `showq` mount | the group stays (the manager is member of `postdrop` 106), the cross-container mount drops |
-| Quota master access over the network | local `127.0.0.1` possible; unchanged in the spike |
-| Operator recreate step, Recreate_Pending, Applied_Unverified for keys with a runtime handler | drops for keys with a handler; stays for keys without one (the spike has a handler for `services.clamav.enabled` only) |
-| Bootstrap, Privileged_Executor, Spike_Overlay (4 whole manager modules plus 2 new), DMS patches, wrappers | new |
 
-Not simplified or not measured: the other Start_Settings (only ClamAV was carried through the new path; `mail.message_size_limit` not executed), the effect on the existing start-settings gate.
+Product balance at `39ac9cb` (task 49.11, part 2). Search patterns and line counts only: no Docker run, no test run, no new measurement (owner decision D18). `<sha>` is `39ac9cb`; "outside docs" means `git grep -c -E <pattern> <sha> -- . ':!.agents' ':!.kiro' ':!docs'`. A match is a mention, not proof of a live mechanism.
 
-### 7.1 Simplification balance at `e99658d` (task 49.11, part 2)
-
-Measured at commit `e99658d` (`git rev-parse --short HEAD`) against the release `v0.4.0` as the two-container baseline, with search patterns and line counts only: no Docker run, no test run. Uncommitted changes did not enter the numbers; every command reads one commit (`git grep <pattern> <sha>`, `git show <sha>:<path>`, `git ls-tree`). "Lines/files" are matching lines in files outside `.agents/`, `.kiro/` and `docs/`; a match is a mention, not proof of a live mechanism.
-
-| Measure | `v0.4.0` | `e99658d` | Command (`<sha>` is the commit of the column) |
+| Group | Item | State at `39ac9cb` | Command |
 |---|---|---|---|
-| `dms-prepare` mentions | 58 lines / 23 files | 15 lines / 10 files | `git grep -c -E 'dms-prepare' <sha> -- . ':!.agents' ':!.kiro' ':!docs'` |
-| `dms-prepare` in `docker/docker-compose.yml` | 3 lines | 0 | `git show <sha>:docker/docker-compose.yml \| grep -c 'dms-prepare'` |
-| `docker/docker-compose.yml` size | 146 lines, 4 two-space keys | 65 lines, 1 two-space key | `git show <sha>:docker/docker-compose.yml \| wc -l`, `grep -c -E '^  [a-z-]+:$'` |
-| `group_add` / `showq` in the Compose file | 1 / 0 | 0 / 1 | `grep -c` on the same file |
-| `dms-bootstrap` mentions | 6 lines / 4 files | 5 lines / 4 files | same `git grep`, pattern `dms-bootstrap` |
-| `activate-dms` mentions | 4 lines / 4 files | 4 lines / 4 files | same `git grep`, pattern `activate-dms` |
-| `dms.env` mentions | 7 lines / 4 files | 6 lines / 4 files | same `git grep`, pattern `dms\.env` |
-| `docker.sock` mentions | 11 lines / 5 files | 13 lines / 7 files | same `git grep`, pattern `docker\.sock` |
-| `recreate_pending`, `applied_unverified`, `operator_steps` in `app/` | 18 lines | 25 lines | `git grep -h -E 'recreate_pending\|applied_unverified\|operator_steps' <sha> -- app \| wc -l` |
-| Tracked files outside `.agents/`, `.kiro/` | 657 | 728 | `git ls-tree -r --name-only <sha> \| grep -v -E '^(\.agents\|\.kiro)/' \| wc -l` |
-| Files in `docker/image/` (new tree) | 0 | 17 | `git ls-tree -r --name-only <sha> docker/image \| wc -l` |
-| Wrappers in `docker/image/wrappers/` | 0 | 12 files, 823 lines | `git ls-tree -r --name-only <sha> docker/image/wrappers`, `git show <sha>:<file> \| wc -l` summed |
-| `docker/image/executor.py` | 0 | 1544 lines | `git show <sha>:docker/image/executor.py \| wc -l` |
-| `docker/image/pristine.py` | 0 | 306 lines | `git show <sha>:docker/image/pristine.py \| wc -l` |
-| Executor-side files in `app/` | 0 | 4 (`app/executor_link.py`, `app/adapters/v17/executor_start.py`, `app/services/dms_start_writer.py`, `app/services/start_adoption.py`) | `git ls-tree -r --name-only <sha> app \| grep -E 'executor\|dms_start\|start_adoption'` |
-| Patch_Inventory depth-3 rows (section 3) | not applicable | 5 | `git show <sha>:.agents/reference/adr-005-single-image-architecture.md \| sed -n 70,105p \| grep -c -E '\| ?(3\|1 and 3\|2 and 3\|0 to 3\|[0-9] to 3) ?\|'` |
+| Removed | second container, `dms-prepare` job, `group_add` in Compose | `docker/docker-compose.yml` has 65 lines and 0 matches (146 lines at `v0.4.0`); 8 `dms-prepare` and 6 `group_add` mentions outside docs remain in tests, gate scripts, `AGENTS.md` and the changelog as negative checks or history | `git show <sha>:docker/docker-compose.yml \| grep -c -E 'dms-prepare\|group_add'`, outside-docs grep |
+| Removed | duplicate mounts, operator recreate step as an operator action | 10 volume entries in Compose, none of them a second path for the same directory (no `/srv/dms-config`); the manager never asks for a recreate (the leftover states are in the next group) | `git show <sha>:docker/docker-compose.yml \| grep -n -E '^      - .*:/'` |
+| Removed | one-shot `prepare` job | `prepare` subcommand removed in `ec86a57`; 0 `dms-prepare` matches in `app/` | `git grep -c 'dms-prepare' <sha> -- app` |
+| Removed | two-container gates | `39ac9cb`: 15 files, 3263 lines deleted | `git show --shortstat 39ac9cb` |
+| Removed | `step-cli` | gone from the image by `dpkg --purge` plus a hard `! test -e` check in `docker/Dockerfile` (lines 124-125); 0 matches in `app/` and `tests/` | `git grep -n 'step-cli' <sha>` |
+| Not yet removed (49.7) | `mail_server_recreate` | 6 lines in `app/`, 13 in `tests/` | `git grep -h -E 'mail_server_recreate' <sha> -- app \| wc -l` (and `tests`) |
+| Not yet removed (49.7) | `Recreate_Pending` / `recreate_pending` | 8 lines in `app/`, 6 in `tests/` | same, pattern `Recreate_Pending\|recreate_pending` |
+| Not yet removed (49.7) | `Applied_Unverified` / `applied_unverified` | 6 lines in `app/`, 4 in `tests/` | same, pattern `Applied_Unverified\|applied_unverified` |
+| Retained | log ACL (`grant_log_access`, `app/provisioning/prepare.py`) | measured as needed; 6 matching lines in `app/` and `docker/image/` | `git grep -c -E 'grant_log_access\|log_access' <sha> -- app docker/image` |
+| Retained | `tools/integration-gate/first-start/wizard.py` (250 lines), `tools/integration-gate/run-queue.sh` (47 lines) | kept until the product-gate slice | `git show <sha>:<file> \| wc -l` |
+| Added | `docker/image/executor.py` | 1717 lines | `wc -l` |
+| Added | wrappers in `docker/image/wrappers/` | 12 files, 824 lines: `clamav-on`, `clamav-off`, `postgrey-on`, `postgrey-off`, `rspamd-apply`, `postfix-apply`, `srs-apply`, `reports-apply` (handlers, 8); `dms-common.sh`, `clamav-common.sh`, `postgrey-common.sh` (shared); `manager-launch` (launcher) | `wc -l docker/image/wrappers/*` |
+| Added | `image-init` bootstrap (74 lines), `supervisor/image.conf` (39) | bootstrap and Supervisord programs | `wc -l` |
+| Added | pristine store: `pristine.py` (306 lines) and the manifest, pinned by hash in `docker/Dockerfile` line 120 | one manifest hash to update per DMS release | `wc -l`, `grep -n 'manifest.json' docker/Dockerfile` |
+| Added | hash lock and patch of `helpers/error.sh` | `docker/image/patches/error.sh` 155 lines, applied only if the stock file has the pinned hash (`Dockerfile` lines 122-123) | `wc -l`, `grep -n 'error.sh' docker/Dockerfile` |
+| Added | `awk` change of `dms-services.conf` (`5f89cf9`) | one `autostart=false` rewrite of the `mailserver` program plus a count check (19 programs) | `grep -n -E 'awk\|autostart' docker/Dockerfile` |
+| Added | executor-side modules in `app/` | 4 files: `app/executor_link.py`, `app/adapters/v17/executor_start.py`, `app/services/dms_start_writer.py`, `app/services/start_adoption.py` | `git ls-tree -r --name-only <sha> app \| grep -E 'executor\|dms_start\|start_adoption'` |
+| Reproduced DMS lines | Patch_Inventory (section 3), depth 3 rows with a line count | H1 (Postgrey): 1 + about 15 lines; H2 (Rspamd): about 15 + 5 lines; total about 36 lines in 4 rows, plus the spike row for ClamAV without a count; H3 to H5 (`postfix-apply`, `srs-apply`, `reports-apply`) are not yet in section 3, so this figure is a lower bound | `sed -n 70,140p <this file> \| grep -E '^\| Reproduced'` |
 
-Reading:
+Effort per DMS update, as steps and not as measured time: (1) bump the digest in `app/adapters/dms_release.json` and `docker/Dockerfile`; (2) re-hash the stock `helpers/error.sh` and port the `_shutdown` patch if it changed (the build fails until then); (3) regenerate the pristine manifest and its hash; (4) the `dms-services.conf` count check (19 `autostart=false` programs) fails the build if programs were added or removed; (5) re-check the reproduced DMS lines of section 3; (6) re-measure the capability minimum: START and LIFECYCLE per candidate, then one CLAMAV run with the final list (`AGENTS.md`).
 
-- Removed or reduced: the second long-running container and the `dms-prepare` job in the Compose file (146 to 65 lines), `group_add`, and the `dms-prepare` mentions in the code and tests (58 to 15 lines).
-- Added: the executor (1544 lines), the pristine store (306 lines), 12 wrappers (823 lines), the bootstrap `image-init`, the Supervisord `image.conf`, the DMS `error.sh` patch, and four executor-side modules in `app/`.
-- Not yet removed: the remaining `dms-bootstrap`, `activate-dms`, `dms.env` and `docker.sock` mentions are in tests, the first-start gate, the changelog and rules text (a spot check of the file names, not a line-by-line classification). The `recreate_pending`, `applied_unverified` and `operator_steps` lines in `app/` grew from 18 to 25 and are removed by task 49.7, not by 49.11. The `docker.sock` and recreate figures are therefore not yet a simplification.
-
-Not measured: the operating effort of an end user, runtime or image size, the number of branches of `app/` code that serve both models, `docs/` mentions, the DMS-update effort (section 10.3), and the Patch_Inventory depth of H3 to H5 (only rows up to H2 are in section 3 at this commit).
-
-To be extended after H5 and 49.7: re-measure the table at the commit after both are integrated, with the same commands; expected change: the three recreate patterns in `app/` drop towards 0, and the handler tables gain H3 to H5.
+Conclusion: the second container, the `dms-prepare` job, `group_add` and the two-container gates are gone, and the Compose file shrank from 146 to 65 lines. In return the project owns about 1.7k lines of executor, about 0.8k lines of wrappers, a pristine store and a hash-locked `error.sh` patch, so the simplification moves from operation to maintenance: the end user has one command, the maintainer has a six-step update. The recreate states (`mail_server_recreate`, `Recreate_Pending`, `Applied_Unverified`) still stand in `app/` and `tests/` until 49.7, so the code does not yet show the full gain. Not measured: end-user effort, image size, `docs/` mentions, and the update effort in hours (section 10.3).
 
 ## 8. Required product changes (overlay) and changes to rules
 Overlay modules (`.agents/tasks/single-image-spike/overlay-modules.md`) that would have to move into `app/` with tests in the owner modules under Option_Single: `app/spike_overlay.py` (new), `app/services/dms_start_writer.py`, `app/services/readiness.py`, `app/main.py`, `app/adapters/v17/spike_start.py` (new), `app/services/start_adoption.py` (replaced as whole files, based on `758ba07`; they must be merged with later changes to these files, for example the Deployment_Export removal).
