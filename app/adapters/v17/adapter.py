@@ -690,8 +690,10 @@ class DmsAdapterV17:
         try:
             self._edit(QUOTAS_FORMAT, lambda f: self._with_quota(f, address, limit))
         except TechnicalError, FunctionalError:
-            # The mailbox must not exist half-configured; the undo is best effort.
-            self._remove_mailbox_entry(address)
+            # The mailbox must not exist half-configured; when the undo fails too, say so instead of the quota error.
+            if not self._remove_mailbox_entry(address):
+                message = f"mailbox {address} exists without its quota limit; set the limit or delete the mailbox"
+                raise TechnicalError("unexpected_response", message) from None
             raise
 
     def _with_quota(self, file: ConfigFile[QuotaEntry], address: str, limit: int | None) -> ConfigFile[QuotaEntry]:
@@ -722,11 +724,12 @@ class DmsAdapterV17:
         self._edit(QUOTAS_FORMAT, lambda f: _without(f, lambda e: e.address != params.address))
         return Acknowledged(applied=True)
 
-    def _remove_mailbox_entry(self, address: str) -> None:
+    def _remove_mailbox_entry(self, address: str) -> bool:
         try:
             self._edit(ACCOUNTS_FORMAT, lambda f: _without(f, lambda e: e.address != address))
         except TechnicalError, FunctionalError:
-            return
+            return False
+        return True
 
     def _set_alias(self, params: SetAliasParams) -> Acknowledged:
         targets = tuple(params.targets)

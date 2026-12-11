@@ -207,10 +207,7 @@ def build_progress(
             "The start files could not be written",
             str(record.get("target", "the managed directory")),
             "Make the managed directory writable for the manager, then press Try again.",
-            (
-                str(record.get("reason", "")),
-                "Run `docker compose up -d` again so the prepare job fixes the ownership.",
-            ),
+            (str(record.get("reason", "")),),
         )
         failed = (_item(ItemName.CONFIGURATION_WRITTEN, ItemState.FAILED, "", problem),)
         return _assemble(record, login_needed, failed)
@@ -325,8 +322,8 @@ def _tls_problem(open_checks: list[Check], context: _Context) -> StageProblem:
         return StageProblem(
             f"The running mail server does not use the wizard's values ({measured}: {detail})",
             hostname,
-            "Remove any hostname setting from docker-compose.yml, restart the mail server and press Try again.",
-            (*_technical(open_checks), "Run `docker compose up -d` so DMS reads the new files."),
+            "The hostname and mail domain come only from the wizard. Press Try again so the staged values are applied again.",
+            _technical(open_checks),
         )
     label = "the configuration" if lead is None else lead.name.value
     return StageProblem(

@@ -1161,6 +1161,23 @@ def test_a_certificate_for_another_host_waits_in_the_window_and_then_names_one_p
     assert any("tls_hostname" in line for line in problems[0].technical)
 
 
+def test_a_start_parameter_mismatch_never_asks_the_operator_to_run_host_commands(rig: Rig) -> None:
+    at_summary(rig)
+    probe = CountingProbe(
+        deep_observation(variables={**expected_variables(), "OVERRIDE_HOSTNAME": "other.example.org"})
+    )
+    service = counting_service(rig, probe, grace_seconds=100.0)
+    service.activate(rig.admin)
+    at(101)
+    failed = observe(service, rig.admin)
+    problems = [item.problem for item in failed.items if item.problem]
+    assert problems
+    for problem in problems:
+        text = " ".join((problem.cause, problem.correction, *problem.technical)).lower()
+        assert "docker" not in text
+        assert "restart" not in text
+
+
 def test_the_password_prompt_appears_only_once_the_server_is_ready_and_then_with_the_exact_text(rig: Rig) -> None:
     service, probe = activated_then_restarted(rig, LoginProbe("down"))
     waiting = observe(service, rig.admin)

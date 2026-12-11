@@ -54,7 +54,7 @@ from app.adapters.version_declaration import (
     VersionAttestation,
 )
 from app.config.manager import UnsafeTargetError
-from app.config.volume import ManagedVolume
+from app.config.volume import LockTimeoutError, ManagedVolume
 from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, ConfigSnapshotRepository
@@ -103,6 +103,44 @@ def test_a_mailbox_with_password_and_quota_is_written_to_the_files_and_listed(ro
     assert [d.name for d in _ok(adapter, "list-domains")] == ["example.test"]
     assert (root / ".manager.lock").exists()
     assert not list(root.glob(".mgr-*"))
+
+
+class _QuotaFailingVolume(ManagedVolume):
+    """Fails every write to the named files, so a quota write and the undo of the mailbox can be broken."""
+
+    def __init__(self, *args: Any, failing: set[str], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.failing = failing
+
+    def update(self, name: str, change: Callable[[str], str]) -> None:
+        if name in self.failing:
+            raise LockTimeoutError("simulated write failure")
+        super().update(name, change)
+
+
+def test_a_failed_quota_write_leaves_no_mailbox_behind(root: Path) -> None:
+    volume = _QuotaFailingVolume(root, MANAGED_FILES, failing={"dovecot-quotas.cf"})
+    adapter = DmsAdapterV17(volume, version=lambda: CONFIRMED)
+    result = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH, quota_bytes=1024)
+    assert result.status is not OperationStatus.SUCCEEDED
+    assert "a@example.test" not in (root / "postfix-accounts.cf").read_text()
+
+
+def test_a_mailbox_that_stays_without_its_quota_is_reported_as_such(root: Path) -> None:
+    volume = _QuotaFailingVolume(root, MANAGED_FILES, failing={"dovecot-quotas.cf"})
+    adapter = DmsAdapterV17(volume, version=lambda: CONFIRMED)
+    original = volume.update
+
+    def update(name: str, change: Callable[[str], str]) -> None:
+        # The first accounts write (the create) works; the undo of it fails like the quota write.
+        if name == "postfix-accounts.cf" and (root / name).exists():
+            raise LockTimeoutError("simulated write failure")
+        original(name, change)
+
+    volume.update = update  # type: ignore[method-assign]
+    result = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH, quota_bytes=1024)
+    assert result.status is not OperationStatus.SUCCEEDED
+    assert "without its quota limit" in str(result)
 
 
 def test_an_existing_mailbox_is_a_business_error_and_changes_nothing(root: Path) -> None:
