@@ -35,6 +35,7 @@ SERVICE = "dms-manager"
 DMS_CONFIG_MOUNT = "/".join(("", "tmp", "docker-mailserver"))
 DMS_MANAGED_MOUNT = f"{DMS_CONFIG_MOUNT}/managed"
 MAIL_PORTS = {"25", "465", "587", "993"}
+MEASURED_CAPABILITIES = {"CHOWN", "DAC_OVERRIDE", "SETUID", "SETGID", "SETPCAP", "KILL"}
 CONTROLLER_PORT = "11334"
 # Locations the image does not fix: Compose supplies them next to the mounts they name.
 REQUIRED_ENVIRONMENT = {
@@ -173,9 +174,11 @@ def test_every_mount_is_a_bind_next_to_the_compose_file_and_only_the_host_name_f
 
 
 def test_the_container_gains_no_host_privileges_and_mounts_no_docker_socket(service: dict[str, Any]) -> None:
-    # The capability set is not measured: the Docker default applies and nothing is added.
+    assert service.get("cap_drop") == ["ALL"]
+    assert set(service.get("cap_add", [])) == MEASURED_CAPABILITIES
+    assert len(service["cap_add"]) == len(MEASURED_CAPABILITIES)
     assert "docker.sock" not in str(service.get("volumes", [])) + str(service.get("environment", ""))
-    for key in ("privileged", "cap_add", "devices", "pid", "network_mode", "ipc", "userns_mode"):
+    for key in ("privileged", "devices", "pid", "network_mode", "ipc", "userns_mode"):
         assert key not in service, key
     assert not [name for name in service.get("security_opt", []) if "unconfined" in name]
 
@@ -305,11 +308,12 @@ def test_a_dev_stack_is_one_container_with_the_security_rules_of_the_shipped_fil
     for removed in REMOVED_SETTINGS:
         assert removed not in text, removed
     assert "__FILE" not in text
-    for key in ("privileged", "cap_add", "devices", "pid", "network_mode", "ipc", "userns_mode", "profiles"):
+    for key in ("privileged", "devices", "pid", "network_mode", "ipc", "userns_mode", "profiles"):
         assert key not in dev, key
     assert "docker.sock" not in str(dev.get("volumes", []))
-    # The same capability set as the shipped file: both declare the same capability keys.
+    # The same capability set as the shipped file: both declare the same capability sets.
     assert dev.get("cap_drop") == service.get("cap_drop")
+    assert set(dev.get("cap_add", [])) == set(service.get("cap_add", []))
     assert dev.get("security_opt") == service.get("security_opt")
     assert dev.get("read_only") == service.get("read_only")
 

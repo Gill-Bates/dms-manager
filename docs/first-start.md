@@ -101,8 +101,8 @@ On a host with `fs.protected_regular=2`, `root` cannot append to a manager-owned
 `dd oflag=append conv=notrunc,nocreat` instead.
 
 The manager has no write access to the DMS config directory in this model: the executor, which runs as root, installs
-managed files for DMS. Compose adds no capability and no Docker socket; the capability set is not measured, so no minimum
-is claimed.
+managed files for DMS. Compose mounts no Docker socket and drops all capabilities except `CHOWN`, `DAC_OVERRIDE`, `SETUID`, `SETGID`,
+`SETPCAP` and `KILL`, the set the integration gate measured as the minimum.
 
 ## TLS
 

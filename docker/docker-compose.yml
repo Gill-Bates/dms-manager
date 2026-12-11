@@ -8,7 +8,17 @@ services:
     container_name: dms-manager
     restart: unless-stopped
     stop_grace_period: 1m
-    # Capability set: not measured. Docker's default set applies; no cap_add, no cap_drop, no privileged mode.
+    # Gate-measured minimum: each of the six is required. Ports below 1024 need no NET_BIND_SERVICE,
+    # because Docker sets net.ipv4.ip_unprivileged_port_start=0 in containers.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
+      - SETPCAP
+      - KILL
     environment:
       DMS_MANAGER_DMS_HOST: 127.0.0.1
       DMS_MANAGER_DMS_CONFIG_DIR: /srv/dms-config
