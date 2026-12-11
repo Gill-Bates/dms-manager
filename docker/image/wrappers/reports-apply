@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Purpose: converge the pflogsumm and logwatch reports and the log rotation to the ten H5 values of the active value files; no arguments, root only.
+# Output: log lines on stderr, `reports.<name>=<value>` observations on stdout; exit 0 only when every observed value matches.
+# Exit codes: 1 step failed, 2 invalid value or usage, 3 precondition missing, 4 observation differs from the wanted value.
+
+DMS_WRAPPER="reports-apply wrapper"
+REP_PRISTINE_TREE=${REP_PRISTINE_TREE:-/opt/dms-image/pristine/tree}
+REP_PRISTINE_DIR=${REP_PRISTINE_DIR:-/usr/local/lib/dms-image/pristine/reports}
+REP_LOGWATCH_CONF=/etc/logwatch/conf/logwatch.conf
+REP_CLAM_UPDATE_CONF=/etc/logwatch/conf/logfiles/clam-update.conf
+REP_LOGROTATE_DIR=/etc/logrotate.d
+REP_PFLOGSUMM_CRON=/etc/cron.daily/postfix-summary
+REP_LOGWATCH_CRON_DAILY=/etc/cron.daily/logwatch
+REP_LOGWATCH_CRON_WEEKLY=/etc/cron.weekly/logwatch
+# Same shape as the adapter charset; the lists reach root-run cron scripts unquoted, so no space and no shell character passes.
+REP_ADDRESS='[a-z0-9][a-z0-9._+-]{0,63}@[a-z0-9.-]+'
+
+# shellcheck source=./dms-common.sh
+source "${BASH_SOURCE[0]%/*}/dms-common.sh" || exit 1
+dms_source /usr/local/bin/setup.d/log.sh
+dms_source /usr/local/bin/setup.d/security/misc.sh
+dms_source /usr/local/bin/setup.d/security/rspamd.sh
+
+# DMS panics on a bad LOGROTATE_* value, so every value is checked before the first DMS function runs.
+function rep_validate() {
+  local NAME
+  [[ ${LOGROTATE_INTERVAL:-} =~ ^(daily|weekly|monthly)$ ]] || dms_fail "LOGROTATE_INTERVAL must be daily, weekly or monthly" 2
+  [[ ${LOGROTATE_COUNT:-} =~ ^[1-9][0-9]{0,2}$ ]] || dms_fail "LOGROTATE_COUNT must be a number from 1 to 999" 2
+  [[ ${PFLOGSUMM_TRIGGER:-} =~ ^(daily_cron|logrotate)?$ ]] || dms_fail "PFLOGSUMM_TRIGGER must be empty, daily_cron or logrotate" 2
+  [[ ${LOGWATCH_INTERVAL:-none} =~ ^(none|daily|weekly)$ ]] || dms_fail "LOGWATCH_INTERVAL must be none, daily or weekly" 2
+  for NAME in PFLOGSUMM_RECIPIENT LOGWATCH_RECIPIENT; do
+    [[ -z ${!NAME:-} || ${!NAME} =~ ^${REP_ADDRESS}(,${REP_ADDRESS})*$ ]] \
+      || dms_fail "${NAME} must be one address or a comma separated list without spaces" 2
+  done
+  for NAME in PFLOGSUMM_SENDER LOGWATCH_SENDER REPORT_RECIPIENT REPORT_SENDER; do
+    [[ -z ${!NAME:-} || ${!NAME} =~ ^${REP_ADDRESS}$ ]] || dms_fail "${NAME} must be one address" 2
+  done
+}
+
+# DMS appends to these two files on every call, so the image copies are the only way back to one clean set of lines.
+function rep_restore_conf() {
+  local SOURCE=${1} TARGET=${2}
+  [[ -f ${SOURCE} ]] || dms_fail "the pristine copy ${SOURCE} is missing" 3
+  install -D -m 0644 "${SOURCE}" "${TARGET}" || dms_fail "cannot restore ${TARGET}"
+}
+
+function rep_neutralise() {
+  rm -f "${REP_PFLOGSUMM_CRON}" "${REP_LOGWATCH_CRON_DAILY}" "${REP_LOGWATCH_CRON_WEEKLY}" \
+    || dms_fail "cannot remove the report cron files"
+  rep_restore_conf "${REP_PRISTINE_DIR}/logwatch.conf" "${REP_LOGWATCH_CONF}"
+  rep_restore_conf "${REP_PRISTINE_DIR}/clam-update.conf" "${REP_CLAM_UPDATE_CONF}"
+  if [[ ${ENABLE_FAIL2BAN:-0} -eq 1 ]]; then
+    rep_restore_conf "${REP_PRISTINE_TREE}${REP_LOGROTATE_DIR}/fail2ban" "${REP_LOGROTATE_DIR}/fail2ban"
+  fi
+}
+
+# Mirrors the two seds of `__setup__security__fail2ban`, which match the shipped `rotate 4` and `weekly` only once.
+function rep_apply_fail2ban() {
+  sed -i -E \
+    -e "s|rotate 4\$|rotate ${LOGROTATE_COUNT}|" \
+    -e "s|weekly\$|${LOGROTATE_INTERVAL}|" \
+    "${REP_LOGROTATE_DIR}/fail2ban" || dms_fail "cannot write ${REP_LOGROTATE_DIR}/fail2ban"
+}
+
+function rep_apply() {
+  _setup_logrotate || dms_fail "_setup_logrotate failed"
+  _setup_mail_summary || dms_fail "_setup_mail_summary failed"
+  _setup_logwatch || dms_fail "_setup_logwatch failed"
+  if [[ ${ENABLE_RSPAMD:-0} -eq 1 ]]; then
+    __rspamd__setup_logfile || dms_fail "__rspamd__setup_logfile failed"
+  fi
+  if [[ ${ENABLE_FAIL2BAN:-0} -eq 1 ]]; then
+    rep_apply_fail2ban
+  fi
+}
+
+function rep_expect() {
+  local NAME=${1} GOT=${2} WANT=${3}
+  echo "reports.${NAME}=${GOT}"
+  [[ ${GOT} == "${WANT}" ]] || dms_fail "${NAME} is '${GOT}', expected '${WANT}'" 4
+}
+
+function rep_expect_file() {
+  local NAME=${1} FILE=${2} WANT=${3} GOT=absent
+  [[ ! -e ${FILE} ]] || GOT=present
+  rep_expect "${NAME}" "${GOT}" "${WANT}"
+}
+
+# One logrotate file: the rotate count and the interval word must carry the wanted values and logrotate must parse the file.
+function rep_observe_rotation() {
+  local FILE="${REP_LOGROTATE_DIR}/${1}" COUNT INTERVAL
+  [[ -f ${FILE} ]] || dms_fail "${FILE} is missing" 4
+  COUNT=$(sed -n -E 's|^[[:space:]]*rotate[[:space:]]+([0-9]+)[[:space:]]*$|\1|p' "${FILE}" | head -n 1)
+  INTERVAL=$(sed -n -E 's#^[[:space:]]*(daily|weekly|monthly)[[:space:]]*$#\1#p' "${FILE}" | head -n 1)
+  rep_expect "${1}.rotate" "${COUNT}" "${LOGROTATE_COUNT}"
+  rep_expect "${1}.interval" "${INTERVAL}" "${LOGROTATE_INTERVAL}"
+  dms_timeout logrotate -d -s /dev/null "${FILE}" >/dev/null 2>&1 || dms_fail "logrotate cannot parse ${FILE}" 4
+}
+
+function rep_observe() {
+  local BLOCKS=0 WANT_BLOCKS=0 DAILY=absent WEEKLY=absent
+  rep_observe_rotation maillog
+  [[ ${ENABLE_RSPAMD:-0} -ne 1 ]] || rep_observe_rotation rspamd
+  [[ ${ENABLE_FAIL2BAN:-0} -ne 1 ]] || rep_observe_rotation fail2ban
+  BLOCKS=$(grep -c -E '^[[:space:]]*postrotate[[:space:]]*$' "${REP_LOGROTATE_DIR}/maillog")
+  [[ ${PFLOGSUMM_TRIGGER:-} != logrotate ]] || WANT_BLOCKS=1
+  rep_expect pflogsumm.postrotate_blocks "${BLOCKS}" "${WANT_BLOCKS}"
+  if [[ ${PFLOGSUMM_TRIGGER:-} == daily_cron ]]; then
+    rep_expect_file pflogsumm.cron "${REP_PFLOGSUMM_CRON}" present
+  else
+    rep_expect_file pflogsumm.cron "${REP_PFLOGSUMM_CRON}" absent
+  fi
+  [[ ${LOGWATCH_INTERVAL:-none} != daily ]] || DAILY=present
+  [[ ${LOGWATCH_INTERVAL:-none} != weekly ]] || WEEKLY=present
+  rep_expect_file logwatch.cron_daily "${REP_LOGWATCH_CRON_DAILY}" "${DAILY}"
+  rep_expect_file logwatch.cron_weekly "${REP_LOGWATCH_CRON_WEEKLY}" "${WEEKLY}"
+  rep_expect logwatch.mailfrom_lines "$(grep -c -E '^[[:space:]]*MailFrom[[:space:]]*=' "${REP_LOGWATCH_CONF}")" 1
+  rep_expect logwatch.mailer_lines "$(grep -c -E '^[[:space:]]*Mailer[[:space:]]*=' "${REP_LOGWATCH_CONF}")" 1
+  rep_expect cron "$(dms_program_state cron)" RUNNING
+}
+
+function main() {
+  [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
+  dms_load
+  rep_validate
+  dms_require_first_start
+  rep_neutralise
+  rep_apply
+  # Cron and logrotate read their files at run time, so no reload exists; without a running DMS only the files change.
+  ! dms_dms_running || rep_observe
+}
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi
