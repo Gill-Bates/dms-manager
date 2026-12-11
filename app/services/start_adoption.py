@@ -94,6 +94,13 @@ RUNTIME_HANDLER_KEYS = frozenset(
         "spam.learning.auto.enabled",
         "spam.move_to_junk.enabled",
         "spam.check_authenticated.enabled",
+        "security.sender_spoof_protection.enabled",
+        "tls.level",
+        "smtp.dnsbl.enabled",
+        "smtp.postscreen.action",
+        "mail.message_size_limit",
+        "mail.mailbox_size_limit",
+        "relay.default_host",
     }
 )
 # DMS announces a bare SIZE without a number for a limit of 0 (RFC 1870), which the reader maps to Unknown.

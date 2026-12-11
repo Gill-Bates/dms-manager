@@ -75,7 +75,7 @@ DMS_PROGRAMS = (
 )
 _BUSY_STATES = frozenset({"RUNNING", "STARTING", "BACKOFF", "STOPPING"})
 _STATUS_LINE = re.compile(r"^(\S+)\s+([A-Z]+)\b")
-READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd")
+READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd", "postfix")
 # Per operation: what this code itself starts and opens (enforced); effects of DMS functions are measured elsewhere.
 OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     "start-dms": {
@@ -88,6 +88,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "postconf -h smtpd_recipient_restrictions",
             "rspamadm configdump greylist",
             "rspamadm configdump settings",
+            "postconf -h <the parameters of POSTFIX_PARAMETERS>",
         ],
         "opens_paths": [
             "<run>/dms-failure.json (read)",
@@ -95,6 +96,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "tcp 127.0.0.1:25 (EHLO, QUIT)",
             "tcp 127.0.0.1:10023 (connect, close)",
             "the Dovecot Sieve files of RSPAMD_OBSERVED (read)",
+            "the Dovecot quota file POSTFIX_QUOTA_CONF (read)",
         ],
     },
     "apply-start-settings": {
@@ -105,6 +107,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "/opt/dms-image/wrappers/postgrey-on",
             "/opt/dms-image/wrappers/postgrey-off",
             "/opt/dms-image/wrappers/rspamd-apply",
+            "/opt/dms-image/wrappers/postfix-apply",
         ],
         "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)", "the monitored paths (read)"],
     },
@@ -128,10 +131,23 @@ HANDLERS: dict[str, tuple[str, str, str]] = {
 }
 # Convergent wrapper to the variables it reads (with the DMS default of an absent file) and the program it restarts.
 RSPAMD_WRAPPER = "rspamd-apply"
+POSTFIX_WRAPPER = "postfix-apply"
 CONVERGENT: dict[str, tuple[dict[str, str], str]] = {
     RSPAMD_WRAPPER: (
         {"RSPAMD_GREYLISTING": "0", "RSPAMD_LEARN": "0", "MOVE_SPAM_TO_JUNK": "1", "RSPAMD_CHECK_AUTHENTICATED": "0"},
         "rspamd",
+    ),
+    POSTFIX_WRAPPER: (
+        {
+            "SPOOF_PROTECTION": "0",
+            "TLS_LEVEL": "modern",
+            "ENABLE_DNSBL": "0",
+            "POSTSCREEN_ACTION": "enforce",
+            "POSTFIX_MESSAGE_SIZE_LIMIT": "10240000",
+            "POSTFIX_MAILBOX_SIZE_LIMIT": "0",
+            "DEFAULT_RELAY_HOST": "",
+        },
+        "postfix",
     ),
 }
 WRAPPER_NAMES = frozenset(
@@ -154,6 +170,32 @@ RSPAMD_SIEVE_AFTER = "/usr/lib/dovecot/sieve-global/after"
 RSPAMD_CONFIGDUMP_TIMEOUT = 30
 _CONFIGDUMP_ENABLED = re.compile(r"^\s*enabled\s*=\s*(true|false)\s*;?\s*$", re.MULTILINE)
 _AUTHENTICATED_SETTING = re.compile(r'^\s*"?authenticated"?\s*[=:]?\s*\{', re.MULTILINE)
+POSTFIX_QUOTA_CONF = "/etc/dovecot/conf.d/90-quota.conf"
+# Read-only `postconf -h` list of the Postfix observation; the answer has one line per name, in this order.
+POSTFIX_PARAMETERS = (
+    "smtpd_sender_login_maps",
+    "mua_sender_restrictions",
+    "tls_high_cipherlist",
+    "postscreen_dnsbl_sites",
+    "postscreen_greet_action",
+    "postscreen_bare_newline_action",
+    "mailbox_size_limit",
+    "virtual_mailbox_limit",
+    "relayhost",
+)
+# The cipher lists `_setup_tls_level` of DMS v17.0.0 writes; a changed list makes the level readout unknown.
+TLS_CIPHER_LISTS = {
+    "modern": (
+        "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:"
+        "ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
+    ),
+    "intermediate": (
+        "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:"
+        "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
+        "ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:ECDHE-ECDSA-AES256-SHA384"
+    ),
+}
+POSTFIX_CONFIGDUMP_TIMEOUT = 30
 POSTGREY_FRAGMENT = "check_policy_service inet:127.0.0.1:10023"
 POSTGREY_PORT = 10023
 WRAPPER_TIMEOUT = 300
@@ -218,6 +260,14 @@ EXPECTED_CHANGES = {
     ),
     # The edits of /etc/default/postgrey and the state link are kept after OFF, so a repeated switch stays idempotent.
     "postgrey-off": POSTGREY_COMMON_CHANGES,
+    # All seven keys share main.cf, so it is allowed as a file; the observation checks each parameter.
+    POSTFIX_WRAPPER: (
+        "/etc/dms-settings",
+        "/root/.bashrc",
+        "/etc/postfix/main.cf",
+        "/etc/dovecot/conf.d/10-ssl.conf",
+        POSTFIX_QUOTA_CONF,
+    ),
     RSPAMD_WRAPPER: (
         "/etc/dms-settings",
         "/root/.bashrc",
@@ -370,6 +420,8 @@ class SubprocessWrappers:
                     done = subprocess.run(["/opt/dms-image/wrappers/clamav-off"], check=False, **options)
                 case "rspamd-apply":
                     done = subprocess.run(["/opt/dms-image/wrappers/rspamd-apply"], check=False, **options)
+                case "postfix-apply":
+                    done = subprocess.run(["/opt/dms-image/wrappers/postfix-apply"], check=False, **options)
                 case "postgrey-on":
                     done = subprocess.run(["/opt/dms-image/wrappers/postgrey-on"], check=False, **options)
                 case _:
@@ -457,6 +509,7 @@ class Executor:
     # Read-only probes of the services area; tests replace them.
     read_restrictions: Callable[[], str | None] = field(default_factory=lambda: _postfix_restrictions)
     read_configdump: Callable[[str], str | None] = field(default_factory=lambda: _rspamd_configdump)
+    read_postconf: Callable[[], dict[str, str] | None] = field(default_factory=lambda: postconf_values)
     port_open: Callable[[int], bool] = field(default_factory=lambda: _port_open)
     # Test seam: called after the staged text was read and before it is written, to model a swap in that window.
     after_read: Callable[[], None] | None = None
@@ -537,6 +590,8 @@ class Executor:
             return self._observe_postgrey()
         if area == "rspamd":
             return self._observe_rspamd()
+        if area == "postfix":
+            return self._observe_postfix()
         programs = parse_status(self.supervisor.status())
         return {
             "programs": programs,
@@ -617,6 +672,49 @@ class Executor:
             "program": postgrey,
             "fragment_count": count,
             "checks": {name: {"on": pair[0], "off": pair[1]} for name, pair in checks.items()},
+            "started_at": started_at,
+            "observed_at": _now(),
+        }
+
+    def _observe_postfix(self) -> dict[str, Any]:
+        """One field per H3 key from `postconf -h`; null when DMS is not running, a read failed or the checks disagree.
+
+        The quota file only exists with ENABLE_QUOTAS=1; a mailbox limit is not applicable to it otherwise.
+        """
+        started_at = _now()
+        programs = parse_status(self.supervisor.status())
+        dms_running = programs.get("mailserver") in _BUSY_STATES
+        values = self.read_postconf() if dms_running else None
+        running = (programs.get("postfix") == "RUNNING",) * 2
+        quota = _read_text(self.monitor.real(POSTFIX_QUOTA_CONF))
+        fields: dict[str, Any] = dict.fromkeys(
+            ("spoof_protection", "tls_level", "dnsbl", "postscreen_action", "mailbox_size_limit", "relay_default_host")
+        )
+        if values is not None and running[0]:
+            login_maps = values["smtpd_sender_login_maps"]
+            checked = "reject_authenticated_sender_login_mismatch" in values["mua_sender_restrictions"]
+            fields["spoof_protection"] = _agreed(
+                {"login_maps": (bool(login_maps), not login_maps), "mismatch": (checked, not checked)}
+            )
+            fields["tls_level"] = next(
+                (level for level, suite in TLS_CIPHER_LISTS.items() if suite == values["tls_high_cipherlist"]), None
+            )
+            sites = bool(values["postscreen_dnsbl_sites"])
+            fields["dnsbl"] = sites
+            greet = values["postscreen_greet_action"]
+            fields["postscreen_action"] = greet if greet == values["postscreen_bare_newline_action"] else None
+            limit, virtual = values["mailbox_size_limit"], values["virtual_mailbox_limit"]
+            fields["mailbox_size_limit"] = int(limit) if limit == virtual and limit.isdecimal() else None
+            fields["relay_default_host"] = values["relayhost"]
+            if quota is not None:
+                wanted = _quota_text(fields["mailbox_size_limit"])
+                match = re.search(r"^\s*quota_storage_size\s*=\s*(\S+)\s*$", quota, re.MULTILINE)
+                if wanted is None or match is None or match.group(1) != wanted:
+                    fields["mailbox_size_limit"] = None
+        return {
+            **fields,
+            "dms_running": dms_running,
+            "quota_applicable": quota is not None,
             "started_at": started_at,
             "observed_at": _now(),
         }
@@ -1027,6 +1125,45 @@ def _postfix_restrictions() -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+def _quota_text(limit: int | None) -> str | None:
+    """The `quota_storage_size` value DMS and `postfix-apply` write for a mailbox limit in bytes."""
+    if limit is None:
+        return None
+    megabytes = limit // 1_000_000
+    return f"{megabytes}M" if megabytes else "0"
+
+
+def postconf_values() -> dict[str, str] | None:
+    """`postconf -h` of POSTFIX_PARAMETERS as a mapping; None when it cannot be read or the answer is malformed."""
+    try:
+        done = subprocess.run(
+            [
+                "/usr/sbin/postconf",
+                "-h",
+                "smtpd_sender_login_maps",
+                "mua_sender_restrictions",
+                "tls_high_cipherlist",
+                "postscreen_dnsbl_sites",
+                "postscreen_greet_action",
+                "postscreen_bare_newline_action",
+                "mailbox_size_limit",
+                "virtual_mailbox_limit",
+                "relayhost",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=POSTFIX_CONFIGDUMP_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    lines = done.stdout.split("\n")[:-1] if done.stdout.endswith("\n") else done.stdout.split("\n")
+    if done.returncode != 0 or len(lines) != len(POSTFIX_PARAMETERS):
+        return None
+    return dict(zip(POSTFIX_PARAMETERS, lines, strict=True))
+
+
 def _rspamd_configdump(section: str) -> str | None:
     """`rspamadm configdump <section>`: the configuration Rspamd would load; None when it cannot be read."""
     options: dict[str, Any] = {
@@ -1076,7 +1213,7 @@ def _expected_effects(wrapper: str, before: Mapping[str, Any], *, dms_running: b
     programs = dict(before["programs"])
     if wrapper in CONVERGENT:
         # The program is restarted only when it is configured; after the restart it has to be RUNNING again.
-        if dms_running and rspamd:
+        if dms_running and (rspamd or wrapper != RSPAMD_WRAPPER):
             programs[WRAPPER_PROGRAM[wrapper]] = "RUNNING"
     elif dms_running:
         programs[WRAPPER_PROGRAM[wrapper]] = "RUNNING" if switching_on else "STOPPED"

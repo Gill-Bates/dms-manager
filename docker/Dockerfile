@@ -106,6 +106,8 @@ COPY --chmod=0755 docker/image/wrappers/clamav-common.sh docker/image/wrappers/c
 COPY --chmod=0755 docker/image/wrappers/dms-common.sh docker/image/wrappers/postgrey-common.sh docker/image/wrappers/postgrey-on docker/image/wrappers/postgrey-off /opt/dms-image/wrappers/
 # Rspamd and Sieve wrapper: root-owned, no arguments, convergent (it is its own counter wrapper).
 COPY --chmod=0755 docker/image/wrappers/rspamd-apply /opt/dms-image/wrappers/
+# Postfix and Dovecot wrapper: root-owned, no arguments, convergent; it reads the pristine main.cf copied further down.
+COPY --chmod=0755 docker/image/wrappers/postfix-apply /opt/dms-image/wrappers/
 # Pristine store of the trees DMS _setup() modifies, taken before any change of this image; a DMS update changes the manifest
 # hash and fails the build on purpose (ADR-005 Patch_Inventory). The executor restores it before a retried start.
 RUN /opt/dms-manager/venv/bin/python /opt/dms-image/executor/pristine.py build /opt/dms-image/pristine \
@@ -122,6 +124,7 @@ RUN groupadd --system --gid 10001 dmsmanager \
     && useradd --system --uid 10001 --gid 10001 --groups postdrop --no-create-home --shell /usr/sbin/nologin dmsmanager \
     && echo /opt/dms-manager/python/lib >/etc/ld.so.conf.d/dms-image-python.conf && ldconfig \
     && mkdir -p /usr/local/lib/dms-image/pristine && cp -a /etc/logrotate.d/clamav-* /usr/local/lib/dms-image/pristine/ \
+    && mkdir -p /usr/local/lib/dms-image/pristine/postfix && cp -a /etc/postfix/main.cf /etc/postfix/master.cf /usr/local/lib/dms-image/pristine/postfix/ \
     && install -d -o 10001 -g 10001 -m 0700 /var/lib/dms-manager /var/backups/dms-manager \
     && sed -i '/^\[program:mailserver\]/,/^\[program:cron\]/ s/^autostart=true$/autostart=false/' \
         /etc/supervisor/conf.d/dms-services.conf \

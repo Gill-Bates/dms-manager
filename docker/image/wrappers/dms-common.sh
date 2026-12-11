@@ -41,6 +41,22 @@ function dms_expect_switch() {
   [[ ${!NAME:-} == "${WANT}" ]] || dms_fail "${NAME} is '${!NAME:-}' in the active value file, expected '${WANT}'" 2
 }
 
+# Without /CONTAINER_START the first DMS start still carries the values and `sedfile` would fail on a no-op edit.
+function dms_require_first_start() {
+  [[ -f /CONTAINER_START ]] || dms_fail "DMS has not finished its first start" 3
+}
+
+function dms_timeout() {
+  timeout "${DMS_TIMEOUT:-30}" "$@"
+}
+
+# Postfix and Dovecot re-read their files without a restart; every call is bounded.
+function dms_reload_mail() {
+  _adjust_mtime_for_postfix_maincf
+  dms_timeout postfix reload || dms_fail "postfix reload failed"
+  dms_timeout dovecot reload || dms_fail "dovecot reload failed"
+}
+
 function dms_dms_running() {
   "${DMS_SUPERVISORCTL[@]}" status mailserver 2>/dev/null | grep -q -E '^mailserver +(RUNNING|STARTING)'
 }

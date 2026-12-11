@@ -12,6 +12,7 @@ a recreation.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -24,6 +25,7 @@ from app.adapters.base import OperationCall, OperationResult
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.db.sqlite.repositories import AuditLogRepository, GenerationTarget, StartGenerationRepository
 from app.schemas.domain import Adoption, ObservationState
+from app.services import start_adoption
 from app.services.actual_state import Observed
 from app.services.ports import Actor, PermissionDeniedError
 from app.services.staging import PERMISSION_APPLY, PERMISSION_VIEW
@@ -44,6 +46,15 @@ from app.services.start_adoption import (
 from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT, default_registry
 from tests.apply.support import World, WorldOptions, build_world
 from tests.services.doubles import ADMIN, ScriptedPermissions
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _size_keys_wait_for_a_recreation() -> Iterator[None]:
+    """The size keys are the stand-in for a start value that still needs the operator step (no runtime handler)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(start_adoption, "RUNTIME_HANDLER_KEYS", start_adoption.RUNTIME_HANDLER_KEYS - {SIZE, MAILBOX})
+        yield
+
 
 EXAMPLES = settings(max_examples=150, deadline=None)
 BASE = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)

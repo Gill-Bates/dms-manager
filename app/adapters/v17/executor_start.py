@@ -32,7 +32,11 @@ from app.adapters.v17.start_operations import APPLY_CHANGE_SET, StartSettingsOpe
 from app.adapters.v17.start_set import START_VARIABLE_BY_KEY
 from app.config.volume import LockTimeoutError
 from app.executor_link import ExecutorError, ExecutorLink, stage_value
-from app.settings.registry import KEY_MESSAGE_SIZE_LIMIT
+from app.settings.registry import (
+    KEY_MAILBOX_SIZE_LIMIT,
+    KEY_MESSAGE_SIZE_LIMIT,
+    KEY_RELAY_DEFAULT_HOST,
+)
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +46,10 @@ KEY_GREYLISTING = "spam.greylisting.enabled"
 KEY_LEARNING = "spam.learning.auto.enabled"
 KEY_MOVE_TO_JUNK = "spam.move_to_junk.enabled"
 KEY_CHECK_AUTHENTICATED = "spam.check_authenticated.enabled"
+KEY_SPOOF_PROTECTION = "security.sender_spoof_protection.enabled"
+KEY_TLS_LEVEL = "tls.level"
+KEY_DNSBL = "smtp.dnsbl.enabled"
+KEY_POSTSCREEN_ACTION = "smtp.postscreen.action"
 APPLY_TIMEOUT = 330.0
 OBSERVE_TIMEOUT = 20.0
 SOURCE = "executor"
@@ -70,6 +78,28 @@ COVERS = {
         "Whether the Rspamd settings, as `rspamadm configdump` shows them, still exempt authenticated senders, "
         "with a running Rspamd; not a check of a message"
     ),
+    KEY_SPOOF_PROTECTION: (
+        "The Postfix parameters `smtpd_sender_login_maps` and `mua_sender_restrictions` as `postconf -h` shows them "
+        "with a running Postfix; not the refusal of a message"
+    ),
+    KEY_TLS_LEVEL: (
+        "The Postfix cipher list `tls_high_cipherlist` as `postconf -h` shows it, matched to a level, with a running "
+        "Postfix; not a negotiated TLS session"
+    ),
+    KEY_DNSBL: (
+        "Whether `postscreen_dnsbl_sites` is set, as `postconf -h` shows it, with a running Postfix; not a DNSBL lookup"
+    ),
+    KEY_POSTSCREEN_ACTION: (
+        "The Postfix parameters `postscreen_greet_action` and `postscreen_bare_newline_action` as `postconf -h` shows "
+        "them; not a postscreen decision"
+    ),
+    KEY_MAILBOX_SIZE_LIMIT: (
+        "The Postfix parameters `mailbox_size_limit` and `virtual_mailbox_limit` as `postconf -h` shows them and, "
+        "when quotas are enabled, the Dovecot quota size; not a quota applied to an account"
+    ),
+    KEY_RELAY_DEFAULT_HOST: (
+        "The Postfix parameter `relayhost` as `postconf -h` shows it with a running Postfix; not a delivery through it"
+    ),
     KEY_MESSAGE_SIZE_LIMIT: (
         "The largest single message the SMTP service accepts, as announced in its greeting; not a quota"
     ),
@@ -82,12 +112,22 @@ RSPAMD_FIELDS = {
     KEY_MOVE_TO_JUNK: "move_to_junk",
     KEY_CHECK_AUTHENTICATED: "check_authenticated",
 }
-OBSERVED_KEYS = (*SWITCH_KEYS, *RSPAMD_FIELDS, KEY_MESSAGE_SIZE_LIMIT)
+# Postfix and Dovecot keys: one area, one field per key; null is unknown.
+POSTFIX_FIELDS = {
+    KEY_SPOOF_PROTECTION: "spoof_protection",
+    KEY_TLS_LEVEL: "tls_level",
+    KEY_DNSBL: "dnsbl",
+    KEY_POSTSCREEN_ACTION: "postscreen_action",
+    KEY_MAILBOX_SIZE_LIMIT: "mailbox_size_limit",
+    KEY_RELAY_DEFAULT_HOST: "relay_default_host",
+}
+OBSERVED_KEYS = (*SWITCH_KEYS, *RSPAMD_FIELDS, *POSTFIX_FIELDS, KEY_MESSAGE_SIZE_LIMIT)
 _AREA = {
     KEY_CLAMAV: "clamav",
     KEY_POSTGREY: "services",
     KEY_MESSAGE_SIZE_LIMIT: "message_size",
     **dict.fromkeys(RSPAMD_FIELDS, "rspamd"),
+    **dict.fromkeys(POSTFIX_FIELDS, "postfix"),
 }
 
 
@@ -188,9 +228,14 @@ class ExecutorStartSettingsOperations(StartSettingsOperations):
             )
         if key in RSPAMD_FIELDS:
             value = state.get(RSPAMD_FIELDS[key])
+        elif key in POSTFIX_FIELDS:
+            value = state.get(POSTFIX_FIELDS[key])
         else:
             value = state.get("enabled") if key in SWITCH_KEYS else state.get("value")
         known = value is not None and (key != KEY_MESSAGE_SIZE_LIMIT or state.get("state") == "known")
+        if key == KEY_RELAY_DEFAULT_HOST and value == "":
+            # The registry shows no relay as no value, which a known reading cannot carry.
+            known = False
         return RunningSettingReading(
             key=key,
             state="known" if known else "unknown",

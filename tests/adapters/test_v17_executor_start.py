@@ -324,3 +324,29 @@ def test_the_message_size_reading_comes_from_the_executor_observation(rig: Rig) 
     [reading] = rig.operations.running([KEY_MESSAGE_SIZE_LIMIT])
 
     check_equal((reading.state, reading.value, reading.source), ("known", 52_428_800, "executor"))
+
+
+def test_the_postfix_group_readings_come_from_one_observation_and_an_empty_relay_host_is_unknown(
+    rig: Rig,
+) -> None:
+    rig.world.supervisor.state = RUNNING
+    original = rig.world.supervisor.status
+    rig.world.supervisor.status = lambda program=None: (
+        original(program) + ("postfix   RUNNING   pid 6, uptime 0:00:01\n" if program is None else "")
+    )
+    rig.world.executor.read_postconf = lambda: {
+        "smtpd_sender_login_maps": "",
+        "mua_sender_restrictions": "reject",
+        "tls_high_cipherlist": "DEFAULT",
+        "postscreen_dnsbl_sites": "",
+        "postscreen_greet_action": "enforce",
+        "postscreen_bare_newline_action": "enforce",
+        "mailbox_size_limit": "0",
+        "virtual_mailbox_limit": "0",
+        "relayhost": "",
+    }
+    keys = ["relay.default_host", "smtp.postscreen.action", "tls.level"]
+    readings = {reading.key: reading for reading in rig.operations.running(keys)}
+    check_equal((readings[keys[0]].state, readings[keys[0]].value), ("unknown", None))
+    check_equal((readings[keys[1]].state, readings[keys[1]].value), ("known", "enforce"))
+    check_equal(readings[keys[2]].state, "unknown")

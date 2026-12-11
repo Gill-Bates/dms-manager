@@ -96,6 +96,7 @@ class Environment:
         self.restrictions: str | None = "permit_mynetworks, reject_unauth_destination"
         self.port_listening = False
         self.configdump: dict[str, str] = {}
+        self.postconf: dict[str, str] | None = None
         self.live = root / "live"
         (self.live / "etc" / "postfix").mkdir(parents=True)
         (self.live / "etc" / "postfix" / "main.cf").write_text("smtpd_recipient_restrictions = a\n")
@@ -135,6 +136,7 @@ class Environment:
             observe_size=lambda: _size_observation(1024),
             read_restrictions=lambda: self.restrictions,
             read_configdump=self.configdump.get,
+            read_postconf=lambda: self.postconf,
             port_open=lambda port: port == executor_module.POSTGREY_PORT and self.port_listening,
         )
 
@@ -772,7 +774,7 @@ def test_the_wrapper_runner_starts_only_the_named_wrappers() -> None:
         executor_module.SubprocessWrappers().run("clamav-on; id")
     check_equal(
         sorted(executor_module.WRAPPER_NAMES),
-        ["clamav-off", "clamav-on", "postgrey-off", "postgrey-on", "rspamd-apply"],
+        ["clamav-off", "clamav-on", "postfix-apply", "postgrey-off", "postgrey-on", "rspamd-apply"],
     )
     check_equal(set(executor_module.EXPECTED_CHANGES), executor_module.WRAPPER_NAMES)
 
@@ -1325,3 +1327,187 @@ def test_install_tls_deletes_the_staged_files_and_never_follows_a_staged_link(en
     check(_install(env)["ok"] is False)
     check_equal(sorted(path.name for path in env.paths.tls_staging.iterdir()), ["fullchain.pem", "privkey.pem"])
     check_equal(outside.read_bytes(), chain)
+
+
+# --- Postfix and Dovecot handler (H3) ----------------------------------------------------------------------
+POSTFIX_RUNNING = RUNNING_PROGRAMS + "postfix                          RUNNING   pid 10, uptime 0:01:00\n"
+QUOTA_CONF = "etc/dovecot/conf.d/90-quota.conf"
+PFX_NEUTRAL = {
+    "smtpd_sender_login_maps": "",
+    "mua_sender_restrictions": "permit_sasl_authenticated, reject",
+    "tls_high_cipherlist": executor_module.TLS_CIPHER_LISTS["modern"],
+    "postscreen_dnsbl_sites": "",
+    "postscreen_greet_action": "enforce",
+    "postscreen_bare_newline_action": "enforce",
+    "mailbox_size_limit": "0",
+    "virtual_mailbox_limit": "0",
+    "relayhost": "",
+}
+
+
+def _prepare_postfix(env: Environment) -> None:
+    env.paths.setup_marker.write_text("")
+    env.supervisor.state = RUNNING
+    env.supervisor.extra = POSTFIX_RUNNING
+    env.postconf = dict(PFX_NEUTRAL)
+
+
+def _postfix_effects(env: Environment, **changes: str) -> Any:
+    def effects() -> None:
+        env.postconf = {**PFX_NEUTRAL, **changes}
+
+    return effects
+
+
+def test_the_postfix_read_asks_postconf_for_exactly_the_parameters_it_evaluates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[list[str]] = []
+
+    def fake_run(command: list[str], **_: Any) -> Any:
+        asked.append(command)
+        names = command[2:]
+        return type("Done", (), {"returncode": 0, "stdout": "".join(f"{name}-value\n" for name in names)})()
+
+    monkeypatch.setattr(executor_module.subprocess, "run", fake_run)
+    values = executor_module.postconf_values()
+    check_equal(asked[0][2:], list(executor_module.POSTFIX_PARAMETERS))
+    check_equal(list(values or {}), list(executor_module.POSTFIX_PARAMETERS))
+
+
+def _read_postfix(env: Environment) -> dict[str, Any]:
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "postfix"}})
+    check(answer["ok"] is True, str(answer))
+    return answer["result"]
+
+
+def test_changing_the_postfix_keys_runs_the_convergent_wrapper_once_and_each_key_is_observed(env: Environment) -> None:
+    _prepare_postfix(env)
+    env.wrappers.effects["postfix-apply"] = _postfix_effects(
+        env,
+        smtpd_sender_login_maps="texthash:/etc/postfix/virtual",
+        mua_sender_restrictions="reject_authenticated_sender_login_mismatch, reject",
+        tls_high_cipherlist=executor_module.TLS_CIPHER_LISTS["intermediate"],
+        postscreen_dnsbl_sites="zen.spamhaus.org*3",
+        postscreen_greet_action="drop",
+        postscreen_bare_newline_action="drop",
+        mailbox_size_limit="5000000000",
+        virtual_mailbox_limit="5000000000",
+        relayhost="[relay.example.test]:587",
+    )
+    for name, text in (
+        ("SPOOF_PROTECTION", "1"),
+        ("TLS_LEVEL", "intermediate"),
+        ("ENABLE_DNSBL", "1"),
+        ("POSTSCREEN_ACTION", "drop"),
+        ("POSTFIX_MAILBOX_SIZE_LIMIT", "5000000000"),
+        ("DEFAULT_RELAY_HOST", "[relay.example.test]:587"),
+    ):
+        env.stage(name, text)
+    answer = env.apply(
+        "SPOOF_PROTECTION",
+        "TLS_LEVEL",
+        "ENABLE_DNSBL",
+        "POSTSCREEN_ACTION",
+        "POSTFIX_MAILBOX_SIZE_LIMIT",
+        "DEFAULT_RELAY_HOST",
+    )
+    check(answer["ok"] is True, str(answer))
+    check_equal(env.wrappers.calls, ["postfix-apply"])
+    check_equal(answer["result"]["steps"][0]["expected"]["programs"]["postfix"], "RUNNING")
+    state = _read_postfix(env)
+    check_equal(
+        (state["spoof_protection"], state["tls_level"], state["dnsbl"], state["postscreen_action"]),
+        (True, "intermediate", True, "drop"),
+    )
+    check_equal((state["mailbox_size_limit"], state["relay_default_host"]), (5_000_000_000, "[relay.example.test]:587"))
+
+
+def test_values_equal_to_the_dms_defaults_of_absent_files_run_no_postfix_wrapper(env: Environment) -> None:
+    _prepare_postfix(env)
+    env.stage("TLS_LEVEL", "modern")
+    env.stage("POSTSCREEN_ACTION", "enforce")
+    answer = env.apply("TLS_LEVEL", "POSTSCREEN_ACTION")
+    check(answer["ok"] is True, str(answer))
+    check_equal(env.wrappers.calls, [])
+
+
+def test_a_failing_postfix_wrapper_is_its_own_counter_after_the_previous_values_are_back(env: Environment) -> None:
+    _prepare_postfix(env)
+    env.active("TLS_LEVEL").write_text("modern")
+    env.wrappers.exit_codes["postfix-apply"] = 4
+    env.stage("TLS_LEVEL", "intermediate")
+    answer = env.apply("TLS_LEVEL")
+    check(answer["ok"] is False)
+    check("postfix-apply failed with exit code 4" in answer["error"], answer["error"])
+    check_equal(env.wrappers.calls, ["postfix-apply", "postfix-apply"])
+    check_equal(env.active("TLS_LEVEL").read_text(), "modern")
+
+
+def test_a_postfix_that_is_not_running_after_the_wrapper_fails_the_apply_although_it_exits_zero(
+    env: Environment,
+) -> None:
+    _prepare_postfix(env)
+
+    def effects() -> None:
+        env.supervisor.extra = POSTFIX_RUNNING.replace(
+            "postfix                          RUNNING   pid 10", "postfix  FATAL  "
+        )
+
+    env.wrappers.effects["postfix-apply"] = effects
+    env.stage("DEFAULT_RELAY_HOST", "relay.example.test")
+    answer = env.apply("DEFAULT_RELAY_HOST")
+    check(answer["ok"] is False)
+    check_equal(answer["data"]["steps"][0]["deviations"], ["program postfix is FATAL, expected RUNNING"])
+
+
+def test_a_change_outside_the_postfix_allow_list_fails_the_apply(env: Environment) -> None:
+    _prepare_postfix(env)
+    env.wrappers.effects["postfix-apply"] = lambda: _fs_write(env, "etc/postfix/master.cf", "changed\n")
+    env.stage("DEFAULT_RELAY_HOST", "relay.example.test")
+    answer = env.apply("DEFAULT_RELAY_HOST")
+    check(answer["ok"] is False)
+    check("unexpected change of /etc/postfix/master.cf" in answer["data"]["steps"][0]["deviations"])
+
+
+@pytest.mark.parametrize(
+    ("changes", "field", "expected"),
+    [
+        ({"mua_sender_restrictions": "reject_authenticated_sender_login_mismatch"}, "spoof_protection", None),
+        ({"tls_high_cipherlist": "DEFAULT"}, "tls_level", None),
+        ({"postscreen_bare_newline_action": "drop"}, "postscreen_action", None),
+        ({"virtual_mailbox_limit": "1"}, "mailbox_size_limit", None),
+        ({"relayhost": ""}, "relay_default_host", ""),
+        ({"postscreen_dnsbl_sites": "zen.spamhaus.org*3"}, "dnsbl", True),
+    ],
+)
+def test_the_postfix_observation_gives_a_value_only_when_its_checks_agree(
+    env: Environment, changes: dict[str, str], field: str, expected: object
+) -> None:
+    _prepare_postfix(env)
+    env.postconf = {**PFX_NEUTRAL, **changes}
+    check_equal(_read_postfix(env)[field], expected)
+
+
+def test_the_postfix_observation_is_unknown_without_a_running_postfix_or_dms(env: Environment) -> None:
+    _prepare_postfix(env)
+    env.supervisor.extra = RUNNING_PROGRAMS
+    check_equal(_read_postfix(env)["relay_default_host"], None)
+    _prepare_postfix(env)
+    env.supervisor.state = STOPPED
+    check_equal(_read_postfix(env)["tls_level"], None)
+    _prepare_postfix(env)
+    env.postconf = None
+    check_equal(_read_postfix(env)["tls_level"], None)
+
+
+def test_a_mailbox_limit_must_match_the_dovecot_quota_only_while_quotas_are_enabled(env: Environment) -> None:
+    _prepare_postfix(env)
+    env.postconf = {**PFX_NEUTRAL, "mailbox_size_limit": "5000000000", "virtual_mailbox_limit": "5000000000"}
+    state = _read_postfix(env)
+    check_equal((state["mailbox_size_limit"], state["quota_applicable"]), (5_000_000_000, False))
+    _fs_write(env, QUOTA_CONF, "  quota_storage_size = 5000M\n")
+    state = _read_postfix(env)
+    check_equal((state["mailbox_size_limit"], state["quota_applicable"]), (5_000_000_000, True))
+    _fs_write(env, QUOTA_CONF, "  quota_storage_size = 1M\n")
+    check_equal(_read_postfix(env)["mailbox_size_limit"], None)

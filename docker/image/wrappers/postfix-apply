@@ -6,7 +6,6 @@
 DMS_WRAPPER="postfix-apply wrapper"
 PFX_PRISTINE_DIR=${PFX_PRISTINE_DIR:-/usr/local/lib/dms-image/pristine/postfix}
 PFX_QUOTA_CONF=/etc/dovecot/conf.d/90-quota.conf
-PFX_TIMEOUT=30
 
 # shellcheck source=./dms-common.sh
 source "${BASH_SOURCE[0]%/*}/dms-common.sh" || exit 1
@@ -14,7 +13,7 @@ dms_source /usr/local/bin/setup.d/security/misc.sh
 dms_source /usr/local/bin/setup.d/security/spoofing.sh
 
 function pfx_pristine() {
-  timeout "${PFX_TIMEOUT}" postconf -c "${PFX_PRISTINE_DIR}" -h "${1}"
+  dms_timeout postconf -c "${PFX_PRISTINE_DIR}" -h "${1}"
 }
 
 # Every value reaches postconf, sed and root-run DMS code, so the executor's allow list is checked again here.
@@ -37,7 +36,7 @@ function pfx_neutralise() {
   local SITES
   [[ -f ${PFX_PRISTINE_DIR}/main.cf ]] || dms_fail "pristine main.cf missing in ${PFX_PRISTINE_DIR}" 3
   SITES=$(pfx_pristine postscreen_dnsbl_sites) || dms_fail "cannot read the pristine postscreen_dnsbl_sites"
-  timeout "${PFX_TIMEOUT}" postconf \
+  dms_timeout postconf \
     "postscreen_dnsbl_action=enforce" \
     "postscreen_greet_action=enforce" \
     "postscreen_bare_newline_action=enforce" \
@@ -47,30 +46,30 @@ function pfx_neutralise() {
     "relayhost=" || dms_fail "cannot reset the owned Postfix parameters"
 }
 
+# DMS writes a bare 0 (no limit) and whole megabytes with an M otherwise.
+function pfx_quota_unit() {
+  local MB=$((${1} / 1000000))
+  if ((MB == 0)); then echo 0; else echo "${MB}M"; fi
+}
+
 # Reproduces postfix.sh and dovecot.sh of DMS v17.0.0 without their appending parts; Dovecot units are whole MB.
 function pfx_apply_sizes() {
-  timeout "${PFX_TIMEOUT}" postconf \
+  dms_timeout postconf \
     "message_size_limit=${POSTFIX_MESSAGE_SIZE_LIMIT}" \
     "mailbox_size_limit=${POSTFIX_MAILBOX_SIZE_LIMIT}" \
     "virtual_mailbox_limit=${POSTFIX_MAILBOX_SIZE_LIMIT}" || dms_fail "cannot write the size limits"
   # Without ENABLE_QUOTAS the file is not active and Dovecot has no quota to change.
   if [[ -f ${PFX_QUOTA_CONF} ]]; then
     sed -i -E \
-      -e "s|^([[:space:]]*quota_mail_size[[:space:]]*=).*|\1 $((POSTFIX_MESSAGE_SIZE_LIMIT / 1000000))M|" \
-      -e "s|^([[:space:]]*quota_storage_size[[:space:]]*=).*|\1 $((POSTFIX_MAILBOX_SIZE_LIMIT / 1000000))M|" \
+      -e "s|^([[:space:]]*quota_mail_size[[:space:]]*=).*|\1 $(pfx_quota_unit "${POSTFIX_MESSAGE_SIZE_LIMIT}")|" \
+      -e "s|^([[:space:]]*quota_storage_size[[:space:]]*=).*|\1 $(pfx_quota_unit "${POSTFIX_MAILBOX_SIZE_LIMIT}")|" \
       "${PFX_QUOTA_CONF}" || dms_fail "cannot write ${PFX_QUOTA_CONF}"
   fi
 }
 
-function pfx_reload() {
-  _adjust_mtime_for_postfix_maincf
-  timeout "${PFX_TIMEOUT}" postfix reload || dms_fail "postfix reload failed"
-  timeout "${PFX_TIMEOUT}" dovecot reload || dms_fail "dovecot reload failed"
-}
-
 function pfx_expect() {
   local NAME=${1} WANT=${2} GOT
-  GOT=$(timeout "${PFX_TIMEOUT}" postconf -h "${NAME}") || dms_fail "cannot read ${NAME}"
+  GOT=$(dms_timeout postconf -h "${NAME}") || dms_fail "cannot read ${NAME}"
   echo "postfix.${NAME}=${GOT}"
   [[ ${GOT} == "${WANT}" ]] || dms_fail "${NAME} is '${GOT}', expected '${WANT}'" 4
 }
@@ -84,23 +83,22 @@ function pfx_observe() {
   pfx_expect postscreen_greet_action "${POSTSCREEN_ACTION}"
   pfx_expect postscreen_bare_newline_action "${POSTSCREEN_ACTION}"
   pfx_expect postscreen_dnsbl_action "${ACTION}"
-  SITES=$(timeout "${PFX_TIMEOUT}" postconf -h postscreen_dnsbl_sites) || dms_fail "cannot read postscreen_dnsbl_sites"
+  SITES=$(dms_timeout postconf -h postscreen_dnsbl_sites) || dms_fail "cannot read postscreen_dnsbl_sites"
   local HAS_SITES=0
   [[ -z ${SITES} ]] || HAS_SITES=1
   echo "postfix.postscreen_dnsbl_sites_set=${HAS_SITES}"
   [[ ${HAS_SITES} == "${ENABLE_DNSBL}" ]] || dms_fail "postscreen_dnsbl_sites does not match ENABLE_DNSBL=${ENABLE_DNSBL}" 4
   if [[ ${SPOOF_PROTECTION} == 1 ]]; then
-    [[ -n $(timeout "${PFX_TIMEOUT}" postconf -h smtpd_sender_login_maps) ]] || dms_fail "smtpd_sender_login_maps is empty" 4
+    [[ -n $(dms_timeout postconf -h smtpd_sender_login_maps) ]] || dms_fail "smtpd_sender_login_maps is empty" 4
   fi
-  echo "postfix.mua_sender_restrictions=$(timeout "${PFX_TIMEOUT}" postconf -h mua_sender_restrictions)"
+  echo "postfix.mua_sender_restrictions=$(dms_timeout postconf -h mua_sender_restrictions)"
 }
 
 function main() {
   [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
   dms_load
   pfx_validate
-  # Without /CONTAINER_START the first DMS start still carries the values and `sedfile` would fail (design D6).
-  [[ -f /CONTAINER_START ]] || dms_fail "DMS has not finished its first start" 3
+  dms_require_first_start
   pfx_neutralise
   __setup__security__postscreen || dms_fail "__setup__security__postscreen failed"
   _setup_spoof_protection || dms_fail "_setup_spoof_protection failed"
@@ -109,7 +107,7 @@ function main() {
   pfx_apply_sizes
   # Without a running DMS only the files change; the first reload happens with the next DMS start.
   if dms_dms_running; then
-    pfx_reload
+    dms_reload_mail
     pfx_observe
   fi
 }
