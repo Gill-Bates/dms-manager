@@ -44,12 +44,9 @@ function srs_write_defaults() {
   fi
 }
 
+# An empty `*_canonical_classes` is a fatal error for Postfix's cleanup, so the parameters are removed, which restores their defaults.
 function srs_reset_parameters() {
-  local PARAMETER ARGS=()
-  for PARAMETER in "${SRS_PARAMETERS[@]}"; do
-    ARGS+=("${PARAMETER}=")
-  done
-  dms_timeout postconf "${ARGS[@]}" || dms_fail "cannot reset the SRS Postfix parameters"
+  dms_timeout postconf -X "${SRS_PARAMETERS[@]}" || dms_fail "cannot reset the SRS Postfix parameters"
 }
 
 function srs_apply_on() {
@@ -101,7 +98,8 @@ function srs_observe_on() {
 function srs_observe_off() {
   local PARAMETER
   for PARAMETER in "${SRS_PARAMETERS[@]}"; do
-    srs_expect "${PARAMETER}" ""
+    [[ -z $(dms_timeout postconf -n "${PARAMETER}") ]] || dms_fail "${PARAMETER} is still set in main.cf" 4
+    echo "srs.${PARAMETER}=default"
   done
   [[ $(dms_program_state postsrsd) == STOPPED ]] || dms_fail "postsrsd is not STOPPED" 4
 }
