@@ -737,6 +737,12 @@ def test_an_unknown_state_with_a_staged_key_offers_no_second_generator(
     assert "data-dkim-staged-record" in panel
 
 
+def _as_connected_real_adapter(monkeypatch: pytest.MonkeyPatch, adapter: object) -> None:
+    """A real adapter reports its version lock; without it the connection stays pending."""
+    monkeypatch.setattr(adapter, "simulated", False)
+    monkeypatch.setattr(adapter, "version_lock_reason", lambda: None, raising=False)
+
+
 def _in_order(panel: str, *markers: str) -> None:
     """Every marker occurs, and in the given order."""
     positions = [panel.index(marker) for marker in markers]
@@ -996,7 +1002,7 @@ def test_the_analyzing_state_shows_the_running_check_before_the_details(
 ) -> None:
     monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
     monkeypatch.setattr(domains, "DNS_REFRESHER", type("R", (), {"request": lambda *_: True})())
-    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
     panel = _dkim_panel(Browser(dkim_world))
     _in_order(panel, "DNS check", "Analyzing", 'id="dkim-recheck"', "data-dkim-details")
 
@@ -1022,7 +1028,7 @@ def test_without_a_cached_result_the_panel_says_checking_starts_one_lookup_and_p
 
     monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
     monkeypatch.setattr(domains, "DNS_REFRESHER", Refresher())
-    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
     browser = Browser(dkim_world)
     panel = _dkim_panel(browser)
     assert 'data-dkim-state="analyzing"' in panel
@@ -1172,7 +1178,7 @@ def test_an_uncached_lookup_is_analyzing_for_an_operator_and_unknown_for_a_viewe
 ) -> None:
     monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
     monkeypatch.setattr(domains, "DNS_REFRESHER", SimpleNamespace(request=lambda *_args: True))
-    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
     operator_row = Browser(dkim_world).get("/ui/domains").text.split("<tbody", 1)[1].split("</tr>", 1)[0]
     assert "Analyzing" in operator_row
     viewer_row = Browser(dkim_world, "viewer").get("/ui/domains").text.split("<tbody", 1)[1].split("</tr>", 1)[0]
@@ -1295,7 +1301,7 @@ def test_without_a_cached_spf_result_the_panel_says_checking_shares_the_lookup_a
 
     monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
     monkeypatch.setattr(domains, "DNS_REFRESHER", Refresher())
-    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
     browser = Browser(dkim_world)
     panel = _spf_panel(browser)
     assert 'data-spf-state="analyzing"' in panel
@@ -1416,7 +1422,7 @@ def test_without_a_cached_dmarc_result_the_panel_says_checking_and_polls_with_a_
 
     monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
     monkeypatch.setattr(domains, "DNS_REFRESHER", Refresher())
-    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
     browser = Browser(dkim_world)
     panel = _dmarc_panel(browser)
     assert 'data-dmarc-state="analyzing"' in panel
