@@ -5,3 +5,8 @@ misconfigurations:
       - docker/Dockerfile
     expired_at: 2027-03-06
     statement: Root as PID 1 is required for DMS, Supervisord and the executor; the manager runs as UID 10001 with no capabilities and NoNewPrivs.
+  - id: DS-0031
+    paths:
+      - docker/Dockerfile
+    expired_at: 2027-03-06
+    statement: The *__FILE values are file paths, not secrets; DMS reads the key from that path at start.

@@ -406,7 +406,7 @@ function unit_tests() {
 function record_not_executed() {
     local reason="$1" group id
     declare -A groups=(
-        [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root"
+        [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root manager-reads-mail-log"
         [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery message-size-limit"
         [SECURITY]="root-consumed-file-inventory negative-checks hostile-valid-inputs"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"
@@ -642,6 +642,7 @@ function lifecycle_main() {
     lifecycle_mailbox
     lifecycle_sendmail
     lifecycle_restart
+    lifecycle_log_access
     close_scenario
 }
 # Task 10.4: mailbox through the real Change_Set flow; IMAP login and delivery without a restart.
@@ -704,6 +705,22 @@ function lifecycle_restart() {
         record "LIFECYCLE.${id}" passed "after docker restart: bootstrap, executor, manager and mailserver running without an operator step; Setup_Marker ${marker}; fingerprint unchanged"
     else
         record "LIFECYCLE.${id}" failed "marker ${marker}; diff: $(jq -c . <<<"${FP_DIFF:-{\}}")"
+    fi
+}
+# The manager reads mail.log locally after DMS has run and restarted; it must see the same file the log page shows.
+function lifecycle_log_access() {
+    local id=manager-reads-mail-log log=/var/log/mail/mail.log detail
+    root_exec "${S_CONTAINER}" python3 -c "
+import os
+for p, n in (('/var/log/mail/mail.log','system.posix_acl_access'),('/var/log/mail','system.posix_acl_access'),('/var/log/mail','system.posix_acl_default')):
+    try:
+        print(p, n, os.getxattr(p, n).hex()); os.removexattr(p, n)
+    except OSError as e: print(p, n, e)
+" >/tmp/gate-acl-before.txt 2>&1; detail=$(root_exec "${S_CONTAINER}" stat -c '%U:%G %a' "${log}" 2>&1 | head -c 200)
+    if as_manager "${S_CONTAINER}" timeout 20 head -c 1 "${log}" >/dev/null 2>&1; then
+        record "LIFECYCLE.${id}" passed "UID 10001 reads ${log} after the restart (${detail})"
+    else
+        record "LIFECYCLE.${id}" failed "UID 10001 cannot read ${log} after the restart (${detail})"
     fi
 }
 # Throwaway: DMS aborts before the wizard (no Setup_Marker); a later restart must not start DMS.
