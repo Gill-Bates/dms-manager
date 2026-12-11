@@ -84,9 +84,10 @@ DMS_PROGRAMS=(cron rsyslog fail2ban opendkim opendmarc dovecot clamav postgrey a
 # Writes the DMS_Failure_State atomically: root-owned, readable for the manager group.
 function _write_failure_state() {
   local PHASE=${1} MESSAGE=${2} STATUS TEMP_FILE
-  [[ -d ${DMS_FAILURE_FILE%/*} ]] || return 0
+  # The executor restores the pristine trees before a retry only while this file exists, so a lost write is logged.
+  [[ -d ${DMS_FAILURE_FILE%/*} ]] || { _log 'error' "No directory for ${DMS_FAILURE_FILE}; the failure state is lost"; return 0; }
   STATUS=$(supervisorctl status 2>&1 || true)
-  TEMP_FILE=$(mktemp "${DMS_FAILURE_FILE}.XXXXXX") || return 0
+  TEMP_FILE=$(mktemp "${DMS_FAILURE_FILE}.XXXXXX") || { _log 'error' "Cannot create a temporary file for ${DMS_FAILURE_FILE}"; return 0; }
   if python3 -c '
 import json, sys, datetime
 programs = {}
@@ -101,24 +102,39 @@ json.dump(state, sys.stdout)' "${PHASE}" "${MESSAGE}" "${STATUS}" >"${TEMP_FILE}
     return 0
   fi
   rm -f "${TEMP_FILE}"
+  _log 'error' "Cannot write ${DMS_FAILURE_FILE}; the failure state is lost"
   return 0
+}
+# Prints the DMS programs that are still up after the stop loop; an unreadable status counts as unverified.
+function _programs_still_up() {
+  local STATUS
+  STATUS=$(supervisorctl status 2>/dev/null) || true
+  [[ -n ${STATUS} ]] || { echo 'status-unreadable'; return 0; }
+  awk -v list="${DMS_PROGRAMS[*]}" 'BEGIN { n = split(list, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+    ($1 in want) && $2 ~ /^(RUNNING|STARTING|STOPPING)$/ { print $1 }' <<<"${STATUS}"
 }
 
 function _shutdown() {
-  local PROGRAM
+  local PROGRAM STILL_UP
   _log 'error' "${1:-_shutdown called without message}"
   _log 'error' 'Shutting down'
   _write_failure_state 'aborting' "${1:-_shutdown called without message}"
   for PROGRAM in "${DMS_PROGRAMS[@]}"; do
     supervisorctl stop "${PROGRAM}" >/dev/null 2>&1 || true
   done
-  _write_failure_state 'stopped' "${1:-_shutdown called without message}"
+  STILL_UP=$(_programs_still_up | tr '\n' ' ')
+  if [[ -z ${STILL_UP} ]]; then
+    _write_failure_state 'stopped' "${1:-_shutdown called without message}"
+  else
+    _log 'error' "DMS programs still up after the shutdown: ${STILL_UP}"
+    _write_failure_state 'stop-incomplete' "${1:-_shutdown called without message} (still up: ${STILL_UP% })"
+  fi
   sleep 1
   kill -SIGUSR1 "${SCRIPT_PID}" # Stop start-mailserver.sh execution, even when _shutdown() is called from a subshell.
 }
 
 # Calling this function sets up a handler for the `ERR` signal, that occurs when
-# an error is not properly checked (e.g., in an `if`-clause or in an `&&` block).
+# a simple command fails outside of a condition (`if`/`while` test, `&&`/`||` list except its last command, `!`).
 #
 # This is mostly useful for debugging. It also helps when using something like `set -eE`,
 # as it shows where the script aborts.

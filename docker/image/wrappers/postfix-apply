@@ -48,7 +48,7 @@ function pfx_neutralise() {
 
 # DMS writes a bare 0 (no limit) and whole megabytes with an M otherwise.
 function pfx_quota_unit() {
-  local MB=$((${1} / 1000000))
+  local MB=$((10#${1} / 1000000))
   if ((MB == 0)); then echo 0; else echo "${MB}M"; fi
 }
 

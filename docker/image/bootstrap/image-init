@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Script: image-init
 # Description: Root bootstrap of the unified image; starts the executor and manager.
-DEPENDENCIES=(install stat supervisorctl)
+DEPENDENCIES=(install supervisorctl)
 SCRIPT_NAME=$(basename "$0")
 MANAGED_DIR="${DMS_MANAGER_DMS_MANAGED_DIR:-/tmp/docker-mailserver/managed}"
 DATA_DIR=/var/lib/dms-manager
@@ -49,8 +49,7 @@ function prepare_directories() {
     ensure_directory "${DATA_DIR}/executor-staging/tls" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${STAGING_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${RUN_DIR}" root "${MANAGER_ID}" 0750 || return 1
-    # A restarted container is a new start: the failure state of the last run must not be shown again.
-    rm -f "${RUN_DIR}/dms-failure.json"
+    # dms-failure.json stays: the executor restores the pristine trees before the next DMS start only while it exists.
 }
 function main() {
     (( $# == 0 )) || usage

@@ -9,7 +9,7 @@
 `build` runs once at image build, before any setup: it copies the trees into a root-owned read-only store and
 writes `manifest.json` with type, mode, owner and SHA-256 of every entry; the Dockerfile pins the manifest hash.
 `restore` runs in the executor before a retried DMS start: it makes the live trees equal to the store again.
-All walks go through directory file descriptors and never follow a link.
+The restore walks use directory file descriptors and never follow a link; the build uses os.walk and shutil.copytree.
 """
 
 from __future__ import annotations

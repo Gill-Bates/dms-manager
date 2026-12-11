@@ -67,7 +67,10 @@ function dms_program_state() {
 
 function dms_control() {
   local ACTION=${1} PROGRAM=${2} WANT=${3}
-  "${DMS_SUPERVISORCTL[@]}" "${ACTION}" "${PROGRAM}" >/dev/null 2>&1
+  local CODE=0
+  "${DMS_SUPERVISORCTL[@]}" "${ACTION}" "${PROGRAM}" >/dev/null 2>&1 || CODE=$?
+  # A failed restart can leave the old process RUNNING; start and stop stay idempotent through the state check.
+  [[ ${ACTION} != restart || ${CODE} -eq 0 ]] || dms_fail "supervisorctl restart ${PROGRAM} failed with exit code ${CODE}"
   [[ $(dms_program_state "${PROGRAM}") == "${WANT}" ]] || dms_fail "supervisorctl ${ACTION} ${PROGRAM} did not reach ${WANT}"
 }
 
