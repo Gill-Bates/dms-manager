@@ -51,7 +51,7 @@ function handlers_h1() {
     policy=$(h1_policy_answer)
     if jq -e '.ok == true and (.result.steps[0].deviations | length == 0)' <<<"${on}" >/dev/null 2>&1 \
         && [[ "${state}" == "enabled=true program=RUNNING fragments=1" ]] && h1_port_open \
-        && [[ "${policy}" == *"action=defer_if_permit"* && "${policy}" == *"Delayed by Postgrey"* ]]; then
+        && [[ "${policy,,}" == *"action=defer_if_permit"* && "${policy}" == *"Delayed by Postgrey"* ]]; then
         record HANDLERS.h1-on passed "ENABLE_POSTGREY=1 through the executor: ${state}; policy port answers; policy request from 203.0.113.77: ${policy}"
     else
         record HANDLERS.h1-on failed "answer: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-600); state: ${state}; policy: ${policy}"

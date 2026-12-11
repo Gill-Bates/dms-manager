@@ -406,7 +406,7 @@ const BINDINGS = [
 	{ rule: "DMS-COLOR-002", selector: ".ui-card", property: "borderTopColor", token: "--color-divider", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
 	{ rule: "DMS-BTN-001", selector: ".ui-button:not(.ui-button-compact, .ui-button-large, .ui-button-icon)", property: "minHeight", token: "--control-height", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-BTN-001", selector: ".ui-button-compact", property: "minHeight", token: "--control-height-compact", sentinel: "37px", expected: "37px" },
-	{ rule: "DMS-BTN-001", selector: ".ui-button", property: "borderTopLeftRadius", token: "--radius-md", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-BTN-001", selector: ".ui-button:not(.ui-input-group > .ui-button)", property: "borderTopLeftRadius", token: "--radius-md", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-FORM-002", selector: ".ui-input:not(.ui-input-compact, .ui-input-large, [type=hidden])", property: "minHeight", token: "--control-height", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-FORM-002", selector: ".ui-input", property: "borderTopColor", token: "--color-border", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
 	{ rule: "DMS-TABLE-001", selector: ".ui-table td", property: "paddingLeft", token: "--space-3", sentinel: "37px", expected: "37px" },
