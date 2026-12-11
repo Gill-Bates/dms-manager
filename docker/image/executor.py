@@ -265,6 +265,7 @@ EXPECTED_CHANGES = {
         "/etc/dms-settings",
         "/root/.bashrc",
         "/etc/postfix/main.cf",
+        "/etc/postfix/relayhost_map",
         "/etc/dovecot/conf.d/10-ssl.conf",
         POSTFIX_QUOTA_CONF,
     ),
