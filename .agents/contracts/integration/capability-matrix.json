@@ -68,7 +68,7 @@
       "function": "Funktionsprofil der DMS-Dienste",
       "operations": [],
       "backend_interface": "deployment configuration (environment of the DMS_Container)",
-      "apply_class": "mail_server_recreate",
+      "apply_class": "mail_server_restart",
       "variables": [
         {
           "name": "ENABLE_RSPAMD",
@@ -339,7 +339,7 @@
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "only the Rspamd overrides are unsupported; greylisting (RSPAMD_GREYLISTING) and automatic learning (RSPAMD_LEARN) are Start_Settings with apply class mail_server_recreate and belong to service_profile"
+        "only the Rspamd overrides are unsupported; greylisting (RSPAMD_GREYLISTING) and automatic learning (RSPAMD_LEARN) are Start_Settings with apply class mail_server_restart and belong to service_profile"
       ],
       "gate_operations": []
     },
@@ -539,7 +539,7 @@
         "read-running-settings"
       ],
       "backend_interface": "managed value files below managed/start, applied by a container recreate",
-      "apply_class": "mail_server_recreate",
+      "apply_class": "mail_server_restart",
       "variables": [],
       "tested_versions": [
         "17.0.0"

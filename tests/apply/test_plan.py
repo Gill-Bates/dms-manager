@@ -172,7 +172,7 @@ def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_ov
 
     (step,) = plan.steps
     assert step.operation == "write-start-settings"
-    assert step.apply_class == "mail_server_recreate"
+    assert step.apply_class == "mail_server_restart"
     assert step.parameters["settings"] == {MESSAGE_LIMIT: 20_000_000, MAILBOX_LIMIT: {"reset": True}}
     assert step.parameters["expected_before"] == {MESSAGE_LIMIT: None, MAILBOX_LIMIT: "30000000"}
     assert step.parameters["order"] == [MAILBOX_LIMIT, MESSAGE_LIMIT]
@@ -189,7 +189,7 @@ def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_ov
     assert "only the recreate is supported" in operator.note
 
 
-START_KEYS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RECREATE]
+START_KEYS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RESTART]
 
 
 @st.composite

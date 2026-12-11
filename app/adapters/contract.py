@@ -688,7 +688,7 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
             "changes only the managed start settings of the Settings_Registry",
             "values are validated against the registry and the shell-safe character set before any write",
         ],
-        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
         idempotent=False,
         compensating_actions=[
             {
@@ -712,7 +712,7 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
             "changes only the managed start settings of the Settings_Registry",
             "runs only inside the change set of the Apply that wrote the values, never from a client request",
         ],
-        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
         idempotent=True,
     ),
     _read(

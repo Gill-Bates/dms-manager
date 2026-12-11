@@ -196,7 +196,7 @@ def _drafts(inputs: PlanInputs) -> list[_Draft]:
             continue
         elif template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
             drafts.append(_alias_draft(item, placeholders, regex=template == KEY_REGEX_ALIAS_TARGETS))
-        elif definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE:
+        elif definition.apply_class is ApplyClass.MAIL_SERVER_RESTART:
             start_items.append(item)
         else:
             message = f"{item['logical_key']} has no execution step"
@@ -348,7 +348,7 @@ def _start_draft(items: list[Record], inputs: PlanInputs) -> _Draft:
         expected=expected,
         components=[START_SETTINGS_COMPONENT],
         compensation=None if safe is None else {**safe, "parameters": {"keys": batch.order}},
-        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
     )
 
 

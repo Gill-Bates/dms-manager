@@ -59,7 +59,7 @@ RUNTIME_DEFINITIONS = [
     for d in REGISTRY.definitions
     if d.apply_class is ApplyClass.RUNTIME_CHANGE and not d.sensitive and not d.key.startswith("domain.")
 ]
-RECREATE_DEFINITIONS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RECREATE]
+RECREATE_DEFINITIONS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RESTART]
 
 
 def item(key: str, value: object) -> dict[str, Any]:
@@ -101,7 +101,7 @@ def test_property_4_a_change_set_mixing_mail_server_recreate_with_another_class_
     assert not result.ok
     assert CODE_MIXED in result.codes()
     finding = next(f for f in result.findings if f.code == CODE_MIXED)
-    assert set(finding.detail["classes"]) == {ApplyClass.MAIL_SERVER_RECREATE.value, ApplyClass.RUNTIME_CHANGE.value}
+    assert set(finding.detail["classes"]) == {ApplyClass.MAIL_SERVER_RESTART.value, ApplyClass.RUNTIME_CHANGE.value}
     assert result.split_offer is not None
     assert {i["logical_key"] for i in recreate} <= set(result.split_offer.mail_server_recreate_keys)
     assert {i["logical_key"] for i in runtime} <= set(result.split_offer.other_keys)

@@ -57,7 +57,7 @@ def test_automatic_learning_is_off_initially_and_greylisting_is_managed() -> Non
     learning, _ = REGISTRY.lookup("spam.learning.auto.enabled")
     assert learning.default is False
     greylisting, _ = REGISTRY.lookup("spam.greylisting.enabled")
-    assert greylisting.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+    assert greylisting.apply_class is ApplyClass.MAIL_SERVER_RESTART
 
 
 def test_stage_three_settings_are_start_settings_with_the_dms_defaults() -> None:
@@ -72,7 +72,7 @@ def test_stage_three_settings_are_start_settings_with_the_dms_defaults() -> None
     for key, default in expected.items():
         definition, _ = REGISTRY.lookup(key)
         assert definition.default == default
-        assert definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+        assert definition.apply_class is ApplyClass.MAIL_SERVER_RESTART
         assert definition.restriction is None
     assert REGISTRY.lookup("tls.level")[0].allowed_values == ["modern", "intermediate"]
     assert REGISTRY.lookup("smtp.postscreen.action")[0].allowed_values == ["enforce", "drop", "ignore"]
@@ -91,7 +91,7 @@ def test_relay_default_host_is_an_optional_start_setting_and_credentials_are_no_
     definition, _ = REGISTRY.lookup(KEY_RELAY_DEFAULT_HOST)
     assert definition.default is None
     assert definition.type is SettingType.STRING
-    assert definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+    assert definition.apply_class is ApplyClass.MAIL_SERVER_RESTART
     assert definition.group == "delivery"
     assert not definition.sensitive
     for text in (
@@ -133,7 +133,7 @@ def test_report_and_rotation_settings_are_start_settings_with_the_dms_defaults()
     for key, default in expected.items():
         definition, _ = REGISTRY.lookup(key)
         assert definition.default == default
-        assert definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+        assert definition.apply_class is ApplyClass.MAIL_SERVER_RESTART
         assert definition.group == "reports"
         assert not definition.sensitive
     assert REGISTRY.validate("reports.pflogsumm.trigger", "daily_cron") == "daily_cron"
@@ -160,7 +160,7 @@ def test_srs_settings_are_start_settings_and_the_exclusion_list_depends_on_srs()
     for key, default in expected.items():
         definition, _ = REGISTRY.lookup(key)
         assert definition.default == default
-        assert definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+        assert definition.apply_class is ApplyClass.MAIL_SERVER_RESTART
         assert definition.group == "forwarding"
     assert REGISTRY.lookup("forwarding.srs.sender_classes")[0].allowed_values == [
         "envelope_sender",
@@ -325,7 +325,7 @@ def test_start_settings_need_a_recreate_and_have_no_readable_actual_value() -> N
     keys = ("spam.greylisting.enabled", "spam.learning.auto.enabled", KEY_MESSAGE_SIZE_LIMIT, KEY_MAILBOX_SIZE_LIMIT)
     for key in keys:
         definition, _ = REGISTRY.lookup(key)
-        assert definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+        assert definition.apply_class is ApplyClass.MAIL_SERVER_RESTART
         assert definition.readable_actual is False
 
 
@@ -341,7 +341,7 @@ def test_stored_schema_carries_apply_class_group_bounds_and_constraint_of_the_si
     assert not [k for k, s in stored.items() if s["apply_class"] == "mail_server_restart"]
     for key in (KEY_MESSAGE_SIZE_LIMIT, KEY_MAILBOX_SIZE_LIMIT):
         assert (stored[key]["apply_class"], stored[key]["minimum"], stored[key]["maximum"]) == (
-            "mail_server_recreate",
+            "mail_server_restart",
             0,
             LONG_MAX,
         )
@@ -353,7 +353,7 @@ def test_service_switches_are_changeable_profile_fixed_or_unsupported_with_a_rea
     services = {d.key: d for d in REGISTRY.definitions if d.key.startswith("services.")}
     changeable = {k for k, d in services.items() if d.restriction is None}
     assert changeable == {"services.clamav.enabled", "services.postgrey.enabled"}
-    assert all(services[k].apply_class is ApplyClass.MAIL_SERVER_RECREATE for k in changeable)
+    assert all(services[k].apply_class is ApplyClass.MAIL_SERVER_RESTART for k in changeable)
     fixed = {k for k, d in services.items() if d.restriction is Restriction.PROFILE_FIXED}
     assert fixed == {
         f"services.{n}.enabled" for n in ("rspamd", "opendmarc", "policyd_spf", "amavis", "spamassassin", "imap")
@@ -378,7 +378,7 @@ def test_a_restriction_needs_a_reason_and_the_unsupported_class_needs_a_restrict
     with pytest.raises(ValueError, match="only a restricted setting"):
         SettingDefinition(
             **base,
-            apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+            apply_class=ApplyClass.MAIL_SERVER_RESTART,
             restriction=Restriction.PROFILE_FIXED,
             restriction_reason="r",
         )

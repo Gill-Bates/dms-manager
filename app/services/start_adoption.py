@@ -562,7 +562,7 @@ _NO_GROUP = "other"
 
 
 def is_start_setting(definition: SettingDefinition) -> bool:
-    return definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+    return definition.apply_class is ApplyClass.MAIL_SERVER_RESTART
 
 
 def wire_value(definition: SettingDefinition, value: Any) -> Any:

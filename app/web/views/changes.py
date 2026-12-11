@@ -36,7 +36,6 @@ from app.services.staging import (
     STATUS_FAILED,
     STATUS_PARTIAL,
     STATUS_SUCCEEDED,
-    ChangeItemKind,
     ChangeSetView,
     ConflictView,
 )
@@ -107,7 +106,7 @@ MAILDATA_NOTE = (
 )
 LEARNING_NOTE = "Training any mailbox affects the shared global learning database."
 LEARNING_KEY = "spam.learning.auto.enabled"
-START_RECREATE_NOTE = (
+START_SETTING_NOTE = (
     "A start setting is applied by the executor and counts as effective only when the running mail server confirms it."
 )
 CLASS_HINTS = {
@@ -116,7 +115,7 @@ CLASS_HINTS = {
         "Reload",
         "A service is reloaded when this is applied; connections may drop briefly.",
     ),
-    "mail_server_recreate": ("pending", "Recreate", START_RECREATE_NOTE),
+    "mail_server_restart": ("pending", "Start setting", START_SETTING_NOTE),
     "unsupported": ("unsupported", None, "The current adapter cannot apply this change."),
 }
 SUMMARY_LIMIT = 200
@@ -628,38 +627,6 @@ def recheck(change_set_id: int, ctx: Ctx) -> HTMLResponse:
         return "The changes were checked again. Some of them need attention before they can be applied."
 
     notice = _run(work, "Checked")
-    return _body(ctx, notice)
-
-
-@router.post("/changes/{change_set_id}/split")
-def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    """Move the Mail_Server_Recreate changes into a second step of the same administrator (Requirement 49.9)."""
-
-    def work() -> str:
-        staging, actor = ctx.services.staging, ctx.actor
-        with staging.atomic_changes():
-            change_set = _own_open_set(ctx, change_set_id)
-            moved = [item for item in change_set.items if item.apply_class == "mail_server_recreate"]
-            if not moved or len(moved) == len(change_set.items):
-                message = "These changes contain only one apply class; there is nothing to split."
-                raise ValueError(message)
-            if any(item.sensitive for item in moved):
-                message = "Secret values cannot be moved. Remove them first."
-                raise ValueError(message)
-            new_id = staging.create_change_set(actor).id
-            for item in moved:
-                if item.kind is ChangeItemKind.RESET:
-                    staging.stage_reset(actor, new_id, item.logical_key)
-                else:
-                    staging.stage_change(actor, new_id, item.logical_key, item.new_value)
-            for item in moved:
-                staging.discard_change(actor, change_set_id, item.id)
-        return (
-            "Your changes are now applied in two steps: first the other changes, then the start settings, "
-            "which count as effective only when the running mail server confirms them."
-        )
-
-    notice = _run(work, "Two steps")
     return _body(ctx, notice)
 
 

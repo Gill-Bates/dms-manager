@@ -585,7 +585,6 @@
         "enum": [
           "runtime_change",
           "service_reload",
-          "mail_server_recreate",
           "mail_server_restart",
           "operational_action",
           "unsupported"
@@ -3158,16 +3157,6 @@
           "ok": {
             "title": "Ok",
             "type": "boolean"
-          },
-          "split_offer": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SplitOffer"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
@@ -4305,36 +4294,6 @@
           "actions"
         ],
         "title": "SpamStatisticsResponse",
-        "type": "object"
-      },
-      "SplitOffer": {
-        "additionalProperties": false,
-        "description": "The split offered for a mixed Change_Set (Requirement 43.16, 3.9).",
-        "properties": {
-          "mail_server_recreate_keys": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Mail Server Recreate Keys",
-            "type": "array"
-          },
-          "message": {
-            "title": "Message",
-            "type": "string"
-          },
-          "other_keys": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Other Keys",
-            "type": "array"
-          }
-        },
-        "required": [
-          "other_keys",
-          "message"
-        ],
-        "title": "SplitOffer",
         "type": "object"
       },
       "StageChange": {

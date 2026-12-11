@@ -32,7 +32,6 @@ CODE_PERMISSION = "permission_missing"
 CODE_CAPABILITY = "capability_unavailable"
 CODE_WRITES_LOCKED = "writes_locked"
 CODE_DEPENDENCY = "dependency_violated"
-CODE_MIXED = "mixed_apply_classes"
 CODE_BASELINE_UNKNOWN = "baseline_unknown"
 CODE_MISSING_CREDENTIAL = "missing_credential"
 CODE_UNREADABLE_STATE = "actual_state_unreadable"
@@ -63,19 +62,10 @@ class Finding(ModelBase):
     detail: dict[str, Any] = Field(default_factory=dict)
 
 
-class SplitOffer(ModelBase):
-    """The split offered for a mixed Change_Set (Requirement 43.16, 3.9)."""
-
-    other_keys: list[str]
-    mail_server_recreate_keys: list[str] = Field(default_factory=list)
-    message: str
-
-
 class PreflightResult(ModelBase):
     ok: bool
     findings: list[Finding]
     apply_classes: list[str]
-    split_offer: SplitOffer | None = None
 
     def codes(self) -> set[str]:
         return {finding.code for finding in self.findings}

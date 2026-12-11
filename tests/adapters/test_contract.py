@@ -46,7 +46,7 @@ def test_configuration_operations_need_the_administrator_and_a_runtime_or_recrea
     for op in OPERATIONS:
         if op.classification is Classification.CONFIGURATION:
             assert op.required_role is Role.ADMINISTRATOR, op.name
-            allowed = {ApplyClass.RUNTIME_CHANGE, ApplyClass.MAIL_SERVER_RECREATE}
+            allowed = {ApplyClass.RUNTIME_CHANGE, ApplyClass.MAIL_SERVER_RESTART}
             assert op.apply_class in allowed, op.name
 
 
@@ -73,7 +73,7 @@ def test_the_start_operations_form_one_recreate_class_capability_with_a_safe_res
     }
     for name in ("write-start-settings", "restore-start-settings"):
         assert start[name].classification is Classification.CONFIGURATION, name
-        assert start[name].apply_class is ApplyClass.MAIL_SERVER_RECREATE, name
+        assert start[name].apply_class is ApplyClass.MAIL_SERVER_RESTART, name
         assert start[name].required_role is Role.ADMINISTRATOR, name
         assert "unsafe_target" in start[name].functional_errors, name
     for name in ("read-start-settings", "read-running-settings"):

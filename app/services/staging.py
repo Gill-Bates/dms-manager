@@ -403,7 +403,7 @@ class StagingService:
             definition = self._definition(key, actor)
             self._require_connection(definition)
             self._reject_restricted(definition)
-            if definition.apply_class is not ApplyClass.MAIL_SERVER_RECREATE:
+            if definition.apply_class is not ApplyClass.MAIL_SERVER_RESTART:
                 raise StagingError("reset_not_supported", f"{key} has no stored value that a reset could remove")
             self._reject_direct_secret(definition)
             self._reject_duplicate(self._items(change_set_id), key, resetting=True)
@@ -1080,7 +1080,7 @@ class StagingService:
             return None
         if definition.key in MAIL_OBJECT_TEMPLATES:
             return self._current_mail_value(key, definition)
-        if definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE:
+        if definition.apply_class is ApplyClass.MAIL_SERVER_RESTART:
             written = self._read_written(key)
             return None if written is None else written.value
         return self._read_state_value(key)

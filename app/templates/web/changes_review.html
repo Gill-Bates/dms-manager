@@ -52,13 +52,6 @@
     {% endif %}
     {% if package.conflicts %}<ul>{% for conflict in package.conflicts %}<li>{{ conflict.detail }}</li>{% endfor %}</ul>{% endif %}
     {% for domain in domains %}<p>Domain {{ domain }}: <a href="/ui/mailboxes">add a mailbox</a> in this domain first. An alias alone does not create the domain.</p>{% endfor %}
-    {% if package.preflight and package.preflight.split_offer %}
-    <div class="ui-notification ui-notification-info" role="status">
-      <strong class="ui-notification-title">Apply in two steps</strong>
-      <span class="ui-notification-text">{{ package.preflight.split_offer.message }} Step 1 applies the other changes. Step 2 applies the start settings. Both steps stay in your changes, one after the other.</span>
-      {% if access.stage %}{{ ui.button("Apply in two steps", kind="primary", hx_post="/ui/changes/" ~ change_set_id ~ "/split", hx_target="#view-body", hx_swap="outerHTML", disabled=blocked or none, aria_describedby=("changes-connection-notice" if blocked else none)) }}{% endif %}
-    </div>
-    {% endif %}
     <div class="button-row">{{ cart.review_button(change_set_id, "Check again", "default", blocked=blocked) }}</div>
   </section>
   {% endif %}

@@ -1,5 +1,5 @@
 {
-  "apply_class": "mail_server_recreate",
+  "apply_class": "mail_server_restart",
   "capabilities": [
     "start_settings"
   ],

@@ -268,8 +268,8 @@ def test_change_set_status_is_constrained_and_items_keep_values(database: Databa
 def test_change_items_store_their_kind_and_a_reset_carries_no_value(database: Database) -> None:
     change_sets = ChangeSetRepository(database)
     identifier = change_sets.create("op", None)
-    plain = change_sets.add_item(identifier, "mail.message_size_limit", 1, 2, "mail_server_recreate")
-    reset = change_sets.add_reset_item(identifier, "mail.mailbox_size_limit", 5, "mail_server_recreate")
+    plain = change_sets.add_item(identifier, "mail.message_size_limit", 1, 2, "mail_server_restart")
+    reset = change_sets.add_reset_item(identifier, "mail.mailbox_size_limit", 5, "mail_server_restart")
 
     items = {item["id"]: item for item in change_sets.items(identifier)}
     assert (items[plain]["kind"], items[plain]["new_value"]) == ("set", 2)

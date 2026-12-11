@@ -7,8 +7,7 @@
 """Preflight_Validation: inputs, permissions, capabilities, dependencies and Apply classes (Requirement 43.3).
 
 The check runs before any change reaches DMS. It rejects what the detected version cannot do (43.4), what
-the adapter cannot translate (unknown DMS parameters, 43.5) and Change_Sets that mix Mail_Server_Recreate with
-another Apply class (43.16), and it names the reason of every rejection.
+the adapter cannot translate (unknown DMS parameters, 43.5), and it names the reason of every rejection.
 """
 
 from __future__ import annotations
@@ -32,7 +31,6 @@ from app.apply.model import (
     CODE_EMPTY,
     CODE_INVALID_VALUE,
     CODE_MISSING_CREDENTIAL,
-    CODE_MIXED,
     CODE_NO_SAFE_ORDER,
     CODE_NOT_INITIALIZED,
     CODE_NOT_TRANSLATABLE,
@@ -43,7 +41,6 @@ from app.apply.model import (
     CODE_WRITES_LOCKED,
     Finding,
     PreflightResult,
-    SplitOffer,
 )
 from app.apply.plan import StartBatchPreparer, start_target
 from app.db.sqlite.repositories import Record
@@ -107,15 +104,9 @@ def run_preflight(items: list[Record], context: PreflightContext) -> PreflightRe
     _check_start_settings(items, resolved, context, findings)
     _check_baseline(resolved, context, findings)
     _check_passwords(items, context.registry, findings)
-    split = _check_mixed(resolved, findings)
-    return PreflightResult(ok=not findings, findings=findings, apply_classes=classes, split_offer=split)
+    return PreflightResult(ok=not findings, findings=findings, apply_classes=classes)
 
 
-# No setting has this class until an integration check proves that a restart adopts the value (Requirement 3.1).
-_NOT_PLANNED = frozenset({ApplyClass.MAIL_SERVER_RESTART})
-_RECREATE_LABELS = {
-    ApplyClass.MAIL_SERVER_RECREATE: "Mail_Server_Recreate",
-}
 COUPLED_BATCH_CHECK = "SS-10"
 # A clean Git commit id: the gate appends "+uncommitted" for a dirty tree and writes "unknown" when git fails.
 _COMMIT_ID = re.compile(r"[0-9a-f]{7,40}")
@@ -160,9 +151,6 @@ def _resolve(
                 message = f"{message} ({definition.restriction_reason})"
             findings.append(Finding(code=CODE_UNSUPPORTED, message=message, keys=[key]))
             continue
-        if definition.apply_class in _NOT_PLANNED:
-            message = f"{key}: apply class {definition.apply_class.value} cannot be executed in a change set yet"
-            findings.append(Finding(code=CODE_UNSUPPORTED, message=message, keys=[key]))
         carried_domain = definition.key == KEY_DOMAIN_EXISTS
         if carried_domain and placeholders["domain"] in (carried if item["new_value"] is True else emptied):
             resolved[key] = (definition, placeholders)
@@ -321,7 +309,7 @@ def _check_start_settings(
         item
         for item in items
         if item["logical_key"] in resolved
-        and resolved[item["logical_key"]][0].apply_class is ApplyClass.MAIL_SERVER_RECREATE
+        and resolved[item["logical_key"]][0].apply_class is ApplyClass.MAIL_SERVER_RESTART
     ]
     if not start:
         return
@@ -403,33 +391,6 @@ def _check_passwords(items: list[Record], registry: SettingsRegistry, findings: 
             if logical_key(KEY_MAILBOX_CREDENTIAL, address) not in keys:
                 message = f"{address}: the staged password is missing for a new mailbox"
                 findings.append(Finding(code=CODE_MISSING_CREDENTIAL, message=message, keys=[key]))
-
-
-def _check_mixed(
-    resolved: Mapping[str, tuple[SettingDefinition, dict[str, str]]], findings: list[Finding]
-) -> SplitOffer | None:
-    """A recreate class (Mail_Server_Recreate) is applied on its own (Requirements 43.16, 3.2)."""
-    groups = {
-        apply_class: sorted(key for key, (d, _) in resolved.items() if d.apply_class is apply_class)
-        for apply_class in _RECREATE_LABELS
-    }
-    present = [apply_class for apply_class, keys in groups.items() if keys]
-    other = sorted(key for key, (d, _) in resolved.items() if d.apply_class not in _RECREATE_LABELS)
-    if not present or (len(present) == 1 and not other):
-        return None
-    classes = sorted({d.apply_class.value for d, _ in resolved.values()})
-    names = " and ".join(_RECREATE_LABELS[apply_class] for apply_class in present)
-    if len(present) == 1:
-        counterpart = "other apply classes"
-        advice = f"one change set with only {names} and one with the remaining changes"
-    else:
-        counterpart = "other apply classes" if other else "each other"
-        advice = "one change set per recreate class" + (" and one with the remaining changes" if other else "")
-    message = f"the change set mixes {names} with {counterpart} ({', '.join(classes)}); split it into {advice}"
-    mail_server = groups[ApplyClass.MAIL_SERVER_RECREATE]
-    keys = [*mail_server, *other]
-    findings.append(Finding(code=CODE_MIXED, message=message, keys=keys, detail={"classes": classes}))
-    return SplitOffer(other_keys=other, mail_server_recreate_keys=mail_server, message=message)
 
 
 def required_capabilities(items: list[Record], registry: SettingsRegistry) -> set[Capability]:

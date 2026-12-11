@@ -836,7 +836,7 @@ def test_a_reset_is_its_own_item_kind_with_the_stored_value_as_old_value(db: Dat
         staging_module.ChangeItemKind.RESET,
         SIZE_VALUE,
         None,
-        "mail_server_recreate",
+        "mail_server_restart",
     )
     [entry] = service.diff(ADMIN, change_set.id)
     assert (entry.change, entry.text) == (staging_module.CHANGE_RESET, f"{SIZE_KEY}: Reset to DMS default")
@@ -987,7 +987,7 @@ def test_a_fixed_or_unsupported_setting_is_refused_with_its_reason_and_nothing_i
 def test_a_changeable_service_switch_is_staged_like_any_start_setting(service: StagingService) -> None:
     change_set = service.create_change_set(ADMIN)
     item = service.stage_change(ADMIN, change_set.id, "services.clamav.enabled", True)
-    assert (item.logical_key, item.apply_class) == ("services.clamav.enabled", "mail_server_recreate")
+    assert (item.logical_key, item.apply_class) == ("services.clamav.enabled", "mail_server_restart")
 
 
 def test_change_set_state_changes_are_logged_at_info_without_values(
