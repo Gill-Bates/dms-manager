@@ -11,16 +11,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.adapters.v17.start_set import DMS_MANAGED_MOUNT, TLS_MOUNT
+from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.schemas.domain import DOMAIN_NAME
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-DEFAULT_CONFIG_DIR = "/srv/dms-config"
-DEFAULT_TLS_DIR = "/srv/dms-tls"
+DEFAULT_CONFIG_DIR = SHIPPED_RELEASE.config_root
+DEFAULT_TLS_DIR = TLS_MOUNT
 DEFAULT_MANAGER_SECRETS_DIR = "/srv/manager-secrets"
-DEFAULT_MANAGED_DIR = "/srv/dms-managed"
-DEFAULT_LOG_ACCESS_DIR = "/srv/dms-logs"
+DEFAULT_MANAGED_DIR = DMS_MANAGED_MOUNT
+DEFAULT_LOG_ACCESS_DIR = "/var/log/mail"
 
 _MAX_NAME = 253
 _PLACEHOLDER_SUFFIXES = ("example.com", "example.net", "example.org")
@@ -47,7 +49,7 @@ def check_dns_name(name: str, what: str) -> str | None:
 
 
 def directories(environment: Mapping[str, str]) -> tuple[Path, Path, Path]:
-    """The DMS config root, the TLS directory and the manager secrets directory, as the manager mounts them."""
+    """The DMS config root, the TLS directory and the manager secrets directory."""
     return (
         Path(environment.get("DMS_MANAGER_DMS_CONFIG_DIR") or DEFAULT_CONFIG_DIR),
         Path(environment.get("DMS_MANAGER_DMS_TLS_DIR") or DEFAULT_TLS_DIR),
@@ -56,7 +58,7 @@ def directories(environment: Mapping[str, str]) -> tuple[Path, Path, Path]:
 
 
 def log_access_directory(environment: Mapping[str, str]) -> Path:
-    """The DMS log directory as the job mounts it; the manager mounts the same host path at /var/log/mail."""
+    """The DMS log directory the bootstrap grants the manager read access to."""
     return Path(environment.get("DMS_MANAGER_LOG_ACCESS_DIR") or DEFAULT_LOG_ACCESS_DIR)
 
 

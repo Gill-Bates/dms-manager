@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.adapters.v17.start_set import DMS_MANAGED_MOUNT, TLS_MOUNT
 from app.config.volume import LOCK_NAME, ManagedVolume
 from app.provisioning import keys, master
 from app.provisioning import prepare as prepare_module
@@ -249,7 +250,7 @@ def test_bootstrap_hands_over_every_manager_directory_on_every_start(cli: dict[s
     for name in ("data", "backups", "managed", "tls"):
         info = cli[name].stat()
         assert (info.st_uid, info.st_gid) == (UID, GID), name
-    assert prepare_module.DIR_MODES == {"/srv/dms-managed": MANAGED_MODE, "/srv/dms-tls": TLS_MODE}
+    assert prepare_module.DIR_MODES == {DMS_MANAGED_MOUNT: MANAGED_MODE, TLS_MOUNT: TLS_MODE}
 
 
 def test_bootstrap_links_the_managed_files_from_the_config_root_and_keeps_foreign_entries(cli: dict[str, Path]) -> None:

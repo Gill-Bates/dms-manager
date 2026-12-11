@@ -12,9 +12,9 @@ services:
       DMS_MANAGER_DATABASE: /var/lib/dms-manager/manager.sqlite
       DMS_MANAGER_BACKUP_DIR: /var/backups/dms-manager
       DMS_MANAGER_SECRETS_DIR: /srv/manager-secrets
-      DMS_MANAGER_DMS_MANAGED_DIR: /srv/dms-managed
-      DMS_MANAGER_DMS_CONFIG_DIR: /srv/dms-config
-      DMS_MANAGER_DMS_TLS_DIR: /srv/dms-tls
+      DMS_MANAGER_DMS_MANAGED_DIR: /tmp/docker-mailserver/managed
+      DMS_MANAGER_DMS_CONFIG_DIR: /tmp/docker-mailserver
+      DMS_MANAGER_DMS_TLS_DIR: /etc/dms-certs
       DMS_MANAGER_LOG_ACCESS_DIR: /var/log/mail
       DMS_MANAGER_DMS_LOG_DIR: /var/log/mail
       DMS_MANAGER_SHOWQ_SOCKET: /var/mail-state/spool-postfix/public/showq
@@ -70,12 +70,9 @@ services:
       - "127.0.0.1::587"
       - "127.0.0.1::993"
     volumes:
-      - ${IMAGE_GATE_DATA:?set by the gate script}/config:/srv/dms-config
-      - ${IMAGE_GATE_DATA}/config:/tmp/docker-mailserver
-      - ${IMAGE_GATE_DATA}/managed:/srv/dms-managed
-      - ${IMAGE_GATE_DATA}/managed:/tmp/docker-mailserver/managed:ro
-      - ${IMAGE_GATE_DATA}/certs:/srv/dms-tls
-      - ${IMAGE_GATE_DATA}/certs:/etc/dms-certs:ro
+      - ${IMAGE_GATE_DATA:?set by the gate script}/config:/tmp/docker-mailserver
+      - ${IMAGE_GATE_DATA}/managed:/tmp/docker-mailserver/managed
+      - ${IMAGE_GATE_DATA}/certs:/etc/dms-certs
       - ${IMAGE_GATE_DATA}/secrets:/srv/manager-secrets
       - ${IMAGE_GATE_DATA}/data:/var/lib/dms-manager
       - ${IMAGE_GATE_DATA}/backups:/var/backups/dms-manager

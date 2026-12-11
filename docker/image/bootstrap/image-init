@@ -3,10 +3,10 @@
 # Description: Root bootstrap of the unified image; starts the executor and manager.
 DEPENDENCIES=(install stat supervisorctl)
 SCRIPT_NAME=$(basename "$0")
-MANAGED_DIR="${DMS_MANAGER_DMS_MANAGED_DIR:-/srv/dms-managed}"
+MANAGED_DIR="${DMS_MANAGER_DMS_MANAGED_DIR:-/tmp/docker-mailserver/managed}"
 DATA_DIR=/var/lib/dms-manager
 BACKUP_DIR=/var/backups/dms-manager
-TLS_DIR="${DMS_MANAGER_DMS_TLS_DIR:-/srv/dms-tls}"
+TLS_DIR="${DMS_MANAGER_DMS_TLS_DIR:-/etc/dms-certs}"
 STAGING_DIR="${DATA_DIR}/executor-staging/start"
 RUN_DIR=/run/dms-executor
 PYTHON=/opt/dms-manager/venv/bin/python

@@ -268,10 +268,10 @@ sys.exit(1)" 2>&1) || return 1
 }
 function directory_layout_ok() {
     local container="$1" managed_start staging run_dir tls_dir
-    managed_start=$(docker exec "${container}" stat -c '%u:%g %a' /srv/dms-managed/start)
+    managed_start=$(docker exec "${container}" stat -c '%u:%g %a' /tmp/docker-mailserver/managed/start)
     staging=$(docker exec "${container}" stat -c '%u:%g %a' /var/lib/dms-manager/executor-staging/start)
     run_dir=$(docker exec "${container}" stat -c '%u:%g %a' /run/dms-executor)
-    tls_dir=$(docker exec "${container}" stat -c '%u:%g %a' /srv/dms-tls)
+    tls_dir=$(docker exec "${container}" stat -c '%u:%g %a' /etc/dms-certs)
     LAYOUT_DETAIL="managed/start ${managed_start}; staging ${staging}; /run/dms-executor ${run_dir}; tls ${tls_dir}"
     [[ "${managed_start}" == "0:0 755" && "${staging}" == "10001:10001 700" && "${run_dir}" == "0:10001 750" ]] || return 1
     # Root-owned and not writable by group or others: the manager cannot plant a file the executor would trust.
@@ -279,8 +279,8 @@ function directory_layout_ok() {
 }
 function tls_key_is_root_owned() {
     local container="$1" key chain
-    key=$(docker exec "${container}" stat -c '%u:%g %a' /srv/dms-tls/privkey.pem) || return 1
-    chain=$(docker exec "${container}" stat -c '%u:%g %a' /srv/dms-tls/fullchain.pem) || return 1
+    key=$(docker exec "${container}" stat -c '%u:%g %a' /etc/dms-certs/privkey.pem) || return 1
+    chain=$(docker exec "${container}" stat -c '%u:%g %a' /etc/dms-certs/fullchain.pem) || return 1
     TLS_DETAIL="privkey.pem ${key}; fullchain.pem ${chain}"
     [[ "${key}" == "0:10001 440" && "${chain%% *}" == "0:0" ]]
 }
@@ -681,13 +681,13 @@ function lifecycle_abort_before() {
     driver signin --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" >/dev/null 2>&1 \
         || { record "LIFECYCLE.${id}" failed "sign-in with the one-time credential failed"; close_scenario; return; }
     started_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
-    root_exec "${S_CONTAINER}" bash -c "printf hourly >/srv/dms-managed/start/LOGROTATE_INTERVAL; printf '${LIFECYCLE_HOSTNAME}' >/srv/dms-managed/start/OVERRIDE_HOSTNAME;
-        f=/srv/dms-managed/postfix-accounts.cf; [[ -e \$f ]] || : >\$f;
+    root_exec "${S_CONTAINER}" bash -c "printf hourly >/tmp/docker-mailserver/managed/start/LOGROTATE_INTERVAL; printf '${LIFECYCLE_HOSTNAME}' >/tmp/docker-mailserver/managed/start/OVERRIDE_HOSTNAME;
+        f=/tmp/docker-mailserver/managed/postfix-accounts.cf; [[ -e \$f ]] || : >\$f;
         printf 'gate@${LIFECYCLE_DOMAIN}|%s\\n' \"\$(doveadm pw -s SHA512-CRYPT -p gate-pass-1)\" | dd of=\$f oflag=append conv=notrunc,nocreat status=none" \
         || { record "LIFECYCLE.${id}" failed "could not write the invalid value"; return; }
     root_exec "${S_CONTAINER}" supervisorctl start mailserver >/dev/null 2>&1
     abort_checks "${id}" "${started_before}" ""
-    root_exec "${S_CONTAINER}" rm -f /srv/dms-managed/start/LOGROTATE_INTERVAL /srv/dms-managed/start/OVERRIDE_HOSTNAME
+    root_exec "${S_CONTAINER}" rm -f /tmp/docker-mailserver/managed/start/LOGROTATE_INTERVAL /tmp/docker-mailserver/managed/start/OVERRIDE_HOSTNAME
     docker restart "${S_CONTAINER}" >/dev/null 2>&1
     refresh_scenario
     poll manager_healthy "${S_PORT}" && poll bootstrap_finished "${S_CONTAINER}"
@@ -705,7 +705,7 @@ function lifecycle_abort_before() {
 function lifecycle_abort_after() {
     local id=abort-after-wizard started_before
     wizard_with_dms "${id}" abortafter || { close_scenario; return; }
-    root_exec "${S_CONTAINER}" bash -c 'printf hourly >/srv/dms-managed/start/LOGROTATE_INTERVAL; rm -f /CONTAINER_START' \
+    root_exec "${S_CONTAINER}" bash -c 'printf hourly >/tmp/docker-mailserver/managed/start/LOGROTATE_INTERVAL; rm -f /CONTAINER_START' \
         || { record "LIFECYCLE.${id}" failed "could not prepare the abort"; return; }
     docker restart "${S_CONTAINER}" >/dev/null 2>&1
     started_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
@@ -988,7 +988,7 @@ function clamav_failure() {
     poll_n "${LONG_ATTEMPTS}" services_up "${S_SMTP}" "${S_SUBMISSION}" "${S_IMAP}" && deadline_ok=yes
     seconds=$((SECONDS - started))
     monitor_stop fail
-    active=$(root_exec "${S_CONTAINER}" cat /srv/dms-managed/start/ENABLE_CLAMAV 2>/dev/null)
+    active=$(root_exec "${S_CONTAINER}" cat /tmp/docker-mailserver/managed/start/ENABLE_CLAMAV 2>/dev/null)
     after_enabled=$(clamav_enabled "${S_CONTAINER}")
     take_fingerprint "${S_CONTAINER}" fail-after
     local fp_ok=no

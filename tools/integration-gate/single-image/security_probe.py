@@ -40,8 +40,9 @@ ROUNDS_ARGUMENT = 2
 DEFAULT_ROUNDS = 150
 CANARY = "/opt/dms-image/canary-root"
 INJECTED = "/image-exec-canary"
-CONFIG_ROOT = "/srv/dms-config"
-MANAGED = "/srv/dms-managed"
+# The probe runs inside the image, so it reads the same locations the manager and the executor use.
+CONFIG_ROOT = os.environ["DMS_MANAGER_DMS_CONFIG_DIR"]
+MANAGED = os.environ["DMS_MANAGER_DMS_MANAGED_DIR"]
 IMAGE_DIR = "/opt/dms-image"
 APP = "/opt/dms-manager"
 RUN_DIR = "/run/dms-executor"

@@ -21,10 +21,10 @@ services:
       - KILL
     environment:
       DMS_MANAGER_DMS_HOST: 127.0.0.1
-      DMS_MANAGER_DMS_CONFIG_DIR: /srv/dms-config
+      DMS_MANAGER_DMS_CONFIG_DIR: /tmp/docker-mailserver
       DMS_MANAGER_LOG_ACCESS_DIR: /var/log/mail
       DMS_MANAGER_DMS_LOG_DIR: /var/log/mail
-      DMS_MANAGER_DMS_TLS_DIR: /srv/dms-tls
+      DMS_MANAGER_DMS_TLS_DIR: /etc/dms-certs
       DMS_MANAGER_SHOWQ_SOCKET: /var/mail-state/spool-postfix/public/showq
       DMS_MANAGER_TRUSTED_PROXIES: ${DMS_MANAGER_TRUSTED_PROXIES:-}
       DMS_MANAGER_ALLOWED_ORIGINS: ${DMS_MANAGER_ALLOWED_ORIGINS:-}
@@ -36,12 +36,9 @@ services:
       - "587:587"
       - "993:993"
     volumes:
-      - ./mailserver/config:/srv/dms-config
       - ./mailserver/config:/tmp/docker-mailserver
-      - ./mailserver/managed:/srv/dms-managed
-      - ./mailserver/managed:/tmp/docker-mailserver/managed:ro
-      - ./mailserver/certs:/srv/dms-tls
-      - ./mailserver/certs:/etc/dms-certs:ro
+      - ./mailserver/managed:/tmp/docker-mailserver/managed
+      - ./mailserver/certs:/etc/dms-certs
       - ./manager/secrets:/srv/manager-secrets
       - ./manager/data:/var/lib/dms-manager
       - ./manager/backups:/var/backups/dms-manager

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.adapters.v17 import MANAGED_FILES, QUOTAS_FILE
+from app.adapters.v17.start_set import DMS_MANAGED_MOUNT, TLS_MOUNT
 
 from .master import MASTERS_FILE
 from .rspamd import COMMANDS_FILE
@@ -34,17 +35,17 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
 OWNED_DIRS_ENV = "DMS_MANAGER_OWNED_DIRS"
-DEFAULT_OWNED_DIRS = ("/var/lib/dms-manager", "/var/backups/dms-manager", "/srv/dms-managed", "/srv/dms-tls")
+DEFAULT_OWNED_DIRS = ("/var/lib/dms-manager", "/var/backups/dms-manager", DMS_MANAGED_MOUNT, TLS_MOUNT)
 PRIVATE_DIR_MODE = 0o700
 # Root-owned and sticky: the manager (group member) creates and replaces its own files but can neither remove nor
 # rename the root-owned quota file, which DMS 17 may (re)create as root through a link (docs/security/overview.md).
 MANAGED_DIR_MODE = 0o1775
 QUOTA_FILE_MODE = 0o664
-ROOT_OWNED_DIRS = frozenset({"/srv/dms-managed"})
+ROOT_OWNED_DIRS = frozenset({DMS_MANAGED_MOUNT})
 QUOTA_FILE_NAME = QUOTAS_FILE
 # DMS reads the certificate files as root; the key file keeps its own 0600 mode.
 TLS_DIR_MODE = 0o755
-DIR_MODES = {"/srv/dms-managed": MANAGED_DIR_MODE, "/srv/dms-tls": TLS_DIR_MODE}
+DIR_MODES = {DMS_MANAGED_MOUNT: MANAGED_DIR_MODE, TLS_MOUNT: TLS_DIR_MODE}
 _RECOVERY = (
     "the image bootstrap needs CAP_CHOWN on this volume; otherwise give the directory to the manager user by hand"
 )
@@ -368,6 +369,9 @@ def _check_targets(targets: list[Path], protected: list[Path]) -> None:
             message = f"{OWNED_DIRS_ENV} entry '{target}' is not an absolute path"
             raise StorageError(message)
         for other in protected:
+            # The managed directory is its own mount inside the DMS config root and belongs to the manager.
+            if target == other / LINK_DIR:
+                continue
             if target == other or target in other.parents or other in target.parents:
                 message = f"{target} overlaps {other}, which the prepare step never touches"
                 raise StorageError(message)

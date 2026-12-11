@@ -86,7 +86,7 @@ excluded from Git.
 | `mailserver/config` | DMS configuration |
 | `mailserver/certs` | TLS files; the manager writes the self-signed certificate here |
 | `mailserver/mail`, `state`, `logs` | Mailboxes, state, logs; the manager reads `logs` and the Postfix queue socket in `state` |
-| `mailserver/managed` | Start value files, accounts and managed files, written by the manager and read-only for DMS |
+| `mailserver/managed` | Start value files, accounts and managed files, written by the manager and the executor, read by DMS |
 | `manager/data`, `manager/backups` | Manager database and backups |
 | `manager/secrets` | Session and backup key, quota master credential (`quota-master.json`), Rspamd controller credential (`rspamd-controller-password`) |
 

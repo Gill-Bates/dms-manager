@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from app.adapters.v17.start_set import DMS_MANAGED_MOUNT
 from app.provisioning import prepare as prepare_module
 from app.provisioning.__main__ import EXIT_OK, EXIT_STORAGE, main
 from app.provisioning.keys import installation_is_new
@@ -85,10 +86,10 @@ def test_wrong_owner_and_mode_of_an_existing_directory_are_fixed(
 def test_the_managed_directory_is_sticky_group_writable_and_root_owned_in_production(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert prepare_module.DIR_MODES["/srv/dms-managed"] == MANAGED_DIR_MODE
+    assert prepare_module.DIR_MODES[DMS_MANAGED_MOUNT] == MANAGED_DIR_MODE
     assert MANAGED_DIR_MODE & stat.S_ISVTX
     assert not MANAGED_DIR_MODE & stat.S_IWOTH
-    assert "/srv/dms-managed" in prepare_module.ROOT_OWNED_DIRS
+    assert DMS_MANAGED_MOUNT in prepare_module.ROOT_OWNED_DIRS
     managed = tmp_path / "managed"
     managed.mkdir()
     monkeypatch.setitem(prepare_module.DIR_MODES, str(managed), MANAGED_DIR_MODE)
@@ -170,10 +171,19 @@ def test_an_already_prepared_directory_is_not_even_opened_for_reading(
 def test_protected_volumes_are_never_prepared(tmp_path: Path, name: str, chowns: list[tuple[str, int, int]]) -> None:
     protected = tmp_path / name
     protected.mkdir()
-    for candidate in (protected, protected / "inner", tmp_path):
+    for candidate in (protected, protected / "inner", protected / "managed" / "inner", tmp_path):
         with pytest.raises(StorageError, match="never touches"):
             prepare([candidate], protected=[protected])
     assert chowns == []
+
+
+def test_the_managed_mount_inside_the_config_root_is_prepared_and_the_root_is_not(tmp_path: Path) -> None:
+    config = tmp_path / "dms-config"
+    (config / "operator").mkdir(parents=True)
+    before = [(path.stat().st_mode, path.stat().st_uid) for path in (config, config / "operator")]
+    report = prepare([config / "managed"], protected=[config], uid=os.getuid(), gid=os.getgid())
+    assert report.created == [config / "managed"]
+    assert [(path.stat().st_mode, path.stat().st_uid) for path in (config, config / "operator")] == before
 
 
 def test_relative_paths_are_refused() -> None:

@@ -55,10 +55,10 @@ is a separate capability from changing it, and the manager has no proven safe wa
 
 ## Availability
 
-On a real DMS the manager reads the queue through the Postfix `showq` socket. The shipped Compose file gives the manager
-the group `postdrop` and a read-only mount of the whole DMS state directory (`./mailserver/state`) at `/srv/dms-state`.
+On a real DMS the manager reads the queue through the Postfix `showq` socket. The manager runs in the DMS container as a member of
+the group `postdrop` and reads the socket in the DMS state directory (`./mailserver/state` at `/var/mail-state`).
 With the managed directory set, the socket path `DMS_MANAGER_SHOWQ_SOCKET` defaults to
-`/srv/dms-state/spool-postfix/public/showq`; set the variable only when your layout differs. The page shows *n/a* with the
+`/var/mail-state/spool-postfix/public/showq`; set the variable only when your layout differs. The page shows *n/a* with the
 *Unknown* badge and the reason while the socket is missing, access is denied or the answer is invalid, never a zero. Without that
 variable the page shows *n/a* with the *Not supported* badge. With the simulated adapter, which runs when no managed directory is configured, the page shows demo
 data.

@@ -38,7 +38,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 
 from app.adapters.v17.start_probe import RunningObservation, observe_message_size_limit
-from app.adapters.v17.start_set import ALLOWED_VARIABLES, render_start_set
+from app.adapters.v17.start_set import ALLOWED_VARIABLES, DMS_MANAGED_MOUNT, TLS_MOUNT, render_start_set
 from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.provisioning.tls import CERT_FILE, KEY_FILE
 
@@ -124,7 +124,6 @@ MONITORED_TREES = (
     "/etc/postfix",
     "/etc/rspamd",
     "/etc/supervisor",
-    "/srv/dms-managed/start",
     SHIPPED_RELEASE.config_root,
 )
 MONITORED_FILES = (
@@ -177,12 +176,12 @@ class Paths:
     """Every path the executor opens itself; tests point them below a temporary directory."""
 
     run_dir: Path = Path("/run/dms-executor")
-    managed_dir: Path = Path("/srv/dms-managed")
+    managed_dir: Path = Path(DMS_MANAGED_MOUNT)
     data_dir: Path = Path("/var/lib/dms-manager")
     pristine_dir: Path = Path("/opt/dms-image/pristine")
     config_root: Path = Path("/")
     pristine_owner: int = 0
-    tls_dir: Path = Path("/srv/dms-tls")
+    tls_dir: Path = Path(TLS_MOUNT)
     tls_group: int = MANAGER_UID
 
     @property
@@ -1007,7 +1006,7 @@ def _terminate(_signal: int, _frame: object) -> None:
 def main() -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s dms-executor: %(message)s")
     paths = Paths(
-        managed_dir=Path(os.environ.get("DMS_MANAGER_DMS_MANAGED_DIR", "/srv/dms-managed")),
+        managed_dir=Path(os.environ.get("DMS_MANAGER_DMS_MANAGED_DIR", DMS_MANAGED_MOUNT)),
     )
     executor = Executor(paths)
     signal.signal(signal.SIGTERM, _terminate)

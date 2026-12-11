@@ -47,7 +47,7 @@ ENV GIT_SHA=${GIT_SHA} \
     DMS_MANAGER_DATABASE=/var/lib/dms-manager/manager.sqlite \
     DMS_MANAGER_BACKUP_DIR=/var/backups/dms-manager \
     DMS_MANAGER_SECRETS_DIR=/srv/manager-secrets \
-    DMS_MANAGER_DMS_MANAGED_DIR=/srv/dms-managed \
+    DMS_MANAGER_DMS_MANAGED_DIR=/tmp/docker-mailserver/managed \
     DMS_MANAGER_EXECUTOR_RUN_DIR=/run/dms-executor \
     DMS_MANAGER_EXECUTOR_DATA_DIR=/var/lib/dms-manager
 # Start values: DMS reads one value file per variable below the managed mount (value_file_pointers() of the v17 adapter).

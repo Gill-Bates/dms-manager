@@ -28,6 +28,10 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
+# The DMS config root comes from the release metadata the adapter reads too.
+DMS_CONFIG_ROOT = json.loads(
+    (Path(__file__).resolve().parents[4] / "app" / "adapters" / "dms_release.json").read_text(encoding="utf-8")
+)["config_root"]
 IMAGE_GATE_PROGRAMS = frozenset({"image-init", "dms-executor", "dms-manager"})
 FINGERPRINT_COMMANDS: dict[str, list[str]] = {
     "postconf": ["postconf", "-n"],
@@ -61,8 +65,8 @@ BASELINE_COMMANDS: dict[str, list[str]] = {
     ],
     "dkim": [
         "find",
-        "/srv/dms-config/opendkim",
-        "/srv/dms-config/rspamd/dkim",
+        f"{DMS_CONFIG_ROOT}/opendkim",
+        f"{DMS_CONFIG_ROOT}/rspamd/dkim",
         "-type",
         "f",
         "-exec",

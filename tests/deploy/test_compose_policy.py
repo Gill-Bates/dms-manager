@@ -40,10 +40,10 @@ CONTROLLER_PORT = "11334"
 # Locations the image does not fix: Compose supplies them next to the mounts they name.
 REQUIRED_ENVIRONMENT = {
     "DMS_MANAGER_DMS_HOST": "127.0.0.1",
-    "DMS_MANAGER_DMS_CONFIG_DIR": "/srv/dms-config",
+    "DMS_MANAGER_DMS_CONFIG_DIR": DMS_CONFIG_MOUNT,
     "DMS_MANAGER_LOG_ACCESS_DIR": "/var/log/mail",
     "DMS_MANAGER_DMS_LOG_DIR": "/var/log/mail",
-    "DMS_MANAGER_DMS_TLS_DIR": "/srv/dms-tls",
+    "DMS_MANAGER_DMS_TLS_DIR": TLS_MOUNT,
     "DMS_MANAGER_SHOWQ_SOCKET": "/var/mail-state/spool-postfix/public/showq",
 }
 REMOVED_SETTINGS = (
@@ -131,7 +131,7 @@ def test_the_locations_the_image_does_not_fix_are_supplied_and_the_image_fixes_t
     image = dict(re.findall(r"(DMS_MANAGER_(?:SECRETS_DIR|DMS_MANAGED_DIR))=(\S+)", dockerfile))
     assert image == {
         "DMS_MANAGER_SECRETS_DIR": "/srv/manager-secrets",
-        "DMS_MANAGER_DMS_MANAGED_DIR": "/srv/dms-managed",
+        "DMS_MANAGER_DMS_MANAGED_DIR": DMS_MANAGED_MOUNT,
     }
 
 
@@ -141,18 +141,17 @@ def test_the_image_hands_dms_exactly_the_adapter_pointers_and_compose_none(
     pointers = dict(re.findall(r"\b([A-Z0-9_]+__FILE)=(\S+)", dockerfile))
     assert pointers == value_file_pointers()
     assert not [name for name in service["environment"] if name.endswith("__FILE")]
-    # Each pointer leads into the read-only managed mount, which shows the executor's active start directory.
-    managed = _mounts(service)[DMS_MANAGED_MOUNT]
-    assert managed == ("./mailserver/managed", ["ro"])
-    assert _mounts(service)["/srv/dms-managed"] == ("./mailserver/managed", [])
+    # Each pointer leads into the managed mount, which holds the executor's active start directory.
+    assert _mounts(service)[DMS_MANAGED_MOUNT] == ("./mailserver/managed", [])
     assert all(value.startswith(f"{DMS_MANAGED_MOUNT}/start/") for value in pointers.values())
 
 
-def test_the_dms_mounts_show_the_directories_the_manager_uses(service: dict[str, Any]) -> None:
+def test_every_dms_directory_has_one_mount_that_dms_and_the_manager_share(service: dict[str, Any]) -> None:
     mounts = _mounts(service)
-    assert mounts["/srv/dms-config"][0] == mounts[DMS_CONFIG_MOUNT][0] == "./mailserver/config"
-    assert mounts["/srv/dms-tls"][0] == mounts[TLS_MOUNT][0] == "./mailserver/certs"
-    assert mounts[TLS_MOUNT][1] == ["ro"]
+    assert mounts[DMS_CONFIG_MOUNT] == ("./mailserver/config", [])
+    assert mounts[TLS_MOUNT] == ("./mailserver/certs", [])
+    hosts = [host for host, _ in mounts.values()]
+    assert len(hosts) == len(set(hosts)), "a host directory is mounted twice"
     assert mounts["/var/log/mail"] == ("./mailserver/logs", [])
     assert mounts["/var/mail-state"][0] == "./mailserver/state"
     assert mounts["/var/mail"][0] == "./mailserver/mail"

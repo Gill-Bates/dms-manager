@@ -160,7 +160,7 @@ jobs:
           trap 'docker rm --force "$name" >/dev/null 2>&1 || true' EXIT
           # Anonymous volumes stand in for the Compose mounts; the bootstrap creates the keys itself.
           docker run --detach --name "$name" \
-            --volume /srv/dms-config --volume /srv/dms-managed --volume /srv/dms-tls --volume /srv/manager-secrets \
+            --volume /tmp/docker-mailserver --volume /tmp/docker-mailserver/managed --volume /etc/dms-certs --volume /srv/manager-secrets \
             --volume /var/lib/dms-manager --volume /var/backups/dms-manager "$IMAGE_TAG" >/dev/null
           for _ in $(seq 1 30); do
             if [[ "$(docker inspect --format '{{.State.Running}}' "$name")" != "true" ]]; then
