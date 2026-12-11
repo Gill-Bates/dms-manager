@@ -22,6 +22,8 @@ RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 WORK_DIR="/tmp/single-image/${RUN_ID}"
 IMAGE_TAG=""
 KEEP_IMAGE=false
+REFERENCE_CACHE=true
+REFERENCE_CACHE_TTL_DAYS=7
 GROUPS_TO_RUN="START,LIFECYCLE"
 CAP_ADD_SET=""
 CAP_MODE="docker-default"
@@ -32,6 +34,7 @@ S_BOX_ADDRESS="" S_BOX_PW=""
 PROJECTS=()
 CHECKS_FILE=""
 STARTED_AT=""
+REFERENCE_CACHE_DIR="${TMPDIR:-/tmp}/single-image-reference-cache-$(id -u)"
 function usage() {
     cat <<EOM
 Builds the unified image from docker/Dockerfile at HEAD and runs the gate groups against it. Evidence goes to ${EVIDENCE_DIR}/.
@@ -41,6 +44,7 @@ options:
     --cap-add <list>  Comma-separated capabilities (CAP_ prefix optional; "none" for an empty list). Every container of the run starts with cap_drop ALL plus exactly this list. Without it the Docker default set applies
     --no-new-privileges  Every container of the run starts with security_opt no-new-privileges:true
     --keep-image      Keep the built image after the run
+    --no-reference-cache  CLAMAV group: start a fresh reference container for every reference and refresh its cache entry instead of reusing it (cache directory ${REFERENCE_CACHE_DIR})
     -h|--help         Show this help message
 environment:
     IMAGE_GATE_CAP_ADD         Same as --cap-add; the option wins
@@ -424,7 +428,7 @@ function write_evidence() {
     out="${EVIDENCE_DIR}/evidence-${RUN_ID}.json"
     jq -n --slurpfile checks "${CHECKS_FILE}" --slurpfile privileges "${WORK_DIR}/privileges.json" \
         --slurpfile fingerprints "${WORK_DIR}/fingerprints.json" --slurpfile failures "${WORK_DIR}/failure.json" \
-        --slurpfile mail "${WORK_DIR}/mail-integrity.json" --slurpfile effects "${WORK_DIR}/effects.json" --slurpfile security "${WORK_DIR}/security.json" \
+        --slurpfile mail "${WORK_DIR}/mail-integrity.json" --slurpfile effects "${WORK_DIR}/effects.json" --slurpfile security "${WORK_DIR}/security.json" --slurpfile refsources "${WORK_DIR}/reference-sources.json" \
         --arg image "${IMAGE_ID}" --arg dms "${DMS_DIGEST}" --arg commit "${MANAGER_REVISION}" \
         --arg started "${STARTED_AT}" --arg finished "${finished_at}" --arg hash "${IMAGE_GATE_HASH}" --arg outside "${OUTSIDE_CHANGES}" --arg capmode "${CAP_MODE}" --arg capadd "${CAP_ADD_SET}" \
         --argjson units "${UNIT_JSON}" --argjson bytes "${IMAGE_BYTES}" --argjson seconds "${BUILD_SECONDS}" '
@@ -435,7 +439,7 @@ function write_evidence() {
          capabilities: {mode: $capmode, cap_add: ($capadd | split(",") | map(select(. != "")))},
          image: {size_bytes: $bytes, build_seconds: $seconds},
          checks: $checks, privileges: ($privileges[0] // {}),
-         fingerprints: $fingerprints[0], failure_state: $failures[0], mail_integrity: $mail[0], effects: $effects[0], security: $security[0], patch_inventory: [],
+         fingerprints: $fingerprints[0], failure_state: $failures[0], mail_integrity: $mail[0], effects: $effects[0], security: $security[0], reference_fingerprint_sources: $refsources[0], patch_inventory: [],
          unit_tests: $units, evidence_classes: {unit_tests: "unit", checks: "real DMS 17.0.0 image"}}' >"${out}"
     log "evidence written to ${out}"
     jq -r '.checks | group_by(.status) | map("\(.[0].status): \(length)") | join(", ")' "${out}" >&2
@@ -515,10 +519,59 @@ function take_fingerprint() {
     capture_outputs "${container}" "${WORK_DIR}/out-${label}" fingerprint
     probe_tool fingerprint "${WORK_DIR}/out-${label}" >"${WORK_DIR}/fp-${label}.json" && add_json_entry "${WORK_DIR}/fingerprints.json" "${label}" "${WORK_DIR}/fp-${label}.json"
 }
+# Creates the cache directory like the run-limited lock directory: own, no symlink, mode 0700.
+function prepare_reference_cache() {
+    local dir="${REFERENCE_CACHE_DIR}"
+    [[ ! -L "${dir}" ]] || { log "reference cache '${dir}' is a symlink, not used"; return 1; }
+    [[ -d "${dir}" ]] || mkdir -m 0700 -- "${dir}" 2>/dev/null || [[ -d "${dir}" ]] || return 1
+    [[ "$(stat -c %u -- "${dir}")" == "$(id -u)" ]] || { log "reference cache '${dir}' is not owned by this user, not used"; return 1; }
+    chmod 0700 -- "${dir}"
+}
+# Key = everything the reference container's fingerprint depends on: both image IDs, label, container arguments, probe code and
+# the scenario files. Password hashes and certificate material are random per run and do not enter the fingerprint sources.
+function reference_cache_key() {
+    local label="$1" source="$2" hostname="$3"
+    {
+        printf 'dms-image %s\nunified-image %s\nlabel %s\nhostname %s\n' "$(docker image inspect "${DMS_IMAGE_REF}" --format '{{.Id}}')" "${IMAGE_ID}" "${label}" "${hostname}"
+        printf 'docker-args %s\n' "${CAP_DOCKER_ARGS[*]}"
+        printf 'probe %s\n' "$(sha256sum <"${REPO_ROOT}/${GATE_AREA}/probe/probe.py" | cut -d' ' -f1)"
+        grep -oE '[A-Z_]+__FILE: /tmp/[^ ]+' "${COMPOSE_FILE}"
+        (
+            cd "${source}" || exit 1
+            find config managed -type f | LC_ALL=C sort | while IFS= read -r file; do
+                if [[ "${file}" == */postfix-accounts.cf ]]; then
+                    printf '%s %s\n' "${file}" "$(cut -d'|' -f1 "${file}" | sha256sum | cut -d' ' -f1)"
+                else
+                    printf '%s %s\n' "${file}" "$(sha256sum <"${file}" | cut -d' ' -f1)"
+                fi
+            done
+            find certs -type f | LC_ALL=C sort
+        )
+    } | tee "${WORK_DIR}/ref-key-${label}.txt" | sha256sum | cut -d' ' -f1
+}
+# Evidence of where each reference fingerprint came from (cache or fresh container).
+function note_reference_source() {
+    local label="$1" origin="$2" key="${3:-}"
+    jq -nc --arg o "${origin}" --arg k "${key}" '{origin: $o, cache_key: $k}' >"${WORK_DIR}/ref-source-${label}.json"
+    add_json_entry "${WORK_DIR}/reference-sources.json" "${label}" "${WORK_DIR}/ref-source-${label}.json"
+}
 # Reference_Container: the unpatched DMS image with the volumes of the scenario (same wizard values, no manager).
+# With cacheable=cache the fingerprint is reused from, or stored in, the cache.
 function reference_fingerprint() {
-    local label="$1" source="$2" ref name pointer port_smtp port_sub port_imap
+    local label="$1" source="$2" cacheable="${3:-}" ref name pointer port_smtp port_sub port_imap hostname key="" entry=""
     local -a env_args=()
+    hostname=$(docker inspect -f '{{.Config.Hostname}}' "${S_CONTAINER}")
+    if [[ "${cacheable}" == cache ]] && prepare_reference_cache; then
+        key=$(reference_cache_key "${label}" "${source}" "${hostname}")
+        entry="${REFERENCE_CACHE_DIR}/${key}.json"
+        if [[ "${REFERENCE_CACHE}" == true && -n "$(find "${entry}" -maxdepth 0 -type f -size +0 -mtime "-${REFERENCE_CACHE_TTL_DAYS}" 2>/dev/null)" ]] && jq -e 'type == "object" and length > 0' "${entry}" >/dev/null 2>&1; then
+            cp -- "${entry}" "${WORK_DIR}/fp-ref-${label}.json" && add_json_entry "${WORK_DIR}/fingerprints.json" "ref-${label}" "${WORK_DIR}/fp-ref-${label}.json" || return 1
+            note_reference_source "${label}" cache "${key}"
+            log "reference ${label}: fingerprint from cache ${key:0:12}"
+            return 0
+        fi
+        find "${REFERENCE_CACHE_DIR}" -maxdepth 1 -type f -name '*.json' -mtime "+${REFERENCE_CACHE_TTL_DAYS}" -delete 2>/dev/null
+    fi
     ref="${WORK_DIR}/ref-${label}"
     name="sis-${RUN_ID,,}-ref-${label}"
     name="${name//[^a-z0-9-]/-}"
@@ -526,7 +579,7 @@ function reference_fingerprint() {
     cp -a "${source}/config" "${ref}/config" && cp -a "${source}/managed" "${ref}/managed" && cp -a "${source}/certs" "${ref}/certs" || return 1
     while IFS= read -r pointer; do env_args+=(-e "${pointer}"); done < <(grep -oE '[A-Z_]+__FILE: /tmp/[^ ]+' "${COMPOSE_FILE}" | sed 's/: /=/')
     docker run -d --name "${name}" --label "org.dms-image.run=${RUN_ID}" "${CAP_DOCKER_ARGS[@]}" "${env_args[@]}" \
-        --hostname "$(docker inspect -f '{{.Config.Hostname}}' "${S_CONTAINER}")" -p 127.0.0.1::25 -p 127.0.0.1::587 -p 127.0.0.1::993 \
+        --hostname "${hostname}" -p 127.0.0.1::25 -p 127.0.0.1::587 -p 127.0.0.1::993 \
         -v "${ref}/config:/tmp/docker-mailserver" -v "${ref}/managed:/tmp/docker-mailserver/managed:ro" \
         -v "${ref}/certs:/etc/dms-certs:ro" -v "${ref}/state:/var/mail-state" -v "${ref}/mail:/var/mail" -v "${ref}/logs:/var/log/mail" \
         "${DMS_IMAGE_REF}" >/dev/null || return 1
@@ -534,8 +587,12 @@ function reference_fingerprint() {
     port_sub=$(docker port "${name}" 587/tcp | head -n1 | cut -d: -f2)
     port_imap=$(docker port "${name}" 993/tcp | head -n1 | cut -d: -f2)
     if poll_n "${LONG_ATTEMPTS}" dms_settled "${name}" && poll_n "${LONG_ATTEMPTS}" services_up "${port_smtp}" "${port_sub}" "${port_imap}"; then
-        take_fingerprint "${name}" "ref-${label}"
+        take_fingerprint "${name}" "ref-${label}" || { docker rm -f "${name}" >/dev/null 2>&1; return 1; }
         docker rm -f "${name}" >/dev/null 2>&1
+        note_reference_source "${label}" fresh "${key}"
+        if [[ -n "${entry}" ]]; then
+            cp -- "${WORK_DIR}/fp-ref-${label}.json" "${entry}.tmp.$$" && mv -f -- "${entry}.tmp.$$" "${entry}"
+        fi
         return 0
     fi
     docker logs "${name}" 2>&1 | tail -n 20 >&2
@@ -886,7 +943,7 @@ function fingerprint_step() {
     label="clamav-step${step}"
     take_fingerprint "${S_CONTAINER}" "${label}" || { step_check "CLAMAV.fingerprint-step${step}" failed "no fingerprint"; return; }
     if fingerprint_diff "${reference}" "${label}" "${after_on}"; then
-        step_check "CLAMAV.fingerprint-step${step}" passed "equals the fresh reference container with the same ClamAV value (${reference}); tolerated deviation: ${FP_DIFF:-none}"
+        step_check "CLAMAV.fingerprint-step${step}" passed "equals the reference container with the same ClamAV value (${reference}, fingerprint source: $(jq -r --arg l "${reference#ref-}" '.[$l].origin // "unknown"' "${WORK_DIR}/reference-sources.json" 2>/dev/null)); tolerated deviation: ${FP_DIFF:-none}"
     else
         step_check "CLAMAV.fingerprint-step${step}" failed "deviation per source against ${reference}: $(jq -c . <<<"${FP_DIFF}")"
     fi
@@ -894,7 +951,7 @@ function fingerprint_step() {
 function ensure_reference() {
     local label="$1"
     [[ -s "${WORK_DIR}/fp-ref-${label}.json" ]] && return 0
-    reference_fingerprint "${label}" "${S_DATA}"
+    reference_fingerprint "${label}" "${S_DATA}" cache
 }
 # One ON or OFF switch through the GUI with monitor, seeded queue and every check of Requirements 5 and 6.
 function clamav_step() {
@@ -1131,6 +1188,7 @@ function main() {
         --cap-add) shift; CAP_ADD_SET="${1:-}"; [[ -n "${CAP_ADD_SET}" ]] || die "--cap-add needs a list" ;;
         --no-new-privileges) NO_NEW_PRIVILEGES=true ;;
         --keep-image) KEEP_IMAGE=true ;;
+        --no-reference-cache) REFERENCE_CACHE=false ;;
         -h | --help) usage ;;
         *) echo "Error: unknown option '$1'" >&2; usage ;;
         esac
@@ -1150,6 +1208,7 @@ function main() {
     build_image
     echo '{}' >"${WORK_DIR}/fingerprints.json"
     echo '{}' >"${WORK_DIR}/failure.json"
+    echo '{}' >"${WORK_DIR}/reference-sources.json"
     echo '[]' >"${WORK_DIR}/mail-integrity.json"
     echo '[]' >"${WORK_DIR}/effects.json"
     echo '{}' >"${WORK_DIR}/security.json"
