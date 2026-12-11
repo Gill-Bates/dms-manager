@@ -75,7 +75,7 @@ DMS_PROGRAMS = (
 )
 _BUSY_STATES = frozenset({"RUNNING", "STARTING", "BACKOFF", "STOPPING"})
 _STATUS_LINE = re.compile(r"^(\S+)\s+([A-Z]+)\b")
-READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd", "postfix")
+READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd", "postfix", "srs")
 # Per operation: what this code itself starts and opens (enforced); effects of DMS functions are measured elsewhere.
 OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     "start-dms": {
@@ -89,6 +89,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "rspamadm configdump greylist",
             "rspamadm configdump settings",
             "postconf -h <the parameters of POSTFIX_PARAMETERS>",
+            "postconf -h <the parameters of SRS_PARAMETERS>",
         ],
         "opens_paths": [
             "<run>/dms-failure.json (read)",
@@ -97,6 +98,8 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "tcp 127.0.0.1:10023 (connect, close)",
             "the Dovecot Sieve files of RSPAMD_OBSERVED (read)",
             "the Dovecot quota file POSTFIX_QUOTA_CONF (read)",
+            "the postsrsd defaults file SRS_DEFAULTS_FILE (read)",
+            "tcp 127.0.0.1:10001 and 127.0.0.1:10002 (connect, close)",
         ],
     },
     "apply-start-settings": {
@@ -108,6 +111,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "/opt/dms-image/wrappers/postgrey-off",
             "/opt/dms-image/wrappers/rspamd-apply",
             "/opt/dms-image/wrappers/postfix-apply",
+            "/opt/dms-image/wrappers/srs-apply",
         ],
         "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)", "the monitored paths (read)"],
     },
@@ -132,6 +136,7 @@ HANDLERS: dict[str, tuple[str, str, str]] = {
 # Convergent wrapper to the variables it reads (with the DMS default of an absent file) and the program it restarts.
 RSPAMD_WRAPPER = "rspamd-apply"
 POSTFIX_WRAPPER = "postfix-apply"
+SRS_WRAPPER = "srs-apply"
 CONVERGENT: dict[str, tuple[dict[str, str], str]] = {
     RSPAMD_WRAPPER: (
         {"RSPAMD_GREYLISTING": "0", "RSPAMD_LEARN": "0", "MOVE_SPAM_TO_JUNK": "1", "RSPAMD_CHECK_AUTHENTICATED": "0"},
@@ -149,6 +154,7 @@ CONVERGENT: dict[str, tuple[dict[str, str], str]] = {
         },
         "postfix",
     ),
+    SRS_WRAPPER: ({"ENABLE_SRS": "0", "SRS_EXCLUDE_DOMAINS": "", "SRS_SENDER_CLASSES": "envelope_sender"}, "postsrsd"),
 }
 WRAPPER_NAMES = frozenset(
     (*(name for on, off, _ in HANDLERS.values() for name in (on, off)), *CONVERGENT),
@@ -196,6 +202,22 @@ TLS_CIPHER_LISTS = {
     ),
 }
 POSTFIX_CONFIGDUMP_TIMEOUT = 30
+SRS_VARIABLE = "ENABLE_SRS"
+SRS_DEFAULTS_FILE = "/etc/default/postsrsd"
+SRS_KEYFILE_LINK = "/etc/postsrsd.secret"
+SRS_KEYFILE_STATE = "/var/mail-state/etc-postsrsd.secret"
+SRS_STATE_LINKS = ("/var/lib/postsrsd", "/var/mail-state/lib-postsrsd")
+SRS_PORTS = (10001, 10002)
+SRS_SENDER_MAP = "tcp:localhost:10001"
+SRS_RECIPIENT_MAP = "tcp:localhost:10002"
+# The four canonical parameters `_setup_SRS` writes; the answer of `postconf -h` has one line per name, in this order.
+SRS_PARAMETERS = (
+    "sender_canonical_maps",
+    "sender_canonical_classes",
+    "recipient_canonical_maps",
+    "recipient_canonical_classes",
+)
+_SRS_EXCLUDE_LINE = re.compile(r"^SRS_EXCLUDE_DOMAINS=(\S*)\s*$", re.MULTILINE)
 POSTGREY_FRAGMENT = "check_policy_service inet:127.0.0.1:10023"
 POSTGREY_PORT = 10023
 WRAPPER_TIMEOUT = 300
@@ -223,6 +245,8 @@ MONITORED_FILES = (
     "/etc/dms-settings",
     "/root/.bashrc",
     "/etc/default/postgrey",
+    SRS_DEFAULTS_FILE,
+    SRS_KEYFILE_STATE,
     "/etc/passwd",
     "/etc/shadow",
     "/etc/group",
@@ -235,6 +259,8 @@ MONITORED_LINKS = (
     "/var/mail-state/lib-clamav",
     "/var/lib/postgrey",
     "/var/mail-state/lib-postgrey",
+    SRS_KEYFILE_LINK,
+    *SRS_STATE_LINKS,
 )
 CLAMAV_COMMON_CHANGES = (
     "/etc/dms-settings",
@@ -268,6 +294,16 @@ EXPECTED_CHANGES = {
         "/etc/postfix/relayhost_map",
         "/etc/dovecot/conf.d/10-ssl.conf",
         POSTFIX_QUOTA_CONF,
+    ),
+    # The secret is created once and reused, so an OFF run changes none of the state paths.
+    SRS_WRAPPER: (
+        "/etc/dms-settings",
+        "/root/.bashrc",
+        "/etc/postfix/main.cf",
+        SRS_DEFAULTS_FILE,
+        SRS_KEYFILE_LINK,
+        SRS_KEYFILE_STATE,
+        *SRS_STATE_LINKS,
     ),
     RSPAMD_WRAPPER: (
         "/etc/dms-settings",
@@ -423,6 +459,8 @@ class SubprocessWrappers:
                     done = subprocess.run(["/opt/dms-image/wrappers/rspamd-apply"], check=False, **options)
                 case "postfix-apply":
                     done = subprocess.run(["/opt/dms-image/wrappers/postfix-apply"], check=False, **options)
+                case "srs-apply":
+                    done = subprocess.run(["/opt/dms-image/wrappers/srs-apply"], check=False, **options)
                 case "postgrey-on":
                     done = subprocess.run(["/opt/dms-image/wrappers/postgrey-on"], check=False, **options)
                 case _:
@@ -511,6 +549,7 @@ class Executor:
     read_restrictions: Callable[[], str | None] = field(default_factory=lambda: _postfix_restrictions)
     read_configdump: Callable[[str], str | None] = field(default_factory=lambda: _rspamd_configdump)
     read_postconf: Callable[[], dict[str, str] | None] = field(default_factory=lambda: postconf_values)
+    read_srs: Callable[[], dict[str, str] | None] = field(default_factory=lambda: srs_values)
     port_open: Callable[[int], bool] = field(default_factory=lambda: _port_open)
     # Test seam: called after the staged text was read and before it is written, to model a swap in that window.
     after_read: Callable[[], None] | None = None
@@ -583,16 +622,16 @@ class Executor:
         if keys != {"area"} or not isinstance(area, str) or area not in READ_STATE_AREAS:
             message = f"read-state takes exactly one area of {', '.join(READ_STATE_AREAS)}"
             raise RefusedError(message)
-        if area == "clamav":
-            return self._observe_clamav()
-        if area == "message_size":
-            return self._observe_message_size()
-        if area == "services":
-            return self._observe_postgrey()
-        if area == "rspamd":
-            return self._observe_rspamd()
-        if area == "postfix":
-            return self._observe_postfix()
+        observers = {
+            "clamav": self._observe_clamav,
+            "message_size": self._observe_message_size,
+            "services": self._observe_postgrey,
+            "rspamd": self._observe_rspamd,
+            "postfix": self._observe_postfix,
+            "srs": self._observe_srs,
+        }
+        if area in observers:
+            return observers[area]()
         programs = parse_status(self.supervisor.status())
         return {
             "programs": programs,
@@ -719,6 +758,36 @@ class Executor:
             "started_at": started_at,
             "observed_at": _now(),
         }
+
+    def _observe_srs(self) -> dict[str, Any]:
+        """The three SRS keys; the list and the classes are null while SRS is not on, as is every unreadable field."""
+        started_at = _now()
+        programs = parse_status(self.supervisor.status())
+        dms_running = programs.get("mailserver") in _BUSY_STATES
+        values = self.read_srs() if dms_running else None
+        fields: dict[str, Any] = dict.fromkeys(("enabled", "exclude_domains", "sender_classes"))
+        if values is not None:
+            program = programs.get("postsrsd")
+            ports = [self.port_open(port) for port in SRS_PORTS]
+            fields["enabled"] = _agreed(
+                {
+                    "maps": (
+                        values["sender_canonical_maps"] == SRS_SENDER_MAP
+                        and values["recipient_canonical_maps"] == SRS_RECIPIENT_MAP,
+                        not values["sender_canonical_maps"] and not values["recipient_canonical_maps"],
+                    ),
+                    "program": (program == "RUNNING", program == "STOPPED"),
+                    "ports": (all(ports), not any(ports)),
+                }
+            )
+            if fields["enabled"] is True:
+                fields["sender_classes"] = values["sender_canonical_classes"] or None
+                defaults = _read_text(self.monitor.real(SRS_DEFAULTS_FILE))
+                match = None if defaults is None else _SRS_EXCLUDE_LINE.search(defaults)
+                if defaults is not None:
+                    # A commented or absent line is the empty list.
+                    fields["exclude_domains"] = match.group(1).split(",") if match and match.group(1) else []
+        return {**fields, "dms_running": dms_running, "started_at": started_at, "observed_at": _now()}
 
     def _observe_rspamd(self) -> dict[str, Any]:
         """Per key of the Rspamd and Sieve group, each check for both targets; a key is set only when the checks agree.
@@ -1057,9 +1126,10 @@ class Executor:
         before = self._capture()
         dms_running = before["programs"].get("mailserver") in _BUSY_STATES
         rspamd = self._active_value(RSPAMD_VARIABLE) == "1"
+        srs = self._active_value(SRS_VARIABLE) == "1"
         run = self.wrappers.run(wrapper)
         after = self._capture()
-        expected = _expected_effects(wrapper, before, dms_running=dms_running, rspamd=rspamd)
+        expected = _expected_effects(wrapper, before, dms_running=dms_running, rspamd=rspamd, srs=srs)
         measured = _measured_effects(before, after)
         return {
             "wrapper": wrapper,
@@ -1159,10 +1229,37 @@ def postconf_values() -> dict[str, str] | None:
         )
     except OSError, subprocess.TimeoutExpired:
         return None
-    lines = done.stdout.split("\n")[:-1] if done.stdout.endswith("\n") else done.stdout.split("\n")
-    if done.returncode != 0 or len(lines) != len(POSTFIX_PARAMETERS):
+    return _postconf_answer(done, POSTFIX_PARAMETERS)
+
+
+def srs_values() -> dict[str, str] | None:
+    """`postconf -h` of SRS_PARAMETERS as a mapping; None when it cannot be read or the answer is malformed."""
+    try:
+        done = subprocess.run(
+            [
+                "/usr/sbin/postconf",
+                "-h",
+                "sender_canonical_maps",
+                "sender_canonical_classes",
+                "recipient_canonical_maps",
+                "recipient_canonical_classes",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=POSTFIX_CONFIGDUMP_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError, subprocess.TimeoutExpired:
         return None
-    return dict(zip(POSTFIX_PARAMETERS, lines, strict=True))
+    return _postconf_answer(done, SRS_PARAMETERS)
+
+
+def _postconf_answer(done: subprocess.CompletedProcess[str], names: Sequence[str]) -> dict[str, str] | None:
+    lines = done.stdout.split("\n")[:-1] if done.stdout.endswith("\n") else done.stdout.split("\n")
+    if done.returncode != 0 or len(lines) != len(names):
+        return None
+    return dict(zip(names, lines, strict=True))
 
 
 def _rspamd_configdump(section: str) -> str | None:
@@ -1208,13 +1305,18 @@ def _read_regular_or_none(path: Path) -> bytes | None:
         return None
 
 
-def _expected_effects(wrapper: str, before: Mapping[str, Any], *, dms_running: bool, rspamd: bool) -> dict[str, Any]:
+def _expected_effects(
+    wrapper: str, before: Mapping[str, Any], *, dms_running: bool, rspamd: bool, srs: bool = False
+) -> dict[str, Any]:
     """Effect_Bound, measured side: the paths a wrapper may change and the program and group states after it."""
     switching_on = wrapper.endswith("-on")
     programs = dict(before["programs"])
     if wrapper in CONVERGENT:
         # The program is restarted only when it is configured; after the restart it has to be RUNNING again.
-        if dms_running and (rspamd or wrapper != RSPAMD_WRAPPER):
+        if wrapper == SRS_WRAPPER:
+            if dms_running:
+                programs[WRAPPER_PROGRAM[wrapper]] = "RUNNING" if srs else "STOPPED"
+        elif dms_running and (rspamd or wrapper != RSPAMD_WRAPPER):
             programs[WRAPPER_PROGRAM[wrapper]] = "RUNNING"
     elif dms_running:
         programs[WRAPPER_PROGRAM[wrapper]] = "RUNNING" if switching_on else "STOPPED"

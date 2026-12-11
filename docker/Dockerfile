@@ -108,6 +108,8 @@ COPY --chmod=0755 docker/image/wrappers/dms-common.sh docker/image/wrappers/post
 COPY --chmod=0755 docker/image/wrappers/rspamd-apply /opt/dms-image/wrappers/
 # Postfix and Dovecot wrapper: root-owned, no arguments, convergent; it reads the pristine main.cf copied further down.
 COPY --chmod=0755 docker/image/wrappers/postfix-apply /opt/dms-image/wrappers/
+# SRS wrapper: root-owned, no arguments, convergent; switching on needs the state directory /var/mail-state.
+COPY --chmod=0755 docker/image/wrappers/srs-apply /opt/dms-image/wrappers/
 # Pristine store of the trees DMS _setup() modifies, taken before any change of this image; a DMS update changes the manifest
 # hash and fails the build on purpose (ADR-005 Patch_Inventory). The executor restores it before a retried start.
 RUN /opt/dms-manager/venv/bin/python /opt/dms-image/executor/pristine.py build /opt/dms-image/pristine \

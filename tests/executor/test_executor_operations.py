@@ -77,6 +77,7 @@ class FakeWrappers:
         self.calls: list[str] = []
         self.effects: dict[str, Any] = {}
         self.exit_codes: dict[str, int] = {}
+        self.outputs: dict[str, str] = {}
 
     def run(self, name: str) -> Any:
         self.calls.append(name)
@@ -84,7 +85,7 @@ class FakeWrappers:
         if effect is not None:
             effect()
         code = self.exit_codes.get(name, 0)
-        return executor_module.WrapperRun(code, "" if code == 0 else f"{name} failed")
+        return executor_module.WrapperRun(code, "" if code == 0 else self.outputs.get(name, f"{name} failed"))
 
 
 class Environment:
@@ -97,6 +98,8 @@ class Environment:
         self.port_listening = False
         self.configdump: dict[str, str] = {}
         self.postconf: dict[str, str] | None = None
+        self.srs_postconf: dict[str, str] | None = None
+        self.srs_ports_open = False
         self.live = root / "live"
         (self.live / "etc" / "postfix").mkdir(parents=True)
         (self.live / "etc" / "postfix" / "main.cf").write_text("smtpd_recipient_restrictions = a\n")
@@ -137,7 +140,11 @@ class Environment:
             read_restrictions=lambda: self.restrictions,
             read_configdump=self.configdump.get,
             read_postconf=lambda: self.postconf,
-            port_open=lambda port: port == executor_module.POSTGREY_PORT and self.port_listening,
+            read_srs=lambda: self.srs_postconf,
+            port_open=lambda port: (
+                (port == executor_module.POSTGREY_PORT and self.port_listening)
+                or (port in executor_module.SRS_PORTS and self.srs_ports_open)
+            ),
         )
 
     def stage(self, name: str, text: str) -> Path:
@@ -774,7 +781,7 @@ def test_the_wrapper_runner_starts_only_the_named_wrappers() -> None:
         executor_module.SubprocessWrappers().run("clamav-on; id")
     check_equal(
         sorted(executor_module.WRAPPER_NAMES),
-        ["clamav-off", "clamav-on", "postfix-apply", "postgrey-off", "postgrey-on", "rspamd-apply"],
+        ["clamav-off", "clamav-on", "postfix-apply", "postgrey-off", "postgrey-on", "rspamd-apply", "srs-apply"],
     )
     check_equal(set(executor_module.EXPECTED_CHANGES), executor_module.WRAPPER_NAMES)
 
@@ -1511,3 +1518,134 @@ def test_a_mailbox_limit_must_match_the_dovecot_quota_only_while_quotas_are_enab
     check_equal((state["mailbox_size_limit"], state["quota_applicable"]), (5_000_000_000, True))
     _fs_write(env, QUOTA_CONF, "  quota_storage_size = 1M\n")
     check_equal(_read_postfix(env)["mailbox_size_limit"], None)
+
+
+# --- SRS handler (H4) and the empty relay host -------------------------------------------------------------
+SRS_ON = {
+    "sender_canonical_maps": "tcp:localhost:10001",
+    "sender_canonical_classes": "envelope_sender",
+    "recipient_canonical_maps": "tcp:localhost:10002",
+    "recipient_canonical_classes": "envelope_recipient,header_recipient",
+}
+
+
+def _prepare_srs(env: Environment, program: str) -> None:
+    env.paths.setup_marker.write_text("")
+    env.supervisor.state = RUNNING
+    env.supervisor.extra = RUNNING_PROGRAMS + f"postsrsd                         {program}   pid 11, uptime 0:00:01\n"
+
+
+def test_switching_srs_on_runs_the_convergent_wrapper_and_expects_postsrsd_to_run(env: Environment) -> None:
+    _prepare_srs(env, "RUNNING")
+    env.stage("ENABLE_SRS", "1")
+    answer = env.apply("ENABLE_SRS")
+    check(answer["ok"] is True, str(answer))
+    check_equal(env.wrappers.calls, ["srs-apply"])
+    check_equal(answer["result"]["steps"][0]["expected"]["programs"]["postsrsd"], "RUNNING")
+
+
+def test_switching_srs_off_expects_postsrsd_to_be_stopped_and_a_stopped_postsrsd_passes(env: Environment) -> None:
+    _prepare_srs(env, "STOPPED")
+    env.active("ENABLE_SRS").write_text("1")
+    env.stage("ENABLE_SRS", "0")
+    answer = env.apply("ENABLE_SRS")
+    check(answer["ok"] is True, str(answer))
+    check_equal(env.wrappers.calls, ["srs-apply"])
+    check_equal(answer["result"]["steps"][0]["expected"]["programs"]["postsrsd"], "STOPPED")
+
+
+def test_a_running_postsrsd_after_switching_srs_off_fails_the_apply(env: Environment) -> None:
+    _prepare_srs(env, "RUNNING")
+    env.active("ENABLE_SRS").write_text("1")
+    env.stage("ENABLE_SRS", "0")
+    answer = env.apply("ENABLE_SRS")
+    check(answer["ok"] is False)
+    check_equal(answer["data"]["steps"][0]["deviations"], ["program postsrsd is RUNNING, expected STOPPED"])
+
+
+def test_a_missing_state_directory_refuses_srs_on_with_the_reason_of_the_wrapper(env: Environment) -> None:
+    _prepare_srs(env, "RUNNING")
+    env.wrappers.exit_codes["srs-apply"] = 3
+    env.wrappers.outputs["srs-apply"] = "srs-apply wrapper: SRS needs the state directory /var/mail-state"
+    env.stage("ENABLE_SRS", "1")
+    answer = env.apply("ENABLE_SRS")
+    check(answer["ok"] is False)
+    check("srs-apply failed with exit code 3" in answer["error"], answer["error"])
+    check("SRS needs the state directory /var/mail-state" in answer["error"], answer["error"])
+    check_equal(env.wrappers.calls, ["srs-apply", "srs-apply"])
+    check(not env.active("ENABLE_SRS").exists() or env.active("ENABLE_SRS").read_text() == "0")
+
+
+def test_the_srs_exclusion_list_and_the_classes_run_the_wrapper_and_the_list_can_be_emptied(env: Environment) -> None:
+    _prepare_srs(env, "RUNNING")
+    env.active("ENABLE_SRS").write_text("1")
+    env.stage("SRS_EXCLUDE_DOMAINS", "example.org,example.net")
+    env.stage("SRS_SENDER_CLASSES", "envelope_sender,header_sender")
+    check(env.apply("SRS_EXCLUDE_DOMAINS", "SRS_SENDER_CLASSES")["ok"] is True)
+    env.stage("SRS_EXCLUDE_DOMAINS", "")
+    answer = env.apply("SRS_EXCLUDE_DOMAINS")
+    check(answer["ok"] is True, str(answer))
+    check_equal(env.active("SRS_EXCLUDE_DOMAINS").read_text(), "")
+    check_equal(env.wrappers.calls, ["srs-apply", "srs-apply"])
+
+
+def _read_srs(env: Environment) -> dict[str, Any]:
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "srs"}})
+    check(answer["ok"] is True, str(answer))
+    return answer["result"]
+
+
+def test_the_srs_observation_needs_parameters_program_and_ports_to_agree(env: Environment) -> None:
+    _prepare_srs(env, "RUNNING")
+    _fs_write(env, "etc/default/postsrsd", "SRS_DOMAIN=example.org\nSRS_EXCLUDE_DOMAINS=a.example,b.example\n")
+    env.srs_postconf = dict(SRS_ON)
+    env.srs_ports_open = True
+    state = _read_srs(env)
+    check_equal(
+        (state["enabled"], state["exclude_domains"], state["sender_classes"]),
+        (True, ["a.example", "b.example"], "envelope_sender"),
+    )
+    env.srs_ports_open = False
+    check_equal(_read_srs(env)["enabled"], None)
+    _prepare_srs(env, "STOPPED")
+    env.srs_postconf = dict.fromkeys(SRS_ON, "")
+    off = _read_srs(env)
+    check_equal((off["enabled"], off["exclude_domains"], off["sender_classes"]), (False, None, None))
+
+
+def test_a_commented_exclusion_line_reads_as_the_empty_list(env: Environment) -> None:
+    _prepare_srs(env, "RUNNING")
+    _fs_write(env, "etc/default/postsrsd", "SRS_DOMAIN=example.org\n#SRS_EXCLUDE_DOMAINS=\n")
+    env.srs_postconf = dict(SRS_ON)
+    env.srs_ports_open = True
+    check_equal(_read_srs(env)["exclude_domains"], [])
+
+
+def test_the_srs_read_asks_postconf_for_exactly_the_four_srs_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[list[str]] = []
+
+    def fake_run(command: list[str], **_: Any) -> Any:
+        asked.append(command)
+        return type("Done", (), {"returncode": 0, "stdout": "".join(f"{name}-value\n" for name in command[2:])})()
+
+    monkeypatch.setattr(executor_module.subprocess, "run", fake_run)
+    values = executor_module.srs_values()
+    check_equal(asked[0][2:], list(executor_module.SRS_PARAMETERS))
+    check_equal(list(values or {}), list(executor_module.SRS_PARAMETERS))
+
+
+def test_an_empty_relay_host_is_the_reset_to_no_relay_and_no_other_variable_takes_an_empty_value(
+    env: Environment,
+) -> None:
+    _prepare_postfix(env)
+    env.active("DEFAULT_RELAY_HOST").write_text("relay.example.test")
+    env.stage("DEFAULT_RELAY_HOST", "")
+    answer = env.apply("DEFAULT_RELAY_HOST")
+    check(answer["ok"] is True, str(answer))
+    check_equal(env.active("DEFAULT_RELAY_HOST").read_text(), "")
+    check_equal(env.wrappers.calls, ["postfix-apply"])
+    for name in ("TLS_LEVEL", "SRS_SENDER_CLASSES", "POSTFIX_MESSAGE_SIZE_LIMIT"):
+        env.stage(name, "")
+        refused = env.apply(name)
+        check(refused["ok"] is False, f"{name}: {refused}")
+        check("not a valid start value" in refused["error"], refused["error"])

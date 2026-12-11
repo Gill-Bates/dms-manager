@@ -36,6 +36,7 @@ from app.settings.registry import (
     KEY_MAILBOX_SIZE_LIMIT,
     KEY_MESSAGE_SIZE_LIMIT,
     KEY_RELAY_DEFAULT_HOST,
+    KEY_SRS_EXCLUDE_DOMAINS,
 )
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,8 @@ KEY_SPOOF_PROTECTION = "security.sender_spoof_protection.enabled"
 KEY_TLS_LEVEL = "tls.level"
 KEY_DNSBL = "smtp.dnsbl.enabled"
 KEY_POSTSCREEN_ACTION = "smtp.postscreen.action"
+KEY_SRS_ENABLED = "forwarding.srs.enabled"
+KEY_SRS_SENDER_CLASSES = "forwarding.srs.sender_classes"
 APPLY_TIMEOUT = 330.0
 OBSERVE_TIMEOUT = 20.0
 SOURCE = "executor"
@@ -100,6 +103,17 @@ COVERS = {
     KEY_RELAY_DEFAULT_HOST: (
         "The Postfix parameter `relayhost` as `postconf -h` shows it with a running Postfix; not a delivery through it"
     ),
+    KEY_SRS_ENABLED: (
+        "The four Postfix SRS parameters as `postconf -h` shows them, the postsrsd program and its two lookup ports "
+        "as the executor measured them together; not the rewriting of a message"
+    ),
+    KEY_SRS_EXCLUDE_DOMAINS: (
+        "The `SRS_EXCLUDE_DOMAINS` line of /etc/default/postsrsd while SRS is on; not the rewriting of a message"
+    ),
+    KEY_SRS_SENDER_CLASSES: (
+        "The Postfix parameter `sender_canonical_classes` as `postconf -h` shows it while SRS is on; "
+        "not the rewriting of a message"
+    ),
     KEY_MESSAGE_SIZE_LIMIT: (
         "The largest single message the SMTP service accepts, as announced in its greeting; not a quota"
     ),
@@ -121,13 +135,20 @@ POSTFIX_FIELDS = {
     KEY_MAILBOX_SIZE_LIMIT: "mailbox_size_limit",
     KEY_RELAY_DEFAULT_HOST: "relay_default_host",
 }
-OBSERVED_KEYS = (*SWITCH_KEYS, *RSPAMD_FIELDS, *POSTFIX_FIELDS, KEY_MESSAGE_SIZE_LIMIT)
+# SRS keys: one area, one field per key; null is unknown or not applicable (the list and the classes need SRS on).
+SRS_FIELDS = {
+    KEY_SRS_ENABLED: "enabled",
+    KEY_SRS_EXCLUDE_DOMAINS: "exclude_domains",
+    KEY_SRS_SENDER_CLASSES: "sender_classes",
+}
+OBSERVED_KEYS = (*SWITCH_KEYS, *RSPAMD_FIELDS, *POSTFIX_FIELDS, *SRS_FIELDS, KEY_MESSAGE_SIZE_LIMIT)
 _AREA = {
     KEY_CLAMAV: "clamav",
     KEY_POSTGREY: "services",
     KEY_MESSAGE_SIZE_LIMIT: "message_size",
     **dict.fromkeys(RSPAMD_FIELDS, "rspamd"),
     **dict.fromkeys(POSTFIX_FIELDS, "postfix"),
+    **dict.fromkeys(SRS_FIELDS, "srs"),
 }
 
 
@@ -144,8 +165,11 @@ class ExecutorStartSettingsOperations(StartSettingsOperations):
 
     def _targets(self, params: WriteStartSettingsParams) -> list[_Target]:
         targets = super()._targets(params)
-        for target in targets:
-            if target.text is None:
+        for index, target in enumerate(targets):
+            # An empty file is the DMS default of these variables, so the executor gets the empty text as the reset.
+            if target.text is None and START_VARIABLE_BY_KEY[target.key].empty_resets:
+                targets[index] = replace(target, text="")
+            elif target.text is None:
                 message = (
                     f"{target.key} cannot be reset in the shared container: the executor has no removal; set a value"
                 )
@@ -230,6 +254,8 @@ class ExecutorStartSettingsOperations(StartSettingsOperations):
             value = state.get(RSPAMD_FIELDS[key])
         elif key in POSTFIX_FIELDS:
             value = state.get(POSTFIX_FIELDS[key])
+        elif key in SRS_FIELDS:
+            value = state.get(SRS_FIELDS[key])
         else:
             value = state.get("enabled") if key in SWITCH_KEYS else state.get("value")
         known = value is not None and (key != KEY_MESSAGE_SIZE_LIMIT or state.get("state") == "known")

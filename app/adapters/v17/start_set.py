@@ -167,16 +167,22 @@ class StartVariable:
     dms_default: str
     observation: Literal["none", "ehlo_size"] = "none"
     covers: str = ""
+    # An empty value file is the DMS default (no relay, no exclusion), so it is the way back to it for this variable.
+    empty_resets: bool = False
 
     def check_text(self, text: str) -> None:
         """Layers 3 and 4: shell safety and the character set of this variable."""
+        if text == "" and self.empty_resets:
+            return
         if not _shell_safe(text) or not self.charset.fullmatch(text):
             message = f"start set value of {self.name} holds characters that are not allowed"
             raise StartValueError(message)
 
-    def parse(self, text: str) -> SettingScalar:
+    def parse(self, text: str) -> SettingScalar | None:
         """The registry value of a file text; raises StartValueError for text that is not a valid value."""
         self.check_text(text)
+        if text == "" and self.empty_resets:
+            return self.decode(text)
         return self._validated(self.decode(text))
 
     def render(self, value: object) -> str:
@@ -254,7 +260,13 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
         ),
         StartVariable("forwarding.srs.enabled", "ENABLE_SRS", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
         StartVariable(
-            KEY_SRS_EXCLUDE_DOMAINS, "SRS_EXCLUDE_DOMAINS", _encode_list, _decode_list, _DOMAIN_LIST_CHARSET, ""
+            KEY_SRS_EXCLUDE_DOMAINS,
+            "SRS_EXCLUDE_DOMAINS",
+            _encode_list,
+            _decode_list,
+            _DOMAIN_LIST_CHARSET,
+            "",
+            empty_resets=True,
         ),
         StartVariable(
             "forwarding.srs.sender_classes",
@@ -271,6 +283,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_optional_text,
             _RELAY_HOST_CHARSET,
             "",
+            empty_resets=True,
         ),
         StartVariable(
             KEY_PFLOGSUMM_TRIGGER,

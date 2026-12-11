@@ -101,6 +101,9 @@ RUNTIME_HANDLER_KEYS = frozenset(
         "mail.message_size_limit",
         "mail.mailbox_size_limit",
         "relay.default_host",
+        "forwarding.srs.enabled",
+        "forwarding.srs.exclude_domains",
+        "forwarding.srs.sender_classes",
     }
 )
 # DMS announces a bare SIZE without a number for a limit of 0 (RFC 1870), which the reader maps to Unknown.

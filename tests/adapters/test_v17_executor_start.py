@@ -350,3 +350,42 @@ def test_the_postfix_group_readings_come_from_one_observation_and_an_empty_relay
     check_equal((readings[keys[0]].state, readings[keys[0]].value), ("unknown", None))
     check_equal((readings[keys[1]].state, readings[keys[1]].value), ("known", "enforce"))
     check_equal(readings[keys[2]].state, "unknown")
+
+
+def test_an_empty_relay_host_and_an_empty_exclusion_list_are_written_as_empty_files(rig: Rig) -> None:
+    for name, text in (("DEFAULT_RELAY_HOST", "relay.example.test"), ("SRS_EXCLUDE_DOMAINS", "example.org")):
+        (rig.world.paths.active / name).write_text(text)
+        (rig.world.paths.active / name).chmod(0o644)
+
+    result = rig.write(
+        {"relay.default_host": ResetMarker(reset=True), "forwarding.srs.exclude_domains": []},
+        {"relay.default_host": "relay.example.test", "forwarding.srs.exclude_domains": "example.org"},
+    )
+
+    check_equal(result.state, StartWriteState.APPLIED)
+    check_equal((rig.active("DEFAULT_RELAY_HOST"), rig.active("SRS_EXCLUDE_DOMAINS")), ("", ""))
+
+
+def test_the_srs_readings_come_from_one_observation(rig: Rig) -> None:
+    rig.world.supervisor.state = RUNNING
+    original = rig.world.supervisor.status
+    rig.world.supervisor.status = lambda program=None: (
+        original(program) + ("postsrsd   RUNNING   pid 6, uptime 0:00:01\n" if program is None else "")
+    )
+    (rig.fs / "etc" / "default").mkdir()
+    (rig.fs / "etc" / "default" / "postsrsd").write_text("SRS_DOMAIN=example.org\nSRS_EXCLUDE_DOMAINS=a.example\n")
+    rig.world.executor.read_srs = lambda: {
+        "sender_canonical_maps": "tcp:localhost:10001",
+        "sender_canonical_classes": "header_sender",
+        "recipient_canonical_maps": "tcp:localhost:10002",
+        "recipient_canonical_classes": "envelope_recipient,header_recipient",
+    }
+    rig.world.executor.port_open = lambda port: port in (10001, 10002)
+    keys = ["forwarding.srs.enabled", "forwarding.srs.exclude_domains", "forwarding.srs.sender_classes"]
+
+    readings = {reading.key: reading for reading in rig.operations.running(keys)}
+
+    check_equal(
+        [(readings[key].state, readings[key].value) for key in keys],
+        [("known", True), ("known", ["a.example"]), ("known", "header_sender")],
+    )
