@@ -130,7 +130,8 @@ RUN groupadd --system --gid 10001 dmsmanager \
     && mkdir -p /usr/local/lib/dms-image/pristine && cp -a /etc/logrotate.d/clamav-* /usr/local/lib/dms-image/pristine/ \
     && mkdir -p /usr/local/lib/dms-image/pristine/postfix && cp -a /etc/postfix/main.cf /etc/postfix/master.cf /usr/local/lib/dms-image/pristine/postfix/ \
     && mkdir -p /usr/local/lib/dms-image/pristine/reports \
-    && cp -a /etc/logwatch/conf/logwatch.conf /etc/logwatch/conf/logfiles/clam-update.conf /usr/local/lib/dms-image/pristine/reports/ \
+    # The DMS image ships neither file; its setup only appends to them, so the clean state is an empty file.
+    && : >/usr/local/lib/dms-image/pristine/reports/logwatch.conf && : >/usr/local/lib/dms-image/pristine/reports/clam-update.conf \
     && install -d -o 10001 -g 10001 -m 0700 /var/lib/dms-manager /var/backups/dms-manager \
     && sed -i '/^\[program:mailserver\]/,/^\[program:cron\]/ s/^autostart=true$/autostart=false/' \
         /etc/supervisor/conf.d/dms-services.conf \
