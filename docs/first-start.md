@@ -102,7 +102,9 @@ On a host with `fs.protected_regular=2`, `root` cannot append to a manager-owned
 
 The manager has no write access to the DMS config directory in this model: the executor, which runs as root, installs
 managed files for DMS. Compose mounts no Docker socket and drops all capabilities except `CHOWN`, `DAC_OVERRIDE`, `SETUID`, `SETGID`,
-`SETPCAP` and `KILL`, the set the integration gate measured as the minimum.
+`SETPCAP`, `KILL` and `FOWNER`, the set the integration gate measured as the minimum. Without `FOWNER` DMS cannot give
+the Postfix `maildrop` directory its mode, and mail that a non-root process hands to `sendmail` (Sieve redirects and
+vacation replies) is not accepted.
 
 ## TLS
 

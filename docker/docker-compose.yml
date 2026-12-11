@@ -8,8 +8,8 @@ services:
     container_name: dms-manager
     restart: unless-stopped
     stop_grace_period: 1m
-    # Gate-measured minimum: each of the six is required. Ports below 1024 need no NET_BIND_SERVICE,
-    # because Docker sets net.ipv4.ip_unprivileged_port_start=0 in containers.
+    # Gate-measured minimum; FOWNER lets DMS set maildrop to 0730 for non-root sendmail. Ports below 1024 need
+    # no NET_BIND_SERVICE, because Docker sets net.ipv4.ip_unprivileged_port_start=0 in containers.
     cap_drop:
       - ALL
     cap_add:
@@ -19,6 +19,7 @@ services:
       - SETGID
       - SETPCAP
       - KILL
+      - FOWNER
     environment:
       DMS_MANAGER_DMS_HOST: 127.0.0.1
       DMS_MANAGER_DMS_CONFIG_DIR: /tmp/docker-mailserver
