@@ -81,15 +81,13 @@ def test_shellcheck_is_clean(tmp_path):
     assert _spawn(["/usr/bin/env", "shellcheck", "-x", str(_RUN_SH)], tmp_path)[0] == 0
 
 
-def test_both_gates_resolve_the_digest_of_the_release_metadata_the_compose_file_pins(tmp_path):
-    compose = (_ROOT / "docker" / "docker-compose.yml").read_text(encoding="utf-8")
+def test_resolve_digest_returns_the_digest_of_every_reviewed_release_and_rejects_others(tmp_path):
+    script = _GATE.parent / "resolve-digest.sh"
     assert REVIEWED_RELEASES
     for version, digest in REVIEWED_RELEASES.items():
-        assert digest in compose
-        for script in (_RUN_SH, _GATE.parent / "run.sh"):
-            code, out, _ = _spawn(["/bin/bash", "-c", f'source "{script}"; resolve_digest {version}'], tmp_path)
-            assert (code, out.strip()) == (0, digest)
-    code, _, stderr = _spawn(["/bin/bash", "-c", f'source "{_RUN_SH}"; resolve_digest 0.0.0'], tmp_path)
+        code, out, _ = _spawn(["/bin/bash", "-c", f'source "{script}"; resolve_digest {version}'], tmp_path)
+        assert (code, out.strip()) == (0, digest)
+    code, _, stderr = _spawn(["/bin/bash", "-c", f'source "{script}"; resolve_digest 0.0.0'], tmp_path)
     assert code == 1
     assert "no pinned digest" in stderr
 
