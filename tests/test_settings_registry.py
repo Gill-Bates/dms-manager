@@ -316,12 +316,7 @@ def test_size_limits_accept_the_range_bounds_and_nothing_beyond(key: str) -> Non
         REGISTRY.validate(key, LONG_MAX + 1)
 
 
-def test_mail_server_restart_is_assigned_to_no_setting() -> None:
-    assert ApplyClass.MAIL_SERVER_RESTART.value == "mail_server_restart"
-    assert [d.key for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RESTART] == []
-
-
-def test_start_settings_need_a_recreate_and_have_no_readable_actual_value() -> None:
+def test_start_settings_use_the_start_class_and_have_no_readable_actual_value() -> None:
     keys = ("spam.greylisting.enabled", "spam.learning.auto.enabled", KEY_MESSAGE_SIZE_LIMIT, KEY_MAILBOX_SIZE_LIMIT)
     for key in keys:
         definition, _ = REGISTRY.lookup(key)
@@ -338,7 +333,6 @@ def test_no_managed_key_names_an_excluded_dms_parameter() -> None:
 
 def test_stored_schema_carries_apply_class_group_bounds_and_constraint_of_the_size_limits() -> None:
     stored = {s["key"]: s for s in json.loads(STORED_SCHEMA.read_text(encoding="utf-8"))["settings"]}
-    assert not [k for k, s in stored.items() if s["apply_class"] == "mail_server_restart"]
     for key in (KEY_MESSAGE_SIZE_LIMIT, KEY_MAILBOX_SIZE_LIMIT):
         assert (stored[key]["apply_class"], stored[key]["minimum"], stored[key]["maximum"]) == (
             "mail_server_restart",

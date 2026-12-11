@@ -31,7 +31,6 @@ from app.apply.model import (
     CODE_EMPTY,
     CODE_INVALID_VALUE,
     CODE_MISSING_CREDENTIAL,
-    CODE_MIXED,
     CODE_NO_SAFE_ORDER,
     CODE_NOT_INITIALIZED,
     CODE_NOT_TRANSLATABLE,
@@ -45,7 +44,7 @@ from app.apply.preflight import PreflightContext, coupled_start_batches_proven, 
 from app.auth.roles import Role
 from app.schemas.capabilities import Capability
 from app.services.ports import Actor, PermissionDeniedError
-from app.settings.registry import ApplyClass, SettingDefinition, SettingsRegistry, SettingType, default_registry
+from app.settings.registry import ApplyClass, default_registry
 from tests.apply.support import FaultyAdapter, World, WorldOptions, build_world
 from tests.services.doubles import ADMIN
 from tests.strategies import keys_for, values_for
@@ -59,7 +58,7 @@ RUNTIME_DEFINITIONS = [
     for d in REGISTRY.definitions
     if d.apply_class is ApplyClass.RUNTIME_CHANGE and not d.sensitive and not d.key.startswith("domain.")
 ]
-RECREATE_DEFINITIONS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RESTART]
+START_DEFINITIONS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RESTART]
 
 
 def item(key: str, value: object) -> dict[str, Any]:
@@ -90,50 +89,25 @@ def changes(draw: st.DrawFn, definitions: list[Any], *, minimum: int) -> list[di
 
 
 @EXAMPLES
-@given(recreate=changes(RECREATE_DEFINITIONS, minimum=1), runtime=changes(RUNTIME_DEFINITIONS, minimum=1))
-def test_property_4_a_change_set_mixing_mail_server_recreate_with_another_class_is_rejected(
-    recreate: list[dict[str, Any]], runtime: list[dict[str, Any]]
+@given(start=changes(START_DEFINITIONS, minimum=1), runtime=changes(RUNTIME_DEFINITIONS, minimum=1))
+def test_property_4_a_start_setting_with_another_class_is_not_rejected_for_mixing(
+    start: list[dict[str, Any]], runtime: list[dict[str, Any]]
 ) -> None:
-    adapter = SimulatedDmsAdapter()
-    before = adapter.state.snapshot()
-    result = run_preflight([*recreate, *runtime], context(adapter))
+    result = run_preflight([*start, *runtime], context())
 
-    assert not result.ok
-    assert CODE_MIXED in result.codes()
-    finding = next(f for f in result.findings if f.code == CODE_MIXED)
-    assert set(finding.detail["classes"]) == {ApplyClass.MAIL_SERVER_RESTART.value, ApplyClass.RUNTIME_CHANGE.value}
-    assert result.split_offer is not None
-    assert {i["logical_key"] for i in recreate} <= set(result.split_offer.mail_server_recreate_keys)
-    assert {i["logical_key"] for i in runtime} <= set(result.split_offer.other_keys)
-    assert adapter.state.snapshot() == before
+    assert not {"mixed_apply_classes"} & result.codes()
 
 
-@EXAMPLES
-@given(single=st.one_of(changes(RECREATE_DEFINITIONS, minimum=1), changes(RUNTIME_DEFINITIONS, minimum=1)))
-def test_property_4_a_change_set_with_one_class_is_not_rejected_as_mixed(single: list[dict[str, Any]]) -> None:
-    result = run_preflight(single, context())
-
-    assert CODE_MIXED not in result.codes()
-    assert result.split_offer is None
-
-
-def test_the_rejection_of_a_mixed_change_set_leaves_the_simulated_dms_unchanged() -> None:
+def test_a_mixed_change_set_with_a_start_setting_is_planned_in_one_package() -> None:
     world = build_world()
     world.initialize()
     change_set = world.stage({MESSAGE_LIMIT: 5242880, "mailbox.anna@example.org.quota": 100})
-    before = world.adapter.state.snapshot()
-    executed_before = list(world.adapter.executed)
 
     package = world.engine.prepare(ADMIN, change_set)
 
-    assert not package.ready
-    assert package.plan is None
-    assert package.preflight is not None
-    assert CODE_MIXED in package.preflight.codes()
-    assert "Mail_Server_Recreate" in package.preflight.findings[0].message
-    assert world.adapter.state.snapshot() == before
-    assert not {"set-quota-target", "write-start-settings"} & set(world.adapter.executed[len(executed_before) :])
-    assert world.status(change_set) == "staged"
+    assert package.ready
+    assert package.plan is not None
+    assert {"set-quota-target", "write-start-settings"} <= {step.operation for step in package.plan.steps}
 
 
 def test_an_empty_change_set_and_an_uninitialized_state_are_rejected() -> None:
@@ -252,22 +226,8 @@ def test_a_dependency_is_not_satisfied_by_a_registry_default() -> None:
     assert CODE_DEPENDENCY in result.codes()
 
 
-def test_a_start_setting_passes_the_preflight_and_the_restart_class_stays_rejected() -> None:
+def test_a_start_setting_passes_the_preflight() -> None:
     assert run_preflight([item(MESSAGE_LIMIT, 5242880)], context()).ok
-    restart = SettingDefinition(
-        key="mail.restart_probe",
-        type=SettingType.INTEGER,
-        description="probe",
-        apply_class=ApplyClass.MAIL_SERVER_RESTART,
-        readable_actual=False,
-    )
-    registry = SettingsRegistry((*REGISTRY.definitions, restart))
-
-    result = run_preflight(
-        [item("mail.restart_probe", 1)], context(SimulatedDmsAdapter(registry=registry), registry=registry)
-    )
-
-    assert CODE_UNSUPPORTED in result.codes()
 
 
 def test_a_start_size_pair_that_breaks_the_invariant_is_rejected_without_a_write_order_finding() -> None:
@@ -394,18 +354,6 @@ def test_a_stored_start_file_that_holds_no_value_blocks_the_change() -> None:
     result = run_preflight([item(MAILBOX_LIMIT, 0)], context(adapter))
 
     assert CODE_BASELINE_UNKNOWN in result.codes()
-
-
-def test_a_start_setting_mixed_with_another_class_is_rejected_and_split() -> None:
-    items = [item(MESSAGE_LIMIT, 5242880), item("mailbox.anna@example.org.quota", 5)]
-
-    result = run_preflight(items, context())
-
-    assert CODE_MIXED in result.codes()
-    assert result.split_offer is not None
-    assert result.split_offer.mail_server_recreate_keys == [MESSAGE_LIMIT]
-    assert result.split_offer.other_keys == ["mailbox.anna@example.org.quota"]
-    assert "Mail_Server_Recreate" in result.split_offer.message
 
 
 def test_prepare_plans_a_start_setting_through_the_adapter_planner(world: World) -> None:

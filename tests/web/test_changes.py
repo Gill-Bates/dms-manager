@@ -312,7 +312,7 @@ def test_each_administrator_has_a_cart_and_the_other_ones_are_read_only(world: A
     assert 'hx-post="/ui/changes/2/discard-items"' not in own
     assert 'data-dialog-open="discard-change-set-2-dialog"' not in own
     before = world.services.staging.get_change_set(_root(world), 2)
-    for path in ("/ui/changes/2/discard-items", "/ui/changes/2/discard", "/ui/changes/2/rebase", "/ui/changes/2/split"):
+    for path in ("/ui/changes/2/discard-items", "/ui/changes/2/discard", "/ui/changes/2/rebase"):
         refused = root.post(path, operation="mailbox:anna@example.org")
         assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
         assert "another administrator" in refused.text
@@ -535,89 +535,6 @@ def test_a_changed_cart_voids_the_shown_confirmation(world: ApiWorld) -> None:
     fresh = browser.review()
     assert browser.post("/ui/changes/1/confirm", **fresh).status_code == HTTPStatus.OK
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == 5 * MIB
-
-
-def test_mixed_apply_classes_are_explained_and_offered_as_two_visible_steps(world: ApiWorld) -> None:
-    browser = Browser(world)
-    browser.take_over()
-    browser.stage_quota()
-    world.services.staging.stage_change(_root(world), 1, MESSAGE_LIMIT_KEY, 5242880)
-    answer = browser.post("/ui/changes/1/prepare")
-    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "Apply in two steps" in answer.text
-    assert "Step 1 applies the other changes" in answer.text
-    moved = browser.post("/ui/changes/1/split")
-    assert moved.status_code == HTTPStatus.OK
-    assert "Step 1 of 2" in moved.text and "Step 2 of 2" in moved.text
-    assert "two steps" in _toast(moved)["text"]
-    assert [item.logical_key for item in world.services.staging.get_change_set(_root(world), 2).items] == [
-        MESSAGE_LIMIT_KEY
-    ]
-    assert [item.logical_key for item in world.services.staging.get_change_set(_root(world), 1).items] == [QUOTA_KEY]
-    assert browser.post("/ui/changes/1/prepare").status_code == HTTPStatus.OK
-
-
-def test_split_rolls_back_when_removing_an_original_change_fails(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    browser = Browser(world)
-    browser.take_over()
-    browser.stage_quota()
-    actor = _root(world)
-    staging = world.services.staging
-    for key in (MESSAGE_LIMIT_KEY, "mail.mailbox_size_limit"):
-        staging.stage_change(actor, 1, key, 5242880)
-    original = staging.get_change_set(actor, 1)
-    discard = staging.discard_change
-    calls = 0
-
-    def fail_second_removal(actor, change_set_id, item_id):
-        nonlocal calls
-        calls += 1
-        if calls == len(original.items) - 1:
-            message = "Injected failure"
-            raise ValueError(message)
-        discard(actor, change_set_id, item_id)
-
-    monkeypatch.setattr(staging, "discard_change", fail_second_removal)
-    assert browser.post("/ui/changes/1/split").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert staging.get_change_set(actor, 1) == original
-    assert not world.rows("SELECT id FROM change_sets WHERE id = 2")
-
-
-@pytest.mark.parametrize(("denied", "result"), [(False, "rejected: item_not_found"), (True, "denied")])
-def test_split_records_refusal_after_rollback(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, denied: bool, result: str
-) -> None:
-    browser = Browser(world)
-    browser.take_over()
-    browser.stage_quota()
-    actor = _root(world)
-    staging = world.services.staging
-    for key in (MESSAGE_LIMIT_KEY, "mail.mailbox_size_limit"):
-        staging.stage_change(actor, 1, key, 5242880)
-    original = staging.get_change_set(actor, 1)
-    before = world.rows("SELECT * FROM audit_log")
-    discard = staging.discard_change
-    calls = 0
-
-    def refuse_second_removal(actor, change_set_id, item_id):
-        nonlocal calls
-        calls += 1
-        if calls == len(original.items) - 1:
-            discard(Actor("viewer") if denied else actor, change_set_id, item_id if denied else -1)
-        else:
-            discard(actor, change_set_id, item_id)
-
-    monkeypatch.setattr(staging, "discard_change", refuse_second_removal)
-    assert browser.post("/ui/changes/1/split").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert staging.get_change_set(actor, 1) == original
-    assert not world.rows("SELECT id FROM change_sets WHERE id = 2")
-    after = world.rows("SELECT * FROM audit_log")
-    assert len(after) == len(before) + 1
-    assert after[-1]["action"] == "changeset.discard_change"
-    assert after[-1]["result"] == result
-    assert after[-1]["change_set_id"] == 1
 
 
 def test_an_overlapping_change_blocks_review_with_a_clear_message(world: ApiWorld) -> None:

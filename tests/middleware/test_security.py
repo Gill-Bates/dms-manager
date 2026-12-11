@@ -880,7 +880,6 @@ UNBUDGETED_MUTATING_ROUTES = {
     ("app.web.views.changes", "POST", "/changes/{change_set_id}/prepare"),
     ("app.web.views.changes", "POST", "/changes/{change_set_id}/discard"),
     ("app.web.views.changes", "POST", "/changes/{change_set_id}/discard-items"),
-    ("app.web.views.changes", "POST", "/changes/{change_set_id}/split"),
     ("app.web.views.changes", "POST", "/changes/starting-point"),
     ("app.web.views.domains", "POST", "/domains/add"),
     ("app.web.views.domains", "POST", "/domains/remove"),
