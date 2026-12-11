@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Purpose: converge SRS (postsrsd and the four Postfix canonical parameters) to the H4 values of the active value files; no arguments, root only.
+# Output: log lines on stderr, `srs.<name>=<value>` observations on stdout; exit 0 only when every observed value matches.
+# Exit codes: 1 step failed, 2 invalid value or usage, 3 precondition missing, 4 observation differs from the wanted value.
+
+DMS_WRAPPER="srs-apply wrapper"
+SRS_DEFAULTS_FILE=/etc/default/postsrsd
+SRS_SECRET=/etc/postsrsd.secret
+SRS_SECRET_STATE="${DMS_STATE_DIR:-/var/mail-state}/etc-postsrsd.secret"
+SRS_PARAMETERS=(sender_canonical_maps sender_canonical_classes recipient_canonical_maps recipient_canonical_classes)
+
+# shellcheck source=./dms-common.sh
+source "${BASH_SOURCE[0]%/*}/dms-common.sh" || exit 1
+dms_source /usr/local/bin/setup.d/postfix.sh
+
+# SRS_EXCLUDE_DOMAINS and SRS_DOMAINNAME land in a sed replacement, so only a strict domain list passes.
+function srs_validate() {
+  [[ ${ENABLE_SRS:-} =~ ^[01]$ ]] || dms_fail "ENABLE_SRS must be 0 or 1" 2
+  [[ ${SRS_SENDER_CLASSES:-} =~ ^(envelope_sender|header_sender|envelope_sender,header_sender)$ ]] \
+    || dms_fail "SRS_SENDER_CLASSES must be envelope_sender, header_sender or envelope_sender,header_sender" 2
+  [[ -z ${SRS_EXCLUDE_DOMAINS:-} || ${SRS_EXCLUDE_DOMAINS} =~ ^[A-Za-z0-9.-]+(,[A-Za-z0-9.-]+)*$ ]] \
+    || dms_fail "SRS_EXCLUDE_DOMAINS must be a comma separated list of domain names" 2
+  [[ ${ENABLE_SRS} == 0 || ${SRS_DOMAINNAME:-} =~ ^[A-Za-z0-9.-]{1,253}$ ]] \
+    || dms_fail "SRS_DOMAINNAME is empty or contains characters outside the domain charset" 2
+}
+
+# Same steps as the file branch of `_setup_save_states` (mail_state.sh) for the secret; a dangling link is filled by `_setup_SRS`.
+function srs_link_secret() {
+  if [[ ! -e ${SRS_SECRET_STATE} && -f ${SRS_SECRET} && ! -L ${SRS_SECRET} ]]; then
+    mv "${SRS_SECRET}" "${SRS_SECRET_STATE}" || return 1
+  fi
+  ln -sfn "${SRS_SECRET_STATE}" "${SRS_SECRET}" || return 1
+  [[ ! -f ${SRS_SECRET_STATE} ]] || chmod 0600 "${SRS_SECRET_STATE}"
+}
+
+# `_setup_SRS` replaces the `localdomain` placeholder once and ignores an empty exclude list, so both lines are written here every time.
+function srs_write_defaults() {
+  [[ -f ${SRS_DEFAULTS_FILE} ]] || dms_fail "${SRS_DEFAULTS_FILE} is missing" 3
+  sed -i -E "s|^#?(SRS_DOMAIN=).*|\1${SRS_DOMAINNAME}|" "${SRS_DEFAULTS_FILE}" || return 1
+  if [[ -n ${SRS_EXCLUDE_DOMAINS} ]]; then
+    sed -i -E "s|^#?(SRS_EXCLUDE_DOMAINS=).*|\1${SRS_EXCLUDE_DOMAINS}|" "${SRS_DEFAULTS_FILE}"
+  else
+    sed -i -E "s|^#?(SRS_EXCLUDE_DOMAINS=).*|#\1|" "${SRS_DEFAULTS_FILE}"
+  fi
+}
+
+function srs_reset_parameters() {
+  local PARAMETER ARGS=()
+  for PARAMETER in "${SRS_PARAMETERS[@]}"; do
+    ARGS+=("${PARAMETER}=")
+  done
+  dms_timeout postconf "${ARGS[@]}" || dms_fail "cannot reset the SRS Postfix parameters"
+}
+
+function srs_apply_on() {
+  [[ -d ${DMS_STATE_DIR} ]] || dms_fail "SRS needs the state directory ${DMS_STATE_DIR}; mount a volume there first" 3
+  dms_require_first_start
+  dms_link_state_dir postsrsd postsrsd || dms_fail "cannot link the postsrsd state directory"
+  srs_link_secret || dms_fail "cannot link the SRS secret into ${DMS_STATE_DIR}"
+  srs_write_defaults || dms_fail "cannot write ${SRS_DEFAULTS_FILE}"
+  _setup_SRS || dms_fail "_setup_SRS failed"
+  chmod 0600 "${SRS_SECRET_STATE}" || dms_fail "the SRS secret was not created"
+  if dms_dms_running; then
+    # The lookup ports must answer before Postfix is told to use them; the restart also re-reads the defaults file.
+    dms_control restart postsrsd RUNNING
+    dms_wait_port 10001 open
+    dms_wait_port 10002 open
+    _reload_postfix || dms_fail "postfix reload failed"
+  fi
+}
+
+function srs_apply_off() {
+  srs_reset_parameters
+  if dms_dms_running; then
+    # Postfix stops using the lookups before their service goes away.
+    _reload_postfix || dms_fail "postfix reload failed"
+    dms_control stop postsrsd STOPPED
+    dms_wait_port 10001 closed
+    dms_wait_port 10002 closed
+  fi
+}
+
+function srs_expect() {
+  local NAME=${1} WANT=${2} GOT
+  GOT=$(dms_timeout postconf -h "${NAME}") || dms_fail "cannot read ${NAME}"
+  echo "srs.${NAME}=${GOT}"
+  [[ ${GOT} == "${WANT}" ]] || dms_fail "${NAME} is '${GOT}', expected '${WANT}'" 4
+}
+
+function srs_observe_on() {
+  srs_expect sender_canonical_maps "tcp:localhost:10001"
+  srs_expect sender_canonical_classes "${SRS_SENDER_CLASSES}"
+  srs_expect recipient_canonical_maps "tcp:localhost:10002"
+  srs_expect recipient_canonical_classes "envelope_recipient,header_recipient"
+  [[ $(dms_program_state postsrsd) == RUNNING ]] || dms_fail "postsrsd is not RUNNING" 4
+  grep -q -E "^SRS_DOMAIN=${SRS_DOMAINNAME}\$" "${SRS_DEFAULTS_FILE}" || dms_fail "SRS_DOMAIN in ${SRS_DEFAULTS_FILE} differs from ${SRS_DOMAINNAME}" 4
+  [[ -L ${SRS_SECRET} && $(stat -c %a "${SRS_SECRET_STATE}") == 600 ]] || dms_fail "the SRS secret is not a 0600 file below ${DMS_STATE_DIR}" 4
+  echo "srs.secret=present"
+}
+
+function srs_observe_off() {
+  local PARAMETER
+  for PARAMETER in "${SRS_PARAMETERS[@]}"; do
+    srs_expect "${PARAMETER}" ""
+  done
+  [[ $(dms_program_state postsrsd) == STOPPED ]] || dms_fail "postsrsd is not STOPPED" 4
+}
+
+function main() {
+  [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
+  dms_load
+  srs_validate
+  if [[ ${ENABLE_SRS} == 1 ]]; then
+    srs_apply_on
+    ! dms_dms_running || srs_observe_on
+  else
+    srs_apply_off
+    ! dms_dms_running || srs_observe_off
+  fi
+}
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi
