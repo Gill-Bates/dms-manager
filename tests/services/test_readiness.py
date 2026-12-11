@@ -227,8 +227,12 @@ def test_the_connection_titles_follow_the_decisions() -> None:
     assert titles[ConnectionState.VERSION_NOT_CONFIRMED] == "Mail server version not confirmed"
 
 
-def test_an_unobserved_connection_fact_does_not_block() -> None:
-    assert connection(ReadinessFacts()).connected
+def test_an_unobserved_connection_fact_is_never_connected() -> None:
+    assert connection(ReadinessFacts()).state is ConnectionState.PENDING
+    for unobserved in ("adapter_selected", "version_confirmed", "dms_reachable"):
+        signal = connection(dataclasses.replace(LIVE, **{unobserved: None}))
+        assert not signal.connected, unobserved
+        assert signal.state is ConnectionState.PENDING
 
 
 def test_the_next_step_links_to_the_setup_only_while_it_is_offered() -> None:

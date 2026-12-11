@@ -274,7 +274,9 @@ def connection(facts: ReadinessFacts) -> DmsConnection:
         failure = facts.dms_failure
         reason = f"{dms_failed.rstrip('.')}: {failure}." if failure else dms_failed
         return _signal(facts, ConnectionState.NOT_CONNECTED, TITLE_NOT_CONNECTED, "unavailable", reason)
-    if facts.dms_partial or facts.dms_pending:
+    # Connected needs a positive observation of each fact; an unobserved one stays pending.
+    observed = facts.adapter_selected is True and facts.version_confirmed is True and facts.dms_reachable is True
+    if facts.dms_partial or facts.dms_pending or not observed:
         reason = PARTIAL_READ_REASON if facts.dms_partial else dms_unknown
         return _signal(facts, ConnectionState.PENDING, TITLE_PENDING, BADGE_KEY_PENDING, reason)
     return DmsConnection(ConnectionState.CONNECTED)

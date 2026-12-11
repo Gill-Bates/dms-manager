@@ -312,7 +312,15 @@ def test_connection_notice_offers_the_setup_button_only_where_the_page_asks_for_
 
 
 def test_connection_notice_renders_nothing_while_connected() -> None:
-    assert render("{{ ui.connection_notice(signal) }}", signal=connection(ReadinessFacts())).strip() == ""
+    assert (
+        render(
+            "{{ ui.connection_notice(signal) }}",
+            signal=connection(
+                ReadinessFacts(adapter_selected=True, dms_pending=False, dms_reachable=True, version_confirmed=True)
+            ),
+        ).strip()
+        == ""
+    )
 
 
 def test_form_dialog_is_a_modal_with_close_controls_and_an_error_slot() -> None:
