@@ -666,14 +666,14 @@ function lifecycle_mailbox() {
     fi
 }
 # The DMS mail user (UID 5000) runs sendmail for Sieve redirects and vacation replies; Postfix hands that over
-# through the setgid postdrop, which no-new-privileges would disable.
+# through the setgid postdrop, which no-new-privileges disables; postdrop then retries forever, hence the timeout.
 function lifecycle_sendmail() {
     local id=sendmail-as-non-root user before after output deadline
     [[ -n "${S_BOX_ADDRESS}" ]] || { record "LIFECYCLE.${id}" failed "no mailbox from mailbox-via-gui"; return; }
     user=$(docker exec "${S_CONTAINER}" getent passwd 5000 | cut -d: -f1)
     before=$(driver count --imap "${S_IMAP}" --address "${S_BOX_ADDRESS}" --mailbox-password "${S_BOX_PW}" | jq -r '.count // -1')
     output=$(printf 'From: %s\nTo: %s\nSubject: sendmail probe\n\nbody\n' "${user:-5000}@localhost" "${S_BOX_ADDRESS}" \
-        | docker exec -i -u 5000:5000 "${S_CONTAINER}" /usr/sbin/sendmail -i "${S_BOX_ADDRESS}" 2>&1)
+        | docker exec -i -u 5000:5000 "${S_CONTAINER}" timeout 60 /usr/sbin/sendmail -i "${S_BOX_ADDRESS}" 2>&1)
     local status=$?
     after="${before}"
     deadline=$((SECONDS + 60))
