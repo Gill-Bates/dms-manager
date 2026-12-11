@@ -782,7 +782,7 @@ def test_the_clamav_observation_confirms_a_state_only_when_every_applicable_chec
     check_equal(_read_clamav(env)["enabled"], True)
 
 
-@pytest.mark.parametrize("damage", ["amavis", "group", "program", "cron"])
+@pytest.mark.parametrize("damage", ["amavis", "group", "program", "cron", "consumer"])
 def test_a_half_switched_state_is_neither_on_nor_off(env: Environment, damage: str) -> None:
     _prepare_running_dms(env)
     _switch_on_effects(env)()
@@ -792,10 +792,15 @@ def test_a_half_switched_state_is_neither_on_nor_off(env: Environment, damage: s
         _fs_write(env, "etc/group", "clamav:x:110:\nrspamd:x:111:\n")
     elif damage == "program":
         env.supervisor.extra = RUNNING_PROGRAMS
+    elif damage == "consumer":
+        env.supervisor.extra = CLAMAV_RUNNING.replace("rspamd                           RUNNING", "rspamd   FATAL  ")
     else:
         (env.fs / "etc/cron.d/clamav-freshclam").unlink()
 
-    check_equal(_read_clamav(env)["enabled"], None)
+    state = _read_clamav(env)
+    check_equal(state["enabled"], None)
+    if damage == "consumer":
+        check_equal((state["program"], state["checks"]["consumers"]["on"]), ("RUNNING", False))
 
 
 def test_the_clamav_observation_is_unknown_while_dms_is_not_running(env: Environment) -> None:
