@@ -240,10 +240,24 @@ class DmsStartWriter:
         config = self._dirs.config
         if config is None or not os.access(config, os.W_OK | os.X_OK):
             return
+        missing = []
         for name in (*MANAGED_FILES, MASTERS_FILE):
             link = config / name
-            if _lstat(link) is None:
-                link.symlink_to(f"{LINK_DIR}/{name}")
+            expected = f"{LINK_DIR}/{name}"
+            info = _lstat(link)
+            if info is None:
+                missing.append((link, expected))
+            elif not stat.S_ISLNK(info.st_mode) or link.readlink().as_posix() != expected:
+                message = (
+                    f"{link} is not the link to {expected} that DMS must read; remove or move that file, then retry"
+                )
+                raise StartWriteError(message)
+        for link, expected in missing:
+            try:
+                link.symlink_to(expected)
+            except OSError as error:
+                message = f"cannot link {link}: {error.strerror}; check that the manager may write there"
+                raise StartWriteError(message) from error
 
 
 def _prepared_password(path: Path) -> str:

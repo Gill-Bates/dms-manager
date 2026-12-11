@@ -261,6 +261,24 @@ def test_an_oversized_account_file_is_refused_and_stays_byte_identical(dirs: Wri
     assert path.read_bytes() == original
 
 
+@pytest.mark.parametrize("kind", ["regular-file", "foreign-link"])
+def test_a_foreign_config_entry_is_refused_before_the_setup_is_marked(
+    kind: str, dirs: WriterDirectories, executor_world: ExecutorWorld, tmp_path: Path
+) -> None:
+    assert dirs.config is not None
+    stale = dirs.config / "postfix-accounts.cf"
+    if kind == "regular-file":
+        stale.write_text("old@acme-corp.de|{SHA512-CRYPT}$6$x$y\n")
+    else:
+        stale.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(StartWriteError, match=r"postfix-accounts\.cf"):
+        DmsStartWriter(dirs).write(make_plan())
+    assert stale.is_symlink() == (kind == "foreign-link")
+    assert not executor_world.link.setup_marker.exists()
+    assert executor_world.supervisor.starts == 0
+    assert not (dirs.config / MASTERS_FILE).is_symlink()
+
+
 def test_a_symlinked_target_is_refused_and_left_alone(dirs: WriterDirectories, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.write_text("keep")
