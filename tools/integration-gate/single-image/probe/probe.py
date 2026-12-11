@@ -88,6 +88,20 @@ SMTP_RCPT_FORWARDED = 251
 MIN_STATUS_FIELDS = 2
 NETWORK_TIMEOUT = 30.0
 _SHA_LINE = re.compile(r"^([0-9a-f]{64})\s+\*?(.+)$")
+_CONTROLLER_SECRET = re.compile(r'(?<![\w])((?:enable_)?password)(\s*=\s*|\s+)"([^"]*)"')
+_HASH_SCHEME = re.compile(r"^\$[^$]+\$")
+
+
+def mask_controller_secrets(text: str) -> str:
+    """The rspamd controller password values without their random salt: a hash keeps its scheme only."""
+
+    def mask(match: re.Match[str]) -> str:
+        value = match.group(3)
+        scheme = _HASH_SCHEME.match(value)
+        masked = f"<hash {scheme.group(0)}>" if scheme else ("<plaintext>" if value else "")
+        return f'{match.group(1)}{match.group(2)}"{masked}"'
+
+    return _CONTROLLER_SECRET.sub(mask, text)
 
 
 # --- Effective_Config_Fingerprint ----------------------------------------------------------------------------
@@ -96,6 +110,8 @@ _SHA_LINE = re.compile(r"^([0-9a-f]{64})\s+\*?(.+)$")
 def normalize(source: str, text: str, returncode: int = 0) -> list[str]:
     """Sorted lines without timestamps and PIDs; the random freshclam minute and hour become placeholders."""
     lines: list[str] = []
+    if source == "rspamd":
+        text = mask_controller_secrets(text)
     for raw in text.splitlines():
         line = _PID.sub("pid <PID>", _TIME.sub("<TIME>", raw)).strip()
         if not line:
@@ -385,6 +401,11 @@ def _command_send(arguments: argparse.Namespace) -> int:
     return 0 if identifiers else 1
 
 
+def _command_mask_secrets(arguments: argparse.Namespace) -> int:
+    sys.stdout.write(mask_controller_secrets(Path(arguments.file).read_text(encoding="utf-8")))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -399,6 +420,7 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("kind", choices=["fingerprint", "baseline"])
     listing.set_defaults(handler=_command_commands)
     add("fingerprint", _command_fingerprint, "outputs")
+    add("mask-secrets", _command_mask_secrets, "file")
     add("diff", _command_diff, "reference", "image")
     add("baseline", _command_baseline, "outputs")
     add("baseline-compare", _command_baseline_compare, "before", "after")

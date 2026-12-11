@@ -528,9 +528,9 @@ function prepare_reference_cache() {
     chmod 0700 -- "${dir}"
 }
 # Key = everything the reference container's fingerprint depends on: both image IDs, label, container arguments, probe code and
-# the scenario files. Password hashes and certificate material are random per run and do not enter the fingerprint sources.
+# the scenario files, with the per-run password hashes masked as the fingerprint masks them.
 function reference_cache_key() {
-    local label="$1" source="$2" hostname="$3"
+    local label="$1" source="$2" hostname="$3" masked
     {
         printf 'dms-image %s\nunified-image %s\nlabel %s\nhostname %s\n' "$(docker image inspect "${DMS_IMAGE_REF}" --format '{{.Id}}')" "${IMAGE_ID}" "${label}" "${hostname}"
         printf 'docker-args %s\n' "${CAP_DOCKER_ARGS[*]}"
@@ -541,6 +541,10 @@ function reference_cache_key() {
             find config managed -type f | LC_ALL=C sort | while IFS= read -r file; do
                 if [[ "${file}" == */postfix-accounts.cf || "${file}" == */dovecot-masters.cf ]]; then
                     printf '%s %s\n' "${file}" "$(cut -d'|' -f1 "${file}" | sha256sum | cut -d' ' -f1)"
+                elif [[ "${file}" == */rspamd-custom-commands.conf ]]; then
+                    # A failed mask gives a key no later run can repeat, so it never hits a stale entry.
+                    masked=$(probe_tool mask-secrets "${PWD}/${file}") || masked="mask-failed $$ $(date +%s%N)"
+                    printf '%s %s\n' "${file}" "$(sha256sum <<<"${masked}" | cut -d' ' -f1)"
                 else
                     printf '%s %s\n' "${file}" "$(sha256sum <"${file}" | cut -d' ' -f1)"
                 fi

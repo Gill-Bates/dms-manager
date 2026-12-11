@@ -289,3 +289,48 @@ def test_command_line_lists_commands_and_exits_nonzero_on_a_lost_message(
     capsys.readouterr()
     accepted.write_text(json.dumps(["4dLsdJ3b9Gz1xyz", "4dLsdK1ZpSz1abc"]))
     check_equal(probe.main(["queue", str(accepted), str(queue), str(log)]), 0)
+
+
+CONTROLLER_DUMP = (
+    'worker "controller" {\n'
+    '    password = "$1$a1b2c3$hashvalueone";\n'
+    '    enable_password = "$1$d4e5f6$hashvaluetwo";\n'
+    "}\n"
+)
+
+
+def test_controller_hashes_that_differ_only_in_salt_and_value_are_equal() -> None:
+    other = CONTROLLER_DUMP.replace("a1b2c3$hashvalueone", "zz99yy$another").replace("d4e5f6$hashvaluetwo", "q$r")
+
+    check_equal(probe.normalize("rspamd", CONTROLLER_DUMP), probe.normalize("rspamd", other))
+    check("hashvalue" not in "".join(probe.normalize("rspamd", CONTROLLER_DUMP)), "a hash reached the fingerprint")
+    check('password = "<hash $1$>";' in probe.normalize("rspamd", CONTROLLER_DUMP), "the scheme is not kept")
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        CONTROLLER_DUMP.replace('    enable_password = "$1$d4e5f6$hashvaluetwo";\n', ""),
+        CONTROLLER_DUMP.replace("$1$a1b2c3$hashvalueone", ""),
+        CONTROLLER_DUMP.replace("$1$a1b2c3$hashvalueone", "secret"),
+        CONTROLLER_DUMP.replace("$1$a1b2c3$hashvalueone", "$2$a1b2c3$hashvalueone"),
+    ],
+    ids=["missing-line", "empty-value", "plaintext", "other-scheme"],
+)
+def test_a_lost_or_changed_controller_password_still_differs(damaged: str) -> None:
+    check(probe.normalize("rspamd", damaged) != probe.normalize("rspamd", CONTROLLER_DUMP), "the change is hidden")
+    check("secret" not in "".join(probe.normalize("rspamd", damaged)), "a plaintext value reached the fingerprint")
+
+
+def test_the_cache_key_masks_the_custom_commands_file_like_the_fingerprint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    commands = tmp_path / "rspamd-custom-commands.conf"
+    masked: list[str] = []
+    for value in ("$1$a1b2$xyz", "$1$q9$other"):
+        commands.write_text(f'set-option-for-controller password "{value}"\n')
+        check_equal(probe.main(["mask-secrets", str(commands)]), 0)
+        masked.append(capsys.readouterr().out)
+
+    check_equal(masked[0], masked[1])
+    check_equal(masked[0], 'set-option-for-controller password "<hash $1$>"\n')
