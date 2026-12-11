@@ -104,6 +104,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
 }
 CLAMAV_VARIABLE = "ENABLE_CLAMAV"
 RSPAMD_VARIABLE = "ENABLE_RSPAMD"
+AMAVIS_VARIABLE = "ENABLE_AMAVIS"
 GROUP_FIELDS = 4
 WRAPPER_NAMES = frozenset({"clamav-on", "clamav-off"})
 COUNTER_WRAPPER = {"clamav-on": "clamav-off", "clamav-off": "clamav-on"}
@@ -476,8 +477,15 @@ class Executor:
         members = files.groups().get(RESIDENT_GROUP, [])
         cron = files.real("/etc/cron.d/clamav-freshclam").is_file()
         logrotate = any(files.real("/etc/logrotate.d").glob("clamav-*"))
+        restarted = [
+            program
+            for program, variable in (("rspamd", RSPAMD_VARIABLE), ("amavis", AMAVIS_VARIABLE))
+            if self._active_value(variable) == "1"
+        ]
+        consumers_running = all(programs.get(program) == "RUNNING" for program in restarted)
         checks: dict[str, tuple[bool | None, bool | None]] = {
             "program": (None, None) if not dms_running else (clamav == "RUNNING", clamav not in _BUSY_STATES),
+            "consumers": (None, None) if not dms_running else (consumers_running, consumers_running),
             "cron": (cron, not cron),
             "logrotate": (logrotate, not logrotate),
             "amavis_bypass": (None, None)
@@ -719,7 +727,7 @@ class Executor:
             return []
         wrapper = "clamav-on" if text == "1" else "clamav-off"
         step = self._measured_step(wrapper)
-        if step["exit_code"] == 0:
+        if step["exit_code"] == 0 and not step["deviations"]:
             return [step]
         directory = os.open(self.paths.active, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -727,10 +735,9 @@ class Executor:
         finally:
             os.close(directory)
         counter = self._measured_step(COUNTER_WRAPPER[wrapper])
-        message = (
-            f"{wrapper} failed with exit code {step['exit_code']}; "
-            f"the previous values are back and {counter['wrapper']} ran"
-        )
+        deviations = "; ".join(step["deviations"])
+        reason = f"exit code {step['exit_code']}" if step["exit_code"] != 0 else f"deviations: {deviations}"
+        message = f"{wrapper} failed with {reason}; the previous values are back and {counter['wrapper']} ran"
         raise RefusedError(message, {"steps": [step, counter]})
 
     def _capture(self) -> dict[str, Any]:

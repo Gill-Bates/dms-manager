@@ -64,9 +64,12 @@ class StubWrappers:
 
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.effect: Any = None
 
     def run(self, name: str) -> Any:
         self.calls.append(name)
+        if self.effect is not None:
+            self.effect()
         return executor_module.WrapperRun(0, "")
 
 
@@ -170,6 +173,22 @@ def test_a_refusal_of_the_executor_fails_the_write_and_puts_the_earlier_key_back
 
     check_equal(caught.value.data.state, StartWriteState.ROLLED_BACK)
     check_equal(rig.active(SIZE_FILE), "20000000")
+    check_equal(rig.active(CLAMAV_FILE), "0")
+
+
+def test_a_wrapper_with_exit_code_zero_and_a_measured_deviation_is_a_failed_write(rig: Rig) -> None:
+    rig.world.paths.setup_marker.write_text("")
+
+    def stray_change() -> None:
+        (rig.fs / "etc" / "postfix").mkdir(exist_ok=True)
+        (rig.fs / "etc" / "postfix" / "main.cf").write_text("mydestination =\n")
+
+    rig.wrappers.effect = stray_change
+
+    with pytest.raises(TechnicalError, match=r"deviations: unexpected change of /etc/postfix/main\.cf"):
+        rig.write({CLAMAV: True}, {CLAMAV: "0"})
+
+    check_equal(rig.wrappers.calls, ["clamav-on", "clamav-off"])
     check_equal(rig.active(CLAMAV_FILE), "0")
 
 

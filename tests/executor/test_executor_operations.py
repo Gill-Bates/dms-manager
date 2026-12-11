@@ -695,7 +695,7 @@ def test_a_first_write_of_the_default_value_is_not_a_change(env: Environment) ->
     check_equal(env.wrappers.calls, [])
 
 
-def test_a_change_outside_the_expected_paths_is_a_deviation_not_a_failure(env: Environment) -> None:
+def test_a_change_outside_the_expected_paths_fails_the_apply(env: Environment) -> None:
     _prepare_running_dms(env)
     switch_on = _switch_on_effects(env)
 
@@ -706,12 +706,17 @@ def test_a_change_outside_the_expected_paths_is_a_deviation_not_a_failure(env: E
     env.wrappers.effects["clamav-on"] = effects
     env.stage("ENABLE_CLAMAV", "1")
 
-    [step] = env.apply("ENABLE_CLAMAV")["result"]["steps"]
+    answer = env.apply("ENABLE_CLAMAV")
 
-    check_equal(step["deviations"], ["unexpected change of /etc/postfix/main.cf"])
+    check(answer["ok"] is False)
+    check_equal(answer["data"]["steps"][0]["deviations"], ["unexpected change of /etc/postfix/main.cf"])
+    check_equal(env.wrappers.calls, ["clamav-on", "clamav-off"])
+    check_equal(env.active("ENABLE_CLAMAV").read_text(), "0")
 
 
-def test_a_program_that_is_not_in_the_expected_state_is_a_deviation(env: Environment) -> None:
+def test_a_program_that_is_not_in_the_expected_state_fails_the_apply_although_the_wrapper_exits_zero(
+    env: Environment,
+) -> None:
     _prepare_running_dms(env)
     switch_on = _switch_on_effects(env)
 
@@ -722,9 +727,13 @@ def test_a_program_that_is_not_in_the_expected_state_is_a_deviation(env: Environ
     env.wrappers.effects["clamav-on"] = effects
     env.stage("ENABLE_CLAMAV", "1")
 
-    [step] = env.apply("ENABLE_CLAMAV")["result"]["steps"]
+    answer = env.apply("ENABLE_CLAMAV")
 
-    check_equal(step["deviations"], ["program rspamd is FATAL, expected RUNNING"])
+    check(answer["ok"] is False)
+    check_equal(answer["data"]["steps"][0]["exit_code"], 0)
+    check_equal(answer["data"]["steps"][0]["deviations"], ["program rspamd is FATAL, expected RUNNING"])
+    check_equal(env.wrappers.calls, ["clamav-on", "clamav-off"])
+    check_equal(env.active("ENABLE_CLAMAV").read_text(), "0")
 
 
 def test_a_failed_wrapper_puts_the_value_back_and_runs_the_counter_wrapper(env: Environment) -> None:
