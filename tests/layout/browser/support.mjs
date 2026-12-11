@@ -67,6 +67,7 @@ export const serverEnv = (server) => ({
 	DMS_MANAGER_RATE_LIMIT_API: "100000/60",
 	DMS_MANAGER_RATE_LIMIT_UI: "100000/60",
 	DMS_MANAGER_RATE_LIMIT_STATIC: "100000/60",
+	DMS_MANAGER_RATE_LIMIT_CSP_REPORT: "100000/60",
 });
 // Results and the stored session are kept per port, so two runs on different ports never delete each other's files.
 // CI keeps the repository layout its jobs upload; a local run writes below the temporary directory, never into the working tree.
