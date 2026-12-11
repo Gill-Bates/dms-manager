@@ -149,6 +149,39 @@ Existing installations before 1.0: no migration and no legacy compatibility for 
 
 Not simplified or not measured: the other Start_Settings (only ClamAV was carried through the new path; `mail.message_size_limit` not executed), the effect on the existing start-settings gate.
 
+### 7.1 Simplification balance at `e99658d` (task 49.11, part 2)
+
+Measured at commit `e99658d` (`git rev-parse --short HEAD`) against the release `v0.4.0` as the two-container baseline, with search patterns and line counts only: no Docker run, no test run. Uncommitted changes did not enter the numbers; every command reads one commit (`git grep <pattern> <sha>`, `git show <sha>:<path>`, `git ls-tree`). "Lines/files" are matching lines in files outside `.agents/`, `.kiro/` and `docs/`; a match is a mention, not proof of a live mechanism.
+
+| Measure | `v0.4.0` | `e99658d` | Command (`<sha>` is the commit of the column) |
+|---|---|---|---|
+| `dms-prepare` mentions | 58 lines / 23 files | 15 lines / 10 files | `git grep -c -E 'dms-prepare' <sha> -- . ':!.agents' ':!.kiro' ':!docs'` |
+| `dms-prepare` in `docker/docker-compose.yml` | 3 lines | 0 | `git show <sha>:docker/docker-compose.yml \| grep -c 'dms-prepare'` |
+| `docker/docker-compose.yml` size | 146 lines, 4 two-space keys | 65 lines, 1 two-space key | `git show <sha>:docker/docker-compose.yml \| wc -l`, `grep -c -E '^  [a-z-]+:$'` |
+| `group_add` / `showq` in the Compose file | 1 / 0 | 0 / 1 | `grep -c` on the same file |
+| `dms-bootstrap` mentions | 6 lines / 4 files | 5 lines / 4 files | same `git grep`, pattern `dms-bootstrap` |
+| `activate-dms` mentions | 4 lines / 4 files | 4 lines / 4 files | same `git grep`, pattern `activate-dms` |
+| `dms.env` mentions | 7 lines / 4 files | 6 lines / 4 files | same `git grep`, pattern `dms\.env` |
+| `docker.sock` mentions | 11 lines / 5 files | 13 lines / 7 files | same `git grep`, pattern `docker\.sock` |
+| `recreate_pending`, `applied_unverified`, `operator_steps` in `app/` | 18 lines | 25 lines | `git grep -h -E 'recreate_pending\|applied_unverified\|operator_steps' <sha> -- app \| wc -l` |
+| Tracked files outside `.agents/`, `.kiro/` | 657 | 728 | `git ls-tree -r --name-only <sha> \| grep -v -E '^(\.agents\|\.kiro)/' \| wc -l` |
+| Files in `docker/image/` (new tree) | 0 | 17 | `git ls-tree -r --name-only <sha> docker/image \| wc -l` |
+| Wrappers in `docker/image/wrappers/` | 0 | 12 files, 823 lines | `git ls-tree -r --name-only <sha> docker/image/wrappers`, `git show <sha>:<file> \| wc -l` summed |
+| `docker/image/executor.py` | 0 | 1544 lines | `git show <sha>:docker/image/executor.py \| wc -l` |
+| `docker/image/pristine.py` | 0 | 306 lines | `git show <sha>:docker/image/pristine.py \| wc -l` |
+| Executor-side files in `app/` | 0 | 4 (`app/executor_link.py`, `app/adapters/v17/executor_start.py`, `app/services/dms_start_writer.py`, `app/services/start_adoption.py`) | `git ls-tree -r --name-only <sha> app \| grep -E 'executor\|dms_start\|start_adoption'` |
+| Patch_Inventory depth-3 rows (section 3) | not applicable | 5 | `git show <sha>:.agents/reference/adr-005-single-image-architecture.md \| sed -n 70,105p \| grep -c -E '\| ?(3\|1 and 3\|2 and 3\|0 to 3\|[0-9] to 3) ?\|'` |
+
+Reading:
+
+- Removed or reduced: the second long-running container and the `dms-prepare` job in the Compose file (146 to 65 lines), `group_add`, and the `dms-prepare` mentions in the code and tests (58 to 15 lines).
+- Added: the executor (1544 lines), the pristine store (306 lines), 12 wrappers (823 lines), the bootstrap `image-init`, the Supervisord `image.conf`, the DMS `error.sh` patch, and four executor-side modules in `app/`.
+- Not yet removed: the remaining `dms-bootstrap`, `activate-dms`, `dms.env` and `docker.sock` mentions are in tests, the first-start gate, the changelog and rules text (a spot check of the file names, not a line-by-line classification). The `recreate_pending`, `applied_unverified` and `operator_steps` lines in `app/` grew from 18 to 25 and are removed by task 49.7, not by 49.11. The `docker.sock` and recreate figures are therefore not yet a simplification.
+
+Not measured: the operating effort of an end user, runtime or image size, the number of branches of `app/` code that serve both models, `docs/` mentions, the DMS-update effort (section 10.3), and the Patch_Inventory depth of H3 to H5 (only rows up to H2 are in section 3 at this commit).
+
+To be extended after H5 and 49.7: re-measure the table at the commit after both are integrated, with the same commands; expected change: the three recreate patterns in `app/` drop towards 0, and the handler tables gain H3 to H5.
+
 ## 8. Required product changes (overlay) and changes to rules
 Overlay modules (`.agents/tasks/single-image-spike/overlay-modules.md`) that would have to move into `app/` with tests in the owner modules under Option_Single: `app/spike_overlay.py` (new), `app/services/dms_start_writer.py`, `app/services/readiness.py`, `app/main.py`, `app/adapters/v17/spike_start.py` (new), `app/services/start_adoption.py` (replaced as whole files, based on `758ba07`; they must be merged with later changes to these files, for example the Deployment_Export removal).
 
