@@ -539,7 +539,7 @@ function reference_cache_key() {
         (
             cd "${source}" || exit 1
             find config managed -type f | LC_ALL=C sort | while IFS= read -r file; do
-                if [[ "${file}" == */postfix-accounts.cf ]]; then
+                if [[ "${file}" == */postfix-accounts.cf || "${file}" == */dovecot-masters.cf ]]; then
                     printf '%s %s\n' "${file}" "$(cut -d'|' -f1 "${file}" | sha256sum | cut -d' ' -f1)"
                 else
                     printf '%s %s\n' "${file}" "$(sha256sum <"${file}" | cut -d' ' -f1)"
