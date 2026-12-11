@@ -108,8 +108,7 @@ MAILDATA_NOTE = (
 LEARNING_NOTE = "Training any mailbox affects the shared global learning database."
 LEARNING_KEY = "spam.learning.auto.enabled"
 START_RECREATE_NOTE = (
-    "A start setting is saved when this is applied, but the mail server uses it only after you recreate its "
-    "container. A restart is not enough."
+    "A start setting is applied by the executor and counts as effective only when the running mail server confirms it."
 )
 CLASS_HINTS = {
     "service_reload": (
@@ -387,7 +386,8 @@ def _applied_text(ctx: Ctx, outcome: ApplyOutcome) -> str:
         return f"{count} change{'' if count == 1 else 's'} applied and verified."
     if run.operator_steps:
         return (
-            "The changes are saved, but a start setting is not effective until you recreate the mail server. See below."
+            "The changes are saved, but a start setting counts as effective only when the running mail server "
+            "confirms it. See below."
         )
     return "The changes were applied. The result of each change is shown below."
 
@@ -655,8 +655,8 @@ def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
             for item in moved:
                 staging.discard_change(actor, change_set_id, item.id)
         return (
-            "Your changes are now applied in two steps: first the other changes, then the one that recreates "
-            "the mail server container."
+            "Your changes are now applied in two steps: first the other changes, then the start settings, "
+            "which count as effective only when the running mail server confirms them."
         )
 
     notice = _run(work, "Two steps")

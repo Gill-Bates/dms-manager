@@ -810,7 +810,7 @@ def test_the_cart_names_effects_notes_and_dependencies_without_changing_dms(worl
     page = browser.get("/ui/changes").text
     assert "mail data" in page
     assert "shared global learning database" in page
-    assert "the mail server uses it only after you recreate its container" in page
+    assert "counts as effective only when the running mail server confirms it" in page
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
 
 

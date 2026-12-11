@@ -285,7 +285,7 @@ def test_services_and_mail_server_pages_share_adoption_labels(world: ApiWorld) -
 def test_an_applied_start_setting_keeps_the_result_box_with_the_recreate_step(world: ApiWorld) -> None:
     apply_value(world, SIZE, 5242880)
     text = Browser(world).get("/ui/changes").text
-    assert "Saved, not effective until the recreate" in text
+    assert "Saved, not yet confirmed" in text
     assert "docker compose up -d --force-recreate mailserver" in text
     assert "only the recreate is supported" in text
     assert "Every change was applied and checked" not in text
@@ -392,7 +392,7 @@ def test_a_pending_adoption_shows_the_operator_step_and_never_a_restart(world: A
     page = browser.get(PAGE).text
     assert re.search(rf"data-recreate-command>\s*{re.escape(RECREATE_COMMAND)}\s*<", page)
     assert re.search(r"data-working-directory>\s*docker/\s*<", page)
-    assert state(page, SIZE, "adoption").startswith("Pending Recreate pending")
+    assert state(page, SIZE, "adoption").startswith("Pending Awaiting confirmation")
     assert 'data-adoption="recreate_pending"' in page
     assert state(page, SIZE, "written") == "52428800"
     assert state(page, SIZE, "running") == "10240000"
@@ -424,7 +424,7 @@ def test_an_unobservable_value_stays_applied_unverified_with_the_text_of_the_spe
     assert "Applied, not verified" in text
     assert "adoption not confirmed" in text
     assert "Written at" in text
-    assert "Run the recreate command after this time" in text
+    assert "Run the recreate command after this time" not in text
     assert "cannot confirm the adoption" in text
     assert "Effective" not in text
 
@@ -434,7 +434,7 @@ def test_no_recreate_command_is_offered_while_a_write_runs(world: ApiWorld, monk
     monkeypatch.setattr(world.services.engine, "start_write_running", lambda: True)
     page = Browser(world).get(PAGE).text
     assert 'data-writing="true"' in page
-    assert "Do not recreate the mail server now" in page
+    assert "The result is shown once the running mail server confirms it" in page
     assert "Run the recreate command after this time" not in section(page, SIZE)
     assert "shows the new value only after you recreate it" not in section(page, SIZE)
     assert "data-recreate-command" not in page

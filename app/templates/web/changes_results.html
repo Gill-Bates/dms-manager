@@ -33,8 +33,8 @@
     <p>{% if run.all_verified %}Every change was applied and checked against the mail server.{% else %}The changes were applied. A change marked as unknown cannot be read back from the mail server.{% endif %}</p>
     {% if run.operator_steps %}
     <div class="ui-notification ui-notification-warning" role="status">
-      <strong class="ui-notification-title">Saved, not effective until the recreate</strong>
-      <span class="ui-notification-text">A start setting is written, but the mail server uses it only after its container is recreated. DMS Manager cannot do that itself and does not treat the written value file as a verified change.</span>
+      <strong class="ui-notification-title">Saved, not yet confirmed</strong>
+      <span class="ui-notification-text">A start setting is applied by the executor, but it counts as effective only when the running mail server confirms it. The written value file alone is not a verified change.</span>
     </div>
     {% for step in run.operator_steps %}
     <p>In the <span class="u-mono">{{ step.working_directory }}</span> directory of the installation, run <code class="u-mono">{{ step.command }}</code>. {{ step.note }}</p>

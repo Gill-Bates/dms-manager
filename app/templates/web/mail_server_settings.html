@@ -21,9 +21,9 @@
       {% set view = row.setting.states.adoption %}
       <br><small class="text-muted">{{ view.note|e }}.</small>
       {% if view.state.value == "applied_unverified" %}
-      <br><small class="text-muted" data-unverified-hint>Written at {{ view.written_at|local_time }}.{% if not writing and step %} Run the recreate command after this time. The manager cannot confirm the adoption and does not show the value as effective.{% endif %}</small>
+      <br><small class="text-muted" data-unverified-hint>Written at {{ view.written_at|local_time }}.{% if not writing and step %} The manager cannot confirm the adoption and does not show the value as effective.{% endif %}</small>
       {% elif view.state.value == "recreate_pending" %}
-      <br><small class="text-muted">Written at {{ view.written_at|local_time }}.{% if not writing and step %} The mail server shows the new value only after you recreate it.{% endif %}</small>
+      <br><small class="text-muted">Written at {{ view.written_at|local_time }}.{% if not writing and step %} The value counts as effective only when the running mail server confirms it.{% endif %}</small>
       {% endif %}
       {% else %}No write recorded{% endif %}
     </dd>
@@ -59,7 +59,7 @@
 {% endmacro %}
 <div id="view-body" class="view-body" data-mail-server-settings>
   {{ ui.page_heading("System → Mail server settings", "Start settings of the mail server, grouped by topic.") }}
-  <p class="text-muted">Saved is the approved value of the manager. Written is the value stored for the next start of the mail server. Running is what the mail server shows now. They are separate statements: a changed value takes effect only after you recreate the mail server, which this page never does. Unknown means the state could not be read.</p>
+  <p class="text-muted">Saved is the approved value of the manager. Written is the value stored for the next start of the mail server. Running is what the mail server shows now. They are separate statements: a changed value counts as effective only when the running mail server confirms it. Unknown means the state could not be read.</p>
   {% if not connection.connected %}
   <div id="mail-server-connection-notice">{{ ui.connection_notice(connection) }}</div>
   {% elif problem %}
@@ -68,7 +68,7 @@
   {% if writing %}
   <section class="panel" id="write-running" aria-labelledby="write-running-title" data-writing="true">
     <h2 id="write-running-title">{{ ui.status_badge("applying") }} A write is running</h2>
-    <p>The mail server settings are being written. Do not recreate the mail server now. The recreate step is offered after the write is verified.</p>
+    <p>The mail server settings are being written. The result is shown once the running mail server confirms it.</p>
   </section>
   {% elif step %}
   <section class="panel" id="operator-step" aria-labelledby="operator-step-title" data-operator-step="{{ step.kind|e }}">

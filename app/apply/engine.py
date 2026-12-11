@@ -160,7 +160,7 @@ DEFAULT_HANDLER_END_WAIT = 60.0
 MAX_HANDLER_END_WAIT = 3600.0
 START_WRITE_RECOVERY = (
     "the stored values of {keys} may differ from before; stage them again, set a value or reset it, and apply "
-    "again, and do not recreate the mail server before that apply is verified"
+    "again; the values count as effective only after the running mail server confirms them"
 )
 _STORE_ERRORS = (AuditWriteError, sqlite3.Error)
 _RUNNING_STATES = {STATUS_APPLYING}

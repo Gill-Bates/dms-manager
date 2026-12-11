@@ -14,7 +14,7 @@
       <dt>Container recreation</dt><dd>{{ plan.recreations|join(", ") or "none" }}</dd>
       <dt>Management backup before applying</dt><dd>{{ "Taken automatically before applying" if plan.requires_management_backup else "Not needed" }}</dd>
     </dl>
-    {% if plan.recreations %}<p>The DMS container has to be recreated outside DMS Manager. The change is saved and exported, but it is not effective until the container is recreated.</p>{% endif %}
+    {% if plan.recreations %}<p>The change is applied by the executor and counts as effective only when the running mail server confirms it.</p>{% endif %}
     {% for note in plan.notes %}<p class="text-muted">{{ note }}</p>{% endfor %}
     <details class="ui-disclosure">
       <summary>Technical details</summary>
@@ -55,7 +55,7 @@
     {% if package.preflight and package.preflight.split_offer %}
     <div class="ui-notification ui-notification-info" role="status">
       <strong class="ui-notification-title">Apply in two steps</strong>
-      <span class="ui-notification-text">{{ package.preflight.split_offer.message }} Step 1 applies the other changes. Step 2 recreates the DMS container. Both steps stay in your changes, one after the other.</span>
+      <span class="ui-notification-text">{{ package.preflight.split_offer.message }} Step 1 applies the other changes. Step 2 applies the start settings. Both steps stay in your changes, one after the other.</span>
       {% if access.stage %}{{ ui.button("Apply in two steps", kind="primary", hx_post="/ui/changes/" ~ change_set_id ~ "/split", hx_target="#view-body", hx_swap="outerHTML", disabled=blocked or none, aria_describedby=("changes-connection-notice" if blocked else none)) }}{% endif %}
     </div>
     {% endif %}
