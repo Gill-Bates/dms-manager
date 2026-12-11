@@ -48,6 +48,9 @@ TLS_HOSTNAME_ENV = "DMS_MANAGER_QUOTA_TLS_HOSTNAME"
 DEFAULT_HOST = "127.0.0.1"
 IMAP_TIMEOUT_SECONDS = 10.0
 CACHE_SECONDS = 60.0
+# One run reads at most this many mailboxes and takes about twelve connection timeouts in total.
+MAX_RUN_SECONDS = 12 * IMAP_TIMEOUT_SECONDS
+MAX_MAILBOXES_PER_RUN = 500
 REASON_LOADING = "Quota usage is being read in the background"
 REASON_NOT_PROVISIONED = "master account not provisioned"
 REASON_CREDENTIAL = "master account credential unreadable"
@@ -62,6 +65,7 @@ ROW_NOT_YET_KNOWN = "Mailbox not yet known to the mail server"
 ROW_QUERY_FAILED = "Quota query failed"
 ROW_ADDRESS_UNSAFE = "Address cannot be queried over IMAP"
 ROW_CONNECTION_LOST = "Connection to the mail server was lost during the read"
+ROW_NOT_READ_THIS_RUN = "Not read in this run; the read limit was reached"
 ROW_NOT_UNDERSTOOD = "Quota response not understood"
 # The only commands this client may send; nothing that opens a mailbox or reads mail data.
 ALLOWED_COMMANDS = frozenset({"CAPABILITY", "LOGIN", "GETQUOTAROOT", "LOGOUT"})
@@ -100,6 +104,9 @@ class ImapQuotaConfig:
     tls_hostname: str = ""
     timeout: float = IMAP_TIMEOUT_SECONDS
     cache_seconds: float = CACHE_SECONDS
+    max_run_seconds: float = MAX_RUN_SECONDS
+    max_mailboxes: int = MAX_MAILBOXES_PER_RUN
+    monotonic: Callable[[], float] = time.monotonic
     tls_dir: Path | None = None
     managed_dir: Path | None = None
     explicit_ca_file: Path | None = None
@@ -171,6 +178,8 @@ class ImapQuotaUsageReader:
         self._clock = clock
         self._background = background
         self._changed = changed
+        # Where the next run starts, so mailboxes beyond a run's limit are reached by a later run.
+        self._offset = 0
         self._lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._running = False
@@ -280,11 +289,21 @@ class ImapQuotaUsageReader:
         if isinstance(prepared, QuotaUsageSnapshot):
             return prepared
         context, hostname = prepared
-        self._publish_progress(now, [], addresses)
+        total = len(addresses)
+        shift = self._offset % total if total else 0
+        ordered = [*addresses[shift:], *addresses[:shift]]
+        deadline = self._config.monotonic() + self._config.max_run_seconds
+        self._publish_progress(now, [], ordered)
         results: list[MailboxQuotaUsage] = []
         succeeded = 0
         rejected = 0
-        for position, address in enumerate(addresses):
+        truncated = False
+        for position, address in enumerate(ordered):
+            if position >= self._config.max_mailboxes or self._config.monotonic() >= deadline:
+                results.extend(_unknown(rest, ROW_NOT_READ_THIS_RUN) for rest in ordered[position:])
+                self._offset = (shift + position) % total
+                truncated = True
+                break
             try:
                 results.append(self._read_mailbox(context, credential, address, hostname))
                 succeeded += 1
@@ -299,12 +318,16 @@ class ImapQuotaUsageReader:
             except _ConnectionFailureError as error:
                 if succeeded == 0:
                     return _unavailable(now, error.reason)
-                results.extend(_unknown(rest, ROW_CONNECTION_LOST) for rest in addresses[position:])
+                results.extend(_unknown(rest, ROW_CONNECTION_LOST) for rest in ordered[position:])
                 break
-            self._publish_progress(now, results, addresses)
-        if succeeded == 0 and addresses and rejected == len(addresses):
+            self._publish_progress(now, results, ordered)
+        if succeeded == 0 and addresses and rejected == total:
             return _unavailable(now, REASON_LOGIN)
-        return QuotaUsageSnapshot(now, tuple(results), available=True, reason=None)
+        if not truncated:
+            self._offset = 0
+        # Back to the order of the mailbox list.
+        in_list_order = (*results[total - shift :], *results[: total - shift])
+        return QuotaUsageSnapshot(now, in_list_order, available=True, reason=None)
 
     def _publish_progress(self, now: datetime, read: Sequence[MailboxQuotaUsage], addresses: Sequence[str]) -> None:
         """Rows read so far plus every other mailbox as pending, only while no earlier result exists."""

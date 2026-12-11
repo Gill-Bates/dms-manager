@@ -304,6 +304,53 @@ def test_unsafe_address_is_unknown_and_never_sent(tmp_path: Path, pki: tuple[byt
     assert server.connections == 0
 
 
+def _limited_reader(
+    server: FakeImap, master_file: Path, addresses: list[str], clock: list[datetime], **limits: object
+) -> ImapQuotaUsageReader:
+    config = ImapQuotaConfig(
+        master_file, "127.0.0.1", server.port, HOSTNAME, timeout=3, tls_dir=master_file.parent, **limits
+    )
+    return ImapQuotaUsageReader(config, lambda: addresses, lambda: clock[0])
+
+
+def test_a_run_over_the_mailbox_cap_marks_the_rest_unknown_and_a_later_run_reaches_them(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    quotas = {f"{name}@mail-test.org": b"(STORAGE 1 10)" for name in "abcd"}
+    server = server_factory(quotas)
+    clock = [START]
+    reader = _limited_reader(server, write_credential(tmp_path / "s", pki[0]), list(quotas), clock, max_mailboxes=TWO)
+    first = reader.read()
+    assert first.available is True
+    assert [box.address for box in first.mailboxes] == list(quotas)
+    assert [box.state for box in first.mailboxes] == ["ok", "ok", "unknown", "unknown"]
+    assert all(box.used_bytes is None for box in first.mailboxes[TWO:])
+    clock[0] = START + timedelta(seconds=61)
+    second = reader.read()
+    assert [box.address for box in second.mailboxes] == list(quotas)
+    assert [box.state for box in second.mailboxes] == ["unknown", "unknown", "ok", "ok"]
+
+
+def test_a_run_past_its_total_deadline_stops_connecting_and_still_publishes(
+    tmp_path: Path, pki: tuple[bytes, bytes], server_factory
+) -> None:
+    quotas = {f"{name}@mail-test.org": b"(STORAGE 1 10)" for name in "abc"}
+    server = server_factory(quotas)
+    ticks = iter([0.0, 0.0, 100.0, 100.0, 100.0])
+    reader = _limited_reader(
+        server,
+        write_credential(tmp_path / "s", pki[0]),
+        list(quotas),
+        [START],
+        max_run_seconds=50.0,
+        monotonic=lambda: next(ticks),
+    )
+    snapshot = reader.read()
+    assert snapshot.available is True
+    assert [box.state for box in snapshot.mailboxes] == ["ok", "unknown", "unknown"]
+    assert server.connections == 1
+
+
 def test_result_is_cached_for_sixty_seconds(tmp_path: Path, pki: tuple[bytes, bytes], server_factory) -> None:
     server = server_factory({"a@mail-test.org": b"(STORAGE 1 10)"})
     clock = [START]
