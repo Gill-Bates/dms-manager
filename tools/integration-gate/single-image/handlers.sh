@@ -17,20 +17,20 @@ function h1_apply() {
 }
 function h1_observe() { executor_call "${S_CONTAINER}" read-state '{"area":"services"}' | jq -c '.result'; }
 function h1_fragments() {
-    docker exec "${S_CONTAINER}" postconf -h smtpd_recipient_restrictions | grep -o "${H1_FRAGMENT}" | wc -l
+    timeout 120 docker exec "${S_CONTAINER}" postconf -h smtpd_recipient_restrictions | grep -o "${H1_FRAGMENT}" | wc -l
 }
-function h1_queue() { docker exec "${S_CONTAINER}" bash -c 'postqueue -j | wc -l'; }
-# A policy request from an address outside mynetworks; a mail from inside the container passes permit_mynetworks first.
+function h1_queue() { timeout 120 docker exec "${S_CONTAINER}" bash -c 'postqueue -j | wc -l'; }
+# A policy request from outside mynetworks to a non-whitelisted recipient (Postgrey whitelists postmaster@ and abuse@); a mail from inside the container passes permit_mynetworks first.
 function h1_policy_answer() {
-    docker exec "${S_CONTAINER}" python3 -c "
+    timeout 120 docker exec "${S_CONTAINER}" python3 -c "
 import socket
 s = socket.create_connection(('127.0.0.1', 10023), timeout=10)
-s.sendall(b'request=smtpd_access_policy\nprotocol_state=RCPT\nprotocol_name=SMTP\nclient_address=203.0.113.77\nclient_name=unknown\nhelo_name=probe.example\nsender=h1@probe.example\nrecipient=postmaster@${LIFECYCLE_DOMAIN}\n\n')
+s.sendall(b'request=smtpd_access_policy\nprotocol_state=RCPT\nprotocol_name=SMTP\nclient_address=203.0.113.77\nclient_name=unknown\nhelo_name=probe.example\nsender=h1@probe.example\nrecipient=h1-probe@${LIFECYCLE_DOMAIN}\n\n')
 print(s.recv(4096).decode().strip().replace(chr(10), ' '))" 2>&1
 }
-function h1_port_open() { docker exec "${S_CONTAINER}" bash -c '(exec 3<>/dev/tcp/127.0.0.1/10023) 2>/dev/null'; }
+function h1_port_open() { timeout 120 docker exec "${S_CONTAINER}" bash -c '(exec 3<>/dev/tcp/127.0.0.1/10023) 2>/dev/null'; }
 function h1_mail_accepted() {
-    docker exec "${S_CONTAINER}" python3 -c "
+    timeout 120 docker exec "${S_CONTAINER}" python3 -c "
 import smtplib
 with smtplib.SMTP('127.0.0.1', 25, timeout=30) as c:
     c.sendmail('h1@${LIFECYCLE_DOMAIN}', ['postmaster@${LIFECYCLE_DOMAIN}'], 'Subject: h1 handler check\n\nbody\n')
@@ -57,9 +57,9 @@ function handlers_h1() {
         record HANDLERS.h1-on failed "answer: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-600); state: ${state}; policy: ${policy}"
     fi
     # Both wrappers run again as root with the active value files: the fragment must not be added twice.
-    docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/postgrey-on >"${WORK_DIR}/h1-on-again-1.log" 2>&1
+    timeout 120 docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/postgrey-on >"${WORK_DIR}/h1-on-again-1.log" 2>&1
     wrapper_rc=$?
-    docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/postgrey-on >"${WORK_DIR}/h1-on-again-2.log" 2>&1
+    timeout 120 docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/postgrey-on >"${WORK_DIR}/h1-on-again-2.log" 2>&1
     wrapper_rc="${wrapper_rc}/$?"
     again=$(h1_state)
     if [[ "${wrapper_rc}" == "0/0" && "${again}" == "enabled=true program=RUNNING fragments=1" ]]; then

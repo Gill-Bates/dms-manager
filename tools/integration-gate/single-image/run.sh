@@ -40,7 +40,7 @@ function usage() {
 Builds the unified image from docker/Dockerfile at HEAD and runs the gate groups against it. Evidence goes to ${EVIDENCE_DIR}/.
 usage: tools/run-limited.sh ${GATE_AREA}/run.sh [options]
 options:
-    --group <list>    Comma-separated gate groups: START, LIFECYCLE, CLAMAV, SECURITY (default START,LIFECYCLE; other groups are reported as not executed)
+    --group <list>    Comma-separated gate groups: START, LIFECYCLE, HANDLERS, CLAMAV, SECURITY (default START,LIFECYCLE; other groups are reported as not executed)
     --cap-add <list>  Comma-separated capabilities (CAP_ prefix optional; "none" for an empty list). Every container of the run starts with cap_drop ALL plus exactly this list. Without it the Docker default set applies
     --no-new-privileges  Every container of the run starts with security_opt no-new-privileges:true
     --keep-image      Keep the built image after the run
@@ -411,11 +411,12 @@ function record_not_executed() {
     local reason="$1" group id
     declare -A groups=(
         [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root manager-reads-mail-log"
+        [HANDLERS]="h1-on h1-idempotent h1-off"
         [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery message-size-limit"
         [SECURITY]="root-consumed-file-inventory negative-checks hostile-valid-inputs"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"
     )
-    for group in LIFECYCLE CLAMAV SECURITY VARIANT_R; do
+    for group in LIFECYCLE HANDLERS CLAMAV SECURITY VARIANT_R; do
         for id in ${groups[${group}]}; do
             grep -q "\"id\":\"${group}.${id}\"" "${CHECKS_FILE}" && continue
             record "${group}.${id}" not_executed "${reason}"
@@ -658,6 +659,7 @@ function executor_call() {
     as_manager "$1" python3 -c "
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX)
+s.settimeout(180)
 s.connect('/run/dms-executor/executor.sock')
 s.sendall(json.dumps({'operation': sys.argv[1], 'params': json.loads(sys.argv[2])}).encode() + b'\n')
 s.shutdown(socket.SHUT_WR)
@@ -1186,6 +1188,8 @@ function group_security() {
     security_hostile_scenario
 }
 function main() {
+    # shellcheck source=tools/integration-gate/single-image/handlers.sh
+    source "${SCRIPT_DIR}/handlers.sh"
     while (( $# > 0 )); do
         case $1 in
         --group) shift; GROUPS_TO_RUN="${1:-}" ;;
@@ -1198,7 +1202,7 @@ function main() {
         esac
         shift
     done
-    [[ "${GROUPS_TO_RUN}" =~ ^(START|LIFECYCLE|CLAMAV|SECURITY)(,(START|LIFECYCLE|CLAMAV|SECURITY))*$ ]] || die "unknown group list '${GROUPS_TO_RUN}' (START, LIFECYCLE, CLAMAV, SECURITY)"
+    [[ "${GROUPS_TO_RUN}" =~ ^(START|LIFECYCLE|HANDLERS|CLAMAV|SECURITY)(,(START|LIFECYCLE|HANDLERS|CLAMAV|SECURITY))*$ ]] || die "unknown group list '${GROUPS_TO_RUN}' (START, LIFECYCLE, HANDLERS, CLAMAV, SECURITY)"
     CAP_ADD_SET="${CAP_ADD_SET:-${IMAGE_GATE_CAP_ADD:-}}"
     exit_on_missing_tools "${DEPENDENCIES[@]}"
     preflight
@@ -1222,6 +1226,7 @@ function main() {
         [[ -n "${FRESH_DATA}" ]] && group_start_unsafe_key "${FRESH_DATA}"
     fi
     [[ ",${GROUPS_TO_RUN}," == *,LIFECYCLE,* ]] && group_lifecycle
+    [[ ",${GROUPS_TO_RUN}," == *,HANDLERS,* ]] && group_handlers
     [[ ",${GROUPS_TO_RUN}," == *,CLAMAV,* ]] && group_clamav
     [[ ",${GROUPS_TO_RUN}," == *,SECURITY,* ]] && group_security
     unit_tests
