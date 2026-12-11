@@ -180,6 +180,8 @@ def test_the_container_gains_no_host_privileges_and_mounts_no_docker_socket(serv
     for key in ("privileged", "devices", "pid", "network_mode", "ipc", "userns_mode"):
         assert key not in service, key
     assert not [name for name in service.get("security_opt", []) if "unconfined" in name]
+    # Non-root sendmail needs the setgid postdrop; the manager process gets NoNewPrivs from setpriv instead.
+    assert not [name for name in service.get("security_opt", []) if "no-new-privileges" in name]
 
 
 def test_no_service_needs_a_domain_hostname_or_key_variable(service: dict[str, Any]) -> None:

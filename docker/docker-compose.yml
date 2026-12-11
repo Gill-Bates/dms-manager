@@ -8,8 +8,8 @@ services:
     container_name: dms-manager
     restart: unless-stopped
     stop_grace_period: 1m
-    # Gate-measured minimum; FOWNER lets DMS set maildrop to 0730 for non-root sendmail. Ports below 1024 need
-    # no NET_BIND_SERVICE, because Docker sets net.ipv4.ip_unprivileged_port_start=0 in containers.
+    # Gate-measured minimum (FOWNER: maildrop 0730); low ports need no NET_BIND_SERVICE in Docker. No no-new-privileges:
+    # the setgid postdrop needs it for non-root sendmail (Sieve, vacation); the manager gets NoNewPrivs from setpriv.
     cap_drop:
       - ALL
     cap_add:
