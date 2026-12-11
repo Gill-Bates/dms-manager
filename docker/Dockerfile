@@ -102,6 +102,8 @@ COPY --chmod=0644 docker/image/pristine.py /opt/dms-image/executor/pristine.py
 COPY --chmod=0755 docker/image/wrappers/manager-launch /opt/dms-image/wrappers/manager-launch
 # ClamAV wrappers: root-owned, no arguments; clamav-common.sh is sourced and never run.
 COPY --chmod=0755 docker/image/wrappers/clamav-common.sh docker/image/wrappers/clamav-on docker/image/wrappers/clamav-off /opt/dms-image/wrappers/
+# Postgrey wrappers: root-owned, no arguments; the two *-common.sh files are sourced and never run.
+COPY --chmod=0755 docker/image/wrappers/dms-common.sh docker/image/wrappers/postgrey-common.sh docker/image/wrappers/postgrey-on docker/image/wrappers/postgrey-off /opt/dms-image/wrappers/
 # Pristine store of the trees DMS _setup() modifies, taken before any change of this image; a DMS update changes the manifest
 # hash and fails the build on purpose (ADR-005 Patch_Inventory). The executor restores it before a retried start.
 RUN /opt/dms-manager/venv/bin/python /opt/dms-image/executor/pristine.py build /opt/dms-image/pristine \

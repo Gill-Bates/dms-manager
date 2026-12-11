@@ -273,6 +273,22 @@ def test_the_clamav_reading_is_known_only_with_a_confirmed_target_state(rig: Rig
     check(known.started_at is not None and known.observed_at is not None and known.started_at <= known.observed_at)
 
 
+def test_the_postgrey_reading_is_known_only_when_fragment_program_and_port_agree(rig: Rig) -> None:
+    postgrey = "services.postgrey.enabled"
+    rig.world.supervisor.state = RUNNING
+    rig.world.executor.read_restrictions = lambda: "permit_mynetworks, check_policy_service inet:127.0.0.1:10023"
+    rig.world.executor.port_open = lambda _port: True
+    original = rig.world.supervisor.status
+    rig.world.supervisor.status = lambda program=None: (
+        original(program) + ("postgrey   RUNNING   pid 5, uptime 0:00:01\n" if program is None else "")
+    )
+    [known] = rig.operations.running([postgrey])
+    check_equal((known.state, known.value, known.source), ("known", True, "executor"))
+    rig.world.executor.port_open = lambda _port: False
+    [unknown] = rig.operations.running([postgrey])
+    check_equal((unknown.state, unknown.value), ("unknown", None))
+
+
 def test_an_unreachable_executor_gives_an_unknown_reading_not_an_error(rig: Rig) -> None:
     rig.world.stop()
 

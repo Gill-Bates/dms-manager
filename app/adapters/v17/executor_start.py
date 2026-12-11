@@ -37,6 +37,7 @@ from app.settings.registry import KEY_MESSAGE_SIZE_LIMIT
 log = logging.getLogger(__name__)
 
 KEY_CLAMAV = "services.clamav.enabled"
+KEY_POSTGREY = "services.postgrey.enabled"
 APPLY_TIMEOUT = 330.0
 OBSERVE_TIMEOUT = 20.0
 SOURCE = "executor"
@@ -45,12 +46,17 @@ COVERS = {
         "The ClamAV program, its cron and logrotate files, the Amavis bypass line and the Rspamd integration "
         "as the executor measured them together; not a scan of a message"
     ),
+    KEY_POSTGREY: (
+        "The Postfix policy fragment, the Postgrey program and its policy port as the executor measured them together; "
+        "not a greylisting decision for a message"
+    ),
     KEY_MESSAGE_SIZE_LIMIT: (
         "The largest single message the SMTP service accepts, as announced in its greeting; not a quota"
     ),
 }
-OBSERVED_KEYS = (KEY_CLAMAV, KEY_MESSAGE_SIZE_LIMIT)
-_AREA = {KEY_CLAMAV: "clamav", KEY_MESSAGE_SIZE_LIMIT: "message_size"}
+SWITCH_KEYS = (KEY_CLAMAV, KEY_POSTGREY)
+OBSERVED_KEYS = (*SWITCH_KEYS, KEY_MESSAGE_SIZE_LIMIT)
+_AREA = {KEY_CLAMAV: "clamav", KEY_POSTGREY: "services", KEY_MESSAGE_SIZE_LIMIT: "message_size"}
 
 
 class ExecutorStartSettingsOperations(StartSettingsOperations):
@@ -148,8 +154,8 @@ class ExecutorStartSettingsOperations(StartSettingsOperations):
                 source=SOURCE,
                 covers=COVERS[key],
             )
-        value = state.get("enabled") if key == KEY_CLAMAV else state.get("value")
-        known = value is not None and (key == KEY_CLAMAV or state.get("state") == "known")
+        value = state.get("enabled") if key in SWITCH_KEYS else state.get("value")
+        known = value is not None and (key in SWITCH_KEYS or state.get("state") == "known")
         return RunningSettingReading(
             key=key,
             state="known" if known else "unknown",

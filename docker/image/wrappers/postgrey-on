@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Purpose: switch Postgrey on in the running container; no arguments, root only.
+# Output: log lines on stderr; exit 0 only when every step and the service state succeeded.
+function main() {
+  # shellcheck source=./postgrey-common.sh
+  source "${BASH_SOURCE[0]%/*}/postgrey-common.sh" || exit 1
+  [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
+  dms_load
+  dms_expect_switch ENABLE_POSTGREY 1
+  [[ -d ${DMS_STATE_DIR} ]] || dms_fail "Postgrey needs the state directory ${DMS_STATE_DIR}; mount a volume there first" 3
+  postgrey_remove_fragment || dms_fail "cannot remove the policy fragment"
+  __setup__security__postgrey || dms_fail "__setup__security__postgrey failed"
+  dms_link_state_dir postgrey postgrey || dms_fail "cannot link the Postgrey state directory"
+  # Without a running DMS only the files change; the next DMS start brings the service up.
+  if dms_dms_running; then
+    # The policy service must answer before Postfix is told to use it.
+    dms_control start postgrey RUNNING
+    postgrey_wait_port open
+    _reload_postfix || dms_fail "postfix reload failed"
+  fi
+}
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi

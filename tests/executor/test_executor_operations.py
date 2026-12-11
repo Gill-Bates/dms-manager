@@ -71,7 +71,7 @@ class FakeSupervisor:
 
 
 class FakeWrappers:
-    """Stands for the two ClamAV wrappers: records the call and lets a test apply effects to the fake file system."""
+    """Stands for the handler wrappers: records the call and lets a test apply effects to the fake file system."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -93,6 +93,8 @@ class Environment:
         (self.fs / "etc").mkdir(parents=True)
         (self.fs / "etc" / "group").write_text("clamav:x:110:\nrspamd:x:111:\n")
         self.wrappers = FakeWrappers()
+        self.restrictions: str | None = "permit_mynetworks, reject_unauth_destination"
+        self.port_listening = False
         self.live = root / "live"
         (self.live / "etc" / "postfix").mkdir(parents=True)
         (self.live / "etc" / "postfix" / "main.cf").write_text("smtpd_recipient_restrictions = a\n")
@@ -130,6 +132,8 @@ class Environment:
             wrappers=self.wrappers,
             monitor=executor_module.Monitor(root=self.fs),
             observe_size=lambda: _size_observation(1024),
+            read_restrictions=lambda: self.restrictions,
+            port_open=lambda port: port == executor_module.POSTGREY_PORT and self.port_listening,
         )
 
     def stage(self, name: str, text: str) -> Path:
@@ -761,10 +765,10 @@ def test_a_failed_wrapper_after_a_first_write_removes_the_file_again(env: Enviro
     check(not env.active("ENABLE_CLAMAV").exists(), "the first write was not taken back")
 
 
-def test_the_wrapper_runner_starts_only_the_two_named_wrappers() -> None:
+def test_the_wrapper_runner_starts_only_the_named_wrappers() -> None:
     with pytest.raises(ValueError, match="is not a wrapper"):
         executor_module.SubprocessWrappers().run("clamav-on; id")
-    check_equal(sorted(executor_module.WRAPPER_NAMES), ["clamav-off", "clamav-on"])
+    check_equal(sorted(executor_module.WRAPPER_NAMES), ["clamav-off", "clamav-on", "postgrey-off", "postgrey-on"])
     check_equal(set(executor_module.EXPECTED_CHANGES), executor_module.WRAPPER_NAMES)
 
 
@@ -811,6 +815,155 @@ def test_the_clamav_observation_is_unknown_while_dms_is_not_running(env: Environ
 
     check_equal(state["enabled"], None)
     check_equal(state["dms_running"], False)
+
+
+# --- Postgrey handler (H1) ---------------------------------------------------------------------------------
+FRAGMENT = executor_module.POSTGREY_FRAGMENT
+MAIN_CF = "etc/postfix/main.cf"
+PG_STOPPED = "postgrey                         STOPPED   Not started\n"
+PG_RUNNING = "postgrey                         RUNNING   pid 12, uptime 0:00:02\n"
+
+
+def _prepare_postgrey(env: Environment, *, switch: str = "0") -> None:
+    """DMS is up with Postgrey off: marker, active switch, supervisor state and an unchanged main.cf."""
+    env.paths.setup_marker.write_text("")
+    env.active("ENABLE_POSTGREY").write_text(switch)
+    env.supervisor.state = RUNNING
+    env.supervisor.extra = RUNNING_PROGRAMS + PG_STOPPED
+    _fs_write(env, MAIN_CF, "smtpd_recipient_restrictions = permit_mynetworks\n")
+    env.restrictions = "permit_mynetworks"
+
+
+def _postgrey_on_effects(env: Environment) -> Any:
+    def effects() -> None:
+        _fs_write(env, MAIN_CF, f"smtpd_recipient_restrictions = permit_mynetworks, {FRAGMENT}\n")
+        _fs_write(env, "etc/default/postgrey", 'POSTGREY_OPTS="--inet=127.0.0.1:10023 --delay=300"\n')
+        env.supervisor.extra = RUNNING_PROGRAMS + PG_RUNNING
+        env.restrictions = f"permit_mynetworks, {FRAGMENT}"
+        env.port_listening = True
+
+    return effects
+
+
+def _postgrey_off_effects(env: Environment) -> Any:
+    def effects() -> None:
+        _fs_write(env, MAIN_CF, "smtpd_recipient_restrictions = permit_mynetworks\n")
+        env.supervisor.extra = RUNNING_PROGRAMS + PG_STOPPED
+        env.restrictions = "permit_mynetworks"
+        env.port_listening = False
+
+    return effects
+
+
+def _read_services(env: Environment) -> dict[str, Any]:
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "services"}})
+    check(answer["ok"] is True, str(answer))
+    return answer["result"]
+
+
+def test_switching_postgrey_runs_its_own_wrapper_pair_and_nothing_of_clamav(env: Environment) -> None:
+    _prepare_postgrey(env)
+    env.wrappers.effects["postgrey-on"] = _postgrey_on_effects(env)
+    env.wrappers.effects["postgrey-off"] = _postgrey_off_effects(env)
+
+    env.stage("ENABLE_POSTGREY", "1")
+    on = env.apply("ENABLE_POSTGREY")
+    check(on["ok"] is True, str(on))
+    check_equal(on["result"]["steps"][0]["deviations"], [])
+    check_equal(on["result"]["steps"][0]["expected"]["programs"]["postgrey"], "RUNNING")
+    check_equal(_read_services(env)["enabled"], True)
+
+    env.stage("ENABLE_POSTGREY", "0")
+    off = env.apply("ENABLE_POSTGREY")
+    check(off["ok"] is True, str(off))
+    check_equal(off["result"]["steps"][0]["deviations"], [])
+    check_equal(_read_services(env)["enabled"], False)
+    check_equal(env.wrappers.calls, ["postgrey-on", "postgrey-off"])
+
+
+def test_a_postgrey_program_that_did_not_start_fails_the_apply_although_the_wrapper_exits_zero(
+    env: Environment,
+) -> None:
+    _prepare_postgrey(env)
+    switch_on = _postgrey_on_effects(env)
+
+    def effects() -> None:
+        switch_on()
+        env.supervisor.extra = RUNNING_PROGRAMS + PG_STOPPED
+
+    env.wrappers.effects["postgrey-on"] = effects
+    env.stage("ENABLE_POSTGREY", "1")
+
+    answer = env.apply("ENABLE_POSTGREY")
+
+    check(answer["ok"] is False)
+    check_equal(answer["data"]["steps"][0]["deviations"], ["program postgrey is STOPPED, expected RUNNING"])
+    check_equal(env.wrappers.calls, ["postgrey-on", "postgrey-off"])
+    check_equal(env.active("ENABLE_POSTGREY").read_text(), "0")
+
+
+def test_a_refusing_postgrey_wrapper_gives_its_reason_and_the_previous_value_comes_back(env: Environment) -> None:
+    _prepare_postgrey(env)
+    env.wrappers.exit_codes["postgrey-on"] = 3
+    env.stage("ENABLE_POSTGREY", "1")
+
+    answer = env.apply("ENABLE_POSTGREY")
+
+    check(answer["ok"] is False)
+    check("postgrey-on failed with exit code 3 (postgrey-on failed)" in answer["error"], answer["error"])
+    check_equal(env.active("ENABLE_POSTGREY").read_text(), "0")
+    check_equal(env.wrappers.calls, ["postgrey-on", "postgrey-off"])
+
+
+def test_two_switches_in_one_apply_run_in_order_and_a_failure_of_the_second_undoes_both(env: Environment) -> None:
+    _prepare_running_dms(env)
+    _prepare_postgrey(env)
+    clamav_on = _switch_on_effects(env)
+
+    def clamav_effects() -> None:
+        clamav_on()
+        env.supervisor.extra += PG_STOPPED
+
+    env.wrappers.effects["clamav-on"] = clamav_effects
+    env.wrappers.exit_codes["postgrey-on"] = 1
+    env.stage("ENABLE_CLAMAV", "1")
+    env.stage("ENABLE_POSTGREY", "1")
+
+    answer = env.apply("ENABLE_POSTGREY", "ENABLE_CLAMAV")
+
+    check(answer["ok"] is False)
+    check_equal(env.wrappers.calls, ["clamav-on", "postgrey-on", "postgrey-off", "clamav-off"])
+    check_equal(env.active("ENABLE_CLAMAV").read_text(), "0")
+    check_equal(env.active("ENABLE_POSTGREY").read_text(), "0")
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "program", "port", "unreadable"])
+def test_a_half_switched_postgrey_is_neither_on_nor_off(env: Environment, damage: str) -> None:
+    _prepare_postgrey(env)
+    _postgrey_on_effects(env)()
+    if damage == "duplicate":
+        env.restrictions = f"permit_mynetworks, {FRAGMENT}, {FRAGMENT}"
+    elif damage == "program":
+        env.supervisor.extra = RUNNING_PROGRAMS + PG_STOPPED
+    elif damage == "port":
+        env.port_listening = False
+    else:
+        env.restrictions = None
+
+    state = _read_services(env)
+
+    check_equal(state["enabled"], None)
+    if damage == "duplicate":
+        check_equal(state["fragment_count"], 2)
+
+
+def test_the_postgrey_observation_is_unknown_while_dms_is_not_running(env: Environment) -> None:
+    _prepare_postgrey(env)
+    env.supervisor.state = STOPPED
+
+    state = _read_services(env)
+
+    check_equal((state["enabled"], state["dms_running"]), (None, False))
 
 
 def test_the_message_size_observation_reports_the_announced_value_with_its_time(env: Environment) -> None:

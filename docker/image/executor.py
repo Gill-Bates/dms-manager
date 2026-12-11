@@ -75,7 +75,7 @@ DMS_PROGRAMS = (
 )
 _BUSY_STATES = frozenset({"RUNNING", "STARTING", "BACKOFF", "STOPPING"})
 _STATUS_LINE = re.compile(r"^(\S+)\s+([A-Z]+)\b")
-READ_STATE_AREAS = ("dms", "clamav", "message_size")
+READ_STATE_AREAS = ("dms", "clamav", "message_size", "services")
 # Per operation: what this code itself starts and opens (enforced); effects of DMS functions are measured elsewhere.
 OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     "start-dms": {
@@ -83,15 +83,22 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
         "opens_paths": ["<data>/setup-complete (lstat)", "<run>/dms-failure.json (unlink)"],
     },
     "read-state": {
-        "programs": ["supervisorctl status"],
+        "programs": ["supervisorctl status", "postconf -h smtpd_recipient_restrictions"],
         "opens_paths": [
             "<run>/dms-failure.json (read)",
             "the ClamAV files of CLAMAV_OBSERVED (read)",
             "tcp 127.0.0.1:25 (EHLO, QUIT)",
+            "tcp 127.0.0.1:10023 (connect, close)",
         ],
     },
     "apply-start-settings": {
-        "programs": ["supervisorctl status", "/opt/dms-image/wrappers/clamav-on", "/opt/dms-image/wrappers/clamav-off"],
+        "programs": [
+            "supervisorctl status",
+            "/opt/dms-image/wrappers/clamav-on",
+            "/opt/dms-image/wrappers/clamav-off",
+            "/opt/dms-image/wrappers/postgrey-on",
+            "/opt/dms-image/wrappers/postgrey-off",
+        ],
         "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)", "the monitored paths (read)"],
     },
     "install-tls": {
@@ -103,11 +110,20 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     },
 }
 CLAMAV_VARIABLE = "ENABLE_CLAMAV"
+POSTGREY_VARIABLE = "ENABLE_POSTGREY"
 RSPAMD_VARIABLE = "ENABLE_RSPAMD"
 AMAVIS_VARIABLE = "ENABLE_AMAVIS"
 GROUP_FIELDS = 4
-WRAPPER_NAMES = frozenset({"clamav-on", "clamav-off"})
-COUNTER_WRAPPER = {"clamav-on": "clamav-off", "clamav-off": "clamav-on"}
+# Switch variable to its wrapper pair (on, off) and the supervisord program the pair starts and stops.
+HANDLERS: dict[str, tuple[str, str, str]] = {
+    CLAMAV_VARIABLE: ("clamav-on", "clamav-off", "clamav"),
+    POSTGREY_VARIABLE: ("postgrey-on", "postgrey-off", "postgrey"),
+}
+WRAPPER_NAMES = frozenset(name for on, off, _ in HANDLERS.values() for name in (on, off))
+COUNTER_WRAPPER = {name: counter for on, off, _ in HANDLERS.values() for name, counter in ((on, off), (off, on))}
+WRAPPER_PROGRAM = {name: program for on, off, program in HANDLERS.values() for name in (on, off)}
+POSTGREY_FRAGMENT = "check_policy_service inet:127.0.0.1:10023"
+POSTGREY_PORT = 10023
 WRAPPER_TIMEOUT = 300
 WRAPPER_OUTPUT_LIMIT = 4000
 SMTP_HOST = "127.0.0.1"
@@ -130,6 +146,7 @@ MONITORED_TREES = (
 MONITORED_FILES = (
     "/etc/dms-settings",
     "/root/.bashrc",
+    "/etc/default/postgrey",
     "/etc/passwd",
     "/etc/shadow",
     "/etc/group",
@@ -137,7 +154,12 @@ MONITORED_FILES = (
     "/etc/group-",
     "/etc/gshadow-",
 )
-MONITORED_LINKS = ("/var/lib/clamav", "/var/mail-state/lib-clamav")
+MONITORED_LINKS = (
+    "/var/lib/clamav",
+    "/var/mail-state/lib-clamav",
+    "/var/lib/postgrey",
+    "/var/mail-state/lib-postgrey",
+)
 CLAMAV_COMMON_CHANGES = (
     "/etc/dms-settings",
     "/root/.bashrc",
@@ -150,9 +172,18 @@ CLAMAV_COMMON_CHANGES = (
     "/etc/group-",
     "/etc/gshadow-",
 )
+POSTGREY_COMMON_CHANGES = ("/etc/dms-settings", "/root/.bashrc", "/etc/postfix/main.cf")
 EXPECTED_CHANGES = {
     "clamav-on": (*CLAMAV_COMMON_CHANGES, "/var/lib/clamav", "/var/mail-state/lib-clamav"),
     "clamav-off": CLAMAV_COMMON_CHANGES,
+    "postgrey-on": (
+        *POSTGREY_COMMON_CHANGES,
+        "/etc/default/postgrey",
+        "/var/lib/postgrey",
+        "/var/mail-state/lib-postgrey",
+    ),
+    # The edits of /etc/default/postgrey and the state link are kept after OFF, so a repeated switch stays idempotent.
+    "postgrey-off": POSTGREY_COMMON_CHANGES,
 }
 _ANTIVIRUS_ENABLED = re.compile(r"^enabled\s*=\s*(true|false)\s*;?\s*$", re.MULTILINE)
 _BYPASS_LINE = "@bypass_virus_checks_maps = (1);"
@@ -268,7 +299,7 @@ class WrapperRun:
 
 
 class Wrappers(Protocol):
-    """Runs one of the two fixed ClamAV wrappers; no other program is reachable through it."""
+    """Runs one of the fixed handler wrappers of WRAPPER_NAMES; no other program is reachable through it."""
 
     def run(self, name: str) -> WrapperRun: ...
 
@@ -288,10 +319,15 @@ class SubprocessWrappers:
             "stdin": subprocess.DEVNULL,
         }
         try:
-            if name == "clamav-on":
-                done = subprocess.run(["/opt/dms-image/wrappers/clamav-on"], check=False, **options)
-            else:
-                done = subprocess.run(["/opt/dms-image/wrappers/clamav-off"], check=False, **options)
+            match name:
+                case "clamav-on":
+                    done = subprocess.run(["/opt/dms-image/wrappers/clamav-on"], check=False, **options)
+                case "clamav-off":
+                    done = subprocess.run(["/opt/dms-image/wrappers/clamav-off"], check=False, **options)
+                case "postgrey-on":
+                    done = subprocess.run(["/opt/dms-image/wrappers/postgrey-on"], check=False, **options)
+                case _:
+                    done = subprocess.run(["/opt/dms-image/wrappers/postgrey-off"], check=False, **options)
         except subprocess.TimeoutExpired:
             return WrapperRun(124, f"{name} timed out after {WRAPPER_TIMEOUT} s")
         return WrapperRun(done.returncode, (done.stdout + done.stderr)[-WRAPPER_OUTPUT_LIMIT:])
@@ -372,6 +408,9 @@ class Executor:
     wrappers: Wrappers = field(default_factory=SubprocessWrappers)
     monitor: Monitor = field(default_factory=Monitor)
     observe_size: Callable[[], RunningObservation] = field(default=partial(observe_message_size_limit, SMTP_HOST))
+    # Read-only probes of the services area; tests replace them.
+    read_restrictions: Callable[[], str | None] = field(default_factory=lambda: _postfix_restrictions)
+    port_open: Callable[[int], bool] = field(default_factory=lambda: _port_open)
     # Test seam: called after the staged text was read and before it is written, to model a swap in that window.
     after_read: Callable[[], None] | None = None
 
@@ -447,6 +486,8 @@ class Executor:
             return self._observe_clamav()
         if area == "message_size":
             return self._observe_message_size()
+        if area == "services":
+            return self._observe_postgrey()
         programs = parse_status(self.supervisor.status())
         return {
             "programs": programs,
@@ -494,17 +535,38 @@ class Executor:
             "antivirus_conf": (None, None) if match is None else (match.group(1) == "true", match.group(1) == "false"),
             "rspamd_group": (None, None) if match is None else (RSPAMD_USER in members, RSPAMD_USER not in members),
         }
-        on = [pair[0] for pair in checks.values() if pair[0] is not None]
-        off = [pair[1] for pair in checks.values() if pair[1] is not None]
-        enabled: bool | None = None
-        if dms_running and on and all(on):
-            enabled = True
-        elif dms_running and off and all(off):
-            enabled = False
+        enabled = _agreed(checks) if dms_running else None
         return {
             "enabled": enabled,
             "dms_running": dms_running,
             "program": clamav,
+            "checks": {name: {"on": pair[0], "off": pair[1]} for name, pair in checks.items()},
+            "started_at": started_at,
+            "observed_at": _now(),
+        }
+
+    def _observe_postgrey(self) -> dict[str, Any]:
+        """Postfix policy fragment, supervisord program and policy port; `enabled` only when all three agree."""
+        started_at = _now()
+        programs = parse_status(self.supervisor.status())
+        dms_running = programs.get("mailserver") in _BUSY_STATES
+        postgrey = programs.get("postgrey")
+        restrictions = self.read_restrictions() if dms_running else None
+        count = None if restrictions is None else restrictions.count(POSTGREY_FRAGMENT)
+        listening = self.port_open(POSTGREY_PORT) if dms_running else None
+        checks: dict[str, tuple[bool | None, bool | None]] = {
+            "postfix": (None, None) if count is None else (count == 1, count == 0),
+            "program": (None, None) if not dms_running else (postgrey == "RUNNING", postgrey not in _BUSY_STATES),
+            "policy_port": (None, None) if listening is None else (listening, not listening),
+        }
+        # Every check applies to Postgrey: one that could not be read leaves the state unknown.
+        readable = dms_running and all(pair != (None, None) for pair in checks.values())
+        enabled = _agreed(checks) if readable else None
+        return {
+            "enabled": enabled,
+            "dms_running": dms_running,
+            "program": postgrey,
+            "fragment_count": count,
             "checks": {name: {"on": pair[0], "off": pair[1]} for name, pair in checks.items()},
             "started_at": started_at,
             "observed_at": _now(),
@@ -717,28 +779,41 @@ class Executor:
     def _run_handlers(
         self, staged: Mapping[str, str], previous: Sequence[tuple[str, bytes | None]]
     ) -> list[dict[str, Any]]:
-        """Run the ClamAV wrapper when the switch changed after setup; a failed one is answered by its counterpart."""
-        text = staged.get(CLAMAV_VARIABLE)
-        marker = _lstat(self.paths.setup_marker)
-        if text is None or marker is None:
+        """Run the wrapper of each switch that changed after setup; a failed one is answered by the counter wrappers."""
+        if _lstat(self.paths.setup_marker) is None:
             return []
-        before = dict(previous).get(CLAMAV_VARIABLE)
-        if text == (before.decode("ascii") if before is not None else "0"):
-            return []
-        wrapper = "clamav-on" if text == "1" else "clamav-off"
-        step = self._measured_step(wrapper)
-        if step["exit_code"] == 0 and not step["deviations"]:
-            return [step]
-        directory = os.open(self.paths.active, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            self._restore_all(directory, previous)
-        finally:
-            os.close(directory)
-        counter = self._measured_step(COUNTER_WRAPPER[wrapper])
-        deviations = "; ".join(step["deviations"])
-        reason = f"exit code {step['exit_code']}" if step["exit_code"] != 0 else f"deviations: {deviations}"
-        message = f"{wrapper} failed with {reason}; the previous values are back and {counter['wrapper']} ran"
-        raise RefusedError(message, {"steps": [step, counter]})
+        before = dict(previous)
+        wanted: list[str] = []
+        for variable, (wrapper_on, wrapper_off, _program) in HANDLERS.items():
+            text = staged.get(variable)
+            if text is None:
+                continue
+            old = before.get(variable)
+            if text != (old.decode("ascii") if old is not None else "0"):
+                wanted.append(wrapper_on if text == "1" else wrapper_off)
+        steps: list[dict[str, Any]] = []
+        for index, wrapper in enumerate(wanted):
+            step = self._measured_step(wrapper)
+            steps.append(step)
+            if step["exit_code"] == 0 and not step["deviations"]:
+                continue
+            directory = os.open(self.paths.active, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                self._restore_all(directory, previous)
+            finally:
+                os.close(directory)
+            counters = [self._measured_step(COUNTER_WRAPPER[name]) for name in reversed(wanted[: index + 1])]
+            reason = (
+                f"exit code {step['exit_code']}"
+                if step["exit_code"] != 0
+                else f"deviations: {'; '.join(step['deviations'])}"
+            )
+            if step["exit_code"] != 0 and step["output"].strip():
+                reason += f" ({step['output'].strip().splitlines()[-1][:200]})"
+            ran = ", ".join(counter["wrapper"] for counter in counters)
+            message = f"{wrapper} failed with {reason}; the previous values are back and {ran} ran"
+            raise RefusedError(message, {"steps": [*steps, *counters]})
+        return steps
 
     def _capture(self) -> dict[str, Any]:
         return {
@@ -790,6 +865,41 @@ class Executor:
             log.exception("could not restore %s", name)
 
 
+def _agreed(checks: Mapping[str, tuple[bool | None, bool | None]]) -> bool | None:
+    """True when every applicable "on" check holds, False when every applicable "off" check holds, else None."""
+    on = [pair[0] for pair in checks.values() if pair[0] is not None]
+    off = [pair[1] for pair in checks.values() if pair[1] is not None]
+    if on and all(on):
+        return True
+    if off and all(off):
+        return False
+    return None
+
+
+def _postfix_restrictions() -> str | None:
+    """`postconf -h smtpd_recipient_restrictions` of the Postfix configuration; None when it cannot be read."""
+    try:
+        done = subprocess.run(
+            ["/usr/sbin/postconf", "-h", "smtpd_recipient_restrictions"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def _port_open(port: int) -> bool:
+    try:
+        with socket.create_connection((SMTP_HOST, port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
 def _read_text(path: Path) -> str | None:
     try:
         return _read_regular(path, 1_000_000).decode("utf-8", errors="replace")
@@ -806,20 +916,19 @@ def _read_regular_or_none(path: Path) -> bytes | None:
 
 def _expected_effects(wrapper: str, before: Mapping[str, Any], *, dms_running: bool, rspamd: bool) -> dict[str, Any]:
     """Effect_Bound, measured side: the paths a wrapper may change and the program and group states after it."""
-    switching_on = wrapper == "clamav-on"
-    members = set(before["groups"].get(RESIDENT_GROUP, []))
-    if switching_on and rspamd:
-        members.add(RSPAMD_USER)
-    elif not switching_on:
-        members.discard(RSPAMD_USER)
+    switching_on = wrapper.endswith("-on")
     programs = dict(before["programs"])
     if dms_running:
-        programs["clamav"] = "RUNNING" if switching_on else "STOPPED"
-    return {
-        "changed_paths": list(EXPECTED_CHANGES[wrapper]),
-        "programs": programs,
-        "groups": {RESIDENT_GROUP: sorted(members)} if RESIDENT_GROUP in before["groups"] else {},
-    }
+        programs[WRAPPER_PROGRAM[wrapper]] = "RUNNING" if switching_on else "STOPPED"
+    groups: dict[str, list[str]] = {}
+    if wrapper.startswith("clamav") and RESIDENT_GROUP in before["groups"]:
+        members = set(before["groups"][RESIDENT_GROUP])
+        if switching_on and rspamd:
+            members.add(RSPAMD_USER)
+        elif not switching_on:
+            members.discard(RSPAMD_USER)
+        groups = {RESIDENT_GROUP: sorted(members)}
+    return {"changed_paths": list(EXPECTED_CHANGES[wrapper]), "programs": programs, "groups": groups}
 
 
 def _measured_effects(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:

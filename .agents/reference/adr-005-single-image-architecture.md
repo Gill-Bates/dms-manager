@@ -83,6 +83,16 @@ Depth: 0 none, 1 hook, wrapper or Supervisord configuration, 2 change of `start-
 
 Not changed: `ENTRYPOINT`, `CMD`, `start-mailserver.sh`, all other `target/scripts` files.
 
+Handler H1 (`services.postgrey.enabled`, task 49.6, `.agents/tasks/single-image/handler-design.md` section 4):
+| Item | Lines | Depth | DMS-update effort (not verified) |
+|---|---|---|---|
+| DMS functions called as they are: `__setup__security__postgrey` (`setup.d/security/misc.sh`), `_reload_postfix` (`helpers/utils.sh`), `_early_variables_setup` | 0 copied | 1 | medium: private functions without a stability promise; `__setup__security__postgrey` appends the policy fragment on every call |
+| New files `dms-common.sh`, `postgrey-common.sh`, `postgrey-on`, `postgrey-off` in `/opt/dms-image/wrappers/` | 4 files | 1 | low |
+| Reproduced: fragment removal `sed` before the DMS call and on OFF (mirrors `misc.sh:30`, the text `, check_policy_service inet:127.0.0.1:10023`) | 1 line | 3 | medium: re-check the fragment text after every DMS update |
+| Reproduced: per-directory state link `/var/lib/postgrey` to `/var/mail-state/lib-postgrey` (shape of `mail_state.sh:76-101`, idempotent) and its chown to `postgrey` (`mail_state.sh:124`) | about 15 lines | 3 | medium: same shape as the ClamAV link; the shared helper is `dms_link_state_dir` |
+| Service control: `supervisorctl start|stop postgrey`, port 10023 wait (startsecs is 0, so RUNNING alone proves nothing) | 3 lines | 1 | low |
+The greylist database and the link stay after OFF, like the ClamAV database (section 11 a). ON without `/var/mail-state` is refused with a reason (HD9).
+
 ## 4. Security comparison (requirement 8.16)
 | Aspect | Two containers today | Spike image (measured or declared) |
 |---|---|---|
