@@ -710,13 +710,7 @@ function lifecycle_restart() {
 # The manager reads mail.log locally after DMS has run and restarted; it must see the same file the log page shows.
 function lifecycle_log_access() {
     local id=manager-reads-mail-log log=/var/log/mail/mail.log detail
-    root_exec "${S_CONTAINER}" python3 -c "
-import os
-for p, n in (('/var/log/mail/mail.log','system.posix_acl_access'),('/var/log/mail','system.posix_acl_access'),('/var/log/mail','system.posix_acl_default')):
-    try:
-        print(p, n, os.getxattr(p, n).hex()); os.removexattr(p, n)
-    except OSError as e: print(p, n, e)
-" >/tmp/gate-acl-before.txt 2>&1; detail=$(root_exec "${S_CONTAINER}" stat -c '%U:%G %a' "${log}" 2>&1 | head -c 200)
+    detail=$(root_exec "${S_CONTAINER}" stat -c '%U:%G %a' "${log}" 2>&1 | head -c 200)
     if as_manager "${S_CONTAINER}" timeout 20 head -c 1 "${log}" >/dev/null 2>&1; then
         record "LIFECYCLE.${id}" passed "UID 10001 reads ${log} after the restart (${detail})"
     else
