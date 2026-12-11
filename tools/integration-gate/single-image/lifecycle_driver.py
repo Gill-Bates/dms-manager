@@ -252,6 +252,17 @@ def _imap_count(host: str, port: int, address: str, password: str) -> int:
         return int(data[0]) if status == "OK" else -1
 
 
+def command_count(arguments: argparse.Namespace) -> int:
+    """The INBOX message count of one mailbox."""
+    try:
+        count = _imap_count(arguments.host, arguments.imap, arguments.address, arguments.mailbox_password)
+    except (OSError, imaplib.IMAP4.error) as error:
+        emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
+        return 1
+    emit({"ok": count >= 0, "count": count})
+    return 0 if count >= 0 else 1
+
+
 def command_mail(arguments: argparse.Namespace) -> int:
     """IMAP login, then one authenticated submission to the same mailbox; waits for the message in INBOX."""
     try:
@@ -306,6 +317,12 @@ def build_parser() -> argparse.ArgumentParser:
     mail.add_argument("--address", required=True)
     mail.add_argument("--mailbox-password", required=True)
     mail.set_defaults(handler=command_mail)
+    count = commands.add_parser("count")
+    count.add_argument("--host", default="127.0.0.1")
+    count.add_argument("--imap", type=int, required=True)
+    count.add_argument("--address", required=True)
+    count.add_argument("--mailbox-password", required=True)
+    count.set_defaults(handler=command_count)
     return parser
 
 

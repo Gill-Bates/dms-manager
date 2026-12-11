@@ -27,6 +27,8 @@ CAP_ADD_SET=""
 CAP_MODE="docker-default"
 COMPOSE_ARGS=(-f "${COMPOSE_FILE}")
 CAP_DOCKER_ARGS=()
+NO_NEW_PRIVILEGES=false
+S_BOX_ADDRESS="" S_BOX_PW=""
 PROJECTS=()
 CHECKS_FILE=""
 STARTED_AT=""
@@ -37,6 +39,7 @@ usage: tools/run-limited.sh ${GATE_AREA}/run.sh [options]
 options:
     --group <list>    Comma-separated gate groups: START, LIFECYCLE, CLAMAV, SECURITY (default START,LIFECYCLE; other groups are reported as not executed)
     --cap-add <list>  Comma-separated capabilities (CAP_ prefix optional; "none" for an empty list). Every container of the run starts with cap_drop ALL plus exactly this list. Without it the Docker default set applies
+    --no-new-privileges  Every container of the run starts with security_opt no-new-privileges:true
     --keep-image      Keep the built image after the run
     -h|--help         Show this help message
 environment:
@@ -86,8 +89,8 @@ function compose() {
 function setup_capabilities() {
     local raw="${CAP_ADD_SET}" cap override="${WORK_DIR}/cap-override.yml"
     local -a caps=()
-    [[ -n "${raw}" ]] || return 0
-    if [[ "${raw}" != none ]]; then
+    [[ -n "${raw}" || "${NO_NEW_PRIVILEGES}" == true ]] || return 0
+    if [[ -n "${raw}" && "${raw}" != none ]]; then
         while IFS= read -r cap; do
             cap="${cap^^}"
             cap="${cap#CAP_}"
@@ -96,15 +99,22 @@ function setup_capabilities() {
         done < <(tr ',' '\n' <<<"${raw}" | sed '/^$/d')
     fi
     CAP_ADD_SET=$(IFS=,; echo "${caps[*]}")
-    CAP_MODE="cap_drop ALL + cap_add [${CAP_ADD_SET}]"
-    CAP_DOCKER_ARGS=(--cap-drop ALL)
     {
         echo "services:"
         echo "  image:"
-        echo "    cap_drop: [ALL]"
+        if [[ -n "${raw}" ]]; then
+            CAP_MODE="cap_drop ALL + cap_add [${CAP_ADD_SET}]"
+            CAP_DOCKER_ARGS=(--cap-drop ALL)
+            echo "    cap_drop: [ALL]"
+        fi
         if (( ${#caps[@]} > 0 )); then
             echo "    cap_add:"
             for cap in "${caps[@]}"; do echo "      - ${cap}"; CAP_DOCKER_ARGS+=(--cap-add "${cap}"); done
+        fi
+        if [[ "${NO_NEW_PRIVILEGES}" == true ]]; then
+            CAP_MODE+=" + no-new-privileges"
+            CAP_DOCKER_ARGS+=(--security-opt no-new-privileges:true)
+            echo "    security_opt: [\"no-new-privileges:true\"]"
         fi
     } >"${override}"
     COMPOSE_ARGS+=(-f "${override}")
@@ -396,7 +406,7 @@ function unit_tests() {
 function record_not_executed() {
     local reason="$1" group id
     declare -A groups=(
-        [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui"
+        [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root"
         [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery message-size-limit"
         [SECURITY]="root-consumed-file-inventory negative-checks hostile-valid-inputs"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"
@@ -630,6 +640,7 @@ function lifecycle_main() {
         record LIFECYCLE.fingerprint-equals-reference failed "fingerprint or reference container not available"
     fi
     lifecycle_mailbox
+    lifecycle_sendmail
     lifecycle_restart
     close_scenario
 }
@@ -644,6 +655,7 @@ function lifecycle_mailbox() {
         || { record "LIFECYCLE.${id}" failed "GUI flow: ${result}"; return; }
     after=$(cd "${S_DATA}/managed" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
     changed=$(diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | awk '/^[<>]/ {print $4}' | sort -u | tr '\n' ' ')
+    S_BOX_ADDRESS="${address}" S_BOX_PW="${box_pw}"
     mail=$(driver mail --imap "${S_IMAP}" --submission "${S_SUBMISSION}" --address "${address}" --mailbox-password "${box_pw}" 2>&1) \
         || { record "LIFECYCLE.${id}" failed "IMAP login or delivery: ${mail}; GUI: ${result}"; return; }
     pid_after=$(docker exec "${S_CONTAINER}" supervisorctl pid mailserver)
@@ -651,6 +663,28 @@ function lifecycle_mailbox() {
         record "LIFECYCLE.${id}" passed "created through ${result}; IMAP login and delivery ${mail}; no restart (mailserver pid ${pid_after}); managed files changed: ${changed}"
     else
         record "LIFECYCLE.${id}" failed "the mail server or the container restarted (pid ${pid_before} to ${pid_after})"
+    fi
+}
+# The DMS mail user (UID 5000) runs sendmail for Sieve redirects and vacation replies; Postfix hands that over
+# through the setgid postdrop, which no-new-privileges would disable.
+function lifecycle_sendmail() {
+    local id=sendmail-as-non-root user before after output deadline
+    [[ -n "${S_BOX_ADDRESS}" ]] || { record "LIFECYCLE.${id}" failed "no mailbox from mailbox-via-gui"; return; }
+    user=$(docker exec "${S_CONTAINER}" getent passwd 5000 | cut -d: -f1)
+    before=$(driver count --imap "${S_IMAP}" --address "${S_BOX_ADDRESS}" --mailbox-password "${S_BOX_PW}" | jq -r '.count // -1')
+    output=$(printf 'From: %s\nTo: %s\nSubject: sendmail probe\n\nbody\n' "${user:-5000}@localhost" "${S_BOX_ADDRESS}" \
+        | docker exec -i -u 5000:5000 "${S_CONTAINER}" /usr/sbin/sendmail -i "${S_BOX_ADDRESS}" 2>&1)
+    local status=$?
+    after="${before}"
+    deadline=$((SECONDS + 60))
+    while (( status == 0 && after <= before && SECONDS < deadline )); do
+        sleep 2
+        after=$(driver count --imap "${S_IMAP}" --address "${S_BOX_ADDRESS}" --mailbox-password "${S_BOX_PW}" | jq -r '.count // -1')
+    done
+    if (( status == 0 && after > before )); then
+        record "LIFECYCLE.${id}" passed "sendmail as UID 5000 (${user:-unnamed}) delivered: INBOX ${before} to ${after} (${CAP_MODE})"
+    else
+        record "LIFECYCLE.${id}" failed "sendmail as UID 5000 (${user:-unnamed}) exit ${status}, INBOX ${before} to ${after} (${CAP_MODE}): ${output:0:300}"
     fi
 }
 # Task 10.3: docker restart with Setup_Marker; DMS starts without intervention, fingerprint unchanged.
@@ -1084,6 +1118,7 @@ function main() {
         case $1 in
         --group) shift; GROUPS_TO_RUN="${1:-}" ;;
         --cap-add) shift; CAP_ADD_SET="${1:-}"; [[ -n "${CAP_ADD_SET}" ]] || die "--cap-add needs a list" ;;
+        --no-new-privileges) NO_NEW_PRIVILEGES=true ;;
         --keep-image) KEEP_IMAGE=true ;;
         -h | --help) usage ;;
         *) echo "Error: unknown option '$1'" >&2; usage ;;
