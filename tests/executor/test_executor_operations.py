@@ -881,7 +881,7 @@ def test_install_tls_restores_the_previous_pair_when_certificate_replace_fails(e
         },
         old_metadata,
     )
-    check_equal(list(env.paths.tls_staging.iterdir()), [])
+    check_equal(sorted(p.name for p in env.paths.tls_staging.iterdir()), ["fullchain.pem", "privkey.pem"])
 
 
 def test_install_tls_first_write_failure_preserves_the_original_pair(env: Environment, monkeypatch) -> None:
@@ -913,7 +913,7 @@ def test_install_tls_first_write_failure_preserves_the_original_pair(env: Enviro
         for name in before
     }
     check_equal(after, before)
-    check_equal(list(env.paths.tls_staging.iterdir()), [])
+    check_equal(sorted(p.name for p in env.paths.tls_staging.iterdir()), ["fullchain.pem", "privkey.pem"])
 
 
 def test_install_tls_preserves_staging_and_can_retry_when_key_rollback_fails(env: Environment, monkeypatch) -> None:
@@ -964,7 +964,7 @@ def test_install_tls_removes_the_new_key_after_failed_first_pair_install(env: En
     monkeypatch.setattr(env.executor, "rename_entry", fail_certificate)
     check(_install(env)["ok"] is False)
     check_equal(list(env.paths.tls_dir.iterdir()), [])
-    check_equal(list(env.paths.tls_staging.iterdir()), [])
+    check_equal(sorted(p.name for p in env.paths.tls_staging.iterdir()), ["fullchain.pem", "privkey.pem"])
 
 
 def test_install_tls_refuses_an_existing_foreign_writable_key(env: Environment) -> None:
@@ -1000,7 +1000,8 @@ def test_install_tls_refuses_a_staged_symlink_and_a_group_writable_target(env: E
     (env.paths.tls_staging / "privkey.pem").write_bytes(key)
     check(_install(env)["ok"] is False)
 
-    _stage_pair(env, chain, key)
+    (env.paths.tls_staging / "fullchain.pem").unlink()
+    (env.paths.tls_staging / "fullchain.pem").write_bytes(chain)
     env.paths.tls_dir.chmod(0o775)
     check(_install(env)["ok"] is False)
     check_equal(list(env.paths.tls_dir.iterdir()), [])
@@ -1017,5 +1018,5 @@ def test_install_tls_deletes_the_staged_files_and_never_follows_a_staged_link(en
     (env.paths.tls_staging / "fullchain.pem").symlink_to(outside)
     (env.paths.tls_staging / "privkey.pem").write_bytes(key)
     check(_install(env)["ok"] is False)
-    check_equal(list(env.paths.tls_staging.iterdir()), [])
+    check_equal(sorted(path.name for path in env.paths.tls_staging.iterdir()), ["fullchain.pem", "privkey.pem"])
     check_equal(outside.read_bytes(), chain)

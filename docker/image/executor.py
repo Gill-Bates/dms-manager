@@ -599,18 +599,14 @@ class Executor:
         except OSError as error:
             message = f"the TLS staging directory cannot be opened ({error.strerror})"
             raise RefusedError(message) from error
-        preserve_staged_pair = False
         try:
-            return self._install_tls_from(staging)
-        except TLSRollbackError:
-            preserve_staged_pair = True
-            raise
+            answer = self._install_tls_from(staging)
+            for name in (KEY_FILE, CERT_FILE):
+                # Unlinking by name on the opened directory removes a planted link itself, never its target.
+                with contextlib.suppress(OSError):
+                    os.unlink(name, dir_fd=staging)
+            return answer
         finally:
-            if not preserve_staged_pair:
-                for name in (KEY_FILE, CERT_FILE):
-                    # Unlinking by name on the opened directory removes a planted link itself, never its target.
-                    with contextlib.suppress(OSError):
-                        os.unlink(name, dir_fd=staging)
             os.close(staging)
 
     def _install_tls_from(self, staging: int) -> dict[str, Any]:
