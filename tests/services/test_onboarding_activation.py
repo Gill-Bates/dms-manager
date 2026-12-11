@@ -1126,6 +1126,15 @@ def test_a_retry_does_not_keep_an_earlier_login_proof(rig: Rig) -> None:
     assert stored_record(rig)["login_proven"] is False
 
 
+def test_an_earlier_login_proof_is_not_shown_as_a_current_result_while_imaps_is_unreachable(rig: Rig) -> None:
+    service, probe = activated_then_restarted(rig)
+    assert service.check_postmaster_login(rig.admin, POSTMASTER_CREDENTIAL) is LoginOutcome.VERIFIED
+    probe.mode = "down"
+    status = service.verify(rig.admin)
+    assert status.state is not ActivationState.VERIFIED
+    assert {"auth_accepted", "auth_rejected", "postmaster"} <= set(status.unknown)
+
+
 def test_a_certificate_for_another_host_waits_in_the_window_and_then_names_one_precise_problem(rig: Rig) -> None:
     at_summary(rig)
     now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)

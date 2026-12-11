@@ -678,8 +678,8 @@ class ActivationService:
         if observed is not None and observed.imap is not True:
             # A login result without proven IMAPS reachability is no evidence; the check starts only after it.
             observed = replace(observed, postmaster_exists=None, login_accepted=None, wrong_login_rejected=None)
-        if observed is not None and login[1] is None and record.get("login_proven"):
-            # The password was proven by an earlier fresh login check; it is not asked for again and not kept.
+        if observed is not None and observed.imap is True and login[1] is None and record.get("login_proven"):
+            # The password was proven by an earlier login check; it carries over only while IMAPS is reachable now.
             observed = replace(observed, postmaster_exists=True, login_accepted=True, wrong_login_rejected=True)
         report = verify_deployment(
             VerificationExpectation(
