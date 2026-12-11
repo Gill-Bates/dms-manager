@@ -12,6 +12,10 @@ source "${BASH_SOURCE[0]%/*}/dms-common.sh" || exit 1
 dms_source /usr/local/bin/setup.d/security/misc.sh
 dms_source /usr/local/bin/setup.d/security/spoofing.sh
 
+function pfx_relay_configured() {
+  [[ -n ${DEFAULT_RELAY_HOST:-} || -n ${RELAY_HOST:-} || -f /tmp/docker-mailserver/postfix-relaymap.cf ]]
+}
+
 function pfx_pristine() {
   dms_timeout postconf -c "${PFX_PRISTINE_DIR}" -h "${1}"
 }
@@ -103,7 +107,10 @@ function main() {
   __setup__security__postscreen || dms_fail "__setup__security__postscreen failed"
   _setup_spoof_protection || dms_fail "_setup_spoof_protection failed"
   _setup_tls_level || dms_fail "_setup_tls_level failed"
-  _setup_relayhost || dms_fail "_setup_relayhost failed"
+  # DMS returns 1 when no relay source exists at all; that is the wanted no-relay state, already reset by pfx_neutralise.
+  if pfx_relay_configured; then
+    _setup_relayhost || dms_fail "_setup_relayhost failed"
+  fi
   pfx_apply_sizes
   # Without a running DMS only the files change; the first reload happens with the next DMS start.
   if dms_dms_running; then

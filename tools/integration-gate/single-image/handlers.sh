@@ -238,7 +238,7 @@ function handlers_h4() {
         && [[ "${mail}" == accepted && "${queue_after}" == "${queue_before}" && "$(h4_secret_hash)" == "${secret_on}" ]]; then
         record HANDLERS.h4-off passed "ENABLE_SRS=0 through the executor: ${state}; the four parameters are empty, postsrsd STOPPED, ports closed; mail ${mail}; queue entries ${queue_before} before, ${queue_after} after; secret unchanged"
     else
-        record HANDLERS.h4-off failed "answer: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-600); state: ${state}; params: ${params}; program: $(h4_program); mail: ${mail}; queue ${queue_before}/${queue_after}; secret now $(h4_secret_hash) before ${secret_on}"
+        record HANDLERS.h4-off failed "answer: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-600); state: ${state}; params: ${params}; program: $(h4_program); mail: ${mail}; queue ${queue_before}/${queue_after}; secret now $(h4_secret_hash) before ${secret_on}; ports open: $(h4_ports_open && echo yes || echo no); mail log: $(timeout 60 docker exec "${S_CONTAINER}" tail -n 20 /var/log/mail/mail.log 2>&1 | cut -c1-220 | tr '\n' '|')"
     fi
     on=$(h3_apply ENABLE_SRS=1)
     rewrite_again=$(h4_lookup)
