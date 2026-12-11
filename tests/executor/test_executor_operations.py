@@ -921,6 +921,8 @@ def test_install_tls_preserves_staging_and_can_retry_when_key_rollback_fails(env
     new_chain, new_key = _pair()
     (env.paths.tls_dir / "fullchain.pem").write_bytes(old_chain)
     (env.paths.tls_dir / "privkey.pem").write_bytes(old_key)
+    (env.paths.tls_dir / "privkey.pem").chmod(0o600)
+    (env.paths.tls_dir / "fullchain.pem").chmod(0o644)
     _stage_pair(env, new_chain, new_key)
     rename = env.executor.rename_entry
     key_renames = 0
