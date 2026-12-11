@@ -26,7 +26,8 @@ function rep_validate() {
   local NAME
   [[ ${LOGROTATE_INTERVAL:-} =~ ^(daily|weekly|monthly)$ ]] || dms_fail "LOGROTATE_INTERVAL must be daily, weekly or monthly" 2
   [[ ${LOGROTATE_COUNT:-} =~ ^[1-9][0-9]{0,2}$ ]] || dms_fail "LOGROTATE_COUNT must be a number from 1 to 999" 2
-  [[ ${PFLOGSUMM_TRIGGER:-} =~ ^(daily_cron|logrotate)?$ ]] || dms_fail "PFLOGSUMM_TRIGGER must be empty, daily_cron or logrotate" 2
+  # DMS turns an empty trigger into "none" while it loads the variables, so the wrapper sees both.
+  [[ ${PFLOGSUMM_TRIGGER:-} =~ ^(none|daily_cron|logrotate)?$ ]] || dms_fail "PFLOGSUMM_TRIGGER must be empty, none, daily_cron or logrotate" 2
   [[ ${LOGWATCH_INTERVAL:-none} =~ ^(none|daily|weekly)$ ]] || dms_fail "LOGWATCH_INTERVAL must be none, daily or weekly" 2
   for NAME in PFLOGSUMM_RECIPIENT LOGWATCH_RECIPIENT; do
     [[ -z ${!NAME:-} || ${!NAME} =~ ^${REP_ADDRESS}(,${REP_ADDRESS})*$ ]] \
