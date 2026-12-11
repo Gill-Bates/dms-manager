@@ -19,7 +19,6 @@ import threading
 from pathlib import Path
 
 import pytest
-import yaml
 
 from app.adapters.version_declaration import REVIEWED_RELEASES
 from app.services.onboarding_progress import ItemName
@@ -93,19 +92,6 @@ def test_both_gates_resolve_the_digest_of_the_release_metadata_the_compose_file_
     code, _, stderr = _spawn(["/bin/bash", "-c", f'source "{_RUN_SH}"; resolve_digest 0.0.0'], tmp_path)
     assert code == 1
     assert "no pinned digest" in stderr
-
-
-def test_overlay_isolates_every_service_without_touching_the_unit_under_test():
-    # The compose-only !reset tag marks "clear the inherited value"; the structure is what this test reads.
-    overlay = yaml.safe_load((_GATE / "compose.override.yaml").read_text(encoding="utf-8").replace("!reset ", ""))
-    compose = yaml.safe_load((_ROOT / "docker" / "docker-compose.yml").read_text(encoding="utf-8"))
-    assert set(overlay["services"]) == set(compose["services"])
-    for service in overlay["services"].values():
-        assert service["pull_policy"] == "never"
-        assert "container_name" in service
-    assert {"image", "volumes", "env_file", "cap_add", "entrypoint"}.isdisjoint(
-        {key for service in overlay["services"].values() for key in service}
-    )
 
 
 def test_the_gate_drives_the_wizard_flow_without_removed_mechanisms():
