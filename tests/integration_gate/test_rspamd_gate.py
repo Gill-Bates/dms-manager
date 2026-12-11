@@ -11,7 +11,6 @@ from pathlib import Path
 
 _ROOT = Path(__file__).parents[2]
 _RSPAMD = _ROOT / "tools" / "integration-gate" / "rspamd" / "run.sh"
-_START_SETTINGS = _ROOT / "tools" / "integration-gate" / "start-settings" / "run.sh"
 _PROVISIONING_FAILURE = 19
 _GATE_SETUP_ERROR = 2
 
@@ -110,7 +109,7 @@ def test_gate_work_directory_creation_failure_stops_before_writing(tmp_path: Pat
     _bin(bin_dir, "uv", "printf 'ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:%064d\\n' 0")
     _bin(bin_dir, "mktemp", "exit 1")
 
-    for script, arguments in ((_RSPAMD, ""), (_START_SETTINGS, "17.0.0 SS-01")):
+    for script, arguments in ((_RSPAMD, ""),):
         command = (
             f"source {shlex.quote(str(script))}; if main {arguments}; then rc=0; else rc=$?; fi; "
             'printf \'rc=%s work=<%s>\\n\' "$rc" "$WORK"; exit "$rc"'

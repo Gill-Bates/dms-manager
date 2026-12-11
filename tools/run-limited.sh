@@ -52,7 +52,7 @@ Exit codes: the command's own; 124 = no slot in time; 125 = setup error; 130/143
 Dependencies: flock, setsid, stat, node (optional: nice, ionice, systemd-run)
 
 Examples:
-  tools/run-limited.sh tools/integration-gate/run.sh <dms-version>
+  tools/run-limited.sh tools/integration-gate/single-image/run.sh [options]
   tools/run-limited.sh pytest
 EOF
     exit 1
