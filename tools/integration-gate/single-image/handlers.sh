@@ -175,15 +175,77 @@ function handlers_h3() {
     size=$(h3_ehlo_size)
     relay=$(timeout 120 docker exec "${S_CONTAINER}" postconf -h relayhost)
     running_on=$(h3_postfix_running)
-    off=$(h3_apply TLS_LEVEL=modern POSTFIX_MESSAGE_SIZE_LIMIT=10240000 POSTSCREEN_ACTION=enforce)
+    off=$(h3_apply TLS_LEVEL=modern POSTFIX_MESSAGE_SIZE_LIMIT=10240000 POSTSCREEN_ACTION=enforce DEFAULT_RELAY_HOST=)
     running_off=$(h3_postfix_running)
     if jq -e '.ok == true and (.result.steps[0].deviations | length == 0)' <<<"${on}" >/dev/null 2>&1 \
         && [[ "${state}" == "intermediate drop relay.example.test" && "${size}" == 20480000 && "${relay}" == relay.example.test && "${running_on}" == 2 ]] \
         && jq -e '.ok == true and (.result.steps[0].deviations | length == 0)' <<<"${off}" >/dev/null 2>&1 \
-        && [[ "$(h3_state)" == "modern enforce relay.example.test" && "$(h3_ehlo_size)" == 10240000 && "${running_off}" == 2 ]]; then
-        record HANDLERS.h3 passed "tls.level, mail.message_size_limit, relay.default_host and smtp.postscreen.action through the executor: observed ${state}; EHLO SIZE ${size}; postconf relayhost ${relay}; postfix and dovecot RUNNING; reset to modern, enforce and SIZE 10240000 (a relay host cannot be cleared through the executor)"
+        && [[ "$(h3_state)" == "modern enforce " && "$(h3_ehlo_size)" == 10240000 && "${running_off}" == 2 && -z "$(timeout 120 docker exec "${S_CONTAINER}" postconf -h relayhost)" ]]; then
+        record HANDLERS.h3 passed "tls.level, mail.message_size_limit, relay.default_host and smtp.postscreen.action through the executor: observed ${state}; EHLO SIZE ${size}; postconf relayhost ${relay}; postfix and dovecot RUNNING; reset to modern, enforce, SIZE 10240000 and an empty relay host (observed and postconf relayhost empty)"
     else
         record HANDLERS.h3 failed "on: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-600); state: ${state}; SIZE: ${size}; relayhost: ${relay}; running ${running_on}; off: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-400); running ${running_off}"
+    fi
+    close_scenario
+}
+# H4: the three SRS keys through the executor; the rewrite is proven at the lookup port Postfix itself queries, not by forwarding a mail to an outside host.
+H4_ADDRESS=user@example.org
+function h4_state() {
+    executor_call "${S_CONTAINER}" read-state '{"area":"srs"}' | jq -r '.result | "\(.enabled) \(.exclude_domains) \(.sender_classes)"'
+}
+function h4_lookup() { timeout 60 docker exec "${S_CONTAINER}" postmap -q "${H4_ADDRESS}" tcp:localhost:10001 2>/dev/null; }
+function h4_params() {
+    timeout 120 docker exec "${S_CONTAINER}" postconf -h sender_canonical_maps sender_canonical_classes recipient_canonical_maps recipient_canonical_classes | tr '\n' '|'
+}
+function h4_program() { timeout 120 docker exec "${S_CONTAINER}" supervisorctl -c /etc/supervisor/supervisord.conf status postsrsd | awk '{print $2}'; }
+function h4_secret_hash() { timeout 120 docker exec "${S_CONTAINER}" bash -c 'sha256sum /etc/postsrsd.secret 2>/dev/null | cut -d" " -f1'; }
+function h4_ports_open() {
+    timeout 120 docker exec "${S_CONTAINER}" bash -c '(exec 3<>/dev/tcp/127.0.0.1/10001) 2>/dev/null && (exec 3<>/dev/tcp/127.0.0.1/10002) 2>/dev/null'
+}
+function h4_answer_ok() { jq -e '.ok == true and (.result.steps[0].deviations | length == 0)' <<<"${1}" >/dev/null 2>&1; }
+function handlers_h4() {
+    local on excluded classes emptied off state params rewrite rewrite_excluded rewrite_back rewrite_again secret_on queue_before queue_after mail
+    open_scenario h4 && run_wizard && scenario_dms_up || { record HANDLERS.h4-on failed "stack, wizard or DMS start failed (${WIZARD_OUT:-})"; close_scenario; return; }
+    queue_before=$(h1_queue)
+    on=$(h3_apply ENABLE_SRS=1)
+    state=$(h4_state)
+    rewrite=$(h4_lookup)
+    secret_on=$(h4_secret_hash)
+    if h4_answer_ok "${on}" && [[ "${state}" == "true [] envelope_sender" && "${rewrite}" == SRS0=* && "$(h4_program)" == RUNNING && -n "${secret_on}" ]] && h4_ports_open; then
+        record HANDLERS.h4-on passed "ENABLE_SRS=1 through the executor: ${state}; postsrsd RUNNING, both lookup ports answer; ${H4_ADDRESS} becomes ${rewrite}; secret present"
+    else
+        record HANDLERS.h4-on failed "answer: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-600); state: ${state}; rewrite: ${rewrite}; program: $(h4_program); secret: ${secret_on}"
+    fi
+    excluded=$(h3_apply SRS_EXCLUDE_DOMAINS=example.org)
+    state=$(h4_state)
+    rewrite_excluded=$(h4_lookup)
+    classes=$(h3_apply SRS_SENDER_CLASSES=envelope_sender,header_sender)
+    params=$(h4_params)
+    emptied=$(h3_apply SRS_EXCLUDE_DOMAINS=)
+    rewrite_back=$(h4_lookup)
+    if h4_answer_ok "${excluded}" && h4_answer_ok "${classes}" && h4_answer_ok "${emptied}" \
+        && [[ "${state}" == "true [\"example.org\"] envelope_sender" && -z "${rewrite_excluded}" && "${params}" == "tcp:localhost:10001|envelope_sender,header_sender|tcp:localhost:10002|"* && "${rewrite_back}" == SRS0=* ]] \
+        && [[ "$(h4_state)" == "true [] envelope_sender,header_sender" ]]; then
+        record HANDLERS.h4-config passed "exclude_domains=example.org: no rewrite (${state}); sender_classes envelope_sender,header_sender (${params}); empty list: rewrite back (${rewrite_back})"
+    else
+        record HANDLERS.h4-config failed "excluded: $(jq -c . <<<"${excluded}" 2>/dev/null | cut -c1-400); state: ${state}; rewrite while excluded: ${rewrite_excluded}; classes: $(jq -c . <<<"${classes}" 2>/dev/null | cut -c1-400); params: ${params}; emptied: $(jq -c . <<<"${emptied}" 2>/dev/null | cut -c1-400); rewrite after: ${rewrite_back}"
+    fi
+    off=$(h3_apply ENABLE_SRS=0)
+    state=$(h4_state)
+    params=$(h4_params)
+    mail=$(h1_mail_accepted)
+    queue_after=$(h1_queue)
+    if h4_answer_ok "${off}" && [[ "${state}" == "false null null" && "${params}" == "|||"* && "$(h4_program)" == STOPPED ]] && ! h4_ports_open \
+        && [[ "${mail}" == accepted && "${queue_after}" == "${queue_before}" && "$(h4_secret_hash)" == "${secret_on}" ]]; then
+        record HANDLERS.h4-off passed "ENABLE_SRS=0 through the executor: ${state}; the four parameters are empty, postsrsd STOPPED, ports closed; mail ${mail}; queue entries ${queue_before} before, ${queue_after} after; secret unchanged"
+    else
+        record HANDLERS.h4-off failed "answer: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-600); state: ${state}; params: ${params}; program: $(h4_program); mail: ${mail}; queue ${queue_before}/${queue_after}; secret now $(h4_secret_hash) before ${secret_on}"
+    fi
+    on=$(h3_apply ENABLE_SRS=1)
+    rewrite_again=$(h4_lookup)
+    if h4_answer_ok "${on}" && [[ "$(h4_secret_hash)" == "${secret_on}" && "${rewrite_again}" == "${rewrite}" ]]; then
+        record HANDLERS.h4-reuse passed "ENABLE_SRS=1 again: the secret is the same file content and ${H4_ADDRESS} gives the same rewrite ${rewrite_again}"
+    else
+        record HANDLERS.h4-reuse failed "answer: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-600); secret $(h4_secret_hash) before ${secret_on}; rewrite ${rewrite_again} before ${rewrite}"
     fi
     close_scenario
 }
@@ -191,4 +253,5 @@ function group_handlers() {
     handlers_h1
     handlers_h2
     handlers_h3
+    handlers_h4
 }
