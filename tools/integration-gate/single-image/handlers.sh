@@ -166,6 +166,44 @@ function h3_ehlo_size() {
         printf "QUIT\r\n" >&3'
 }
 function h3_postfix_running() { timeout 120 docker exec "${S_CONTAINER}" supervisorctl -c /etc/supervisor/supervisord.conf status postfix dovecot | grep -c RUNNING; }
+function h3_postconf() { timeout 120 docker exec "${S_CONTAINER}" postconf -h "$@"; }
+# DNSBL is enabled when postscreen_dnsbl_sites is set and the action is not ignore (the executor's derivation)
+function h3_dnsbl_observed() {
+    local sites action
+    sites=$(h3_postconf postscreen_dnsbl_sites) && action=$(h3_postconf postscreen_dnsbl_action) || return 1
+    if [[ -n "${sites//[[:space:]]/}" && "${action}" != ignore ]]; then echo "enabled action=${action}"; else echo "disabled action=${action}"; fi
+}
+function h3_spoof_observed() {
+    local mua maps
+    mua=$(h3_postconf mua_sender_restrictions) && maps=$(h3_postconf smtpd_sender_login_maps) || return 1
+    if [[ "${mua}" == reject_authenticated_sender_login_mismatch,* && "${maps}" == *texthash:/etc/postfix/virtual* ]]; then echo on; elif [[ "${mua}" == '$dms_smtpd_sender_restrictions' && -z "${maps}" ]]; then echo off; else echo "mixed mua=${mua} maps=${maps}"; fi
+}
+function h3_mailbox_observed() { echo "$(h3_postconf mailbox_size_limit)/$(h3_postconf virtual_mailbox_limit)"; }
+# One key per check line: set, observe the running service within the poll limit, reset, observe again, postfix and dovecot still RUNNING
+function h3_effect_check() {
+    local id="$1" label="$2" observer="$3" want_on="$4" want_off="$5" on_pair="$6" off_pair="$7" on off seen_on seen_off running
+    on=$(h3_apply "${on_pair}")
+    poll "${observer}_is" "${want_on}" >/dev/null 2>&1
+    seen_on=$("${observer}")
+    running=$(h3_postfix_running)
+    off=$(h3_apply "${off_pair}")
+    poll "${observer}_is" "${want_off}" >/dev/null 2>&1
+    seen_off=$("${observer}")
+    if jq -e '.ok == true' <<<"${on}" >/dev/null 2>&1 && jq -e '.ok == true' <<<"${off}" >/dev/null 2>&1 \
+        && [[ "${seen_on}" == "${want_on}" && "${seen_off}" == "${want_off}" && "${running}" == 2 && "$(h3_postfix_running)" == 2 ]]; then
+        record "HANDLERS.${id}" passed "${label}: ${on_pair} observed as ${seen_on}; reset with ${off_pair} observed as ${seen_off}; postfix and dovecot RUNNING"
+    else
+        record "HANDLERS.${id}" failed "${label}: on ${on_pair} observed ${seen_on} (wanted ${want_on}); off ${off_pair} observed ${seen_off} (wanted ${want_off}); running ${running}; on: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-300); off: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-300)"
+    fi
+}
+function h3_dnsbl_observed_is() { [[ "$(h3_dnsbl_observed)" == "$1" ]]; }
+function h3_spoof_observed_is() { [[ "$(h3_spoof_observed)" == "$1" ]]; }
+function h3_mailbox_observed_is() { [[ "$(h3_mailbox_observed)" == "$1" ]]; }
+function handlers_h3_effects() {
+    h3_effect_check h3-dnsbl "smtp.dnsbl.enabled" h3_dnsbl_observed "enabled action=enforce" "disabled action=ignore" ENABLE_DNSBL=1 ENABLE_DNSBL=0
+    h3_effect_check h3-spoof "security.sender_spoof_protection.enabled" h3_spoof_observed on off SPOOF_PROTECTION=1 SPOOF_PROTECTION=0
+    h3_effect_check h3-mailbox-limit "mail.mailbox_size_limit" h3_mailbox_observed "51200000/51200000" "0/0" POSTFIX_MAILBOX_SIZE_LIMIT=51200000 POSTFIX_MAILBOX_SIZE_LIMIT=0
+}
 # One checkpoint for the group: three easily observed keys plus the postscreen action; the rest is covered by the unit tests.
 function handlers_h3() {
     local on off state size relay running_on running_off
@@ -185,6 +223,7 @@ function handlers_h3() {
     else
         record HANDLERS.h3 failed "on: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-600); state: ${state}; SIZE: ${size}; relayhost: ${relay}; running ${running_on}; off: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-400); running ${running_off}"
     fi
+    handlers_h3_effects
     close_scenario
 }
 # H4: the three SRS keys through the executor; the rewrite is proven at the lookup port Postfix itself queries, not by forwarding a mail to an outside host.

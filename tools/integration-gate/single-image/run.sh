@@ -292,7 +292,7 @@ function tls_key_is_root_owned() {
     key=$(docker exec "${container}" stat -c '%u:%g %a' /etc/dms-certs/privkey.pem) || return 1
     chain=$(docker exec "${container}" stat -c '%u:%g %a' /etc/dms-certs/fullchain.pem) || return 1
     TLS_DETAIL="privkey.pem ${key}; fullchain.pem ${chain}"
-    [[ "${key}" == "0:10001 440" && "${chain%% *}" == "0:0" ]]
+    [[ "${key}" == "0:0 400" && "${chain%% *}" == "0:0" ]]
 }
 function keys_are_secure() {
     local data="$1" name mode owner
@@ -407,7 +407,7 @@ function record_not_executed() {
     local reason="$1" group id
     declare -A groups=(
         [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root manager-reads-mail-log"
-        [HANDLERS]="h1-on h1-idempotent h1-off h2-on h2-idempotent h2-off h3 h4-on h4-config h4-off h4-reuse h5-pflogsumm h5-logwatch h5-addresses h5-logrotate"
+        [HANDLERS]="h1-on h1-idempotent h1-off h2-on h2-idempotent h2-off h3 h3-dnsbl h3-spoof h3-mailbox-limit h4-on h4-config h4-off h4-reuse h5-pflogsumm h5-logwatch h5-addresses h5-logrotate"
         [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery message-size-limit"
         [SECURITY]="root-consumed-file-inventory negative-checks hostile-valid-inputs"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"
