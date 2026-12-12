@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from app.adapters.v17.start_set import DMS_MANAGED_MOUNT
+from app.provisioning import master as master_module
 from app.provisioning import prepare as prepare_module
 from app.provisioning.__main__ import EXIT_OK, EXIT_STORAGE, main
 from app.provisioning.keys import installation_is_new
@@ -543,3 +544,64 @@ def test_the_empty_prepared_postfix_files_do_not_make_an_installation_look_used(
     assert installation_is_new([tmp_path])
     (tmp_path / prepare_module.POSTFIX_MANAGED_FILES[0]).write_text("a@example.org|x\n")
     assert not installation_is_new([tmp_path])
+
+
+def _credential(secrets: Path) -> str:
+    secrets.mkdir()
+    material = master_module.build_master()
+    master_module.store_secret(secrets, material, uid=os.getuid(), gid=os.getgid())
+    return material.password
+
+
+def test_the_masters_file_is_written_from_the_credential_as_the_protected_owner_and_kept(tmp_path: Path) -> None:
+    password = _credential(tmp_path / "secrets")
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    owner = {"uid": os.getuid(), "gid": os.getgid()}
+    assert prepare_module.install_masters_file(managed, tmp_path / "secrets", **owner) == "created"
+    path = managed / master_module.MASTERS_FILE
+    info = path.lstat()
+    assert (stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid) == (0o640, os.getuid(), os.getgid())
+    assert master_module.verify_masters_file(path.read_bytes(), password)
+    content = path.read_bytes()
+    assert prepare_module.install_masters_file(managed, tmp_path / "secrets", **owner) == "verified"
+    assert path.read_bytes() == content
+    assert [item.name for item in managed.iterdir()] == [master_module.MASTERS_FILE]
+
+
+def test_without_a_credential_no_masters_file_is_written(tmp_path: Path) -> None:
+    (tmp_path / "secrets").mkdir()
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    assert prepare_module.install_masters_file(managed, tmp_path / "secrets") == "skipped"
+    assert list(managed.iterdir()) == []
+
+
+@pytest.mark.parametrize("damage", ["mode", "content", "link"])
+def test_an_unusable_existing_masters_file_is_a_startup_error_and_stays_unchanged(tmp_path: Path, damage: str) -> None:
+    _credential(tmp_path / "secrets")
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    path = managed / master_module.MASTERS_FILE
+    if damage == "link":
+        path.symlink_to(tmp_path / "elsewhere")
+    else:
+        path.write_bytes(master_module.build_master().masters_file if damage == "content" else b"")
+        path.chmod(0o644 if damage == "mode" else 0o640)
+    if damage == "mode":
+        path.write_bytes(
+            master_module.build_master(master_module.read_credential(tmp_path / "secrets")[1]).masters_file
+        )
+    before = path.read_bytes() if damage != "link" else None
+    owner = {"uid": os.getuid(), "gid": os.getgid()}
+    with pytest.raises(StorageError, match=r"unusable.*Remove it"):
+        prepare_module.install_masters_file(managed, tmp_path / "secrets", **owner)
+    assert (path.read_bytes() if damage != "link" else None) == before
+
+
+def test_the_bootstrap_masters_file_does_not_make_an_installation_look_used(tmp_path: Path) -> None:
+    _credential(tmp_path / "secrets")
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    prepare_module.install_masters_file(managed, tmp_path / "secrets", uid=os.getuid(), gid=os.getgid())
+    assert installation_is_new([managed])

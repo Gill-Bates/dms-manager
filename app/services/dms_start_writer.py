@@ -6,15 +6,15 @@
 
 """Manager-side writer of everything DMS needs for its first start (decision D1, file-based settings).
 After the wizard is confirmed the manager writes the postmaster account with the wizard's password hash, the
-empty managed files, the self-signed certificate and the quota master account. The start values go last: the
-manager stages one file per variable and the Privileged_Executor validates and activates them (`managed/start/`
-is root-owned), so every file they refer to exists by then. A finished write sets the Setup_Marker and starts DMS.
+empty managed files and the self-signed certificate; the quota master file belongs to the root bootstrap. The start
+values go last: the manager stages one file per variable and the Privileged_Executor validates and activates them
+(`managed/start/` is root-owned), so every file they refer to exists by then. A finished write sets the Setup_Marker
+and starts DMS.
 """
 
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import os
 import secrets
@@ -32,7 +32,7 @@ from app.adapters.v17 import MANAGED_FILES
 from app.adapters.v17.start_set import START_VALUE_DIR, render_value_files
 from app.config.volume import LockTimeoutError, ManagedVolume
 from app.executor_link import ExecutorError, ExecutorLink, ensure_started, mark_setup_complete, read_tls_state
-from app.provisioning.master import CREDENTIAL_FILE, MASTER_USER, MASTERS_FILE, build_master, verify_masters_file
+from app.provisioning.master import MASTERS_FILE
 from app.provisioning.tls import CERT_FILE, KEY_FILE, generate_self_signed
 
 if TYPE_CHECKING:
@@ -129,7 +129,6 @@ class DmsStartWriter:
             self._ensure_certificate(plan.hostname)
         elif plan.certificate_required:
             self._require_certificate(plan.hostname)
-        self._ensure_master()
         self._link_config()
         self._apply_start_values(values)
 
@@ -228,26 +227,6 @@ class DmsStartWriter:
             )
             raise StartWriteError(message)
 
-    def _ensure_master(self) -> None:
-        """Install the hash of the credential the image bootstrap generated; never generate or replace one here."""
-        secrets_dir = self._dirs.manager_secrets
-        if secrets_dir is None:
-            log.warning("no manager secrets directory: the quota master account is not provisioned")
-            return
-        password = _prepared_password(secrets_dir / CREDENTIAL_FILE)
-        material = build_master(password)
-        path = self._dirs.managed / MASTERS_FILE
-        existing = _read_bytes(path)
-        if existing is not None and existing.strip():
-            if not verify_masters_file(existing, password):
-                message = (
-                    f"{path} already holds a Dovecot master entry that does not match the prepared credential; "
-                    "the manager never changes it. Remove that entry or restore the credential, then retry"
-                )
-                raise StartWriteError(message)
-            return
-        _write_file(self._dirs.managed, MASTERS_FILE, material.masters_file, _PUBLIC_FILE)
-
     def _link_config(self) -> None:
         """DMS reads its config root, so each managed file is linked from there when the manager may write it."""
         config = self._dirs.config
@@ -271,32 +250,6 @@ class DmsStartWriter:
             except OSError as error:
                 message = f"cannot link {link}: {error.strerror}; check that the manager may write there"
                 raise StartWriteError(message) from error
-
-
-def _prepared_password(path: Path) -> str:
-    """The password the image bootstrap stored for the manager; a missing or unusable file stops the activation."""
-    recovery = (
-        "the image bootstrap generates it on a fresh installation: remove the manager and DMS data directories of this "
-        "unused installation and run docker compose up again, or see the quota master section of docs/first-start.md"
-    )
-    try:
-        data = _read_bytes(path)
-    except StartWriteError as error:
-        message = f"{error}; {recovery}"
-        raise StartWriteError(message) from error
-    if data is None:
-        message = f"the quota master credential {path} is missing; {recovery}"
-        raise StartWriteError(message)
-    try:
-        content = json.loads(data)
-        username, password = content["username"], content["password"]
-    except (ValueError, KeyError, TypeError) as error:
-        message = f"the quota master credential {path} is not readable as a credential; {recovery}"
-        raise StartWriteError(message) from error
-    if username != MASTER_USER or not isinstance(password, str) or not password:
-        message = f"the quota master credential {path} does not hold the expected master user; {recovery}"
-        raise StartWriteError(message)
-    return password
 
 
 def _install_pair(link: ExecutorLink, certificate_pem: bytes, private_key_pem: bytes) -> None:

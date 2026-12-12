@@ -18,6 +18,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import secrets
 import stat
 import struct
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from typing import TYPE_CHECKING
 from app.adapters.v17 import MANAGED_FILES, QUOTAS_FILE
 from app.adapters.v17.start_set import DMS_MANAGED_MOUNT, TLS_MOUNT
 
-from .master import MASTERS_FILE
+from .master import MASTERS_FILE, CredentialState, build_master, read_credential, verify_masters_file
 from .rspamd import COMMANDS_FILE
 from .service import MANAGER_GID, MANAGER_UID, StorageError
 
@@ -167,6 +168,81 @@ def precreate_postfix_files(managed_dir: Path, *, uid: int = 0, gid: int | None 
     finally:
         os.close(directory)
     return created
+
+
+def install_masters_file(managed_dir: Path, secrets_dir: Path, *, uid: int = 0, gid: int | None = None) -> str:
+    """Write `dovecot-masters.cf` from the quota master credential as `uid:gid` 0640; created, verified or skipped.
+
+    Only root writes it and Dovecot parses it as root. A valid file is kept; any other existing entry (wrong owner,
+    group or mode, hard link, link, non-regular or non-matching content) is a startup error, never replaced.
+    """
+    gid = MANAGER_GID if gid is None else gid
+    path = managed_dir / MASTERS_FILE
+    state, password = read_credential(secrets_dir)
+    if state is CredentialState.ABSENT:
+        log.info("no quota master credential: %s is not written", path)
+        return "skipped"
+    try:
+        directory = os.open(managed_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise StorageError(_describe(managed_dir, error)) from error
+    try:
+        existing = _lstat_at(directory, MASTERS_FILE)
+        if existing is not None:
+            _verify_masters_entry(directory, path, existing, password, (uid, gid))
+            return "verified"
+        _create_masters_file(directory, build_master(password).masters_file, uid, gid)
+    except OSError as error:
+        raise StorageError(_describe(path, error)) from error
+    else:
+        log.info("created %s (uid %d, gid %d, mode %03o)", path, uid, gid, POSTFIX_FILE_MODE)
+        return "created"
+    finally:
+        os.close(directory)
+
+
+def _masters_recovery(path: Path, problem: str) -> str:
+    return (
+        f"{path} is unusable: {problem}. It was not changed. Remove it (its content is derived from the quota master "
+        "credential) and restart the container so the image bootstrap writes it again"
+    )
+
+
+def _verify_masters_entry(
+    directory: int, path: Path, info: os.stat_result, password: str, owner: tuple[int, int]
+) -> None:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise StorageError(_masters_recovery(path, "it is a link, a hard link or not a regular file"))
+    observed = (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode))
+    if observed != (*owner, POSTFIX_FILE_MODE):
+        found = f"{observed[0]}:{observed[1]} mode {observed[2]:04o}"
+        expected = f"{owner[0]}:{owner[1]} mode {POSTFIX_FILE_MODE:04o}"
+        raise StorageError(_masters_recovery(path, f"owner, group and mode are {found}, expected {expected}"))
+    descriptor = os.open(MASTERS_FILE, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+    with os.fdopen(descriptor, "rb") as stream:
+        content = stream.read()
+    try:
+        matches = verify_masters_file(content, password)
+    except ValueError:
+        matches = False
+    if not matches:
+        raise StorageError(_masters_recovery(path, "it does not hold the master entry of the quota master credential"))
+
+
+def _create_masters_file(directory: int, content: bytes, uid: int, gid: int) -> None:
+    temporary = f".{MASTERS_FILE}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    descriptor = os.open(temporary, flags, POSTFIX_FILE_MODE, dir_fd=directory)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            os.fchown(stream.fileno(), uid, gid)
+            os.fchmod(stream.fileno(), POSTFIX_FILE_MODE)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, MASTERS_FILE, src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        os.unlink(temporary, dir_fd=directory)
 
 
 def _protect_entry(directory: int, path: Path, uid: int, gid: int) -> str:

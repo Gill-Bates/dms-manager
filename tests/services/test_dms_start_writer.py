@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import errno
-import json
 import stat
 import threading
 import time
@@ -33,7 +32,7 @@ from app.adapters.version_declaration import REVIEWED_RELEASES, SHIPPED_RELEASE,
 from app.config import volume as volume_module
 from app.config.volume import LockTimeoutError, ManagedVolume
 from app.executor_link import ExecutorLink
-from app.provisioning.master import CREDENTIAL_FILE, MASTER_USER, MASTERS_FILE, build_master, verify_masters_file
+from app.provisioning.master import MASTERS_FILE
 from app.provisioning.tls import CERT_FILE, KEY_FILE, validate_pair
 from app.security.dms_password_hash import Sha512CryptHasher
 from app.services import dms_start_writer as writer_module
@@ -147,47 +146,14 @@ def test_the_self_signed_certificate_fits_the_host_and_the_key_stays_private(dir
     assert stat.S_IMODE((dirs.tls / KEY_FILE).stat().st_mode) == KEY_MODE
 
 
-def _secrets_snapshot(directory: Path) -> dict[str, tuple[bytes, int]]:
-    return {item.name: (item.read_bytes(), item.stat().st_mtime_ns) for item in directory.iterdir()}
-
-
-def test_the_wizard_installs_the_hash_of_exactly_the_prepared_credential(dirs: WriterDirectories) -> None:
+def test_the_writer_never_writes_the_master_file_or_touches_the_credential(dirs: WriterDirectories) -> None:
     assert dirs.manager_secrets is not None
-    before = _secrets_snapshot(dirs.manager_secrets)
-    prepared = json.loads((dirs.manager_secrets / CREDENTIAL_FILE).read_text())
-    plan = make_plan()
-    DmsStartWriter(dirs).write(plan)
-    DmsStartWriter(dirs).write(plan)
-    assert prepared["username"] == MASTER_USER
-    assert verify_masters_file((dirs.managed / MASTERS_FILE).read_bytes(), prepared["password"])
-    # Nothing is generated or written into the secrets directory by the manager.
-    assert _secrets_snapshot(dirs.manager_secrets) == before
-
-
-def test_a_missing_or_unusable_prepared_credential_stops_the_activation_with_a_recovery_hint(
-    dirs: WriterDirectories,
-) -> None:
-    assert dirs.manager_secrets is not None
-    path = dirs.manager_secrets / CREDENTIAL_FILE
-    plan = make_plan()
-    for damage in (path.unlink, lambda: (path.write_text("not json"), path.chmod(0o440))):
-        damage()
-        with pytest.raises(StartWriteError, match="image bootstrap generates it"):
-            DmsStartWriter(dirs).write(plan)
-        assert not (dirs.managed / MASTERS_FILE).exists()
-        assert _value_files(dirs) == set()
-        assert [item.name for item in dirs.manager_secrets.iterdir()] in ([], [CREDENTIAL_FILE])
-
-
-def test_an_existing_foreign_master_account_is_refused_and_never_changed(dirs: WriterDirectories) -> None:
-    foreign = build_master().masters_file
-    dirs.managed.mkdir(exist_ok=True)
-    (dirs.managed / MASTERS_FILE).write_bytes(foreign)
-    (dirs.managed / MASTERS_FILE).chmod(PUBLIC_MODE)
-    with pytest.raises(StartWriteError, match="master entry that does not match"):
-        DmsStartWriter(dirs).write(make_plan())
-    assert (dirs.managed / MASTERS_FILE).read_bytes() == foreign
-    assert _value_files(dirs) == set()
+    before = {item.name: (item.read_bytes(), item.stat().st_mtime_ns) for item in dirs.manager_secrets.iterdir()}
+    DmsStartWriter(dirs).write(make_plan())
+    assert not (dirs.managed / MASTERS_FILE).exists()
+    assert {
+        item.name: (item.read_bytes(), item.stat().st_mtime_ns) for item in dirs.manager_secrets.iterdir()
+    } == before
 
 
 def test_the_config_root_links_every_managed_file(dirs: WriterDirectories) -> None:
@@ -197,14 +163,14 @@ def test_the_config_root_links_every_managed_file(dirs: WriterDirectories) -> No
         assert (dirs.config / name).readlink().as_posix() == f"managed/{name}"
 
 
-def test_a_repeated_write_keeps_account_certificate_and_master(dirs: WriterDirectories) -> None:
+def test_a_repeated_write_keeps_account_and_certificate(dirs: WriterDirectories) -> None:
     writer = DmsStartWriter(dirs)
     plan = make_plan()
     writer.write(plan)
     assert dirs.tls is not None
-    before = [(dirs.tls / KEY_FILE).read_bytes(), (dirs.managed / MASTERS_FILE).read_bytes()]
+    before = (dirs.tls / KEY_FILE).read_bytes()
     writer.write(plan)
-    assert [(dirs.tls / KEY_FILE).read_bytes(), (dirs.managed / MASTERS_FILE).read_bytes()] == before
+    assert (dirs.tls / KEY_FILE).read_bytes() == before
     assert len(ACCOUNTS_FORMAT.parse((dirs.managed / "postfix-accounts.cf").read_text()).entries) == 1
 
 

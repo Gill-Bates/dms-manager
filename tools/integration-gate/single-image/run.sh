@@ -297,7 +297,7 @@ function tls_key_is_root_owned() {
 function managed_rights_ok() {
     local container="$1" name want got
     MANAGED_DETAIL=""
-    for name in postfix-accounts.cf postfix-virtual.cf postfix-regexp.cf dovecot-quotas.cf; do
+    for name in postfix-accounts.cf postfix-virtual.cf postfix-regexp.cf dovecot-quotas.cf dovecot-masters.cf; do
         want="0:10001 640"
         got=$(docker exec "${container}" stat -c '%u:%g %a' "/tmp/docker-mailserver/managed/${name}" 2>/dev/null) || continue
         MANAGED_DETAIL+="${name} ${got}; "

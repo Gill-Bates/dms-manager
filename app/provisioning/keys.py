@@ -26,6 +26,7 @@ from app.config.volume import LOCK_NAME
 from app.security.crypto import KEY_FILE_ENV, KEY_FILE_NAME, CryptoError, generate_key_text, load_keyring
 from app.startup import MIN_SESSION_KEY_LENGTH, SESSION_KEY_FILE_ENV, StartupError, load_session_key
 
+from .master import HASH_PREFIX, MASTER_USER, MASTERS_FILE
 from .prepare import MANAGER_GID, MANAGER_UID, POSTFIX_MANAGED_FILES
 from .rspamd import COMMANDS_FILE
 from .service import ProvisioningError, StorageError, log
@@ -51,6 +52,9 @@ class KeysInvalidError(KeysMissingError):
     """An existing key file is unusable; it is never rotated or replaced automatically."""
 
 
+_MASTERS_MAX_BYTES = 1024
+
+
 def installation_is_new(directories: Iterable[Path]) -> bool:
     """True only when every directory is missing or readable and empty; unreadable or unusual means unknown."""
     for directory in directories:
@@ -72,10 +76,12 @@ def installation_is_new(directories: Iterable[Path]) -> bool:
 
 
 def _is_prepared_quota_file(entry: os.DirEntry[str]) -> bool:
-    """The empty quota and Postfix files, the Rspamd hashes file and the manager's lock file show no use."""
+    """The empty quota and Postfix files, the master entry, the Rspamd hashes file and the lock file show no use."""
     try:
         if entry.name in (COMMANDS_FILE, LOCK_NAME):
             return entry.is_file(follow_symlinks=False)
+        if entry.name == MASTERS_FILE:
+            return _is_bootstrap_masters_file(entry)
         return (
             entry.name in (QUOTAS_FILE, *POSTFIX_MANAGED_FILES)
             and entry.is_file(follow_symlinks=False)
@@ -83,6 +89,14 @@ def _is_prepared_quota_file(entry: os.DirEntry[str]) -> bool:
         )
     except OSError:
         return False
+
+
+def _is_bootstrap_masters_file(entry: os.DirEntry[str]) -> bool:
+    """The bootstrap writes the master entry itself before the wizard, so it shows no use either."""
+    if not entry.is_file(follow_symlinks=False) or entry.stat(follow_symlinks=False).st_size > _MASTERS_MAX_BYTES:
+        return False
+    with Path(entry.path).open("rb") as stream:
+        return stream.read().startswith(f"{MASTER_USER}|{HASH_PREFIX}".encode())
 
 
 def provision_keys(

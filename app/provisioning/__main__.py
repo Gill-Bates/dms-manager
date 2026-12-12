@@ -30,6 +30,7 @@ from .master import (
 from .prepare import (
     LOG_ACCESS_ACL,
     grant_log_access,
+    install_masters_file,
     link_managed_files,
     owned_directories,
     precreate_postfix_files,
@@ -131,6 +132,7 @@ def _bootstrap() -> int:
     if managed in owned:
         protect_quota_file(managed, uid=QUOTA_FILE_OWNER)
         precreate_postfix_files(managed, uid=QUOTA_FILE_OWNER)
+        install_masters_file(managed, manager_secrets, uid=QUOTA_FILE_OWNER)
     link_managed_files(config_dir)
     # Measured: without the ACL, mail.log is root:root 0640 after a restart and UID 10001 cannot read it.
     # A state that grants nothing never fails the job: the manager shows the reason on the Logs page.

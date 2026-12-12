@@ -436,6 +436,7 @@ def test_a_matching_master_entry_is_accepted(cli: dict[str, Path]) -> None:
     master.provision_credential(cli["secrets"], first_install=True)
     password = json.loads(_credential(cli).read_text())["password"]
     (cli["managed"] / master.MASTERS_FILE).write_bytes(master.build_master(password).masters_file)
+    (cli["managed"] / master.MASTERS_FILE).chmod(0o640)
     assert main(["bootstrap"]) == EXIT_OK
 
 
