@@ -189,13 +189,17 @@ test("a newer filter request replaces a slower older one", async ({ page, reques
 		// The held request was aborted by the newer one, so it is already handled.
 		await route.continue().catch(() => {});
 	});
-	const older = page.waitForRequest((item) => item.url().includes("q=user1"));
-	await page.locator(SEARCH()).fill("user1");
-	const oldRequest = await older;
-	await page.locator(SEARCH()).fill("user22@");
-	await expect(rows(page)).toHaveCount(1);
-	release();
-	await page.unroute("**/ui/logs?*");
+	let oldRequest;
+	try {
+		const older = page.waitForRequest((item) => item.url().includes("q=user1"));
+		await page.locator(SEARCH()).fill("user1");
+		oldRequest = await older;
+		await page.locator(SEARCH()).fill("user22@");
+		await expect(rows(page)).toHaveCount(1);
+	} finally {
+		release();
+		await page.unroute("**/ui/logs?*");
+	}
 	const problems = diagnostics.drain();
 	const expectedFailure = `request failed: GET ${oldRequest.url()}`;
 	const abort = problems.find((problem) => problem.startsWith(expectedFailure));

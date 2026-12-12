@@ -263,7 +263,7 @@ const freePorts = async (count) => {
 const READY_TIMEOUT_MS = 60_000;
 const STOP_TIMEOUT_MS = 5_000;
 /** Starts a test server on free ports with its own in-memory state; the log tail explains a failed start. */
-async function startOwnServer() {
+export async function startOwnServer() {
 	const [port, controlPort] = await freePorts(2);
 	const server = { port, controlPort, baseUrl: `http://127.0.0.1:${port}`, controlUrl: `http://127.0.0.1:${controlPort}` };
 	let log = "";

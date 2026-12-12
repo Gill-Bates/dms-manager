@@ -10,7 +10,7 @@
 // State: read-only pages plus the signed-in user's stored theme, which resets after each case on the engine's own server.
 import { themeSnapshot } from "./a11y-measure.mjs";
 import { expect, isolatedTest as test } from "./fixtures.mjs";
-import { MATRIX_WIDTHS, VIEWS, layoutIssues, resetTheme, setTheme } from "./support.mjs";
+import { MATRIX_WIDTHS, VIEWS, layoutIssues, resetTheme, setTheme, viewReady } from "./support.mjs";
 const HEIGHT = 900;
 const THEMES = ["light", "dark", "system"];
 const OS_SCHEMES = ["light", "dark"];
@@ -51,7 +51,7 @@ function matrixCase(width, theme, os) {
 		for (const [title, href] of VIEWS) {
 			await test.step(title, async () => {
 				await page.goto(href);
-				await expect(page.locator("main#main-content")).toBeVisible();
+				await viewReady(page);
 				await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 				await expect.poll(async () => (await page.evaluate(themeSnapshot)).scheme, { message: `${title}: resolved scheme` }).toBe(resolved);
 				const logs = title === "Logs";

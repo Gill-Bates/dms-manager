@@ -67,8 +67,6 @@ export const serverEnv = (server) => ({
 	DMS_MANAGER_RATE_LIMIT_API: "100000/60",
 	DMS_MANAGER_RATE_LIMIT_UI: "100000/60",
 	DMS_MANAGER_RATE_LIMIT_STATIC: "100000/60",
-	// WebKit reports report-only violations on most pages; source not yet identified, see OPEN_TASKS.md.
-	DMS_MANAGER_RATE_LIMIT_CSP_REPORT: "100000/60",
 });
 // Results and the stored session are kept per port, so two runs on different ports never delete each other's files.
 // CI keeps the repository layout its jobs upload; a local run writes below the temporary directory, never into the working tree.
@@ -140,6 +138,16 @@ export async function setTheme(page, theme) {
 		page.off("response", watch);
 	}
 	await expect(root).toHaveAttribute("data-theme", theme);
+}
+
+/**
+ * Waits until a view finished loading late content: no pending-refresh container or page placeholder is left, nothing is marked
+ * busy, and the log tail left its connecting state. Global audits call it before measuring.
+ */
+export async function viewReady(page) {
+	await expect(page.locator("main#main-content")).toBeVisible();
+	await expect(page.locator("[data-pending-refresh], [data-pending-page], [aria-busy='true']")).toHaveCount(0);
+	await expect(page.locator("[data-logs-toggle][data-live-state='connecting']")).toHaveCount(0);
 }
 
 /** Waits until no finite animation or transition of the page is running, so a measurement never samples a fade or colour transition. */

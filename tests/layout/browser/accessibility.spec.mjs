@@ -7,7 +7,7 @@
 // problems: keyboard, responsive and screen-reader behaviour stay with their own specs and the manual acceptance.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
-import { VIEWS, resetTheme, setTheme } from "./support.mjs";
+import { VIEWS, resetTheme, setTheme, viewReady } from "./support.mjs";
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
@@ -23,7 +23,7 @@ for (const theme of ["light", "dark"]) {
 			await page.goto("/ui/dashboard");
 			await setTheme(page, theme);
 			await page.goto(href);
-			await expect(page.locator("main#main-content")).toBeVisible();
+			await viewReady(page);
 			const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
 			test.info().annotations.push({ type: "axe incomplete", description: `${result.incomplete.length} checks need a manual look (gradients, overlaps, unknown backgrounds)` });
 			expect(result.violations.map((violation) => `${violation.id} (${violation.impact}) ${violation.nodes.map((node) => node.target.join(" ")).slice(0, 3).join(" | ")}`)).toEqual([]);

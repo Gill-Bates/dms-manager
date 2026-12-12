@@ -821,8 +821,9 @@ test.describe("Edit dashboard", () => {
 					}
 					requestAnimationFrame(step);
 				};
+				// The frames are sampled from the swap of the refreshed fragment on, so a refresh that never arrives fails instead of passing vacuously.
+				document.body.addEventListener("htmx:afterSwap", () => requestAnimationFrame(step), { once: true });
 				document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed"));
-				requestAnimationFrame(step);
 			}));
 			expect(changes).toBe(0);
 			expect(await page.locator("#dashboard-grid .tile .tile-body").evaluateAll((bodies) => bodies.filter((body) => body.scrollHeight > body.clientHeight + 1).length)).toBe(0);
@@ -1117,37 +1118,45 @@ test.describe("without GridStack", () => {
 			bodies.push(route.request().postDataJSON().layout.find((entry) => entry.id === first));
 			inFlight += 1;
 			maxInFlight = Math.max(maxInFlight, inFlight);
+			if (failNext) {
+				inFlight -= 1;
+				await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+				return;
+			}
+			// The first save reaches the server and its answer is held back, so a second PUT before the release is a real overlap.
+			const response = await route.fetch();
 			if (bodies.length === 1) {
 				await held;
 			}
 			inFlight -= 1;
-			if (failNext) {
-				await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
-				return;
-			}
-			await route.continue();
+			await route.fulfill({ response });
 		});
-		await page.goto("/ui/dashboard");
-		await page.locator("[data-dashboard-widgets]").click();
-		const toggle = page.locator(`#visible-${first}`);
-		const hiddenAfterFirstClick = (await toggle.getAttribute("data-visible")) === "true";
-		await toggle.click();
-		await expect.poll(() => bodies.length).toBe(1);
-		await toggle.click();
-		await toggle.click();
-		await toggle.click();
-		release();
-		await expect.poll(() => bodies.length).toBe(2);
-		expect(bodies.map((entry) => entry.hidden)).toEqual([hiddenAfterFirstClick, !hiddenAfterFirstClick]);
-		expect(maxInFlight).toBe(1);
-		await expect(page.locator("[data-dashboard-status]")).toHaveText("Dashboard layout saved.");
-		failNext = true;
-		await toggle.click();
-		await expect(page.locator("[data-dashboard-unsaved]")).toBeVisible();
-		await expect(page.locator("#arrange-form")).toHaveAttribute("data-save-state", "unsaved");
-		failNext = false;
-		await toggle.click();
-		await expect(page.locator("[data-dashboard-unsaved]")).toBeHidden();
+		try {
+			await page.goto("/ui/dashboard");
+			await page.locator("[data-dashboard-widgets]").click();
+			const toggle = page.locator(`#visible-${first}`);
+			const hiddenAfterFirstClick = (await toggle.getAttribute("data-visible")) === "true";
+			await toggle.click();
+			await expect.poll(() => bodies.length).toBe(1);
+			await toggle.click();
+			await toggle.click();
+			await toggle.click();
+			expect(bodies, "no second save may start while the first is unanswered").toHaveLength(1);
+			release();
+			await expect.poll(() => bodies.length).toBe(2);
+			expect(bodies.map((entry) => entry.hidden)).toEqual([hiddenAfterFirstClick, !hiddenAfterFirstClick]);
+			expect(maxInFlight).toBe(1);
+			await expect(page.locator("[data-dashboard-status]")).toHaveText("Dashboard layout saved.");
+			failNext = true;
+			await toggle.click();
+			await expect(page.locator("[data-dashboard-unsaved]")).toBeVisible();
+			await expect(page.locator("#arrange-form")).toHaveAttribute("data-save-state", "unsaved");
+			failNext = false;
+			await toggle.click();
+			await expect(page.locator("[data-dashboard-unsaved]")).toBeHidden();
+		} finally {
+			release();
+		}
 	});
 	test("a widget control is available without GridStack", async ({ page }) => {
 		await page.goto("/ui/dashboard");

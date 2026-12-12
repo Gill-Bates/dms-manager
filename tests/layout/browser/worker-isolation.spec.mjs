@@ -4,9 +4,8 @@
 //
 
 // The proof behind `isolatedTest`: a worker's server, session and stored theme are its own, so the engine server is untouched.
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { expect, isolatedTest as test } from "./fixtures.mjs";
-import { BROWSERS, RESULTS_DIR, adminState, resetTheme, serverOf, setTheme } from "./support.mjs";
+import { expect, isolatedTest as test, startOwnServer } from "./fixtures.mjs";
+import { BROWSERS, adminState, resetTheme, serverOf, setTheme, signIn } from "./support.mjs";
 test("a worker's own server shares no session and no stored theme with the engine server", async ({ page, newContext, baseURL, browserName }) => {
 	expect(baseURL, "the worker must not use the engine server").not.toBe(serverOf(browserName).baseUrl);
 	await page.goto("/ui/dashboard");
@@ -43,12 +42,24 @@ test("a worker's server listens on ports of its own", async ({ ownServer }) => {
 	expect(taken).not.toContain(ownServer.port);
 	expect(taken).not.toContain(ownServer.controlPort);
 });
-test("parallel workers listen on different server and control ports", async ({ ownServer }, testInfo) => {
-	const dir = `${RESULTS_DIR}/worker-ports`;
-	await mkdir(dir, { recursive: true });
-	await writeFile(`${dir}/${testInfo.parallelIndex}.json`, JSON.stringify({ port: ownServer.port, controlPort: ownServer.controlPort }));
-	const records = await Promise.all((await readdir(dir)).map(async (name) => JSON.parse(await readFile(`${dir}/${name}`, "utf8"))));
-	const ports = records.flatMap((record) => [record.port, record.controlPort]);
-	expect(new Set(ports).size).toBe(ports.length);
-	if (records.length < 2) testInfo.annotations.push({ type: "single worker", description: "cross-worker port uniqueness not proven: no second worker has recorded its ports" });
+// Two servers of one test prove what two parallel workers rely on, without depending on how many workers the run has.
+test("two worker servers share no ports, no session and no stored theme", async ({ page, ownServer, newContext }) => {
+	const second = await startOwnServer();
+	try {
+		expect(new Set([ownServer.port, ownServer.controlPort, second.port, second.controlPort]).size).toBe(4);
+		const context = await newContext({ baseURL: second.baseUrl });
+		const other = await context.newPage();
+		await signIn(other);
+		await page.goto("/ui/dashboard");
+		await setTheme(page, "dark");
+		try {
+			await other.goto("/ui/dashboard");
+			await expect(other.locator("html")).toHaveAttribute("data-theme", "system");
+			expect(await landing(newContext, second.baseUrl, ownServer.session)).toBe("/ui/login");
+		} finally {
+			await resetTheme(page);
+		}
+	} finally {
+		await second.stop();
+	}
 });
