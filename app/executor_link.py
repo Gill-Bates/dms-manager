@@ -144,6 +144,15 @@ def read_dms_state(link: ExecutorLink | None = None, *, timeout: float = _DISPLA
     return state if isinstance(state, dict) else None
 
 
+def read_tls_state(link: ExecutorLink, hostname: str) -> dict[str, Any]:
+    """`read-state tls` of the executor; raises ExecutorError when it cannot be asked or answers oddly."""
+    state = link.call("read-state", {"area": "tls", "hostname": hostname})
+    if not isinstance(state, dict):
+        message = "the executor answered the TLS state with an unexpected shape"
+        raise ExecutorError(message)
+    return state
+
+
 def failure_summary(read: Callable[[], dict[str, Any] | None] = read_dms_state) -> str | None:
     """Time and message of the last DMS abort, shown only while DMS is not running."""
     state = read()

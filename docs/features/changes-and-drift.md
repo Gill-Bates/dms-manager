@@ -35,7 +35,7 @@ and the state come from the same source as on every other page.
 
 In this state the buttons that need DMS are disabled, and each points to the notice as its reason:
 
-- Per change set: *Review and apply*, *Apply*, *Apply in two steps* and *Update to the latest state* are disabled for a
+- Per change set: *Review and apply*, *Apply* and *Update to the latest state* are disabled for a
   [blocked change set](#blocked-change-sets). A set that holds only changes of settings the manager owns keeps them.
 - For the whole page: *Check again* (in the cart and in the results), *Check running configuration* and *Restore* are
   disabled.
@@ -79,21 +79,20 @@ verification), 404 `change_set_not_found`, 409
 ## Review and apply
 
 1. *Review and apply* checks the change set and prepares the plan. The review shows the number of changes, the
-   affected mail server parts, whether an interruption is expected, whether the DMS container has to be
-   recreated and whether a management backup is taken first. *Technical details* holds the plan, the base
+   affected mail server parts, whether an interruption is expected, whether a start setting is applied by the executor
+   and whether a management backup is taken first. *Technical details* holds the plan, the base
    revision, the content digest, the apply classes and the plan steps.
 2. *Apply* runs exactly this plan. The confirmation belongs to this content, base revision and plan; any change
    to them voids it, and you review again.
 
-When the checks reject the changes, the review lists the reasons and offers no *Apply*. When the changes mix
-settings that need a container recreation with other changes, *Apply in two steps* splits them. Both steps stay
-in your changes and are applied one after the other, each with its own confirmation.
+When the checks reject the changes, the review lists the reasons and offers no *Apply*. Start settings and other changes
+can be in the same change set and are applied in one package.
 
 | Apply class | Effect |
 | --- | --- |
 | `runtime_change` | Takes effect at once, for example domains, mailboxes, aliases and the metrics retention. |
 | `service_reload` | A service reloads its configuration. |
-| `mail_server_recreate` | A start setting: you recreate the mail server container yourself, see [Settings that need a restart](#settings-that-need-a-restart). |
+| `mail_server_restart` | A start setting: the executor applies it and restarts the affected services, see [Start settings](#start-settings). |
 | `operational_action` | A single action such as a DNS or TLS check. |
 | `unsupported` | No proven way to write the setting. |
 
@@ -109,7 +108,6 @@ the result of every change as a labelled badge.
 | Changes partly applied | Some changes reached the mail server, others did not. Use *Check again*, review the differences and stage the missing changes again. |
 | Changes not applied | No change could be confirmed on the mail server. Use *Check again* and stage the changes again. |
 | Changes not applied, with *Update to the latest state* | The saved configuration changed after the review, so the changes were not confirmed. *Update to the latest state* moves your changes onto it; then review and apply again. |
-| Saved, not effective yet | Waits for the external apply of an export, see [Settings that need a restart](#settings-that-need-a-restart). |
 
 An apply is not transactional: nothing is repeated or undone automatically. *Check again* only reads the mail
 server and compares it with the changes; it executes nothing. An apply in which every change was applied and
@@ -121,29 +119,19 @@ The manager remembers the earlier values of a running apply only in memory. If t
 *Restore* of that apply, the earlier values are gone: the restore changes nothing and reports that the values
 could not be restored, so check them with *Check again* and stage the right values again.
 
-### Settings that need a restart
+### Start settings
 
-Settings fall into three groups by how they take effect:
+Settings fall into two groups by how they take effect:
 
 | Group | Settings | Effect |
 | --- | --- | --- |
 | Normal | Domains, mailboxes, aliases, quotas, metrics retention | The apply takes effect at once. |
-| Mail server recreate | Start settings, all settings of [Mail server settings](mail-server-settings.md), for example size limits, greylisting, TLS level, DNSBL, SRS, relay host and report settings | The apply writes the start files. The mail server uses them only after you recreate its container. |
-| Container recreate | Settings that need an export for a recreation outside DMS Manager | The apply writes nothing to DMS; the export is applied outside the manager. |
+| Start settings | All settings of [Mail server settings](mail-server-settings.md), for example size limits, greylisting, TLS level, DNSBL, SRS, relay host and report settings | The Privileged_Executor installs the start files, calls the wrapper of the settings group and restarts the affected services. |
 
 For a start setting, the review names the part *Start settings* and expects an interruption of the mail services.
-After the apply has finished, recreate the mail server container with
-`docker compose up -d --force-recreate mailserver` in the `docker/` directory. A restart (`docker compose restart`)
-takes over only parts of a start setting and can leave the mail server inconsistent; only the recreate is supported.
-Until then the result of the apply reads *Saved, not effective* and shows this step; a written value file is never
-reported as *Verified*. The [Mail server settings](mail-server-settings.md) page shows each setting as *Recreate_Pending*,
-*Effective* or *Applied_Unverified* until you have done so.
-
-An apply of the container recreate class ends in *Saved, not effective yet*: the mail server keeps running with the old
-settings until the DMS container is recreated outside DMS Manager. Holders of `changeset.apply` see the export with
-its reference, the environment file, the Compose override and the instructions. After you have applied the export and
-recreated the container, *Check the running configuration* compares the running configuration with the changes; only
-then they count as applied.
+No command on the host is needed. A setting is *Effective* only when the running mail server confirms the written value;
+otherwise it is *Unknown* with the reason. A written value file is never reported as *Verified*. The
+[Mail server settings](mail-server-settings.md) page shows the state of each setting.
 
 ## Starting point
 

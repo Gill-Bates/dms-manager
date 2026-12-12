@@ -31,7 +31,8 @@ come with the released manager and are fixed in the Compose file; you never ente
 - The manager starts after it and is available on `http://127.0.0.1:8000/`. Only the loopback address publishes the
   manager port; the image listens on all interfaces inside the container.
 - DMS does not start yet: the settings it reads do not exist until the wizard has written them. The wizard's last step
-  asks the executor to start it.
+  asks the executor to start it. Until the executor reports DMS as running, the wizard shows *Starting Mail Server*;
+  then it runs its checks.
 
 !!! note "DMS runs only after the wizard"
     `docker compose ps` reports the container as healthy as soon as the manager answers. The mail ports stay closed

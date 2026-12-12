@@ -1,6 +1,6 @@
 # Mail server settings
 
-The *Mail server settings* page changes the settings that the mail server reads only when its container starts
+The *Mail server settings* page changes the settings that the mail server reads from value files at its start
 (start settings). It is for administrators who stage and apply changes. The settings use the same staging, review
 and apply as every other change, see [Changes and drift](changes-and-drift.md).
 
@@ -39,16 +39,16 @@ detected as an external change, and the apply stops without overwriting it.
 | Log rotation interval | `logs.rotation.interval` | `daily`, `weekly`, `monthly` | `weekly` | See [Reports and log rotation](#reports-and-log-rotation). |
 | Rotated log files kept | `logs.rotation.count` | whole number from 1 to 999 | `4` | See [Reports and log rotation](#reports-and-log-rotation). |
 
-Every setting in this table has the apply class `mail_server_recreate`: after the apply, the mail server container
-must be recreated (see [Make a change take effect](#make-a-change-take-effect)).
+Every setting in this table has the apply class `mail_server_restart`: the Privileged_Executor applies it and restarts
+the affected services (see [Make a change take effect](#make-a-change-take-effect)).
 
 !!! note "Not yet proven against a real mail server"
     The integration checks SS-11 (sender spoofing protection, TLS security level, DNS block list check, Postscreen
     action, Move spam to Junk folder, Spam check for authenticated senders), SS-12 (the three SRS settings), SS-13
     (the outgoing mail relay), SS-15A (the separator of the report recipient lists) and SS-15B (the report and log
     rotation settings) are defined but have not run against a real DMS image. How the mail server reacts to
-    these settings is therefore not confirmed. None of them can be read back from the running mail server, so an
-    applied change stays *Applied_Unverified*.
+    these settings is therefore not confirmed. A setting that the running mail server does not show stays *Unknown*
+    after the apply (see [Adoption states](#adoption-states)).
 
 ### Forwarded mail (SRS)
 
@@ -73,7 +73,7 @@ so it works only for a relay that accepts mail without one.
 
 ### Reports and log rotation
 
-The settings with the apply class `mail_server_recreate` in the group *Reports* control the reports the mail server
+The settings with the apply class `mail_server_restart` in the group *Reports* control the reports the mail server
 mails to an administrator and the rotation of its own service logs.
 
 - Addresses: every address is one lowercase e-mail address of at most 254 characters. The local part starts with a
@@ -110,7 +110,7 @@ For a setting without a default, *Reset to DMS default* removes the value file; 
 Greylisting delays the first message of an unknown sender; the sender's mail server must try again. Automatic spam
 learning is off by default, because the mail server learns into one database shared by all mailboxes. Both are
 functions of Rspamd: the change is refused while the Rspamd service is disabled. Neither can be read back from the
-running mail server, so an applied change stays [Applied_Unverified](#adoption-states).
+running mail server, so an applied change stays [Unknown](#adoption-states).
 
 ## What the page shows
 
@@ -147,46 +147,31 @@ A missing value file is never shown as the default value.
 
 ## Make a change take effect
 
-1. Stage the change, review it and apply it on the *Changes* page. The review lists the part *Start settings* and
-   expects an interruption of the mail services.
-2. After the apply has finished, recreate the mail server container. Run this command in the `docker/` directory of
-   the project:
+Stage the change, review it and apply it on the *Changes* page. The review lists the part *Start settings* and
+expects an interruption of the mail services. Start settings can be applied in one package together with other
+changes.
 
-    ```bash
-    docker compose up -d --force-recreate mailserver
-    ```
-
-!!! warning "`docker compose restart` is not enough"
-    DMS skips most of its setup when the same container starts again, so a restart takes over only parts of a changed value file and can leave the mail server inconsistent: in the integration check the mail server still showed the old value after a restart and the new one after a recreate. Only recreating the
-    container makes it read the value files again.
-
-The manager has no Docker access and never recreates the mail server. It also does not claim that you did. Until the
-running mail server shows the written value, the setting stays *Recreate_Pending*, or *Applied_Unverified* where the
-value cannot be observed. `POST /api/v1/mail-server/adoption/report-recreated` records that you recreated the
-container, as *reported by the operator, not proven*. It changes no state.
+The Privileged_Executor validates the staged values, installs the value files, calls the wrapper of the affected
+settings group and restarts the affected services. No command is needed on the host and the container is not
+recreated. The executor then reads the running state of the service. A setting counts as effective only when that
+observation shows the written value, never because the file was written.
 
 ### Adoption states
 
 | State | Meaning |
 | --- | --- |
-| Recreate_Pending | The value is written and the running mail server does not show it yet. Run the command above. |
-| Effective | A measurement that started after the write shows the written value. It proves only what the page names as covered, for example the largest message the SMTP service announces. |
-| Applied_Unverified | The value is written and verified, but the mail server shows no value for this setting. The page shows *adoption not confirmed* and the time of the write. Run the command after that time. The manager can neither confirm nor refute the adoption, so the value is never marked as effective. |
-
-Of the settings above, only the message size limit has a running value. All others stay *Applied_Unverified*, and so
-does a message size limit of `0`, because the mail server then announces no number.
+| Effective | The running mail server shows the written value. The page names what the observation covers, for example the largest message the SMTP service announces. |
+| Unknown | The running mail server does not confirm the written value. The page shows *adoption not confirmed* with the reason: the value is not confirmed yet, the running mail server could not be read, or it shows no value for this setting (for example the announced size for a message size limit of `0`, which carries no number). The manager can neither confirm nor refute the adoption, so the value is never marked as effective. |
 
 ### While the manager is writing
 
-The command appears only after the write has finished and was verified. While the manager writes, the page shows no
-command and the API reports `writing: true`. Do not recreate the mail server in this time. The manager cannot detect
-a recreation during the write. The time shown for the write is the time it finished, never its start, so a recreation
-that began earlier is not counted.
+While the manager writes, the API reports `writing: true` and the page does not judge the adoption. The time shown for
+the write is the time it finished, never its start, so an observation that started earlier is not counted.
 
 ## Reset to the default
 
 *Reset to DMS default* stages the removal of the value file. After the apply, the written state is *file missing*
-(`never_set`), and the mail server default applies once the container is recreated. A reset is possible only for a
+(`never_set`), and the mail server default applies once the executor has applied the removal. A reset is possible only for a
 setting that has a stored value and is not fixed by the setup. Staging through the API sends `reset_to_default` for
 the key.
 

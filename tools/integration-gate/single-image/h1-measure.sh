@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#
+# tools/integration-gate/single-image/h1-measure.sh
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 # H1 measurement of HD5 and HD10 on the pinned DMS image (base of the unified image) with the H1 wrappers mounted.
 R=/opt/dms-manager; W=/tmp/h1-task/m; OUT=$R/.agents/tasks/single-image/hd5-hd10-measurements.md; C=h1-measure
 IMG=$(jq -r '.image+"@"+.digest' $R/app/adapters/dms_release.json); SHA=$(git -C $R rev-parse --short HEAD)

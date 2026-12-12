@@ -40,7 +40,7 @@ from cryptography.hazmat.primitives import serialization
 from app.adapters.v17.start_probe import RunningObservation, observe_message_size_limit
 from app.adapters.v17.start_set import ALLOWED_VARIABLES, DMS_MANAGED_MOUNT, TLS_MOUNT, render_start_set
 from app.adapters.version_declaration import SHIPPED_RELEASE
-from app.provisioning.tls import CERT_FILE, KEY_FILE
+from app.provisioning.tls import CERT_FILE, KEY_FILE, CertificateError, validate_pair
 
 log = logging.getLogger("dms-executor")
 
@@ -75,7 +75,7 @@ DMS_PROGRAMS = (
 )
 _BUSY_STATES = frozenset({"RUNNING", "STARTING", "BACKOFF", "STOPPING"})
 _STATUS_LINE = re.compile(r"^(\S+)\s+([A-Z]+)\b")
-READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd", "postfix", "srs", "reports")
+READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd", "postfix", "srs", "reports", "tls")
 # Per operation: what this code itself starts and opens (enforced); effects of DMS functions are measured elsewhere.
 OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     "start-dms": {
@@ -98,6 +98,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "tcp 127.0.0.1:25 (EHLO, QUIT)",
             "tcp 127.0.0.1:10023 (connect, close)",
             "the Dovecot Sieve files of RSPAMD_OBSERVED (read)",
+            "<tls>/fullchain.pem, privkey.pem (read, tls area)",
             "the Dovecot quota file POSTFIX_QUOTA_CONF (read)",
             "the postsrsd defaults file SRS_DEFAULTS_FILE (read)",
             "tcp 127.0.0.1:10001 and 127.0.0.1:10002 (connect, close)",
@@ -393,7 +394,7 @@ class Paths:
     config_root: Path = Path("/")
     pristine_owner: int = 0
     tls_dir: Path = Path(TLS_MOUNT)
-    tls_group: int = MANAGER_UID
+    tls_group: int = 0
 
     @property
     def socket(self) -> Path:
@@ -694,6 +695,12 @@ class Executor:
     def _read_state(self, params: dict[str, Any]) -> dict[str, Any]:
         keys = set(params)
         area = params.get("area")
+        if area == "tls":
+            hostname = params.get("hostname")
+            if keys != {"area", "hostname"} or not isinstance(hostname, str) or not hostname:
+                message = "read-state tls takes exactly the area and a hostname"
+                raise RefusedError(message)
+            return self._observe_tls(hostname)
         if keys != {"area"} or not isinstance(area, str) or area not in READ_STATE_AREAS:
             message = f"read-state takes exactly one area of {', '.join(READ_STATE_AREAS)}"
             raise RefusedError(message)
@@ -714,6 +721,65 @@ class Executor:
             "dms_running": programs.get("mailserver") in _BUSY_STATES,
             "failure_state": self._failure_state(),
         }
+
+    def _observe_tls(self, hostname: str) -> dict[str, Any]:
+        """Presence and pair check of the installed TLS files, read root-side; the private key never leaves."""
+        answer: dict[str, Any] = {
+            "cert_present": False,
+            "key_present": False,
+            "pair_valid": None,
+            "hostname_match": None,
+            "expired": None,
+            "not_after": None,
+            "error": None,
+        }
+        try:
+            directory = os.open(self.paths.tls_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            answer["error"] = f"the TLS directory cannot be opened ({error.strerror})"
+            return answer
+        try:
+            info = os.fstat(directory)
+            if info.st_uid != self.active_owner or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                answer["error"] = "the TLS directory is not root-owned without group or other write access"
+                return answer
+            content = {name: self._read_tls_file(directory, name, answer) for name in (CERT_FILE, KEY_FILE)}
+        finally:
+            os.close(directory)
+        answer["cert_present"] = content[CERT_FILE] is not None
+        answer["key_present"] = content[KEY_FILE] is not None
+        cert, key = content[CERT_FILE], content[KEY_FILE]
+        if answer["error"] is not None or cert is None or key is None:
+            return answer
+        try:
+            checked = validate_pair(cert, key, hostname)
+        except CertificateError as error:
+            answer["error"] = str(error)
+            # A missing SAN is the only failure that still proves a readable, matching pair.
+            wrong_host = "subject alternative name" in str(error)
+            answer.update(pair_valid=wrong_host, hostname_match=False if wrong_host else None)
+            return answer
+        answer.update(
+            pair_valid=True, hostname_match=True, expired=checked.expired, not_after=checked.not_after.isoformat()
+        )
+        return answer
+
+    def _read_tls_file(self, directory: int, name: str, answer: dict[str, Any]) -> bytes | None:
+        try:
+            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            answer["error"] = f"{name} cannot be opened as a plain file ({error.strerror})"
+            return None
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != self.active_owner or info.st_nlink != 1:
+                answer["error"] = f"{name} is not a plain root-owned file with one link"
+                return None
+            return os.read(descriptor, MAX_TLS_BYTES + 1)[:MAX_TLS_BYTES]
+        finally:
+            os.close(descriptor)
 
     def _observe_message_size(self) -> dict[str, Any]:
         """The SIZE announced in the EHLO answer of port 25; unknown unless the conversation is unambiguous."""
@@ -1085,7 +1151,7 @@ class Executor:
                 previous[name] = self._snapshot_tls_file(target, name)
             replaced: list[str] = []
             try:
-                _write_at(target, KEY_FILE, key_pem, self.rename_entry, (0o440, self.paths.tls_group))
+                _write_at(target, KEY_FILE, key_pem, self.rename_entry, (0o400, self.paths.tls_group))
                 replaced.append(KEY_FILE)
                 _write_at(target, CERT_FILE, chain_pem, self.rename_entry)
                 replaced.append(CERT_FILE)

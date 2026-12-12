@@ -1217,7 +1217,34 @@ def _install(env: Environment) -> dict[str, Any]:
     return env.executor.handle(ME, {"operation": "install-tls", "params": {}})
 
 
-def test_install_tls_installs_the_staged_pair_with_a_group_readable_key(env: Environment) -> None:
+def _tls_state(env: Environment, hostname: str = "mail.example.org") -> dict[str, Any]:
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "tls", "hostname": hostname}})
+    check(answer["ok"] is True)
+    return answer["result"]
+
+
+def test_read_state_tls_reports_the_pair_check_without_the_key(env: Environment) -> None:
+    check_equal(_tls_state(env)["cert_present"], False)
+    chain, key = _pair()
+    _stage_pair(env, chain, key)
+    _install(env)
+
+    state = _tls_state(env)
+    check((state["pair_valid"], state["hostname_match"], state["expired"]) == (True, True, False))
+    check(state["not_after"] is not None and "PRIVATE" not in str(state))
+    wrong = _tls_state(env, "other.example.org")
+    check((wrong["pair_valid"], wrong["hostname_match"]) == (True, False))
+
+    (env.paths.tls_dir / "privkey.pem").unlink()
+    check((_tls_state(env)["cert_present"], _tls_state(env)["key_present"]) == (True, False))
+
+
+def test_read_state_tls_needs_a_hostname(env: Environment) -> None:
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "tls"}})
+    check(answer["ok"] is False)
+
+
+def test_install_tls_installs_the_staged_pair_with_a_root_only_key(env: Environment) -> None:
     chain, key = _pair()
     _stage_pair(env, chain, key)
 
@@ -1225,7 +1252,7 @@ def test_install_tls_installs_the_staged_pair_with_a_group_readable_key(env: Env
 
     check(answer["ok"] is True)
     check_equal((env.paths.tls_dir / "fullchain.pem").read_bytes(), chain)
-    check_equal((env.paths.tls_dir / "privkey.pem").stat().st_mode & 0o777, 0o440)
+    check_equal((env.paths.tls_dir / "privkey.pem").stat().st_mode & 0o777, 0o400)
     check_equal((env.paths.tls_dir / "fullchain.pem").stat().st_mode & 0o777, 0o644)
     check_equal(sorted(entry.name for entry in env.paths.tls_dir.iterdir()), ["fullchain.pem", "privkey.pem"])
 

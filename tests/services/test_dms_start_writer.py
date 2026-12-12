@@ -55,7 +55,7 @@ CREDENTIAL = "Tr1cky-Postmaster-Pass"
 PREFIX = "{SHA512-CRYPT}"
 PRIVATE_MODE = 0o600
 PUBLIC_MODE = 0o644
-KEY_MODE = 0o440
+KEY_MODE = 0o400
 
 
 def make_plan(password_hash: str | None = None, *, self_signed: bool = True) -> StartPlan:
@@ -440,7 +440,7 @@ def test_every_write_commits_the_hostname_file_last_also_when_it_is_replaced(
         assert set(replaced) == set(plan.variables)
 
 
-def test_a_supplied_pair_is_installed_by_the_executor_with_group_readable_key(
+def test_a_supplied_pair_is_installed_by_the_executor_with_root_only_key(
     dirs: WriterDirectories, executor_world: ExecutorWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert dirs.tls is not None

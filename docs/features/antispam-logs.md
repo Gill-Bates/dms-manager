@@ -12,9 +12,9 @@ On the *Filtering* and *Learning* tabs the settings are tiles in two columns (on
 | `services.postgrey.enabled` | The separate Postgrey greylisting service, on the *Filtering* tab. It does not depend on Rspamd. |
 | `services.clamav.enabled` | ClamAV virus scanning (tile *Virus scanning*), on the *Filtering* tab. It does not depend on Rspamd. |
 
-All four are start settings: you recreate the mail server container after the apply with
-`docker compose up -d --force-recreate mailserver` in the `docker/` directory. A restart is not enough. See
-[Mail server settings](mail-server-settings.md) and [Settings that need a restart](changes-and-drift.md#settings-that-need-a-restart).
+All four are start settings: the executor applies them and restarts the affected services, and each counts as
+effective only when the running mail server confirms it. See
+[Mail server settings](mail-server-settings.md) and [Start settings](changes-and-drift.md#start-settings).
 The two spam settings need the Rspamd service and are refused while it is disabled. The other service switches and the
 DKIM signing engine are not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
@@ -72,6 +72,6 @@ The table updates when the mail server pushes a change of a service state over t
 events). It starts no timer to poll. After the connection was lost and restored, the table reloads once. While the
 browser tab is hidden, updates wait until it is visible.
 
-A service switch that can be changed is a start setting and follows the recreate step described in
+A service switch that can be changed is a start setting and is applied as described in
 [Mail server settings](mail-server-settings.md). The page only reads the switches; the *Details* of a changeable
 service link to the *Anti-Spam* page, where it is staged (for users who may stage changes).

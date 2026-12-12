@@ -520,7 +520,7 @@
       "scope": null,
       "unverified_parts": [],
       "restrictions": [
-        "Not supported for DMS 17: replaced by the start-settings operator step",
+        "Not supported for DMS 17: replaced by the start settings applied by the executor",
         "Gate (channel assessment): one exported setting was observable; every setting needs its own probe",
         "the DMS 17 adapter has no handler for read-deployment-state and answers unsupported; the observation stays Not_Observable",
         "the running value of a start setting is read by read-running-settings (capability start_settings)"
@@ -538,7 +538,7 @@
         "read-start-settings",
         "read-running-settings"
       ],
-      "backend_interface": "managed value files below managed/start, applied by a container recreate",
+      "backend_interface": "managed value files below managed/start, applied by the executor through its group wrapper with a restart of the affected services",
       "apply_class": "mail_server_restart",
       "variables": [],
       "tested_versions": [

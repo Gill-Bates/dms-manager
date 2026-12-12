@@ -19,7 +19,7 @@ When a view requests geolocation for a public IP, the manager starts downloading
 from the P3TERX mirror on GitHub in the background and refreshes them automatically. Outbound HTTPS access to
 GitHub and its download hosts is needed to obtain updates. The manager continues to run when a download fails.
 The database cache lives in the temporary directory; the Compose stack downloads a new copy after its temporary
-filesystem is recreated.
+filesystem is created again.
 
 Address lookups use the local database files: the manager does not send displayed IP addresses to a geolocation
 service. Flags are bundled with the application and served from the manager, without an external image request.

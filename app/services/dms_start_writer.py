@@ -31,9 +31,9 @@ from app.adapters.formats import ACCOUNTS_FORMAT, AccountEntry, ConfigFormatErro
 from app.adapters.v17 import MANAGED_FILES
 from app.adapters.v17.start_set import START_VALUE_DIR, render_value_files
 from app.config.volume import LockTimeoutError, ManagedVolume
-from app.executor_link import ExecutorError, ExecutorLink, ensure_started, mark_setup_complete
+from app.executor_link import ExecutorError, ExecutorLink, ensure_started, mark_setup_complete, read_tls_state
 from app.provisioning.master import CREDENTIAL_FILE, MASTER_USER, MASTERS_FILE, build_master, verify_masters_file
-from app.provisioning.tls import CERT_FILE, KEY_FILE, CertificateError, generate_self_signed, validate_pair
+from app.provisioning.tls import CERT_FILE, KEY_FILE, generate_self_signed
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -180,22 +180,32 @@ class DmsStartWriter:
         separator = "" if not existing or existing.endswith("\n") else "\n"
         _write_file(self._dirs.managed, ACCOUNTS_FILE, f"{existing}{separator}{line}".encode(), _PRIVATE_FILE)
 
+    def _observe_certificate(self, hostname: str) -> dict[str, object]:
+        directory = _require_tls_dir(self._dirs.tls)
+        try:
+            state = read_tls_state(self._link, hostname)
+        except ExecutorError as error:
+            message = f"the certificate in {directory} cannot be checked because the executor did not answer: {error}"
+            raise StartWriteError(message) from error
+        return state
+
     def _ensure_certificate(self, hostname: str) -> None:
         directory = _require_tls_dir(self._dirs.tls)
-        cert, key = _read_bytes(directory / CERT_FILE), _read_bytes(directory / KEY_FILE)
-        if cert is not None and key is not None:
-            try:
-                if not validate_pair(cert, key, hostname).expired:
-                    return
-            except CertificateError:
-                pass
+        state = self._observe_certificate(hostname)
+        cert, key = state.get("cert_present"), state.get("key_present")
+        if cert is True and key is True:
+            if state.get("pair_valid") is True and state.get("hostname_match") is True and state.get("expired") is False:
+                return
             message = (
                 f"{directory} holds a certificate that does not fit {hostname}; "
                 f"remove {CERT_FILE} and {KEY_FILE} there as root, then retry"
             )
             raise StartWriteError(message)
-        if cert is not None or key is not None:
+        if cert is True or key is True:
             message = f"{directory} holds only one of {CERT_FILE} and {KEY_FILE}; remove it, then retry"
+            raise StartWriteError(message)
+        if state.get("error") is not None or cert is not False or key is not False:
+            message = f"the certificate in {directory} cannot be checked: {state.get('error') or 'unknown state'}"
             raise StartWriteError(message)
         cert_pem, key_pem = generate_self_signed(hostname)
         _install_pair(self._link, cert_pem, key_pem)
@@ -203,11 +213,10 @@ class DmsStartWriter:
     def _require_certificate(self, hostname: str) -> None:
         """The wizard took over a supplied pair earlier; it must still be there, valid and fit the host name."""
         directory = _require_tls_dir(self._dirs.tls)
-        cert, key = _read_bytes(directory / CERT_FILE), _read_bytes(directory / KEY_FILE)
-        usable = False
-        if cert is not None and key is not None:
-            with contextlib.suppress(CertificateError):
-                usable = not validate_pair(cert, key, hostname).expired
+        state = self._observe_certificate(hostname)
+        usable = (
+            state.get("pair_valid") is True and state.get("hostname_match") is True and state.get("expired") is False
+        )
         if not usable:
             message = (
                 f"{directory} does not hold a valid certificate and key for {hostname}; "

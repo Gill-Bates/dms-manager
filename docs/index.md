@@ -30,7 +30,7 @@ It runs in the same container as DMS and stores its data in SQLite.
 
 - [Changes and drift](features/changes-and-drift.md): the staged changes, review, one confirmation, results and the differences from the saved configuration.
 - [Domains, mailboxes and aliases](features/mail-objects.md): staging mail objects.
-- [Mail server settings](features/mail-server-settings.md): settings the mail server reads at start, SRS forwarding, the outgoing relay and the recreate step.
+- [Mail server settings](features/mail-server-settings.md): settings the mail server reads at start, SRS forwarding, the outgoing relay and how a change takes effect.
 - [Anti-Spam and logs](features/antispam-logs.md): spam settings, statistics, log views and the service status table.
 - [IP geolocation](features/ip-geolocation.md): country, flag and ASN next to IP addresses.
 - [Backup & update](features/backup-restore.md): encrypted management backups and the restore procedure.
