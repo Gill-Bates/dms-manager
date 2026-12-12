@@ -63,7 +63,11 @@ def _steps_text(workflow: str, job: str) -> str:
 
 
 def test_trivy_scans_write_json_and_are_judged_by_the_report_validator() -> None:
-    scans = [("05-security.yml", "python-dependencies"), ("05-security.yml", "image"), ("04-docs-build.yml", "security-scan")]
+    scans = [
+        ("05-security.yml", "python-dependencies"),
+        ("05-security.yml", "image"),
+        ("04-docs-build.yml", "security-scan"),
+    ]
     for workflow, job in scans:
         text = _steps_text(workflow, job)
         assert "trivy_report.py" in text, (workflow, job)
@@ -365,7 +369,7 @@ def test_docs_deploy_waits_for_build_and_scan_and_scheduled_runs_never_queue_wit
     assert deploy["concurrency"] == {"group": "pages", "cancel-in-progress": False}
     group = workflow["concurrency"]["group"]
     assert "github.event_name == 'schedule'" in group
-    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}"
+    assert workflow["concurrency"]["cancel-in-progress"] == CANCEL_OUTSIDE_MAIN
 
 
 def test_documentation_pushes_do_not_start_image_builds_or_image_scans() -> None:
@@ -454,6 +458,7 @@ def test_ci_filters_pushes_and_pull_requests_to_code_and_pipeline_inputs() -> No
         assert should_run(event, ["docs/features/changes.md", "app/static/js/live.js"])
 
 
+CANCEL_OUTSIDE_MAIN = "${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}"
 WORKFLOWS = [path.name for path in _yaml_files(ROOT / ".github/workflows")]
 FORK_GUARD = "github.event.pull_request.head.repo.fork != true"
 BOT_GUARD = "github.actor != 'dependabot[bot]'"
@@ -647,7 +652,7 @@ def test_concurrency_cancels_superseded_runs_outside_main() -> None:
         if name == "03-docker-build.yml":
             assert group == {"group": "docker-release", "cancel-in-progress": False}
             continue
-        assert group["cancel-in-progress"] == "${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}", name
+        assert group["cancel-in-progress"] == CANCEL_OUTSIDE_MAIN, name
         assert "github.ref" in group["group"] or "github.event_name" in group["group"], name
 
 
