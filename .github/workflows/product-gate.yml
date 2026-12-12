@@ -18,6 +18,11 @@ on:
       - pyproject.toml
       - uv.lock
   workflow_dispatch:
+  # docker-build.yml calls this as its release gate.
+  workflow_call:
+    secrets:
+      RELEASE_TOKEN:
+        required: true
 
 permissions:
   contents: read

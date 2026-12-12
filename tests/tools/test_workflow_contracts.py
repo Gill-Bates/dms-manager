@@ -491,7 +491,11 @@ def test_required_ci_jobs_cannot_be_dropped_unnoticed() -> None:
 
 
 def test_product_gate_runs_every_group_with_the_capability_list_of_the_shipped_compose_file() -> None:
-    jobs = _workflow("product-gate.yml")["jobs"]
+    gate = _workflow("product-gate.yml")
+    triggers = gate[True]
+    assert {"pull_request", "workflow_dispatch", "workflow_call"} <= set(triggers)
+    assert triggers["workflow_call"]["secrets"]["RELEASE_TOKEN"]["required"] is True
+    jobs = gate["jobs"]
     groups = {entry["groups"] for entry in jobs["gate"]["strategy"]["matrix"]["include"]}
     assert groups == {"START,LIFECYCLE,HANDLERS", "SECURITY", "CLAMAV"}
     run = next(step for step in jobs["gate"]["steps"] if step.get("name") == "Run the gate groups")["run"]
