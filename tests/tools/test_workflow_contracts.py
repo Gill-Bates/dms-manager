@@ -208,7 +208,8 @@ def _docker_step(job: str, name: str) -> dict[str, object]:
 
 def test_release_fails_closed_until_a_registry_push_succeeded() -> None:
     jobs = _docker_jobs()
-    assert jobs["publish"]["needs"] == ["preflight", "build"]
+    assert jobs["publish"]["needs"] == ["preflight", "build", "product-gate"]
+    assert "needs.product-gate.result == 'success'" in jobs["publish"]["if"]
     assert jobs["release"]["needs"] == ["preflight", "publish"]
     assert "vars.REGISTRY != ''" in jobs["publish"]["if"]
     assert "always()" in jobs["release"]["if"]
