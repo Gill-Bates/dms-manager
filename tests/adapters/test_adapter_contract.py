@@ -657,6 +657,24 @@ def test_read_state_answers_unknown_for_a_registered_key_without_an_actual_value
     assert answer.data[0].state is ObservationState.UNKNOWN
 
 
+def test_a_write_that_timed_out_may_still_take_effect_and_the_result_says_undetermined() -> None:
+    release = threading.Event()
+    applied = threading.Event()
+
+    def blocked_write(_params: object) -> Any:
+        release.wait(timeout=30)
+        applied.set()
+        return {"applied": True}
+
+    # A zero limit times out at once: the handler stays blocked on the event until the test releases it.
+    answer = _executor_with(blocked_write, timeout=0).run(call_for(CREATE, CREATE_PARAMETERS))
+    assert answer.status is OperationStatus.TIMED_OUT
+    assert "undetermined" in answer.message
+    assert not applied.is_set()
+    release.set()
+    assert applied.wait(timeout=30)
+
+
 PROTOCOL_IMPLEMENTATIONS = [
     ("app.adapters.simulated", "SimulatedDmsAdapter"),
     ("app.adapters.v17", "DmsAdapterV17"),
