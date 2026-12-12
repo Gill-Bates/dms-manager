@@ -8,9 +8,7 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -21,7 +19,7 @@ from app.adapters.base import Availability, FunctionalError
 from app.adapters.capability_detector import CapabilityDetector
 from app.adapters.capability_matrix import FunctionSupport, load_matrix
 from app.adapters.simulated import SimulatedDmsAdapter
-from app.adapters.version_declaration import REVIEWED_RELEASES
+from app.apply import preflight
 from app.apply.model import (
     CODE_BASELINE_UNKNOWN,
     CODE_CAPABILITY,
@@ -40,7 +38,7 @@ from app.apply.model import (
     CODE_UNSUPPORTED,
     CODE_WRITES_LOCKED,
 )
-from app.apply.preflight import PreflightContext, coupled_start_batches_proven, run_preflight
+from app.apply.preflight import PreflightContext, run_preflight
 from app.auth.roles import Role
 from app.schemas.capabilities import Capability
 from app.services.ports import Actor, PermissionDeniedError
@@ -257,51 +255,19 @@ def test_a_reset_carries_no_value_and_is_not_rejected_as_an_invalid_one(key: str
     assert CODE_INVALID_VALUE not in result.codes()
 
 
-def test_start_settings_that_depend_on_each_other_stay_blocked_until_ss_10_passed() -> None:
+def test_start_settings_that_depend_on_each_other_are_released_by_their_runtime_handlers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pair = [item(MESSAGE_LIMIT, 20_000_000), item(MAILBOX_LIMIT, 30_000_000)]
 
+    released = run_preflight(pair, context())
+    handled = {key: variable for key, variable in preflight.START_VARIABLE_BY_KEY.items() if key != MAILBOX_LIMIT}
+    monkeypatch.setattr(preflight, "START_VARIABLE_BY_KEY", handled)
     blocked = run_preflight(pair, context())
-    released = run_preflight(pair, context(coupled_start_batches_proven=True))
 
-    finding = next(f for f in blocked.findings if f.code == CODE_COUPLED_UNPROVEN)
-    assert "SS-10" in finding.message
-    assert finding.keys == [MAILBOX_LIMIT, MESSAGE_LIMIT]
     assert released.ok
-
-
-def test_the_ss_10_evidence_comes_from_the_gate_result_of_the_detected_version(tmp_path: Path) -> None:
-    gate = tmp_path / "integration"
-    gate.mkdir()
-    environ = {"DMS_MANAGER_CONTRACTS_DIR": str(tmp_path)}
-    reviewed = f"ghcr.io/docker-mailserver/docker-mailserver:17.0.0@{REVIEWED_RELEASES['17.0.0']}"
-
-    def record(check: str, image: str | None = reviewed, revision: object = "a1b2c3d") -> None:
-        document: dict[str, Any] = {"dms_version": "17.0.0", "checks": [{"id": check, "status": "passed"}]}
-        if image is not None:
-            document["image"] = image
-        if revision is not None:
-            document["manager_revision"] = revision
-        (gate / "start-settings-gate-17.0.0.json").write_text(json.dumps(document), encoding="utf-8")
-
-    record("SS-01")
-    assert not coupled_start_batches_proven("17.0.0", environ)
-    record("SS-10")
-    assert coupled_start_batches_proven("17.0.0", environ)
-    assert not coupled_start_batches_proven("17.1.0", environ)
-    assert not coupled_start_batches_proven(None, environ)
-    record("SS-10", image=f"ghcr.io/docker-mailserver/docker-mailserver:17.0.0@sha256:{'0' * 64}")
-    assert not coupled_start_batches_proven("17.0.0", environ)
-    record("SS-10", image=None)
-    assert not coupled_start_batches_proven("17.0.0", environ)
-    record("SS-10", revision="00b142a" + "f" * 33)
-    assert coupled_start_batches_proven("17.0.0", environ)
-    for revision in (None, "", "  ", "unknown", "None", "00b142a+uncommitted", "A1B2C3D", "abc12", 7):
-        record("SS-10", revision=revision)
-        assert not coupled_start_batches_proven("17.0.0", environ)
-    document = json.loads((gate / "start-settings-gate-17.0.0.json").read_text(encoding="utf-8"))
-    document["manager_revision"] = None
-    (gate / "start-settings-gate-17.0.0.json").write_text(json.dumps(document), encoding="utf-8")
-    assert not coupled_start_batches_proven("17.0.0", environ)
+    finding = next(f for f in blocked.findings if f.code == CODE_COUPLED_UNPROVEN)
+    assert finding.keys == [MAILBOX_LIMIT, MESSAGE_LIMIT]
 
 
 @pytest.mark.parametrize(

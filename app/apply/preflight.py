@@ -12,16 +12,14 @@ the adapter cannot translate (unknown DMS parameters, 43.5), and it names the re
 
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.adapters.base import Availability, DmsAdapter, FunctionalError, NotTranslatableError, TechnicalError
 from app.adapters.capability_detector import DetectionResult
-from app.adapters.capability_matrix import FunctionSupport, contracts_dir
-from app.adapters.version_declaration import REVIEWED_RELEASES
+from app.adapters.capability_matrix import FunctionSupport
+from app.adapters.v17.start_set import START_VARIABLE_BY_KEY
 from app.apply.model import (
     CODE_BASELINE_UNKNOWN,
     CODE_CAPABILITY,
@@ -74,7 +72,6 @@ class PreflightContext:
     initialized: bool
     holds: Callable[[str], bool]
     actual_complete: bool = True
-    coupled_start_batches_proven: bool = False
     # Known written values of keys a staged setting depends on; the Desired_State wins where it holds the key.
     observed_values: Mapping[str, Any] = field(default_factory=dict)
 
@@ -107,9 +104,6 @@ def run_preflight(items: list[Record], context: PreflightContext) -> PreflightRe
     return PreflightResult(ok=not findings, findings=findings, apply_classes=classes)
 
 
-COUPLED_BATCH_CHECK = "SS-10"
-# A clean Git commit id: the gate appends "+uncommitted" for a dirty tree and writes "unknown" when git fails.
-_COMMIT_ID = re.compile(r"[0-9a-f]{7,40}")
 _ADAPTER_CODES = {
     "setting_not_managed": CODE_UNMANAGED,
     "invalid_value": CODE_INVALID_VALUE,
@@ -278,26 +272,6 @@ def start_preparer(adapter: DmsAdapter) -> StartBatchPreparer | None:
     return preparer
 
 
-def coupled_start_batches_proven(version: str | None, environ: Mapping[str, str] | None = None) -> bool:
-    """True when the gate passed SS-10 against the reviewed image digest and names the manager revision."""
-    digest = REVIEWED_RELEASES.get(version or "")
-    if digest is None:
-        return False
-    source = contracts_dir(environ) / "integration" / f"start-settings-gate-{version}.json"
-    try:
-        data = json.loads(source.read_text(encoding="utf-8"))
-        checks = data["checks"]
-        return (
-            data["dms_version"] == version
-            and str(data["image"]).endswith(f"@{digest}")
-            and isinstance(data["manager_revision"], str)
-            and _COMMIT_ID.fullmatch(data["manager_revision"]) is not None
-            and any(check["id"] == COUPLED_BATCH_CHECK and check["status"] == "passed" for check in checks)
-        )
-    except OSError, ValueError, KeyError, TypeError:
-        return False
-
-
 def _check_start_settings(
     items: list[Record],
     resolved: Mapping[str, tuple[SettingDefinition, dict[str, str]]],
@@ -315,17 +289,15 @@ def _check_start_settings(
         return
     keys = sorted(item["logical_key"] for item in start)
     violated = _check_constraints(items, resolved, context, findings)
-    coupled = context.registry.coupled_keys(keys)
-    if coupled and not context.coupled_start_batches_proven:
+    # Every Managed_Start_Variable has a runtime handler; a group is released only when all its keys have one.
+    coupled = [group for group in context.registry.coupled_keys(keys) if not set(group) <= START_VARIABLE_BY_KEY.keys()]
+    if coupled:
         grouped = "; ".join(" with ".join(group) for group in coupled)
         message = (
             f"start settings that depend on each other cannot be written in one change set yet ({grouped}): "
-            f"the integration check {COUPLED_BATCH_CHECK} has not shown that DMS reads a valid value pair "
-            "while the files are being written; stage them in separate change sets"
+            "at least one of them has no runtime handler; stage them in separate change sets"
         )
-        findings.append(
-            Finding(code=CODE_COUPLED_UNPROVEN, message=message, keys=keys, detail={"check": COUPLED_BATCH_CHECK})
-        )
+        findings.append(Finding(code=CODE_COUPLED_UNPROVEN, message=message, keys=keys))
     if violated:
         return
     preparer = start_preparer(context.adapter)

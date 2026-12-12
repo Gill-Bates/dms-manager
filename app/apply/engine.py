@@ -84,7 +84,6 @@ from app.apply.model import (
 from app.apply.plan import PlanInputs, build_plan
 from app.apply.preflight import (
     PreflightContext,
-    coupled_start_batches_proven,
     required_capabilities,
     run_preflight,
     start_preparer,
@@ -585,7 +584,6 @@ class ApplyEngine:
             initialized=latest is not None,
             holds=holds,
             actual_complete=actual.complete,
-            coupled_start_batches_proven=coupled_start_batches_proven(detection.version),
             observed_values=observed,
         )
 
