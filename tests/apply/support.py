@@ -226,9 +226,6 @@ class FaultyAdapter:
     def credential_matches(self, address: str, target_hash: str) -> bool | None:
         return self.inner.credential_matches(address, target_hash)
 
-    def simulate_recreate(self) -> None:
-        self.inner.simulate_recreate()
-
     def detect_version(self) -> Any:
         return self.version or self.inner.detect_version()
 

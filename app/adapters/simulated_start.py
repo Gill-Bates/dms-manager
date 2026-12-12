@@ -7,7 +7,7 @@
 """The start-settings operations of the simulated adapter over its in-memory value files.
 
 It follows the DMS 17 adapter's contract and validators, so a test sees the same results, but nothing here is
-evidence of DMS behaviour. ``recreate`` adopts the stored values into the running state, ``restart`` adopts nothing.
+evidence of DMS behaviour. A write behaves like the executor: the value is applied and the running state shows it.
 """
 
 from __future__ import annotations
@@ -64,9 +64,13 @@ class SimulatedStartSettings:
     def __init__(self, state: SimulatedState, lock: threading.RLock) -> None:
         self._state = state
         self._lock = lock
-        # Called with the Logical_Key after each value file of a write changed; a test may recreate or fail here.
+        # Called with the Logical_Key after each value file of a write changed; a test may fail here.
         self.after_file_written: Callable[[str], None] | None = None
         self._written: dict[str, tuple[str | None, str | None]] = {}
+        # A test sets this to make the running-state read fail like an executor that cannot be asked.
+        self.fail_running = False
+        # The service restarts after a write; its start time is taken at the next observation, after the write.
+        self._restarted = False
 
     def write(self, params: WriteStartSettingsParams) -> StartWriteResult:
         targets = self._targets(params)
@@ -82,6 +86,7 @@ class SimulatedStartSettings:
             for target in targets:
                 try:
                     self._store(target)
+                    self._apply_running(target)
                     done.append(target)
                     if self.after_file_written is not None:
                         self.after_file_written(target.key)
@@ -130,7 +135,13 @@ class SimulatedStartSettings:
             return [self._read_one(key) for key in keys]
 
     def running(self, keys: list[str]) -> list[RunningSettingReading]:
+        if self.fail_running:
+            message = "the running state cannot be read"
+            raise OSError(message)
         with self._lock:
+            if self._restarted:
+                self._restarted = False
+                self._state.running_started_at = datetime.now(UTC)
             observed_at = datetime.now(UTC)
             readings = []
             for key in keys:
@@ -152,21 +163,11 @@ class SimulatedStartSettings:
                 )
             return readings
 
-    def recreate(self) -> None:
-        """A new container start: every stored value, or the DMS default where none is stored, becomes running."""
-        with self._lock:
-            running = default_running_values()
-            for variable in MANAGED_START_VARIABLES.values():
-                text = self._state.start_values.get(variable.name)
-                if text is not None:
-                    running[variable.logical_key] = variable.parse(text)
-            self._state.running.update(running)
-            self._state.running_started_at = datetime.now(UTC)
-
-    def restart(self) -> None:
-        """The mail server started again from the same container: the running values stay as they were."""
-        with self._lock:
-            self._state.running_started_at = datetime.now(UTC)
+    def _apply_running(self, target: _Target) -> None:
+        variable = start_variable(target.key)
+        defaults = default_running_values()
+        self._state.running[target.key] = defaults[target.key] if target.text is None else variable.parse(target.text)
+        self._restarted = True
 
     def _targets(self, params: WriteStartSettingsParams) -> list[_Target]:
         targets = []

@@ -273,7 +273,6 @@ def test_set_to_default_stages_the_default_value_without_resetting_the_setting(w
 
 def test_services_and_mail_server_pages_share_adoption_labels(world: ApiWorld) -> None:
     apply_value(world, "services.clamav.enabled", True)
-    world.adapter.simulate_recreate()
     world.refresh()
     services = Browser(world).get("/ui/system/services").text
     settings = Browser(world).get(PAGE).text
@@ -387,7 +386,7 @@ def test_a_written_start_setting_asks_for_no_restart_or_recreate_and_is_not_show
     apply_value(world, SIZE, "52428800")
     page = Browser(world).get(PAGE).text
     assert state(page, SIZE, "written") == "52428800"
-    assert state(page, SIZE, "running") == "10240000"
+    assert state(page, SIZE, "running") == "52428800"
     assert "data-operator-step" not in page
     assert "report-recreated" not in page
     assert not re.findall(r"<code[^>]*>[^<]*(?:restart|recreate)[^<]*</code>", page)

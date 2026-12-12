@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.adapters.v17.definitions import SERVICE_ENV
 from app.container import Services
 from app.db.sqlite.repositories import AuditEvent, MetricSample, MetricSampleRepository
 from app.services.metrics import Probe, compute_deltas
@@ -220,7 +221,12 @@ def _create_demo(
     for category, lines in _LOG_LINES.items():
         for line in lines:
             adapter.append_log(category, line)
-    adapter.simulate_recreate()
+    adapter.state.running_env = dict(adapter.state.env)
+    adapter.state.operational = {
+        name: ("active" if adapter.state.running_env.get(variable) == "1" else "inactive")
+        for name, variable in SERVICE_ENV.items()
+        if variable in adapter.state.running_env
+    }
     adapter.advance_counters(**totals)
     with services.database.transaction():
         repository = MetricSampleRepository(services.database)

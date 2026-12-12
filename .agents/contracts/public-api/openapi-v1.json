@@ -99,10 +99,6 @@
             ],
             "title": "Last Written At"
           },
-          "recreate_evidence": {
-            "title": "Recreate Evidence",
-            "type": "null"
-          },
           "settings": {
             "additionalProperties": {
               "anyOf": [

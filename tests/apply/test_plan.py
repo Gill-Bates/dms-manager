@@ -166,7 +166,7 @@ def start_inputs(items: list[Record], stored: dict[str, str]) -> PlanInputs:
     return replace(inputs(items), prepare_start_write=adapter.prepare_start_write)
 
 
-def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_over_the_recreate() -> None:
+def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter() -> None:
     items = [record(MESSAGE_LIMIT, 20_000_000), {**record(MAILBOX_LIMIT, None), "kind": "reset"}]
     plan = build_plan(start_inputs(items, {"POSTFIX_MAILBOX_SIZE_LIMIT": "30000000"}))
 
@@ -181,7 +181,6 @@ def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_ov
     assert step.compensation is not None
     assert step.compensation["operation"] == "restore-start-settings"
     assert plan.interruption_expected
-    assert not hasattr(plan, "recreations")
     assert not hasattr(plan, "operator_steps")
 
 

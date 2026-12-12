@@ -555,7 +555,6 @@ def running_observation_contract() -> dict[str, Any]:
             variable.logical_key: {"observation": variable.observation, "covers": variable.covers or None}
             for variable in MANAGED_START_VARIABLES.values()
         },
-        "recreate_evidence": [],
     }
 
 

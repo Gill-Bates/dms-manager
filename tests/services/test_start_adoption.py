@@ -346,31 +346,19 @@ def apply_size(rig: Rig, value: int = NEW_SIZE) -> int:
     return change_set
 
 
-def test_restart_leaves_the_state_pending_and_recreate_makes_it_effective() -> None:
+def test_an_applied_value_is_effective_only_from_an_observation_newer_than_the_write() -> None:
     rig = build_rig(interval=timedelta())
     apply_size(rig)
     rig.clock.advance(timedelta(seconds=1))
-
-    pending = rig.service.summary(ADMIN).settings[SIZE]
-    assert pending is not None
-    assert pending.state is Adoption.UNKNOWN
-    assert NOTE_PENDING in pending.note
-
-    rig.adapter.inner.restart()
-    assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.UNKNOWN
-
-    rig.adapter.inner.recreate()
     summary = rig.service.summary(ADMIN)
     effective = summary.settings[SIZE]
     assert effective is not None
     assert effective.state is Adoption.EFFECTIVE
-    assert summary.recreate_evidence is None
 
 
-def test_a_limit_of_zero_stays_unconfirmed_even_after_a_recreate() -> None:
+def test_a_limit_of_zero_stays_unconfirmed() -> None:
     rig = build_rig()
     apply_size(rig, 0)
-    rig.adapter.inner.recreate()
     rig.clock.advance(timedelta(seconds=1))
     view = rig.service.summary(ADMIN).settings[SIZE]
     assert view is not None
@@ -401,7 +389,6 @@ def test_a_changed_stored_value_gives_no_state_and_is_listed_as_differing() -> N
 def test_one_measurement_per_interval_is_shared_and_a_failed_one_drops_the_evidence() -> None:
     rig = build_rig()
     apply_size(rig)
-    rig.adapter.inner.recreate()
     rig.clock.advance(timedelta(seconds=1))
     assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.EFFECTIVE
     rig.service.summary(ADMIN)
@@ -421,7 +408,6 @@ def test_one_measurement_per_interval_is_shared_and_a_failed_one_drops_the_evide
 def test_a_new_generation_discards_the_cached_measurement() -> None:
     rig = build_rig()
     apply_size(rig)
-    rig.adapter.inner.recreate()
     rig.clock.advance(timedelta(seconds=1))
     assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.EFFECTIVE
 

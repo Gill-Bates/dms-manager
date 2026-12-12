@@ -397,27 +397,9 @@ class SimulatedDmsAdapter:
             entry = self.state.mailboxes.get(address)
             return None if entry is None else entry["password_hash"] == target_hash
 
-    def simulate_recreate(self) -> None:
-        """The container was recreated: the declared environment becomes the running one."""
-        with self._lock:
-            self.state.running_env = dict(self.state.env)
-            self.state.operational = {
-                name: ("active" if self.state.running_env.get(variable) == "1" else "inactive")
-                for name, variable in SERVICE_ENV.items()
-                if variable in self.state.running_env
-            }
-
     def prepare_start_write(self, target: Mapping[str, SettingScalar | ResetMarker]) -> WriteStartSettingsParams:
         """Plan the ``write-start-settings`` batch from the stored value files; reads only, writes nothing."""
         return self.start.prepare_write(target)
-
-    def recreate(self) -> None:
-        """The mail server container was recreated: the stored start values become the running ones."""
-        self.start.recreate()
-
-    def restart(self) -> None:
-        """The mail server restarted without a recreate: the running start values stay as they were."""
-        self.start.restart()
 
     def advance_counters(self, *, scanned: int = 0, spam: int = 0, inbound: int = 0, outbound: int = 0) -> None:
         with self._lock:

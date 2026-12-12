@@ -179,12 +179,13 @@ def test_values_without_a_proven_back_translation_are_unknown() -> None:
     )
 
 
-def test_the_running_deployment_state_follows_a_recreate_not_the_declared_environment() -> None:
+def test_the_running_deployment_state_follows_the_running_environment_not_the_declared_one() -> None:
     adapter = SimulatedDmsAdapter()
     adapter.state.env["ENABLE_OPENDMARC"] = "1"
     running = {v.key: v for v in read(adapter, "read-deployment-state").data}
     assert running["services.opendmarc.enabled"].value is False
-    adapter.simulate_recreate()
+    adapter.state.running_env = dict(adapter.state.env)
+    adapter.state.operational.update({"rspamd": "active", "opendkim": "inactive"})
     running = {v.key: v for v in read(adapter, "read-deployment-state").data}
     assert running["services.opendmarc.enabled"].value is True
     status = {s.service: s for s in read(adapter, "read-service-status").data}
@@ -305,7 +306,7 @@ def test_start_settings_translate_to_the_value_file_representation_and_back() ->
     )
 
 
-def test_a_written_start_value_is_running_only_after_a_recreate_not_after_a_restart() -> None:
+def test_a_written_start_value_is_applied_and_observed_running_at_once() -> None:
     adapter = SimulatedDmsAdapter()
     started = adapter.state.running_started_at
     written = write_start(adapter, {SIZE_KEY: NEW_SIZE, GREYLIST_KEY: {"reset": True}}, **{SIZE_KEY: None})
@@ -316,13 +317,14 @@ def test_a_written_start_value_is_running_only_after_a_recreate_not_after_a_rest
     assert stored[GREYLIST_KEY].value_source == "never_set"
     running = read(adapter, "read-running-settings", keys=[SIZE_KEY, GREYLIST_KEY]).data
     assert [(r.key, r.state) for r in running] == [(SIZE_KEY, "known"), (GREYLIST_KEY, "not_observable")]
-    assert running[0].value != NEW_SIZE
-    adapter.restart()
-    assert read(adapter, "read-running-settings", keys=[SIZE_KEY]).data[0].value != NEW_SIZE
-    adapter.recreate()
-    after = read(adapter, "read-running-settings", keys=[SIZE_KEY]).data[0]
-    assert after.value == NEW_SIZE
-    assert after.started_at > started
+    assert running[0].value == NEW_SIZE
+    assert running[0].started_at > started
+
+
+def test_a_failed_read_of_the_running_state_raises_instead_of_answering() -> None:
+    adapter = SimulatedDmsAdapter()
+    adapter.start.fail_running = True
+    assert read(adapter, "read-running-settings", keys=[SIZE_KEY]).status is OperationStatus.FAILED
 
 
 def test_a_write_against_a_changed_value_file_changes_nothing() -> None:
@@ -333,18 +335,17 @@ def test_a_write_against_a_changed_value_file_changes_nothing() -> None:
     assert adapter.state.start_values == {SIZE_FILE: "1"}
 
 
-def test_a_recreate_between_two_files_shows_only_the_first_one_and_a_failed_write_is_restored() -> None:
+def test_a_failed_second_file_leaves_the_first_one_running_until_the_write_is_restored() -> None:
     adapter = SimulatedDmsAdapter()
     seen: list[dict[str, Any]] = []
 
-    def recreate_after_first(key: str) -> None:
-        adapter.recreate()
+    def fail_after_second(key: str) -> None:
         seen.append(dict(adapter.state.running))
         if key == GREYLIST_KEY:
             message = "simulated failure"
             raise RuntimeError(message)
 
-    adapter.start.after_file_written = recreate_after_first
+    adapter.start.after_file_written = fail_after_second
     failed = write_start(adapter, {SIZE_KEY: NEW_SIZE, GREYLIST_KEY: True})
     assert seen[0][SIZE_KEY] == NEW_SIZE
     assert seen[0][GREYLIST_KEY] is False

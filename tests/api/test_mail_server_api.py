@@ -65,7 +65,6 @@ def test_the_mail_server_settings_are_grouped_with_decimal_string_limits(admin: 
 
 def test_the_adoption_summary_names_no_operator_step_and_no_recreation(admin: Api) -> None:
     adoption = admin.get("/mail-server/adoption").json()
-    assert adoption["recreate_evidence"] is None
     assert not {"operator_step", "reported_recreate"} & set(adoption)
     assert admin.post("/mail-server/adoption/report-recreated").status_code == HTTPStatus.NOT_FOUND
 
@@ -144,6 +143,18 @@ def initialize(api: Api) -> None:
     assert api.post("/drift/initialize", {"digest": digest}).status_code == HTTPStatus.OK
 
 
+def test_an_unreadable_running_state_leaves_an_applied_value_unknown_with_the_unreadable_note(
+    world: ApiWorld, admin: Api
+) -> None:
+    initialize(admin)
+    change_set, _ = stage(admin, {"key": SIZE, "value": "52428800"})
+    assert review_and_apply(admin, change_set)["status"] == "succeeded"
+    world.adapter.start.fail_running = True
+    unreadable = admin.get("/mail-server/adoption").json()["settings"][SIZE]
+    assert unreadable["state"] == "unknown"
+    assert "could not be read" in unreadable["note"]
+
+
 def test_a_verified_apply_runs_through_the_executor_and_is_effective_only_with_an_observation(
     world: ApiWorld, admin: Api
 ) -> None:
@@ -152,8 +163,7 @@ def test_a_verified_apply_runs_through_the_executor_and_is_effective_only_with_a
     outcome = review_and_apply(admin, change_set)
     assert outcome["status"] == "succeeded"
     assert "operator_steps" not in outcome
-    # The simulated adapter takes a new running start from here on; only that observation can make it effective.
-    world.adapter.recreate()
+    # Only an observation of the running service makes the value effective, never the write alone.
     adoption = admin.get("/mail-server/adoption").json()
     assert "operator_step" not in adoption
     assert "operator_step" not in adoption["settings"][SIZE]

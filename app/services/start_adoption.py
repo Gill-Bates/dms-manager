@@ -213,7 +213,6 @@ class AdoptionSummary(BaseModel):
     settings: dict[str, AdoptionView | None]
     differing: list[str]
     last_written_at: datetime | None
-    recreate_evidence: None = None
 
 
 @dataclass(frozen=True)

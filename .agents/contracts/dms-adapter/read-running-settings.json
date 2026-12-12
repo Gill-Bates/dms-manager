@@ -39,7 +39,6 @@
     "title": "StartKeysParams",
     "type": "object"
   },
-  "recreate_evidence": [],
   "required_role": "read_only",
   "result": {
     "$defs": {

@@ -252,17 +252,16 @@ def test_a_change_between_planning_and_writing_ends_in_external_change_without_a
     assert generations(prepared, change_set) == []
 
 
-def test_a_recreate_between_two_files_sees_a_prefix_and_no_observation_of_the_write_counts() -> None:
+def test_an_observation_between_two_files_sees_a_prefix_and_no_observation_of_the_write_counts() -> None:
     prepared, adapter = start_world({SIZE_FILE: OLD_SIZE})
     change_set, _plan, confirmation = stage_and_review(prepared, {SIZE: NEW_SIZE, GREYLIST: True})
     seen: list[tuple[Any, Any]] = []
 
-    def recreate_in_between(_key: str) -> None:
+    def observe_in_between(_key: str) -> None:
         prepared.clock.advance(STEP)
-        adapter.inner.recreate()
         seen.append((adapter.state.running[SIZE], adapter.state.running[GREYLIST]))
 
-    adapter.inner.start.after_file_written = recreate_in_between
+    adapter.inner.start.after_file_written = observe_in_between
 
     outcome = prepared.engine.apply(ADMIN, change_set, confirmation)
 
