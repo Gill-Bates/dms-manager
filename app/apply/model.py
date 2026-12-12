@@ -97,7 +97,6 @@ class ExecutionPlan(ModelBase):
     steps: list[PlanStep]
     apply_classes: list[str]
     affected_components: list[str]
-    recreations: list[str]
     interruption_expected: bool
     requires_management_backup: bool
     last_verified_dms_backup: str | None = None

@@ -11,10 +11,8 @@
       <dt>Changes</dt><dd>{{ operation_count|local_number }}</dd>
       <dt>Mail server parts affected</dt><dd>{{ plan.affected_components|join(", ") or "none" }}</dd>
       <dt>Interruption</dt><dd>{{ "Expected" if plan.interruption_expected else "None expected" }}</dd>
-      <dt>Container recreation</dt><dd>{{ plan.recreations|join(", ") or "none" }}</dd>
       <dt>Management backup before applying</dt><dd>{{ "Taken automatically before applying" if plan.requires_management_backup else "Not needed" }}</dd>
     </dl>
-    {% if plan.recreations %}<p>The change is applied by the executor and counts as effective only when the running mail server confirms it.</p>{% endif %}
     {% for note in plan.notes %}<p class="text-muted">{{ note }}</p>{% endfor %}
     <details class="ui-disclosure">
       <summary>Technical details</summary>

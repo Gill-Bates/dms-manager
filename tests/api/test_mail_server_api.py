@@ -12,6 +12,7 @@ from http import HTTPStatus
 
 import pytest
 
+from app.adapters.base import OperationCall, OperationResult
 from app.auth.roles import Role
 from app.settings.registry import KEY_MESSAGE_SIZE_LIMIT
 from tests.api.support import Api, ApiWorld, build_world
@@ -99,7 +100,27 @@ def test_a_message_size_limit_of_zero_is_never_reported_as_effective(admin: Api)
     review_and_apply(admin, change_set)
     states = admin.get(f"/settings/{SIZE}/states").json()
     assert states["written"]["value"] == "0"
-    assert states["adoption"]["state"] == "applied_unverified"
+    assert states["adoption"]["state"] == "unknown"
+
+
+def test_an_unreadable_running_mail_server_leaves_the_applied_value_unknown(
+    world: ApiWorld, admin: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    initialize(admin)
+    change_set, _ = stage(admin, {"key": SIZE, "value": "52428800"})
+    original = world.adapter.run_operation
+
+    def unreadable(call: OperationCall) -> OperationResult:
+        if call.operation == "read-running-settings":
+            message = "probe failed"
+            raise OSError(message)
+        return original(call)
+
+    monkeypatch.setattr(world.adapter, "run_operation", unreadable)
+    review_and_apply(admin, change_set)
+    entry = admin.get("/mail-server/adoption").json()["settings"][SIZE]
+    assert entry["state"] == "unknown"
+    assert "could not be read" in entry["note"]
 
 
 def review_and_apply(api: Api, change_set: int) -> dict[str, object]:
@@ -123,16 +144,22 @@ def initialize(api: Api) -> None:
     assert api.post("/drift/initialize", {"digest": digest}).status_code == HTTPStatus.OK
 
 
-def test_a_verified_apply_runs_through_the_executor_and_is_effective_only_with_an_observation(admin: Api) -> None:
+def test_a_verified_apply_runs_through_the_executor_and_is_effective_only_with_an_observation(
+    world: ApiWorld, admin: Api
+) -> None:
     initialize(admin)
     change_set, _ = stage(admin, {"key": SIZE, "value": "52428800"})
     outcome = review_and_apply(admin, change_set)
     assert outcome["status"] == "succeeded"
     assert "operator_steps" not in outcome
+    # The simulated adapter takes a new running start from here on; only that observation can make it effective.
+    world.adapter.recreate()
     adoption = admin.get("/mail-server/adoption").json()
     assert "operator_step" not in adoption
     assert "operator_step" not in adoption["settings"][SIZE]
-    assert adoption["settings"][SIZE]["state"] in {"effective", "applied_unverified"}
+    assert adoption["settings"][SIZE]["state"] == "effective"
+    assert "recreate_pending" not in str(adoption)
+    assert "applied_unverified" not in str(adoption)
     states = admin.get(f"/settings/{SIZE}/states").json()
     assert states["written"] == {"state": "known", "value": "52428800", "observed_at": None, "covers": None}
     assert states["value_source"] == "user_override"

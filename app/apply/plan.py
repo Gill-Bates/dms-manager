@@ -44,7 +44,6 @@ from app.settings.registry import (
     SettingsRegistry,
 )
 
-RECREATE_COMPONENT = "DMS container (recreation)"
 START_SETTINGS_COMPONENT = "Start settings"
 NOTE_NO_ROLLBACK = "An apply is not a transactional apply and offers no guaranteed rollback."
 NOTE_SIMULATED = "Simulation: the apply changes only the simulated DMS adapter, no real DMS."
@@ -119,10 +118,9 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
         for index, draft in enumerate(drafts)
     ]
     start = any(step.operation == OPERATION_WRITE_START_SETTINGS for step in steps)
-    recreate = start
     classes = sorted({step.apply_class for step in steps})
     risk: list[str] = []
-    if recreate:
+    if start:
         risk = [RISK_COVERAGE] if inputs.last_verified_dms_backup is not None else [RISK_NO_DMS_BACKUP, RISK_COVERAGE]
     notes = [NOTE_NO_ROLLBACK, *([NOTE_SIMULATED] if inputs.simulated else [])]
     body = {
@@ -144,8 +142,7 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
         steps=steps,
         apply_classes=classes,
         affected_components=sorted({component for step in steps for component in step.components}),
-        recreations=[RECREATE_COMPONENT] if recreate else [],
-        interruption_expected=recreate,
+        interruption_expected=start,
         requires_management_backup=False,
         last_verified_dms_backup=inputs.last_verified_dms_backup,
         requires_risk_confirmation=bool(risk),

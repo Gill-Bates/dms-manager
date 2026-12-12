@@ -12,7 +12,6 @@ a recreation.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,7 +24,6 @@ from app.adapters.base import OperationCall, OperationResult
 from app.adapters.simulated import SimulatedDmsAdapter
 from app.db.sqlite.repositories import GenerationTarget
 from app.schemas.domain import Adoption, ObservationState
-from app.services import start_adoption
 from app.services.actual_state import Observed
 from app.services.ports import Actor, PermissionDeniedError
 from app.services.staging import PERMISSION_VIEW
@@ -44,15 +42,6 @@ from app.services.start_adoption import (
 from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT, default_registry
 from tests.apply.support import World, WorldOptions, build_world
 from tests.services.doubles import ADMIN, ScriptedPermissions
-
-
-@pytest.fixture(autouse=True, scope="module")
-def _size_keys_wait_for_a_recreation() -> Iterator[None]:
-    """The size keys are the stand-in for a start value that still needs the operator step (no runtime handler)."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(start_adoption, "RUNTIME_HANDLER_KEYS", start_adoption.RUNTIME_HANDLER_KEYS - {SIZE, MAILBOX})
-        yield
-
 
 EXAMPLES = settings(max_examples=150, deadline=None)
 BASE = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
@@ -167,7 +156,7 @@ def test_property_6_an_adoption_state_needs_an_observation_and_never_assumes_a_r
         assert view.written_at == case.generation.written_at
         assert "recreated" not in view.note.lower()
         if CONTRACTS[key].observation == "none":
-            assert view.state is Adoption.APPLIED_UNVERIFIED
+            assert view.state is Adoption.UNKNOWN
             assert view.note.startswith(NOTE_UNCONFIRMED)
         elif view.state is Adoption.EFFECTIVE:
             assert evidence_exists(case, CONTRACTS[key], now)
@@ -190,12 +179,12 @@ def test_property_6_a_key_does_not_depend_on_another_key(
 
 @EXAMPLES
 @given(case=key_cases(SIZE), later=st.integers(0, 120), data=st.data())
-def test_property_6_noise_never_turns_pending_into_another_state(
+def test_property_6_noise_never_turns_unknown_into_another_state(
     case: KeyCase, later: int, data: st.DataObject
 ) -> None:
     now = at(later)
     base = evaluate({SIZE: case}, now)[SIZE]
-    if base is None or base.state is not Adoption.RECREATE_PENDING:
+    if base is None or base.state is not Adoption.UNKNOWN:
         return
     written_at = case.generation.written_at
     expected = expected_of(case, CONTRACTS[SIZE])
@@ -212,7 +201,7 @@ def test_property_6_noise_never_turns_pending_into_another_state(
     )
     # A fresh Known observation before the write cannot be the newest evidence either, so it joins the noise.
     noisy = KeyCase(case.generation, case.written, (*case.observations, noise))
-    assert evaluate({SIZE: noisy}, now)[SIZE].state is Adoption.RECREATE_PENDING
+    assert evaluate({SIZE: noisy}, now)[SIZE].state is Adoption.UNKNOWN
 
 
 def case_with(value: int, observations: tuple[Observation, ...], written_at: float = 10) -> KeyCase:
@@ -225,10 +214,10 @@ def test_a_value_of_zero_is_never_effective_from_a_missing_number() -> None:
     unknown = Observation("unknown", None, at(20), at(21))
     view = evaluate({SIZE: case_with(0, (unknown,))}, at(25))[SIZE]
     assert view is not None
-    assert view.state is Adoption.APPLIED_UNVERIFIED
+    assert view.state is Adoption.UNKNOWN
     assert view.note.startswith(NOTE_UNCONFIRMED)
     zero = Observation("known", 0, at(20), at(21))
-    assert evaluate({SIZE: case_with(0, (zero,))}, at(25))[SIZE].state is Adoption.APPLIED_UNVERIFIED
+    assert evaluate({SIZE: case_with(0, (zero,))}, at(25))[SIZE].state is Adoption.UNKNOWN
 
 
 def test_a_known_observation_after_the_write_is_effective_and_names_what_it_covers() -> None:
@@ -256,7 +245,8 @@ def test_an_observation_that_is_old_or_began_too_early_is_no_evidence(observatio
     now = at(100) if observation.observed_at == at(21) else at(25)
     view = evaluate({SIZE: case_with(52_428_800, (observation,))}, now)[SIZE]
     assert view is not None
-    assert view.state is Adoption.RECREATE_PENDING
+    assert view.state is Adoption.UNKNOWN
+    assert view.note == f"{NOTE_UNCONFIRMED}: {NOTE_PENDING}"
 
 
 def test_a_later_unknown_observation_removes_the_earlier_known_evidence() -> None:
@@ -264,7 +254,7 @@ def test_a_later_unknown_observation_removes_the_earlier_known_evidence() -> Non
     failed = Observation("unknown", None, at(30), at(31))
     view = evaluate({SIZE: case_with(52_428_800, (known, failed))}, at(35))[SIZE]
     assert view is not None
-    assert view.state is Adoption.RECREATE_PENDING
+    assert view.state is Adoption.UNKNOWN
 
 
 def test_a_reset_is_compared_with_the_registry_default() -> None:
@@ -279,7 +269,7 @@ def test_a_reset_is_compared_with_the_registry_default() -> None:
         return views[SIZE].state
 
     assert state(default) is Adoption.EFFECTIVE
-    assert state(other) is Adoption.RECREATE_PENDING
+    assert state(other) is Adoption.UNKNOWN
 
 
 # --- the service ---------------------------------------------------------------------------------------------
@@ -363,10 +353,11 @@ def test_restart_leaves_the_state_pending_and_recreate_makes_it_effective() -> N
 
     pending = rig.service.summary(ADMIN).settings[SIZE]
     assert pending is not None
-    assert pending.state is Adoption.RECREATE_PENDING
+    assert pending.state is Adoption.UNKNOWN
+    assert NOTE_PENDING in pending.note
 
     rig.adapter.inner.restart()
-    assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.RECREATE_PENDING
+    assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.UNKNOWN
 
     rig.adapter.inner.recreate()
     summary = rig.service.summary(ADMIN)
@@ -383,7 +374,7 @@ def test_a_limit_of_zero_stays_unconfirmed_even_after_a_recreate() -> None:
     rig.clock.advance(timedelta(seconds=1))
     view = rig.service.summary(ADMIN).settings[SIZE]
     assert view is not None
-    assert view.state is Adoption.APPLIED_UNVERIFIED
+    assert view.state is Adoption.UNKNOWN
     assert view.note.startswith(NOTE_UNCONFIRMED)
 
 
@@ -395,7 +386,7 @@ def test_a_key_without_a_running_value_is_unconfirmed() -> None:
     rig.clock.advance(timedelta(seconds=1))
     view = rig.service.summary(ADMIN).settings[MAILBOX]
     assert view is not None
-    assert view.state is Adoption.APPLIED_UNVERIFIED
+    assert view.state is Adoption.UNKNOWN
 
 
 def test_a_changed_stored_value_gives_no_state_and_is_listed_as_differing() -> None:
@@ -421,7 +412,7 @@ def test_one_measurement_per_interval_is_shared_and_a_failed_one_drops_the_evide
     rig.adapter.fail_running = True
     rig.clock.advance(timedelta(seconds=2))
     failed = rig.service.summary(ADMIN).settings[SIZE]
-    assert failed.state is Adoption.APPLIED_UNVERIFIED
+    assert failed.state is Adoption.UNKNOWN
     assert failed.note != NOTE_PENDING
     assert "could not be read" in failed.note
     assert rig.adapter.calls.count("read-running-settings") == CALLS_AFTER_FAILURE
@@ -437,7 +428,7 @@ def test_a_new_generation_discards_the_cached_measurement() -> None:
     rig.world.clock.now = rig.clock()
     apply_size(rig, 20_000_000)
     rig.clock.advance(timedelta(seconds=1))
-    assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.RECREATE_PENDING
+    assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.UNKNOWN
     assert rig.adapter.calls.count("read-running-settings") == CALLS_AFTER_FAILURE
 
 
@@ -500,4 +491,4 @@ def test_without_a_confirmation_a_runtime_key_stays_unconfirmed_and_asks_for_no_
     observation: Observation | None, contract: ObservationContract | None
 ) -> None:
     view = _runtime_view(observation, contract=contract)
-    assert view.state is Adoption.APPLIED_UNVERIFIED
+    assert view.state is Adoption.UNKNOWN

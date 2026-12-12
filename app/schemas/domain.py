@@ -172,8 +172,7 @@ class ValueSource(StrEnum):
 class Adoption(StrEnum):
     """How far a written Start_Setting is adopted by the running mail server."""
 
-    RECREATE_PENDING = "recreate_pending"
-    APPLIED_UNVERIFIED = "applied_unverified"
+    UNKNOWN = "unknown"
     EFFECTIVE = "effective"
 
 

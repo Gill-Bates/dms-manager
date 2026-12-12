@@ -1,6 +1,6 @@
 {% import "components/ui.html" as ui %}
 {% set access_labels = {"changeable": "Changeable", "fixed": "Fixed", "unsupported": "Not supported"} %}
-{% set adoption_labels = {"recreate_pending": "Awaiting confirmation", "applied_unverified": "Applied, not verified", "effective": "Effective"} %}
+{% set adoption_labels = {"unknown": "Unknown", "effective": "Effective"} %}
 <div id="view-body" class="view-body">
   {{ ui.page_heading("System → Services", "Running state of the mail server services.") }}
   <p class="text-muted">Running is the result of a check in the running container and counts only while it is current. A failed, outdated or missing check reads Unknown; the cause is under Details. The start-file values are Written; a changed value is applied by the executor and counts as effective only when the running mail server confirms it.</p>

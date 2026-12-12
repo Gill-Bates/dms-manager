@@ -4,8 +4,7 @@
     "Adoption": {
       "description": "How far a written Start_Setting is adopted by the running mail server.",
       "enum": [
-        "recreate_pending",
-        "applied_unverified",
+        "unknown",
         "effective"
       ],
       "title": "Adoption",

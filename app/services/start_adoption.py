@@ -7,9 +7,9 @@
 """Adoption of written start settings by the running mail server (Requirements 3.4, 3.5, 3.8).
 
 `evaluate_adoption` is pure. It states per Logical_Key whether the running mail server shows the written
-value (Effective), does not show it yet (Recreate_Pending) or has no observable value at all
-(Applied_Unverified). A recreation of the container is never assumed and never claimed: the only inputs are
-the recorded generation, the stored value and a measurement taken after the write.
+value (Effective) or cannot confirm it (Unknown): no observable value, an unreadable server or no
+measurement newer than the write. Nothing is assumed: the only inputs are the recorded generation, the stored
+value and a measurement taken after the write.
 
 The service around it reads through the adapter only, writes nothing and never talks to Docker.
 """
@@ -70,37 +70,6 @@ NOTE_UNREADABLE = f"{NOTE_UNCONFIRMED}: the running mail server could not be rea
 NOTE_PENDING = "the running mail server does not show the written value yet"
 NOTE_EFFECTIVE = "the running mail server shows the written value"
 NOTE_DIFFERS = "the written value differs from the last recorded write"
-# Keys the Privileged_Executor applies at runtime: there is no container recreation to wait for or to ask for.
-RUNTIME_HANDLER_KEYS = frozenset(
-    {
-        "services.clamav.enabled",
-        "services.postgrey.enabled",
-        "spam.greylisting.enabled",
-        "spam.learning.auto.enabled",
-        "spam.move_to_junk.enabled",
-        "spam.check_authenticated.enabled",
-        "security.sender_spoof_protection.enabled",
-        "tls.level",
-        "smtp.dnsbl.enabled",
-        "smtp.postscreen.action",
-        "mail.message_size_limit",
-        "mail.mailbox_size_limit",
-        "relay.default_host",
-        "forwarding.srs.enabled",
-        "forwarding.srs.exclude_domains",
-        "forwarding.srs.sender_classes",
-        "logs.rotation.interval",
-        "logs.rotation.count",
-        "reports.pflogsumm.trigger",
-        "reports.pflogsumm.recipient",
-        "reports.pflogsumm.sender",
-        "reports.logwatch.interval",
-        "reports.logwatch.recipient",
-        "reports.logwatch.sender",
-        "reports.recipient",
-        "reports.sender",
-    }
-)
 # DMS announces a bare SIZE without a number for a limit of 0 (RFC 1870), which the reader maps to Unknown.
 UNOBSERVABLE_VALUES: Mapping[str, frozenset[Any]] = {KEY_MESSAGE_SIZE_LIMIT: frozenset({0})}
 NOTE_UNOBSERVABLE_VALUE = f"{NOTE_UNCONFIRMED}: the running mail server shows no number for this value"
@@ -210,11 +179,7 @@ def _evaluate_key(
     target = generation.target
     expected = target.value if target.present else contract.default
 
-    runtime = generation.key in RUNTIME_HANDLER_KEYS
-
     def view(state: Adoption, note: str, *, observed: Observation | None = None) -> AdoptionView:
-        if runtime and state is Adoption.RECREATE_PENDING:
-            state, note = Adoption.APPLIED_UNVERIFIED, f"{NOTE_UNCONFIRMED}: {note}"
         return AdoptionView(
             key=generation.key,
             state=state,
@@ -226,17 +191,17 @@ def _evaluate_key(
         )
 
     if contract.observation == OBSERVATION_NONE:
-        return view(Adoption.APPLIED_UNVERIFIED, NOTE_UNCONFIRMED)
+        return view(Adoption.UNKNOWN, NOTE_UNCONFIRMED)
     if any(_same_value(expected, value) for value in contract.unobservable):
-        return view(Adoption.APPLIED_UNVERIFIED, NOTE_UNOBSERVABLE_VALUE)
+        return view(Adoption.UNKNOWN, NOTE_UNOBSERVABLE_VALUE)
     if contract.observation == OBSERVATION_UNREADABLE:
-        return view(Adoption.APPLIED_UNVERIFIED, NOTE_UNREADABLE)
+        return view(Adoption.UNKNOWN, NOTE_UNREADABLE)
     # An observation counts only if DMS produces it solely in _setup(), so a plain restart cannot fake it;
     # a running daemon never counts.
     evidence = _current_evidence(observations, generation.written_at, now)
     if evidence is not None and _same_value(evidence.value, expected):
         return view(Adoption.EFFECTIVE, NOTE_EFFECTIVE, observed=evidence)
-    return view(Adoption.RECREATE_PENDING, NOTE_PENDING)
+    return view(Adoption.UNKNOWN, f"{NOTE_UNCONFIRMED}: {NOTE_PENDING}")
 
 
 class AdoptionSummary(BaseModel):

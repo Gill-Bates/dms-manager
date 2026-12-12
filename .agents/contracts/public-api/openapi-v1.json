@@ -70,8 +70,7 @@
       "Adoption": {
         "description": "How far a written Start_Setting is adopted by the running mail server.",
         "enum": [
-          "recreate_pending",
-          "applied_unverified",
+          "unknown",
           "effective"
         ],
         "title": "Adoption",
@@ -3243,13 +3242,6 @@
             "title": "Plan Id",
             "type": "string"
           },
-          "recreations": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Recreations",
-            "type": "array"
-          },
           "requires_management_backup": {
             "title": "Requires Management Backup",
             "type": "boolean"
@@ -3285,7 +3277,6 @@
           "steps",
           "apply_classes",
           "affected_components",
-          "recreations",
           "interruption_expected",
           "requires_management_backup",
           "requires_risk_confirmation",

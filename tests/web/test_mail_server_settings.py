@@ -277,8 +277,8 @@ def test_services_and_mail_server_pages_share_adoption_labels(world: ApiWorld) -
     world.refresh()
     services = Browser(world).get("/ui/system/services").text
     settings = Browser(world).get(PAGE).text
-    assert "Applied, not verified" in services
-    assert "Applied, not verified" in settings
+    assert "Unknown" in services
+    assert "Unknown" in settings
 
 
 def test_an_applied_start_setting_asks_the_operator_for_no_command(world: ApiWorld) -> None:
@@ -394,12 +394,12 @@ def test_a_written_start_setting_asks_for_no_restart_or_recreate_and_is_not_show
     assert 'data-adoption="effective"' not in page
 
 
-def test_an_unobservable_value_stays_applied_unverified_with_the_text_of_the_spec(world: ApiWorld) -> None:
+def test_an_unobservable_value_stays_unknown_with_the_text_of_the_spec(world: ApiWorld) -> None:
     apply_value(world, MAILBOX, "20000000")
     page = Browser(world).get(PAGE).text
-    assert 'data-adoption="applied_unverified"' in section(page, MAILBOX)
+    assert 'data-adoption="unknown"' in section(page, MAILBOX)
     text = state(page, MAILBOX, "adoption")
-    assert "Applied, not verified" in text
+    assert "Unknown" in text
     assert "adoption not confirmed" in text
     assert "Written at" in text
     assert "Run the recreate command after this time" not in text

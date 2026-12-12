@@ -498,7 +498,6 @@ def _applies_directly(plan: ExecutionPlan) -> bool:
         and all(step.operation in DIRECT_APPLY_OPERATIONS for step in plan.steps)
         and not plan.requires_risk_confirmation
         and not plan.interruption_expected
-        and not plan.recreations
         and not plan.requires_management_backup
     )
 

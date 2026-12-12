@@ -181,7 +181,7 @@ def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_ov
     assert step.compensation is not None
     assert step.compensation["operation"] == "restore-start-settings"
     assert plan.interruption_expected
-    assert plan.recreations == ["DMS container (recreation)"]
+    assert not hasattr(plan, "recreations")
     assert not hasattr(plan, "operator_steps")
 
 

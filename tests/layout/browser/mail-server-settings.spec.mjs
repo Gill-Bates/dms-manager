@@ -147,7 +147,7 @@ test("a written value waits for the operator's recreate; the page says so and ne
 	// What the mail server runs with is a separate statement: it still shows the old value.
 	await expect(stateOf(page, MESSAGE_LIMIT, "running")).not.toContainText("20480000");
 	await expect(stateOf(page, MESSAGE_LIMIT, "source")).toContainText("Changed from the default");
-	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", "recreate_pending");
+	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", "unknown");
 	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toContainText("Recreate pending");
 
 	const step = page.locator("#operator-step");
@@ -168,7 +168,7 @@ test("a written value waits for the operator's recreate; the page says so and ne
 	await expect(successToast(page).filter({ hasText: "not proven" }).last()).toBeVisible();
 	await expect(page.locator("#reported-recreate")).toContainText("not proven");
 	// A report is a statement of the operator: it changes no state and shows nothing as effective.
-	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", "recreate_pending");
+	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", "unknown");
 	await expect(stateOf(page, MESSAGE_LIMIT, "running")).not.toContainText("20480000");
 	await expect(page.locator('[data-state-of="adoption"][data-adoption="effective"]')).toHaveCount(0);
 	await expect(page.locator('dd[data-state-of="adoption"]', { hasText: "Effective" })).toHaveCount(0);
@@ -321,7 +321,7 @@ test("a staged reset to the DMS default goes through review and leaves the setti
 	await visit(page, PAGE);
 	await expect(stateOf(page, MESSAGE_LIMIT, "written")).not.toContainText("20480000");
 	await expect(stateOf(page, MESSAGE_LIMIT, "source")).not.toContainText("Changed from the default");
-	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", /^(recreate_pending|applied_unverified|effective)$/);
+	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", /^(unknown|effective)$/);
 	await expect(page.locator(`#reset-${domOf(MESSAGE_LIMIT)}`)).toHaveCount(0);
 });
 

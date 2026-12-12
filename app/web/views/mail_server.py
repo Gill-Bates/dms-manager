@@ -56,8 +56,7 @@ SOURCE_TEXT = {
     "profile_fixed": "Fixed by the setup",
 }
 ADOPTION_TEXT = {
-    "recreate_pending": ("pending", "Recreate pending"),
-    "applied_unverified": ("applied_unknown", "Applied, not verified"),
+    "unknown": ("applied_unknown", "Unknown"),
     "effective": ("verified", "Effective"),
 }
 NOT_OBSERVABLE_NOTE = "The running mail server does not show this value."
