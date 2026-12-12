@@ -90,7 +90,8 @@ jobs:
           - [ ] Update the \`helpers/error.sh\` hash check in \`docker/Dockerfile\` (the build aborts on purpose when the file changed).
           - [ ] Update the pristine manifest hash check in \`docker/Dockerfile\`.
           - [ ] Port the patches if DMS files changed (Patch_Inventory of ADR-005).
-          - [ ] Run the integration gate against the new image.
+          - [ ] Run the product gate on the new digest (the \`Product gate\` workflow, or \`tools/integration-gate/single-image/run.sh\` with every group and the product capability list) and link its green evidence here.
+          - [ ] Re-measure the capability minimum: run START and LIFECYCLE per candidate set, narrow the list from the \`Operation not permitted\` lines in the container log, then run CLAMAV once with the final list; update \`cap_add\` in \`docker/docker-compose.yml\` and the tests that pin it.
           BODY
             )"
           }

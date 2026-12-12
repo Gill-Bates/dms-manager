@@ -457,6 +457,8 @@ WORKFLOWS = [path.name for path in _yaml_files(ROOT / ".github/workflows")]
 FORK_GUARD = "github.event.pull_request.head.repo.fork != true"
 BOT_GUARD = "github.actor != 'dependabot[bot]'"
 MAX_JOB_MINUTES = 30
+# The CLAMAV group of the product gate alone takes about 35 minutes.
+LONG_JOBS = {("product-gate.yml", "gate"): 75}
 
 
 def test_required_ci_jobs_cannot_be_dropped_unnoticed() -> None:
@@ -485,6 +487,16 @@ def test_required_ci_jobs_cannot_be_dropped_unnoticed() -> None:
     run = _step("provisioning-root", "pytest as root")["run"]
     assert "sudo env" in run and "sudo -E" not in run and "--preserve-env" not in run
     assert "tests/provisioning tests/deploy" in run and "-rs" in run
+
+
+def test_product_gate_runs_every_group_with_the_capability_list_of_the_shipped_compose_file() -> None:
+    jobs = _workflow("product-gate.yml")["jobs"]
+    groups = {entry["groups"] for entry in jobs["gate"]["strategy"]["matrix"]["include"]}
+    assert groups == {"START,LIFECYCLE,HANDLERS", "SECURITY", "CLAMAV"}
+    run = next(step for step in jobs["gate"]["steps"] if step.get("name") == "Run the gate groups")["run"]
+    assert "docker/docker-compose.yml" in run and "--cap-add" in run
+    assert "run-limited" not in run
+    assert "compose-smoke.sh" in _steps_text("product-gate.yml", "compose-smoke")
 
 
 def test_workflows_never_run_fork_code_with_the_base_repository_trust() -> None:
@@ -780,7 +792,7 @@ def test_ci_sizing_relies_on_runner_isolation_and_bounded_jobs() -> None:
         for job, data in _workflow(name)["jobs"].items():
             if "uses" in data:
                 continue
-            assert 0 < data["timeout-minutes"] <= MAX_JOB_MINUTES, (name, job)
+            assert 0 < data["timeout-minutes"] <= LONG_JOBS.get((name, job), MAX_JOB_MINUTES), (name, job)
             for step in data["steps"]:
                 run = step.get("run", "")
                 invokes = re.search(r"(?<![\w/-])(?:tools/)?(?:run-limited\.sh|test-budget\.mjs)\s+(?!-)", run)
