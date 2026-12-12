@@ -107,6 +107,15 @@ jobs:
           path: .agents/tasks/single-image/evidence-*.json
           if-no-files-found: error
           retention-days: 14
+      # Diagnostics only: the container logs of failed checks; the gate counts on the evidence upload above.
+      - name: Upload the gate logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: product-gate-${{ matrix.name }}-logs
+          path: .agents/tasks/single-image/logs-*
+          if-no-files-found: warn
+          retention-days: 14
 
   # Cheap check that the Compose file users run starts the image; the gate builds its own Compose project.
   compose-smoke:
