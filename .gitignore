@@ -3,7 +3,6 @@
 /.agents/*
 !/.agents/contracts/
 !/.agents/reference/
-!/.agents/reference/**
 # Python caches
 __pycache__/
 /.hypothesis/*
@@ -39,11 +38,5 @@ tests/layout/browser/zz-tmp-rules.spec.mjs
 /docker/docker-compose-dev-local-v2.yml
 
 # Bind-mount data of local compose stacks under docker/: certificates, secrets, mail and databases
-/docker/data/
-/docker/backups/
-/docker/config/
-/docker/bootstrap-secrets/
-/docker/dms-*/
 /docker/mailserver/
 /docker/manager/
-/docker/bootstrap/

@@ -3,7 +3,6 @@
 !.agents/contracts/
 !pyproject.toml
 !uv.lock
+!docker/image/
 **/__pycache__
 **/*.pyc
-docker/docker-compose-dev.yml
-!docker/image/
