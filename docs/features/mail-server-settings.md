@@ -42,14 +42,6 @@ detected as an external change, and the apply stops without overwriting it.
 Every setting in this table has the apply class `mail_server_restart`: the Privileged_Executor applies it and restarts
 the affected services (see [Make a change take effect](#make-a-change-take-effect)).
 
-!!! note "Not yet proven against a real mail server"
-    The integration checks SS-11 (sender spoofing protection, TLS security level, DNS block list check, Postscreen
-    action, Move spam to Junk folder, Spam check for authenticated senders), SS-12 (the three SRS settings), SS-13
-    (the outgoing mail relay), SS-15A (the separator of the report recipient lists) and SS-15B (the report and log
-    rotation settings) are defined but have not run against a real DMS image. How the mail server reacts to
-    these settings is therefore not confirmed. A setting that the running mail server does not show stays *Unknown*
-    after the apply (see [Adoption states](#adoption-states)).
-
 ### Forwarded mail (SRS)
 
 With SRS on, the mail server rewrites the envelope sender of mail it forwards to an external address, so the SPF check
@@ -79,9 +71,8 @@ mails to an administrator and the rotation of its own service logs.
 - Addresses: every address is one lowercase e-mail address of at most 254 characters. The local part starts with a
   letter or digit and has no `%`, quote, space or `$`. The domain follows the domain rule of the manager.
 - Recipient lists (*Mail log summary recipients*, *Logwatch report recipients*): at most 10 different addresses, at most
-  256 characters in total. The manager writes the list with a comma between the addresses. Whether the mail server
-  accepts the comma as separator is unproven, see the note above (SS-15A). A semicolon or a space never reaches the
-  value file: an item with one is refused.
+  256 characters in total. The manager writes the list with a comma between the addresses, which the mail server takes
+  as one argument. A semicolon or a space never reaches the value file: an item with one is refused.
 - *Report recipient (all reports)* takes one address, not a list, because the DMS documentation names a single address
   for it. With an empty list, the mail log summary goes to the postmaster address and the logwatch report to the
   general report recipient or the postmaster address.
