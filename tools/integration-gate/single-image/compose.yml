@@ -9,6 +9,8 @@ services:
     # Fixed so the hostname is deterministic across runs.
     hostname: sis-gate
     environment:
+      # The executor and the manager inherit it through Supervisord; DEBUG keeps the full apply steps in the gate logs.
+      DMS_MANAGER_LOG_LEVEL: DEBUG
       DMS_MANAGER_HOST: 0.0.0.0
       DMS_MANAGER_DMS_HOST: 127.0.0.1
       DMS_MANAGER_DATABASE: /var/lib/dms-manager/manager.sqlite

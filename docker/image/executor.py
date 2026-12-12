@@ -50,6 +50,8 @@ from app.config import inplace
 from app.provisioning.tls import CERT_FILE, KEY_FILE, observe_pair
 
 log = logging.getLogger("dms-executor")
+LOG_LEVEL_ENV = "DMS_MANAGER_LOG_LEVEL"
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 MANAGER_UID = 10001
 MAX_REQUEST_BYTES = 16384
@@ -1086,7 +1088,10 @@ class Executor:
         previous = self._replace_active(staged)
         steps = self._run_handlers(staged, previous)
         if steps:
-            log.info("apply steps: %s", json.dumps(steps, sort_keys=True, default=str))
+            failed = sum(1 for step in steps if step["exit_code"] != 0 or step["deviations"])
+            log.info("apply-start-settings: %d steps, %d failed", len(steps), failed)
+            # The step output is wrapper text of unknown content, so it stays out of the default level.
+            log.debug("apply steps: %s", json.dumps(steps, sort_keys=True, default=str))
         return {"applied": ordered, "steps": steps}
 
     def _read_staged(self, names: Sequence[str]) -> dict[str, str]:
@@ -2069,8 +2074,21 @@ def _terminate(_signal: int, _frame: object) -> None:
     raise SystemExit(0)
 
 
+def configure_logging(raw: str | None) -> None:
+    """Set the root level from DMS_MANAGER_LOG_LEVEL; an invalid value falls back to INFO with a warning."""
+    name = (raw or "INFO").strip().upper()
+    invalid = name not in LOG_LEVELS
+    logging.basicConfig(
+        level=logging.INFO if invalid else name,
+        stream=sys.stderr,
+        format="%(levelname)s dms-executor: %(message)s",
+    )
+    if invalid:
+        log.warning("%s=%r is invalid (allowed: %s); using INFO", LOG_LEVEL_ENV, raw, ", ".join(LOG_LEVELS))
+
+
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s dms-executor: %(message)s")
+    configure_logging(os.environ.get(LOG_LEVEL_ENV))
     paths = Paths(
         managed_dir=Path(os.environ.get("DMS_MANAGER_DMS_MANAGED_DIR", DMS_MANAGED_MOUNT)),
     )

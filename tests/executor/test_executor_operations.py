@@ -2257,3 +2257,35 @@ def test_a_roll_forward_of_a_record_that_fails_validation_is_refused(env: Enviro
 
     check_equal(target.read_text(), "tor")
     check((env.paths.managed_dir / ".dovecot-quotas.cf.pending").is_file())
+
+
+def test_the_apply_logs_a_summary_at_info_and_the_step_json_only_at_debug(
+    env: Environment, caplog: pytest.LogCaptureFixture
+) -> None:
+    _prepare_running_dms(env)
+    env.wrappers.effects["clamav-on"] = _switch_on_effects(env)
+    env.stage("ENABLE_CLAMAV", "1")
+    caplog.set_level("DEBUG", logger="dms-executor")
+
+    check(env.apply("ENABLE_CLAMAV")["ok"] is True)
+
+    records = [
+        record for record in caplog.records if record.getMessage().startswith(("apply-start-settings", "apply steps"))
+    ]
+    by_level = {record.levelname: record.getMessage() for record in records}
+    check_equal(by_level["INFO"], "apply-start-settings: 1 steps, 0 failed")
+    check('"wrapper": "clamav-on"' in by_level["DEBUG"], "the DEBUG record lacks the step JSON")
+
+
+def test_the_log_level_follows_the_variable_and_an_invalid_value_falls_back_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    levels: list[int] = []
+    monkeypatch.setattr(executor_module.logging, "basicConfig", lambda **kwargs: levels.append(kwargs["level"]))
+    for raw in (None, "debug", "loud"):
+        executor_module.configure_logging(raw)
+
+    check_equal(levels, ["INFO", "DEBUG", 20])
+    warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+    check_equal(len(warnings), 1)
+    check("DMS_MANAGER_LOG_LEVEL" in warnings[0] and "DEBUG, INFO" in warnings[0], warnings[0])
