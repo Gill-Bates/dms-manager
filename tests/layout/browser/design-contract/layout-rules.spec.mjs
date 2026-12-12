@@ -123,6 +123,26 @@ test("DMS-SCROLL-002: vertical scroll regions never nest and a card has no inner
 	expect(issues).toEqual([]);
 });
 
+// Selectors of the DESIGN.md registry of permitted scroll regions (DMS-SCROLL-006).
+const SCROLL_REGISTRY = ["main.page-content", ".app-shell", ".app-sidebar", ".table-wrap", ".ju-tabs", ".ui-tab-row", ".ui-modal-body", ".mailbox-domain-list", ".ui-chart", ".ui-toast-region", ".tile-service-scroll"];
+for (const width of [1280, 375]) {
+	test(`DMS-SCROLL-006: only registered elements compute a scrolling overflow at ${width} px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		const issues = [];
+		for (const href of await pageHrefs(page)) {
+			await visit(page, href);
+			const found = await page.evaluate((registry) => {
+				const native = new Set(["HTML", "BODY", "TEXTAREA", "SELECT", "INPUT"]);
+				return [...document.querySelectorAll("body *")]
+					.filter((element) => !native.has(element.tagName) && ["overflow", "overflowX", "overflowY"].some((axis) => ["auto", "scroll"].includes(getComputedStyle(element)[axis])) && !registry.some((selector) => element.matches(selector)))
+					.map((element) => `${element.tagName.toLowerCase()}.${String(element.className).trim().split(/\s+/).join(".")} (${getComputedStyle(element).overflowX} ${getComputedStyle(element).overflowY})`);
+			}, SCROLL_REGISTRY);
+			issues.push(...found.map((item) => `${href}: ${item}`));
+		}
+		expect(issues).toEqual([]);
+	});
+}
+
 /** Lengthens the domains page, scrolls it a little and returns its scroll owner (the content area on a wide viewport, the shell on a narrow one) with that offset. */
 async function scrolledDomainsPage(page, ownerSelector = "main.page-content") {
 	await page.goto("/ui/domains");

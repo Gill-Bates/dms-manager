@@ -327,6 +327,22 @@ test.describe("overview and tile fragments", () => {
 		expect(await owner.evaluate((node) => node.scrollTop)).toBe(offset);
 		expect(await page.evaluate(() => document.activeElement?.getAttribute("href") ?? null)).toBe(href);
 	});
+	test("the spam-rate tile shows the later value after a refresh and falls back to n/a again", async ({ page, request }) => {
+		await setSources(request, "partial");
+		await showOptional(page, ["spam-rate"]);
+		await page.goto("/ui/dashboard");
+		const tile = page.locator("#tile-spam-rate");
+		await expect(tile.locator(".tile-empty")).toHaveCount(1);
+		await expect(tile.locator(".tile-value")).toHaveCount(0);
+		for (const [mode, expectValue] of [["normal", true], ["partial", false]]) {
+			await setSources(request, mode);
+			const refreshed = page.waitForRequest((item) => item.url().endsWith("/ui/dashboard/tiles/spam-rate"));
+			await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed")));
+			await refreshed;
+			if (expectValue) await expect(tile.locator(".tile-value")).toHaveText(/^\d+[.,]\d\s%$/);
+			else await expect(tile.locator(".tile-empty")).toHaveCount(1);
+		}
+	});
 	test("the overview and the optional tiles refresh on the live events and run no timer of their own", async ({ page }) => {
 		await showOptional(page, ["spam-rate"]);
 		await page.goto("/ui/dashboard");
@@ -612,6 +628,21 @@ test.describe("Services widget", () => {
 			expect(await overflowsHorizontally(page)).toBe(false);
 		});
 	}
+	// The many-affected hook yields one affected service here: the profile disables the other eleven, so the eleven-row list is not reachable without a server.py change.
+	test("the Services widget follows services.updated from an affected list to the healthy line", async ({ page, request }) => {
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await showWidget(page);
+		await setSources(request, "many-affected");
+		await page.goto("/ui/dashboard");
+		await expect(page.getByRole("region", { name: "Affected services" }).locator("li[data-service]")).not.toHaveCount(0);
+		expect(await bodyClipped(page)).toBe(false);
+		await setSources(request, "healthy");
+		const refreshed = page.waitForRequest((item) => item.url().endsWith("/ui/dashboard/tiles/dms-status"));
+		await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-services-updated")));
+		await refreshed;
+		await expect(page.locator(`${TILE} [data-services-state]`)).toHaveAttribute("data-services-state", "healthy");
+		await expect(page.locator(`${TILE} .tile-service-scroll`)).toHaveCount(0);
+	});
 	test("an affected service links to its row on the Services page", async ({ page, request }) => {
 		await showWidget(page);
 		await setSources(request, "core-failed");
