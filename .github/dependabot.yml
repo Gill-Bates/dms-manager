@@ -1,0 +1,18 @@
+# Keeps the SHA-pinned GitHub Actions current. There is deliberately no docker entry: Dependabot cannot
+# see the DMS digest in docker/Dockerfile; .github/workflows/06-dms-digest-watch.yml covers it with an issue.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

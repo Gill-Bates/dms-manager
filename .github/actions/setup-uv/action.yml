@@ -1,5 +1,5 @@
-name: Set up pinned uv
-description: Install the pinned uv version that every job and docker/Dockerfile use, and a Python for it.
+name: Set up uv
+description: Install the latest uv, like docker/Dockerfile does, and a Python for it.
 inputs:
   python-version:
     description: Python version for uv.
@@ -8,9 +8,9 @@ inputs:
 runs:
   using: composite
   steps:
-    # The version below must equal the uv== pin in docker/Dockerfile; the contract test enforces it.
+    # uv stays unpinned on purpose (D20); the lock file fixes the project dependencies.
     - name: Set up uv
       uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
       with:
-        version: "0.13.10"
+        version: latest
         python-version: ${{ inputs.python-version }}

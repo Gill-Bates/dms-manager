@@ -1,9 +1,9 @@
-# .github/workflows/ci.yml
+# .github/workflows/01-ci.yml
 # PR gate: Ruff, lock check, pytest, contracts, frontend lint and tests, Playwright, workflow lint and source scan.
-# Related workflows: docs-build.yml builds the documentation site, security.yml scans dependencies and the image,
-# docker-build.yml builds the multi-arch image. No step uses continue-on-error; every failure fails the run.
-name: Tests and quality checks
-run-name: ci-${{ github.run_number }}
+# Related workflows: 04-docs-build.yml builds the documentation site, 05-security.yml scans dependencies and the image,
+# 03-docker-build.yml builds the multi-arch image. No step uses continue-on-error; every failure fails the run.
+name: 01 · Tests and Quality Checks
+run-name: 01-ci-${{ github.run_number }}
 
 on:
   push:
@@ -106,7 +106,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 jobs:
   manifest:
@@ -124,6 +124,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       # These files were folded into pyproject.toml; a returning copy gives two sources of truth.
       - name: Reject reintroduced manifests
@@ -168,6 +171,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       # actionlint skips the shellcheck pass over run blocks when the binary is missing.
       - name: shellcheck is available
         shell: bash
@@ -190,7 +196,7 @@ jobs:
 
       - name: Run shellcheck on the repository scripts
         shell: bash
-        run: shellcheck -x tools/run-limited.sh tools/integration-gate/run.sh
+        run: shellcheck -x tools/run-limited.sh
 
       - name: actionlint
         shell: bash
@@ -235,6 +241,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       # Same context as the release build; needs no secret, so fork runs get it too.
       - name: docker build --check
         shell: bash
@@ -256,6 +265,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Install checksum-verified Trivy
         uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
@@ -269,6 +281,7 @@ jobs:
           scan_status=0
           trivy fs \
             --scanners secret,misconfig \
+            --ignorefile .trivyignore.yaml \
             --skip-dirs .git,.venv,node_modules,.hypothesis,.worktrees,site,app/static/vendor \
             --exit-code 1 \
             --severity CRITICAL,HIGH \
@@ -296,6 +309,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up pinned uv
         uses: ./.github/actions/setup-uv # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -338,6 +354,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Set up pinned uv
         uses: ./.github/actions/setup-uv # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
@@ -372,6 +391,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Set up Python and install locked dependencies
         id: setup
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -394,6 +416,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/zizmor-bin"
           tar -xzf "$archive" -C "$RUNNER_TEMP/zizmor-bin" zizmor
           echo "$RUNNER_TEMP/zizmor-bin" >> "$GITHUB_PATH"
+
       # The tests are independent, so xdist spreads them over the runner cores.
       - name: pytest
         shell: bash
@@ -428,6 +451,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -500,6 +526,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -574,36 +603,47 @@ jobs:
         run: |
           set -euo pipefail
           printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
           dependency-group: runtime
           release-token: ${{ secrets.RELEASE_TOKEN }}
+
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
           cache: npm
+
       - name: Install tooling
         shell: bash
         run: npm ci --ignore-scripts
+
       - name: Resolve Playwright version
         id: playwright
         shell: bash
         run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/playwright'].version")" >> "$GITHUB_OUTPUT"
+
       # Only the browser download is cached; the --with-deps step below still installs the system packages.
       - name: Cache Playwright browser
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ matrix.browser }}
+
       - name: Install ${{ matrix.browser }}
         shell: bash
         run: npx playwright install --with-deps "$DMS_MANAGER_BROWSERS"
+
       # The specs start the prototype (simulated adapter) through playwright.config.mjs; tools/browser_matrix.py decides which
       # specs form a suite and that the Chromium-only visual layer stays off the other engines. The gate below enforces both.
       - name: Playwright specs
@@ -614,6 +654,7 @@ jobs:
           filters=$(python3 tools/browser_shards.py --spec-args "$DMS_MANAGER_SUITE" --browser "$DMS_MANAGER_BROWSERS" --spec-root tests/layout/browser --hold-unreleased)
           mapfile -t specs <<< "$filters"
           npx playwright test "--shard=${SHARD_INDEX}/${SHARD_TOTAL}" "${specs[@]}"
+
       # A missing report is an error once the specs ran; after a failed setup nothing ran and nothing is expected.
       - name: Upload Playwright report and traces
         if: ${{ !cancelled() && steps.specs.outcome != 'skipped' }}
@@ -625,6 +666,7 @@ jobs:
             test-results/
           if-no-files-found: error
           retention-days: 7
+
   # Passes only when every required engine and shard succeeded and delivered its result artifact.
   e2e-gate:
     name: Playwright gate
@@ -633,6 +675,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # The reports are read even when a job failed, so the gate names every failed or missing combination.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Require every Playwright shard to succeed
         env:
           E2E_RESULT: ${{ needs.e2e.result }}
@@ -640,18 +691,14 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$E2E_RESULT" == "success" ]] || { echo "::error::Playwright shards finished with result: $E2E_RESULT"; exit 1; }
-      # The reports are read even when a job failed, so the gate names every failed or missing combination.
-      - name: Check out repository
-        if: ${{ !cancelled() }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+
       - name: Download shard results
         if: ${{ !cancelled() }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: playwright-*-shard-*-of-2
           path: ${{ runner.temp }}/shard-results
+
       - name: Verify every shard result
         if: ${{ !cancelled() }}
         shell: bash
@@ -664,6 +711,7 @@ jobs:
             --layer design-contract=chromium,firefox,webkit \
             --layer visual=chromium \
             --hold-unreleased
+
       # Not a pass and not an exception: without the release marker the visual layer is neither run nor required.
       - name: Record the visual layer state
         if: ${{ !cancelled() }}
@@ -673,11 +721,13 @@ jobs:
           state=$(python3 tools/browser_shards.py --visual-state)
           echo "Visual regression layer: ${state}" >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=Visual regression layer::${state}"
+
       # Only the executed tests count: the 12 browser, suite and shard jobs and the 96 responsive cases of DMS-GATE-004.
       - name: Prove every browser, suite and viewport combination ran
         if: ${{ !cancelled() }}
         shell: bash
         run: python3 tools/browser_coverage.py "$RUNNER_TEMP/shard-results" --shards 2 --summary "$GITHUB_STEP_SUMMARY"
+
   # Real-image tests of the DMS adapter (Gate 17.0.0 passed). The tests mount the managed directory with
   # nosymfollow (model M2b), which needs root: the runner user has passwordless sudo.
   dms-integration:
@@ -692,15 +742,21 @@ jobs:
         run: |
           set -euo pipefail
           printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
           dependency-group: dev
           release-token: ${{ secrets.RELEASE_TOKEN }}
+
       - name: Adapter tests against the official DMS image
         shell: bash
         run: uv run --no-sync pytest -m dms_integration tests/integration --ignore=tests/integration/test_dms_backup_restore.py
@@ -718,18 +774,25 @@ jobs:
         run: |
           set -euo pipefail
           printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
           dependency-group: dev
           release-token: ${{ secrets.RELEASE_TOKEN }}
+
       - name: Back up and restore against the official DMS image
         shell: bash
         run: uv run --no-sync pytest -m dms_integration tests/integration/test_dms_backup_restore.py
+
   # Names what ran. Fork and Dependabot runs get no RELEASE_TOKEN, so their token-dependent jobs are
   # skipped; that run is reported as a partial check, never as the full acceptance.
   coverage:
@@ -740,10 +803,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out repository
-        if: ${{ needs.e2e-gate.result == 'skipped' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Report executed and skipped checks
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
@@ -772,6 +838,7 @@ jobs:
               print("::error::Required jobs did not succeed: " + ", ".join(sorted(failed)))
               sys.exit(1)
           PY
+
       # A skipped browser gate ran nothing: name what is incomplete, so the partial check is not read as a pass.
       - name: Name the browser combinations that were not executed
         if: ${{ !cancelled() && needs.e2e-gate.result == 'skipped' }}

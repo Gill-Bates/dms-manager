@@ -1,15 +1,18 @@
-# .github/workflows/docs-build.yml
+# .github/workflows/04-docs-build.yml
 # Builds the Zensical site and publishes it to GitHub Pages.
 # Related workflows: none.
-name: docs-build
-run-name: docs-build-${{ github.run_number }}
+name: 04 · Build & Deploy Documentation
+run-name: 04-docs-build-${{ github.run_number }}
 
 on:
   push:
     branches:
       - main
     paths:
-      - .github/workflows/docs-build.yml
+      - .github/workflows/04-docs-build.yml
+      - .github/actions/agent-banner/action.yml
+      - tools/ci_agent_banner.py
+      - tools/pipeline_output.py
       - LICENSE
       - docs/**
       - pyproject.toml
@@ -19,7 +22,10 @@ on:
     branches:
       - main
     paths:
-      - .github/workflows/docs-build.yml
+      - .github/workflows/04-docs-build.yml
+      - .github/actions/agent-banner/action.yml
+      - tools/ci_agent_banner.py
+      - tools/pipeline_output.py
       - LICENSE
       - docs/**
       - pyproject.toml
@@ -35,7 +41,7 @@ permissions:
 concurrency:
   # Scheduled scans get their own group so they never replace a queued publication.
   group: docs-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 jobs:
   # Resolves the docs dependencies once per run; build and scan consume exactly this frozen set.
@@ -55,6 +61,9 @@ jobs:
         with:
           path: repo
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./repo/.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -107,6 +116,9 @@ jobs:
         with:
           path: repo
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./repo/.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -222,6 +234,9 @@ jobs:
           path: repo
           persist-credentials: false
 
+      - name: Print the agent banner
+        uses: ./repo/.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Download the resolved dependency set
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -237,7 +252,7 @@ jobs:
           scan-type: fs
           scan-ref: ${{ runner.temp }}/docs-dependencies
           scanners: vuln
-          version: v0.70.0
+          version: v0.77.0
           format: json
           output: ${{ runner.temp }}/docs-dependencies-trivy.json
           cache-dir: ${{ runner.temp }}/trivy-cache
@@ -287,6 +302,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -302,6 +318,18 @@ jobs:
           set -euo pipefail
           printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' \
             "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Check out the banner files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            tools
+          path: repo
+
+      - name: Print the agent banner
+        uses: ./repo/.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Deploy to GitHub Pages
         id: deployment

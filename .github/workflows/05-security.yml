@@ -1,7 +1,7 @@
-# .github/workflows/security.yml
+# .github/workflows/05-security.yml
 # Vulnerability scans for the Python dependencies, the Node dev dependencies and the container image.
-name: Dependency and image security scans
-run-name: security-${{ github.run_number }}
+name: 05 · Dependency and Image Security Scans
+run-name: 05-security-${{ github.run_number }}
 
 on:
   push:
@@ -14,7 +14,11 @@ on:
       - package-lock.json
       - docker/Dockerfile
       - .dockerignore
-      - .github/workflows/security.yml
+      - .trivyignore
+      - .github/workflows/05-security.yml
+      - .github/actions/agent-banner/action.yml
+      - tools/ci_agent_banner.py
+      - tools/pipeline_output.py
       - .github/actions/install-trivy/action.yml
       - tools/trivy_report.py
   pull_request:
@@ -27,7 +31,11 @@ on:
       - package-lock.json
       - docker/Dockerfile
       - .dockerignore
-      - .github/workflows/security.yml
+      - .trivyignore
+      - .github/workflows/05-security.yml
+      - .github/actions/agent-banner/action.yml
+      - tools/ci_agent_banner.py
+      - tools/pipeline_output.py
       - .github/actions/install-trivy/action.yml
       - tools/trivy_report.py
   schedule:
@@ -39,7 +47,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 
 jobs:
@@ -58,6 +66,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
       - name: Install checksum-verified Trivy
         uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
@@ -103,6 +114,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -130,6 +144,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+
       - name: Install checksum-verified Trivy
         uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
@@ -144,9 +161,10 @@ jobs:
           set -euo pipefail
           : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
 
-      # Reads the amd64 layers docker-build.yml cached for the same inputs; never writes that cache.
+      # Reads the amd64 layers 03-docker-build.yml cached for the same inputs; never writes that cache.
       - name: Dockerfile check before the build
         run: docker build --check -f docker/Dockerfile .
+
       - name: Build the image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -162,26 +180,43 @@ jobs:
           secrets: |
             release_token=${{ secrets.RELEASE_TOKEN }}
 
-      # The scanned image is the one built above: its ID is read from the local daemon and must match the report.
+      # The scanned image is the one built above: its ID is read from the local daemon and must match each report.
+      # CRITICAL counts unfixed findings too (exceptions only per CVE in .trivyignore); HIGH counts fixable ones only.
       - name: Trivy image scan
         env:
-          SCAN_REPORT: ${{ runner.temp }}/image-trivy.json
+          CRITICAL_REPORT: ${{ runner.temp }}/image-trivy-critical.json
+          HIGH_REPORT: ${{ runner.temp }}/image-trivy-high.json
         shell: bash
         run: |
           set -euo pipefail
           image_id="$(docker image inspect --format '{{.Id}}' dms-manager:scan)"
-          scan_status=0
-          trivy image --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 10m \
-            --list-all-pkgs --format json --output "$SCAN_REPORT" dms-manager:scan || scan_status=$?
-          python3 tools/trivy_report.py "$SCAN_REPORT" \
-            --artifact-type container_image --artifact-name dms-manager:scan --image-id "$image_id" \
-            --class os-pkgs --class lang-pkgs --package libc6 --package fastapi --scan-status "$scan_status"
+          critical_status=0
+          trivy image --scanners vuln --severity CRITICAL --exit-code 1 --timeout 10m \
+            --list-all-pkgs --format json --output "$CRITICAL_REPORT" dms-manager:scan || critical_status=$?
+          high_status=0
+          trivy image --scanners vuln --severity HIGH --ignore-unfixed --exit-code 1 --timeout 10m \
+            --list-all-pkgs --format json --output "$HIGH_REPORT" dms-manager:scan || high_status=$?
+          # Both reports are judged before the step ends, so one failure never hides the other.
+          verdict=0
+          judge() {
+            local judged=0
+            python3 tools/trivy_report.py "$1" \
+              --artifact-type container_image --artifact-name dms-manager:scan --image-id "$image_id" \
+              --class os-pkgs --class lang-pkgs --package libc6 --package fastapi \
+              --scan-status "$2" || judged=$?
+            if [ "$judged" -gt "$verdict" ]; then verdict="$judged"; fi
+          }
+          judge "$CRITICAL_REPORT" "$critical_status"
+          judge "$HIGH_REPORT" "$high_status"
+          exit "$verdict"
 
-      - name: Upload Trivy report
+      - name: Upload Trivy reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: trivy-image
-          path: ${{ runner.temp }}/image-trivy.json
+          path: |
+            ${{ runner.temp }}/image-trivy-critical.json
+            ${{ runner.temp }}/image-trivy-high.json
           if-no-files-found: warn
           retention-days: 7
