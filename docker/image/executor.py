@@ -419,6 +419,7 @@ class Paths:
     pristine_owner: int = 0
     tls_dir: Path = Path(TLS_MOUNT)
     tls_group: int = 0
+    managed_group: int = MANAGER_UID
 
     @property
     def socket(self) -> Path:
@@ -1248,7 +1249,9 @@ class Executor:
 
     def _replace_managed(self, directory: int, name: str, data: bytes) -> None:
         previous = self._snapshot_managed(directory, name)
-        access = (0o644, None, None) if previous is None else (previous["mode"], previous["gid"], previous["uid"])
+        # Root-owned and group-readable for the manager: it can read the file but never write it.
+        access = (0o640, self.paths.managed_group, None)
+        undo = access if previous is None else (previous["mode"], previous["gid"], previous["uid"])
         try:
             _write_at(directory, name, data, self.rename_entry, access)
         except OSError as error:
@@ -1258,7 +1261,7 @@ class Executor:
             raise RefusedError(message) from error
         if _read_at(directory, name, MAX_MANAGED_BYTES) == data:
             return
-        restored = previous is not None and self._restore_managed(directory, name, previous, access)
+        restored = previous is not None and self._restore_managed(directory, name, previous, undo)
         suffix = "the previous content was restored" if restored else "the previous content could not be restored"
         message = f"{name} read back differently after the install; {suffix}"
         raise RefusedError(message)

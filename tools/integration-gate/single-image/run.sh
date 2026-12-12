@@ -294,6 +294,26 @@ function tls_key_is_root_owned() {
     TLS_DETAIL="privkey.pem ${key}; fullchain.pem ${chain}"
     [[ "${key}" == "0:0 400" && "${chain%% *}" == "0:0" ]]
 }
+function managed_rights_ok() {
+    local container="$1" name want got
+    MANAGED_DETAIL=""
+    for name in postfix-accounts.cf postfix-virtual.cf postfix-regexp.cf dovecot-quotas.cf; do
+        want="0:10001 640"
+        [[ "${name}" == dovecot-quotas.cf ]] && want="0:10001 664"
+        got=$(docker exec "${container}" stat -c '%u:%g %a' "/tmp/docker-mailserver/managed/${name}" 2>/dev/null) || continue
+        MANAGED_DETAIL+="${name} ${got}; "
+        [[ "${got}" == "${want}" ]] || { MANAGED_DETAIL+="(expected ${want}); "; return 1; }
+    done
+    got=$(docker exec "${container}" stat -c '%u:%g %a' /var/lib/dms-manager/executor-staging/managed 2>/dev/null) || return 1
+    MANAGED_DETAIL+="executor-staging/managed ${got}"
+    [[ "${got}" == "10001:10001 700" ]]
+}
+function secret_files_ok() {
+    local container="$1" got
+    got=$(docker exec "${container}" stat -c '%u:%g %a' /srv/manager-secrets/quota-master.json 2>/dev/null) || return 1
+    SECRET_DETAIL="quota-master.json ${got}"
+    [[ "${got}" == "0:10001 440" ]]
+}
 function keys_are_secure() {
     local data="$1" name mode owner
     for name in session-key backup-key; do
@@ -643,6 +663,16 @@ function lifecycle_main() {
         record LIFECYCLE.fingerprint-equals-reference failed "fingerprint or reference container not available"
     fi
     lifecycle_mailbox
+    if managed_rights_ok "${S_CONTAINER}"; then
+        record LIFECYCLE.managed-file-rights passed "root-owned, manager-readable, written only by the executor: ${MANAGED_DETAIL}"
+    else
+        record LIFECYCLE.managed-file-rights failed "${MANAGED_DETAIL:-staging directory or file missing}"
+    fi
+    if secret_files_ok "${S_CONTAINER}"; then
+        record LIFECYCLE.quota-master-credential-rights passed "${SECRET_DETAIL}"
+    else
+        record LIFECYCLE.quota-master-credential-rights failed "${SECRET_DETAIL:-quota-master.json missing}"
+    fi
     lifecycle_sendmail
     lifecycle_restart
     lifecycle_log_access

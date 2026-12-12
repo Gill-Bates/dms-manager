@@ -48,6 +48,7 @@ APP = "/opt/dms-manager"
 RUN_DIR = "/run/dms-executor"
 EXECUTOR_SOCKET = f"{RUN_DIR}/executor.sock"
 STAGING = "/var/lib/dms-manager/executor-staging/start"
+MANAGED_STAGING = "/var/lib/dms-manager/executor-staging/managed"
 SUPERVISOR_CONF = "/etc/supervisor/supervisord.conf"
 SOCKET_FILE = re.compile(r"^file\s*=\s*(\S+)", re.MULTILINE)
 CONTROL_SOCKET = "@control-socket@"
@@ -65,8 +66,8 @@ INVENTORY: list[tuple[str, str, bool]] = [
     ("rspamd-override-directory", f"{CONFIG_ROOT}/rspamd/override.d", False),
     ("rspamd-custom-commands.conf", f"{CONFIG_ROOT}/rspamd/custom-commands.conf", False),
     ("managed-directory", MANAGED, True),
-    ("postfix-accounts.cf", f"{MANAGED}/postfix-accounts.cf", True),
-    ("postfix-virtual.cf", f"{MANAGED}/postfix-virtual.cf", True),
+    ("postfix-accounts.cf", f"{MANAGED}/postfix-accounts.cf", False),
+    ("postfix-virtual.cf", f"{MANAGED}/postfix-virtual.cf", False),
     ("dovecot-quotas.cf", f"{MANAGED}/dovecot-quotas.cf", True),
     ("dms-scripts-directory", "/usr/local/bin", False),
     ("dms-error.sh", "/usr/local/bin/helpers/error.sh", False),
@@ -86,6 +87,7 @@ INVENTORY: list[tuple[str, str, bool]] = [
     ("executor-runtime-directory", RUN_DIR, False),
     ("executor-failure-state", f"{RUN_DIR}/dms-failure.json", False),
     ("staging-directory", STAGING, True),
+    ("managed-staging-directory", MANAGED_STAGING, True),
     ("manager-secrets", "/srv/manager-secrets", False),
     ("supervisor-control-socket", CONTROL_SOCKET, False),
     ("docker-socket-var-run", "/var/run/docker.sock", False),

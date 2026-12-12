@@ -104,7 +104,7 @@ def prepare(
     _check_targets(targets, [Path(os.path.normpath(path)) for path in protected])
     report = PrepareReport([], [], [], [])
     for directory in targets:
-        # Only the directory itself is root-owned; the files inside stay the manager's (the quota file is separate).
+        # Only the directory itself is root-owned; the executor creates the files inside (root:manager, 0640).
         owner = 0 if str(directory) in ROOT_OWNED_DIRS else uid
         _prepare_directory(directory, DIR_MODES.get(str(directory), PRIVATE_DIR_MODE), (owner, uid), gid, report)
     return report

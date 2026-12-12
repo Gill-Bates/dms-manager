@@ -47,6 +47,7 @@ function prepare_directories() {
     ensure_directory "${MANAGED_DIR}/start" root root 0755 || return 1
     ensure_directory "${DATA_DIR}/executor-staging" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${DATA_DIR}/executor-staging/tls" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
+    ensure_directory "${DATA_DIR}/executor-staging/managed" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${STAGING_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${RUN_DIR}" root "${MANAGER_ID}" 0750 || return 1
     # dms-failure.json stays: the executor restores the pristine trees before the next DMS start only while it exists.

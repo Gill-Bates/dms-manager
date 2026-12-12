@@ -121,6 +121,7 @@ class Environment:
             pristine_owner=ME,
             tls_dir=root / "tls",
             tls_group=os.getgid(),
+            managed_group=os.getgid(),
         )
         for directory in (
             self.paths.run_dir,
@@ -1999,6 +2000,19 @@ def test_install_managed_installs_the_staged_file_and_answers_an_observation(env
     check("content" not in answer["result"])
     check(not staged.exists())
     check_equal(sorted(entry.name for entry in env.paths.managed_dir.iterdir() if entry.name != "start"), [name])
+
+
+@pytest.mark.parametrize("name", ["postfix-accounts.cf", "postfix-virtual.cf", "postfix-regexp.cf"])
+def test_install_managed_leaves_a_postfix_file_root_owned_and_group_readable(env: Environment, name: str) -> None:
+    target = env.paths.managed_dir / name
+    target.write_text("")
+    target.chmod(0o666)
+    _stage_managed(env, name, VALID_MANAGED[name])
+
+    check(_install_managed(env, name)["ok"] is True)
+
+    info = target.stat()
+    check_equal((info.st_mode & 0o777, info.st_uid, info.st_gid), (0o640, ME, env.paths.managed_group))
 
 
 def test_install_managed_creates_a_missing_postfix_file_but_not_the_quota_file(env: Environment) -> None:
