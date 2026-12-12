@@ -4,36 +4,36 @@
   "description": "Maintained by hand from Gate evidence. Everything not proven stays 'unverified'. A function counts as supported only where the evidence is 'verified' for the DMS version.",
   "version_detection": {
     "state": "confirmed",
-    "reason": "Gate operation 1 (17.0.0): operator declaration from version and image digest, checked for plausibility by SMTP/IMAP behaviour probes; a wrong declaration blocks writing"
+    "reason": "Gate operation 1 (17.0.0): release declaration from version and image digest, checked for plausibility by SMTP/IMAP behaviour probes; a wrong declaration blocks writing"
   },
   "write_access": {
     "state": "released",
-    "reason": "Gate 17.0.0 passed with limitations: permission restriction (host mount nosymfollow), atomic replacement and write coordination (lock, ledger, compare-and-swap) verified"
+    "reason": "Gate 17.0.0 passed with limitations: atomic replacement and write coordination (lock, ledger, compare-and-swap) verified; the host mount option nosymfollow is optional hardening"
   },
   "tested_versions": [
     {
       "version": "17.0.0",
-      "binding": "Betreiberdeklaration (Version + Image-Digest) mit Verhaltensproben (Gate-Operation 1)"
+      "binding": "The release declaration (version and image digest) with SMTP/IMAP behaviour probes (gate operation 1)"
     }
   ],
   "functions": [
     {
       "id": "version_detection",
-      "function": "DMS-Version erkennen",
+      "function": "Detect the DMS version",
       "operations": [
         "detect-version"
       ],
-      "backend_interface": "Betreiberdeklaration (Version + Image-Digest) mit SMTP-/IMAP-Verhaltensproben",
+      "backend_interface": "the release declaration (version and image digest) with SMTP/IMAP behaviour probes",
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Gate-Operation 1: Deklaration plus Verhaltensproben",
+      "scope": "Gate operation 1: declaration plus behaviour probes",
       "unverified_parts": [],
       "restrictions": [
-        "The probes show plausibility, not the release; the declaration is an operator statement"
+        "The probes show plausibility, not the release; the declaration comes with the manager release"
       ],
       "gate_operations": [
         "1"
@@ -41,23 +41,23 @@
     },
     {
       "id": "service_status",
-      "function": "Dienstzustand und Capabilities erkennen",
+      "function": "Detect service state and capabilities",
       "operations": [
         "detect-capabilities",
         "read-service-status"
       ],
-      "backend_interface": "Port- und Protokollproben (SMTP, Submission, IMAP, Rspamd-Controller)",
+      "backend_interface": "Port and protocol probes (SMTP, Submission, IMAP, Rspamd controller)",
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Gate-Operation 2",
+      "scope": "Gate operation 2",
       "unverified_parts": [],
       "restrictions": [
         "a port that does not answer is Unknown, not disabled",
-        "Dienste ohne Netzwerkschnittstelle (zum Beispiel ClamAV, Fail2ban) bleiben Unknown"
+        "Services without a network interface (for example ClamAV, Fail2ban) stay Unknown"
       ],
       "gate_operations": [
         "2"
@@ -65,7 +65,7 @@
     },
     {
       "id": "service_profile",
-      "function": "Funktionsprofil der DMS-Dienste",
+      "function": "Function profile of the DMS services",
       "operations": [],
       "backend_interface": "deployment configuration (environment of the DMS_Container)",
       "apply_class": "mail_server_restart",
@@ -74,79 +74,79 @@
           "name": "ENABLE_RSPAMD",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "ENABLE_RSPAMD_VALKEY",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "RSPAMD_GREYLISTING",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "RSPAMD_LEARN",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "ENABLE_OPENDKIM",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "ENABLE_OPENDMARC",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "ENABLE_POLICYD_SPF",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "ENABLE_AMAVIS",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "ENABLE_CLAMAV",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "ENABLE_POP3",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "ENABLE_IMAP",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "ENABLE_FAIL2BAN",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         },
         {
           "name": "SMTP_ONLY",
           "default": null,
           "verification": "unverified",
-          "source": "Design A.9, Upstream-Dokumentation (Quellenbeleg, kein Integrationsnachweis)"
+          "source": "Design A.9, upstream documentation (source reference, no integration evidence)"
         }
       ],
       "tested_versions": [],
@@ -166,14 +166,14 @@
         "create-mailbox",
         "delete-mailbox"
       ],
-      "backend_interface": "Konten-Konfigurationsdatei im Config-Mount",
+      "backend_interface": "Accounts configuration file in the config mount",
       "apply_class": "runtime_change",
       "variables": [],
       "tested_versions": [
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Anlegen eines Postfachs (Gate-Operation 3)",
+      "scope": "Creating a mailbox (gate operation 3)",
       "unverified_parts": [],
       "restrictions": [
         "measured adoption delays are upper bounds"
@@ -188,14 +188,14 @@
       "operations": [
         "set-mailbox-password"
       ],
-      "backend_interface": "Konten-Konfigurationsdatei im Config-Mount",
+      "backend_interface": "Accounts configuration file in the config mount",
       "apply_class": "runtime_change",
       "variables": [],
       "tested_versions": [
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Gate-Operation 4",
+      "scope": "Gate operation 4",
       "unverified_parts": [],
       "restrictions": [
         "sessions that were already open were not tested"
@@ -206,13 +206,13 @@
     },
     {
       "id": "alias_management",
-      "function": "Aliase und Weiterleitungen verwalten",
+      "function": "Manage aliases and forwardings",
       "operations": [
         "list-aliases",
         "set-alias",
         "delete-alias"
       ],
-      "backend_interface": "Alias-Konfigurationsdateien im Config-Mount",
+      "backend_interface": "Alias configuration files in the config mount",
       "apply_class": "runtime_change",
       "variables": [
         {
@@ -238,11 +238,11 @@
     },
     {
       "id": "quota_target",
-      "function": "Quota-Soll setzen",
+      "function": "Set the quota target",
       "operations": [
         "set-quota-target"
       ],
-      "backend_interface": "Quota-Konfigurationsdatei im Config-Mount",
+      "backend_interface": "Quota configuration file in the config mount",
       "apply_class": "runtime_change",
       "variables": [
         {
@@ -256,7 +256,7 @@
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Gate-Operation 6",
+      "scope": "Gate operation 6",
       "unverified_parts": [],
       "restrictions": [
         "actual usage and delivery when the quota is exceeded were not tested"
@@ -268,11 +268,11 @@
     },
     {
       "id": "quota_usage",
-      "function": "Quota-Verbrauch (Ist) lesen",
+      "function": "Read the quota usage (actual)",
       "operations": [
         "read-quota-usage"
       ],
-      "backend_interface": "Dovecot-Verwaltungswerkzeug (doveadm)",
+      "backend_interface": "Dovecot administration tool (doveadm)",
       "apply_class": "unsupported",
       "variables": [],
       "tested_versions": [],
@@ -291,7 +291,7 @@
     },
     {
       "id": "domain_listing",
-      "function": "Domains auflisten",
+      "function": "List domains",
       "operations": [
         "list-domains"
       ],
@@ -302,7 +302,7 @@
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Gate-Operation 8: Domain mit erstem Eintrag",
+      "scope": "Gate operation 8: domain with its first entry",
       "unverified_parts": [],
       "restrictions": [
         "an empty domain is only a manager entity and takes effect in DMS with the first mailbox or alias"
@@ -313,7 +313,7 @@
     },
     {
       "id": "dkim_status",
-      "function": "DKIM-Status lesen",
+      "function": "Read the DKIM status",
       "operations": [
         "read-dkim-status"
       ],
@@ -329,7 +329,7 @@
     },
     {
       "id": "rspamd",
-      "function": "Rspamd-Einstellungen",
+      "function": "Rspamd settings",
       "operations": [],
       "backend_interface": "Rspamd overrides",
       "apply_class": "unsupported",
@@ -345,18 +345,18 @@
     },
     {
       "id": "spam_statistics",
-      "function": "Rspamd-Statistik lesen",
+      "function": "Read the Rspamd statistics",
       "operations": [
         "read-spam-statistics"
       ],
-      "backend_interface": "Rspamd-Controller-HTTP-API im internen Netz",
+      "backend_interface": "Rspamd controller HTTP API on the internal interface",
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Gate operation 7 (non-blocking), run with GATE_ENABLE_RSPAMD=1: GET /stat in the internal network with the password, 401 without and with a wrong password, controller port not published",
+      "scope": "Gate operation 7 (non-blocking), run with GATE_ENABLE_RSPAMD=1: GET /stat on the internal interface with the password, 401 without and with a wrong password, controller port not published",
       "unverified_parts": [],
       "restrictions": [
         "SECURITY: the only controller login also allows write commands (read_only false); no separate read-only access was tested",
@@ -369,11 +369,11 @@
     },
     {
       "id": "spam_training",
-      "function": "Spam-/Ham-Training",
+      "function": "Spam and ham training",
       "operations": [
         "train-spam"
       ],
-      "backend_interface": "Dovecot-Verwaltungswerkzeug oder Rspamd-Controller",
+      "backend_interface": "Dovecot administration tool or Rspamd controller",
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],
@@ -393,22 +393,21 @@
       "operations": [
         "list-queue"
       ],
-      "backend_interface": "Postfix service showq over its Unix socket, read by the manager itself with supplementary group postdrop (gid 106) and a read-only directory mount of the Postfix public/ directory (decision A, 2026-11-30)",
+      "backend_interface": "Postfix service showq over its Unix socket, read by the manager itself as a member of the group postdrop in the DMS state directory",
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Queue proof 2026-11-29 (gate tools/integration-gate/run-queue.sh against 17.0.0): empty queue reads 0, an undeliverable outgoing message reads deferred, delivery lowers the count, restart and recreate keep read access, missing access reads unknown. Rights claim (decision A): the manager has group_add 106 and one read-only public/ directory mount, no cap_add, no Docker socket, cap_drop ALL; enforced by tests/deploy/test_compose_policy.py",
+      "scope": "Queue proof 2026-11-29 (gate tools/integration-gate/run-queue.sh against 17.0.0, two-container gate): empty queue reads 0, an undeliverable outgoing message reads deferred, delivery lowers the count, restart and recreate keep read access, missing access reads unknown. Unified image: the manager is in the group postdrop, has no capability and no Docker socket; the product gate check LIFECYCLE.queue-read-as-manager reads a known queue as the manager process",
       "unverified_parts": [
         "direction (incoming or outbound) is not provable from showq and is not reported",
-        "the harness mounts the DMS state volume by volume subpath, not by the host bind used in the compose files; the host bind is covered by docker compose config and the policy tests only",
-        "a missing host bind source is created root-owned by Docker when the manager starts before DMS ran; not tested against a real first start",
+        "the former two-container harness mounted the DMS state volume by volume subpath, not by the host bind of the compose file",
         "gid stability of postdrop across DMS versions is an assumption"
       ],
       "restrictions": [
-        "SECURITY: the manager holds group postdrop (gid 106), which reaches showq, cleanup, qmgr, flush, sender-cleanup and the pickup FIFO; a read-only mount does not make this access read-only, manipulation is excluded by the reader code only, not by Unix permissions (accepted risk, Requirement 3.4)",
+        "SECURITY: the manager holds group postdrop (gid 106), which reaches showq, cleanup, qmgr, flush, sender-cleanup and the pickup FIFO; group membership does not make this access read-only, manipulation is excluded by the reader code only, not by Unix permissions (accepted risk, Requirement 3.4)",
         "counts only: the reader keeps no addresses, IPs, subjects, ids or message data",
         "total counts one message per queue entry, including incoming and maildrop; it is not an outbound figure",
         "hold is reported only when the source reports it"
@@ -423,7 +422,7 @@
       "operations": [
         "delete-queue-entries"
       ],
-      "backend_interface": "Postfix-Queue-Werkzeuge (postqueue, postsuper)",
+      "backend_interface": "Postfix queue tools (postqueue, postsuper)",
       "apply_class": "unsupported",
       "variables": [],
       "tested_versions": [],
@@ -440,11 +439,11 @@
     },
     {
       "id": "log_access",
-      "function": "Logzugriff",
+      "function": "Log access",
       "operations": [
         "read-logs"
       ],
-      "backend_interface": "geteiltes Log-Volume (lesend)",
+      "backend_interface": "Shared log volume (read-only use)",
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],
@@ -475,10 +474,10 @@
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Gate-Operation 9: Parsen und Verhaltensprobe",
+      "scope": "Gate operation 9: parsing and behaviour probe",
       "unverified_parts": [],
       "restrictions": [
-        "parsing and read-back run over the host mount (nosymfollow), DMS read-only"
+        "parsing and read-back run over the managed directory; the host mount option nosymfollow is optional hardening"
       ],
       "gate_operations": [
         "9"
@@ -490,14 +489,14 @@
       "operations": [
         "detect-config-change"
       ],
-      "backend_interface": "Hash- und Re-Parse-Vergleich",
+      "backend_interface": "Hash and re-parse comparison",
       "apply_class": "runtime_change",
       "variables": [],
       "tested_versions": [
         "17.0.0"
       ],
       "evidence": "verified",
-      "scope": "Gate-Operation 10: Sperre, Ledger-Hash und Compare-and-swap",
+      "scope": "Gate operation 10: lock, ledger hash and compare-and-swap",
       "unverified_parts": [],
       "restrictions": [
         "a privileged host administrator is outside the model"
@@ -512,7 +511,7 @@
       "operations": [
         "read-deployment-state"
       ],
-      "backend_interface": "Beobachtung je exportierter Einstellung",
+      "backend_interface": "Observation per exported setting",
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],

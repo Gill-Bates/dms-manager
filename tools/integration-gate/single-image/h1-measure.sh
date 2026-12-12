@@ -18,7 +18,7 @@ docker rm -f $C >/dev/null 2>&1
 docker run -d --name $C --hostname mail.h1.test -e ENABLE_POSTGREY__FILE=/tmp/docker-mailserver/managed/start/ENABLE_POSTGREY \
   -v $W/config:/tmp/docker-mailserver -v $W/managed:/tmp/docker-mailserver/managed -v $W/state:/var/mail-state -v $W/mail:/var/mail -v $W/logs:/var/log/mail \
   -v $R/docker/image/wrappers:/opt/dms-image/wrappers:ro -v $R/docker/image/patches/error.sh:/usr/local/bin/helpers/error.sh:ro "$IMG" >/dev/null
-for i in $(seq 1 150); do dx bash -c '(exec 3<>/dev/tcp/127.0.0.1/25) 2>/dev/null' && dx supervisorctl status mailserver | grep -q RUNNING && break; sleep 2; done
+for _ in $(seq 1 150); do dx bash -c '(exec 3<>/dev/tcp/127.0.0.1/25) 2>/dev/null' && dx supervisorctl status mailserver | grep -q RUNNING && break; sleep 2; done
 sleep 15
 [[ -f $OUT ]] || printf '# HD5 and HD10 measurements (task 49.6)\nEach block: state, exact command, result. A later slice may reuse a result only when image and inputs are unchanged.\n' >$OUT
 note ""; note "## H1 run $(date -u +%Y-%m-%dT%H:%MZ)"
@@ -27,7 +27,7 @@ if [[ ",$PARTS," == *,HD5,* ]]; then
 note "### HD5 cron pickup (design open question D5)"
 cmd timeout 120 docker exec $C bash -c 'dpkg -l cron anacron 2>&1 | tail -n 2; grep -n run-parts /etc/crontab; supervisorctl status cron'
 dx bash -c 'printf "* * * * * root date +%s > /tmp/hd5-ran\n" >/etc/cron.d/hd5-probe; chmod 644 /etc/cron.d/hd5-probe; rm -f /tmp/hd5-ran'
-T0=$(date +%s); HD5=none; for i in $(seq 1 130); do dx test -f /tmp/hd5-ran && { HD5=$(( $(date +%s) - T0 )); break; }; sleep 1; done
+T0=$(date +%s); HD5=none; for _ in $(seq 1 130); do dx test -f /tmp/hd5-ran && { HD5=$(( $(date +%s) - T0 )); break; }; sleep 1; done
 note "Probe: a new file /etc/cron.d/hd5-probe written while cron was running (no cron restart): first run after ${HD5} s (none = not run within 130 s)."
 dx rm -f /etc/cron.d/hd5-probe
 fi
@@ -63,4 +63,4 @@ dx touch /tmp/h1-go; sleep 8
 note "The SMTP session opened before the switch, NOOP and a mail after postgrey-on, reload and postgrey-off (log of the session):"; cmd timeout 120 docker exec $C cat /tmp/h1-session.log
 note "Postfix log lines of the run (policy, reload, warnings):"; cmd timeout 120 docker exec $C bash -c 'grep -E "postfix/master.*(reload|warning)|policy|postgrey" /var/log/mail/mail.log | tail -n 12'
 docker rm -f $C >/dev/null 2>&1
-echo done
+echo "done"

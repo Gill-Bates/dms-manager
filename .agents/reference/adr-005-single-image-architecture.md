@@ -139,6 +139,8 @@ Handler H0 (ClamAV, `clamav-common.sh`, `clamav-on`, `clamav-off`), line count o
 
 Root_Consumed_File inventory (measured as UID 10001): active start value files, `user-patches.sh`, `postfix-main.cf`, `postfix-master.cf`, Dovecot, Rspamd and Amavis overrides, executor, bootstrap and wrapper files, Supervisord configuration: not writable. Account, alias and regexp files in `managed/`: `root:10001` 0640, not writable (risk 8.13 mitigated by Way D, see section 1). `dovecot-quotas.cf` is root-owned content rewritten in place, mode 664 group 10001, as AGENTS.md describes. The manager writes only the staging directories.
 
+The table records the spike. The product Compose file later set `cap_drop: ALL` plus the list the gate measured as the minimum (`CHOWN`, `DAC_OVERRIDE`, `SETUID`, `SETGID`, `SETPCAP`, `KILL`, `FOWNER`).
+
 ## 5. Variant_R
 Not executed (task 17, optional). The Time_Box had budget left (about 17 h) but the slice that owned tasks 17 to 19 spent its capacity on the mandatory Decision_Record and a complete final gate run; Variant_L has priority (requirement 7.1). Consequence under requirement 7.5: Variant_R is **not accepted**. The checks idempotency (two `_setup()` runs, no duplicates), data integrity and repeat after restart remain `VARIANT_R.*` = `not_executed`. Open question 2 of the requirements (can Variant_R run with unchanged DMS start logic) stays open. A follow-up inside the Time_Box is possible.
 

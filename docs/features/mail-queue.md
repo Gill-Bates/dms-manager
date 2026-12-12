@@ -55,7 +55,7 @@ is a separate capability from changing it, and the manager has no proven safe wa
 
 ## Availability
 
-On a real DMS the manager reads the queue through the Postfix `showq` socket. The manager runs in the DMS container as a member of
+On a real DMS the manager reads the queue through the Postfix `showq` socket. The manager runs in the same container as DMS as a member of
 the group `postdrop` and reads the socket in the DMS state directory (`./mailserver/state` at `/var/mail-state`).
 With the managed directory set, the socket path `DMS_MANAGER_SHOWQ_SOCKET` defaults to
 `/var/mail-state/spool-postfix/public/showq`; set the variable only when your layout differs. The page shows *n/a* with the
@@ -66,8 +66,7 @@ data.
 The product gate proves the local read with the check `LIFECYCLE.queue-read-as-manager`: it queues a known number of messages in the
 running container and passes only when this page, opened by the signed-in manager process (UID 10001), shows exactly that number.
 
-The Compose file mounts the state directory and not the `public` directory below it on purpose. The manager container
-usually starts before the mail server. A mount of a path that does not exist yet makes Docker create that path as root
+The Compose file mounts the state directory and not the `public` directory below it on purpose. A mount of a path that does not exist yet makes Docker create that path as root
 on the host, inside the state that DMS owns. DMS then takes its link-only code path for `spool-postfix` instead of
 moving the spool of its image there. The state directory itself is the mount point DMS expects to find empty, so
 mounting it leaves the first start the way DMS designed it.

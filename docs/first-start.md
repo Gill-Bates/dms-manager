@@ -85,15 +85,15 @@ excluded from Git.
 | Host path below `docker/` | Content |
 | --- | --- |
 | `mailserver/config` | DMS configuration |
-| `mailserver/certs` | TLS files; the manager writes the self-signed certificate here |
+| `mailserver/certs` | TLS files; the executor installs the certificate and key here |
 | `mailserver/mail`, `state`, `logs` | Mailboxes, state, logs; the manager reads `logs` and the Postfix queue socket in `state` |
 | `mailserver/managed` | Start value files, accounts and managed files, written by the manager and the executor, read by DMS |
 | `manager/data`, `manager/backups` | Manager database and backups |
 | `manager/secrets` | Session and backup key, quota master credential (`quota-master.json`), Rspamd controller credential (`rspamd-controller-password`) |
 
 You create nothing by hand. `image-init` creates the manager directories and hands them to uid/gid `10001`.
-`mailserver/certs` is owned by `10001:10001` with mode `0755` so that DMS, which reads it as root, can read it; the
-private key keeps mode `0600`. `mailserver/managed` is `root:10001` with mode `1775` (sticky), and `dovecot-quotas.cf` in it is a regular file
+`mailserver/certs` is owned by `root` with mode `0755`; the executor installs the private key there as `root` with mode
+`0400`. `mailserver/managed` is `root:10001` with mode `1775` (sticky), and `dovecot-quotas.cf` in it is a regular file
 `root:10001` with mode `0640` that the start script creates empty or verifies (see [Quota file](security/overview.md#accepted-risks)).
 Files directly in the other directories that belong to another user are corrected; symbolic links and subdirectories are not touched. If a
 directory is a symbolic link or a regular file, the start script stops and names the path. A quota file
@@ -110,13 +110,13 @@ vacation replies) is not accepted.
 ## TLS
 
 === "self-signed"
-    The manager creates a key and a certificate with a SAN for the host name of the wizard (365 days) in
-    `mailserver/certs`. Mail clients warn about it. Use it for a first start and tests, not in production.
+    The manager creates a key and a certificate with a SAN for the host name of the wizard (365 days); the executor
+    installs them in `mailserver/certs`. Mail clients warn about it. Use it for a first start and tests, not in production.
 === "existing"
     Paste the certificate chain (leaf first) and the unencrypted private key into the wizard. The manager checks that
     the key matches the certificate, that no certificate of the chain has expired, that the chain is in order and
-    that the host name of the wizard is covered. It then installs `fullchain.pem` (mode `0644`) and `privkey.pem`
-    (mode `0600`) in `mailserver/certs` itself; you copy nothing by hand. The database keeps only the fingerprint,
+    that the host name of the wizard is covered. The executor then installs `fullchain.pem` (mode `0644`) and
+    `privkey.pem` (`root`, mode `0400`) in `mailserver/certs`; you copy nothing by hand. The database keeps only the fingerprint,
     the trust level and the expiry date, never the key. The start settings point DMS at these files, and DMS reads
     them at its next start.
 === "external"
@@ -227,8 +227,8 @@ never derives readiness from the Docker healthcheck.
 
 ## Known limitations
 
-- Until the wizard has written its files, the mail server container restarts with a growing delay. After the wizard,
-  the start can take up to about a minute longer, because Docker waits before the next restart.
+- Until the wizard has finished, DMS does not run and the mail ports stay closed. After the wizard, DMS needs a short
+  time to start; the wizard shows *Starting Mail Server* meanwhile.
 - The measurement cannot read the start variables of the running container (the manager has no Docker socket). It
   compares the host name from the SMTP greeting and measures the services; the image version and digest are not
   measured and are listed as *not measured*.

@@ -7,7 +7,7 @@ and apply as every other change, see [Changes and drift](changes-and-drift.md).
 ## Start settings
 
 The manager writes each start setting as one value file below `mailserver/managed/start/`. The mail server reads
-these files when its container starts. Nobody edits the files by hand: a file changed outside the manager is
+these files when the executor starts or restarts it. Nobody edits the files by hand: a file changed outside the manager is
 detected as an external change, and the apply stops without overwriting it.
 
 | Label in the page | Key | Allowed values | Default | Notes |

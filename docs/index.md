@@ -43,8 +43,8 @@ It runs in the same container as DMS and stores its data in SQLite.
 
 ## Quick start
 
-The Compose file in `docker/` starts the image `docker.cirrio.de/dms-manager:latest` and the pinned DMS image. To build
-the manager image yourself, see [Build the image](first-start.md#build-the-image).
+The Compose file in `docker/` starts the unified image `docker.cirrio.de/dms-manager:latest`, which holds the pinned
+DMS and the manager. To build the image yourself, see [Build the image](first-start.md#build-the-image).
 
 ```bash
 git clone https://github.com/Gill-Bates/dms-manager.git
@@ -53,9 +53,9 @@ docker compose up -d
 ```
 
 !!! note "DMS starts after the setup"
-    `docker compose up -d` starts the manager and the mail server container. You configure host name, domain,
-    postmaster and TLS in the browser; the manager then writes the start files and DMS picks them up at its next
-    restart. Until then `mailserver` shows as restarting, which is expected. See [First start](first-start.md).
+    `docker compose up -d` starts the one container with the manager. You configure host name, domain, postmaster
+    and TLS in the browser; the manager then stages the start files, and the executor applies them and starts DMS.
+    Until the wizard has finished, the mail ports stay closed, which is expected. See [First start](first-start.md).
     The DMS version is part of the release; you do not enter it.
 
 !!! danger "Keep the keys"
