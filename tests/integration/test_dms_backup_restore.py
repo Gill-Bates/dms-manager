@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from test_dms_adapter import LOGIN_A, VERSION, Stack, _adapter, _hash, _ok
+from test_dms_adapter import LOGIN_A, VERSION, Stack, _adapter, _hash, _ok, root_like_installer
 
 from app.adapters.v17 import IN_PLACE_FILES, MANAGED_FILES
 from app.config.inplace import ProtectedFiles
@@ -22,7 +22,6 @@ from app.config.volume import ManagedVolume
 from app.db.sqlite.connection import Database
 from app.security.crypto import KeyRing
 from app.services.dms_backup import DmsBackupConfig, DmsBackupService
-from tests.fake_installer import attached
 
 pytestmark = pytest.mark.dms_integration
 
@@ -35,8 +34,10 @@ def test_a_restored_dms_backup_brings_a_deleted_mailbox_and_its_login_back(
     adapter = _adapter(stack, database, keyring)
     _ok(adapter, database, "create-mailbox", address=ADDRESS, password_hash=_hash(LOGIN_A))
     stack.wait_for(lambda: ADDRESS in stack.run_in_dms("setup", "email", "list").stdout, "the mailbox")
+    volume = ManagedVolume(stack.managed, MANAGED_FILES, in_place=ProtectedFiles(IN_PLACE_FILES))
+    volume.install_through(root_like_installer(stack.managed))
     service = DmsBackupService(
-        attached(ManagedVolume(stack.managed, MANAGED_FILES, in_place=ProtectedFiles(IN_PLACE_FILES)), stack.managed),
+        volume,
         DmsBackupConfig(tmp_path / "backups", keyring, "0.1.0", dms_version=lambda: VERSION),
     )
     result = service.create()
