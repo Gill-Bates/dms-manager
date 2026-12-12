@@ -83,7 +83,7 @@ select = [
 ]
 ignore = [
     "ISC001",  # formatter-owned
-    "RUF001",  # German text uses typographic characters
+    "RUF001",  # typographic characters in texts are intended
     "RUF002",
     "RUF003",
 ]

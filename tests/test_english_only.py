@@ -110,7 +110,7 @@ def test_no_former_german_status_values_remain_in_shipped_code() -> None:
         for path in sorted((ROOT / "app").rglob("*"))
         if path.is_file()
         and path.suffix in APP_SUFFIXES
-        and "__pycache__" not in path.parts
+        and not set(path.relative_to(ROOT).parts) & SKIPPED_PARTS
         and FORMER_STATUS_VALUES.search(path.read_text(encoding="utf-8"))
     ]
     assert not found, f"German status values in shipped code: {found}"

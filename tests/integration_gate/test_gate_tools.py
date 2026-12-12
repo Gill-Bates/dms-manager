@@ -71,12 +71,16 @@ def _progress(*, running, ready):
     }
 
 
+def _outcomes(results):
+    return {name: outcome for name, outcome, *_ in results}
+
+
 def test_wizard_report_keeps_running_and_production_ready_apart():
     wizard = _load("wizard")
-    separate = {item[0]: item[1] for item in wizard.report_results(_progress(running=True, ready=False))}
+    separate = _outcomes(wizard.report_results(_progress(running=True, ready=False)))
     assert separate["wizard-production-readiness-separate"] == "pass"
     assert separate["wizard-mail-server-running"] == "pass"
-    merged = {item[0]: item[1] for item in wizard.report_results(_progress(running=True, ready=True))}
+    merged = _outcomes(wizard.report_results(_progress(running=True, ready=True)))
     assert merged["wizard-production-readiness-separate"] == "fail"
 
 
@@ -87,11 +91,11 @@ def test_the_dashboard_core_checks_are_a_separate_result_from_the_onboarding_ite
     )
     assert wizard.parse_core_checks(page) == ("2 of 3 confirmed", "partially_verified")
     assert wizard.parse_core_checks("<p>nothing</p>") == (None, None)
-    full = {item[0]: item[1] for item in wizard.core_check_results(wizard.CORE_CHECKS_FULL, "healthy")}
+    full = _outcomes(wizard.core_check_results(wizard.CORE_CHECKS_FULL, "healthy"))
     assert full["wizard-dashboard-core-checks"] == "pass"
-    partial = {item[0]: item[1] for item in wizard.core_check_results("2 of 3 confirmed", "partially_verified")}
+    partial = _outcomes(wizard.core_check_results("2 of 3 confirmed", "partially_verified"))
     assert partial["wizard-dashboard-core-checks"] == "fail"
-    missing = {item[0]: item[1] for item in wizard.core_check_results(None, None)}
+    missing = _outcomes(wizard.core_check_results(None, None))
     assert missing["wizard-dashboard-core-checks"] == "fail"
 
 

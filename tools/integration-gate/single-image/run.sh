@@ -596,9 +596,7 @@ function abort_checks() {
         || problems+="executor or manager not running; "
     manager_healthy "${S_PORT}" || problems+="manager not reachable; "
     [[ "${message}" == *"${expect_text}"* ]] || problems+="message lacks '${expect_text}'; "
-    if show=$(driver show --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}"); then
-        :
-    else
+    if ! show=$(driver show --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}"); then
         problems+="manager shows no failure (${show}); "
         {
             echo "--- read-state dms as manager uid"; executor_call "${container}" read-state '{"area":"dms"}' 2>&1
@@ -678,7 +676,7 @@ function lifecycle_main() {
     lifecycle_queue_read
     close_scenario
 }
-# Task 10.4: mailbox through the real Change_Set flow; IMAP login and delivery without a restart.
+# Mailbox through the real Change_Set flow; IMAP login and delivery without a restart.
 function lifecycle_mailbox() {
     local id=mailbox-via-gui address="alice@${LIFECYCLE_DOMAIN}" box_pw before after pid_before pid_after container_before changed result mail
     box_pw=$(random_password)
@@ -721,7 +719,7 @@ function lifecycle_sendmail() {
         record "LIFECYCLE.${id}" failed "sendmail as UID 5000 (${user:-unnamed}) exit ${status}, INBOX ${before} to ${after} (${CAP_MODE}): ${output:0:300}"
     fi
 }
-# Task 10.3: docker restart with Setup_Marker; DMS starts without intervention, fingerprint unchanged.
+# Docker restart with Setup_Marker; DMS starts without intervention, fingerprint unchanged.
 function lifecycle_restart() {
     local id=restart-with-setup-marker marker
     take_fingerprint "${S_CONTAINER}" main-before-restart || { record "LIFECYCLE.${id}" failed "no fingerprint before the restart"; return; }
@@ -752,7 +750,7 @@ function lifecycle_log_access() {
 }
 # The manager (UID 10001) reads the Postfix queue through the GUI page; seeded messages stay deferred (192.0.2.1 never answers).
 function lifecycle_queue_read() {
-    local id=queue-read-as-manager seeds=3 ids seeded gui before after status=0
+    local id=queue-read-as-manager seeds=3 ids gui before after status=0
     [[ -n "${S_BOX_ADDRESS}" ]] || { record "LIFECYCLE.${id}" failed "no mailbox from mailbox-via-gui"; return; }
     baseline_to baseline-before-queue-read
     uv_driver send --submission "${S_SUBMISSION}" --address "${S_BOX_ADDRESS}" --mailbox-password "${S_BOX_PW}" --target "${QUEUED_TARGET}" --count "${seeds}" >/dev/null 2>&1 \
@@ -761,7 +759,6 @@ function lifecycle_queue_read() {
         || { record "LIFECYCLE.${id}" failed "postqueue does not list exactly ${seeds} messages: $(docker exec "${S_CONTAINER}" postqueue -j 2>/dev/null | grep -c queue_id)"; return; }
     ids=$(docker exec "${S_CONTAINER}" postqueue -j 2>/dev/null | jq -r '.queue_id')
     gui=$(poll_gui_queue "${seeds}") || status=$?
-    seeded=${seeds}
     while IFS= read -r queue_id; do
         [[ -n "${queue_id}" ]] && root_exec "${S_CONTAINER}" postsuper -d "${queue_id}" >/dev/null 2>&1
     done <<<"${ids}"
@@ -769,11 +766,11 @@ function lifecycle_queue_read() {
     baseline_to baseline-after-queue-read
     before="${WORK_DIR}/baseline-before-queue-read.json"
     if (( status != 0 )); then
-        record "LIFECYCLE.${id}" failed "the queue page did not show exactly ${seeded} messages as UID 10001: ${gui:0:300}"
+        record "LIFECYCLE.${id}" failed "the queue page did not show exactly ${seeds} messages as UID 10001: ${gui:0:300}"
     elif (( after != 0 )); then
         record "LIFECYCLE.${id}" failed "${after} seeded messages remain after the cleanup"
     elif probe_tool baseline-compare "${before}" "${WORK_DIR}/baseline-after-queue-read.json" >"${WORK_DIR}/queue-read-baseline.json"; then
-        record "LIFECYCLE.${id}" passed "GET /ui/queue as the signed-in user shows exactly ${seeded} deferred messages (${gui}); cleanup removed them; Mail_Baseline_Data unchanged"
+        record "LIFECYCLE.${id}" passed "GET /ui/queue as the signed-in user shows exactly ${seeds} deferred messages (${gui}); cleanup removed them; Mail_Baseline_Data unchanged"
     else
         record "LIFECYCLE.${id}" failed "queue read ok (${gui}); Mail_Baseline_Data changed: $(head -c 300 "${WORK_DIR}/queue-read-baseline.json")"
     fi
@@ -838,7 +835,7 @@ function lifecycle_abort_after() {
 }
 # Throwaway: abort while daemons already run (invalid Dovecot override), then a corrected retry.
 function lifecycle_abort_partial() {
-    local id=abort-after-partial-start started_before running started count
+    local id=abort-after-partial-start started_before running count
     wizard_with_dms "${id}" partial || { close_scenario; return; }
     # An invalid Dovecot override does not abort DMS, so the patched _shutdown is called on the running mailserver itself.
     # error.sh sets SCRIPT_PID to its own shell when sourced, so the mailserver PID is assigned after sourcing.
@@ -847,9 +844,8 @@ function lifecycle_abort_partial() {
     root_exec "${S_CONTAINER}" bash -c "source /usr/local/bin/helpers/log.sh; source /usr/local/bin/helpers/error.sh; SCRIPT_PID=\$(supervisorctl pid mailserver); _shutdown 'induced abort with running services'" >/dev/null 2>&1
     abort_checks "${id}" "${started_before}" "induced abort"
     count=$(grep -c . <<<"${running}")
-    started="${running}"
     if (( count > 0 )); then
-        record LIFECYCLE.partial-start-had-running-daemons passed "${count} DMS programs ran before the abort and were stopped: ${started//$'\n'/,}"
+        record LIFECYCLE.partial-start-had-running-daemons passed "${count} DMS programs ran before the abort and were stopped: ${running//$'\n'/,}"
     else
         record LIFECYCLE.partial-start-had-running-daemons failed "no DMS program entered RUNNING before the abort; step 3 of the patch is not shown on running services"
     fi
@@ -1052,7 +1048,7 @@ function mail_after_restart() {
 }
 function recipient_accepted() { probe_tool send --port "$1" --sender seed@iana.org --recipient "${CLAMAV_ADDRESS}" --subject "recipient check" >/dev/null 2>&1; }
 function clamav_scenario_ready() {
-    local id="$1" box_pw
+    local id="$1"
     wizard_with_dms "${id}" "$2" || return 1
     CLAMAV_ADDRESS="alice@${LIFECYCLE_DOMAIN}"
     CLAMAV_BOX_PW=$(random_password)
@@ -1092,7 +1088,7 @@ function aggregate_step_checks() {
 }
 # Throwaway: an apply that fails while it runs (clamd cannot be executed) must leave SMTP and IMAP and the fingerprint as before.
 function clamav_failure() {
-    local id=failed-apply-recovery clamd_path after_enabled seconds started active deadline_ok result
+    local id=failed-apply-recovery clamd_path after_enabled seconds started active deadline_ok result mail_ok
     clamav_scenario_ready cycle-fail clamavfail || { close_scenario; return; }
     take_fingerprint "${S_CONTAINER}" fail-before
     queue_snapshot "${S_CONTAINER}" >"${WORK_DIR}/queue-before-fail.txt"

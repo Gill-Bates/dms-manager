@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-# Group HANDLERS (task 49.6): per handler slice one checkpoint against the real DMS. Sourced by run.sh, never run.
+# Group HANDLERS: per handler slice one checkpoint against the real DMS. Sourced by run.sh, never run.
 # H1: services.postgrey.enabled through the executor path (staging file, apply-start-settings), wrappers and read-state.
 
 H1_FRAGMENT="check_policy_service inet:127.0.0.1:10023"

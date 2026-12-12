@@ -297,7 +297,7 @@ def foreign_call(request: dict[str, Any], gid: int) -> dict[str, Any]:
 
 def _clear(name: str) -> None:
     with contextlib.suppress(FileNotFoundError):
-        Path(str(Path(STAGING) / name)).unlink()
+        (Path(STAGING) / name).unlink()
 
 
 def hostile_cases(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:

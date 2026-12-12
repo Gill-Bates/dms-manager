@@ -57,8 +57,8 @@ _CHART_SERIES = tuple(f"--color-chart-series-{index}" for index in range(1, 8))
 _STATE_INDICATOR_PAIRS = (("--color-sidebar-accent", "--color-sidebar-active"),)
 
 
-def _by_state() -> list[tuple[ThemeState, dict[str, str]]]:
-    return [(state, resolved_tokens(state)) for state in STATES]
+def _tokens_by_name() -> dict[str, dict[str, str]]:
+    return {state.name: resolved_tokens(state) for state in STATES}
 
 
 def _ratio(tokens: dict[str, str], foreground: str, background: str) -> float:
@@ -66,19 +66,19 @@ def _ratio(tokens: dict[str, str], foreground: str, background: str) -> float:
 
 
 def test_dark_palette_resolves_identically_in_explicit_and_system_dark() -> None:
-    by_name = {state.name: tokens for state, tokens in _by_state()}
+    by_name = _tokens_by_name()
     assert by_name["system, OS dark"] == by_name["explicit-dark, OS dark"]
     assert by_name["system, OS dark"] == by_name["explicit-dark, OS light"]
 
 
 def test_light_palette_resolves_identically_in_explicit_and_system_light() -> None:
-    by_name = {state.name: tokens for state, tokens in _by_state()}
+    by_name = _tokens_by_name()
     assert by_name["system, OS light"] == by_name["explicit-light, OS light"]
     assert by_name["system, OS light"] == by_name["explicit-light, OS dark"]
 
 
 def test_light_and_dark_palettes_are_distinct_for_every_role_that_defines_a_pair() -> None:
-    by_name = {state.name: tokens for state, tokens in _by_state()}
+    by_name = _tokens_by_name()
     light, dark = by_name["explicit-light, OS light"], by_name["explicit-dark, OS dark"]
     assert set(light) == set(dark)
     for role in ("--color-canvas", "--color-surface", "--color-text", "--color-border", "--color-divider"):
