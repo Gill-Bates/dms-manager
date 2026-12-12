@@ -31,10 +31,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.adapters import net_connect
-from app.adapters.v17.definitions import SERVICE_ENV
+from app.adapters.v17.definitions import PROGRAM_CHECK_PREFIX, SERVICE_ENV, SERVICE_PROGRAM
 from app.adapters.v17.start_probe import EhloConversation, ehlo_verdict
 from app.adapters.v17.start_set import START_VALUE_DIR
 from app.adapters.version_declaration import HELO_NAME
+from app.executor_link import ExecutorError
 from app.runtime.logging_throttle import EscalatingLog
 
 SMTP_PORT = 25
@@ -48,7 +49,14 @@ ACTIVE = "active"
 INACTIVE = "inactive"
 UNKNOWN = "unknown"
 _RSPAMD_VARIABLE = SERVICE_ENV["rspamd"]
-_IMAP_VARIABLE = SERVICE_ENV["imap"]
+# Supervisord state to the check state and detail; STARTING, STOPPING and UNKNOWN are not a settled answer.
+_PROGRAM_STATES = {
+    "RUNNING": (ACTIVE, "Supervisord: RUNNING"),
+    "STOPPED": (INACTIVE, "Supervisord: STOPPED"),
+    "EXITED": (INACTIVE, "Supervisord: EXITED"),
+    "FATAL": (INACTIVE, "Supervisord: FATAL (failed)"),
+    "BACKOFF": (INACTIVE, "Supervisord: BACKOFF (failed)"),
+}
 
 
 @dataclass(frozen=True)
@@ -217,12 +225,18 @@ def check_rspamd_ping(host: str, port: int, *, timeout: float = SERVICE_TIMEOUT)
 
 
 def has_failure(checks: Mapping[str, ServiceCheck]) -> bool:
-    """Whether any check of a probe round is not active; the cache probes such a round again sooner."""
-    return any(check.state != ACTIVE for check in checks.values())
+    """Whether a network check is not active or a Supervisord answer is unsettled; a stopped program is no failure."""
+    return any(
+        check.state == UNKNOWN if name.startswith(PROGRAM_CHECK_PREFIX) else check.state != ACTIVE
+        for name, check in checks.items()
+    )
 
 
 class StartProfile:
-    """Service switches fixed at setup in the start value files, never written by the manager; None if unreadable."""
+    """Service switches in the start value files; the runtime handlers rewrite ENABLE_CLAMAV and ENABLE_POSTGREY.
+
+    The manager only reads them, and None means unreadable. A switch is configuration, not the state of a service.
+    """
 
     def __init__(self, managed_dir: Path) -> None:
         self._directory = managed_dir / START_VALUE_DIR
@@ -246,7 +260,7 @@ class StartProfile:
 
 
 class MailServiceProbe:
-    """Runs the checks of the enabled services concurrently; Rspamd only when the profile enables it."""
+    """Runs the network checks of the enabled services concurrently; Rspamd only when the profile enables it."""
 
     def __init__(
         self,
@@ -268,8 +282,7 @@ class MailServiceProbe:
             "smtp": lambda: check_smtp(self._host, conversation=self._conversation),
             "submission": lambda: check_submission(self._host),
         }
-        if self._profile.enabled(_IMAP_VARIABLE) is not False:
-            checks["imap"] = lambda: check_imaps(self._host)
+        checks["imap"] = lambda: check_imaps(self._host)
         if self._profile.enabled(_RSPAMD_VARIABLE) is True:
             rspamd_host, rspamd_port = self._rspamd
             checks["rspamd"] = lambda: check_rspamd_ping(rspamd_host, rspamd_port)
@@ -280,3 +293,39 @@ class MailServiceProbe:
     def _run(self, check: Callable[[], tuple[str, str]]) -> ServiceCheck:
         state, detail = check()
         return ServiceCheck(state, self._clock(), detail)
+
+
+class ProgramProbe:
+    """The Supervisord state of every mapped program through `read`; keys carry PROGRAM_CHECK_PREFIX."""
+
+    def __init__(self, read: Callable[[], Mapping[str, str]], clock: Clock = _now) -> None:
+        self._read = read
+        self._clock = clock
+
+    def __call__(self) -> Mapping[str, ServiceCheck]:
+        """An unreadable or incomplete answer is unknown, never a guessed state."""
+        try:
+            states = self._read()
+        except ExecutorError as error:
+            logger.warning("Supervisord states not readable: %s", error)
+            states = {}
+        now = self._clock()
+        checks: dict[str, ServiceCheck] = {}
+        for program in sorted(set(SERVICE_PROGRAM.values())):
+            reported = states.get(program)
+            fallback = (UNKNOWN, "No Supervisord answer" if reported is None else f"Supervisord: {reported}")
+            state, detail = _PROGRAM_STATES.get(reported or "", fallback)
+            checks[PROGRAM_CHECK_PREFIX + program] = ServiceCheck(state, now, detail)
+        return checks
+
+
+def combined(*probes: Callable[[], Mapping[str, ServiceCheck]]) -> Callable[[], Mapping[str, ServiceCheck]]:
+    """One probe round from several probes; a probe that raises fails the round."""
+
+    def run() -> Mapping[str, ServiceCheck]:
+        checks: dict[str, ServiceCheck] = {}
+        for probe in probes:
+            checks.update(probe())
+        return checks
+
+    return run

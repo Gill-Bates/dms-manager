@@ -25,7 +25,7 @@ from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
 from app.adapters.v17 import IN_PLACE_FILES, MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile
 from app.adapters.v17.queue import queue_from_environment
-from app.adapters.v17.service_probe import has_failure
+from app.adapters.v17.service_probe import ProgramProbe, combined, has_failure
 from app.adapters.v17.sources import (
     RspamdController,
     V17Sources,
@@ -47,7 +47,7 @@ from app.config.inplace import ProtectedFiles
 from app.config.volume import ManagedInstaller, ManagedVolume
 from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.repositories import ConfigSnapshotRepository
-from app.executor_link import ExecutorLink
+from app.executor_link import ExecutorLink, read_services
 from app.security.crypto import KeyRing
 
 log = logging.getLogger(__name__)
@@ -138,13 +138,21 @@ def build_real_adapter(
         journal=journal,
         in_place=ProtectedFiles(spec.in_place),
     )
-    volume.install_through(ManagedInstaller.from_link(ExecutorLink.from_environment(environ), spec.managed_files))
+    link = ExecutorLink.from_environment(environ)
+    volume.install_through(ManagedInstaller.from_link(link, spec.managed_files))
     problem = volume.layout_problem()
     if problem is not None:
         log.error("%s; quota writes are refused until the image bootstrap has prepared the layout", problem)
     profile = StartProfile(Path(root))
     ehlo = EhloConversation(host) if host else None
-    probe = MailServiceProbe(host, profile, rspamd=rspamd_endpoint(environ, host), conversation=ehlo) if host else None
+    probe = (
+        combined(
+            MailServiceProbe(host, profile, rspamd=rspamd_endpoint(environ, host), conversation=ehlo),
+            ProgramProbe(partial(read_services, link)),
+        )
+        if host
+        else None
+    )
     return spec.create(
         volume,
         attestation,

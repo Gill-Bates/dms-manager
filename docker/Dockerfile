@@ -145,6 +145,20 @@ RUN groupadd --system --gid 10001 dmsmanager \
     && awk '/^\[program:mailserver\]/{f=1;next} /^\[/{f=0} f&&/^autostart=false$/{ok=1} END{exit !ok}' \
         /etc/supervisor/conf.d/dms-services.conf \
     && cd /opt/dms-manager && /opt/dms-manager/venv/bin/python -c "import app, fastapi, sqlite3, ssl, uvicorn"
+# Same import as UID 10001 with the launcher's setpriv, environment and working directory; `python -c` puts the working directory
+# first on sys.path, as `-m app` does. On failure it prints permissions and the resolved packages before failing the build.
+RUN cd /opt/dms-manager \
+    && if ! env PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/nonexistent \
+        setpriv --reuid=10001 --regid=10001 --init-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- \
+        /opt/dms-manager/venv/bin/python -c "import app.container"; then \
+        echo "ERROR: import app.container failed as UID 10001" >&2; \
+        ls -ln /opt/dms-manager/app /opt/dms-manager/app/adapters >&2; \
+        stat /opt/dms-manager/app/adapters/base.py >&2; \
+        env PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/nonexistent \
+            setpriv --reuid=10001 --regid=10001 --init-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- \
+            /opt/dms-manager/venv/bin/python -c "import sys, app; print('sys.path', sys.path, file=sys.stderr); print('app.__file__', app.__file__, file=sys.stderr); import app.adapters as a; print('app.adapters.__path__', list(a.__path__), file=sys.stderr)"; \
+        exit 1; \
+    fi
 # ENTRYPOINT, CMD and USER of the DMS image stay unchanged: root as PID 1 is required for DMS, Supervisord and the executor.
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

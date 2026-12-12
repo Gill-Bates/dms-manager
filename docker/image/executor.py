@@ -93,6 +93,8 @@ DMS_PROGRAMS = (
 )
 _BUSY_STATES = frozenset({"RUNNING", "STARTING", "BACKOFF", "STOPPING"})
 _STATUS_LINE = re.compile(r"^(\S+)\s+([A-Z]+)\b")
+# The closed set of states `supervisorctl status` prints; anything else is not passed on.
+SUPERVISOR_STATES = frozenset({"STOPPED", "STARTING", "RUNNING", "BACKOFF", "STOPPING", "EXITED", "FATAL", "UNKNOWN"})
 READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd", "postfix", "srs", "reports", "tls")
 # Per operation: what this code itself starts and opens (enforced); effects of DMS functions are measured elsewhere.
 OPERATION_CATALOG: dict[str, dict[str, Any]] = {
@@ -122,6 +124,10 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "tcp 127.0.0.1:10001 and 127.0.0.1:10002 (connect, close)",
             "the logrotate files, report cron files and logwatch.conf of REPORTS_* (read)",
         ],
+    },
+    "read-services": {
+        "programs": ["supervisorctl status"],
+        "opens_paths": [],
     },
     "apply-start-settings": {
         "programs": [
@@ -677,6 +683,9 @@ class Executor:
             return self._start_dms()
         if operation == "read-state":
             return self._read_state(params)
+        if operation == "read-services":
+            _no_params(params)
+            return self._read_services()
         if operation == "apply-start-settings":
             return self._apply_start_settings(params)
         if operation == "install-tls":
@@ -754,6 +763,11 @@ class Executor:
             "dms_running": programs.get("mailserver") in _BUSY_STATES,
             "failure_state": self._failure_state(),
         }
+
+    def _read_services(self) -> dict[str, Any]:
+        """Program name to Supervisord state for DMS_PROGRAMS only; no output text, no other program name."""
+        programs = parse_status(self.supervisor.status())
+        return {"programs": {name: state for name, state in programs.items() if state in SUPERVISOR_STATES}}
 
     def _observe_tls(self, hostname: str) -> dict[str, Any]:
         """Presence and pair check of the installed TLS files, read root-side; the private key never leaves."""

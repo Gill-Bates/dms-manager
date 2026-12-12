@@ -83,7 +83,14 @@ from app.adapters.formats import (
 )
 from app.adapters.formats.base import ConfigFile, Entry, LineFormat, split_targets
 from app.adapters.formats.quotas import quota_bytes, quota_text
-from app.adapters.v17.definitions import CORE_SERVICES, MONITORED_SERVICES, SERVICE_ENV, SERVICE_NAMES
+from app.adapters.v17.definitions import (
+    CORE_SERVICES,
+    MONITORED_SERVICES,
+    PROGRAM_CHECK_PREFIX,
+    SERVICE_NAMES,
+    SERVICE_PARENT_PROGRAM,
+    SERVICE_PROGRAM,
+)
 from app.adapters.v17.logcursor import CursorStore
 from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources, junk_count
@@ -606,24 +613,24 @@ class DmsAdapterV17:
 
     def _service_state(self, name: str, checks: Mapping[str, ServiceCheck] | None, failure: str | None) -> ServiceState:
         role = _service_role(name)
-        variable = SERVICE_ENV.get(name)
-        enabled = None if variable is None or self._profile is None else self._profile.enabled(variable)
-        if enabled is False:
-            detail = "Disabled in the profile (configured, not a runtime state)"
+        parent = SERVICE_PARENT_PROGRAM.get(name)
+        if parent is not None:
+            detail = f"Not a Supervisord program of its own; it runs inside {parent}"
             return ServiceState(
-                service=name, state="unknown", role=role, observation=ServiceObservation.DISABLED, detail=detail
+                service=name, state="unknown", role=role, observation=ServiceObservation.NOT_OBSERVABLE, detail=detail
             )
-        probed = self._probe is not None and (role is ServiceRole.CORE or (name == "rspamd" and enabled is True))
-        if name == "rspamd" and enabled is None and self._probe is not None:
-            return _unavailable(name, role, "The service profile could not be read")
-        if not probed:
+        program = SERVICE_PROGRAM.get(name)
+        if self._probe is None or not (role is ServiceRole.CORE or program is not None):
             detail = "The current DMS Manager adapter has no check for this service"
             return ServiceState(
                 service=name, state="unknown", role=role, observation=ServiceObservation.NOT_OBSERVABLE, detail=detail
             )
         if checks is None:
             return _unavailable(name, role, failure or NO_CHECK_YET)
+        # A network check proves reachability and wins; the Supervisord state covers a service without one.
         check = checks.get(name)
+        if check is None and program is not None:
+            check = checks.get(PROGRAM_CHECK_PREFIX + program)
         if check is None:
             return _unavailable(name, role, NO_CHECK_YET)
         observation = ServiceObservation.UNAVAILABLE if check.state == "unknown" else ServiceObservation.CHECKED

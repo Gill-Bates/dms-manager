@@ -29,6 +29,7 @@ _MAX_ANSWER_BYTES = 1_000_000
 _DISPLAY_TIMEOUT = 3.0
 _PROBE_TIMEOUT = 1.0
 _PROBE_TTL = 2.0
+_SERVICES_TIMEOUT = 5.0
 
 
 class ExecutorError(RuntimeError):
@@ -146,6 +147,18 @@ def read_dms_state(link: ExecutorLink | None = None, *, timeout: float = _DISPLA
         log.warning("DMS state not readable: %s", error)
         return None
     return state if isinstance(state, dict) else None
+
+
+def read_services(link: ExecutorLink | None = None, *, timeout: float = _SERVICES_TIMEOUT) -> dict[str, str]:
+    """`read-services` of the executor: Supervisord program name to state; raises ExecutorError when unreadable."""
+    result = (link or ExecutorLink.from_environment()).call("read-services", timeout=timeout)
+    programs = result.get("programs") if isinstance(result, dict) else None
+    if not isinstance(programs, dict) or not all(
+        isinstance(name, str) and isinstance(state, str) for name, state in programs.items()
+    ):
+        message = "the executor answered read-services with an unexpected shape"
+        raise ExecutorError(message)
+    return programs
 
 
 def read_tls_state(link: ExecutorLink, hostname: str) -> dict[str, Any]:
