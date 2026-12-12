@@ -696,3 +696,25 @@ test("a change set of a connected mail server offers Check again and Remove all,
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
 	await expect(page.locator(BADGE)).toHaveCount(0);
 });
+test("a change set without a mail server connection is blocked: Check again and review are disabled and Discard replaces Remove all", async ({ page, request }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	await visit(page, "/ui/aliases");
+	await stageAliases(page, [CART_ALIAS]);
+	expect((await request.post(`${CONTROL_URL}/external/connection?state=not-connected`)).ok()).toBe(true);
+	try {
+		await visit(page, "/ui/changes");
+		await expect(page.locator(".changes-waiting")).toContainText("Waiting for the mail server");
+		const checkAgain = page.getByRole("button", { name: /^Check again/ });
+		await expect(checkAgain).toBeDisabled();
+		await expect(checkAgain).toHaveAttribute("aria-describedby", /.+/);
+		await expect(page.getByRole("button", { name: "Review and apply" })).toBeDisabled();
+		await expect(page.getByRole("button", { name: "Remove all", exact: true })).toHaveCount(0);
+		await page.getByRole("button", { name: "Discard", exact: true }).click();
+		const dialog = page.locator("dialog[id^='discard-change-set-']");
+		await expect(dialog).toBeVisible();
+		await dialog.getByRole("button", { name: "Discard", exact: true }).click();
+		await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
+	} finally {
+		await request.post(`${CONTROL_URL}/external/connection?state=connected`);
+	}
+});
