@@ -583,6 +583,45 @@ test.describe("guided setup page", () => {
 		await expectStep(page, "recovery");
 		await expect(wizard(page).locator('form[aria-label="Confirm the recovery package"] button[type="submit"]')).toBeDisabled();
 	});
+	test("DMS-WIZ-002: every step marker is a glyph and every step names its state in words, so colour never carries it alone", async ({ page }) => {
+		await signInAsNewAdministrator(page);
+		await page.goto("/ui/setup");
+		await passVersion(page);
+		await expectStep(page, "identity");
+		const steps = await page.locator(".wizard-step").evaluateAll((nodes) => nodes.map((node) => ({
+			state: node.dataset.state,
+			current: node.getAttribute("aria-current"),
+			glyph: node.querySelector(".wizard-step-marker").textContent.trim(),
+			word: node.querySelector(".wizard-step-title .u-visually-hidden")?.textContent.trim() ?? "",
+		})));
+		expect(steps.map((step) => step.state)).toEqual(expect.arrayContaining(["done", "current", "todo"]));
+		const words = { done: "Done:", current: "Current step:", todo: "Not available yet:" };
+		for (const [index, step] of steps.entries()) {
+			expect(step.word, `step ${index + 1} state word`).toBe(words[step.state]);
+			expect(step.glyph, `step ${index + 1} marker glyph`).toBe(step.state === "done" ? "check" : String(index));
+			expect(step.current).toBe(step.state === "current" ? "step" : null);
+		}
+	});
+	test("DMS-WIZ-004: the wizard controls take the shared focus outline", async ({ page }) => {
+		await signInAsNewAdministrator(page);
+		await page.goto("/ui/setup");
+		await passVersion(page);
+		await expectStep(page, "identity");
+		const outline = (element) => {
+			const style = getComputedStyle(element);
+			return [style.outlineStyle, style.outlineWidth, style.outlineColor, style.outlineOffset].join(" ");
+		};
+		// A key press makes the following programmatic focus match :focus-visible.
+		await page.keyboard.press("Tab");
+		await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<button id="focus-probe" type="button">Probe</button>'));
+		await page.locator("#focus-probe").focus();
+		const shared = await page.locator("#focus-probe").evaluate(outline);
+		expect(shared).toMatch(/^solid 3px /);
+		for (const control of [page.locator("#identity-hostname"), wizard(page).locator('button[type="submit"]'), wizard(page).locator("#wizard-heading")]) {
+			await control.focus();
+			expect(await control.evaluate(outline)).toBe(shared);
+		}
+	});
 	test("the postmaster password has a closed requirements panel, Generate, and opens the panel when refused", async ({ page, allow }) => {
 		allow.status(422, `${ORIGIN}/ui/setup/identity`);
 		await signInAsNewAdministrator(page);

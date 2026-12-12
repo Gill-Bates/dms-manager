@@ -256,6 +256,31 @@ test("a mailbox without a limit shows the Disabled badge and every empty number 
 	await expect(slots("erika@example.net", [0])[0].locator("[data-bytes]")).toBeVisible();
 });
 
+test.describe("usage below one MiB is shown in KiB", () => {
+	test.use({ locale: "en-US" });
+
+	test.beforeEach(async ({ request }) => {
+		await holdQuotaRead(request, "kib");
+	});
+
+	test("the Quota monitoring table, the Storage usage column and the chart tooltip use KiB, and a mailbox without a limit stays Disabled", async ({ page }) => {
+		await page.goto("/ui/mailboxes#quota");
+		const row = (address) => page.locator(`[data-quota-section] [data-address="${address}"] td`);
+		await expect(row("anna@example.org").nth(0)).toHaveText(/900\s?KiB/);
+		await expect(row("anna@example.org").nth(1)).toHaveText(/1\s?MiB/);
+		await expect(row("carla@example.net").nth(0)).toHaveText(/64\s?KiB/);
+		await expect(row("erika@example.net").nth(0)).toHaveText(/8\s?KiB/);
+		await expect(row("erika@example.net").nth(3)).toHaveText(/^Disabled\s+No quota limit set$/);
+		await page.goto("/ui/mailboxes");
+		const usage = page.locator("main tbody tr").filter({ has: page.locator("th", { hasText: "anna@example.org" }) }).locator("td").nth(1);
+		await expect(usage.locator("[data-bytes]")).toHaveText(/900\s?KiB/);
+		await showOptionalTiles(page, ["quota-usage"]);
+		await page.goto("/ui/dashboard");
+		await chartPointsReady(page, CHART, 3);
+		expect(await tooltipLine(page)).toMatch(/KiB/);
+	});
+});
+
 test.describe("the Storage usage column of the Mailboxes list", () => {
 	test.use({ locale: "en-US" });
 

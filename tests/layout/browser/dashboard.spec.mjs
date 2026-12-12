@@ -308,6 +308,25 @@ test.describe("overview and tile fragments", () => {
 		await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed")));
 		await expect(value).toHaveText("0 pending changes");
 	});
+	test("DMS-SCROLL-005: a refresh of the overview keeps the scroll position and the focused control", async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 420 });
+		await page.goto("/ui/dashboard");
+		const owner = page.locator("main.page-content");
+		const focused = page.locator("#dashboard-overview a[href]").first();
+		await focused.focus();
+		const href = await focused.getAttribute("href");
+		const offset = await owner.evaluate((node) => {
+			node.scrollTop = 40;
+			return node.scrollTop;
+		});
+		expect(offset, "the page must scroll for this check to mean anything").toBeGreaterThan(0);
+		const refreshed = page.waitForResponse((response) => response.url().endsWith("/ui/dashboard/overview"));
+		await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-dashboard-changed")));
+		await refreshed;
+		await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+		expect(await owner.evaluate((node) => node.scrollTop)).toBe(offset);
+		expect(await page.evaluate(() => document.activeElement?.getAttribute("href") ?? null)).toBe(href);
+	});
 	test("the overview and the optional tiles refresh on the live events and run no timer of their own", async ({ page }) => {
 		await showOptional(page, ["spam-rate"]);
 		await page.goto("/ui/dashboard");
@@ -460,6 +479,16 @@ test.describe("chart tile", () => {
 		await expect(page.locator(CHART)).toHaveAttribute("aria-label", /\S/);
 		await expect(page.locator("[data-chart-summary]")).toContainText(/\d/);
 	});
+	test("DMS-CHART-008: a failed series load says so in the summary and keeps the previous drawing", async ({ page, allow }) => {
+		allow.status(500, "/api/v1/metrics/timeseries");
+		await page.goto("/ui/dashboard");
+		await chartReady(page);
+		await page.route("**/api/v1/metrics/timeseries*", (route) => route.fulfill({ status: 500, json: { detail: "down" } }));
+		await page.locator('[data-chart-range="7d"]').click();
+		await expect(page.locator("#tile-traffic-24h [data-chart-summary]")).toContainText("The time series could not be loaded.");
+		expect(await page.evaluate((selector) => window.Chart.getChart(document.querySelector(selector)).data.datasets[0].data.length, CHART)).toBe(HOURS);
+		await expect(page.locator("#tile-traffic-24h .tile-chart-frame")).toBeVisible();
+	});
 	test("without a single valid value the plot collapses to one line", async ({ page }) => {
 		await page.route("**/api/v1/metrics/timeseries*", (route) => route.fulfill({
 			json: {
@@ -476,6 +505,31 @@ test.describe("chart tile", () => {
 		await expect(chart).toHaveAttribute("data-chart-empty", "");
 		await expect(chart.locator(".tile-chart-frame")).toBeHidden();
 		await expect(chart.locator("[data-chart-summary]")).toContainText("No valid measurements");
+	});
+});
+// DMS-CHART-002: a tap near a point, not exactly on its marker, opens the tooltip on a phone.
+test.describe("chart tile on a touch phone", () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+	test.beforeEach(async ({ page, request }) => {
+		await setSources(request, "normal");
+		await showOptional(page, ["traffic-24h"]);
+	});
+	test.afterEach(async ({ page }) => {
+		await resetLayout(page);
+	});
+	test("a tap beside a point opens the tooltip of the nearest point", async ({ page }) => {
+		await page.goto("/ui/dashboard");
+		await chartReady(page);
+		await page.locator(CHART).scrollIntoViewIfNeeded();
+		const NEAR_PX = 6;
+		const target = await page.evaluate((selector) => {
+			const canvas = document.querySelector(selector);
+			const point = window.Chart.getChart(canvas).getDatasetMeta(0).data[12];
+			const box = canvas.getBoundingClientRect();
+			return { x: box.left + point.x, y: box.top + point.y };
+		}, CHART);
+		await page.touchscreen.tap(target.x + NEAR_PX, target.y + NEAR_PX);
+		await expect.poll(() => page.evaluate((selector) => window.Chart.getChart(document.querySelector(selector)).tooltip.getActiveElements().length, CHART)).toBeGreaterThan(0);
 	});
 });
 // The first drift check and the first chart interval are not finished: the tiles say Analyzing, never a zero or a gap.

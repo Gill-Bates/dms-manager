@@ -157,6 +157,29 @@ test.describe("DKIM with a prepared key", () => {
 		await expect(panel.getByText("does not sign mail")).toBeVisible();
 		await expect(panel.getByRole("button", { name: "Check again" })).toBeVisible();
 	});
+	for (const width of [320, 375]) {
+		test(`the whole prepared DKIM value is visible in its field and copyable at ${width}px`, async ({ page }) => {
+			await page.setViewportSize({ width, height: 800 });
+			const panel = await dkimTab(page);
+			await panel.locator("details[data-dkim-details] summary").click();
+			const value = panel.locator("#dkim-record-value");
+			await expect(value).toBeVisible();
+			await expect(value).toHaveValue(/^v=DKIM1; .*p=\S{100,}/);
+			await expect.poll(() => value.evaluate((node) => node.scrollHeight <= node.clientHeight + 1)).toBe(true);
+			const box = await value.boundingBox();
+			expect(box.x).toBeGreaterThanOrEqual(0);
+			expect(box.x + box.width).toBeLessThanOrEqual(width);
+			await expect(panel.getByRole("button", { name: "Copy TXT record value" })).toBeVisible();
+			expect(await overflowsHorizontally(page)).toBe(false);
+		});
+	}
+	test("Check again keeps the prepared key unproven and unpublished", async ({ page }) => {
+		const panel = await dkimTab(page);
+		await panel.getByRole("button", { name: "Check again" }).click();
+		await expect(panel.locator("#dkim-panel")).not.toHaveAttribute("data-dkim-state", "unknown");
+		await expect(panel.locator("[data-dkim-prepared]")).toBeVisible();
+		await expect(panel.locator("[data-dkim-origin]")).toHaveAttribute("data-dkim-origin", "unproven");
+	});
 });
 test("the DKIM generator names its key strength before it is opened and states it with the selector rule once opened", async ({ page }) => {
 	const panel = await dkimTab(page);

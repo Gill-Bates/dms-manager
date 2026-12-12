@@ -158,3 +158,42 @@ test("the page behind an open dialog takes no focus while tabbing", async ({ pag
 		expect(outside).toBe("");
 	}
 });
+
+// DMS-FOCUS-002: at the narrowest width the sticky topbar and footer leave no focused element covered.
+test.describe("at 320 px", () => {
+	test.use({ viewport: { width: 320, height: 640 } });
+	for (const href of ["/ui/dashboard", "/ui/mailboxes", "/ui/changes"]) {
+		test(`no keyboard stop of ${href} is covered by a sticky element`, async ({ page }) => {
+			await page.goto(href);
+			const { issues, expected } = await walkTabOrder(page);
+			expect(issues).toEqual([]);
+			expect(expected).toBeGreaterThan(0);
+		});
+	}
+	// DMS-SCROLL-003: a wide table wrapper is a named tab stop and its content scrolls by arrow key.
+	test("a table wrapper that scrolls sideways is reached by Tab and scrolls by keyboard", async ({ page }) => {
+		await page.goto("/ui/mailboxes");
+		const wrapper = page.locator(".table-wrap").first();
+		await expect(wrapper).toHaveAttribute("role", "region");
+		await expect(wrapper).toHaveAttribute("aria-label", /\S/);
+		expect(await wrapper.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+		const maxSteps = await page.evaluate(collectExpectedStops) + STEP_MARGIN;
+		for (let step = 0; step < maxSteps && !(await wrapper.evaluate((node) => node === document.activeElement)); step += 1) await page.keyboard.press("Tab");
+		await expect(wrapper).toBeFocused();
+		await page.keyboard.press("ArrowRight");
+		await expect.poll(() => wrapper.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
+	});
+});
+
+// DMS-MODAL-005: without an opener in the page the focus falls back to the main region.
+test("a dialog whose opener left the page returns the focus to main#main-content", async ({ page }) => {
+	await page.goto("/ui/mailboxes");
+	const opener = page.locator("tr", { hasText: REMOVABLE }).locator('button[data-dialog-open="remove-mailbox-dialog"]');
+	await opener.click();
+	const dialog = page.locator("dialog#remove-mailbox-dialog");
+	await expect(dialog).toBeVisible();
+	await opener.evaluate((node) => node.remove());
+	await page.keyboard.press("Escape");
+	await expect(dialog).toBeHidden();
+	await expect(page.locator("main#main-content")).toBeFocused();
+});

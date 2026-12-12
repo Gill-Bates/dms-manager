@@ -79,6 +79,13 @@ jobs:
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
     secrets:
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+  # Release gate: the product gate on the tagged commit; publish checks its result explicitly, a skipped gate does not pass.
+  product-gate:
+    name: Product gate
+    needs: [preflight, ci]
+    uses: ./.github/workflows/product-gate.yml # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
   image:
     name: Build image (${{ matrix.arch }})
     needs: [preflight, ci]
@@ -273,8 +280,8 @@ jobs:
 
   publish:
     name: Publish multi-arch image
-    needs: [preflight, build]
-    if: ${{ vars.REGISTRY != '' && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    needs: [preflight, build, product-gate]
+    if: ${{ always() && needs.preflight.result == 'success' && needs.build.result == 'success' && needs.product-gate.result == 'success' && vars.REGISTRY != '' && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release

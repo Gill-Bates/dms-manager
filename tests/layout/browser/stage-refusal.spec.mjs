@@ -75,3 +75,14 @@ test("a refused mailbox shows the reason as a toast", async ({ page, allow }) =>
 	await page.locator("#create-password").fill("A-sufficiently-long-password-1");
 	await expectRefusalToast(page, form, form.getByRole("button", { name: "Stage changes", exact: true }), "/ui/mailboxes/create");
 });
+
+// DMS-TABLE-003: data that cannot be read is never shown as an empty table that reads as "no entries"; these pages state it as Unknown.
+for (const href of ["/ui/mailboxes", "/ui/aliases"]) {
+	test(`${href} states an unreadable inventory as Unknown and not as an empty table`, async ({ page }) => {
+		await inventory(page.request, "unreadable");
+		await page.goto(href);
+		await expect(page.locator("main").getByRole("heading", { name: /Unknown/ }).first()).toBeVisible();
+		await expect(page.locator("main .empty-state")).toHaveCount(0);
+		await expect(page.locator("main table tbody tr")).toHaveCount(0);
+	});
+}
