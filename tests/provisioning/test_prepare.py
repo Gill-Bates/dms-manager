@@ -507,3 +507,39 @@ def test_bootstrap_provisions_every_root_step_and_survives_a_restart(
     assert (managed / "dovecot-quotas.cf").is_file()
     assert main(["bootstrap"]) == EXIT_OK
     assert {path.name: path.read_bytes() for path in secrets.iterdir()} == first
+
+
+def test_the_bootstrap_creates_the_postfix_files_empty_with_the_protected_owner_and_mode(tmp_path: Path) -> None:
+    created = prepare_module.precreate_postfix_files(tmp_path, uid=os.getuid(), gid=os.getgid())
+    assert created == list(prepare_module.POSTFIX_MANAGED_FILES)
+    assert len(created) == len(prepare_module.POSTFIX_MANAGED_FILES)
+    for name in created:
+        info = (tmp_path / name).lstat()
+        assert info.st_size == 0
+        assert stat.S_IMODE(info.st_mode) == prepare_module.POSTFIX_FILE_MODE
+        assert (info.st_uid, info.st_gid) == (os.getuid(), os.getgid())
+
+
+def test_an_existing_postfix_file_is_left_untouched(tmp_path: Path) -> None:
+    path = tmp_path / prepare_module.POSTFIX_MANAGED_FILES[0]
+    path.write_text("a@example.org|{SHA512-CRYPT}x\n")
+    path.chmod(prepare_module.QUOTA_FILE_MODE)
+    created = prepare_module.precreate_postfix_files(tmp_path, uid=os.getuid(), gid=os.getgid())
+    assert path.name not in created
+    assert path.read_text() == "a@example.org|{SHA512-CRYPT}x\n"
+    assert stat.S_IMODE(path.stat().st_mode) == prepare_module.QUOTA_FILE_MODE
+
+
+def test_a_link_in_place_of_a_postfix_file_is_refused(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere"
+    (tmp_path / prepare_module.POSTFIX_MANAGED_FILES[1]).symlink_to(target)
+    with pytest.raises(StorageError, match="not replaced"):
+        prepare_module.precreate_postfix_files(tmp_path, uid=os.getuid(), gid=os.getgid())
+    assert not target.exists()
+
+
+def test_the_empty_prepared_postfix_files_do_not_make_an_installation_look_used(tmp_path: Path) -> None:
+    prepare_module.precreate_postfix_files(tmp_path, uid=os.getuid(), gid=os.getgid())
+    assert installation_is_new([tmp_path])
+    (tmp_path / prepare_module.POSTFIX_MANAGED_FILES[0]).write_text("a@example.org|x\n")
+    assert not installation_is_new([tmp_path])

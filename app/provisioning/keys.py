@@ -26,7 +26,7 @@ from app.config.volume import LOCK_NAME
 from app.security.crypto import KEY_FILE_ENV, KEY_FILE_NAME, CryptoError, generate_key_text, load_keyring
 from app.startup import MIN_SESSION_KEY_LENGTH, SESSION_KEY_FILE_ENV, StartupError, load_session_key
 
-from .prepare import MANAGER_GID, MANAGER_UID
+from .prepare import MANAGER_GID, MANAGER_UID, POSTFIX_MANAGED_FILES
 from .rspamd import COMMANDS_FILE
 from .service import ProvisioningError, StorageError, log
 
@@ -72,11 +72,15 @@ def installation_is_new(directories: Iterable[Path]) -> bool:
 
 
 def _is_prepared_quota_file(entry: os.DirEntry[str]) -> bool:
-    """The empty quota file, the Rspamd hashes file and the manager's own lock file are no evidence of use."""
+    """The empty quota and Postfix files, the Rspamd hashes file and the manager's lock file show no use."""
     try:
         if entry.name in (COMMANDS_FILE, LOCK_NAME):
             return entry.is_file(follow_symlinks=False)
-        return entry.name == QUOTAS_FILE and entry.is_file(follow_symlinks=False) and entry.stat().st_size == 0
+        return (
+            entry.name in (QUOTAS_FILE, *POSTFIX_MANAGED_FILES)
+            and entry.is_file(follow_symlinks=False)
+            and entry.stat().st_size == 0
+        )
     except OSError:
         return False
 

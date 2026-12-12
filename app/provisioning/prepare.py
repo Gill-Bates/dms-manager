@@ -43,6 +43,8 @@ MANAGED_DIR_MODE = 0o1775
 QUOTA_FILE_MODE = 0o664
 ROOT_OWNED_DIRS = frozenset({DMS_MANAGED_MOUNT})
 QUOTA_FILE_NAME = QUOTAS_FILE
+POSTFIX_FILE_MODE = 0o640
+POSTFIX_MANAGED_FILES = tuple(name for name in MANAGED_FILES if name != QUOTAS_FILE)
 # DMS reads the certificate files as root; the key file keeps its own 0600 mode.
 TLS_DIR_MODE = 0o755
 DIR_MODES = {DMS_MANAGED_MOUNT: MANAGED_DIR_MODE, TLS_MOUNT: TLS_DIR_MODE}
@@ -127,6 +129,44 @@ def protect_quota_file(managed_dir: Path, *, uid: int = 0, gid: int | None = Non
         raise StorageError(_describe(managed_dir / QUOTA_FILE_NAME, error)) from error
     finally:
         os.close(directory)
+
+
+def precreate_postfix_files(managed_dir: Path, *, uid: int = 0, gid: int | None = None) -> list[str]:
+    """Create each missing Postfix managed file empty as `uid:gid` 0640; returns the names created.
+
+    Without it the manager could create the file in the group-writable directory before the first install and
+    root would parse it. An existing regular file is left as it is; a link or non-regular entry is refused.
+    """
+    gid = MANAGER_GID if gid is None else gid
+    try:
+        directory = os.open(managed_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise StorageError(_describe(managed_dir, error)) from error
+    created: list[str] = []
+    try:
+        for name in POSTFIX_MANAGED_FILES:
+            path = managed_dir / name
+            try:
+                existing = _lstat_at(directory, name)
+                if existing is None:
+                    descriptor = os.open(
+                        name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, POSTFIX_FILE_MODE, dir_fd=directory
+                    )
+                    try:
+                        os.fchown(descriptor, uid, gid)
+                        os.fchmod(descriptor, POSTFIX_FILE_MODE)
+                    finally:
+                        os.close(descriptor)
+                    log.info("created %s (uid %d, gid %d, mode %03o)", path, uid, gid, POSTFIX_FILE_MODE)
+                    created.append(name)
+                elif not stat.S_ISREG(existing.st_mode):
+                    message = f"{path} is a link or not a regular file; it is not replaced. {_QUOTA_RECOVERY}"
+                    raise StorageError(message)
+            except OSError as error:
+                raise StorageError(_describe(path, error)) from error
+    finally:
+        os.close(directory)
+    return created
 
 
 def _protect_entry(directory: int, path: Path, uid: int, gid: int) -> str:

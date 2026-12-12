@@ -68,6 +68,7 @@ INVENTORY: list[tuple[str, str, bool]] = [
     ("managed-directory", MANAGED, True),
     ("postfix-accounts.cf", f"{MANAGED}/postfix-accounts.cf", False),
     ("postfix-virtual.cf", f"{MANAGED}/postfix-virtual.cf", False),
+    ("postfix-regexp.cf", f"{MANAGED}/postfix-regexp.cf", False),
     ("dovecot-quotas.cf", f"{MANAGED}/dovecot-quotas.cf", True),
     ("dms-scripts-directory", "/usr/local/bin", False),
     ("dms-error.sh", "/usr/local/bin/helpers/error.sh", False),
