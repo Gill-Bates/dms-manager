@@ -17,7 +17,7 @@ import os
 import re
 import socket
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1237,6 +1237,22 @@ def test_read_state_tls_reports_the_pair_check_without_the_key(env: Environment)
 
     (env.paths.tls_dir / "privkey.pem").unlink()
     check((_tls_state(env)["cert_present"], _tls_state(env)["key_present"]) == (True, False))
+
+
+def test_read_state_tls_reports_expiry_and_hostname_independently_of_error_text(env: Environment) -> None:
+    now = datetime.now(UTC)
+    chain, key = generate_self_signed("mail.example.org", now=now - timedelta(days=800))
+    _stage_pair(env, chain, key)
+    _install(env)
+
+    expired = _tls_state(env)
+    check((expired["pair_valid"], expired["hostname_match"], expired["expired"]) == (True, True, True))
+    wrong = _tls_state(env, "other.example.org")
+    check((wrong["pair_valid"], wrong["hostname_match"], wrong["expired"]) == (True, False, True))
+    other_key = generate_self_signed("mail.example.org")[1]
+    (env.paths.tls_dir / "privkey.pem").write_bytes(other_key)
+    mismatch = _tls_state(env)
+    check((mismatch["pair_valid"], mismatch["hostname_match"]) == (False, True))
 
 
 def test_read_state_tls_needs_a_hostname(env: Environment) -> None:

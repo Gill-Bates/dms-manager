@@ -40,7 +40,7 @@ from cryptography.hazmat.primitives import serialization
 from app.adapters.v17.start_probe import RunningObservation, observe_message_size_limit
 from app.adapters.v17.start_set import ALLOWED_VARIABLES, DMS_MANAGED_MOUNT, TLS_MOUNT, render_start_set
 from app.adapters.version_declaration import SHIPPED_RELEASE
-from app.provisioning.tls import CERT_FILE, KEY_FILE, CertificateError, validate_pair
+from app.provisioning.tls import CERT_FILE, KEY_FILE, observe_pair
 
 log = logging.getLogger("dms-executor")
 
@@ -751,16 +751,13 @@ class Executor:
         cert, key = content[CERT_FILE], content[KEY_FILE]
         if answer["error"] is not None or cert is None or key is None:
             return answer
-        try:
-            checked = validate_pair(cert, key, hostname)
-        except CertificateError as error:
-            answer["error"] = str(error)
-            # A missing SAN is the only failure that still proves a readable, matching pair.
-            wrong_host = "subject alternative name" in str(error)
-            answer.update(pair_valid=wrong_host, hostname_match=False if wrong_host else None)
-            return answer
+        observed = observe_pair(cert, key, hostname)
         answer.update(
-            pair_valid=True, hostname_match=True, expired=checked.expired, not_after=checked.not_after.isoformat()
+            pair_valid=observed.pair_valid,
+            hostname_match=observed.hostname_match,
+            expired=observed.expired,
+            not_after=observed.not_after.isoformat() if observed.not_after else None,
+            error=observed.error,
         )
         return answer
 
