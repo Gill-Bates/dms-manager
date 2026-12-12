@@ -117,6 +117,10 @@ verified against the mail server shows only a short confirmation and no result b
 with the result of each change. *Recent changes* lists the finished change sets, newest first; open a row to see the
 journal, the run times and the execution plan of a succeeded run.
 
+The manager remembers the earlier values of a running apply only in memory. If the manager restarts before a
+*Restore* of that apply, the earlier values are gone: the restore changes nothing and reports that the values
+could not be restored, so check them with *Check again* and stage the right values again.
+
 ### Settings that need a restart
 
 Settings fall into three groups by how they take effect:

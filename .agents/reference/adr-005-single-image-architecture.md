@@ -102,6 +102,28 @@ Handler H2 (`spam.greylisting.enabled`, `spam.learning.auto.enabled`, `spam.move
 | Reproduced: removal of `learn-{spam,ham}.{sieve,svbin}`, `70-spam_to_junk.{sieve,svbin}`, the `rspamc` link in `sieve-pipe`, and the two `touch` lines of `_setup_post` | 5 lines | 3 | low |
 | Service control: `dovecot reload`, `supervisorctl restart rspamd` (HD4) and a wait for the Rspamd controller port 11334 (startsecs is not proof) | 4 lines | 1 | low |
 Before `/CONTAINER_START` exists the wrapper changes nothing, because the first DMS start applies the values (HD6, design D6). Keys that need Rspamd report null (not applicable) while `ENABLE_RSPAMD` is not 1 (design D7). Observation: `rspamadm configdump greylist|settings`, the Dovecot files and the compiled Sieve files with Rspamd and Dovecot RUNNING; Dovecot behaviour under `dovecot reload` is not measured (design D10).
+Handler H3 (`postfix-apply`, task 49.6, wrapper `docker/image/wrappers/postfix-apply`):
+| Item | Lines | Depth | DMS-update effort (not verified) |
+|---|---|---|---|
+| DMS functions called as they are: the `setup.d/security/misc.sh` Postfix functions sourced by the wrapper | 0 copied | 1 | medium: private functions without a stability promise, one-shot or destructive, so the owned parameters return to pristine first |
+| New file `postfix-apply` (convergent wrapper) in `/opt/dms-image/wrappers/` | 1 file, 123 lines | 1 | low |
+| Reproduced: size limits of `postfix.sh` and `dovecot.sh` of DMS v17.0.0 without their appending parts (`message_size_limit`, `mailbox_size_limit`, `virtual_mailbox_limit`, the Dovecot `quota_*_size` sed and the whole-MB unit) | about 20 lines | 3 | medium: re-check the parameter names and the unit rule after every DMS update |
+Handler H4 (`srs-apply`, task 49.6, wrapper `docker/image/wrappers/srs-apply`):
+| Item | Lines | Depth | DMS-update effort (not verified) |
+|---|---|---|---|
+| DMS functions called as they are: `_setup_SRS` (`setup.d/postfix.sh`), `_reload_postfix`; state directory link through the shared `dms_link_state_dir` | 0 copied | 1 | medium: private functions |
+| New file `srs-apply` (convergent wrapper) in `/opt/dms-image/wrappers/` | 1 file, 121 lines | 1 | low |
+| Reproduced: the `SRS_DOMAIN` and `SRS_EXCLUDE_DOMAINS` seds on the postsrsd defaults file, written before `_setup_SRS` runs | about 8 lines | 3 | medium: re-check the variable names in the defaults file after every DMS update |
+Handler H5 (`reports-apply`, task 49.6, wrapper `docker/image/wrappers/reports-apply`):
+| Item | Lines | Depth | DMS-update effort (not verified) |
+|---|---|---|---|
+| DMS functions called as they are: `_setup_logrotate`, `_setup_mail_summary`, `_setup_logwatch`, `__rspamd__setup_logfile` | 0 copied | 1 | medium: private functions that append on every call, so the image copies of `logwatch.conf`, `clam-update.conf` and the fail2ban logrotate file are restored first (pristine store) |
+| New file `reports-apply` (convergent wrapper) in `/opt/dms-image/wrappers/` | 1 file, 135 lines | 1 | low |
+| Reproduced: the two seds of `__setup__security__fail2ban` for `rotate` and the interval | about 4 lines | 3 | low |
+Handler H0 (ClamAV, `clamav-common.sh`, `clamav-on`, `clamav-off`), line count of the spike row in the Reproduced_Logic row above:
+| Item | Lines | Depth | DMS-update effort (not verified) |
+|---|---|---|---|
+| Reproduced: `lib-clamav` link and move (about 12 lines), Amavis bypass and closing `1;` seds, logrotate copies, `antivirus.conf`, group `_rspamd` cleanups | about 30 lines | 3 | high for the link, medium for the cleanups |
 
 ## 4. Security comparison (requirement 8.16)
 | Aspect | Two containers today | Spike image (measured or declared) |
@@ -159,7 +181,7 @@ Product balance at `39ac9cb` (task 49.11, part 2). Search patterns and line coun
 | Added | hash lock and patch of `helpers/error.sh` | `docker/image/patches/error.sh` 155 lines, applied only if the stock file has the pinned hash (`Dockerfile` lines 122-123) | `wc -l`, `grep -n 'error.sh' docker/Dockerfile` |
 | Added | `awk` change of `dms-services.conf` (`5f89cf9`) | one `autostart=false` rewrite of the `mailserver` program plus a count check (19 programs) | `grep -n -E 'awk\|autostart' docker/Dockerfile` |
 | Added | executor-side modules in `app/` | 4 files: `app/executor_link.py`, `app/adapters/v17/executor_start.py`, `app/services/dms_start_writer.py`, `app/services/start_adoption.py` | `git ls-tree -r --name-only <sha> app \| grep -E 'executor\|dms_start\|start_adoption'` |
-| Reproduced DMS lines | Patch_Inventory (section 3), depth 3 rows with a line count | H1 (Postgrey): 1 + about 15 lines; H2 (Rspamd): about 15 + 5 lines; total about 36 lines in 4 rows, plus the spike row for ClamAV without a count; H3 to H5 (`postfix-apply`, `srs-apply`, `reports-apply`) are not yet in section 3, so this figure is a lower bound | `sed -n 70,140p <this file> \| grep -E '^\| Reproduced'` |
+| Reproduced DMS lines | Patch_Inventory (section 3), depth 3 rows with a line count | H1 (Postgrey): 1 + about 15 lines; H2 (Rspamd): about 15 + 5 lines; H3 (`postfix-apply`): about 20; H4 (`srs-apply`): about 8; H5 (`reports-apply`): about 4; ClamAV: about 30; total about 98 lines in 8 rows | `sed -n 70,140p <this file> \| grep -E '^\| Reproduced'` |
 
 Effort per DMS update, as steps and not as measured time: (1) bump the digest in `app/adapters/dms_release.json` and `docker/Dockerfile`; (2) re-hash the stock `helpers/error.sh` and port the `_shutdown` patch if it changed (the build fails until then); (3) regenerate the pristine manifest and its hash; (4) the `dms-services.conf` count check (19 `autostart=false` programs) fails the build if programs were added or removed; (5) re-check the reproduced DMS lines of section 3; (6) re-measure the capability minimum: START and LIFECYCLE per candidate, then one CLAMAV run with the final list (`AGENTS.md`).
 

@@ -31,9 +31,10 @@ from app.adapters.contract import (
 )
 from app.adapters.v17 import executor_start
 from app.adapters.v17.start_operations import APPLY_CHANGE_SET
-from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
+from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR, START_VARIABLE_BY_KEY
 from app.config.volume import ManagedVolume
-from app.settings.registry import KEY_MESSAGE_SIZE_LIMIT
+from app.services.start_adoption import is_start_setting
+from app.settings.registry import KEY_MESSAGE_SIZE_LIMIT, default_registry
 from tests.executor_world import RUNNING, ExecutorWorld, executor_module
 
 CLAMAV = "services.clamav.enabled"
@@ -435,3 +436,14 @@ def test_the_optional_report_variables_reset_to_empty_files_and_the_others_canno
     for key in ("logs.rotation.interval", "logs.rotation.count", "reports.logwatch.interval"):
         with pytest.raises(FunctionalError, match="cannot be reset"):
             rig.write({key: ResetMarker(reset=True)}, {key: "x"})
+
+
+def test_adapter_executor_and_registry_handle_the_same_start_variables() -> None:
+    adapter = {START_VARIABLE_BY_KEY[key].name for key in executor_start.OBSERVED_KEYS}
+    executor = set(executor_module.HANDLERS)
+    for variables, _program in executor_module.CONVERGENT.values():
+        executor |= set(variables)
+    # The registry has no start-key list of its own since the Unknown states; the start settings are its restart class.
+    registry_names = {START_VARIABLE_BY_KEY[d.key].name for d in default_registry().definitions if is_start_setting(d)}
+    check_equal(adapter, executor)
+    check_equal(adapter, registry_names)

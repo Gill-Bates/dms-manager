@@ -249,7 +249,10 @@ class ExecutorStartSettingsOperations(StartSettingsOperations):
                 log.warning("restoring the start value %s failed", target.key, exc_info=True)
 
     def restore(self, params: RestoreStartSettingsParams) -> StartWriteResult:
-        """Put the files of an Apply's earlier write back; a file never removed here gets the DMS default."""
+        """Put the files of an Apply's earlier write back; a file never removed here gets the DMS default.
+
+        The `_before` journal lives in process memory only, so after a manager restart every key counts as unclear.
+        """
         change_set = APPLY_CHANGE_SET.get()
         if change_set is None:
             raise TechnicalError("unexpected_response", "no change set is in scope; nothing was restored")

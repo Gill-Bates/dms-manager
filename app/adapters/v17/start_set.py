@@ -171,7 +171,7 @@ class StartVariable:
     empty_resets: bool = False
 
     def check_text(self, text: str) -> None:
-        """Layers 3 and 4: shell safety and the character set of this variable."""
+        """Layers 3 and 4: shell safety and the character set; an empty file needs `empty_resets`."""
         if text == "" and self.empty_resets:
             return
         if not _shell_safe(text) or not self.charset.fullmatch(text):
