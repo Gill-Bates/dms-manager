@@ -52,7 +52,6 @@ from app.adapters.v17 import (
 )
 from app.adapters.v17.adapter import DEPLOYMENT_REASON, LOG_ACCESS_REASON
 from app.adapters.v17.service_probe import ProgramProbe, ServiceCheck, combined, has_failure
-from app.executor_link import ExecutorUnavailableError
 from app.adapters.v17.sources import V17Sources
 from app.adapters.v17.start_probe import MESSAGE_SIZE_KEY, RunningObservation
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
@@ -69,7 +68,7 @@ from app.config.volume import LockTimeoutError, ManagedInstaller, ManagedVolume
 from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, ConfigSnapshotRepository
-from app.executor_link import ExecutorLink
+from app.executor_link import ExecutorLink, ExecutorUnavailableError
 from app.provisioning.tls import generate_self_signed
 from app.schemas.capabilities import Capability
 from app.schemas.domain import ObservationState
