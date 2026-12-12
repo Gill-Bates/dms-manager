@@ -5,7 +5,7 @@
 
 // The "Mail server settings" page against the simulated adapter (dms-parameter 18.2; Requirements 2.10, 3.5, 3.10,
 // 5.1 to 5.6, 14.10): staging through the shared use cases, the Changes review with its interruption and its one
-// confirmation, the operator's recreate step, 64-bit size limits as decimal text, and refusals that carry the REST code.
+// confirmation, the absence of any operator restart step, 64-bit size limits as decimal text, and refusals that carry the REST code.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, settled, unsafeHeaders, visit } from "./support.mjs";
@@ -20,7 +20,6 @@ const MAILBOX_LIMIT = "mail.mailbox_size_limit";
 const MESSAGE_DEFAULT = "10240000";
 const INT64_MAX = "9223372036854775807";
 const INT64_OVER = "9223372036854775808";
-const RECREATE_COMMAND = "docker compose up -d --force-recreate mailserver";
 const BADGE = "#pending-changes .notification-badge";
 const STAGED_TEXT = "change staged.";
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -68,15 +67,20 @@ async function reviewPlan(page) {
 	return review;
 }
 
-/** A written start setting is no verified change: the toast says it is saved, and the result box stays with the operator step. */
+/** A start setting is applied by the executor with a restart; the result counts only what the running mail server confirmed. */
 async function expectApplied(page) {
-	await expect(successToast(page).filter({ hasText: /not effective until you recreate/ }).last()).toBeVisible();
-	const result = page.locator("#changes-results section[id^='changes-result-']").first();
-	await expect(result.locator(".ui-notification-title", { hasText: "Saved, not effective until the recreate" })).toBeVisible();
-	await expect(result.locator("code")).toHaveText(RECREATE_COMMAND);
-	await expect(page.locator("#changes-results")).not.toContainText(/applied and (checked|verified)|Every change was applied/);
+	await expect(successToast(page).filter({ hasText: /applied and verified/ }).last()).toBeVisible();
+	await expect(page.locator("#changes-results")).toContainText("Applied");
+	await expect(page.locator("#changes-results")).not.toContainText(/recreate|docker compose|not effective until/i);
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
 	await settled(page);
+}
+
+/** The manager never asks the operator to restart or recreate anything for a setting. */
+async function expectNoOperatorStep(page) {
+	await expect(page.locator("#operator-step, [data-recreate-command]")).toHaveCount(0);
+	await expect(page.getByRole("button", { name: /recreated the mail server/ })).toHaveCount(0);
+	await expect(page.locator("#view-body")).not.toContainText(/docker compose|recreate|Recreate pending/i);
 }
 
 /** The plan of a start setting also asks for the explicit risk confirmation while no verified backup exists. */
@@ -135,7 +139,7 @@ test("a staged size limit goes through the Changes plan with its interruption an
 	await expect(page.locator(BADGE)).toHaveCount(0);
 });
 
-test("a written value waits for the operator's recreate; the page says so and never offers a restart", async ({ page }) => {
+test("an applied value is read back from the running mail server and no operator step is offered", async ({ page }) => {
 	test.setTimeout(SCENARIO_TIMEOUT_MS);
 	await visit(page, PAGE);
 	await stage(page, MESSAGE_LIMIT, "20480000");
@@ -144,37 +148,14 @@ test("a written value waits for the operator's recreate; the page says so and ne
 	await visit(page, PAGE);
 	await expect(stateOf(page, MESSAGE_LIMIT, "saved")).toContainText("20480000");
 	await expect(stateOf(page, MESSAGE_LIMIT, "written")).toContainText("20480000");
-	// What the mail server runs with is a separate statement: it still shows the old value.
-	await expect(stateOf(page, MESSAGE_LIMIT, "running")).not.toContainText("20480000");
+	await expect(stateOf(page, MESSAGE_LIMIT, "running")).toContainText("20480000");
 	await expect(stateOf(page, MESSAGE_LIMIT, "source")).toContainText("Changed from the default");
-	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", "unknown");
-	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toContainText("Recreate pending");
-
-	const step = page.locator("#operator-step");
-	await expect(step.locator("[data-recreate-command]")).toHaveText(RECREATE_COMMAND);
-	await expect(step.locator("[data-working-directory]")).toHaveText("docker/");
-	await expect(step).toContainText("A restart is not enough");
-	// A restart is named only as what does not apply a start setting; the one command shown is the recreate.
-	await expect(step.locator("code")).toHaveText(["docker/", RECREATE_COMMAND]);
-	await expect(step.locator("[data-operator-note]")).toContainText("A restart (docker compose restart) does not apply start settings consistently");
-	const restartMentions = await page.locator("#view-body").evaluate((element) => element.textContent.match(/[^.]*docker compose restart[^.]*\./gi) ?? []);
-	for (const sentence of restartMentions) expect(sentence).toMatch(/does not apply/);
-	await expect(page.locator('[data-state-of="adoption"][data-adoption="effective"]')).toHaveCount(0);
-	await expect(page.locator('dd[data-state-of="adoption"]', { hasText: "Effective" })).toHaveCount(0);
-
-	const reported = page.waitForResponse(isPost("report-recreated"));
-	await page.getByRole("button", { name: "I recreated the mail server" }).click();
-	expect((await reported).status()).toBe(200);
-	await expect(successToast(page).filter({ hasText: "not proven" }).last()).toBeVisible();
-	await expect(page.locator("#reported-recreate")).toContainText("not proven");
-	// A report is a statement of the operator: it changes no state and shows nothing as effective.
-	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", "unknown");
-	await expect(stateOf(page, MESSAGE_LIMIT, "running")).not.toContainText("20480000");
-	await expect(page.locator('[data-state-of="adoption"][data-adoption="effective"]')).toHaveCount(0);
-	await expect(page.locator('dd[data-state-of="adoption"]', { hasText: "Effective" })).toHaveCount(0);
+	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", "effective");
+	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toContainText("Effective");
+	await expectNoOperatorStep(page);
 });
 
-test("while a start write runs the page offers no recreate command and no report", async ({ page, context }) => {
+test("while a start write runs the page shows the running write and offers no operator step", async ({ page, context }) => {
 	test.setTimeout(SCENARIO_TIMEOUT_MS);
 	await visit(page, PAGE);
 	await stage(page, MESSAGE_LIMIT, "20480000");
@@ -193,16 +174,13 @@ test("while a start write runs the page offers no recreate command and no report
 		await visit(watcher, PAGE);
 		return watcher.locator("#write-running[data-writing='true']").count();
 	}).toBe(1);
-	await expect(watcher.locator("#operator-step")).toHaveCount(0);
-	await expect(watcher.locator("[data-recreate-command]")).toHaveCount(0);
-	await expect(watcher.getByRole("button", { name: "I recreated the mail server" })).toHaveCount(0);
-	await expect(watcher.locator("#view-body")).not.toContainText("docker compose");
+	await expectNoOperatorStep(watcher);
 
 	expect((await page.request.post(`${CONTROL_URL}/external/start-write?mode=release`)).ok()).toBe(true);
 	await expectApplied(page);
 	await visit(watcher, PAGE);
 	await expect(watcher.locator("#write-running")).toHaveCount(0);
-	await expect(watcher.locator("[data-recreate-command]")).toHaveText(RECREATE_COMMAND);
+	await expectNoOperatorStep(watcher);
 	await settled(watcher);
 	await watcher.close();
 });
@@ -322,6 +300,7 @@ test("a staged reset to the DMS default goes through review and leaves the setti
 	await expect(stateOf(page, MESSAGE_LIMIT, "written")).not.toContainText("20480000");
 	await expect(stateOf(page, MESSAGE_LIMIT, "source")).not.toContainText("Changed from the default");
 	await expect(stateOf(page, MESSAGE_LIMIT, "adoption")).toHaveAttribute("data-adoption", /^(unknown|effective)$/);
+	await expectNoOperatorStep(page);
 	await expect(page.locator(`#reset-${domOf(MESSAGE_LIMIT)}`)).toHaveCount(0);
 });
 
