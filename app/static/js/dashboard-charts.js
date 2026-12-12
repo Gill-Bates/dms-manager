@@ -324,12 +324,10 @@
 			})
 			.catch(() => {
 				if (sequence.get(container) === current) {
-					chart.data.labels = [];
-					chart.data.datasets.forEach((dataset) => { dataset.data = []; });
-					chart.$stamps = [];
-					chart.$partial = [];
-					chart.update();
-					container.setAttribute("data-chart-empty", "");
+					// A failed reload keeps the previous drawing; only a chart that never loaded collapses.
+					if (!container.hasAttribute("data-chart-ready")) {
+						container.setAttribute("data-chart-empty", "");
+					}
 					if (summary) {
 						summary.textContent = "The time series could not be loaded. It loads again with the next live update, range change or return to this tab.";
 					}

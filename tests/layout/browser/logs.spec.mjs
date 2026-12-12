@@ -438,6 +438,19 @@ test("a collapsed row is one line of 30 to 44 px with the client address shown o
 	await expect(page.locator("[data-logs-list] .log-row-info > details > .log-summary")).not.toHaveCount(0);
 	await expect(page.locator("[data-logs-view] .card-header, [data-logs-view] .ui-card-header")).toHaveCount(0);
 });
+test("an opened row shows the country and the ASN of its client once", async ({ page, request }) => {
+	await page.route("**/ui/ip-enrichment", (route) => route.fulfill({ json: { data: { "192.0.2.5": { global: true, country: "DE", asn: 3320, provider: "Example Net" } } } }));
+	await openLive(page, request, "imap", 6);
+	const details = row(page, 5).locator("details");
+	await summaryOf(page, 5).click();
+	await expect(details).toHaveJSProperty("open", true);
+	const fact = details.locator(".log-facts dd:has([data-ip-enrichment])");
+	await expect(fact.locator(".ip-enrichment-meta")).toHaveCount(1);
+	await expect(fact.locator(".ip-enrichment-meta")).toContainText("AS3320 · Example Net");
+	const text = await fact.innerText();
+	expect(text.match(/192\.0\.2\.5/g)).toHaveLength(1);
+	expect(text.match(/AS3320/g)).toHaveLength(1);
+});
 test("the widest status word fits its column and a long client and title stay on one line", async ({ page, request }) => {
 	await openLive(page, request, "imap", 6);
 	const summary = summaryOf(page, 5);

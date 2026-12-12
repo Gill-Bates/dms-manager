@@ -375,6 +375,20 @@ for (const { width, theme, zoom } of FOOTER_CASES) {
 	});
 }
 // DMS-BTN-005 and DMS-BTN-006: the primary page action is the right end of the header row and leads with the plus icon.
+// Task 33.2: Domains and System at 200 % text keep the page free of sideways scrolling and of layout findings.
+for (const [href, name] of [["/ui/domains", "Domains"], ["/ui/system", "System"]]) {
+	for (const width of [375, 1280]) {
+		test(`${name} stays inside the viewport and free of layout findings at ${width} px and 200% text`, async ({ page }) => {
+			await page.setViewportSize({ width, height: HEIGHT });
+			await page.goto(href);
+			await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+			await expect.poll(() => page.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).fontSize))).toBeGreaterThan(30);
+			expect(await overflowsHorizontally(page)).toBe(false);
+			const { lines } = await layoutIssues(page, { label: `${name} (${width} px, 200%)` });
+			expect(lines).toEqual([]);
+		});
+	}
+}
 const ACTION_PAGES = [["/ui/domains", "Create domain"], ["/ui/aliases", "Create alias"], ["/ui/mailboxes", "Create mailbox"]];
 for (const width of [320, 375, 1280]) {
 	for (const [href, label] of ACTION_PAGES) {
