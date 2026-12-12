@@ -139,7 +139,72 @@ function handlers_h2() {
     else
         record HANDLERS.h2-off failed "answer: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-600); state: ${state}; greylist: ${dump_grey}; authenticated blocks: ${dump_settings}; ${counts}; mail: ${mail}; queue ${queue_before}/${queue_after}"
     fi
+    handlers_rspamd_controller
     close_scenario
+}
+# The Rspamd controller credential (Amendment 4), checked on the running service. Requests come from the container address, not
+# 127.0.0.1, because the controller trusts loopback without a password; the rspamadm hash check needs a tty for the passphrase.
+RSPAMD_SECRET=/srv/manager-secrets/rspamd-controller-password
+RSPAMD_COMMANDS=/tmp/docker-mailserver/managed/rspamd-custom-commands.conf
+function rspamd_files_hash() { root_exec "${S_CONTAINER}" sha256sum "${RSPAMD_SECRET}" "${RSPAMD_COMMANDS}" 2>&1; }
+function rspamd_http_code() {
+    local address="$1" password="$2" path="$3"; shift 3
+    root_exec "${S_CONTAINER}" curl -s -m 8 -o /dev/null -w '%{http_code}' ${password:+-H "Password: ${password}"} "$@" "http://${address}:11334${path}"
+}
+function rspamd_is_rejection() { [[ "$1" =~ ^4[0-9]{2}$ ]]; }
+# rspamadm_pw_exit <hash> <passphrase>: exit code of `rspamadm pw -c`; the passphrase reaches the pty only through descriptor 3.
+function rspamd_pw_exit() {
+    python3 - "${S_CONTAINER}" "$1" 3<<<"$2" <<'PY'
+import os, pty, subprocess, sys
+container, stored = sys.argv[1:3]
+passphrase = os.fdopen(3).read().rstrip("\n")
+master, slave = pty.openpty()
+process = subprocess.Popen(["docker", "exec", "-it", container, "rspamadm", "pw", "-c", "-p", stored],
+                           stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+seen = b""
+try:
+    while b"assword" not in seen.lower() and not seen.endswith(b": "):
+        seen += os.read(master, 4096)
+    os.write(master, passphrase.encode() + b"\n")
+    while True:
+        seen += os.read(master, 4096)
+except OSError:
+    pass
+print(process.wait(timeout=60))
+PY
+}
+function handlers_rspamd_controller() {
+    local password hash address before after positive negative failures=() name expected got
+    password=$(root_exec "${S_CONTAINER}" cat "${RSPAMD_SECRET}" 2>/dev/null)
+    hash=$(root_exec "${S_CONTAINER}" cat "${RSPAMD_COMMANDS}" 2>/dev/null | sed -n "s/^set-option-for-controller password ['\"]*\(\$1\$[^'\" ]*\).*/\1/p" | head -n 1)
+    address=$(timeout 60 docker exec "${S_CONTAINER}" hostname -i 2>/dev/null | awk '{print $1}')
+    if [[ -z "${password}" || "${hash}" != '$1$'* || -z "${address}" ]]; then
+        record HANDLERS.rspamd-controller failed "credential, hash or container address missing (secret ${#password} chars, hash '${hash:0:4}', address '${address}')"
+        return
+    fi
+    before=$(rspamd_files_hash)
+    positive=$(rspamd_pw_exit "${hash}" "${password}")
+    negative=$(rspamd_pw_exit "${hash}" "${password}x")
+    [[ "${positive}" == 0 && "${negative}" == 1 ]] || failures+=("rspamadm pw -c exits ${positive}/${negative}, expected 0/1")
+    while read -r name expected password_used path extra; do
+        got=$(rspamd_http_code "${address}" "${password_used/#none/}" "${path}" ${extra})
+        [[ "${got}" == "${expected}" || ( "${expected}" == 4xx && "${got}" =~ ^4[0-9]{2}$ ) ]] || failures+=("${name}: ${got}, expected ${expected}")
+    done <<<"stat-authenticated 200 ${password} /stat
+stat-wrong-password 401 wrong /stat
+stat-anonymous 401 none /stat
+saveactions-refused 4xx ${password} /saveactions
+learnspam-refused 4xx ${password} /learnspam"
+    got=$(rspamd_http_code "${address}" "${password}" /checkv2 -H 'File: /etc/passwd' --data x)
+    [[ "${got}" == 400 ]] || failures+=("file-input: ${got}, expected 400")
+    timeout 300 docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/rspamd-apply >"${WORK_DIR}/rspamd-controller-apply.log" 2>&1
+    after=$(rspamd_files_hash)
+    [[ -n "${before}" && "${before}" == "${after}" ]] || failures+=("credential or commands file changed by a repeated rspamd-apply")
+    if [[ ${#failures[@]} -eq 0 ]]; then
+        record HANDLERS.rspamd-controller passed "hash check 0/1 by the real rspamadm; /stat 200 with the credential, 401 wrong and anonymous; privileged actions refused; file input 400; credential files unchanged after rspamd-apply"
+    else
+        record HANDLERS.rspamd-controller failed "$(IFS=';'; echo "${failures[*]}")"
+    fi
 }
 # NAME=value pairs staged by the manager user and applied in one executor call
 function h3_apply() {
