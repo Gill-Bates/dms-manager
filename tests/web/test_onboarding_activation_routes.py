@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from fastapi.testclient import TestClient
 
+from app.adapters.v17 import MANAGED_FILES
 from app.auth.roles import Role
 from app.container import STARTING_POINT_ATTEMPTS, STARTING_POINT_PAUSE, create_starting_point
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
@@ -58,7 +59,7 @@ pytestmark = pytest.mark.usefixtures("executor_world")
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> ApiWorld:
+def world(executor_world: ExecutorWorld) -> ApiWorld:
     built = build_world(users={"operator": Role.OPERATOR})
     onboarding = attach(built)
     services = built.services
@@ -67,7 +68,7 @@ def world(tmp_path: Path) -> ApiWorld:
         services.auth,
         services.audit_log,
         onboarding,
-        ActivationOptions(artifact_dir=tmp_path, tls_dir=tmp_path / "tls"),
+        ActivationOptions(artifact_dir=executor_world.paths.managed_dir, tls_dir=executor_world.paths.tls_dir),
     )
     return built
 
@@ -172,10 +173,12 @@ def test_a_login_check_announces_a_hint_only_for_a_visible_change(
     assert ACTIVATION_EVENT not in emitted
 
 
-def test_a_failed_write_keeps_the_progress_page_with_a_retry(world: ApiWorld, tmp_path: Path) -> None:
+def test_a_failed_write_keeps_the_progress_page_with_a_retry(world: ApiWorld, executor_world: ExecutorWorld) -> None:
     browser = Browser(world)
     to_step(browser, "summary")
-    (tmp_path / "postfix-accounts.cf").symlink_to(tmp_path / "elsewhere")
+    accounts = executor_world.paths.managed_dir / "postfix-accounts.cf"
+    accounts.unlink()
+    accounts.symlink_to(executor_world.root / "elsewhere")
     assert browser.post(ACTIVATE).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     page = browser.get(SETUP).text
     assert "data-activation-started" in page
@@ -212,35 +215,40 @@ def at_summary(world: ApiWorld) -> Browser:
     return browser
 
 
-def _nothing_happened(world: ApiWorld, tmp_path: Path, answer: Response) -> None:
-    assert not list(tmp_path.iterdir())
+def _nothing_happened(world: ApiWorld, executor_world: ExecutorWorld, answer: Response) -> None:
+    managed = executor_world.paths.managed_dir
+    files = [path for path in managed.iterdir() if path.is_file()]
+    assert sorted(path.name for path in files) == sorted(MANAGED_FILES)
+    assert not any(path.read_bytes() for path in files)
     assert "backup_key" not in answer.text
     assert not world.services.database.query_all("SELECT 1 FROM desired_state_snapshots")
 
 
 @pytest.mark.parametrize("route", SENSITIVE_ROUTES)
-def test_a_sensitive_route_refuses_a_request_without_a_session(world: ApiWorld, tmp_path: Path, route: str) -> None:
+def test_a_sensitive_route_refuses_a_request_without_a_session(
+    world: ApiWorld, executor_world: ExecutorWorld, route: str
+) -> None:
     at_summary(world)
     anonymous = TestClient(world.app, base_url=ORIGIN, raise_server_exceptions=False)
     answer = anonymous.post(
         route, content="confirm_review=1", headers={**_FORM, "HX-Request": "true"}, follow_redirects=False
     )
     assert answer.status_code in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN, HTTPStatus.SEE_OTHER}
-    _nothing_happened(world, tmp_path, answer)
+    _nothing_happened(world, executor_world, answer)
 
 
 @pytest.mark.parametrize("route", SENSITIVE_ROUTES)
 def test_a_sensitive_route_refuses_a_session_request_without_the_csrf_token(
-    world: ApiWorld, tmp_path: Path, route: str
+    world: ApiWorld, executor_world: ExecutorWorld, route: str
 ) -> None:
     browser = at_summary(world)
     answer = browser.client.post(route, content="confirm_review=1", headers={**_FORM, "HX-Request": "true"})
     assert answer.status_code == HTTPStatus.FORBIDDEN
-    _nothing_happened(world, tmp_path, answer)
+    _nothing_happened(world, executor_world, answer)
 
 
 @pytest.mark.parametrize("route", SENSITIVE_ROUTES)
-def test_a_sensitive_route_refuses_a_foreign_origin(world: ApiWorld, tmp_path: Path, route: str) -> None:
+def test_a_sensitive_route_refuses_a_foreign_origin(world: ApiWorld, executor_world: ExecutorWorld, route: str) -> None:
     browser = at_summary(world)
     headers = {
         **_FORM,
@@ -250,13 +258,13 @@ def test_a_sensitive_route_refuses_a_foreign_origin(world: ApiWorld, tmp_path: P
     }
     answer = browser.client.post(route, content="confirm_review=1", headers=headers)
     assert answer.status_code == HTTPStatus.FORBIDDEN
-    _nothing_happened(world, tmp_path, answer)
+    _nothing_happened(world, executor_world, answer)
 
 
 @pytest.mark.parametrize("role", [Role.OPERATOR.value, Role.READ_ONLY.value])
 @pytest.mark.parametrize("route", SENSITIVE_ROUTES)
 def test_a_role_without_the_rights_is_refused_on_every_sensitive_route(
-    world: ApiWorld, tmp_path: Path, route: str, role: str
+    world: ApiWorld, executor_world: ExecutorWorld, route: str, role: str
 ) -> None:
     at_summary(world)
     world.services.database.execute("UPDATE app_users SET role = ? WHERE name = 'operator'", (role,))
@@ -264,11 +272,11 @@ def test_a_role_without_the_rights_is_refused_on_every_sensitive_route(
     assert answer.status_code == (HTTPStatus.FORBIDDEN if route in JSON_ROUTES else HTTPStatus.UNPROCESSABLE_ENTITY)
     if route not in JSON_ROUTES:
         assert _toast(answer)["title"] == "Not authorized"
-    _nothing_happened(world, tmp_path, answer)
+    _nothing_happened(world, executor_world, answer)
 
 
 @pytest.mark.parametrize("route", SENSITIVE_ROUTES)
-def test_an_api_key_cannot_use_a_sensitive_route(world: ApiWorld, tmp_path: Path, route: str) -> None:
+def test_an_api_key_cannot_use_a_sensitive_route(world: ApiWorld, executor_world: ExecutorWorld, route: str) -> None:
     at_summary(world)
     admin = world.services.auth.authenticate_session(
         world.services.auth.login("root", LOGIN, source_ip="127.0.0.1").token
@@ -278,7 +286,7 @@ def test_an_api_key_cannot_use_a_sensitive_route(world: ApiWorld, tmp_path: Path
     headers = {**_FORM, "HX-Request": "true", "Authorization": f"Bearer {created.plaintext}"}
     answer = client.post(route, content="confirm_review=1", headers=headers, follow_redirects=False)
     assert answer.status_code in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN, HTTPStatus.SEE_OTHER}
-    _nothing_happened(world, tmp_path, answer)
+    _nothing_happened(world, executor_world, answer)
 
 
 def test_the_primary_action_writes_the_files_and_reports_the_ordered_checklist(
@@ -317,19 +325,24 @@ def test_activating_before_the_summary_names_cause_value_and_correction(world: A
     assert "summary" in error["correction"]
 
 
-def test_a_failed_write_is_reported_and_retried_through_the_routes(world: ApiWorld, tmp_path: Path) -> None:
+def test_a_failed_write_is_reported_and_retried_through_the_routes(
+    world: ApiWorld, executor_world: ExecutorWorld
+) -> None:
     browser = Browser(world)
     to_step(browser, "summary")
-    (tmp_path / "postfix-accounts.cf").symlink_to(tmp_path / "elsewhere")
+    accounts = executor_world.paths.managed_dir / "postfix-accounts.cf"
+    accounts.unlink()
+    accounts.symlink_to(executor_world.root / "elsewhere")
     refused = browser.post(ACTIVATE)
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert refused.json()["error"]["value"] == str(tmp_path)
+    assert refused.json()["error"]["value"] == str(executor_world.paths.managed_dir)
     failed = monitored(browser).json()
     assert failed["items"][0]["state"] == "failed"
     assert failed["phase"] == "action_required"
     assert failed["error"]["item"] == "configuration_written"
     assert failed["error"]["retry_sensible"] is True
-    (tmp_path / "postfix-accounts.cf").unlink()
+    accounts.unlink()
+    accounts.touch(mode=0o640)
     assert browser.post(RETRY).json()["items"][0]["state"] == "passed"
 
 
@@ -401,8 +414,9 @@ class WebProbe:
 
 
 @pytest.fixture
-def restarted_world(tmp_path: Path) -> tuple[ApiWorld, WebProbe, Browser]:
+def restarted_world(executor_world: ExecutorWorld) -> tuple[ApiWorld, WebProbe, Browser]:
     """The wizard was activated, then the manager restarted: new service objects, same data, no plaintext password."""
+    managed, tls_dir = executor_world.paths.managed_dir, executor_world.paths.tls_dir
     built = build_world(users={"operator": Role.OPERATOR})
     first = attach(built)
     services = built.services
@@ -410,8 +424,8 @@ def restarted_world(tmp_path: Path) -> tuple[ApiWorld, WebProbe, Browser]:
     probe.mode = "down"  # the mail server is still starting when the manager restarts
     moment = [datetime.now(UTC)]
     options = ActivationOptions(
-        artifact_dir=tmp_path,
-        tls_dir=tmp_path / "tls",
+        artifact_dir=managed,
+        tls_dir=tls_dir,
         deployment_probe=probe,
         declared_version="17.0.0",
         declared_digest=DIGEST,
@@ -526,15 +540,16 @@ CONTRACT_KEYS = {
 
 
 def _timed_world(
-    tmp_path: Path, mode: str, *, baseline: bool = False
+    executor_world: ExecutorWorld, mode: str, *, baseline: bool = False
 ) -> tuple[ApiWorld, WebProbe, Browser, list[datetime], ActivationOptions]:
+    managed, tls_dir = executor_world.paths.managed_dir, executor_world.paths.tls_dir
     built = build_world(users={"operator": Role.OPERATOR})
     probe = WebProbe()
     probe.mode = mode
     moment = [datetime.now(UTC)]
     options = ActivationOptions(
-        artifact_dir=tmp_path,
-        tls_dir=tmp_path / "tls",
+        artifact_dir=managed,
+        tls_dir=tls_dir,
         deployment_probe=probe,
         declared_version="17.0.0",
         declared_digest=DIGEST,
@@ -565,8 +580,8 @@ def _restart(built: ApiWorld, options: ActivationOptions) -> None:
     )
 
 
-def test_a_starting_server_is_one_calm_contract_without_an_error(tmp_path: Path) -> None:
-    _, _, browser, moment, _ = _timed_world(tmp_path, "down")
+def test_a_starting_server_is_one_calm_contract_without_an_error(executor_world: ExecutorWorld) -> None:
+    _, _, browser, moment, _ = _timed_world(executor_world, "down")
     moment[0] += timedelta(seconds=5)
     body = monitored(browser).json()
     assert set(body) == CONTRACT_KEYS
@@ -580,8 +595,8 @@ def test_a_starting_server_is_one_calm_contract_without_an_error(tmp_path: Path)
     assert 0 < body["window_remaining_seconds"] <= GRACE
 
 
-def test_the_version_changes_only_with_what_the_admin_sees(tmp_path: Path) -> None:
-    _, probe, browser, moment, _ = _timed_world(tmp_path, "down")
+def test_the_version_changes_only_with_what_the_admin_sees(executor_world: ExecutorWorld) -> None:
+    _, probe, browser, moment, _ = _timed_world(executor_world, "down")
     versions = []
     for _ in range(3):
         moment[0] += timedelta(seconds=10)
@@ -594,8 +609,10 @@ def test_the_version_changes_only_with_what_the_admin_sees(tmp_path: Path) -> No
     assert monitored(browser).json()["version"] != versions[0][0]
 
 
-def test_a_timeout_is_one_main_error_and_the_diagnostics_stay_in_the_technical_block(tmp_path: Path) -> None:
-    _, _, browser, moment, _ = _timed_world(tmp_path, "down")
+def test_a_timeout_is_one_main_error_and_the_diagnostics_stay_in_the_technical_block(
+    executor_world: ExecutorWorld,
+) -> None:
+    _, _, browser, moment, _ = _timed_world(executor_world, "down")
     moment[0] += timedelta(seconds=GRACE + 1)
     body = monitored(browser).json()
     assert body["phase"] == "action_required"
@@ -614,8 +631,8 @@ def test_a_timeout_is_one_main_error_and_the_diagnostics_stay_in_the_technical_b
     assert sum(item["state"] == "failed" for item in body["items"]) == 1
 
 
-def test_a_reload_during_setup_rebuilds_the_same_progress_from_the_server_state(tmp_path: Path) -> None:
-    built, probe, browser, moment, options = _timed_world(tmp_path, "down")
+def test_a_reload_during_setup_rebuilds_the_same_progress_from_the_server_state(executor_world: ExecutorWorld) -> None:
+    built, probe, browser, moment, options = _timed_world(executor_world, "down")
     moment[0] += timedelta(seconds=5)
     before = monitored(browser).json()
     _restart(built, options)
@@ -637,8 +654,10 @@ def test_a_reload_during_setup_rebuilds_the_same_progress_from_the_server_state(
     assert again["version"] == ready["version"]
 
 
-def test_a_progress_read_with_a_due_measurement_probes_nothing_and_writes_nothing(tmp_path: Path) -> None:
-    world, probe, browser, moment, _ = _timed_world(tmp_path, "down")
+def test_a_progress_read_with_a_due_measurement_probes_nothing_and_writes_nothing(
+    executor_world: ExecutorWorld,
+) -> None:
+    world, probe, browser, moment, _ = _timed_world(executor_world, "down")
     world.services.activation.advance()
     probe.mode = "up"
     moment[0] += timedelta(seconds=60)
@@ -727,9 +746,9 @@ def audit_of_baseline(world: ApiWorld) -> list[dict[str, object]]:
 
 
 def test_the_automatic_baseline_is_audited_as_the_monitor_and_names_the_authorizing_administrator(
-    tmp_path: Path,
+    executor_world: ExecutorWorld,
 ) -> None:
-    world, _, browser, moment, _ = _timed_world(tmp_path, "up", baseline=True)
+    world, _, browser, moment, _ = _timed_world(executor_world, "up", baseline=True)
     moment[0] += timedelta(seconds=10)
     assert monitored(browser).json()["finished"] is True
     assert snapshot_rows(world) == [{"origin": "bootstrap", "actor": "root"}]
@@ -749,9 +768,9 @@ def test_a_baseline_written_by_an_administrator_action_keeps_the_administrator_a
 
 
 def test_a_missing_baseline_permission_is_refused_traceably_and_shown_as_a_blocker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    executor_world: ExecutorWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world, _, browser, moment, _ = _timed_world(tmp_path, "up", baseline=True)
+    world, _, browser, moment, _ = _timed_world(executor_world, "up", baseline=True)
     auth = world.services.auth
     require = auth.require
 

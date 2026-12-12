@@ -96,7 +96,7 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path: Path, executor_world: ExecutorWorld) -> Rig:
+def rig(executor_world: ExecutorWorld) -> Rig:
     world = build_world()
     onboarding = OnboardingService(world.database, world.auth, world.audit, lambda: "fresh", world.clock).with_options(
         OnboardingOptions()
@@ -116,7 +116,7 @@ def rig(tmp_path: Path, executor_world: ExecutorWorld) -> Rig:
         world.audit,
         onboarding,
         ActivationOptions(
-            tmp_path,
+            executor_world.paths.managed_dir,
             staging=build_staging(world.database),
             probe=lambda: facts["now"],
             clock=world.clock,
@@ -125,7 +125,7 @@ def rig(tmp_path: Path, executor_world: ExecutorWorld) -> Rig:
             on_verified=starting_point,
         ),
     )
-    return Rig(world, onboarding, activation, tmp_path, executor_world, facts, calls, refusal)
+    return Rig(world, onboarding, activation, executor_world.paths.managed_dir, executor_world, facts, calls, refusal)
 
 
 def observe(service: ActivationService, principal: Principal) -> ActivationProgress:
@@ -221,6 +221,7 @@ def test_an_unsafe_target_fails_without_touching_it_and_says_so(rig: Rig, tmp_pa
     confirm(rig)
     outside = tmp_path / "elsewhere"
     outside.write_text("keep")
+    (rig.directory / "postfix-accounts.cf").unlink()
     (rig.directory / "postfix-accounts.cf").symlink_to(outside)
     with pytest.raises(ActivationError) as caught:
         rig.activation.generate(rig.admin)
@@ -736,6 +737,7 @@ def test_a_retry_after_a_failure_measures_again_with_a_fresh_window(rig: Rig) ->
 def test_an_unwritable_target_fails_the_first_stage_and_a_retry_writes_after_the_fix(rig: Rig) -> None:
     at_summary(rig)
     blocker = rig.directory / "postfix-accounts.cf"
+    blocker.unlink()
     blocker.symlink_to(rig.directory / "elsewhere")
     with pytest.raises(ActivationError) as caught:
         rig.activation.activate(rig.admin)
@@ -746,6 +748,7 @@ def test_an_unwritable_target_fails_the_first_stage_and_a_retry_writes_after_the
     assert failed.failed_stage is not None
     assert failed.failed_stage.value == "configuration_written"
     blocker.unlink()
+    blocker.touch(mode=0o640)
     assert stage_states(rig.activation.retry(rig.admin))["configuration_written"] == "succeeded"
 
 

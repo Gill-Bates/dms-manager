@@ -31,7 +31,7 @@ from app.adapters.v17.start_set import (
 from app.adapters.version_declaration import REVIEWED_RELEASES, SHIPPED_RELEASE, load_shipped_release
 from app.config import volume as volume_module
 from app.config.volume import LockTimeoutError, ManagedVolume
-from app.executor_link import ExecutorLink
+from app.executor_link import ExecutorError, ExecutorLink
 from app.provisioning.master import MASTERS_FILE
 from app.provisioning.tls import CERT_FILE, KEY_FILE, validate_pair
 from app.security.dms_password_hash import Sha512CryptHasher
@@ -190,15 +190,47 @@ def test_other_accounts_stay_when_the_postmaster_is_added(dirs: WriterDirectorie
     assert [entry.address for entry in entries] == ["alice@acme-corp.de", ADDRESS]
 
 
-def test_the_postmaster_account_file_is_private_when_created_and_when_extended(dirs: WriterDirectories) -> None:
+def test_the_postmaster_goes_through_the_executor_install(
+    dirs: WriterDirectories, executor_world: ExecutorWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, bool]] = []
+    real_call = ExecutorLink.call
+
+    def recording_call(link: ExecutorLink, operation: str, *args: object, **kwargs: object) -> object:
+        if operation == "install-managed":
+            staged = link.managed_staging_dir / "postfix-accounts.cf"
+            calls.append((operation, ADDRESS in staged.read_text()))
+        return real_call(link, operation, *args, **kwargs)
+
+    monkeypatch.setattr(ExecutorLink, "call", recording_call)
+    DmsStartWriter(dirs).write(make_plan())
+    assert calls == [("install-managed", True)]
+    assert ADDRESS in (dirs.managed / "postfix-accounts.cf").read_text()
+    assert not list(executor_world.link.managed_staging_dir.iterdir())
+
+
+def test_a_refused_install_fails_the_write_and_leaves_the_live_file_untouched(
+    dirs: WriterDirectories, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = dirs.managed / "postfix-accounts.cf"
-    DmsStartWriter(dirs).write(make_plan())
-    assert path.stat().st_mode & 0o777 == PRIVATE_MODE
-    path.unlink()
     path.write_text(f"alice@acme-corp.de|{PREFIX}$6$salt$hash\n")
-    path.chmod(0o644)
-    DmsStartWriter(dirs).write(make_plan())
-    assert path.stat().st_mode & 0o777 == PRIVATE_MODE
+    before = path.read_bytes()
+
+    def refuse(_link: ExecutorLink, _name: str) -> dict[str, object]:
+        message = "refused for the test"
+        raise ExecutorError(message)
+
+    monkeypatch.setattr("app.services.dms_start_writer.install_managed", refuse)
+    with pytest.raises(StartWriteError, match="not installed: refused for the test"):
+        DmsStartWriter(dirs).write(make_plan())
+    assert path.read_bytes() == before
+
+
+def test_a_missing_managed_file_fails_without_being_created(dirs: WriterDirectories) -> None:
+    (dirs.managed / "postfix-virtual.cf").unlink()
+    with pytest.raises(StartWriteError, match=r"postfix-virtual\.cf is missing.*restart the container"):
+        DmsStartWriter(dirs).write(make_plan())
+    assert not (dirs.managed / "postfix-virtual.cf").exists()
 
 
 def _accounts_of_size(size: int) -> bytes:
@@ -248,6 +280,7 @@ def test_a_foreign_config_entry_is_refused_before_the_setup_is_marked(
 def test_a_symlinked_target_is_refused_and_left_alone(dirs: WriterDirectories, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.write_text("keep")
+    (dirs.managed / "postfix-accounts.cf").unlink()
     (dirs.managed / "postfix-accounts.cf").symlink_to(outside)
     with pytest.raises(StartWriteError, match="symbolic link"):
         DmsStartWriter(dirs).write(make_plan())

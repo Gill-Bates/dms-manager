@@ -5,8 +5,9 @@
 #
 
 """Manager-side writer of everything DMS needs for its first start (decision D1, file-based settings).
-After the wizard is confirmed the manager writes the postmaster account with the wizard's password hash, the
-empty managed files and the self-signed certificate; the quota master file belongs to the root bootstrap. The start
+After the wizard is confirmed the manager stages the postmaster account with the wizard's password hash for the
+executor's install-managed and writes the self-signed certificate; the managed files and the quota master file belong
+to the root bootstrap. The start
 values go last: the manager stages one file per variable and the Privileged_Executor validates and activates them
 (`managed/start/` is root-owned), so every file they refer to exists by then. A finished write sets the Setup_Marker
 and starts DMS.
@@ -15,6 +16,7 @@ and starts DMS.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import os
 import secrets
@@ -31,7 +33,14 @@ from app.adapters.formats import ACCOUNTS_FORMAT, AccountEntry, ConfigFormatErro
 from app.adapters.v17 import MANAGED_FILES
 from app.adapters.v17.start_set import START_VALUE_DIR, render_value_files
 from app.config.volume import LockTimeoutError, ManagedVolume
-from app.executor_link import ExecutorError, ExecutorLink, ensure_started, mark_setup_complete, read_tls_state
+from app.executor_link import (
+    ExecutorError,
+    ExecutorLink,
+    ensure_started,
+    install_managed,
+    mark_setup_complete,
+    read_tls_state,
+)
 from app.provisioning.master import MASTERS_FILE
 from app.provisioning.tls import CERT_FILE, KEY_FILE, generate_self_signed
 
@@ -120,11 +129,12 @@ class DmsStartWriter:
         except ValueError as error:
             message = f"the start settings are invalid: {error}"
             raise StartWriteError(message) from error
-        managed = self._dirs.managed
-        self._ensure_accounts(plan)
         for name in MANAGED_FILES:
-            if name != ACCOUNTS_FILE and _lstat(managed / name) is None:
-                _write_file(managed, name, b"", _PUBLIC_FILE)
+            if _lstat(self._dirs.managed / name) is None:
+                path = self._dirs.managed / name
+                message = f"{path} is missing; the image bootstrap creates it, restart the container"
+                raise StartWriteError(message)
+        self._ensure_accounts(plan)
         if plan.self_signed:
             self._ensure_certificate(plan.hostname)
         elif plan.certificate_required:
@@ -177,7 +187,16 @@ class DmsStartWriter:
             return
         line = ACCOUNTS_FORMAT.print_entry(AccountEntry(plan.postmaster_address, plan.postmaster_hash)) + "\n"
         separator = "" if not existing or existing.endswith("\n") else "\n"
-        _write_file(self._dirs.managed, ACCOUNTS_FILE, f"{existing}{separator}{line}".encode(), _PRIVATE_FILE)
+        content = f"{existing}{separator}{line}".encode()
+        _write_file(self._link.managed_staging_dir, ACCOUNTS_FILE, content, _PRIVATE_FILE)
+        try:
+            observed = install_managed(self._link, ACCOUNTS_FILE)
+        except ExecutorError as error:
+            message = f"the postmaster account was not installed: {error}"
+            raise StartWriteError(message) from error
+        if observed.get("sha256") != hashlib.sha256(content).hexdigest():
+            message = f"the executor installed {ACCOUNTS_FILE} with other content than staged; retry the setup"
+            raise StartWriteError(message)
 
     def _observe_certificate(self, hostname: str) -> dict[str, object]:
         directory = _require_tls_dir(self._dirs.tls)

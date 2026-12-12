@@ -22,6 +22,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from app.adapters.v17 import MANAGED_FILES
 from app.executor_link import ExecutorLink
 from app.provisioning.master import build_master, store_secret
 
@@ -89,6 +90,9 @@ class ExecutorWorld:
         self.paths.tls_staging.chmod(0o700)
         self.paths.managed_staging.chmod(0o700)
         (root / "config").mkdir()
+        self.paths.managed_dir.mkdir(exist_ok=True)
+        for name in MANAGED_FILES:  # the image bootstrap creates these before the wizard runs
+            (self.paths.managed_dir / name).touch(mode=0o640)
         store_secret(root / "secrets", build_master(), uid=os.getuid(), gid=os.getgid())
         self.executor = executor_module.Executor(
             self.paths,
