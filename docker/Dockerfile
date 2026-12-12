@@ -14,7 +14,7 @@ ENV UV_LINK_MODE=copy \
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install --yes --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir uv==0.13.10
+    && pip install --no-cache-dir uv
 # The interpreter lives under /opt/dms-manager, apart from the system Python of the DMS image.
 RUN mkdir -p /opt/dms-manager/python/bin /opt/dms-manager/python/lib \
     && cp -a /usr/local/bin/python3.14 /opt/dms-manager/python/bin/ \

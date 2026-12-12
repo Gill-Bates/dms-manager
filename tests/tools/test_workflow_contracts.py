@@ -833,16 +833,18 @@ def test_ruff_job_installs_the_pinned_ruff_without_the_project_resolver_or_secre
     assert pinned is not None
 
 
-def test_uv_version_is_pinned_in_one_place_and_every_job_uses_it() -> None:
+def test_uv_is_unpinned_in_one_place_and_every_job_uses_it() -> None:
     setup = _workflow_action("setup-uv")["runs"]["steps"]
     assert len(setup) == 1
-    assert re.fullmatch(r"\d+\.\d+\.\d+", setup[0]["with"]["version"])
+    assert not re.search(r"\d", str(setup[0]["with"]["version"]))
     for path in _yaml_files(ROOT / ".github", recursive=True):
         text = path.read_text(encoding="utf-8")
         direct = "astral-sh/setup-uv" in text
         assert direct == (path.stem == "action" and path.parent.name == "setup-uv"), path
     dockerfile = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
-    assert re.findall(r"\buv==([\d.]+)", dockerfile) == [setup[0]["with"]["version"]]
+    installs = re.findall(r"pip install\b[^\n]*?\buv\b(\S*)", dockerfile)
+    assert len(installs) == 1
+    assert not re.search(r"[=<>~!@]", installs[0])
     assert "./.github/actions/setup-uv" in _steps_text("ci.yml", "lint")
     setup_env = _workflow_action("setup-python-env")["runs"]["steps"]
     assert any(step.get("uses", "").startswith("./.github/actions/setup-uv") for step in setup_env)
