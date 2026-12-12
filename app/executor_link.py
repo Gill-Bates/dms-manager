@@ -68,6 +68,10 @@ class ExecutorLink:
         return self.data_dir / "executor-staging" / "tls"  # must equal the executor's TLS staging path
 
     @property
+    def managed_staging_dir(self) -> Path:
+        return self.data_dir / "executor-staging" / "managed"  # must equal the executor's managed staging path
+
+    @property
     def setup_marker(self) -> Path:
         return self.data_dir / "setup-complete"  # must equal the executor's marker path
 
@@ -151,6 +155,15 @@ def read_tls_state(link: ExecutorLink, hostname: str) -> dict[str, Any]:
         message = "the executor answered the TLS state with an unexpected shape"
         raise ExecutorError(message)
     return state
+
+
+def install_managed(link: ExecutorLink, name: str) -> dict[str, Any]:
+    """`install-managed` of the executor for a file staged in `managed_staging_dir`; answers its observation."""
+    result = link.call("install-managed", {"name": name})
+    if not isinstance(result, dict):
+        message = "the executor answered install-managed with an unexpected shape"
+        raise ExecutorError(message)
+    return result
 
 
 def failure_summary(read: Callable[[], dict[str, Any] | None] = read_dms_state) -> str | None:

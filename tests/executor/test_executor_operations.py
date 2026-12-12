@@ -11,6 +11,7 @@ The gate script checks the same boundaries against the real image; these tests o
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -126,6 +127,7 @@ class Environment:
             self.paths.active,
             self.paths.staging,
             self.paths.tls_staging,
+            self.paths.managed_staging,
             self.paths.tls_dir,
         ):
             directory.mkdir(parents=True)
@@ -604,7 +606,8 @@ def test_catalog_and_dispatch_cover_the_same_operations(env: Environment) -> Non
 
     check(answer["ok"] is False)
     check_equal(
-        set(executor_module.OPERATION_CATALOG), {"start-dms", "read-state", "apply-start-settings", "install-tls"}
+        set(executor_module.OPERATION_CATALOG),
+        {"start-dms", "read-state", "apply-start-settings", "install-tls", "install-managed"},
     )
     for entry in executor_module.OPERATION_CATALOG.values():
         check_equal(set(entry), {"programs", "opens_paths"})
@@ -1950,3 +1953,226 @@ def test_an_empty_value_resets_only_the_optional_report_variables(env: Environme
         refused = env.apply(name)
         check(refused["ok"] is False, f"{name}: {refused}")
         check("not a valid start value" in refused["error"], refused["error"])
+
+
+# --- install-managed ---------------------------------------------------------------------------------------
+
+ACCOUNT_LINE = "user@example.org|{SHA512-CRYPT}$6$salt$hash\n"
+VALID_MANAGED = {
+    "postfix-accounts.cf": ACCOUNT_LINE,
+    "postfix-virtual.cf": "# aliases\nalias@example.org user@example.org\n",
+    "postfix-regexp.cf": "/^info@example\\.org$/ user@example.org\n",
+    "dovecot-quotas.cf": "user@example.org:10M\n",
+}
+MALFORMED_MANAGED = {
+    "postfix-accounts.cf": "not-an-address|hash\n",
+    "postfix-virtual.cf": "alias@example.org\n",
+    "postfix-regexp.cf": "/unterminated user@example.org\n",
+    "dovecot-quotas.cf": "user@example.org:ten\n",
+}
+
+
+def _install_managed(env: Environment, name: str) -> dict[str, Any]:
+    return env.executor.handle(ME, {"operation": "install-managed", "params": {"name": name}})
+
+
+def _stage_managed(env: Environment, name: str, content: bytes | str) -> Path:
+    path = env.paths.managed_staging / name
+    path.write_bytes(content.encode() if isinstance(content, str) else content)
+    return path
+
+
+@pytest.mark.parametrize("name", sorted(VALID_MANAGED))
+def test_install_managed_installs_the_staged_file_and_answers_an_observation(env: Environment, name: str) -> None:
+    target = env.paths.managed_dir / name
+    target.write_text("old@example.org:0\n" if name == "dovecot-quotas.cf" else "")
+    target.chmod(0o640)
+    staged = _stage_managed(env, name, VALID_MANAGED[name])
+
+    answer = _install_managed(env, name)
+
+    check(answer["ok"] is True)
+    data = VALID_MANAGED[name].encode()
+    check_equal(target.read_bytes(), data)
+    check_equal(answer["result"]["sha256"], hashlib.sha256(data).hexdigest())
+    check_equal((answer["result"]["size"], answer["result"]["mode"]), (len(data), "0640"))
+    check("content" not in answer["result"])
+    check(not staged.exists())
+    check_equal(sorted(entry.name for entry in env.paths.managed_dir.iterdir() if entry.name != "start"), [name])
+
+
+def test_install_managed_creates_a_missing_postfix_file_but_not_the_quota_file(env: Environment) -> None:
+    _stage_managed(env, "postfix-virtual.cf", VALID_MANAGED["postfix-virtual.cf"])
+    check(_install_managed(env, "postfix-virtual.cf")["ok"] is True)
+
+    _stage_managed(env, "dovecot-quotas.cf", VALID_MANAGED["dovecot-quotas.cf"])
+    answer = _install_managed(env, "dovecot-quotas.cf")
+
+    check(answer["ok"] is False)
+    check("missing" in answer["error"])
+
+
+def test_install_managed_refuses_an_unknown_or_missing_name_and_touches_nothing(env: Environment) -> None:
+    _stage_managed(env, "main.cf", "x\n")
+    for params in ({"name": "main.cf"}, {"name": "../postfix-virtual.cf"}, {}, {"name": "postfix-virtual.cf", "x": 1}):
+        check(env.executor.handle(ME, {"operation": "install-managed", "params": params})["ok"] is False)
+    check_equal(sorted(entry.name for entry in env.paths.managed_dir.iterdir()), ["start"])
+
+
+def test_install_managed_refuses_a_staged_symlink_a_directory_and_an_oversized_file(
+    env: Environment, tmp_path: Path
+) -> None:
+    name = "postfix-virtual.cf"
+    secret = tmp_path / "secret"
+    secret.write_text(VALID_MANAGED[name])
+    (env.paths.managed_staging / name).symlink_to(secret)
+    check(_install_managed(env, name)["ok"] is False)
+    (env.paths.managed_staging / name).unlink()
+
+    (env.paths.managed_staging / name).mkdir()
+    check(_install_managed(env, name)["ok"] is False)
+    (env.paths.managed_staging / name).rmdir()
+
+    _stage_managed(env, name, b"# " + b"a" * executor_module.MAX_MANAGED_BYTES + b"\n")
+    answer = _install_managed(env, name)
+
+    check(answer["ok"] is False)
+    check("larger than" in answer["error"])
+    check(not (env.paths.managed_dir / name).exists())
+
+
+def test_install_managed_refuses_a_hard_linked_staged_file(env: Environment, tmp_path: Path) -> None:
+    name = "postfix-virtual.cf"
+    other = tmp_path / "other"
+    other.write_text(VALID_MANAGED[name])
+    os.link(other, env.paths.managed_staging / name)
+
+    check(_install_managed(env, name)["ok"] is False)
+    check(not (env.paths.managed_dir / name).exists())
+
+
+@pytest.mark.parametrize("name", sorted(VALID_MANAGED))
+def test_install_managed_names_the_line_of_a_control_character(env: Environment, name: str) -> None:
+    _stage_managed(env, name, VALID_MANAGED[name] + "# fine\n" + VALID_MANAGED[name].replace("\n", "\x1b\n"))
+
+    answer = _install_managed(env, name)
+
+    check(answer["ok"] is False)
+    check(f"{name}:" in answer["error"] and "control character" in answer["error"])
+    check(not (env.paths.managed_dir / name).exists() or (env.paths.managed_dir / name).read_text() == "")
+
+
+def test_install_managed_refuses_text_that_is_not_utf8_with_its_line(env: Environment) -> None:
+    _stage_managed(env, "postfix-virtual.cf", b"# ok\n\xff\xfe\n")
+
+    answer = _install_managed(env, "postfix-virtual.cf")
+
+    check(answer["ok"] is False)
+    check("postfix-virtual.cf:2: not valid UTF-8" in answer["error"])
+
+
+@pytest.mark.parametrize("name", sorted(MALFORMED_MANAGED))
+def test_install_managed_refuses_a_malformed_line_with_its_number(env: Environment, name: str) -> None:
+    target = env.paths.managed_dir / name
+    target.write_text("")
+    _stage_managed(env, name, "# header\n" + MALFORMED_MANAGED[name])
+
+    answer = _install_managed(env, name)
+
+    check(answer["ok"] is False)
+    check(f"{name}:2:" in answer["error"])
+    check_equal(target.read_text(), "")
+
+
+def test_install_managed_rewrites_the_quota_file_in_place_and_leaves_no_record(env: Environment) -> None:
+    target = env.paths.managed_dir / "dovecot-quotas.cf"
+    target.write_text("old@example.org:0\n")
+    inode = target.stat().st_ino
+    _stage_managed(env, "dovecot-quotas.cf", VALID_MANAGED["dovecot-quotas.cf"])
+
+    check(_install_managed(env, "dovecot-quotas.cf")["ok"] is True)
+
+    check_equal(target.stat().st_ino, inode)
+    check_equal(target.read_text(), VALID_MANAGED["dovecot-quotas.cf"])
+    check(not (env.paths.managed_dir / ".dovecot-quotas.cf.pending").exists())
+
+
+def test_install_managed_stores_a_pending_record_before_the_in_place_write(env: Environment, monkeypatch) -> None:
+    target = env.paths.managed_dir / "dovecot-quotas.cf"
+    target.write_text("old@example.org:0\n")
+    seen: list[Any] = []
+    write = executor_module.inplace.write_all
+
+    def spy(descriptor: int, data: bytes) -> None:
+        seen.append(executor_module.inplace.load_pending(env.paths.managed_dir, "dovecot-quotas.cf"))
+        write(descriptor, data)
+
+    monkeypatch.setattr(executor_module.inplace, "write_all", spy)
+    _stage_managed(env, "dovecot-quotas.cf", VALID_MANAGED["dovecot-quotas.cf"])
+
+    check(_install_managed(env, "dovecot-quotas.cf")["ok"] is True)
+
+    check_equal(seen[0].content, VALID_MANAGED["dovecot-quotas.cf"])
+    check_equal(seen[0].before, hashlib.sha256(b"old@example.org:0\n").hexdigest())
+
+
+def test_install_managed_restores_the_quota_file_when_the_write_fails(env: Environment, monkeypatch) -> None:
+    target = env.paths.managed_dir / "dovecot-quotas.cf"
+    target.write_text("old@example.org:0\n")
+    write = executor_module.inplace.write_all
+    calls = 0
+
+    def failing(descriptor: int, data: bytes) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            os.pwrite(descriptor, b"torn", 0)
+            raise OSError(5, "injected write failure")
+        write(descriptor, data)
+
+    monkeypatch.setattr(executor_module.inplace, "write_all", failing)
+    _stage_managed(env, "dovecot-quotas.cf", VALID_MANAGED["dovecot-quotas.cf"])
+
+    answer = _install_managed(env, "dovecot-quotas.cf")
+
+    check(answer["ok"] is False)
+    check("previous content is restored" in answer["error"])
+    check_equal(target.read_text(), "old@example.org:0\n")
+    check(not (env.paths.managed_dir / ".dovecot-quotas.cf.pending").exists())
+
+
+def test_install_managed_keeps_the_record_when_the_quota_restore_fails_too(env: Environment, monkeypatch) -> None:
+    target = env.paths.managed_dir / "dovecot-quotas.cf"
+    target.write_text("old@example.org:0\n")
+
+    def failing(_descriptor: int, _data: bytes) -> None:
+        raise OSError(5, "injected write failure")
+
+    monkeypatch.setattr(executor_module.inplace, "write_all", failing)
+    _stage_managed(env, "dovecot-quotas.cf", VALID_MANAGED["dovecot-quotas.cf"])
+
+    answer = _install_managed(env, "dovecot-quotas.cf")
+
+    check(answer["ok"] is False)
+    check("could not be restored" in answer["error"])
+    check((env.paths.managed_dir / ".dovecot-quotas.cf.pending").is_file())
+    check(sorted(p.name for p in env.paths.managed_staging.iterdir()) == ["dovecot-quotas.cf"])
+
+
+def test_install_managed_keeps_the_previous_postfix_file_when_the_rename_fails(env: Environment, monkeypatch) -> None:
+    name = "postfix-virtual.cf"
+    target = env.paths.managed_dir / name
+    target.write_text("old@example.org user@example.org\n")
+
+    def failing(_directory: int, _source: str, _target: str) -> None:
+        raise OSError(5, "injected rename failure")
+
+    monkeypatch.setattr(env.executor, "rename_entry", failing)
+    _stage_managed(env, name, VALID_MANAGED[name])
+
+    answer = _install_managed(env, name)
+
+    check(answer["ok"] is False)
+    check("previous content is kept" in answer["error"])
+    check_equal(target.read_text(), "old@example.org user@example.org\n")
+    check_equal(sorted(entry.name for entry in env.paths.managed_dir.iterdir()), [name, "start"])

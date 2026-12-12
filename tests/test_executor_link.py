@@ -13,7 +13,15 @@ from pathlib import Path
 
 import pytest
 
-from app.executor_link import RUN_DIR_ENV, failure_summary, mark_setup_complete, probe_failure, run_start_hook
+from app.executor_link import (
+    RUN_DIR_ENV,
+    ExecutorError,
+    failure_summary,
+    install_managed,
+    mark_setup_complete,
+    probe_failure,
+    run_start_hook,
+)
 from tests.executor_world import ME, RUNNING, ExecutorWorld
 
 PROBE_BOUND_SECONDS = 2.5
@@ -93,3 +101,23 @@ def test_the_failure_probe_answer_is_reused_instead_of_asking_again() -> None:
 def test_the_failure_probe_asks_nothing_without_an_executor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(RUN_DIR_ENV, str(tmp_path / "none"))
     assert probe_failure() == (True, None)
+
+
+def test_install_managed_installs_the_staged_file_and_answers_its_observation(executor_world: ExecutorWorld) -> None:
+    name = "postfix-virtual.cf"
+    (executor_world.link.managed_staging_dir / name).write_text("alias@example.org user@example.org\n")
+    executor_world.serve()
+
+    answer = install_managed(executor_world.link, name)
+
+    assert answer["name"] == name
+    assert answer["size"] == len("alias@example.org user@example.org\n")
+    assert (executor_world.paths.managed_dir / name).read_text() == "alias@example.org user@example.org\n"
+
+
+def test_install_managed_raises_the_refusal_of_the_executor(executor_world: ExecutorWorld) -> None:
+    (executor_world.link.managed_staging_dir / "postfix-virtual.cf").write_text("broken\n")
+    executor_world.serve()
+
+    with pytest.raises(ExecutorError, match=r"postfix-virtual\.cf:1"):
+        install_managed(executor_world.link, "postfix-virtual.cf")

@@ -79,6 +79,7 @@ class ExecutorWorld:
             self.paths.active,
             self.paths.staging,
             self.paths.tls_staging,
+            self.paths.managed_staging,
             root / "tls",
             root / "secrets",
         ):
@@ -86,6 +87,7 @@ class ExecutorWorld:
             directory.chmod(0o755)
         self.paths.staging.chmod(0o700)
         self.paths.tls_staging.chmod(0o700)
+        self.paths.managed_staging.chmod(0o700)
         (root / "config").mkdir()
         store_secret(root / "secrets", build_master(), uid=os.getuid(), gid=os.getgid())
         self.executor = executor_module.Executor(

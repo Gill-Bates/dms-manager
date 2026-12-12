@@ -13,6 +13,7 @@ Start values reach DMS through a validated copy: staging file (manager-owned) to
 from __future__ import annotations
 
 import contextlib
+import errno
 import fnmatch
 import hashlib
 import json
@@ -37,9 +38,15 @@ from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 
+from app.adapters.formats.accounts import ACCOUNTS_FORMAT
+from app.adapters.formats.base import CONTROL_CHARACTERS, ConfigFormatError
+from app.adapters.formats.quotas import QUOTAS_FORMAT
+from app.adapters.formats.regexp import REGEXP_FORMAT
+from app.adapters.formats.virtual import VIRTUAL_FORMAT
 from app.adapters.v17.start_probe import RunningObservation, observe_message_size_limit
 from app.adapters.v17.start_set import ALLOWED_VARIABLES, DMS_MANAGED_MOUNT, TLS_MOUNT, render_start_set
 from app.adapters.version_declaration import SHIPPED_RELEASE
+from app.config import inplace
 from app.provisioning.tls import CERT_FILE, KEY_FILE, observe_pair
 
 log = logging.getLogger("dms-executor")
@@ -48,6 +55,15 @@ MANAGER_UID = 10001
 MAX_REQUEST_BYTES = 16384
 MAX_STAGED_BYTES = 1024
 MAX_TLS_BYTES = 65536
+MAX_MANAGED_BYTES = inplace.MAX_BYTES
+QUOTAS_FILE = "dovecot-quotas.cf"
+# The closed set of install-managed targets, each with the parser of the format DMS reads.
+MANAGED_FORMATS = {
+    "postfix-accounts.cf": ACCOUNTS_FORMAT,
+    "postfix-virtual.cf": VIRTUAL_FORMAT,
+    "postfix-regexp.cf": REGEXP_FORMAT,
+    QUOTAS_FILE: QUOTAS_FORMAT,
+}
 CONNECTION_TIMEOUT = 5.0
 # Programs of dms-services.conf that supervisord can show; the image's own programs are never listed.
 DMS_PROGRAMS = (
@@ -124,6 +140,14 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
         "opens_paths": [
             "<data>/executor-staging/tls/fullchain.pem, privkey.pem (read)",
             "<tls>/fullchain.pem, privkey.pem (replace)",
+        ],
+    },
+    "install-managed": {
+        "programs": [],
+        "opens_paths": [
+            "<data>/executor-staging/managed/<NAME> (read)",
+            "<managed>/<NAME> (replace; dovecot-quotas.cf rewritten in place)",
+            "<managed>/.dovecot-quotas.cf.pending (recovery record)",
         ],
     },
 }
@@ -413,6 +437,10 @@ class Paths:
         return self.data_dir / "executor-staging" / "tls"
 
     @property
+    def managed_staging(self) -> Path:
+        return self.data_dir / "executor-staging" / "managed"
+
+    @property
     def active(self) -> Path:
         return self.managed_dir / "start"
 
@@ -651,6 +679,8 @@ class Executor:
         if operation == "install-tls":
             _no_params(params)
             return self._install_tls()
+        if operation == "install-managed":
+            return self._install_managed(params)
         message = f"unknown operation: {operation[:64]!r}"
         raise RefusedError(message)
 
@@ -1148,7 +1178,7 @@ class Executor:
                 previous[name] = self._snapshot_tls_file(target, name)
             replaced: list[str] = []
             try:
-                _write_at(target, KEY_FILE, key_pem, self.rename_entry, (0o400, self.paths.tls_group))
+                _write_at(target, KEY_FILE, key_pem, self.rename_entry, (0o400, self.paths.tls_group, None))
                 replaced.append(KEY_FILE)
                 _write_at(target, CERT_FILE, chain_pem, self.rename_entry)
                 replaced.append(CERT_FILE)
@@ -1161,7 +1191,7 @@ class Executor:
                             with contextlib.suppress(FileNotFoundError):
                                 os.unlink(name, dir_fd=target)
                         else:
-                            _write_at(target, name, old["content"], self.rename_entry, (old["mode"], old["gid"]))
+                            _write_at(target, name, old["content"], self.rename_entry, (old["mode"], old["gid"], None))
                     except OSError as rollback_error:
                         failures.append(f"{name} could not be restored ({rollback_error.strerror})")
                 if failures:
@@ -1177,6 +1207,158 @@ class Executor:
         finally:
             os.close(target)
         return {"installed": [KEY_FILE, CERT_FILE]}
+
+    # --- install-managed -------------------------------------------------------------------------------------
+
+    def _install_managed(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Validate one staged managed file and install it; the staged copy is never followed as a link."""
+        name = params.get("name")
+        if set(params) != {"name"} or not isinstance(name, str) or name not in MANAGED_FORMATS:
+            message = f"install-managed takes exactly one name out of {', '.join(MANAGED_FORMATS)}"
+            raise RefusedError(message)
+        try:
+            staging = os.open(self.paths.managed_staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            message = f"the managed staging directory cannot be opened ({error.strerror})"
+            raise RefusedError(message) from error
+        try:
+            data = self._read_staged_bytes(staging, name, MAX_MANAGED_BYTES)
+            text = _validated_managed_text(name, data)
+            answer = self._install_managed_from(name, text)
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=staging)
+            return answer
+        finally:
+            os.close(staging)
+
+    def _install_managed_from(self, name: str, text: str) -> dict[str, Any]:
+        try:
+            directory = os.open(self.paths.managed_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            message = f"the managed directory cannot be opened ({error.strerror})"
+            raise RefusedError(message) from error
+        try:
+            if name == QUOTAS_FILE:
+                self._rewrite_quotas(directory, name, text.encode())
+            else:
+                self._replace_managed(directory, name, text.encode())
+            return self._observe_managed(directory, name)
+        finally:
+            os.close(directory)
+
+    def _replace_managed(self, directory: int, name: str, data: bytes) -> None:
+        previous = self._snapshot_managed(directory, name)
+        access = (0o644, None, None) if previous is None else (previous["mode"], previous["gid"], previous["uid"])
+        try:
+            _write_at(directory, name, data, self.rename_entry, access)
+        except OSError as error:
+            message = (
+                f"{name} could not be installed ({error.strerror or 'unknown error'}); the previous content is kept"
+            )
+            raise RefusedError(message) from error
+        if _read_at(directory, name, MAX_MANAGED_BYTES) == data:
+            return
+        restored = previous is not None and self._restore_managed(directory, name, previous, access)
+        suffix = "the previous content was restored" if restored else "the previous content could not be restored"
+        message = f"{name} read back differently after the install; {suffix}"
+        raise RefusedError(message)
+
+    def _restore_managed(
+        self, directory: int, name: str, previous: dict[str, Any], access: tuple[int, int | None, int | None]
+    ) -> bool:
+        try:
+            _write_at(directory, name, previous["content"], self.rename_entry, access)
+        except OSError:
+            log.exception("could not restore %s", name)
+            return False
+        return True
+
+    def _snapshot_managed(self, directory: int, name: str) -> dict[str, Any] | None:
+        try:
+            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            message = f"{name} cannot be opened as a plain file ({error.strerror})"
+            raise RefusedError(message) from error
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                message = f"{name} is not a regular file with one link"
+                raise RefusedError(message)
+            if info.st_size > MAX_MANAGED_BYTES:
+                message = f"{name} is larger than {MAX_MANAGED_BYTES} bytes"
+                raise RefusedError(message)
+            content = os.read(descriptor, MAX_MANAGED_BYTES + 1)
+            return {"content": content, "mode": stat.S_IMODE(info.st_mode), "uid": info.st_uid, "gid": info.st_gid}
+        finally:
+            os.close(descriptor)
+
+    def _rewrite_quotas(self, directory: int, name: str, data: bytes) -> None:
+        """Same protocol as app/config/inplace.py: pending record, in-place rewrite, read-back, record removed."""
+        try:
+            descriptor = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError as error:
+            message = f"{name} is missing; the image bootstrap creates it"
+            raise RefusedError(message) from error
+        except OSError as error:
+            message = f"{name} cannot be opened as a plain file ({error.strerror})"
+            raise RefusedError(message) from error
+        try:
+            info = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_uid != self.active_owner
+                or info.st_mode & stat.S_IWOTH
+            ):
+                message = f"{name} is not a root-owned regular file with one link and no world write access"
+                raise RefusedError(message)
+            if info.st_size > MAX_MANAGED_BYTES:
+                message = f"{name} is larger than {MAX_MANAGED_BYTES} bytes"
+                raise RefusedError(message)
+            previous = os.pread(descriptor, MAX_MANAGED_BYTES + 1, 0)
+            root = self.paths.managed_dir
+            record = inplace.PendingWrite(name, None, inplace.digest(previous), inplace.digest(data), data.decode())
+            inplace.store_pending(root, record)
+            try:
+                _write_verified(descriptor, data)
+            except BaseException as error:
+                try:
+                    inplace.write_all(descriptor, previous)
+                    inplace.remove_pending(root, name)
+                except OSError as rollback_error:
+                    message = (
+                        f"{name} could not be restored after a failed install ({rollback_error.strerror}); "
+                        f"the pending record {inplace.pending_name(name)} stays and completes the write"
+                    )
+                    raise RefusedError(message) from error
+                if isinstance(error, OSError):
+                    message = (
+                        f"{name} could not be installed ({error.strerror or error}); the previous content is restored"
+                    )
+                    raise RefusedError(message) from error
+                raise
+            inplace.remove_pending(root, name)
+        finally:
+            os.close(descriptor)
+
+    def _observe_managed(self, directory: int, name: str) -> dict[str, Any]:
+        """Owner, mode, size and hash of the installed file; its content never leaves the executor."""
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        try:
+            info = os.fstat(descriptor)
+            content = os.read(descriptor, MAX_MANAGED_BYTES + 1)
+        finally:
+            os.close(descriptor)
+        return {
+            "name": name,
+            "owner": info.st_uid,
+            "group": info.st_gid,
+            "mode": f"{stat.S_IMODE(info.st_mode):04o}",
+            "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
 
     def _snapshot_tls_file(self, directory: int, name: str) -> dict[str, Any] | None:
         try:
@@ -1714,13 +1896,13 @@ def _read_regular(path: Path, limit: int) -> bytes:
         os.close(descriptor)
 
 
-def _read_at(directory: int, name: str) -> bytes | None:
+def _read_at(directory: int, name: str, limit: int = MAX_STAGED_BYTES) -> bytes | None:
     try:
         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     except FileNotFoundError:
         return None
     try:
-        return os.read(descriptor, MAX_STAGED_BYTES + 1)
+        return os.read(descriptor, limit + 1)
     finally:
         os.close(descriptor)
 
@@ -1744,22 +1926,47 @@ def _validated_pair(chain_bytes: bytes, key_bytes: bytes) -> tuple[bytes, bytes]
     return chain_pem, key_pem
 
 
+def _write_verified(descriptor: int, data: bytes) -> None:
+    inplace.write_all(descriptor, data)
+    if os.pread(descriptor, MAX_MANAGED_BYTES + 1, 0) != data:
+        message = "the content read back differs from what was written"
+        raise OSError(errno.EIO, message)
+
+
+def _validated_managed_text(name: str, data: bytes) -> str:
+    """The staged text of a managed file once it is UTF-8, free of control characters and parses as its format."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        message = f"{name}:{data.count(b'\n', 0, error.start) + 1}: not valid UTF-8"
+        raise RefusedError(message) from error
+    for number, line in enumerate(text.split("\n"), start=1):
+        if CONTROL_CHARACTERS.search(line):
+            message = f"{name}:{number}: control character in line"
+            raise RefusedError(message)
+    try:
+        MANAGED_FORMATS[name].parse(text)
+    except (ConfigFormatError, ValueError) as error:
+        raise RefusedError(str(error)) from error
+    return text
+
+
 def _write_at(
     directory: int,
     name: str,
     data: bytes,
     rename: Callable[[int, str, str], None],
-    access: tuple[int, int | None] = (0o644, None),
+    access: tuple[int, int | None, int | None] = (0o644, None, None),
 ) -> None:
-    """Temporary file in the directory (root-owned, mode 0644 unless given), fsync, rename; none is left on failure."""
-    mode, group = access
+    """Temporary file in the directory (root-owned 0644 unless access gives mode, group, owner), fsync, rename."""
+    mode, group, owner = access
     temporary = f".{name}.{os.getpid()}.tmp"
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=directory)
     try:
         with os.fdopen(descriptor, "wb") as stream:
             os.fchmod(stream.fileno(), mode)
-            if group is not None:
-                os.fchown(stream.fileno(), -1, group)
+            if group is not None or owner is not None:
+                os.fchown(stream.fileno(), -1 if owner is None else owner, -1 if group is None else group)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
