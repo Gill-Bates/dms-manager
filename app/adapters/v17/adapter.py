@@ -169,7 +169,7 @@ LOG_ACCESS_REASON = (
     "after a restart and a rotation. The image bootstrap grants read access with a POSIX ACL on the log "
     "directory, which needs a host filesystem with ACL support (not NFS or CIFS); its log names the state."
 )
-DEPLOYMENT_REASON = "replaced by the start-settings operator step"
+DEPLOYMENT_REASON = "replaced by the start settings applied by the executor"
 # Operations without a handler in this adapter; Rspamd statistics, logs and the queue are implemented.
 _UNIMPLEMENTED_CAPABILITIES = frozenset(
     {
