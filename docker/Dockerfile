@@ -36,9 +36,12 @@ RUN --mount=type=secret,id=release_token,required=false \
     GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/release_token)"; }; f' \
     GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true \
     uv sync --locked --no-dev --no-install-project --python /opt/dms-manager/python/bin/python3.14
-COPY --chmod=u=rwX,go=rX app /opt/dms-manager/app
-COPY --chmod=u=rwX,go=rX pyproject.toml /opt/dms-manager/pyproject.toml
-COPY --chmod=u=rwX,go=rX .agents/contracts /opt/dms-manager/.agents/contracts
+COPY app /opt/dms-manager/app
+COPY pyproject.toml /opt/dms-manager/pyproject.toml
+COPY .agents/contracts /opt/dms-manager/.agents/contracts
+# Explicit modes: symbolic COPY --chmod X is not applied to directories by every builder.
+RUN find /opt/dms-manager/app /opt/dms-manager/.agents -type d -exec chmod 0755 {} + \
+    && find /opt/dms-manager/app /opt/dms-manager/.agents /opt/dms-manager/pyproject.toml -type f -exec chmod 0644 {} +
 
 FROM ${DMS_IMAGE}
 ARG GIT_SHA="unknown"
