@@ -1327,6 +1327,7 @@
 .log-lines {
   margin: 0;
   padding: var(--space-3);
+
   /* Bootstrap's reboot makes every pre a scroll container; the registry lets log lines wrap instead. */
   overflow: visible;
   overflow-wrap: anywhere;
