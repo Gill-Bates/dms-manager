@@ -3,11 +3,8 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The shell and design-contract matrix of DMS-GATE-004: 3 engines (projects) x 8 widths x Light, Dark and System, where System
-// runs under both emulated OS preferences (96 cases, 72 base combinations). Every case chooses its theme through the public
-// toggle and measures clipping, overlap and reachability of every view (DMS-RESP-001, DMS-SHELL-003); the cases carry the
-// annotation and title suffix that tools/browser_coverage.py counts. Touch, landscape, text scale and zoom are in reflow.spec.mjs.
-// State: read-only pages plus the signed-in user's stored theme, which resets after each case on the engine's own server.
+// The shell and design-contract matrix of DMS-GATE-004: 3 engines x 8 widths x Light, Dark and System (System under both OS preferences: 96 cases, 72 base combinations); each case picks its theme through the public toggle
+// and measures clipping, overlap and reachability of every view (DMS-RESP-001, DMS-SHELL-003). Cases carry the annotation and title suffix that tools/browser_coverage.py counts; the stored theme resets after each case on the engine's own server. Touch, landscape, text scale and zoom: reflow.spec.mjs.
 import { themeSnapshot } from "./a11y-measure.mjs";
 import { expect, isolatedTest as test } from "./fixtures.mjs";
 import { MATRIX_WIDTHS, VIEWS, layoutIssues, resetTheme, setTheme, viewReady } from "./support.mjs";

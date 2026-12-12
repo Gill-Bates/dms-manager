@@ -356,9 +356,8 @@
   {% autoescape true %}
   {% if pending %}{{ status_badge("analyzing") }}{% elif state %}{{ status_badge(state if state in ["active", "unknown"] else "inactive") }}{% else %}{{ status_badge("unknown") }}{% endif %}
   {% endautoescape %}{%- endmacro %}
-{# A value that arrives later and is not refreshed by its own fragment: pending-refresh.js polls the page a bounded
-   number of times, swaps the view body once the application no longer reports it pending, and at the limit shows the
-   settled markup (Unknown plus the reason) instead of the pending markup. Never guessed from missing data. #}
+{# A value that arrives later and is not refreshed by its own fragment: pending-refresh.js polls the page a bounded number of times and swaps the view body
+   once it is no longer pending; at the limit it shows the settled markup (Unknown plus the reason), never a guess from missing data. #}
 {% set PENDING_PAGE_ATTRS = 'data-pending-page data-pending-interval="5000" data-pending-limit="24" aria-live="polite" aria-busy="true"' %}
 {% set SETTLED_REASON = "No result arrived in time; reload the page to check again" %}
 {% macro pending_slot() -%}

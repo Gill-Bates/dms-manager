@@ -3,12 +3,8 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The component design contract of DESIGN.md (design-contract-v1) in the browser: DMS-DESIGN-001 and DMS-GATE-002. The same shared
-// component and variant has to render with the same computed values on every page that uses it and with the values the contract names;
-// where the contract names a token, the value also has to follow that custom property (equal values alone do not prove the right
-// token). The theme cases run through the public toggle only. Contrast, focus and the loaded font files are in other specs;
-// static CSS analysis is in tests/layout. Rule IDs are in the test titles; a failing test names the page, component and value.
-// State: read-only pages plus the signed-in user's stored theme and dashboard layout, which reset after each test on the worker's own server.
+// The component design contract of DESIGN.md (design-contract-v1) in the browser (DMS-DESIGN-001, DMS-GATE-002): a shared component renders with the contract's values on every page and follows the named token. Rule IDs are in the test titles.
+// Theme cases use the public toggle; the stored theme and dashboard layout reset after each test on the worker's own server. Contrast, focus and fonts: other specs; static CSS analysis: tests/layout.
 import { addProbes, auditScales, collectComponents, followsToken, probeElement, removeProbes, resolveTokens } from "./design-measure.mjs";
 import { expect, isolatedTest as test } from "../fixtures.mjs";
 import { VIEWS, animationsSettled, resetDashboardLayout, resetTheme, setTheme, settled, showOptionalTiles, visit } from "../support.mjs";
@@ -306,7 +302,7 @@ test("DMS-STATUS-001, DMS-NOTE-001, DMS-DESIGN-001: a status badge and a notific
 	const log = findingsLog();
 	const toneOf = (row) => TONES.find((tone) => cssClasses(row).includes(`ui-status-${tone}`)) ?? "none";
 	expect(rows.status.length, "no status badge on any page").toBeGreaterThan(0);
-	// Replaces the former "at least two status classes" assertion of forms.spec.mjs: more than one tone has to occur, and all share one definition.
+	// More than one status tone has to occur, and all share one definition.
 	expect(new Set(rows.status.map(toneOf)).size, `status tones on screen: ${[...new Set(rows.status.map(toneOf))].join(", ")}`).toBeGreaterThanOrEqual(2);
 	for (const row of rows.status) {
 		const subject = `status badge ${toneOf(row)}`;

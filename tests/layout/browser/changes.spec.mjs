@@ -3,9 +3,8 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The Changes view against the simulated adapter: stage, count, cart, review and one confirmation in the same view,
-// deviations of the mail server and their decisions (Requirements 33.9, 32.13, 49). Each scenario starts from the
-// baseline of the server.
+// The Changes view against the simulated adapter: stage, count, cart, review, one confirmation, and deviations of the mail server
+// with their decisions (Requirements 33.9, 32.13, 49). Each scenario starts from the server baseline.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
@@ -316,7 +315,6 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 			const cell = row.cells[0];
 			return { rowHeight: row.getBoundingClientRect().height, lines: cell.querySelector("time").getClientRects().length, overflow: cell.scrollWidth - cell.clientWidth };
 		}));
-		console.log(`history row heights at 1280 px: ${measured.map((entry) => entry.rowHeight).join(", ")}`);
 		expect(measured.length).toBeGreaterThan(0);
 		for (const { rowHeight, lines, overflow } of measured) {
 			expect(lines).toBe(1);

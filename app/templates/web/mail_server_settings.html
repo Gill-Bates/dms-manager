@@ -3,7 +3,7 @@
   {%- if item.kind in ["known", "not_set"] %}{{ item.text|e }}
   {%- else %}{{ ui.status_badge("unknown") }}{% if item.note %} <small class="text-muted">{{ item.note|e }}</small>{% endif %}{% endif -%}
 {% endmacro %}
-{% macro setting_tile(ui, row, access, base_url) %}
+{% macro setting_tile(row, access, base_url) %}
 {% set dom = row.dom_id %}
 <section class="panel mail-server-setting" id="setting-{{ dom|e }}" aria-labelledby="{{ dom|e }}-title" data-setting-key="{{ row.key|e }}" data-setting-type="{{ row.setting.type.value|e }}">
   <h3 id="{{ dom|e }}-title">{{ row.label|e }}{% if row.staged %} {{ ui.status_badge("staged") }}{% endif %}</h3>
@@ -80,7 +80,7 @@
     {#- One option area per topic group (DMS-AREA-001): one form, one Stage changes button; rows that cannot be changed carry no control. -#}
     {% call ui.settings_area_form(base_url ~ "/groups/" ~ group.id, group.title ~ " settings", "area-" ~ group.id, stageable=(access.stage and group.rows|selectattr("can_set")|list|length > 0)) %}
       {% for row in group.rows %}
-        {{ setting_tile(ui, row, access, base_url) }}
+        {{ setting_tile(row, access, base_url) }}
       {% endfor %}
     {% endcall %}
   </section>

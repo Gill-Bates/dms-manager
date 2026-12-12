@@ -82,10 +82,8 @@ for (const theme of ["light", "dark"]) {
 	});
 }
 
-// Live tail. `/external/logs?style=events` seeds Dovecot lines: line n has the time 18:00:00 + n seconds and the kind
-// success (n % 3 = 0), warning (1) or info (2); growing the count appends exactly the lines n >= old count.
-// The server tails files that only grow, so each category below is only ever seeded with growing counts: a
-// shrinking list inside one 2 s tail tick is not a log file behaviour and would lose lines.
+// Live tail. `/external/logs?style=events` seeds Dovecot lines: line n has time 18:00:00 + n seconds and kind success (n % 3 = 0), warning (1) or info (2); growing the count appends the lines n >= old count.
+// Categories are only seeded with growing counts: a shrinking list inside one 2 s tail tick is no log file behaviour and would lose lines.
 const STATE = "[data-logs-state]";
 const SHOW = "[data-logs-show]";
 const TAIL_PATH = "/ui/logs/tail";

@@ -3,9 +3,8 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The computed accessible name, role and state of the shared components on the real pages (DMS-A11Y, DMS-MODAL, DMS-TABS):
-// found through role locators only, so a markup change that keeps the semantics keeps the test green.
-// Control names across all views are in forms.spec.mjs; the macro markup itself is in tests/layout/test_macros.py.
+// The computed accessible name, role and state of the shared components on the real pages (DMS-A11Y, DMS-MODAL, DMS-TABS),
+// found through role locators only, so markup changes that keep the semantics stay green. Control names across all views are in forms.spec.mjs; the macro markup itself is in tests/layout/test_macros.py.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, overflowsHorizontally, resetTheme, setTheme, signIn } from "./support.mjs";

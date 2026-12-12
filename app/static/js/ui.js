@@ -119,6 +119,8 @@
 
 	// Native <dialog>: modal, Escape closes, focus returns to the control that opened it.
 	let invoker = null;
+	// A dialog form swapped out on success replaces its trigger, so focus is looked up again by id.
+	let invokerId = "";
 	const dialogEntities = new WeakMap();
 	// Confirmation passwords never survive a close or a reopen, even when the entity stays the same.
 	const clearSecrets = (dialog) => {
@@ -171,8 +173,6 @@
 			}
 		}
 	});
-	// A dialog form that is swapped out on success leaves its trigger replaced, so focus is looked up again by id.
-	let invokerId = "";
 	doc.addEventListener("close", (event) => {
 		const dialog = event.target;
 		if (dialog.tagName !== "DIALOG") {

@@ -3,9 +3,8 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The active typography of DESIGN.md 3.2 in the browser (DMS-PRIN-005, DMS-TYPE-003): the font files are requested and
-// served, their faces are loaded, and representative components render with the defined families from loaded faces.
-// Static references and file presence are in tests/layout/test_typography_assets.py; size, weight and line height per role are the design-contract specs.
+// The active typography of DESIGN.md 3.2 in the browser (DMS-PRIN-005, DMS-TYPE-003): font files are requested and served, faces are loaded, and representative components render with the defined families.
+// Static references and file presence: tests/layout/test_typography_assets.py; size, weight and line height per role: the design-contract specs.
 import { expect, test } from "./fixtures.mjs";
 import { measureRenderedFonts } from "./typography-measure.mjs";
 test.use({ viewport: { width: 1280, height: 900 } });

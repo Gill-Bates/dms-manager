@@ -50,8 +50,6 @@ export const useOwnServer = (server) => {
 	ownServer = server;
 };
 const currentServer = () => ownServer ?? serverOf(engineOfTest());
-export const CONTROL_PORT = serverOf(BROWSERS[0]).controlPort;
-export const BASE_URL = serverOf(BROWSERS[0]).baseUrl;
 // Resolves to the control port of the engine that runs the current test, so the specs interpolate it unchanged.
 export const CONTROL_URL = { toString: () => currentServer().controlUrl };
 export const DEMO_LOGIN = "browser-test-login-1";

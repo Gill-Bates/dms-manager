@@ -88,9 +88,8 @@ function expectNotStored(secret) {
 
 /** Restarts the application on the same data directory and returns to the setup page, signing in again if the session ended. */
 async function restartAndResumeSetup(page) {
-	// Leave the page first: its live-update reconnect would fetch against the stopped server, which WebKit reports as a page error.
-	// A real same-origin navigation explains the stream's abort in every engine (about:blank sends no request); the routed page
-	// has no live stream, no CSP to trip WebKit's injected styles, and a data: icon so no favicon request reaches the stopped server.
+	// Leave the page first: a live-update reconnect against the stopped server is a WebKit page error. A same-origin navigation explains the stream's abort in every engine
+	// (about:blank sends no request); the routed page has no live stream, no CSP to trip WebKit's injected styles and a data: icon, so no request reaches the stopped server.
 	const away = "/__left-for-restart";
 	await page.route(away, (route) => route.fulfill({ contentType: "text/html", body: '<!doctype html><title>away</title><link rel="icon" href="data:,">' }));
 	await page.goto(away);
@@ -515,7 +514,7 @@ test.describe("guided setup page", () => {
 		await expect(reloadStatus).toBeVisible();
 		await expect(spinner(page)).toBeHidden();
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed");
-		// The reconnect resync asked exactly once; the page clock jumps past the former 2.5 s poll, so a timer would have fired.
+		// The reconnect resync asked exactly once; the page clock jumps past the 2.5 s poll interval, so a timer would have fired.
 		await page.clock.fastForward(6_000);
 		expect(refused.requests).toBe(1);
 		await reloadStatus.click();

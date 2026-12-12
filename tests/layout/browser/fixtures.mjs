@@ -3,10 +3,8 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The specs' `test`: every page of the context records uncaught page errors, console errors, CSP violations,
-// crashes, HTTP 4xx/5xx responses and failed requests, and the test fails at teardown when any occurred.
-// A deliberate negative case declares exactly what it provokes through the `allow` fixture.
-// `newContext` gives a manually created context the same diagnostics; `isolatedTest` gives each worker its own server and session.
+// The specs' `test`: every page of the context records uncaught page errors, console errors, CSP violations, crashes, HTTP 4xx/5xx responses and failed requests, and the test fails at teardown when any occurred;
+// a deliberate negative case declares what it provokes through `allow`. `newContext` gives a manual context the same diagnostics; `isolatedTest` gives each worker its own server and session.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";

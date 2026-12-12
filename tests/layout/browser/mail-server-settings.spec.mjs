@@ -3,9 +3,8 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The "Mail server settings" page against the simulated adapter (dms-parameter 18.2; Requirements 2.10, 3.5, 3.10,
-// 5.1 to 5.6, 14.10): staging through the shared use cases, the Changes review with its interruption and its one
-// confirmation, the absence of any operator restart step, 64-bit size limits as decimal text, and refusals that carry the REST code.
+// The "Mail server settings" page against the simulated adapter (dms-parameter 18.2; Requirements 2.10, 3.5, 3.10, 5.1 to 5.6, 14.10): staging through the shared use cases, the Changes review with its interruption and one confirmation,
+// no operator restart step, 64-bit size limits as decimal text, and refusals that carry the REST code.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, settled, unsafeHeaders, visit } from "./support.mjs";
