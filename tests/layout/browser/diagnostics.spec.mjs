@@ -176,6 +176,17 @@ test("a declared negative case is not recorded, a different status still is", as
 	await expectRecorded(diagnostics, [[/^http 404: GET \S+\/other-4xx$/]]);
 });
 
+test("a declared status with a method and a count covers only that many responses of that method", async ({ page, allow, diagnostics }) => {
+	allow.status(404, "/counted-4xx", { method: "POST", count: 1 });
+	await page.route("**/counted-4xx", (route) => route.fulfill({ status: 404, body: "none" }));
+	await page.evaluate(async () => {
+		await fetch("/counted-4xx");
+		await fetch("/counted-4xx", { method: "POST" });
+		await fetch("/counted-4xx", { method: "POST" });
+	});
+	await expectRecorded(diagnostics, [[/^http 404: GET \S+\/counted-4xx$/], [/^http 404: POST \S+\/counted-4xx$/]]);
+});
+
 test("a declaration needs a concrete URL part", async ({ allow }) => {
 	expect(() => allow.status(404, "")).toThrow("non-empty URL part");
 	expect(() => allow.requestFailure(undefined)).toThrow("non-empty URL part");

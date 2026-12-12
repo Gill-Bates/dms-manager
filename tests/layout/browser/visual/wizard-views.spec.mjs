@@ -12,7 +12,8 @@ import { expect, test as base } from "../fixtures.mjs";
 import {
 	HEALTH_TIMEOUT_MS, ORIGIN, expectStep, fillIdentity, flow, passProfile, passRecovery, passVersion, reachSummary, signInAsNewAdministrator, startServer, stopServer, waitUntilServing, wizard,
 } from "../onboarding-flow.mjs";
-import { animationsSettled, settled as pageSettled, visit } from "../support.mjs";
+import { visit } from "../support.mjs";
+import { scrollContentToEnd, settled } from "./capture-helpers.mjs";
 
 // A refused postmaster login check answers 422 by design when the activation runs.
 const test = base.extend({
@@ -49,25 +50,6 @@ test.afterEach(async ({ page }) => {
 // Footer: version and build hash. Wall-clock stamps and generated names are masked by their data attributes where a step shows them.
 const VOLATILE = (page) => [page.locator(".app-footer"), page.locator("[data-recovery-state], .overview-meta, [data-actual-state-time]")];
 
-async function settled(page) {
-	await page.evaluate(() => document.fonts.ready);
-	await expect.poll(() => page.evaluate(() => [...document.images].every((image) => image.complete))).toBe(true);
-	// No XHR or live refresh runs and no pending fragment is still loading (aria-busy).
-	await pageSettled(page);
-	await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
-	await animationsSettled(page);
-}
-/** The scrolling box differs by width (main.page-content on desktop, .app-shell on a phone); this ends the nearest one that overflows. */
-async function scrollContentToEnd(page) {
-	const handle = await page.evaluateHandle(() => {
-		for (let element = document.querySelector("main.page-content"); element; element = element.parentElement) {
-			if (element.scrollHeight > element.clientHeight && /auto|scroll/.test(getComputedStyle(element).overflowY)) return element;
-		}
-		return document.scrollingElement;
-	});
-	await handle.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-	await expect.poll(() => handle.evaluate((element) => element.scrollTop > 0 && element.scrollTop + element.clientHeight >= element.scrollHeight - 1)).toBe(true);
-}
 async function expectView(page, step, theme, width) {
 	await settled(page);
 	await expect(page).toHaveScreenshot([`wizard-${step}-${theme}-${width}.png`], { mask: VOLATILE(page) });

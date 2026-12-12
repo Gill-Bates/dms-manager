@@ -25,7 +25,9 @@ for (const theme of ["light", "dark"]) {
 			await page.goto(href);
 			await viewReady(page);
 			const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
-			test.info().annotations.push({ type: "axe incomplete", description: `${result.incomplete.length} checks need a manual look (gradients, overlaps, unknown backgrounds)` });
+			// Incomplete checks need a manual look (gradients, overlaps, unknown backgrounds); they are attached, not failed.
+			const incomplete = result.incomplete.map((rule) => ({ view: title, theme, rule: rule.id, impact: rule.impact, targets: rule.nodes.slice(0, 3).map((node) => node.target.join(" ")) }));
+			await test.info().attach("axe-incomplete.json", { body: JSON.stringify(incomplete, null, 2), contentType: "application/json" });
 			expect(result.violations.map((violation) => `${violation.id} (${violation.impact}) ${violation.nodes.map((node) => node.target.join(" ")).slice(0, 3).join(" | ")}`)).toEqual([]);
 		});
 	}

@@ -84,7 +84,7 @@ function findingsLog() {
 }
 
 /** Visits the pages and returns the measured elements per group as rows tagged with their page; dialogs and optional tiles are opened on request. */
-async function survey(page, groups, { dialogs = false, tiles = false, pages = PAGES } = {}) {
+async function survey(page, groups, { dialogs = false, tiles = false, pages = PAGES, onView } = {}) {
 	const rows = Object.fromEntries(Object.keys(groups).map((key) => [key, []]));
 	const take = async (where) => {
 		const measured = await page.evaluate(collectComponents, groups);
@@ -101,6 +101,7 @@ async function survey(page, groups, { dialogs = false, tiles = false, pages = PA
 		await settled(page);
 		await animationsSettled(page);
 		await take(href);
+		await onView?.(href);
 		if (!dialogs) continue;
 		const openers = page.locator("[data-dialog-open]:visible");
 		// A list page repeats one opener per row for the same dialog; one opening per dialog id measures every dialog and keeps the run bounded.
@@ -115,6 +116,7 @@ async function survey(page, groups, { dialogs = false, tiles = false, pages = PA
 			await expect(dialog).toBeVisible();
 			await animationsSettled(page);
 			await take(`${href}#${id}`);
+			await onView?.(`${href}#${id}`);
 			await page.keyboard.press("Escape");
 			await expect(dialog).toBeHidden();
 		}
@@ -368,11 +370,8 @@ test("DMS-TABLE-001, DMS-SEG-001, DMS-DESIGN-001: table cells and segmented opti
 test("DMS-SPACE-001, DMS-SIZE-003, DMS-TYPE-001, DMS-ELEV-001: no element uses a padding, gap, radius, font size, weight or shadow outside the token scales", async ({ page }) => {
 	await showOptionalTiles(page);
 	const log = findingsLog();
-	for (const href of PAGES) {
-		await visit(page, href);
-		await expect(page.locator("main#main-content")).toBeVisible();
-		await page.evaluate(() => document.fonts.ready);
-		await animationsSettled(page);
+	// Every page and every dialog it opens is audited, because a closed dialog draws nothing and would pass unseen.
+	await survey(page, {}, { dialogs: true, onView: async (where) => {
 		const tokens = await tokensOf(page);
 		const scales = {
 			spacing: Object.keys(CONTRACT).filter((name) => name.startsWith("--space")).map((name) => tokens[name]),
@@ -381,8 +380,8 @@ test("DMS-SPACE-001, DMS-SIZE-003, DMS-TYPE-001, DMS-ELEV-001: no element uses a
 			weights: Object.keys(RAW).filter((name) => name.includes("weight")).map((name) => tokens[name]),
 			shadows: ["none", tokens["--shadow-panel"], tokens["--shadow-overlay"], tokens["--shadow-control"], tokens["--shadow-badge"]],
 		};
-		for (const finding of await page.evaluate(auditScales, scales)) log.add("DMS-SPACE-001", `${finding.element} ${finding.property}`, finding.value, href);
-	}
+		for (const finding of await page.evaluate(auditScales, scales)) log.add("DMS-SPACE-001", `${finding.element} ${finding.property}`, finding.value, where);
+	} });
 	expect(log.list()).toEqual([]);
 });
 

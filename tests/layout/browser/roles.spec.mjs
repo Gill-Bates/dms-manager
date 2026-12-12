@@ -48,7 +48,7 @@ test("the Data tab of the Administration is not offered to the read-only user or
 	await expect(operator.getByRole("tab", { name: "Data" })).toHaveCount(0);
 	await expect(operator.locator("#admin-data-pane")).toHaveCount(0);
 	const response = await operator.request.post("/ui/administration/data/reset", { failOnStatusCode: false, headers: await unsafeHeaders(context), form: { target: "dashboard_metrics", confirm: "yes", reauth_password: "x" } });
-	expect(response.ok(), `operator reset answered ${response.status()}`).toBe(false);
+	expect(response.status(), "the operator reset is refused for the missing permission").toBe(422);
 	await context.close();
 });
 test("the Administrator is offered the Data tab", async ({ newContext }) => {

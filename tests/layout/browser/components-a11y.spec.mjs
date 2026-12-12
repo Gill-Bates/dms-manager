@@ -204,6 +204,7 @@ test("a DKIM recheck swaps the view in place without a reload and starts no poll
 	await panel.getByRole("button", { name: "Check again" }).click();
 	expect((await swapped).ok()).toBe(true);
 	// The simulated resolver answers the recheck, so the state after the swap is not the load state.
+	await expect(page.locator("#dkim-panel")).not.toHaveAttribute("data-dkim-state", "unknown");
 	await expect(page.getByRole("tabpanel", { name: "DKIM", exact: true }).locator("[data-dkim-result]")).toBeVisible();
 	await expect(page.locator("#dkim-panel")).not.toHaveAttribute("hx-get", /.*/);
 	expect(await page.evaluate(() => window.__sameDocument), "the page was reloaded").toBe(true);
@@ -375,8 +376,10 @@ for (const width of [1280, 375]) {
 		expect(Math.abs(a.y - b.y)).toBeLessThan(2);
 		expect(b.x).toBeGreaterThan(a.x + a.width - 1);
 		const name = await row.getByRole("rowheader").innerText();
-		expect(await check.evaluate((button) => new FormData(button.form).get("domain"))).toBe(name.split("\n")[0].trim());
-		expect(await check.evaluate((button) => button.form?.getAttribute("hx-post"))).toBe("/ui/domains/dns-refresh");
+		const domain = name.split("\n")[0].trim();
+		const posted = page.waitForRequest((request) => new URL(request.url()).pathname === "/ui/domains/dns-refresh" && request.method() === "POST");
+		await check.click();
+		expect(new URLSearchParams((await posted).postData() ?? "").get("domain")).toBe(domain);
 	});
 }
 test("tables are exposed with a name and column headers, and status words stay readable text", async ({ page }) => {

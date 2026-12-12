@@ -4,7 +4,7 @@
 //
 
 // A staging request the server refuses with 422 shows its plain-language reason as an error toast, not inside the
-// submitting form, without a page load, and stages nothing. The refusal is real: the control port makes the inventory read of the adapter fail.
+// submitting form, without a page load, and the refused entry is not staged. The refusal is real: the control port makes the inventory read of the adapter fail.
 import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL } from "./support.mjs";
 

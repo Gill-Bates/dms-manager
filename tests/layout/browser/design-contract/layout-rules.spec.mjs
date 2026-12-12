@@ -140,7 +140,7 @@ async function scrolledDomainsPage(page, ownerSelector = "main.page-content") {
 }
 test.describe("modal scroll lock", () => {
 	test.use({ viewport: { width: 1280, height: 400 } });
-	test("DMS-SCROLL-004, -007, -010: wheel and keyboard do not move the page behind a dialog and close restores it", async ({ page }) => {
+	test("DMS-SCROLL-004, -007, -010: wheel and keyboard do not move the page behind a dialog; closing it releases the lock and returns focus to the opener", async ({ page }) => {
 		const { owner, before } = await scrolledDomainsPage(page);
 		// The opener sits in the page header and is scrolled out of view here; a script click does not scroll it back.
 		await page.locator("#domain-add-open").evaluate((element) => element.click());
@@ -231,7 +231,7 @@ test("DMS-SHELL-005: one h1 per page and the page actions never overlap the head
 });
 
 for (const width of [320, 1280]) {
-	test(`DMS-ELEV-005: the domain listbox is fully visible and operable at ${width} px`, async ({ page }) => {
+	test(`DMS-ELEV-005: the domain listbox of the new-mailbox form is fully visible and operable at ${width} px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 800 });
 		await page.goto("/ui/mailboxes/new");
 		await page.locator("#create-domain-trigger").click();

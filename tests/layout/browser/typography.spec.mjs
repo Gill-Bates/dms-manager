@@ -4,7 +4,7 @@
 //
 
 // The active typography of DESIGN.md 3.2 in the browser (DMS-PRIN-005, DMS-TYPE-003): the font files are requested and
-// served, their faces are loaded, and representative components render with the defined families, never a fallback.
+// served, their faces are loaded, and representative components render with the defined families from loaded faces.
 // Static references and file presence are in tests/layout/test_typography_assets.py; size, weight and line height per role are the design-contract specs.
 import { expect, test } from "./fixtures.mjs";
 import { measureRenderedFonts } from "./typography-measure.mjs";

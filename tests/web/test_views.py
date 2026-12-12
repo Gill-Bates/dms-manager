@@ -1488,6 +1488,18 @@ def test_administration_data_tab_is_hidden_and_refused_without_the_settings_perm
     assert world.rows("SELECT 1 FROM settings_values WHERE key = 'retention.login_attempts.days'") == []
 
 
+def test_administration_data_reset_is_refused_for_the_operator_and_keeps_the_data(world: ApiWorld) -> None:
+    operator = Browser(world, "operator")
+    assert 'id="admin-data-pane"' not in operator.get("/ui/administration").text
+    kept = world.rows("SELECT COUNT(*) AS n FROM login_attempts")[0]["n"]
+    assert kept > 0
+    answer = operator.post(
+        "/ui/administration/data/reset", target="login_attempts", confirm="yes", reauth_password=LOGIN
+    )
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.rows("SELECT COUNT(*) AS n FROM login_attempts")[0]["n"] == kept
+
+
 def _about_with(world: ApiWorld, answers: dict[Subject, bytes | Exception], *, refresh: bool, **headers: str) -> str:
     def transport(url: str, _agent: str, /) -> bytes:
         subject = Subject.MANAGER if "/Gill-Bates/dms-manager/" in url else Subject.DMS
