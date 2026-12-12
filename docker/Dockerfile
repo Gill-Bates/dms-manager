@@ -95,6 +95,8 @@ ENV DEFAULT_RELAY_HOST__FILE=/tmp/docker-mailserver/managed/start/DEFAULT_RELAY_
     TLS_LEVEL__FILE=/tmp/docker-mailserver/managed/start/TLS_LEVEL \
     TZ__FILE=/tmp/docker-mailserver/managed/start/TZ
 COPY --from=manager-build /opt/dms-manager /opt/dms-manager
+# Fails the build when the shipped interpreter cannot import the manager, instead of a runtime crash loop.
+RUN cd /opt/dms-manager && PYTHONDONTWRITEBYTECODE=1 /opt/dms-manager/venv/bin/python -c "import app.container"
 COPY --chmod=0644 docker/image/supervisor/image.conf /etc/supervisor/conf.d/image.conf
 COPY --chmod=0755 docker/image/bootstrap/image-init /opt/dms-image/bootstrap/image-init
 COPY --chmod=0755 docker/image/executor.py /opt/dms-image/executor/executor.py
