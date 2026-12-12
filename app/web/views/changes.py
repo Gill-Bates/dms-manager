@@ -383,11 +383,6 @@ def _applied_text(ctx: Ctx, outcome: ApplyOutcome) -> str:
     if is_verified_success(run):
         count = len(run.operations)
         return f"{count} change{'' if count == 1 else 's'} applied and verified."
-    if run.operator_steps:
-        return (
-            "The changes are saved, but a start setting counts as effective only when the running mail server "
-            "confirms it. See below."
-        )
     return "The changes were applied. The result of each change is shown below."
 
 

@@ -11,7 +11,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from app.adapters.contract import OPERATION_WRITE_START_SETTINGS
 from app.apply.model import (
     STEP_DONE,
     STEP_FAILED,
@@ -19,7 +18,6 @@ from app.apply.model import (
     STEP_UNCONFIRMED,
     STEP_VERIFIED,
     ApplyHistory,
-    OperatorStep,
     StepOutcome,
 )
 from app.services.staging import (
@@ -66,7 +64,6 @@ class SetResult:
     steps_done: int
     steps_total: int
     all_verified: bool
-    operator_steps: tuple[OperatorStep, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -109,11 +106,7 @@ def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
     for operation in group_changes(change_set.items):
         keys = {item.logical_key for item in operation.items}
         touching = [steps[step.index] for step in plan_steps if keys & set(step.logical_keys) and step.index in steps]
-        written = [step for step in touching if step.operation == OPERATION_WRITE_START_SETTINGS]
         status = _operation_state(touching, running=running)
-        # A written and read-back value file is not an effective start setting before the recreate.
-        if written and status == "verified":
-            status = "recreate_pending"
         operations.append(OperationResult(operation.title, status))
     return SetResult(
         change_set=change_set,
@@ -122,7 +115,6 @@ def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
         steps_done=sum(step.status in APPLIED_STEPS for step in history.steps),
         steps_total=len(history.steps),
         all_verified=bool(operations) and all(item.status == "verified" for item in operations),
-        operator_steps=() if history.plan is None else tuple(history.plan.operator_steps),
     )
 
 

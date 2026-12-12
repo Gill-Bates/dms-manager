@@ -21,9 +21,9 @@
       {% set view = row.setting.states.adoption %}
       <br><small class="text-muted">{{ view.note|e }}.</small>
       {% if view.state.value == "applied_unverified" %}
-      <br><small class="text-muted" data-unverified-hint>Written at {{ view.written_at|local_time }}.{% if not writing and step %} The manager cannot confirm the adoption and does not show the value as effective.{% endif %}</small>
+      <br><small class="text-muted" data-unverified-hint>Written at {{ view.written_at|local_time }}. The manager cannot confirm the adoption and does not show the value as effective.</small>
       {% elif view.state.value == "recreate_pending" %}
-      <br><small class="text-muted">Written at {{ view.written_at|local_time }}.{% if not writing and step %} The value counts as effective only when the running mail server confirms it.{% endif %}</small>
+      <br><small class="text-muted">Written at {{ view.written_at|local_time }}. The value counts as effective only when the running mail server confirms it.</small>
       {% endif %}
       {% else %}No write recorded{% endif %}
     </dd>
@@ -70,25 +70,6 @@
     <h2 id="write-running-title">{{ ui.status_badge("applying") }} A write is running</h2>
     <p>The mail server settings are being written. The result is shown once the running mail server confirms it.</p>
   </section>
-  {% elif step %}
-  <section class="panel" id="operator-step" aria-labelledby="operator-step-title" data-operator-step="{{ step.kind|e }}">
-    <h2 id="operator-step-title">{{ ui.status_badge("action_required") }} Recreate the mail server</h2>
-    <p>You recreate the mail server yourself; the manager does not. A restart is not enough to apply start settings.</p>
-    <dl class="key-value">
-      <dt>Working directory</dt><dd><code class="u-mono" data-working-directory>{{ step.working_directory|e }}</code></dd>
-      <dt>Command</dt><dd><code class="u-mono" data-recreate-command>{{ step.command|e }}</code></dd>
-    </dl>
-    <p class="text-muted" data-operator-note>{{ step.note|e }}</p>
-    {% if access.apply %}
-    {% call ui.hx_form(base_url ~ "/report-recreated", "Report that you recreated the mail server", "report-recreated-form") %}
-      <p class="text-muted">The report is logged as reported by the operator, not proven. It changes no state: a setting is Effective only when the running mail server shows its value.</p>
-      <div class="button-row">{{ ui.button("I recreated the mail server", kind="default", type="submit", icon="check") }}</div>
-    {% endcall %}
-    {% endif %}
-  </section>
-  {% endif %}
-  {% if reported %}
-  <p id="reported-recreate" class="text-muted" data-reported-recreate>Reported by {{ reported.actor|e }} at {{ reported.reported_at|local_time }}: {{ reported.note|e }}.</p>
   {% endif %}
 
   {% if not groups %}

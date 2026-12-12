@@ -27,10 +27,9 @@ from app.api.v1.models import (
     StageChange,
     StagePassword,
 )
-from app.apply.model import ApplyConfirmation, OperatorStep
+from app.apply.model import ApplyConfirmation
 from app.middleware.route_limit import RATE_LIMIT_DEFAULT, RATE_LIMIT_HEAVY, rate_limit
 from app.services.staging import (
-    STATUS_SUCCEEDED,
     ChangeItemView,
     ChangeSetView,
     ConflictView,
@@ -200,17 +199,7 @@ def review(change_set_id: int, services: ServicesDep, actor: ActorDep) -> public
 def apply(
     change_set_id: int, body: ConfirmationBody, services: ServicesDep, actor: ActorDep
 ) -> public.PublicApplyOutcome:
-    """The confirmation names the content digest, base revision and plan of the review; a difference voids it.
-
-    After a verified apply the answer lists the operator steps; the manager shows them and never runs them.
-    """
+    """The confirmation names the content digest, base revision and plan of the review; a difference voids it."""
     confirmation = ApplyConfirmation(**body.model_dump())
     outcome = services.engine.apply(actor, change_set_id, confirmation)
-    return public.outcome(outcome, _operator_steps(services, actor, outcome.status, change_set_id))
-
-
-def _operator_steps(services: ServicesDep, actor: ActorDep, status: str, change_set_id: int) -> list[OperatorStep]:
-    if status != STATUS_SUCCEEDED:
-        return []
-    plan = services.engine.history_of(actor, change_set_id).plan
-    return [] if plan is None else list(plan.operator_steps)
+    return public.outcome(outcome)

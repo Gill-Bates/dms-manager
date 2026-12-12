@@ -67,7 +67,6 @@ def get_mail_server(request: Request, services: ServicesDep) -> MailServer:
                     registry=registry,
                     adapter=services.adapter,
                     permissions=services.auth,
-                    audit=services.audit_log,
                     writing=services.engine.start_write_running,
                 )
             )

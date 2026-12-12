@@ -61,7 +61,6 @@ ADOPTION_TEXT = {
     "effective": ("verified", "Effective"),
 }
 NOT_OBSERVABLE_NOTE = "The running mail server does not show this value."
-REPORT_TEXT = "Your report was recorded as reported by the operator, not proven. No state changed."
 
 
 @dataclass(frozen=True)
@@ -213,8 +212,6 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         "problem": None,
         "groups": [],
         "writing": False,
-        "step": None,
-        "reported": None,
         "last_written_at": None,
     }
     if not connection.connected:
@@ -236,8 +233,6 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         for group in settings.groups
     ]
     context["writing"] = settings.writing or summary.writing
-    context["step"] = None if context["writing"] else summary.operator_step
-    context["reported"] = summary.reported_recreate
     context["last_written_at"] = summary.last_written_at
     return context
 
@@ -335,13 +330,3 @@ def stage_reset(ctx: Ctx, values: FormValues) -> HTMLResponse:
         return f"Reset of {display_label(key)} to the DMS default staged."
 
     return _answer(ctx, attempt(work, "Staged", "", ctx.services.dms_connection), refused)
-
-
-@router.post("/system/mail-server/report-recreated")
-def report_recreated(ctx: Ctx) -> HTMLResponse:
-    def work() -> str:
-        get_mail_server(ctx.request, ctx.services).adoption.report_recreated(ctx.actor)
-        return REPORT_TEXT
-
-    notice = attempt(work, "Reported")
-    return fragment(ctx, BODY, notice, toast=True, **_context(ctx))

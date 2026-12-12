@@ -23,17 +23,15 @@ from hypothesis import strategies as st
 
 from app.adapters.base import OperationCall, OperationResult
 from app.adapters.simulated import SimulatedDmsAdapter
-from app.db.sqlite.repositories import AuditLogRepository, GenerationTarget, StartGenerationRepository
+from app.db.sqlite.repositories import GenerationTarget
 from app.schemas.domain import Adoption, ObservationState
 from app.services import start_adoption
 from app.services.actual_state import Observed
 from app.services.ports import Actor, PermissionDeniedError
-from app.services.staging import PERMISSION_APPLY, PERMISSION_VIEW
+from app.services.staging import PERMISSION_VIEW
 from app.services.start_adoption import (
-    AUDIT_RECREATE_REPORTED,
     MEASUREMENT_INTERVAL,
     NOTE_PENDING,
-    NOTE_REPORTED,
     NOTE_UNCONFIRMED,
     AdoptionDependencies,
     AdoptionOptions,
@@ -168,18 +166,14 @@ def test_property_6_an_adoption_state_needs_an_observation_and_never_assumes_a_r
         assert view is not None
         assert view.written_at == case.generation.written_at
         assert "recreated" not in view.note.lower()
-        if view.operator_step is not None:
-            assert "recreated" not in view.operator_step.note.lower()
         if CONTRACTS[key].observation == "none":
             assert view.state is Adoption.APPLIED_UNVERIFIED
             assert view.note.startswith(NOTE_UNCONFIRMED)
         elif view.state is Adoption.EFFECTIVE:
             assert evidence_exists(case, CONTRACTS[key], now)
-            assert view.operator_step is None
             assert view.observed_at is not None
         else:
             assert not evidence_exists(case, CONTRACTS[key], now)
-            assert view.operator_step is not None
 
 
 @EXAMPLES
@@ -233,7 +227,6 @@ def test_a_value_of_zero_is_never_effective_from_a_missing_number() -> None:
     assert view is not None
     assert view.state is Adoption.APPLIED_UNVERIFIED
     assert view.note.startswith(NOTE_UNCONFIRMED)
-    assert view.operator_step is not None
     zero = Observation("known", 0, at(20), at(21))
     assert evaluate({SIZE: case_with(0, (zero,))}, at(25))[SIZE].state is Adoption.APPLIED_UNVERIFIED
 
@@ -242,11 +235,10 @@ def test_a_known_observation_after_the_write_is_effective_and_names_what_it_cove
     known = Observation("known", 52_428_800, at(20), at(21))
     view = evaluate({SIZE: case_with(52_428_800, (known,))}, at(25))[SIZE]
     assert view is not None
-    assert (view.state, view.covers, view.observed_at, view.operator_step) == (
+    assert (view.state, view.covers, view.observed_at) == (
         Adoption.EFFECTIVE,
         "the SMTP greeting",
         at(21),
-        None,
     )
 
 
@@ -347,7 +339,6 @@ def build_rig(permissions: ScriptedPermissions | None = None, interval: timedelt
         registry=default_registry(),
         adapter=adapter,
         permissions=permissions or world.dependencies.permissions,
-        audit=world.dependencies.audit,
         writing=lambda: writing[0],
     )
     service = StartAdoptionService(dependencies, AdoptionOptions(clock=clock, interval=interval))
@@ -373,8 +364,6 @@ def test_restart_leaves_the_state_pending_and_recreate_makes_it_effective() -> N
     pending = rig.service.summary(ADMIN).settings[SIZE]
     assert pending is not None
     assert pending.state is Adoption.RECREATE_PENDING
-    assert pending.operator_step is not None
-    assert pending.operator_step.working_directory == "docker/"
 
     rig.adapter.inner.restart()
     assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.RECREATE_PENDING
@@ -384,8 +373,6 @@ def test_restart_leaves_the_state_pending_and_recreate_makes_it_effective() -> N
     effective = summary.settings[SIZE]
     assert effective is not None
     assert effective.state is Adoption.EFFECTIVE
-    assert effective.operator_step is None
-    assert summary.operator_step is None
     assert summary.recreate_evidence is None
 
 
@@ -400,7 +387,7 @@ def test_a_limit_of_zero_stays_unconfirmed_even_after_a_recreate() -> None:
     assert view.note.startswith(NOTE_UNCONFIRMED)
 
 
-def test_a_key_without_a_running_value_is_unconfirmed_with_the_operator_step() -> None:
+def test_a_key_without_a_running_value_is_unconfirmed() -> None:
     rig = build_rig()
     change_set = rig.world.stage({MAILBOX: 2_000_000_000})
     _, confirmation = rig.world.review(change_set, risk=True)
@@ -409,9 +396,6 @@ def test_a_key_without_a_running_value_is_unconfirmed_with_the_operator_step() -
     view = rig.service.summary(ADMIN).settings[MAILBOX]
     assert view is not None
     assert view.state is Adoption.APPLIED_UNVERIFIED
-    assert view.operator_step is not None
-    assert "after" in view.operator_step.note
-    assert view.operator_step.note.endswith("shows no value for this setting.")
 
 
 def test_a_changed_stored_value_gives_no_state_and_is_listed_as_differing() -> None:
@@ -439,8 +423,7 @@ def test_one_measurement_per_interval_is_shared_and_a_failed_one_drops_the_evide
     failed = rig.service.summary(ADMIN).settings[SIZE]
     assert failed.state is Adoption.APPLIED_UNVERIFIED
     assert failed.note != NOTE_PENDING
-    assert failed.operator_step is not None
-    assert "could not be read" in failed.operator_step.note
+    assert "could not be read" in failed.note
     assert rig.adapter.calls.count("read-running-settings") == CALLS_AFTER_FAILURE
 
 
@@ -458,19 +441,18 @@ def test_a_new_generation_discards_the_cached_measurement() -> None:
     assert rig.adapter.calls.count("read-running-settings") == CALLS_AFTER_FAILURE
 
 
-def test_while_a_start_write_runs_the_summary_reports_writing_without_a_step_or_a_read() -> None:
+def test_while_a_start_write_runs_the_summary_reports_writing_or_a_read() -> None:
     rig = build_rig()
     apply_size(rig)
     rig.adapter.calls.clear()
     rig.writing[0] = True
     summary = rig.service.summary(ADMIN)
     assert summary.writing is True
-    assert summary.operator_step is None
     assert summary.settings == {}
     assert rig.adapter.calls == []
 
 
-def test_a_denied_actor_triggers_no_read_and_no_audit_entry() -> None:
+def test_a_denied_actor_triggers_no_read() -> None:
     nobody = Actor("nobody")
     rig = build_rig(ScriptedPermissions())
     apply_size(rig)
@@ -478,35 +460,7 @@ def test_a_denied_actor_triggers_no_read_and_no_audit_entry() -> None:
     with pytest.raises(PermissionDeniedError) as view_denied:
         rig.service.summary(nobody)
     assert view_denied.value.permission == PERMISSION_VIEW
-    with pytest.raises(PermissionDeniedError) as report_denied:
-        rig.service.report_recreated(Actor("viewer"))
-    assert report_denied.value.permission == PERMISSION_APPLY
     assert rig.adapter.calls == []
-    assert AuditLogRepository(rig.world.database).query(action=AUDIT_RECREATE_REPORTED) == []
-
-
-def test_the_operator_report_writes_one_audit_entry_and_changes_no_state() -> None:
-    rig = build_rig()
-    apply_size(rig)
-    rig.clock.advance(timedelta(seconds=1))
-    before = rig.service.summary(ADMIN)
-    assert before.reported_recreate is None
-    generations_before = StartGenerationRepository(rig.world.database).latest_per_key()
-    stored_before = dict(rig.adapter.inner.state.start_values)
-
-    reported = rig.service.report_recreated(ADMIN)
-
-    rows = AuditLogRepository(rig.world.database).query(action=AUDIT_RECREATE_REPORTED)
-    assert [(row["actor"], row["result"]) for row in rows] == [("admin", "reported")]
-    assert reported.note == NOTE_REPORTED
-    after = rig.service.summary(ADMIN)
-    assert after.reported_recreate is not None
-    assert after.reported_recreate.actor == "admin"
-    assert after.settings == before.settings
-    assert after.recreate_evidence is None
-    assert StartGenerationRepository(rig.world.database).latest_per_key() == generations_before
-    assert rig.adapter.inner.state.start_values == stored_before
-    assert rig.adapter.inner.state.running[SIZE] != NEW_SIZE
 
 
 CLAMAV = "services.clamav.enabled"
@@ -528,7 +482,6 @@ def _runtime_view(observation: Observation | None, *, contract: ObservationContr
 def test_a_confirming_observation_makes_a_runtime_key_effective_without_a_recreate_step() -> None:
     view = _runtime_view(Observation("known", True, at(2), at(3)))
     assert view.state is Adoption.EFFECTIVE
-    assert view.operator_step is None
 
 
 @pytest.mark.parametrize(
@@ -548,4 +501,3 @@ def test_without_a_confirmation_a_runtime_key_stays_unconfirmed_and_asks_for_no_
 ) -> None:
     view = _runtime_view(observation, contract=contract)
     assert view.state is Adoption.APPLIED_UNVERIFIED
-    assert view.operator_step is None

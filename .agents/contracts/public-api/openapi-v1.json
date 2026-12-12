@@ -100,29 +100,9 @@
             ],
             "title": "Last Written At"
           },
-          "operator_step": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperatorStep"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "recreate_evidence": {
             "title": "Recreate Evidence",
             "type": "null"
-          },
-          "reported_recreate": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ReportedRecreate"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "settings": {
             "additionalProperties": {
@@ -147,9 +127,7 @@
           "writing",
           "settings",
           "differing",
-          "operator_step",
-          "last_written_at",
-          "reported_recreate"
+          "last_written_at"
         ],
         "title": "AdoptionSummary",
         "type": "object"
@@ -192,16 +170,6 @@
             ],
             "title": "Observed At"
           },
-          "operator_step": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperatorStep"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "state": {
             "$ref": "#/components/schemas/Adoption"
           },
@@ -218,8 +186,7 @@
           "written_at",
           "observed_at",
           "covers",
-          "note",
-          "operator_step"
+          "note"
         ],
         "title": "AdoptionView",
         "type": "object"
@@ -3056,36 +3023,6 @@
         "title": "OperationStatus",
         "type": "string"
       },
-      "OperatorStep": {
-        "additionalProperties": false,
-        "description": "A step the operator runs after the apply; the manager never executes it (Requirement 3.2).",
-        "properties": {
-          "command": {
-            "title": "Command",
-            "type": "string"
-          },
-          "kind": {
-            "title": "Kind",
-            "type": "string"
-          },
-          "note": {
-            "title": "Note",
-            "type": "string"
-          },
-          "working_directory": {
-            "title": "Working Directory",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "working_directory",
-          "command",
-          "note"
-        ],
-        "title": "OperatorStep",
-        "type": "object"
-      },
       "PasswordChange": {
         "additionalProperties": false,
         "properties": {
@@ -3190,13 +3127,6 @@
             "default": "",
             "title": "Message",
             "type": "string"
-          },
-          "operator_steps": {
-            "items": {
-              "$ref": "#/components/schemas/OperatorStep"
-            },
-            "title": "Operator Steps",
-            "type": "array"
           },
           "reconciliation_offer": {
             "default": false,
@@ -3309,13 +3239,6 @@
             "title": "Notes",
             "type": "array"
           },
-          "operator_steps": {
-            "items": {
-              "$ref": "#/components/schemas/OperatorStep"
-            },
-            "title": "Operator Steps",
-            "type": "array"
-          },
           "plan_id": {
             "title": "Plan Id",
             "type": "string"
@@ -3363,7 +3286,6 @@
           "apply_classes",
           "affected_components",
           "recreations",
-          "operator_steps",
           "interruption_expected",
           "requires_management_backup",
           "requires_risk_confirmation",
@@ -3690,31 +3612,6 @@
           "valid"
         ],
         "title": "RecheckResult",
-        "type": "object"
-      },
-      "ReportedRecreate": {
-        "additionalProperties": false,
-        "properties": {
-          "actor": {
-            "title": "Actor",
-            "type": "string"
-          },
-          "note": {
-            "default": "reported by the operator, not proven",
-            "title": "Note",
-            "type": "string"
-          },
-          "reported_at": {
-            "format": "date-time",
-            "title": "Reported At",
-            "type": "string"
-          }
-        },
-        "required": [
-          "actor",
-          "reported_at"
-        ],
-        "title": "ReportedRecreate",
         "type": "object"
       },
       "RequiredPasswordChange": {
@@ -6717,7 +6614,7 @@
     },
     "/api/v1/change-sets/{change_set_id}/apply": {
       "post": {
-        "description": "The confirmation names the content digest, base revision and plan of the review; a difference voids it.\n\nAfter a verified apply the answer lists the operator steps; the manager shows them and never runs them.",
+        "description": "The confirmation names the content digest, base revision and plan of the review; a difference voids it.",
         "operationId": "apply_api_v1_change_sets__change_set_id__apply_post",
         "parameters": [
           {
@@ -9814,7 +9711,7 @@
     },
     "/api/v1/mail-server/adoption": {
       "get": {
-        "description": "Recreate_Pending and Applied_Unverified per key and the operator step; no recreation is ever claimed.",
+        "description": "The adoption state per written start setting.",
         "operationId": "adoption_api_v1_mail_server_adoption_get",
         "responses": {
           "200": {
@@ -9887,86 +9784,6 @@
           }
         ],
         "summary": "Adoption of the written start settings",
-        "tags": [
-          "mail-server"
-        ]
-      }
-    },
-    "/api/v1/mail-server/adoption/report-recreated": {
-      "post": {
-        "description": "Logged as reported by the operator, not proven; no state changes.",
-        "operationId": "report_recreated_api_v1_mail_server_adoption_report_recreated_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReportedRecreate"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not authenticated"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Permission, CSRF token or re-authentication missing"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Conflict: duplicate address, stale base revision, busy"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The request violates the schema or a validation rule"
-          },
-          "428": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A required initial password change is pending"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "api_key": []
-          }
-        ],
-        "summary": "Record that the operator recreated the mail server",
         "tags": [
           "mail-server"
         ]

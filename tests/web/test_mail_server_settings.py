@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""The Mail server settings page: separate states, staging through the shared use cases, reset and the operator step."""
+"""The Mail server settings page: separate states, staging through the shared use cases, and reset."""
 
 from __future__ import annotations
 
@@ -35,7 +35,6 @@ SIZE = KEY_MESSAGE_SIZE_LIMIT
 MAILBOX = KEY_MAILBOX_SIZE_LIMIT
 LONG_MAX = 2**63 - 1
 GROUP = "delivery"
-RECREATE_COMMAND = "docker compose up -d --force-recreate mailserver"
 
 
 class Browser(SignedInBrowser):
@@ -282,13 +281,11 @@ def test_services_and_mail_server_pages_share_adoption_labels(world: ApiWorld) -
     assert "Applied, not verified" in settings
 
 
-def test_an_applied_start_setting_keeps_the_result_box_with_the_recreate_step(world: ApiWorld) -> None:
+def test_an_applied_start_setting_asks_the_operator_for_no_command(world: ApiWorld) -> None:
     apply_value(world, SIZE, 5242880)
     text = Browser(world).get("/ui/changes").text
-    assert "Saved, not yet confirmed" in text
-    assert "docker compose up -d --force-recreate mailserver" in text
-    assert "only the recreate is supported" in text
-    assert "Every change was applied and checked" not in text
+    assert "force-recreate" not in text
+    assert "Saved, not yet confirmed" not in text
 
 
 @pytest.mark.parametrize("key", ["dkim.signing.engine", "no.such.key", "mail.mailbox.quota.x@example.org", ""])
@@ -386,34 +383,15 @@ def test_a_reset_is_offered_only_for_a_written_value_and_staged_as_its_own_kind(
     assert "Reset to the DMS default" in state(browser.get(PAGE).text, SIZE, "staged")
 
 
-def test_a_pending_adoption_shows_the_operator_step_and_never_a_restart(world: ApiWorld) -> None:
+def test_a_written_start_setting_asks_for_no_restart_or_recreate_and_is_not_shown_as_effective(world: ApiWorld) -> None:
     apply_value(world, SIZE, "52428800")
-    browser = Browser(world)
-    page = browser.get(PAGE).text
-    assert re.search(rf"data-recreate-command>\s*{re.escape(RECREATE_COMMAND)}\s*<", page)
-    assert re.search(r"data-working-directory>\s*docker/\s*<", page)
-    assert state(page, SIZE, "adoption").startswith("Pending Awaiting confirmation")
-    assert 'data-adoption="recreate_pending"' in page
+    page = Browser(world).get(PAGE).text
     assert state(page, SIZE, "written") == "52428800"
     assert state(page, SIZE, "running") == "10240000"
-    assert "A restart is not enough" in page
-    commands = re.findall(r"<code[^>]*>(.*?)</code>", page, re.DOTALL)
-    assert commands and not [c for c in commands if "restart" in c]
+    assert "data-operator-step" not in page
+    assert "report-recreated" not in page
+    assert not re.findall(r"<code[^>]*>[^<]*(?:restart|recreate)[^<]*</code>", page)
     assert 'data-adoption="effective"' not in page
-
-
-def test_the_report_changes_no_state_and_is_shown_as_not_proven(world: ApiWorld) -> None:
-    apply_value(world, SIZE, "52428800")
-    browser = Browser(world)
-    before = browser.get(PAGE).text
-    answer = browser.post(f"{PAGE}/report-recreated")
-    assert answer.status_code == HTTPStatus.OK
-    assert "not proven" in toast(answer)["text"]
-    after = browser.get(PAGE).text
-    assert 'data-adoption="recreate_pending"' in after
-    assert "reported by the operator, not proven" in after
-    assert state(after, SIZE, "running") == state(before, SIZE, "running") == "10240000"
-    assert 'data-adoption="effective"' not in after
 
 
 def test_an_unobservable_value_stays_applied_unverified_with_the_text_of_the_spec(world: ApiWorld) -> None:
@@ -429,7 +407,7 @@ def test_an_unobservable_value_stays_applied_unverified_with_the_text_of_the_spe
     assert "Effective" not in text
 
 
-def test_no_recreate_command_is_offered_while_a_write_runs(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_operator_step_is_offered_while_a_write_runs(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     apply_value(world, SIZE, "52428800")
     monkeypatch.setattr(world.services.engine, "start_write_running", lambda: True)
     page = Browser(world).get(PAGE).text
@@ -437,17 +415,15 @@ def test_no_recreate_command_is_offered_while_a_write_runs(world: ApiWorld, monk
     assert "The result is shown once the running mail server confirms it" in page
     assert "Run the recreate command after this time" not in section(page, SIZE)
     assert "shows the new value only after you recreate it" not in section(page, SIZE)
-    assert "data-recreate-command" not in page
+    assert "data-operator-step" not in page
     assert "report-recreated" not in page
-    assert RECREATE_COMMAND not in page
 
 
-def test_a_viewer_sees_the_states_but_no_control_and_cannot_stage_or_report(world: ApiWorld) -> None:
+def test_a_viewer_sees_the_states_but_no_control_and_cannot_stage(world: ApiWorld) -> None:
     apply_value(world, SIZE, "52428800")
     viewer = Browser(world, "viewer")
     staged_before = items(world)
     page = viewer.get(PAGE).text
-    assert RECREATE_COMMAND in page
     assert "settings-area" not in page
     assert "Stage changes" not in page
     assert "report-recreated" not in page
@@ -456,7 +432,6 @@ def test_a_viewer_sees_the_states_but_no_control_and_cannot_stage_or_report(worl
         viewer.stage(SIZE, "1"),
         viewer.post(f"{PAGE}/groups/{GROUP}", **{SIZE: "1"}),
         viewer.post(f"{PAGE}/reset", key=SIZE),
-        viewer.post(f"{PAGE}/report-recreated"),
     )
     for answer in refusals:
         assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY

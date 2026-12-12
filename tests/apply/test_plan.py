@@ -182,11 +182,7 @@ def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_ov
     assert step.compensation["operation"] == "restore-start-settings"
     assert plan.interruption_expected
     assert plan.recreations == ["DMS container (recreation)"]
-    (operator,) = plan.operator_steps
-    assert operator.working_directory == "docker/"
-    assert operator.command == "docker compose up -d --force-recreate mailserver"
-    assert "docker compose restart" in operator.note
-    assert "only the recreate is supported" in operator.note
+    assert not hasattr(plan, "operator_steps")
 
 
 START_KEYS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RESTART]
@@ -214,9 +210,7 @@ def staged_start_items(draw: st.DrawFn) -> list[Record]:
 
 @EXAMPLES
 @given(items=staged_start_items(), data=st.data())
-def test_property_7_a_start_settings_plan_is_one_write_step_with_one_operator_step(
-    items: list[Record], data: st.DataObject
-) -> None:
+def test_property_7_a_start_settings_plan_is_one_write_step(items: list[Record], data: st.DataObject) -> None:
     shuffled = data.draw(st.permutations(items))
 
     plan = build_plan(start_inputs(items, {}))
@@ -230,9 +224,6 @@ def test_property_7_a_start_settings_plan_is_one_write_step_with_one_operator_st
             assert step.expected[key] == {"present": False}  # never the Registry_Default
         else:
             assert step.expected[key] == {"present": True, "value": item["new_value"]}
-    (operator,) = plan.operator_steps
-    assert operator.working_directory == "docker/"
-    assert operator.command == "docker compose up -d --force-recreate mailserver"
     assert plan.interruption_expected
     assert plan.plan_id == reordered.plan_id
 

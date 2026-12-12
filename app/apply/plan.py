@@ -27,7 +27,7 @@ from app.adapters.contract import (
     WriteStartSettingsParams,
     operation,
 )
-from app.apply.model import ApplyError, ExecutionPlan, OperatorStep, PlanStep
+from app.apply.model import ApplyError, ExecutionPlan, PlanStep
 from app.db.sqlite.repositories import Record
 from app.schemas.domain import AliasKind, SettingScalar, alias_kind_of
 from app.services.actual_state import ActualState
@@ -46,14 +46,6 @@ from app.settings.registry import (
 
 RECREATE_COMPONENT = "DMS container (recreation)"
 START_SETTINGS_COMPONENT = "Start settings"
-OPERATOR_RECREATE_KIND = "recreate_mail_server"
-OPERATOR_RECREATE_DIRECTORY = "docker/"
-OPERATOR_RECREATE_COMMAND = "docker compose up -d --force-recreate mailserver"
-OPERATOR_RECREATE_NOTE = (
-    "Run it in the docker/ directory of the installation after the apply has finished. "
-    "A restart (docker compose restart) does not apply start settings consistently: it takes over only parts "
-    "of them and can leave DMS inconsistent; only the recreate is supported."
-)
 NOTE_NO_ROLLBACK = "An apply is not a transactional apply and offers no guaranteed rollback."
 NOTE_SIMULATED = "Simulation: the apply changes only the simulated DMS adapter, no real DMS."
 RISK_NO_DMS_BACKUP = "no verified DMS backup available"
@@ -128,18 +120,6 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
     ]
     start = any(step.operation == OPERATION_WRITE_START_SETTINGS for step in steps)
     recreate = start
-    operator_steps = (
-        [
-            OperatorStep(
-                kind=OPERATOR_RECREATE_KIND,
-                working_directory=OPERATOR_RECREATE_DIRECTORY,
-                command=OPERATOR_RECREATE_COMMAND,
-                note=OPERATOR_RECREATE_NOTE,
-            )
-        ]
-        if start
-        else []
-    )
     classes = sorted({step.apply_class for step in steps})
     risk: list[str] = []
     if recreate:
@@ -150,7 +130,6 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
         "content_digest": inputs.content_digest,
         "base_revision": inputs.base_revision,
         "steps": [step.model_dump(mode="json") for step in steps],
-        "operator_steps": [step.model_dump(mode="json") for step in operator_steps],
         "adapter_state": dict(inputs.adapter_state),
         # The confirmation covers the backup and risks shown with the plan; a change must invalidate it.
         "last_verified_dms_backup": inputs.last_verified_dms_backup,
@@ -166,7 +145,6 @@ def build_plan(inputs: PlanInputs) -> ExecutionPlan:
         apply_classes=classes,
         affected_components=sorted({component for step in steps for component in step.components}),
         recreations=[RECREATE_COMPONENT] if recreate else [],
-        operator_steps=operator_steps,
         interruption_expected=recreate,
         requires_management_backup=False,
         last_verified_dms_backup=inputs.last_verified_dms_backup,

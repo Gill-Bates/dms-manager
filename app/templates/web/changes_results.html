@@ -31,15 +31,6 @@
     <p role="status">{{ run.steps_done }} of {{ run.steps_total }} steps are done. This view updates as the steps finish.</p>
     {% elif status == "succeeded" %}
     <p>{% if run.all_verified %}Every change was applied and checked against the mail server.{% else %}The changes were applied. A change marked as unknown cannot be read back from the mail server.{% endif %}</p>
-    {% if run.operator_steps %}
-    <div class="ui-notification ui-notification-warning" role="status">
-      <strong class="ui-notification-title">Saved, not yet confirmed</strong>
-      <span class="ui-notification-text">A start setting is applied by the executor, but it counts as effective only when the running mail server confirms it. The written value file alone is not a verified change.</span>
-    </div>
-    {% for step in run.operator_steps %}
-    <p>In the <span class="u-mono">{{ step.working_directory }}</span> directory of the installation, run <code class="u-mono">{{ step.command }}</code>. {{ step.note }}</p>
-    {% endfor %}
-    {% endif %}
     {% elif status == "partial" %}
     <p>Some changes reached the mail server and others did not. The apply stopped and is not repeated automatically. Nothing was undone automatically either.</p>
     {% elif status == "failed" %}

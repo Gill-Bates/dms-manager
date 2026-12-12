@@ -15,7 +15,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.v1.deps import ActorDep, MailServerDep
-from app.services.start_adoption import AdoptionSummary, MailServerSettings, ReportedRecreate
+from app.services.start_adoption import AdoptionSummary, MailServerSettings
 
 router = APIRouter(prefix="/mail-server", tags=["mail-server"])
 
@@ -28,11 +28,5 @@ def settings(mail_server: MailServerDep, actor: ActorDep) -> MailServerSettings:
 
 @router.get("/adoption", summary="Adoption of the written start settings")
 def adoption(mail_server: MailServerDep, actor: ActorDep) -> AdoptionSummary:
-    """Recreate_Pending and Applied_Unverified per key and the operator step; no recreation is ever claimed."""
+    """The adoption state per written start setting."""
     return mail_server.adoption.summary(actor)
-
-
-@router.post("/adoption/report-recreated", summary="Record that the operator recreated the mail server")
-def report_recreated(mail_server: MailServerDep, actor: ActorDep) -> ReportedRecreate:
-    """Logged as reported by the operator, not proven; no state changes."""
-    return mail_server.adoption.report_recreated(actor)

@@ -22,7 +22,6 @@ from app.apply.model import (
     Conflict,
     ExecutionPlan,
     ModelBase,
-    OperatorStep,
     PlanStep,
     PreflightResult,
     ReviewPackage,
@@ -58,7 +57,6 @@ class PublicPlan(ModelBase):
     apply_classes: list[str]
     affected_components: list[str]
     recreations: list[str]
-    operator_steps: list[OperatorStep]
     interruption_expected: bool
     requires_management_backup: bool
     last_verified_dms_backup: str | None = None
@@ -89,7 +87,6 @@ class PublicApplyOutcome(ModelBase):
     message: str = ""
     run_id: int | None = None
     affected_keys: list[str] = Field(default_factory=list)
-    operator_steps: list[OperatorStep] = Field(default_factory=list)
 
 
 def _wire(registry: SettingsRegistry, key: str, value: Any) -> Any:
@@ -166,5 +163,5 @@ def review(registry: SettingsRegistry, package: ReviewPackage) -> PublicReview:
     )
 
 
-def outcome(source: ApplyOutcome, operator_steps: list[OperatorStep]) -> PublicApplyOutcome:
-    return PublicApplyOutcome(**source.model_dump(), operator_steps=operator_steps)
+def outcome(source: ApplyOutcome) -> PublicApplyOutcome:
+    return PublicApplyOutcome(**source.model_dump())
