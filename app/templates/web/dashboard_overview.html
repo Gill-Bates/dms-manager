@@ -18,7 +18,7 @@
     {% set described = (["card-" ~ card.id ~ "-summary"] if headline is none else []) + (["card-" ~ card.id ~ "-detail"] if card.facts or detail_text else []) %}
     {% set destination = overview.action.href if card.id == "system" and overview.action else (card.link.href if card.link else "/ui/changes") %}
     <article class="ui-card ui-card-compact ui-card-hero overview-card" id="card-{{ card.id }}" data-card="{{ card.id }}"{% if hero_hidden %} hidden{% endif %} data-quality="{{ card.quality.value }}"{% if card.id == "system" %} data-overview-state="{{ overview.state.value }}"{% endif %} aria-labelledby="card-{{ card.id }}-title">
-      <a class="ui-card-hero-link" href="{{ destination }}"{% if described %} aria-describedby="{{ described|join(' ') }}"{% endif %}>
+      <a class="ui-card-hero-link" href="{{ destination }}" data-focus-key="overview-{{ card.id|e }}"{% if described %} aria-describedby="{{ described|join(' ') }}"{% endif %}>
         <div class="ui-card-hero-head">
           <span class="material-icons ui-card-hero-icon" aria-hidden="true">{{ icons[card.id] }}</span>
           <h2 class="ui-metric-label" id="card-{{ card.id }}-title">{{ card.title }}</h2>

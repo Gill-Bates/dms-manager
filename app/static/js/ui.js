@@ -194,28 +194,6 @@
 			dialog.close();
 		}
 	});
-	// A swap replaces the focused element, so focus is restored on its counterpart by id or href.
-	let swapFocus = null;
-	doc.body.addEventListener("htmx:beforeSwap", (event) => {
-		const swapTarget = event.detail.target;
-		const active = doc.activeElement;
-		swapFocus = null;
-		if (swapTarget?.id && active && active !== doc.body && swapTarget.contains(active)) {
-			swapFocus = { root: swapTarget.id, id: active.id, href: active.getAttribute("href") };
-		}
-	});
-	// afterSettle runs after the afterSwap listeners that rebuild parts of the swapped fragment.
-	doc.body.addEventListener("htmx:afterSettle", () => {
-		if (!swapFocus) {
-			return;
-		}
-		const { root, id, href } = swapFocus;
-		swapFocus = null;
-		const scope = doc.getElementById(root);
-		const next = (id && doc.getElementById(id))
-			|| (href && [...(scope?.querySelectorAll("a[href]") ?? [])].find((link) => link.getAttribute("href") === href));
-		next?.focus({ preventScroll: true });
-	});
 	doc.body.addEventListener("htmx:afterSwap", (event) => {
 		if (event.target.matches?.("[data-form-error]")) {
 			bindFieldError(event.target);

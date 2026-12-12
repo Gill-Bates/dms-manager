@@ -221,7 +221,7 @@ test("DMS-CHART-001/003: the totals text sums valid values, marks gaps as a lowe
 	assert.equal(totalsText(model, ["A", "B", "C"]), "Totals of the values shown: A: 5; B: at least 4; C: unknown.");
 });
 
-test("a failed range request clears values from the previously selected range", async () => {
+test("a failed range request keeps the previous drawing and says so in the summary", async () => {
 	const page = loadDashboard();
 	page.requests[0].resolve({ ok: true, json: async () => ({ points: [point("2026-01-01T00:00:00Z", 24)] }) });
 	await flush();
@@ -229,10 +229,9 @@ test("a failed range request clears values from the previously selected range", 
 	page.choose("7d");
 	page.requests[1].resolve({ ok: false, status: 503 });
 	await flush();
-	assert.deepEqual(plain(page.chart.data.labels), []);
-	assert.deepEqual(plain(page.chart.data.datasets[0].data), []);
+	assert.deepEqual(plain(page.chart.data.datasets[0].data), [24]);
 	assert.match(page.summary.textContent, /could not be loaded/);
-	assert.equal(page.attributes.has("data-chart-empty"), true);
+	assert.equal(page.attributes.has("data-chart-empty"), false);
 });
 
 test("the summary says Analyzing while the first interval is pending and states the plain result once settled", async () => {
