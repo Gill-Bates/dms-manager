@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from app import __version__
 from app.adapters.base import DmsAdapter
@@ -46,6 +47,7 @@ from app.config.runtime_defaults import CONFIG_DIR_ENV, MANAGED_DIR_ENV, TLS_DIR
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import CapabilityRepository, ConfigSnapshotRepository
 from app.db.sqlite.schema import initialize_schema
+from app.executor_link import ExecutorLink, read_dms_state
 from app.metrics.takeover import import_metric_samples
 from app.metrics.tsdb import MetricStore
 from app.provisioning.state import config_state
@@ -495,6 +497,7 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
                 artifact_dir=Path(managed_dir),
                 staging=services.staging,
                 deployment_probe=_deployment_probe(environ),
+                dms_state=_dms_state_reader(),
                 not_measured=_NOT_MEASURED,
                 endpoint=environ.get(DMS_HOST_ENV, "").strip() or "the mail server",
                 declared_version=SHIPPED_RELEASE.version,
@@ -525,6 +528,10 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
 
 # Image version, digest and an approved target are not observable without the Docker socket.
 _NOT_MEASURED = frozenset({CheckName.VERSION, CheckName.IMAGE_DIGEST, CheckName.TARGET_STATE})
+
+
+def _dms_state_reader() -> Callable[[], dict[str, Any] | None] | None:
+    return read_dms_state if ExecutorLink.from_environment().available else None
 
 
 def _deployment_probe(environ: Mapping[str, str]) -> SocketDeploymentProbe | None:

@@ -7,10 +7,13 @@
 """Wizard activation on the existing apply path (design 9, decisions D3, D6).
 
 The wizard writes no settings of its own and has no second apply engine. Initial provisioning (no desired-state
-snapshot yet) writes the DMS start files through the start writer and then waits for the recreate; a
+snapshot yet) writes the DMS start files through the start writer and then waits for the executor to start DMS; a
 start-parameter change on an installation with a snapshot is staged as a Change_Set and runs through the
 Apply_Engine. A written file is never a success: only observed running values mark the activation verified,
 and nothing here starts a container.
+
+STARTING means the start values are applied and the executor's observation is pending: the wizard checks run only
+once ``read-state`` reports DMS running, a reported failure state is FAILED, and no answer keeps STARTING.
 """
 
 from __future__ import annotations
@@ -55,7 +58,7 @@ if TYPE_CHECKING:
     from app.settings.registry import SettingScalar
 
 SETTING_KEY = "onboarding.activation"
-OPERATION = "mail_server_recreate"
+OPERATION = "start-dms"
 # Audit actor of the activation monitor; it is no user, so it can never log in or hold a permission.
 MONITOR_ACTOR = "system:activation-monitor"
 # Invalidation hint on the event stream; browsers then read the stored progress again.
@@ -72,7 +75,7 @@ RETRYABLE_REFUSAL = "actual_incomplete"
 
 class ActivationState(StrEnum):
     NOT_ACTIVATED = "not_activated"
-    AWAITING_RECREATE = "awaiting_recreate"
+    STARTING = "starting"
     VERIFIED = "verified"
     FAILED = "failed"
 
@@ -185,6 +188,7 @@ _LOGIN_CHECKS = frozenset({CheckName.AUTH_ACCEPTED.value, CheckName.AUTH_REJECTE
 class _Evaluation:
     record: dict[str, Any]
     probe_failed: bool = False
+    awaiting_dms: bool = False
 
 
 type Probe = Callable[[], RunningFacts | None]
@@ -215,6 +219,8 @@ class ActivationOptions:
     verification_time: Callable[[], datetime] = _aware_now
     # Called once the activation is verified; returns None when the starting point exists, else the refusal code.
     on_verified: Callable[[Actor, str, str | None], str | None] | None = None
+    # `read-state dms` of the executor; None means the executor cannot be asked (no executor on this host).
+    dms_state: Callable[[], Mapping[str, Any] | None] | None = None
 
 
 class ActivationService:
@@ -268,7 +274,7 @@ class ActivationService:
         self._login = self._onboarding.postmaster_login(principal)
         self._store(
             {
-                "state": ActivationState.AWAITING_RECREATE.value,
+                "state": ActivationState.STARTING.value,
                 "expected": dict(variables),
                 "artifact_sha256": _sha(text),
                 "previous_text": None,
@@ -288,7 +294,7 @@ class ActivationService:
                 "authorized_by": _authorization(principal),
             }
         )
-        self._record(principal, action, ActivationState.AWAITING_RECREATE.value)
+        self._record(principal, action, ActivationState.STARTING.value)
         return self._status(self._load())
 
     def status(self, principal: Principal) -> ActivationStatus:
@@ -344,7 +350,7 @@ class ActivationService:
         self._gate(principal, action, apply=True)
         record = self._load()
         if record is not None and record.get("state") in (
-            ActivationState.AWAITING_RECREATE.value,
+            ActivationState.STARTING.value,
             ActivationState.VERIFIED.value,
         ):
             return self.progress(principal)
@@ -473,7 +479,7 @@ class ActivationService:
             now = self._options.verification_time().isoformat()
             fresh = {
                 **record,
-                "state": ActivationState.AWAITING_RECREATE.value,
+                "state": ActivationState.STARTING.value,
                 "mismatches": [],
                 "unknown": [],
                 "checks": [],
@@ -486,7 +492,7 @@ class ActivationService:
             if was_failed:
                 fresh |= {"window_started_at": now, "retries": int(record.get("retries", 0)) + 1}
             self._store(fresh)
-            self._record(principal, action, ActivationState.AWAITING_RECREATE.value)
+            self._record(principal, action, ActivationState.STARTING.value)
         return self.progress(principal)
 
     def verify(self, principal: Principal) -> ActivationStatus:
@@ -518,7 +524,7 @@ class ActivationService:
         """Whether the next paced measurement may run; a failed activation stays as it is until a manual retry."""
         if not self._measurable(record) or record is None:
             return False
-        if record.get("state") != ActivationState.AWAITING_RECREATE.value:
+        if record.get("state") != ActivationState.STARTING.value:
             return False
         probe = record.get("probe") or {}
         if probe.get("final"):
@@ -579,6 +585,9 @@ class ActivationService:
 
     def _evaluate(self, record: dict[str, Any], login: tuple[str, str | None] | None = None) -> _Evaluation:
         """Measure once and judge; nothing is stored here. ``login`` overrides the password held in memory."""
+        gate = self._dms_gate(record)
+        if gate is not None:
+            return gate
         checks: list[dict[str, str]] = []
         probe_failed = False
         effective = login or self._login
@@ -607,7 +616,7 @@ class ActivationService:
         elif not waiting and (self._expired(record) or (was_verified and mismatches)):
             state = ActivationState.FAILED
         else:
-            state = ActivationState.AWAITING_RECREATE
+            state = ActivationState.STARTING
         stored = {
             **record,
             "state": state.value,
@@ -617,6 +626,26 @@ class ActivationService:
             "login_proven": proven,
         }
         return _Evaluation(stored, probe_failed)
+
+    def _dms_gate(self, record: dict[str, Any]) -> _Evaluation | None:
+        """The executor's verdict before any wizard check: None when DMS runs (or no executor is asked)."""
+        read = self._options.dms_state
+        if read is None:
+            return None
+        state = read()
+        if state is not None and state.get("dms_running"):
+            return None
+        failure = None if state is None else state.get("failure_state")
+        if isinstance(failure, dict) and failure.get("message"):
+            when = failure.get("time")
+            reason = f"DMS aborted at {when}: {failure['message']}" if when else f"DMS aborted: {failure['message']}"
+            failed = {**record, "state": ActivationState.FAILED.value, "reason": reason, "checks": []}
+            return _Evaluation({**failed, "login_proven": bool(record.get("login_proven"))})
+        # The start window counts from the moment DMS runs, so a slow start does not use it up.
+        now = self._options.verification_time().isoformat()
+        waiting = {**record, "state": ActivationState.STARTING.value, "window_started_at": now}
+        stored = {**waiting, "mismatches": [], "unknown": ["dms_state"], "checks": []}
+        return _Evaluation({**stored, "login_proven": bool(record.get("login_proven"))}, awaiting_dms=True)
 
     def stage_start_change(self, principal: Principal, values: Mapping[str, SettingScalar]) -> ChangeSetView:
         """Stage a start-parameter change as a Change_Set; review, apply and verification stay with the engine."""

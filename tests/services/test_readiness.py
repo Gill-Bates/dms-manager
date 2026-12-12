@@ -140,7 +140,7 @@ def test_a_failed_activation_is_never_production_ready_even_when_every_check_pas
 
 
 def test_an_activation_awaiting_the_recreate_is_never_production_ready() -> None:
-    readiness = assess(dataclasses.replace(ALL_TRUE, activation="awaiting_recreate"))
+    readiness = assess(dataclasses.replace(ALL_TRUE, activation="starting"))
     assert readiness.level is Level.NOT_PRODUCTION_READY
     [reason] = readiness.reasons
     assert (reason.code, reason.status) == ("activation", "unknown")

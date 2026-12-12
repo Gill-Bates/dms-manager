@@ -164,14 +164,14 @@ def audit_results(rig: Rig, action: str) -> list[str]:
 # --- initial provisioning ----------------------------------------------------------------------------------------
 
 
-def test_initial_provisioning_writes_the_start_values_and_waits_for_the_recreate(rig: Rig) -> None:
+def test_initial_provisioning_writes_the_start_values_and_waits_for_the_start(rig: Rig) -> None:
     confirm(rig)
     status = rig.activation.generate(rig.admin)
     written = {path.name: path.read_text() for path in values_dir(rig).iterdir()}
     assert written == expected_variables()
-    assert status.state is ActivationState.AWAITING_RECREATE
+    assert status.state is ActivationState.STARTING
     assert status.restart_required is True
-    assert status.operation == "mail_server_recreate"
+    assert status.operation == "start-dms"
     assert DesiredStateRepository(rig.world.database).latest() is None
 
 
@@ -205,8 +205,8 @@ def test_activation_refuses_when_the_taken_over_certificate_vanished(rig: Rig) -
 def test_a_generated_file_alone_is_never_reported_as_applied(rig: Rig) -> None:
     confirm(rig)
     rig.activation.generate(rig.admin)
-    assert rig.activation.status(rig.admin).state is ActivationState.AWAITING_RECREATE
-    assert rig.activation.verify(rig.admin).state is ActivationState.AWAITING_RECREATE
+    assert rig.activation.status(rig.admin).state is ActivationState.STARTING
+    assert rig.activation.verify(rig.admin).state is ActivationState.STARTING
 
 
 def test_generating_before_the_confirmation_is_refused_and_writes_nothing(rig: Rig) -> None:
@@ -258,7 +258,7 @@ def test_verification_without_a_probe_never_succeeds(rig: Rig) -> None:
     confirm(rig)
     rig.activation.generate(rig.admin)
     status = rig.activation.verify(rig.admin)
-    assert status.state is ActivationState.AWAITING_RECREATE
+    assert status.state is ActivationState.STARTING
     assert status.unknown
 
 
@@ -268,7 +268,7 @@ def test_an_unobservable_value_keeps_the_wait(rig: Rig) -> None:
     facts = matching_facts()
     rig.facts["now"] = RunningFacts(variables=facts.variables, smtp=True, imap=None)
     status = rig.activation.verify(rig.admin)
-    assert status.state is ActivationState.AWAITING_RECREATE
+    assert status.state is ActivationState.STARTING
     assert "imap" in status.unknown
 
 
@@ -279,7 +279,7 @@ def test_a_known_mismatch_inside_the_start_window_keeps_waiting(rig: Rig) -> Non
         variables={**expected_variables(), "OVERRIDE_HOSTNAME": "mx.other.de"}, smtp=True, imap=True
     )
     status = rig.activation.verify(rig.admin)
-    assert status.state is ActivationState.AWAITING_RECREATE
+    assert status.state is ActivationState.STARTING
     assert "OVERRIDE_HOSTNAME" in status.mismatches
 
 
@@ -397,7 +397,7 @@ def test_every_step_is_audited_and_no_secret_is_stored(rig: Rig) -> None:
     rig.activation.generate(rig.admin)
     rig.facts["now"] = matching_facts()
     rig.activation.verify(rig.admin)
-    assert audit_results(rig, "onboarding.activation.generate") == ["awaiting_recreate"]
+    assert audit_results(rig, "onboarding.activation.generate") == ["starting"]
     assert audit_results(rig, "onboarding.activation.verify") == ["verified"]
     stored = json.dumps(
         [dict(row) for row in rig.world.database.query_all("SELECT * FROM settings_values")], default=str
@@ -497,12 +497,48 @@ def test_a_fully_observed_deployment_confirms_the_activation_with_every_check_li
     assert {check.result for check in status.checks} == {CheckResult.PASSED}
 
 
+def test_the_wizard_checks_wait_for_the_executor_to_report_dms_running(rig: Rig) -> None:
+    confirm(rig)
+    executor: dict[str, object] = {"state": {"dms_running": False}}
+    calls: list[int] = []
+
+    def probe(_target: ProbeTarget) -> DeploymentObservation:
+        calls.append(1)
+        return deep_observation()
+
+    service = deep_service(rig, {"now": None}, deployment_probe=probe, dms_state=lambda: executor["state"])
+    service.generate(rig.admin)
+    assert service.verify(rig.admin).state is ActivationState.STARTING
+    assert calls == []
+    executor["state"] = None
+    assert service.verify(rig.admin).state is ActivationState.STARTING
+    assert calls == []
+    executor["state"] = {"dms_running": True}
+    assert service.verify(rig.admin).state is ActivationState.VERIFIED
+    assert calls
+
+
+def test_a_failure_state_of_the_executor_fails_the_activation_with_the_abort_text(rig: Rig) -> None:
+    confirm(rig)
+    failure = {"time": "2026-12-12T10:00:00Z", "message": "config invalid"}
+    service = deep_service(
+        rig,
+        {"now": None},
+        deployment_probe=lambda _target: deep_observation(),
+        dms_state=lambda: {"dms_running": False, "failure_state": failure},
+    )
+    service.generate(rig.admin)
+    status = service.verify(rig.admin)
+    assert status.state is ActivationState.FAILED
+    assert status.message == "DMS aborted at 2026-12-12T10:00:00Z: config invalid"
+
+
 def test_a_check_that_cannot_be_observed_keeps_the_activation_unconfirmed(rig: Rig) -> None:
     confirm(rig)
     service = deep_service(rig, {"now": deep_observation(imap=None, image_digest=None)})
     service.generate(rig.admin)
     status = service.verify(rig.admin)
-    assert status.state is ActivationState.AWAITING_RECREATE
+    assert status.state is ActivationState.STARTING
     assert {"imap", "image_digest"} <= set(status.unknown)
     assert status.mismatches == ()
 
@@ -512,7 +548,7 @@ def test_an_undeclared_digest_keeps_the_activation_unconfirmed(rig: Rig) -> None
     service = deep_service(rig, {"now": deep_observation()}, declared_digest=None)
     service.generate(rig.admin)
     status = service.verify(rig.admin)
-    assert status.state is ActivationState.AWAITING_RECREATE
+    assert status.state is ActivationState.STARTING
     assert "image_digest" in status.unknown
 
 
@@ -522,9 +558,9 @@ def test_a_probe_that_cannot_reach_the_service_is_unknown_and_audited(rig: Rig) 
     service = deep_service(rig, holder)
     service.generate(rig.admin)
     status = service.verify(rig.admin)
-    assert status.state is ActivationState.AWAITING_RECREATE
+    assert status.state is ActivationState.STARTING
     assert "service_available" in status.unknown
-    assert audit_results(rig, "onboarding.activation.verify") == ["awaiting_recreate"]
+    assert audit_results(rig, "onboarding.activation.verify") == ["starting"]
 
 
 @pytest.mark.parametrize(
@@ -543,7 +579,7 @@ def test_a_failed_dms_start_or_check_fails_the_activation_after_the_start_window
     confirm(rig)
     service = deep_service(rig, {"now": deep_observation(**changes)})
     service.generate(rig.admin)
-    assert service.verify(rig.admin).state is ActivationState.AWAITING_RECREATE
+    assert service.verify(rig.admin).state is ActivationState.STARTING
     late()
     status = service.verify(rig.admin)
     assert status.state is ActivationState.FAILED
@@ -570,7 +606,7 @@ def test_an_interrupted_apply_restarts_cleanly(rig: Rig) -> None:
     holder["now"] = deep_observation()
     CLOCK[0] = START
     again = service.generate(rig.admin)
-    assert again.state is ActivationState.AWAITING_RECREATE
+    assert again.state is ActivationState.STARTING
     assert again.mismatches == ()
     assert service.verify(rig.admin).state is ActivationState.VERIFIED
 
@@ -874,7 +910,7 @@ def test_after_a_restart_the_lost_password_is_asked_for_and_nothing_counts_as_ve
     status = service.verify(rig.admin)
     assert after_window.login_needed
     assert not after_window.finished
-    assert status.state is ActivationState.AWAITING_RECREATE
+    assert status.state is ActivationState.STARTING
     assert "auth_accepted" in status.unknown
     assert service.login_needed(rig.admin)
 
@@ -1491,7 +1527,7 @@ def test_a_monitor_announcement_tracks_visible_checks_before_the_activation_stat
     service.activate(rig.admin)
 
     assert service.advance() is True
-    assert service.status(rig.admin).state is ActivationState.AWAITING_RECREATE
+    assert service.status(rig.admin).state is ActivationState.STARTING
     assert not service.progress(rig.admin).finished
     assert rig.world.audit_rows("onboarding.activation.measure") == []
 
