@@ -483,7 +483,7 @@ test.describe("guided setup page", () => {
 		await expect(lines).toBeHidden();
 		await failure(page).locator("summary").click();
 		await expect(lines).toContainText("mail.other-name.test");
-		await expect(lines).toContainText("docker compose up -d");
+		await expect(lines).toContainText(`the wizard set '${IDENTITY.hostname}'`);
 		await expect(done(page)).toBeHidden();
 		scriptServer("healthy");
 		await page.getByRole("button", { name: "Try again" }).click();

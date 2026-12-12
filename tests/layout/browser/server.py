@@ -35,6 +35,7 @@ from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.v17.definitions import SERVICE_ENV, SERVICE_NAMES
 from app.audit.service import AuditLog
 from app.db.sqlite.repositories import AuditEvent
+from app.middleware.route_limit import reset_route_limits
 from app.prototype import Prototype, build_prototype
 from app.runtime.startup_phase import STARTUP
 from app.schemas.capabilities import Capability
@@ -411,6 +412,8 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
                 self._answer(HTTPStatus.BAD_REQUEST, {"error": f"count must be an integer from 0 to {MAX_LOG_LINES}"})
                 return
             adapter.state.logs[query["category"]] = log_lines(query["category"], count, query.get("style"))
+            # Every page load looks up its IPs; one file's worth of loads shares the 60/minute budget of this client.
+            reset_route_limits(prototype.app)
             self._answer(HTTPStatus.OK, {"logs": query["category"]})
 
         def _start_write(self) -> None:

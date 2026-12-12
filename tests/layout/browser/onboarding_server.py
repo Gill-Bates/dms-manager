@@ -113,7 +113,7 @@ def _with_scripted_activation(environ: dict[str, str]) -> Services:
         services.audit_log,
         services.onboarding,
         ActivationOptions(
-            artifact_dir=root / MANAGED_DIR,
+            artifact_dir=Path(os.environ["DMS_MANAGER_DMS_MANAGED_DIR"]),
             tls_dir=root / "tls",
             deployment_probe=lambda target: _observation(root, target),
             grace_seconds=float(os.environ.get(GRACE_ENV, "4")),
@@ -133,6 +133,8 @@ def _serve_executor() -> None:
     atexit.register(world.stop)
     os.environ[RUN_DIR_ENV] = str(world.paths.run_dir)
     os.environ[DATA_DIR_ENV] = str(world.paths.data_dir)
+    # The executor installs into its own managed directory; the manager must read the files from there.
+    os.environ["DMS_MANAGER_DMS_MANAGED_DIR"] = str(world.paths.managed_dir)
 
 
 if __name__ == "__main__":
