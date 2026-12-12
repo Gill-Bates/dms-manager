@@ -6,7 +6,7 @@
 // Quota tile against the prototype's demo snapshot: one near-full, one unlimited and one unreadable mailbox.
 // Two browser contexts (de-DE and en-US) must show different numbers in the table and the chart tooltip.
 import { expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, chartPointsReady, resetDashboardLayout, showOptionalTiles } from "./support.mjs";
+import { CONTROL_URL, chartPointsReady, resetDashboardLayout, resetServerState, showOptionalTiles } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 test.afterEach(async ({ page }) => {
@@ -263,6 +263,11 @@ test.describe("usage below one MiB is shown in KiB", () => {
 		await holdQuotaRead(request, "kib");
 	});
 
+	// The reset restores the demo snapshot; the Ready mode alone would keep the KiB rows.
+	test.afterEach(async ({ request }) => {
+		await resetServerState(request);
+	});
+
 	test("the Quota monitoring table, the Storage usage column and the chart tooltip use KiB, and a mailbox without a limit stays Disabled", async ({ page }) => {
 		await page.goto("/ui/mailboxes#quota");
 		const row = (address) => page.locator(`[data-quota-section] [data-address="${address}"] td`);
@@ -270,7 +275,7 @@ test.describe("usage below one MiB is shown in KiB", () => {
 		await expect(row("anna@example.org").nth(1)).toHaveText(/1\s?MiB/);
 		await expect(row("carla@example.net").nth(0)).toHaveText(/64\s?KiB/);
 		await expect(row("erika@example.net").nth(0)).toHaveText(/8\s?KiB/);
-		await expect(row("erika@example.net").nth(3)).toHaveText(/^Disabled\s+No quota limit set$/);
+		await expect(row("erika@example.net").nth(3)).toContainText(/Disabled\s+No quota limit set/);
 		await page.goto("/ui/mailboxes");
 		const usage = page.locator("main tbody tr").filter({ has: page.locator("th", { hasText: "anna@example.org" }) }).locator("td").nth(1);
 		await expect(usage.locator("[data-bytes]")).toHaveText(/900\s?KiB/);

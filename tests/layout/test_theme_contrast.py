@@ -53,7 +53,7 @@ _FOCUS_PAIRS = (
     ("--color-focus", "--color-surface-muted"),
     ("--color-focus-sidebar", "--color-sidebar"),
 )
-_CHART_SERIES = tuple(f"--color-chart-series-{index}" for index in range(1, 5))
+_CHART_SERIES = tuple(f"--color-chart-series-{index}" for index in range(1, 8))
 _STATE_INDICATOR_PAIRS = (("--color-sidebar-accent", "--color-sidebar-active"),)
 
 

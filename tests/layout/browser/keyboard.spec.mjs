@@ -51,7 +51,7 @@ function describeMissed() {
 	return expected.filter((element) => !seen.includes(element)).map((element) => `${element.localName} ${(element.getAttribute("aria-label") || element.textContent || element.id).trim().slice(0, 40)}`);
 }
 /** Tabs through the page until the focus returns to the first stop and judges every stop; an unclosed walk or a missed stop is an issue. */
-async function walkTabOrder(page) {
+async function walkTabOrder(page, { coverOnly = false } = {}) {
 	const expected = await page.evaluate(collectExpectedStops);
 	const maxSteps = expected + STEP_MARGIN;
 	const issues = [];
@@ -79,7 +79,9 @@ async function walkTabOrder(page) {
 		const name = `stop ${step}: ${focus.tag} ${focus.label}`;
 		previous = name;
 		if (!focus.rendered) issues.push(`${name}: not rendered`);
-		else if (!focus.best) issues.push(`${name}: no visible indicator (outline or box-shadow ring)`);
+		else if (coverOnly) {
+			// DMS-FOCUS-002 judges only the cover; Firefox also focuses scroll containers whose indicator is DMS-FOCUS-001's concern.
+		} else if (!focus.best) issues.push(`${name}: no visible indicator (outline or box-shadow ring)`);
 		else {
 			if (focus.best.width < MIN_INDICATOR_PX) issues.push(`${name}: indicator ${focus.best.width}px thick`);
 			if (!(focus.best.ratio >= MIN_INDICATOR_CONTRAST)) issues.push(`${name}: indicator contrast ${focus.best.ratio?.toFixed(2)}:1`);
@@ -165,7 +167,7 @@ test.describe("at 320 px", () => {
 	for (const href of ["/ui/dashboard", "/ui/mailboxes", "/ui/changes"]) {
 		test(`no keyboard stop of ${href} is covered by a sticky element`, async ({ page }) => {
 			await page.goto(href);
-			const { issues, expected } = await walkTabOrder(page);
+			const { issues, expected } = await walkTabOrder(page, { coverOnly: true });
 			expect(issues).toEqual([]);
 			expect(expected).toBeGreaterThan(0);
 		});

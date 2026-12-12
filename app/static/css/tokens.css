@@ -95,6 +95,9 @@
     --color-chart-series-2: light-dark(#7e22ce, #d8b4fe);
     --color-chart-series-3: light-dark(#0e7490, #67e8f9);
     --color-chart-series-4: light-dark(#a21caf, #f0abfc);
+    --color-chart-series-5: light-dark(#b45309, #fdba74);
+    --color-chart-series-6: light-dark(#4d7c0f, #bef264);
+    --color-chart-series-7: light-dark(#475569, #cbd5e1);
     --color-focus-sidebar: light-dark(#1d4ed8, #c3d4ff);
     --color-success-bg: light-dark(#e1f0e4, #1b2e23);
     --color-success-fg: light-dark(#245f3c, #6fcf97);

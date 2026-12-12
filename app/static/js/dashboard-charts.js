@@ -10,7 +10,8 @@
 	const FETCH_TIMEOUT_MS = 10000;
 	const RANGES = ["24h", "7d", "30d", "90d", "1y"];
 	const DEFAULT_RANGE = "24h";
-	const SERIES_COLORS = ["--color-chart-series-1", "--color-chart-series-2", "--color-chart-series-3", "--color-chart-series-4"];
+	const SERIES_COLORS = [1, 2, 3, 4, 5, 6, 7].map((number) => `--color-chart-series-${number}`);
+	const LINE_WIDTH = 1.5;
 	// Marker shapes and line patterns keep series distinct without relying on colour.
 	const POINT_STYLES = ["circle", "triangle", "rect", "rectRot", "cross", "star", "crossRot"];
 	const DASH_PATTERNS = [[], [6, 4], [2, 3], [10, 3, 2, 3]];
@@ -165,7 +166,7 @@
 			probe.remove();
 		}
 	}
-	const api = { chartModel, summarize, totalsText, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue, resolveColors, PARTIAL_POINT_STYLE };
+	const api = { chartModel, summarize, totalsText, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue, resolveColors, SERIES_COLORS, DASH_PATTERNS, LINE_WIDTH, PARTIAL_POINT_STYLE };
 	root.DmsDashboardCharts = api;
 	const doc = root.document;
 	if (!doc || !doc.body) {
@@ -234,7 +235,7 @@
 					pointHitRadius: HIT_POINT_RADIUS,
 					pointStyle: (context) => (isPartial(context) ? PARTIAL_POINT_STYLE : seriesCue(index).pointStyle),
 					borderDash: seriesCue(index).borderDash,
-					borderWidth: 2,
+					borderWidth: LINE_WIDTH,
 				})),
 			},
 			options: {

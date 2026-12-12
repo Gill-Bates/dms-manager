@@ -12,7 +12,7 @@ import vm from "node:vm";
 const SOURCE = readFileSync(new URL("../../app/static/js/dashboard-charts.js", import.meta.url), "utf8");
 const context = vm.createContext({});
 vm.runInContext(SOURCE, context);
-const { chartModel, summarize, readConfig, seriesCue, totalsText, resolveColors, PARTIAL_POINT_STYLE } = context.DmsDashboardCharts;
+const { chartModel, summarize, readConfig, seriesCue, totalsText, resolveColors, PARTIAL_POINT_STYLE, SERIES_COLORS, LINE_WIDTH } = context.DmsDashboardCharts;
 
 // Values built inside the vm context have another Array prototype; compare plain copies.
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -203,6 +203,13 @@ test("DMS-CHART-005: colour tokens are resolved through a probe's computed color
 
 test("DMS-CHART-004: seven series of the Rspamd chart are told apart by marker shape", () => {
 	assert.equal(new Set([0, 1, 2, 3, 4, 5, 6].map((index) => seriesCue(index).pointStyle)).size, 7);
+});
+
+test("DMS-CHART-004: lines are 1.5 px and the first seven series differ in colour and line pattern together", () => {
+	assert.equal(LINE_WIDTH, 1.5);
+	const pairs = Array.from({ length: 7 }, (_, index) => JSON.stringify([SERIES_COLORS[index % SERIES_COLORS.length], plain(seriesCue(index).borderDash)]));
+	assert.equal(new Set(pairs).size, 7);
+	assert.equal(new Set(SERIES_COLORS).size, SERIES_COLORS.length);
 });
 
 test("DMS-CHART-001/003: the totals text sums valid values, marks gaps as a lower bound and names a series without data unknown", () => {

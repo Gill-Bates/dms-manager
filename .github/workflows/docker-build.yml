@@ -83,7 +83,7 @@ jobs:
   product-gate:
     name: Product gate
     needs: [preflight, ci]
-    uses: ./.github/workflows/product-gate.yml # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+    uses: ./.github/workflows/product-gate.yml
     secrets:
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
   image:
