@@ -125,10 +125,9 @@ def _seed(host_dir: Path) -> None:
         if name == "postfix-accounts.cf":
             (managed / name).chmod(PRIVATE_FILE_MODE)
         (config / name).symlink_to(Path("managed") / name)
-    # The layout the image bootstrap creates; the test installer stands in for the root executor, so it owns the quota file.
+    # The layout the image bootstrap creates; the manager's group (here the test's) keeps write access.
     group = os.getegid()
-    _privileged("chown", f"{os.geteuid()}:{group}", str(managed / QUOTAS_FILE))
-    _privileged("chown", f"0:{group}", str(managed))
+    _privileged("chown", f"0:{group}", str(managed / QUOTAS_FILE), str(managed))
     _privileged("chmod", f"{QUOTA_FILE_MODE:o}", str(managed / QUOTAS_FILE))
     _privileged("chmod", f"{MANAGED_DIR_MODE:o}", str(managed))
 

@@ -6,12 +6,20 @@
 
 """Shares the throwaway DMS stack fixture of test_dms_adapter.py with the other real-image test modules."""
 
-from collections.abc import Iterator
+import dataclasses
+import hashlib
+import os
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any
 
 import pytest
-from test_dms_adapter import stack
+from test_dms_adapter import _privileged, stack
 
 from app.adapters import registry
+from app.adapters.v17 import QUOTAS_FILE
+from app.config import inplace
+from app.config.volume import ManagedInstaller
 from tests.fake_installer import fake_installer
 
 __all__ = ["stack"]
@@ -29,7 +37,7 @@ def _root_like_installer(managed: Path) -> ManagedInstaller:
         staged = installer.staging / name
         data = staged.read_bytes()
         inplace.validate_content(name, data)
-        subprocess.run(["sudo", "-n", "tee", str(managed / name)], input=data, stdout=subprocess.DEVNULL, check=True)
+        _privileged("cp", str(staged), str(managed / name))
         staged.unlink()
         return {"sha256": hashlib.sha256(data).hexdigest()}
 
