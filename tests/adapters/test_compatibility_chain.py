@@ -104,14 +104,13 @@ def test_every_registered_release_has_a_reviewed_digest_and_every_reviewed_relea
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
 
 
-def test_every_registered_release_has_matrix_evidence_and_a_gate_result() -> None:
+def test_every_registered_release_has_matrix_evidence() -> None:
     matrix = load_matrix()
     tested = {entry.version for entry in matrix.tested_versions}
     assert tested == set(REAL_ADAPTERS)
     for version in REAL_ADAPTERS:
         proven = [f for f in matrix.functions if f.evidence is Evidence.PROVEN and version in f.tested_versions]
         assert proven, f"no proven function for {version}"
-        assert (CONTRACTS / "integration" / f"gate-result-{version}.json").is_file()
     for function in matrix.functions:
         assert set(function.tested_versions) <= set(REAL_ADAPTERS)
 

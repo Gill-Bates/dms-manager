@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# tests/integration_gate/test_first_start.py
+# tests/integration_gate/test_gate_tools.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
@@ -18,7 +18,7 @@ import pytest
 from app.adapters.version_declaration import REVIEWED_RELEASES
 
 _ROOT = Path(__file__).parents[2]
-_GATE = _ROOT / "tools" / "integration-gate" / "first-start"
+_GATE = _ROOT / "tools" / "integration-gate" / "single-image"
 HTTP_OK = 200
 
 

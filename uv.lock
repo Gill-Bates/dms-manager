@@ -444,9 +444,6 @@ dev = [
 docs = [
     { name = "zensical" },
 ]
-integration-gate = [
-    { name = "passlib" },
-]
 
 [package.metadata]
 requires-dist = [
@@ -473,7 +470,6 @@ dev = [
     { name = "ruff", specifier = "==0.17.7" },
 ]
 docs = [{ name = "zensical", specifier = "==0.1.6" }]
-integration-gate = [{ name = "passlib", specifier = "==1.9.6" }]
 
 [[package]]
 name = "dnspython"

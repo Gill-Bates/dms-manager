@@ -173,7 +173,7 @@ Product balance at `39ac9cb` (task 49.11, part 2). Search patterns and line coun
 | Not yet removed (49.7) | `Recreate_Pending` / `recreate_pending` | 8 lines in `app/`, 6 in `tests/` | same, pattern `Recreate_Pending\|recreate_pending` |
 | Not yet removed (49.7) | `Applied_Unverified` / `applied_unverified` | 6 lines in `app/`, 4 in `tests/` | same, pattern `Applied_Unverified\|applied_unverified` |
 | Retained | log ACL (`grant_log_access`, `app/provisioning/prepare.py`) | measured as needed; 6 matching lines in `app/` and `docker/image/` | `git grep -c -E 'grant_log_access\|log_access' <sha> -- app docker/image` |
-| Retained | `tools/integration-gate/first-start/wizard.py` (250 lines), `tools/integration-gate/run-queue.sh` (47 lines) | kept until the product-gate slice | `git show <sha>:<file> \| wc -l` |
+| Retained | `tools/integration-gate/single-image/wizard.py` (250 lines), `tools/integration-gate/run-queue.sh` (47 lines) | kept until the product-gate slice | `git show <sha>:<file> \| wc -l` |
 | Added | `docker/image/executor.py` | 1717 lines | `wc -l` |
 | Added | wrappers in `docker/image/wrappers/` | 12 files, 824 lines: `clamav-on`, `clamav-off`, `postgrey-on`, `postgrey-off`, `rspamd-apply`, `postfix-apply`, `srs-apply`, `reports-apply` (handlers, 8); `dms-common.sh`, `clamav-common.sh`, `postgrey-common.sh` (shared); `manager-launch` (launcher) | `wc -l docker/image/wrappers/*` |
 | Added | `image-init` bootstrap (74 lines), `supervisor/image.conf` (39) | bootstrap and Supervisord programs | `wc -l` |

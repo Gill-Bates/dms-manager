@@ -14,7 +14,7 @@ import secrets
 import sys
 from pathlib import Path
 
-FIRST_START_WIZARD = Path(__file__).resolve().parents[1] / "first-start" / "wizard.py"
+FIRST_START_WIZARD = Path(__file__).resolve().parent / "wizard.py"
 SETUP_MARKER = "/ui/setup"
 
 

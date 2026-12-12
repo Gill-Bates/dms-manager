@@ -25,7 +25,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-FIRST_START_WIZARD = Path(__file__).resolve().parents[1] / "first-start" / "wizard.py"
+FIRST_START_WIZARD = Path(__file__).resolve().parent / "wizard.py"
 WIZARD_TIMEOUT = 420.0
 HEALTH_WAIT = 90.0
 FAILURE_MARKER = "DMS aborted"

@@ -73,8 +73,6 @@ def _shipped_files() -> list[Path]:
             relative_parts = set(path.relative_to(ROOT).parts)
             if not path.is_file() or path.suffix not in suffixes or relative_parts & SKIPPED_PARTS:
                 continue
-            if path.name.startswith("gate-result-"):
-                continue
             found.append(path)
     found.extend(ROOT / name for name in ("README.md", "CHANGELOG.md") if (ROOT / name).is_file())
     return found

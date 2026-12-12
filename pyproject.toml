@@ -30,10 +30,6 @@ dev = [
 docs = [
     "zensical==0.1.6",
 ]
-# Same pin as the runtime dependency: the gate container installs only this group (`uv sync --only-group integration-gate`).
-integration-gate = [
-    "passlib==1.9.6",
-]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
