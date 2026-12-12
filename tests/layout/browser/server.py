@@ -19,6 +19,7 @@ import os
 import shutil
 import tempfile
 import threading
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -280,13 +281,20 @@ class ControlHooks:
         self._services.dkim_managed_dir, self._services.dkim_config_dir = managed, config
 
 
+@dataclass
+class _Baseline:
+    database: Path | None = None
+    state: dict[str, Any] = field(default_factory=dict)
+    capabilities: dict[Any, Any] = field(default_factory=dict)
+
+
 def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
     adapter = prototype.services.adapter
     assert isinstance(adapter, SimulatedDmsAdapter)
     original = {item.capability: item.state for item in adapter.detect_capabilities()}
     original_operational = dict(adapter.state.operational)
     original_running_env = dict(adapter.state.running_env)
-    baseline: dict[str, object] = {}
+    baseline = _Baseline()
     snapshot_dir = tempfile.TemporaryDirectory(prefix="dms-e2e-baseline-")
     snapshots = itertools.count()
     readable_run_operation = adapter.run_operation
@@ -320,19 +328,19 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
         """Remember database and simulated adapter as they are now; the next reset returns to this state."""
         target = Path(snapshot_dir.name) / f"baseline-{next(snapshots)}.db"
         prototype.services.database.online_backup(target)
-        previous = baseline.get("database")
-        baseline["database"] = target
-        if isinstance(previous, Path):
-            previous.unlink(missing_ok=True)
-        baseline["state"] = copy.deepcopy(adapter.state.__dict__)
-        baseline["capabilities"] = {item.capability: item.state for item in adapter.detect_capabilities()}
+        if baseline.database is not None:
+            baseline.database.unlink(missing_ok=True)
+        baseline.database = target
+        baseline.state = copy.deepcopy(adapter.state.__dict__)
+        baseline.capabilities = {item.capability: item.state for item in adapter.detect_capabilities()}
 
     def restore_baseline() -> None:
         write_gate.set()
         held.set()
-        prototype.services.database.replace_contents(baseline["database"])  # type: ignore[arg-type]
-        adapter.state.__dict__.update(copy.deepcopy(baseline["state"]))  # type: ignore[arg-type]
-        for capability, availability in baseline["capabilities"].items():  # type: ignore[attr-defined]
+        assert baseline.database is not None
+        prototype.services.database.replace_contents(baseline.database)
+        adapter.state.__dict__.update(copy.deepcopy(baseline.state))
+        for capability, availability in baseline.capabilities.items():
             adapter.set_capability(capability, availability)
         prototype.services.views.reset_queue_reading()
         vars(adapter).pop("run_operation", None)
