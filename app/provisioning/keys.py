@@ -42,6 +42,7 @@ KEY_OWNER_UID = 0
 _SECRET_MODE = 0o440
 _ACCEPTED_MODES = frozenset({_SECRET_MODE})
 _SESSION_KEY_BYTES = 48
+_MASTERS_MAX_BYTES = 1024
 
 
 class KeysMissingError(ProvisioningError):
@@ -50,9 +51,6 @@ class KeysMissingError(ProvisioningError):
 
 class KeysInvalidError(KeysMissingError):
     """An existing key file is unusable; it is never rotated or replaced automatically."""
-
-
-_MASTERS_MAX_BYTES = 1024
 
 
 def installation_is_new(directories: Iterable[Path]) -> bool:

@@ -44,7 +44,6 @@ from app.settings.registry import (
     default_registry,
 )
 
-START_SET_FILE = "dms-start.conf"
 # One value file per start variable below the managed directory; DMS reads `<NAME>__FILE=<path>` at every start.
 START_VALUE_DIR = "start"
 DMS_MANAGED_MOUNT = f"{SHIPPED_RELEASE.config_root}/managed"
@@ -462,17 +461,6 @@ def check_consistency(settings: Mapping[str, str], *, hostname: str, domain: str
     if settings.get("SSL_TYPE") == SSL_TYPE_MANUAL:
         problems.extend(f"{name} is missing for SSL_TYPE=manual" for name in _TLS_VARIABLES if name not in settings)
     return problems
-
-
-def missing_variables(settings: Mapping[str, str]) -> list[str]:
-    """Allowlisted variables a complete start set must carry.
-
-    The certificate paths only for SSL_TYPE=manual; a managed variable the starting proposal leaves out
-    stays absent until its first change, which is the DMS default.
-    """
-    optional = set() if settings.get("SSL_TYPE") == SSL_TYPE_MANUAL else set(_TLS_VARIABLES)
-    optional |= MANAGED_START_VARIABLES.keys() - STARTING_PROPOSAL_ENV.keys()
-    return sorted(ALLOWED_VARIABLES - optional - settings.keys())
 
 
 def value_file_pointers() -> dict[str, str]:

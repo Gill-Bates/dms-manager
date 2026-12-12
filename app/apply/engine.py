@@ -35,7 +35,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from itertools import takewhile
 from typing import Any, NamedTuple, NoReturn
 
@@ -154,7 +154,6 @@ RUN_FINISHED = "finished"
 RUN_INTERRUPTED = "interrupted"
 CONFLICT_EXTERNAL = "external_change"
 CONFLICT_UNKNOWN_ACTUAL = "unknown_actual_state"
-DEFAULT_EXTERNAL_WAIT = timedelta(hours=24)
 DEFAULT_HANDLER_END_WAIT = 60.0
 MAX_HANDLER_END_WAIT = 3600.0
 START_WRITE_RECOVERY = (

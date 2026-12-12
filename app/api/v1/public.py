@@ -96,13 +96,15 @@ def _wire(registry: SettingsRegistry, key: str, value: Any) -> Any:
     return wire_value(definition, value) if is_start_setting(definition) else value
 
 
+def _wired_values(registry: SettingsRegistry, entry: ChangeItemView | DiffEntry) -> dict[str, Any]:
+    return {
+        "old_value": _wire(registry, entry.logical_key, entry.old_value),
+        "new_value": _wire(registry, entry.logical_key, entry.new_value),
+    }
+
+
 def item(registry: SettingsRegistry, view: ChangeItemView) -> ChangeItemView:
-    return view.model_copy(
-        update={
-            "old_value": _wire(registry, view.logical_key, view.old_value),
-            "new_value": _wire(registry, view.logical_key, view.new_value),
-        }
-    )
+    return view.model_copy(update=_wired_values(registry, view))
 
 
 def change_set(registry: SettingsRegistry, view: ChangeSetView) -> ChangeSetView:
@@ -110,15 +112,7 @@ def change_set(registry: SettingsRegistry, view: ChangeSetView) -> ChangeSetView
 
 
 def diff(registry: SettingsRegistry, entries: list[DiffEntry]) -> list[DiffEntry]:
-    return [
-        entry.model_copy(
-            update={
-                "old_value": _wire(registry, entry.logical_key, entry.old_value),
-                "new_value": _wire(registry, entry.logical_key, entry.new_value),
-            }
-        )
-        for entry in entries
-    ]
+    return [entry.model_copy(update=_wired_values(registry, entry)) for entry in entries]
 
 
 def _expected(registry: SettingsRegistry, step: PlanStep) -> dict[str, Any]:

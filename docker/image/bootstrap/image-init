@@ -39,7 +39,7 @@ function ensure_directory() {
     install -d -o "${owner}" -g "${group}" -m "${mode}" "${path}"
 }
 function prepare_directories() {
-    # Owners and modes as the former two-container job set them (docs/security/overview.md).
+    # Owners and modes are documented in docs/security/overview.md.
     ensure_directory "${DATA_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${BACKUP_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
     ensure_directory "${MANAGED_DIR}" root "${MANAGER_ID}" 1775 || return 1

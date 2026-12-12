@@ -69,7 +69,6 @@ NOTE_UNCONFIRMED = "adoption not confirmed"
 NOTE_UNREADABLE = f"{NOTE_UNCONFIRMED}: the running mail server could not be read"
 NOTE_PENDING = "the running mail server does not show the written value yet"
 NOTE_EFFECTIVE = "the running mail server shows the written value"
-NOTE_DIFFERS = "the written value differs from the last recorded write"
 # DMS announces a bare SIZE without a number for a limit of 0 (RFC 1870), which the reader maps to Unknown.
 UNOBSERVABLE_VALUES: Mapping[str, frozenset[Any]] = {KEY_MESSAGE_SIZE_LIMIT: frozenset({0})}
 NOTE_UNOBSERVABLE_VALUE = f"{NOTE_UNCONFIRMED}: the running mail server shows no number for this value"
