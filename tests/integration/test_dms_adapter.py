@@ -122,6 +122,8 @@ def _seed(host_dir: Path) -> None:
     managed.mkdir(exist_ok=True)
     for name in MANAGED_FILES:
         (managed / name).write_text(SEED_ACCOUNT if name == "postfix-accounts.cf" else "")
+        if name == "postfix-accounts.cf":
+            (managed / name).chmod(PRIVATE_FILE_MODE)
         (config / name).symlink_to(Path("managed") / name)
     # The layout the image bootstrap creates; the manager's group (here the test's) keeps write access.
     group = os.getegid()

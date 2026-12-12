@@ -74,6 +74,7 @@ class ExecutorWorld:
             data_dir=root / "data",
             tls_dir=root / "tls",
             tls_group=os.getgid(),
+            managed_group=os.getgid(),
         )
         for directory in (
             self.paths.run_dir,
