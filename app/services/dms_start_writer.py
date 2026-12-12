@@ -194,7 +194,11 @@ class DmsStartWriter:
         state = self._observe_certificate(hostname)
         cert, key = state.get("cert_present"), state.get("key_present")
         if cert is True and key is True:
-            if state.get("pair_valid") is True and state.get("hostname_match") is True and state.get("expired") is False:
+            if (
+                state.get("pair_valid") is True
+                and state.get("hostname_match") is True
+                and state.get("expired") is False
+            ):
                 return
             message = (
                 f"{directory} holds a certificate that does not fit {hostname}; "
