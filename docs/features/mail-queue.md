@@ -63,6 +63,9 @@ With the managed directory set, the socket path `DMS_MANAGER_SHOWQ_SOCKET` defau
 variable the page shows *n/a* with the *Not supported* badge. With the simulated adapter, which runs when no managed directory is configured, the page shows demo
 data.
 
+The product gate proves the local read with the check `LIFECYCLE.queue-read-as-manager`: it queues a known number of messages in the
+running container and passes only when this page, opened by the signed-in manager process (UID 10001), shows exactly that number.
+
 The Compose file mounts the state directory and not the `public` directory below it on purpose. The manager container
 usually starts before the mail server. A mount of a path that does not exist yet makes Docker create that path as root
 on the host, inside the state that DMS owns. DMS then takes its link-only code path for `spool-postfix` instead of

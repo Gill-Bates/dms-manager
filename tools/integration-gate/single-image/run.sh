@@ -425,7 +425,7 @@ function unit_tests() {
 function record_not_executed() {
     local reason="$1" group id
     declare -A groups=(
-        [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root manager-reads-mail-log"
+        [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root manager-reads-mail-log queue-read-as-manager"
         [HANDLERS]="h1-on h1-idempotent h1-off h2-on h2-idempotent h2-off rspamd-controller h3 h3-dnsbl h3-spoof h3-mailbox-limit h4-on h4-config h4-off h4-reuse h5-pflogsumm h5-logwatch h5-addresses h5-logrotate"
         [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery message-size-limit"
         [SECURITY]="root-consumed-file-inventory negative-checks hostile-valid-inputs"
@@ -675,6 +675,7 @@ function lifecycle_main() {
     lifecycle_sendmail
     lifecycle_restart
     lifecycle_log_access
+    lifecycle_queue_read
     close_scenario
 }
 # Task 10.4: mailbox through the real Change_Set flow; IMAP login and delivery without a restart.
@@ -748,6 +749,45 @@ function lifecycle_log_access() {
     else
         record "LIFECYCLE.${id}" failed "UID 10001 cannot read ${log} after the restart (${detail})"
     fi
+}
+# The manager (UID 10001) reads the Postfix queue through the GUI page; seeded messages stay deferred (192.0.2.1 never answers).
+function lifecycle_queue_read() {
+    local id=queue-read-as-manager seeds=3 ids seeded gui before after status=0
+    [[ -n "${S_BOX_ADDRESS}" ]] || { record "LIFECYCLE.${id}" failed "no mailbox from mailbox-via-gui"; return; }
+    baseline_to baseline-before-queue-read
+    uv_driver send --submission "${S_SUBMISSION}" --address "${S_BOX_ADDRESS}" --mailbox-password "${S_BOX_PW}" --target "${QUEUED_TARGET}" --count "${seeds}" >/dev/null 2>&1 \
+        || { record "LIFECYCLE.${id}" failed "queue seeding failed"; return; }
+    queue_holds_n "${S_CONTAINER}" "${seeds}" || poll_n 60 queue_holds_n "${S_CONTAINER}" "${seeds}" \
+        || { record "LIFECYCLE.${id}" failed "postqueue does not list exactly ${seeds} messages: $(docker exec "${S_CONTAINER}" postqueue -j 2>/dev/null | grep -c queue_id)"; return; }
+    ids=$(docker exec "${S_CONTAINER}" postqueue -j 2>/dev/null | jq -r '.queue_id')
+    gui=$(poll_gui_queue "${seeds}") || status=$?
+    seeded=${seeds}
+    while IFS= read -r queue_id; do
+        [[ -n "${queue_id}" ]] && root_exec "${S_CONTAINER}" postsuper -d "${queue_id}" >/dev/null 2>&1
+    done <<<"${ids}"
+    after=$(docker exec "${S_CONTAINER}" postqueue -j 2>/dev/null | grep -c queue_id)
+    baseline_to baseline-after-queue-read
+    before="${WORK_DIR}/baseline-before-queue-read.json"
+    if (( status != 0 )); then
+        record "LIFECYCLE.${id}" failed "the queue page did not show exactly ${seeded} messages as UID 10001: ${gui:0:300}"
+    elif (( after != 0 )); then
+        record "LIFECYCLE.${id}" failed "${after} seeded messages remain after the cleanup"
+    elif probe_tool baseline-compare "${before}" "${WORK_DIR}/baseline-after-queue-read.json" >"${WORK_DIR}/queue-read-baseline.json"; then
+        record "LIFECYCLE.${id}" passed "GET /ui/queue as the signed-in user shows exactly ${seeded} deferred messages (${gui}); cleanup removed them; Mail_Baseline_Data unchanged"
+    else
+        record "LIFECYCLE.${id}" failed "queue read ok (${gui}); Mail_Baseline_Data changed: $(head -c 300 "${WORK_DIR}/queue-read-baseline.json")"
+    fi
+}
+function queue_holds_n() { [[ "$(docker exec "$1" postqueue -j 2>/dev/null | grep -c queue_id)" -eq "$2" ]]; }
+# The page serves a cached reading for a few seconds, so the expected count is polled for.
+function poll_gui_queue() {
+    local expected="$1" attempt answer
+    for ((attempt = 0; attempt < 30; attempt++)); do
+        answer=$(driver queue --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" --expect "${expected}" 2>&1) && { printf '%s' "${answer}"; return 0; }
+        sleep 2
+    done
+    printf '%s' "${answer}"
+    return 1
 }
 # Throwaway: DMS aborts before the wizard (no Setup_Marker); a later restart must not start DMS.
 function lifecycle_abort_before() {

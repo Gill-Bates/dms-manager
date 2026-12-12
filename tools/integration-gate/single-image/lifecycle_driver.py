@@ -197,6 +197,28 @@ def command_show(arguments: argparse.Namespace) -> int:
     return 1
 
 
+_QUEUE_READING = re.compile(r'data-queue-reading="([^"]*)"')
+_QUEUE_TOTAL = re.compile(r'data-queue-figure="total".*?data-queue-value[^>]*>\s*([^<]*?)\s*<', re.DOTALL)
+
+
+def command_queue(arguments: argparse.Namespace) -> int:
+    """Reads /ui/queue as the signed-in user; passes only when the page shows exactly `expect` messages."""
+    browser = DRIVER.Browser(arguments.base)
+    try:
+        sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=False)
+        status, body = browser.call("GET", "/ui/queue")
+    except (DRIVER.WizardError, OSError) as error:
+        emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
+        return 1
+    reading = _QUEUE_READING.search(body)
+    total = _QUEUE_TOTAL.search(body)
+    shown = total.group(1) if total else ""
+    state = reading.group(1) if reading else "missing"
+    ok = status == DRIVER.HTTP_OK and state == "known" and shown == str(arguments.expect)
+    emit({"ok": ok, "status": status, "reading": state, "total": shown, "expected": arguments.expect})
+    return 0 if ok else 1
+
+
 def _stage_mailbox(browser: Any, address: str, password: str) -> None:
     local, _, domain = address.partition("@")
     browser.step(
@@ -310,6 +332,8 @@ def build_parser() -> argparse.ArgumentParser:
     mailbox = web("mailbox", command_mailbox)
     mailbox.add_argument("--address", required=True)
     mailbox.add_argument("--mailbox-password", required=True)
+    queue = web("queue", command_queue)
+    queue.add_argument("--expect", type=int, required=True)
     mail = commands.add_parser("mail")
     mail.add_argument("--host", default="127.0.0.1")
     mail.add_argument("--imap", type=int, required=True)
