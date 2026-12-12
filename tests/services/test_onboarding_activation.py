@@ -76,7 +76,7 @@ def late() -> None:
     CLOCK[0] = START + timedelta(hours=1)
 
 
-PRIVATE_MODE = 0o440
+PRIVATE_MODE = 0o400
 
 
 @dataclass

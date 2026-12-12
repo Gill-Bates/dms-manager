@@ -37,7 +37,7 @@ from tests.services.test_onboarding_tls import existing, issue
 
 SELF_SIGNED = TlsInput(mode=TlsMode.SELF_SIGNED)
 VALID_START = timedelta(days=-4)
-PRIVATE_MODE, PUBLIC_MODE, CHAIN_LENGTH = 0o440, 0o644, 2
+PRIVATE_MODE, PUBLIC_MODE, CHAIN_LENGTH = 0o400, 0o644, 2
 FILE_BITS = 0o777
 
 
