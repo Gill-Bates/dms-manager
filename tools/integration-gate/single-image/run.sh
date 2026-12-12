@@ -132,10 +132,25 @@ function cleanup() {
         # shellcheck disable=SC2086 # container ids, one word each
         docker rm -f ${leftovers} >/dev/null 2>&1
     fi
+    remove_container_data
     if [[ "${KEEP_IMAGE}" == false && -n "${IMAGE_TAG}" ]]; then
         docker image rm "${IMAGE_TAG}" >/dev/null 2>&1
     fi
     rm -rf "${WORK_DIR}"
+}
+# The containers create root-owned files below the data directories; a non-root runner can remove them only as root.
+function remove_container_data() {
+    [[ -n "${IMAGE_TAG}" && -d "${WORK_DIR}" ]] || return 0
+    docker run --rm --user 0 --entrypoint find -v "${WORK_DIR}:/work" "${IMAGE_TAG}" /work -mindepth 1 -maxdepth 1 -type d \
+        '(' -name 'sis-*' -o -name 'ref-*' ')' -exec rm -rf '{}' + >/dev/null 2>&1 || log "WARNING: container data below ${WORK_DIR} could not be removed as root"
+}
+# Copies directories of a data directory as root, keeping owner and mode: copy_as_root <from-data> <to-dir> <name>...
+function copy_as_root() {
+    local from="$1" to="$2" name
+    shift 2
+    local -a sources=()
+    for name in "$@"; do sources+=("/from/${name}"); done
+    docker run --rm --user 0 --entrypoint cp -v "${from}:/from:ro" -v "${to}:/to" "${IMAGE_TAG}" -a "${sources[@]}" /to/
 }
 # GitHub Actions does not use the wrapper (AGENTS.md); the runner is disposable and a job runs alone.
 function require_limited_run() {
@@ -196,6 +211,8 @@ function build_image() {
 }
 function image_runtime_checks() {
     local dms_image="$1" base own system manager
+    # BuildKit keeps the base image in its build cache only; inspect needs it in the local image store.
+    docker pull --quiet "${dms_image}" >/dev/null 2>&1 || die "cannot pull the pinned DMS image ${dms_image}"
     base=$(docker image inspect "${dms_image}" --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}')
     own=$(docker image inspect "${IMAGE_TAG}" --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}')
     expect BUILD.entrypoint-cmd-inherited "${own}" test "${base}" = "${own}"
@@ -230,8 +247,19 @@ function bootstrap_finished() {
 function make_data_dir() {
     mkdir -p "$1"/{config,managed,certs,secrets,data,backups,logs,state,mail}
 }
+# Listings and probes of container-created files run as root inside the container, never through the host bind mount.
 function secrets_listing() {
-    (cd "$1/secrets" && find . -type f -print0 | sort -z | xargs -0 -r stat -c '%n %a %u:%g' && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+    root_exec "$1" bash -c 'cd /srv/manager-secrets && find . -type f -print0 | sort -z | xargs -0 -r stat -c "%n %a %u:%g" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum'
+}
+function managed_listing() {
+    root_exec "$1" bash -c 'cd /tmp/docker-mailserver/managed && find . -type f -print0 | sort -z | xargs -0 -r sha256sum'
+}
+function setup_marker_state() {
+    root_exec "${S_CONTAINER}" test -f /var/lib/dms-manager/setup-complete >/dev/null 2>&1 && echo present || echo missing
+}
+function fetch_credentials() {
+    local container="$1" target="$2"
+    (umask 077; root_exec "${container}" cat /var/lib/dms-manager/.bootstrap-admin-credentials >"${target}") || { rm -f "${target}"; return 1; }
 }
 function start_project() {
     local project="$1" data="$2"
@@ -318,10 +346,10 @@ function secret_files_ok() {
     [[ "${got}" == "0:10001 440" ]]
 }
 function keys_are_secure() {
-    local data="$1" name mode owner
+    local container="$1" name mode owner
     for name in session-key backup-key; do
-        mode=$(stat -c '%a' "${data}/secrets/${name}") || return 1
-        owner=$(stat -c '%u:%g' "${data}/secrets/${name}")
+        mode=$(root_exec "${container}" stat -c '%a' "/srv/manager-secrets/${name}") || return 1
+        owner=$(root_exec "${container}" stat -c '%u:%g' "/srv/manager-secrets/${name}")
         [[ "${mode}" == 440 && "${owner}" == 0:10001 ]] || return 1
     done
 }
@@ -340,13 +368,14 @@ function group_start_fresh() {
     fi
     record START.manager-reachable passed "127.0.0.1:${port} answers /health"
     expect START.ports-loopback "all five published ports bind 127.0.0.1 with a dynamic host port" check_published_ports "${project}" "${data}"
-    expect START.keys-created "session-key and backup-key exist with mode 440 and owner 0:10001" keys_are_secure "${data}"
+    expect START.keys-created "session-key and backup-key exist with mode 440 and owner 0:10001" keys_are_secure "${container}"
     if directory_layout_ok "${container}"; then record START.directory-layout passed "${LAYOUT_DETAIL}"; else record START.directory-layout failed "${LAYOUT_DETAIL}"; fi
-    local wizard
-    if wizard=$(python3 -B "${SCRIPT_DIR}/wizard_probe.py" "http://127.0.0.1:${port}" "${data}/data/.bootstrap-admin-credentials"); then
+    local wizard probe_credentials="${WORK_DIR}/${project}-probe-credentials.json"
+    if fetch_credentials "${container}" "${probe_credentials}" \
+        && wizard=$(python3 -B "${SCRIPT_DIR}/wizard_probe.py" "http://127.0.0.1:${port}" "${probe_credentials}"); then
         record START.wizard-served passed "${wizard}"
     else
-        record START.wizard-served failed "${wizard}"
+        record START.wizard-served failed "${wizard:-bootstrap credentials not readable in the container}"
     fi
     local mailserver others states
     # The bootstrap ends only after supervisord reports both programs as started, so wait for its state.
@@ -372,13 +401,13 @@ function group_start_fresh() {
     printf '%s\n' "${PRIVILEGES_JSON:-}" | jq -c . >"${WORK_DIR}/privileges.json" 2>/dev/null || echo '{}' >"${WORK_DIR}/privileges.json"
     expect START.control-socket-denied "manager identity cannot open /dev/shm/supervisor.sock nor run supervisorctl" control_socket_denied "${container}"
     # Second start on the same volumes: valid keys must stay as they are (Requirement 3.2).
-    secrets_listing "${data}" >"${WORK_DIR}/secrets-before.txt"
+    secrets_listing "${container}" >"${WORK_DIR}/secrets-before.txt"
     compose "${project}" "${data}" down --timeout 30 >/dev/null 2>&1
     start_project "${project}" "${data}" || { record START.existing-keys-unchanged failed "second compose up failed"; return; }
     container=$(container_of "${project}" "${data}")
     port=$(host_port "${project}" "${data}" 8000)
     poll manager_healthy "${port}" || { record START.existing-keys-unchanged failed "manager not reachable after the second start"; return; }
-    secrets_listing "${data}" >"${WORK_DIR}/secrets-after.txt"
+    secrets_listing "${container}" >"${WORK_DIR}/secrets-after.txt"
     expect START.existing-keys-unchanged "content hash, mode and owner of every file in secrets/ equal before and after" cmp -s "${WORK_DIR}/secrets-before.txt" "${WORK_DIR}/secrets-after.txt"
     compose "${project}" "${data}" down --timeout 30 >/dev/null 2>&1
     FRESH_DATA="${data}"
@@ -387,8 +416,12 @@ function group_start_unsafe_key() {
     local project="sis-${RUN_ID,,}-unsafe" source_data="$1" data container logs state_init state_manager
     project="${project//[^a-z0-9-]/-}"
     data="${WORK_DIR}/${project}"
-    cp -a "${source_data}" "${data}"
-    chmod 0644 "${data}/secrets/session-key"
+    mkdir -p "${data}"
+    if ! docker run --rm --user 0 --entrypoint cp -v "${source_data}:/from:ro" -v "${data}:/to" "${IMAGE_TAG}" -a /from/. /to/ \
+        || ! docker run --rm --user 0 --entrypoint chmod -v "${data}:/to" "${IMAGE_TAG}" 0644 /to/secrets/session-key; then
+        record START.unsafe-key-blocks-manager failed "could not prepare the unsafe key as root"
+        return
+    fi
     start_project "${project}" "${data}" || { record START.unsafe-key-blocks-manager failed "compose up failed"; return; }
     container=$(container_of "${project}" "${data}")
     poll bash -c "[[ \$(docker exec '${container}' supervisorctl status image-init | awk '{print \$2}') =~ ^(EXITED|FATAL)\$ ]]" \
@@ -405,7 +438,7 @@ function group_start_unsafe_key() {
     else
         record START.unsafe-key-blocks-manager failed "image-init ${state_init}, dms-manager ${state_manager}; logs: $(tail -n 8 <<<"${logs}" | tr '\n' '|')"
     fi
-    expect START.unsafe-key-untouched "the unsafe key keeps its mode 0644 (no silent repair)" test "$(stat -c '%a' "${data}/secrets/session-key")" = 644
+    expect START.unsafe-key-untouched "the unsafe key keeps its mode 0644 (no silent repair)" test "$(root_exec "${container}" stat -c '%a' /srv/manager-secrets/session-key)" = 644
     compose "${project}" "${data}" down --timeout 30 >/dev/null 2>&1
 }
 function unit_tests() {
@@ -503,7 +536,7 @@ function open_scenario() {
     start_project "${S_PROJECT}" "${S_DATA}" || return 1
     refresh_scenario
     poll manager_healthy "${S_PORT}" || return 1
-    poll test -s "${S_DATA}/data/.bootstrap-admin-credentials" && cp "${S_DATA}/data/.bootstrap-admin-credentials" "${S_CRED}"
+    poll root_exec "${S_CONTAINER}" test -s /var/lib/dms-manager/.bootstrap-admin-credentials && fetch_credentials "${S_CONTAINER}" "${S_CRED}"
 }
 function close_scenario() { compose "${S_PROJECT}" "${S_DATA}" down --timeout 30 >/dev/null 2>&1; }
 function run_wizard() {
@@ -548,7 +581,7 @@ function reference_fingerprint() {
     name="sis-${RUN_ID,,}-ref-${label}"
     name="${name//[^a-z0-9-]/-}"
     mkdir -p "${ref}"/{state,mail,logs}
-    cp -a "${source}/config" "${ref}/config" && cp -a "${source}/managed" "${ref}/managed" && cp -a "${source}/certs" "${ref}/certs" || return 1
+    copy_as_root "${source}" "${ref}" config managed certs || return 1
     while IFS= read -r pointer; do env_args+=(-e "${pointer}"); done < <(grep -oE '[A-Z_]+__FILE: /tmp/[^ ]+' "${COMPOSE_FILE}" | sed 's/: /=/')
     docker run -d --name "${name}" --label "org.dms-image.run=${RUN_ID}" "${CAP_DOCKER_ARGS[@]}" "${env_args[@]}" \
         --hostname "${hostname}" -p 127.0.0.1::25 -p 127.0.0.1::587 -p 127.0.0.1::993 \
@@ -642,7 +675,7 @@ function lifecycle_main() {
     run_wizard || { record "LIFECYCLE.${id}" failed "wizard: ${WIZARD_OUT}"; return; }
     scenario_dms_up || { record "LIFECYCLE.${id}" failed "DMS did not come up after the wizard (${WIZARD_OUT})"; return; }
     started_after=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
-    marker=$(test -f "${S_DATA}/data/setup-complete" && echo present || echo missing)
+    marker=$(setup_marker_state)
     mailserver=$(mailserver_state "${S_CONTAINER}")
     if [[ "${marker}" == present && "${mailserver}" == RUNNING && "${started_before}" == "${started_after}" ]]; then
         record "LIFECYCLE.${id}" passed "wizard through the web GUI; Setup_Marker ${marker}; mailserver ${mailserver}; SMTP 25/587 and IMAP 993 answer; one compose up, container not recreated or restarted"
@@ -686,10 +719,10 @@ function lifecycle_mailbox() {
     box_pw=$(random_password)
     pid_before=$(docker exec "${S_CONTAINER}" supervisorctl pid mailserver)
     container_before=$(docker inspect -f '{{.State.StartedAt}}' "${S_CONTAINER}")
-    before=$(cd "${S_DATA}/managed" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+    before=$(managed_listing "${S_CONTAINER}")
     result=$(driver mailbox --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" --address "${address}" --mailbox-password "${box_pw}" 2>&1) \
         || { record "LIFECYCLE.${id}" failed "GUI flow: ${result}"; return; }
-    after=$(cd "${S_DATA}/managed" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+    after=$(managed_listing "${S_CONTAINER}")
     changed=$(diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | awk '/^[<>]/ {print $4}' | sort -u | tr '\n' ' ')
     S_BOX_ADDRESS="${address}" S_BOX_PW="${box_pw}"
     mail=$(driver mail --imap "${S_IMAP}" --submission "${S_SUBMISSION}" --address "${address}" --mailbox-password "${box_pw}" 2>&1) \
@@ -734,7 +767,7 @@ function lifecycle_restart() {
         record "LIFECYCLE.${id}" failed "DMS did not start after the restart; mailserver $(mailserver_state "${S_CONTAINER}")"
         return
     fi
-    marker=$(test -f "${S_DATA}/data/setup-complete" && echo present || echo missing)
+    marker=$(setup_marker_state)
     take_fingerprint "${S_CONTAINER}" main-after-restart
     if [[ "${marker}" == present ]] && fingerprint_diff main-before-restart main-after-restart; then
         record "LIFECYCLE.${id}" passed "after docker restart: bootstrap, executor, manager and mailserver running without an operator step; Setup_Marker ${marker}; fingerprint unchanged"
@@ -810,7 +843,7 @@ function lifecycle_abort_before() {
     refresh_scenario
     poll manager_healthy "${S_PORT}" && poll bootstrap_finished "${S_CONTAINER}"
     local marker state
-    marker=$(test -f "${S_DATA}/data/setup-complete" && echo present || echo missing)
+    marker=$(setup_marker_state)
     state=$(mailserver_state "${S_CONTAINER}")
     if [[ "${marker}" == missing && "${state}" == STOPPED && -z "$(running_dms_programs "${S_CONTAINER}")" ]]; then
         record LIFECYCLE.restart-without-marker passed "restart without Setup_Marker: manager reachable, mailserver ${state}, no DMS program running"
@@ -830,7 +863,7 @@ function lifecycle_abort_after() {
     refresh_scenario
     poll manager_healthy "${S_PORT}"
     abort_checks "${id}" "${started_before}" "LOGROTATE_INTERVAL"
-    if [[ -f "${S_DATA}/data/setup-complete" ]]; then
+    if [[ "$(setup_marker_state)" == present ]]; then
         record LIFECYCLE.abort-keeps-setup-marker passed "the Setup_Marker exists after the DMS abort"
     else
         record LIFECYCLE.abort-keeps-setup-marker failed "the Setup_Marker is gone after the DMS abort"
@@ -859,7 +892,7 @@ function lifecycle_abort_partial() {
 }
 function lifecycle_retry() {
     local id=retry-after-abort answer
-    rm -f "${S_DATA}/config/dovecot.cf"
+    root_exec "${S_CONTAINER}" rm -f /tmp/docker-mailserver/dovecot.cf
     answer=$(executor_call "${S_CONTAINER}" start-dms 2>&1)
     if ! jq -e '.ok == true' <<<"${answer}" >/dev/null 2>&1; then
         record "LIFECYCLE.${id}" failed "start-dms was refused: ${answer}"
@@ -920,7 +953,7 @@ function monitor_stop() {
 function mail_integrity_verdict() {
     local step="$1" before_queue="$2" problems="" queue_after verdict baseline_verdict seeded_missing
     docker exec "${S_CONTAINER}" postqueue -j >"${WORK_DIR}/postqueue-${step}.txt" 2>/dev/null
-    cp "${S_DATA}/logs/mail.log" "${WORK_DIR}/maillog-${step}.txt" 2>/dev/null || : >"${WORK_DIR}/maillog-${step}.txt"
+    root_exec "${S_CONTAINER}" cat /var/log/mail/mail.log >"${WORK_DIR}/maillog-${step}.txt" 2>/dev/null || : >"${WORK_DIR}/maillog-${step}.txt"
     jq -c .accepted "${WORK_DIR}/monitor-${step}.json" >"${WORK_DIR}/accepted-${step}.json"
     verdict=$(probe_tool queue "${WORK_DIR}/accepted-${step}.json" "${WORK_DIR}/postqueue-${step}.txt" "${WORK_DIR}/maillog-${step}.txt") || problems+="accepted message lost; "
     baseline_to "baseline-after-${step}"

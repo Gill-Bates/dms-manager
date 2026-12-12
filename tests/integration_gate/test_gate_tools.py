@@ -9,6 +9,7 @@
 import http.server
 import importlib.util
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -65,6 +66,21 @@ def test_gate_requires_the_limited_runner_except_in_github_actions(tmp_path):
     assert code == 0
     code, _, _ = _spawn(["/bin/bash", "-c", f'source "{script}"; GITHUB_ACTIONS=false require_limited_run'], tmp_path)
     assert code == 1
+
+
+def test_gate_reaches_container_created_files_only_through_the_container():
+    sources = "".join((_GATE / name).read_text(encoding="utf-8") for name in ("run.sh", "handlers.sh"))
+    host_access = re.findall(
+        r"\$\{(?:S_DATA|data|source_data|source)\}/(?:data|secrets|managed|config|logs|certs)\b", sources
+    )
+    assert host_access == []
+    run_sh = (_GATE / "run.sh").read_text(encoding="utf-8")
+    cleanup = run_sh.split("function cleanup()")[1].split("\n}\n")[0]
+    assert "remove_container_data" in cleanup
+    assert cleanup.index("remove_container_data") < cleanup.index('rm -rf "${WORK_DIR}"')
+    assert "docker run --rm --user 0 --entrypoint find" in run_sh
+    checks = run_sh.split("function image_runtime_checks()")[1]
+    assert checks.index('docker pull --quiet "${dms_image}"') < checks.index("docker image inspect")
 
 
 def _progress(*, running, ready):
