@@ -59,14 +59,18 @@ example on a filesystem without ACL support, the page shows the reason instead o
 | Column | Shows |
 | --- | --- |
 | Running | The result of a check in the running container: *Active*, *Inactive*, *Unknown* or *Analyzing*. |
-| Last check | How long ago the check ran (seconds, minutes or hours). *No check yet* before the first result; *n/a* for a service without a runtime check or a disabled one (the cause is under *Details*). |
+| Last check | How long ago the check ran (seconds, minutes or hours). *No check yet* before the first result; *n/a* for a service without a runtime check (the cause is under *Details*). |
 | Details | The cause of the state, the value written to the start files, the default, who can change the switch and whether a change is staged. |
 
 Each row has the anchor `#service-<name>`, for example `#service-imap`; the dashboard Services widget links to it. While the mail server is not connected, its version is not confirmed or no adapter fits, the page shows the shared notice of the connection instead of the table, and the *System* page shows the same state in *DMS version*, *Compatibility*, *Configuration writes* and *Service health*. While the first read is outstanding all of them show *Analyzing*.
 
 A check that failed, is older than 2 minutes or is missing reads *Unknown*; the page never keeps the last *Active*
-value. A service without a runtime probe is not observable: it shows *Unknown* with the cause *Not observable* under
-*Details*. A service switch that is turned off also shows *Unknown* and *n/a* under *Last check*.
+value. SMTP, Submission, IMAP and Rspamd are checked over the network. ClamAV, Postgrey, OpenDKIM, OpenDMARC, Amavis,
+Fail2ban, Fetchmail and Getmail show the state Supervisord reports for their program in the container: a running program
+is *Active*, a stopped, exited or failed one is *Inactive* (the cause names the Supervisord state), and an answer that
+cannot be read is *Unknown*. A switch that is turned off therefore shows the observed state, normally *Inactive*, not a
+state taken from the start files. POP3, ManageSieve, SpamAssassin and the SPF policy service are not programs of their
+own (Dovecot, Amavis and Postfix run them): they show *Unknown* with the cause *Not observable* under *Details*.
 
 The table updates when the mail server pushes a change of a service state over the live connection (server-sent
 events). It starts no timer to poll. After the connection was lost and restored, the table reloads once. While the

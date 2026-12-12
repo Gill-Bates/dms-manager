@@ -431,7 +431,7 @@ function record_not_executed() {
     declare -A groups=(
         [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root manager-reads-mail-log queue-read-as-manager"
         [HANDLERS]="h1-on h1-idempotent h1-off h2-on h2-idempotent h2-off rspamd-controller h3 h3-dnsbl h3-spoof h3-mailbox-limit h4-on h4-config h4-off h4-reuse h5-pflogsumm h5-logwatch h5-addresses h5-logrotate"
-        [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity failed-apply-recovery message-size-limit"
+        [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity services-page-follows-supervisord failed-apply-recovery message-size-limit"
         [SECURITY]="root-consumed-file-inventory negative-checks hostile-valid-inputs"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"
     )
@@ -968,6 +968,16 @@ function ensure_reference() {
     [[ -s "${WORK_DIR}/fp-ref-${label}.json" ]] && return 0
     reference_fingerprint "${label}" "${S_DATA}"
 }
+# System → Services reads the clamav program from Supervisord: Active after ON, Inactive after OFF (task 41).
+function services_row_step() {
+    local step="$1" wanted="$2" expect=Inactive result
+    [[ "${wanted}" == true ]] && expect=Active
+    if result=$(uv_driver service-row --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}" --service clamav --expect "${expect}" 2>&1); then
+        step_check "CLAMAV.services-step${step}" passed "the services page shows clamav ${expect} (Supervisord state): ${result:0:200}"
+    else
+        step_check "CLAMAV.services-step${step}" failed "the services page does not show clamav ${expect}: ${result:0:300}"
+    fi
+}
 # One ON or OFF switch through the GUI with monitor, seeded queue and every check of Requirements 5 and 6.
 function clamav_step() {
     local step="$1" value="$2" wanted="$3" reference="$4" result gui_ok="" apply_seconds started state enabled
@@ -987,6 +997,7 @@ function clamav_step() {
     else
         step_check "CLAMAV.apply-step${step}" failed "GUI ok=${gui_ok:-no}; read-state clamav enabled=${enabled} (wanted ${wanted}); ${result:0:400}"
     fi
+    services_row_step "${step}" "${wanted}"
     if effects_of_step "${step}"; then
         step_check "CLAMAV.effects-step${step}" passed "measured side effects match the expectation: ${EFFECT_DETAIL}"
     else
@@ -1080,10 +1091,10 @@ function clamav_cycle() {
     aggregate_step_checks
     close_scenario
 }
-# Aggregates for the checks the gate lists by group: eicar, mail-integrity, restart-without-permission-error.
+# Aggregates for the checks the gate lists by group: eicar, mail-integrity, restart-without-permission-error, services.
 function aggregate_step_checks() {
     local entry prefix failed status
-    for entry in "eicar:eicar-step" "mail-integrity:mail-integrity-step" "restart-without-permission-error:restart-no-permission-error"; do
+    for entry in "eicar:eicar-step" "mail-integrity:mail-integrity-step" "restart-without-permission-error:restart-no-permission-error" "services-page-follows-supervisord:services-step"; do
         prefix="CLAMAV.${entry#*:}"
         failed=$(jq -rs --arg p "${prefix}" '[.[] | select(.id | startswith($p)) | select(.status != "passed") | .id] | join(",")' "${CHECKS_FILE}")
         if [[ -z "${failed}" ]] && grep -q "\"id\":\"${prefix}" "${CHECKS_FILE}"; then status=passed; else status=failed; fi

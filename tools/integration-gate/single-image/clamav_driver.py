@@ -95,6 +95,29 @@ def command_setting(arguments: argparse.Namespace) -> int:
     return 0 if result["ok"] else 1
 
 
+def command_service_row(arguments: argparse.Namespace) -> int:
+    """Poll System → Services until the badge of one service row reads the expected word, or the time is up."""
+    browser = gui.DRIVER.Browser(arguments.base)
+    row = re.compile(rf'id="service-{re.escape(arguments.service)}"[^>]*>.*?</th>\s*<td[^>]*>(.*?)</td>', re.DOTALL)
+    shown = ""
+    try:
+        gui.sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=False)
+        deadline = time.monotonic() + arguments.timeout
+        while time.monotonic() < deadline:
+            _status, body = browser.call("GET", "/ui/system/services")
+            match = row.search(body)
+            shown = _plain(match.group(1)) if match else "no row"
+            if shown == arguments.expect:
+                gui.emit({"ok": True, "service": arguments.service, "shown": shown})
+                return 0
+            time.sleep(SAMPLE_SECONDS * 2)
+    except (gui.DRIVER.WizardError, OSError, KeyError, ValueError) as error:
+        gui.emit({"ok": False, "error": f"{type(error).__name__}: {error}"})
+        return 1
+    gui.emit({"ok": False, "service": arguments.service, "shown": shown, "expected": arguments.expect})
+    return 1
+
+
 def command_eicar(arguments: argparse.Namespace) -> int:
     """One EICAR message to the local mailbox over port 25; a virus filter answers with a 5xx at the end of DATA."""
     message = (
@@ -218,6 +241,14 @@ def build_parser() -> argparse.ArgumentParser:
     setting.add_argument("--key", required=True)
     setting.add_argument("--value", required=True, choices=["true", "false"])
     setting.set_defaults(handler=command_setting)
+    service_row = commands.add_parser("service-row")
+    service_row.add_argument("--base", required=True)
+    service_row.add_argument("--credentials", required=True)
+    service_row.add_argument("--admin-password", required=True)
+    service_row.add_argument("--service", required=True)
+    service_row.add_argument("--expect", required=True, choices=["Active", "Inactive"])
+    service_row.add_argument("--timeout", type=float, default=90.0)
+    service_row.set_defaults(handler=command_service_row)
     eicar = commands.add_parser("eicar")
     eicar.add_argument("--host", default="127.0.0.1")
     eicar.add_argument("--port", type=int, required=True)
