@@ -139,7 +139,7 @@ def test_a_mailbox_that_stays_without_its_quota_is_reported_as_such(root: Path) 
 
     volume.update = update  # type: ignore[method-assign]
     result = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH, quota_bytes=1024)
-    assert result.status is not OperationStatus.SUCCEEDED
+    assert result.status is OperationStatus.FAILED
     assert "without its quota limit" in str(result)
 
 

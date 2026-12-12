@@ -21,9 +21,9 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from app.adapters.base import Availability
+from app.adapters.base import Availability, OperationResult
 from app.adapters.capability_matrix import FunctionSupport
-from app.adapters.contract import OPERATIONS, VersionResult
+from app.adapters.contract import OPERATIONS, OperationStatus, VersionResult
 from app.adapters.simulated import SimulatedDmsAdapter, SimulationOptions
 from app.apply.engine import ApplyEngine, ApplyOptions
 from app.apply.model import (
@@ -216,6 +216,35 @@ def test_a_confirmed_apply_executes_verifies_journals_and_creates_exactly_one_sn
     assert payload[QUOTA_ANNA] == NEW_QUOTA
     assert payload["mailbox.carl@example.org.exists"] is True
     assert world.status(change_set) == "succeeded"
+
+
+def test_a_mailbox_left_without_its_quota_fails_the_apply_with_the_reason(world: World) -> None:
+    message = "mailbox carl@example.org exists without its quota limit; set the limit or delete the mailbox"
+
+    original = world.adapter.run_operation
+
+    def fail_create(call: Any) -> OperationResult:
+        if call.operation != "create-mailbox":
+            return original(call)
+        return OperationResult(
+            operation=call.operation,
+            status=OperationStatus.FAILED,
+            duration_ms=0,
+            message=message,
+            technical_error="unexpected_response",
+            simulated=True,
+        )
+
+    world.adapter.run_operation = fail_create  # type: ignore[method-assign]
+    change_set = world.stage({"mailbox.carl@example.org.exists": True}, {"carl@example.org": PHRASE})
+    _, confirmation = world.review(change_set)
+
+    outcome = world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "failed"
+    assert [step.status for step in outcome.steps] == [STEP_FAILED]
+    assert message in str(outcome.steps[0].message)
+    assert world.status(change_set) == "failed"
 
 
 def test_a_retention_only_change_set_has_no_dms_step_and_stores_the_manager_setting(world: World) -> None:
