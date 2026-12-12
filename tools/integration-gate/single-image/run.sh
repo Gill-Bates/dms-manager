@@ -299,7 +299,6 @@ function managed_rights_ok() {
     MANAGED_DETAIL=""
     for name in postfix-accounts.cf postfix-virtual.cf postfix-regexp.cf dovecot-quotas.cf; do
         want="0:10001 640"
-        [[ "${name}" == dovecot-quotas.cf ]] && want="0:10001 664"
         got=$(docker exec "${container}" stat -c '%u:%g %a' "/tmp/docker-mailserver/managed/${name}" 2>/dev/null) || continue
         MANAGED_DETAIL+="${name} ${got}; "
         [[ "${got}" == "${want}" ]] || { MANAGED_DETAIL+="(expected ${want}); "; return 1; }

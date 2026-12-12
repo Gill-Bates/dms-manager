@@ -1322,6 +1322,10 @@ class Executor:
                 raise RefusedError(message)
             root = self.paths.managed_dir
             self._recover_quotas(root, name, descriptor)
+            # Same inode, no rename: the manager group can read the file but never write it.
+            os.fchmod(descriptor, 0o640)
+            if self.paths.managed_group is not None:
+                os.fchown(descriptor, -1, self.paths.managed_group)
             previous = os.pread(descriptor, MAX_MANAGED_BYTES + 1, 0)
             record = inplace.PendingWrite(name, None, inplace.digest(previous), inplace.digest(data), data.decode())
             inplace.store_pending(root, record)

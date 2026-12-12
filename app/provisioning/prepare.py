@@ -40,7 +40,7 @@ PRIVATE_DIR_MODE = 0o700
 # Root-owned and sticky: the manager (group member) creates and replaces its own files but can neither remove nor
 # rename the root-owned quota file, which DMS 17 may (re)create as root through a link (docs/security/overview.md).
 MANAGED_DIR_MODE = 0o1775
-QUOTA_FILE_MODE = 0o664
+QUOTA_FILE_MODE = 0o640
 ROOT_OWNED_DIRS = frozenset({DMS_MANAGED_MOUNT})
 QUOTA_FILE_NAME = QUOTAS_FILE
 POSTFIX_FILE_MODE = 0o640

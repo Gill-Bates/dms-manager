@@ -94,7 +94,7 @@ excluded from Git.
 You create nothing by hand. `image-init` creates the manager directories and hands them to uid/gid `10001`.
 `mailserver/certs` is owned by `10001:10001` with mode `0755` so that DMS, which reads it as root, can read it; the
 private key keeps mode `0600`. `mailserver/managed` is `root:10001` with mode `1775` (sticky), and `dovecot-quotas.cf` in it is a regular file
-`root:10001` with mode `0664` that the start script creates empty or verifies (see [Quota file](security/overview.md#accepted-risks)).
+`root:10001` with mode `0640` that the start script creates empty or verifies (see [Quota file](security/overview.md#accepted-risks)).
 Files directly in the other directories that belong to another user are corrected; symbolic links and subdirectories are not touched. If a
 directory is a symbolic link or a regular file, the start script stops and names the path. A quota file
 that is a link, hard-linked or not a regular file is refused and never replaced; move it away by hand.

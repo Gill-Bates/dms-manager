@@ -17,6 +17,7 @@ import json
 import os
 import re
 import socket
+import stat
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2101,12 +2102,14 @@ def test_install_managed_refuses_a_malformed_line_with_its_number(env: Environme
 def test_install_managed_rewrites_the_quota_file_in_place_and_leaves_no_record(env: Environment) -> None:
     target = env.paths.managed_dir / "dovecot-quotas.cf"
     target.write_text("old@example.org:0\n")
+    target.chmod(0o664)
     inode = target.stat().st_ino
     _stage_managed(env, "dovecot-quotas.cf", VALID_MANAGED["dovecot-quotas.cf"])
 
     check(_install_managed(env, "dovecot-quotas.cf")["ok"] is True)
 
     check_equal(target.stat().st_ino, inode)
+    check_equal(stat.S_IMODE(target.stat().st_mode), 0o640)
     check_equal(target.read_text(), VALID_MANAGED["dovecot-quotas.cf"])
     check(not (env.paths.managed_dir / ".dovecot-quotas.cf.pending").exists())
 
