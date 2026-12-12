@@ -507,6 +507,13 @@ def test_product_gate_runs_every_group_with_the_capability_list_of_the_shipped_c
     assert "docker/docker-compose.yml" in run and "--cap-add" in run
     assert "run-limited" not in run
     assert "compose-smoke.sh" in _steps_text("02-product-gate.yml", "compose-smoke")
+    # A green gate counts as the full gate only with its evidence file, so a missing file fails the job.
+    steps = {step.get("name"): step for step in jobs["gate"]["steps"]}
+    upload = steps["Upload the evidence"]["with"]
+    assert upload["if-no-files-found"] == "error"
+    assert upload["path"].endswith("evidence-*.json")
+    summary = steps["Summarize the evidence"]["run"]
+    assert "exit 1" in summary and "exit 0" not in summary
 
 
 def test_workflows_never_run_fork_code_with_the_base_repository_trust() -> None:
