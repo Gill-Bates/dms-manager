@@ -588,6 +588,36 @@ def test_a_failed_replacement_restores_the_previous_active_files(
     check_equal(env.active_listing(), ["ENABLE_CLAMAV"])
 
 
+# --- read-services ------------------------------------------------------------------------------------------
+
+
+def test_read_services_answers_program_names_and_states_of_the_fixed_set_only(env: Environment) -> None:
+    env.supervisor.state = "mailserver  RUNNING  pid 7, uptime 0:01:00\n"
+    env.supervisor.extra = (
+        "clamav       FATAL     Exited too quickly\n"
+        "postgrey     STOPPED   Not started\n"
+        "fail2ban     BACKOFF   Exited too quickly\n"
+        "dms-manager  RUNNING   pid 9\n"
+        "evil\x1b[31m     RUNNING   x\n"
+        "opendkim     SURPRISE  x\n"
+    )
+    answer = env.executor.handle(ME, {"operation": "read-services", "params": {}})
+    check(answer["ok"] is True)
+    check_equal(
+        answer["result"],
+        {"programs": {"mailserver": "RUNNING", "clamav": "FATAL", "postgrey": "STOPPED", "fail2ban": "BACKOFF"}},
+    )
+    check_equal(env.supervisor.calls, [("status", None)])
+
+
+def test_read_services_takes_no_parameters_and_an_empty_status_is_an_empty_answer(env: Environment) -> None:
+    env.supervisor.state, env.supervisor.extra = "", ""
+    check_equal(env.executor.handle(ME, {"operation": "read-services", "params": {}})["result"], {"programs": {}})
+    refused = env.executor.handle(ME, {"operation": "read-services", "params": {"program": "clamav"}})
+    check(refused["ok"] is False)
+    check_equal(env.supervisor.calls, [("status", None)])
+
+
 # --- no program outside the list ---------------------------------------------------------------------------
 
 
@@ -599,7 +629,7 @@ def test_catalog_and_dispatch_cover_the_same_operations(env: Environment) -> Non
     check(answer["ok"] is False)
     check_equal(
         set(executor_module.OPERATION_CATALOG),
-        {"start-dms", "read-state", "apply-start-settings", "install-tls", "install-managed"},
+        {"start-dms", "read-state", "read-services", "apply-start-settings", "install-tls", "install-managed"},
     )
     for entry in executor_module.OPERATION_CATALOG.values():
         check_equal(set(entry), {"programs", "opens_paths"})

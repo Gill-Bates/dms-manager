@@ -51,7 +51,8 @@ from app.adapters.v17 import (
     service_probe,
 )
 from app.adapters.v17.adapter import DEPLOYMENT_REASON, LOG_ACCESS_REASON
-from app.adapters.v17.service_probe import ServiceCheck
+from app.adapters.v17.service_probe import ProgramProbe, ServiceCheck, combined, has_failure
+from app.executor_link import ExecutorUnavailableError
 from app.adapters.v17.sources import V17Sources
 from app.adapters.v17.start_probe import MESSAGE_SIZE_KEY, RunningObservation
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
@@ -635,7 +636,7 @@ def test_the_mail_probe_checks_the_core_services_and_rspamd_only_when_the_profil
     enabled = MailServiceProbe("h", _profile(root, ENABLE_RSPAMD="1"), rspamd=("h", 1))
     assert set(enabled()) == {"smtp", "submission", "imap", "rspamd"}
     switched_off = MailServiceProbe("h", _profile(root, ENABLE_RSPAMD="0", ENABLE_IMAP="0"), rspamd=("h", 1))
-    assert set(switched_off()) == {"smtp", "submission"}
+    assert set(switched_off()) == {"smtp", "submission", "imap"}
 
 
 def _states(adapter: DmsAdapterV17) -> dict[str, Any]:
@@ -656,22 +657,26 @@ def test_service_status_without_a_probe_is_not_observable_and_never_active(root:
     assert states["opendkim"].role is ServiceRole.OTHER
 
 
-def test_service_status_reports_checked_disabled_and_not_observable_services_apart(root: Path) -> None:
+def test_service_status_reports_network_and_supervisord_checks_and_not_own_programs_apart(root: Path) -> None:
     checks = {
         "smtp": ServiceCheck("active", CHECKED_AT, "220 greeting and EHLO 250"),
         "submission": ServiceCheck("inactive", CHECKED_AT, "Connection refused"),
         "imap": ServiceCheck("unknown", CHECKED_AT, "No answer within 5 s"),
         "rspamd": ServiceCheck("active", CHECKED_AT, "Ping answered"),
+        "program:clamav": ServiceCheck("inactive", CHECKED_AT, "Supervisord: STOPPED"),
     }
-    states = _states(_profiled(root, lambda: checks, ENABLE_RSPAMD="1", ENABLE_CLAMAV="0"))
+    states = _states(_profiled(root, lambda: checks, ENABLE_RSPAMD="1", ENABLE_CLAMAV="1"))
     assert (states["smtp"].state, states["smtp"].observation) == ("active", ServiceObservation.CHECKED)
     assert states["smtp"].checked_at == CHECKED_AT
     assert (states["submission"].state, states["submission"].observation) == ("inactive", ServiceObservation.CHECKED)
     assert (states["imap"].state, states["imap"].observation) == ("unknown", ServiceObservation.UNAVAILABLE)
     assert states["rspamd"].state == "active"
-    assert states["clamav"].observation is ServiceObservation.DISABLED
-    assert states["opendkim"].observation is ServiceObservation.NOT_OBSERVABLE
-    assert states["opendkim"].state == "unknown"
+    # A stopped program is an observed state, whatever its ENABLE_* file says.
+    assert (states["clamav"].state, states["clamav"].observation) == ("inactive", ServiceObservation.CHECKED)
+    assert states["clamav"].detail == "Supervisord: STOPPED"
+    assert (states["opendkim"].state, states["opendkim"].observation) == ("unknown", ServiceObservation.UNAVAILABLE)
+    assert states["pop3"].observation is ServiceObservation.NOT_OBSERVABLE
+    assert states["pop3"].state == "unknown"
 
 
 def test_a_service_before_its_first_check_is_unavailable_and_says_so(root: Path) -> None:
@@ -679,7 +684,8 @@ def test_a_service_before_its_first_check_is_unavailable_and_says_so(root: Path)
     assert states["smtp"].observation is ServiceObservation.UNAVAILABLE
     assert states["smtp"].detail == "No check has run yet"
     assert states["smtp"].checked_at is None
-    assert states["opendkim"].observation is ServiceObservation.NOT_OBSERVABLE
+    assert states["opendkim"].observation is ServiceObservation.UNAVAILABLE
+    assert states["pop3"].observation is ServiceObservation.NOT_OBSERVABLE
 
 
 def test_a_failing_probe_after_a_success_is_unavailable_not_the_older_active(root: Path) -> None:
@@ -702,12 +708,94 @@ def test_a_failing_probe_after_a_success_is_unavailable_not_the_older_active(roo
     assert failed.detail == "The service check could not run"
 
 
-def test_rspamd_without_a_readable_profile_is_unavailable_and_not_probed(root: Path) -> None:
-    checks = {"rspamd": ServiceCheck("active", CHECKED_AT, "Ping answered")}
-    states = _states(_adapter(root, probe=lambda: checks))
-    assert states["rspamd"].state == "unknown"
-    assert states["rspamd"].observation is ServiceObservation.UNAVAILABLE
-    assert states["rspamd"].detail == "The service profile could not be read"
+def _program_checks(**states: str) -> dict[str, ServiceCheck]:
+    return dict(ProgramProbe(lambda: states, clock=lambda: CHECKED_AT)())
+
+
+@pytest.mark.parametrize(
+    ("reported", "state", "observation", "detail"),
+    [
+        ("RUNNING", "active", ServiceObservation.CHECKED, "Supervisord: RUNNING"),
+        ("STOPPED", "inactive", ServiceObservation.CHECKED, "Supervisord: STOPPED"),
+        ("EXITED", "inactive", ServiceObservation.CHECKED, "Supervisord: EXITED"),
+        ("FATAL", "inactive", ServiceObservation.CHECKED, "Supervisord: FATAL (failed)"),
+        ("BACKOFF", "inactive", ServiceObservation.CHECKED, "Supervisord: BACKOFF (failed)"),
+        ("STARTING", "unknown", ServiceObservation.UNAVAILABLE, "Supervisord: STARTING"),
+    ],
+)
+def test_a_program_service_takes_its_state_from_supervisord(
+    root: Path, reported: str, state: str, observation: ServiceObservation, detail: str
+) -> None:
+    checks = _program_checks(clamav=reported, postgrey="RUNNING")
+    # The start value file says the opposite: the observed program state wins.
+    states = _states(_profiled(root, lambda: checks, ENABLE_CLAMAV="0" if reported == "RUNNING" else "1"))
+    assert (states["clamav"].state, states["clamav"].observation, states["clamav"].detail) == (
+        state,
+        observation,
+        detail,
+    )
+    assert states["clamav"].checked_at == CHECKED_AT
+    assert (states["postgrey"].state, states["postgrey"].observation) == ("active", ServiceObservation.CHECKED)
+
+
+def test_every_mapped_program_has_its_own_state(root: Path) -> None:
+    names = ("opendkim", "opendmarc", "amavis", "postgrey", "clamav", "fail2ban", "fetchmail", "getmail")
+    states = _states(_adapter(root, probe=lambda: _program_checks(**dict.fromkeys(names, "RUNNING"))))
+    assert {name: states[name].state for name in names} == dict.fromkeys(names, "active")
+
+
+def test_an_unreadable_supervisord_answer_makes_every_program_service_unavailable(root: Path) -> None:
+    def unreachable() -> dict[str, str]:
+        message = "the privileged executor is not reachable"
+        raise ExecutorUnavailableError(message)
+
+    states = _states(_adapter(root, probe=ProgramProbe(unreachable, clock=lambda: CHECKED_AT)))
+    for name in ("clamav", "postgrey", "opendkim", "fetchmail"):
+        assert (states[name].state, states[name].observation) == ("unknown", ServiceObservation.UNAVAILABLE), name
+        assert states[name].detail == "No Supervisord answer"
+
+
+def test_a_program_missing_from_the_answer_is_unavailable_not_stopped(root: Path) -> None:
+    states = _states(_adapter(root, probe=lambda: _program_checks(clamav="RUNNING")))
+    assert states["clamav"].state == "active"
+    assert states["postgrey"].observation is ServiceObservation.UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    ("name", "parent"),
+    [("pop3", "dovecot"), ("managesieve", "dovecot"), ("spamassassin", "amavis"), ("policyd_spf", "postfix")],
+)
+def test_a_service_without_a_program_of_its_own_is_not_observable_and_names_its_parent(
+    root: Path, name: str, parent: str
+) -> None:
+    every_program = _program_checks(**dict.fromkeys(("dovecot", "amavis", "postfix", "clamav"), "RUNNING"))
+    for probe in (None, lambda: every_program):
+        state = _states(_adapter(root, probe=probe))[name]
+        assert (state.state, state.observation) == ("unknown", ServiceObservation.NOT_OBSERVABLE)
+        assert parent in (state.detail or "")
+
+
+def test_rspamd_without_a_network_check_takes_the_supervisord_state(root: Path) -> None:
+    states = _states(_adapter(root, probe=lambda: _program_checks(rspamd="STOPPED")))
+    assert (states["rspamd"].state, states["rspamd"].observation) == ("inactive", ServiceObservation.CHECKED)
+    ping = {"rspamd": ServiceCheck("active", CHECKED_AT, "Ping answered"), **_program_checks(rspamd="STOPPED")}
+    assert _states(_adapter(root, probe=lambda: ping))["rspamd"].detail == "Ping answered"
+
+
+def test_a_stopped_program_is_no_failed_round_but_an_unsettled_answer_is() -> None:
+    settled = dict.fromkeys(
+        ("rspamd", "opendkim", "opendmarc", "amavis", "postgrey", "getmail", "fetchmail"), "RUNNING"
+    )
+    assert not has_failure(_program_checks(clamav="STOPPED", fail2ban="FATAL", **settled))
+    assert has_failure(_program_checks(clamav="STARTING", fail2ban="FATAL", **settled))
+    assert has_failure(_program_checks(clamav="RUNNING"))
+    assert has_failure({"smtp": ServiceCheck("inactive", CHECKED_AT, "Connection refused")})
+
+
+def test_the_combined_probe_merges_the_rounds_of_its_probes() -> None:
+    one = {"smtp": ServiceCheck("active", CHECKED_AT, "ok")}
+    two = {"program:clamav": ServiceCheck("active", CHECKED_AT, "ok")}
+    assert set(combined(lambda: one, lambda: two)()) == {"smtp", "program:clamav"}
 
 
 def test_only_unimplemented_capabilities_are_unsupported_whatever_the_sources_are(root: Path) -> None:
