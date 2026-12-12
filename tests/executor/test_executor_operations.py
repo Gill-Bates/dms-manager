@@ -1062,7 +1062,7 @@ def _rspamd_files(env: Environment, *, greylisting: bool, learning: bool, junk: 
         SIEVE_CONF,
         (LEARN_BLOCKS if learning else "") + ("sieve_script spam_to_junk {\n    type = after\n}\n" if junk else ""),
     )
-    for name in ("learn-spam.svbin",):
+    for name in ("learn-spam.svbin", "learn-ham.svbin"):
         path = env.fs / "usr/lib/dovecot/sieve-pipe" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)
@@ -1111,6 +1111,29 @@ def test_changing_two_rspamd_keys_runs_the_convergent_wrapper_once_and_each_key_
         {key: state[key] for key in ("greylisting", "learning", "move_to_junk", "check_authenticated")},
         {"greylisting": True, "learning": True, "move_to_junk": False, "check_authenticated": False},
     )
+
+
+def test_learning_is_not_compiled_while_the_ham_script_is_missing(env: Environment) -> None:
+    _prepare_rspamd(env)
+    _rspamd_files(env, greylisting=False, learning=True, junk=True, authenticated=False)
+    check_equal(_read_rspamd(env)["learning"], True)
+    (env.fs / "usr/lib/dovecot/sieve-pipe/learn-ham.svbin").unlink()
+    check_equal(_read_rspamd(env)["learning"], None)
+
+
+def test_the_monitor_sees_an_owner_or_mode_change_and_reports_a_file_it_cannot_check(tmp_path: Path) -> None:
+    watched = tmp_path / "w"
+    watched.mkdir()
+    small, big = watched / "small", watched / "big"
+    small.write_text("x")
+    big.write_bytes(b"\0" * (executor_module.MONITORED_FILE_LIMIT + 1))
+    monitor = executor_module.Monitor(root=tmp_path, trees=("/w",), files=(), links=())
+    small.chmod(0o640)
+    before = monitor.snapshot()
+    small.chmod(0o600)
+    changed = monitor.snapshot()
+    check(changed["/w/small"] != before["/w/small"])
+    check(":unchecked:" in before["/w/big"] and before["/w/big"] == changed["/w/big"])
 
 
 def test_a_value_equal_to_the_dms_default_of_an_absent_file_runs_no_rspamd_wrapper(env: Environment) -> None:
@@ -1400,6 +1423,7 @@ PFX_NEUTRAL = {
     "mua_sender_restrictions": "permit_sasl_authenticated, reject",
     "tls_high_cipherlist": executor_module.TLS_CIPHER_LISTS["modern"],
     "postscreen_dnsbl_sites": "",
+    "postscreen_dnsbl_action": "ignore",
     "postscreen_greet_action": "enforce",
     "postscreen_bare_newline_action": "enforce",
     "mailbox_size_limit": "0",
@@ -1452,6 +1476,7 @@ def test_changing_the_postfix_keys_runs_the_convergent_wrapper_once_and_each_key
         mua_sender_restrictions="reject_authenticated_sender_login_mismatch, reject",
         tls_high_cipherlist=executor_module.TLS_CIPHER_LISTS["intermediate"],
         postscreen_dnsbl_sites="zen.spamhaus.org*3",
+        postscreen_dnsbl_action="enforce",
         postscreen_greet_action="drop",
         postscreen_bare_newline_action="drop",
         mailbox_size_limit="5000000000",
@@ -1541,7 +1566,8 @@ def test_a_change_outside_the_postfix_allow_list_fails_the_apply(env: Environmen
         ({"postscreen_bare_newline_action": "drop"}, "postscreen_action", None),
         ({"virtual_mailbox_limit": "1"}, "mailbox_size_limit", None),
         ({"relayhost": ""}, "relay_default_host", ""),
-        ({"postscreen_dnsbl_sites": "zen.spamhaus.org*3"}, "dnsbl", True),
+        ({"postscreen_dnsbl_sites": "zen.spamhaus.org*3", "postscreen_dnsbl_action": "enforce"}, "dnsbl", True),
+        ({"postscreen_dnsbl_sites": "zen.spamhaus.org*3", "postscreen_dnsbl_action": "ignore"}, "dnsbl", False),
     ],
 )
 def test_the_postfix_observation_gives_a_value_only_when_its_checks_agree(
@@ -1550,6 +1576,31 @@ def test_the_postfix_observation_gives_a_value_only_when_its_checks_agree(
     _prepare_postfix(env)
     env.postconf = {**PFX_NEUTRAL, **changes}
     check_equal(_read_postfix(env)[field], expected)
+
+
+@pytest.mark.parametrize(
+    ("variable", "text", "changes", "message"),
+    [
+        ("TLS_LEVEL", "intermediate", {}, "TLS_LEVEL is intermediate"),
+        (
+            "SPOOF_PROTECTION",
+            "1",
+            {"smtpd_sender_login_maps": "texthash:/etc/postfix/virtual"},
+            "SPOOF_PROTECTION is 1",
+        ),
+    ],
+)
+def test_a_postfix_wrapper_that_exits_zero_but_leaves_the_tls_level_or_spoof_protection_off_fails_the_apply(
+    env: Environment, variable: str, text: str, changes: dict[str, str], message: str
+) -> None:
+    _prepare_postfix(env)
+    env.active(variable).write_text({"TLS_LEVEL": "modern", "SPOOF_PROTECTION": "0"}[variable])
+    env.wrappers.effects["postfix-apply"] = _postfix_effects(env, **changes)
+    env.stage(variable, text)
+    answer = env.apply(variable)
+    check(answer["ok"] is False)
+    check(any(message in item for item in answer["data"]["steps"][0]["deviations"]), str(answer["data"]))
+    check_equal(env.active(variable).read_text(), {"TLS_LEVEL": "modern", "SPOOF_PROTECTION": "0"}[variable])
 
 
 def test_the_postfix_observation_is_unknown_without_a_running_postfix_or_dms(env: Environment) -> None:

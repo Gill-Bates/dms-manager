@@ -6,7 +6,7 @@
 
 """Privileged_Executor of the unified image: root, one Unix socket, a fixed Operation_Catalog.
 
-It starts no shell and no free program: `supervisorctl` runs with fixed arguments and fixed program names only.
+It runs no shell command line: only fixed programs (`supervisorctl`, `postconf`, wrapper scripts) with fixed arguments.
 Start values reach DMS through a validated copy: staging file (manager-owned) to root-owned active file.
 """
 
@@ -203,6 +203,7 @@ POSTFIX_PARAMETERS = (
     "mua_sender_restrictions",
     "tls_high_cipherlist",
     "postscreen_dnsbl_sites",
+    "postscreen_dnsbl_action",
     "postscreen_greet_action",
     "postscreen_bare_newline_action",
     "mailbox_size_limit",
@@ -539,7 +540,7 @@ class Monitor:
         return self.root / logical.lstrip("/")
 
     def snapshot(self) -> dict[str, str]:
-        """Logical path to a digest, `dir` or `link:<target>`; an absent path has no entry."""
+        """Logical path to its type, uid, gid, mode and content digest or link target; an absent path has no entry."""
         found: dict[str, str] = {}
         for tree in self.trees:
             for current, directories, names in os.walk(self.real(tree), followlinks=False):
@@ -556,11 +557,13 @@ class Monitor:
         except OSError:
             return
         if stat.S_ISLNK(info.st_mode):
-            found[logical] = f"link:{path.readlink()}"
+            found[logical] = f"link:{info.st_uid}:{info.st_gid}:{path.readlink()}"
         elif stat.S_ISDIR(info.st_mode):
-            found[logical] = "dir"
+            found[logical] = f"dir:{_owner(info)}"
         elif stat.S_ISREG(info.st_mode):
-            found[logical] = _digest(path, info.st_size)
+            found[logical] = f"file:{_owner(info)}:{_digest(path, info.st_size)}"
+        else:
+            found[logical] = f"special:{stat.S_IFMT(info.st_mode):o}:{_owner(info)}"
 
     def groups(self) -> dict[str, list[str]]:
         """Group name to its sorted member list, from /etc/group."""
@@ -576,13 +579,22 @@ class Monitor:
         return groups
 
 
+def _owner(info: os.stat_result) -> str:
+    return f"{info.st_uid}:{info.st_gid}:{stat.S_IMODE(info.st_mode):o}"
+
+
 def _digest(path: Path, size: int) -> str:
+    """Streams the complete content; a file over the limit is reported as not checkable, never hashed in part."""
     if size > MONITORED_FILE_LIMIT:
-        return f"size:{size}"
+        return f"unchecked:{size}"
+    digest = hashlib.sha256()
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        with path.open("rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                digest.update(chunk)
     except OSError:
         return "unreadable"
+    return digest.hexdigest()
 
 
 def _now() -> str:
@@ -611,7 +623,7 @@ class Executor:
     after_read: Callable[[], None] | None = None
 
     def handle(self, caller_uid: int, request: object) -> dict[str, Any]:
-        """One request in, one answer out; every refusal leaves the system as it was."""
+        """One request in, one answer out; a refusal restores the previous state or names what it could not restore."""
         if caller_uid not in self.allowed_uids:
             return {"ok": False, "error": f"caller uid {caller_uid} is not allowed"}
         try:
@@ -803,8 +815,9 @@ class Executor:
             fields["tls_level"] = next(
                 (level for level, suite in TLS_CIPHER_LISTS.items() if suite == values["tls_high_cipherlist"]), None
             )
-            sites = bool(values["postscreen_dnsbl_sites"])
-            fields["dnsbl"] = sites
+            fields["dnsbl"] = (
+                bool(values["postscreen_dnsbl_sites"]) and values.get("postscreen_dnsbl_action") != "ignore"
+            )
             greet = values["postscreen_greet_action"]
             fields["postscreen_action"] = greet if greet == values["postscreen_bare_newline_action"] else None
             limit, virtual = values["mailbox_size_limit"], values["virtual_mailbox_limit"]
@@ -925,7 +938,10 @@ class Executor:
                 else (imap_sieve.group(1) == "yes", imap_sieve.group(1) == "no"),
                 "learn_spam": present(count(sieve, "sieve_script learn_spam {")),
                 "learn_ham": present(count(sieve, "sieve_script learn_ham {")),
-                "compiled": file_state(f"{RSPAMD_SIEVE_PIPE}/learn-spam.svbin"),
+                "compiled": _both(
+                    file_state(f"{RSPAMD_SIEVE_PIPE}/learn-spam.svbin"),
+                    file_state(f"{RSPAMD_SIEVE_PIPE}/learn-ham.svbin"),
+                ),
             }
         keys: dict[str, bool | None] = {}
         for key in ("greylisting", "learning", "move_to_junk", "check_authenticated"):
@@ -1225,8 +1241,29 @@ class Executor:
             "dms_running": dms_running,
             "expected": expected,
             "measured": measured,
-            "deviations": _deviations(expected, measured, after),
+            "deviations": [
+                *_deviations(expected, measured, after),
+                *(self._postfix_deviations() if wrapper == POSTFIX_WRAPPER and dms_running else []),
+            ],
         }
+
+    def _postfix_deviations(self) -> list[str]:
+        """The running Postfix against the active TLS_LEVEL and SPOOF_PROTECTION, which the wrapper does not check."""
+        values = self.read_postconf()
+        if values is None:
+            return ["the running Postfix configuration cannot be read"]
+        defaults = CONVERGENT[POSTFIX_WRAPPER][0]
+        found: list[str] = []
+        level = self._active_value("TLS_LEVEL") or defaults["TLS_LEVEL"]
+        if values["tls_high_cipherlist"] != TLS_CIPHER_LISTS.get(level):
+            found.append(f"TLS_LEVEL is {level} but the running tls_high_cipherlist differs")
+        wanted = (self._active_value("SPOOF_PROTECTION") or defaults["SPOOF_PROTECTION"]) == "1"
+        checked = "reject_authenticated_sender_login_mismatch" in values["mua_sender_restrictions"]
+        if wanted != (bool(values["smtpd_sender_login_maps"]) and checked) or (
+            not wanted and (values["smtpd_sender_login_maps"] or checked)
+        ):
+            found.append(f"SPOOF_PROTECTION is {int(wanted)} but the running sender restrictions differ")
+        return found
 
     def _active_value(self, name: str) -> str | None:
         raw = _read_regular_or_none(self.paths.active / name)
@@ -1256,6 +1293,13 @@ class Executor:
 
 def _text_of(raw: bytes | None, default: str) -> str:
     return default if raw is None else raw.decode("ascii", errors="replace")
+
+
+def _both(
+    first: tuple[bool | None, bool | None], second: tuple[bool | None, bool | None]
+) -> tuple[bool | None, bool | None]:
+    """Two (on, off) checks as one: on only when both are on, off only when both are off."""
+    return first[0] and second[0], first[1] and second[1]
 
 
 def _agreed(checks: Mapping[str, tuple[bool | None, bool | None]]) -> bool | None:
@@ -1304,6 +1348,7 @@ def postconf_values() -> dict[str, str] | None:
                 "mua_sender_restrictions",
                 "tls_high_cipherlist",
                 "postscreen_dnsbl_sites",
+                "postscreen_dnsbl_action",
                 "postscreen_greet_action",
                 "postscreen_bare_newline_action",
                 "mailbox_size_limit",
@@ -1547,6 +1592,11 @@ def _deviations(expected: Mapping[str, Any], measured: Mapping[str, Any], after:
         for path in measured["changed_paths"]
         if not any(fnmatch.fnmatchcase(path, pattern) for pattern in expected["changed_paths"])
     ]
+    found.extend(
+        f"cannot verify {path}: larger than {MONITORED_FILE_LIMIT} bytes"
+        for path, state in sorted(after["paths"].items())
+        if ":unchecked:" in state
+    )
     for program in sorted(expected["programs"].keys() | measured["programs"].keys()):
         want, got = expected["programs"].get(program), measured["programs"].get(program)
         if want != got:
