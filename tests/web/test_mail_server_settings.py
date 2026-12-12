@@ -382,7 +382,7 @@ def test_a_reset_is_offered_only_for_a_written_value_and_staged_as_its_own_kind(
     assert "Reset to the DMS default" in state(browser.get(PAGE).text, SIZE, "staged")
 
 
-def test_a_written_start_setting_asks_for_no_restart_or_recreate_and_is_not_shown_as_effective(world: ApiWorld) -> None:
+def test_a_written_start_setting_asks_for_no_restart_or_recreate_and_is_effective_from_the_observation(world: ApiWorld) -> None:
     apply_value(world, SIZE, "52428800")
     page = Browser(world).get(PAGE).text
     assert state(page, SIZE, "written") == "52428800"
@@ -390,7 +390,7 @@ def test_a_written_start_setting_asks_for_no_restart_or_recreate_and_is_not_show
     assert "data-operator-step" not in page
     assert "report-recreated" not in page
     assert not re.findall(r"<code[^>]*>[^<]*(?:restart|recreate)[^<]*</code>", page)
-    assert 'data-adoption="effective"' not in page
+    assert 'data-adoption="effective"' in page
 
 
 def test_an_unobservable_value_stays_unknown_with_the_text_of_the_spec(world: ApiWorld) -> None:
