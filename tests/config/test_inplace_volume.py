@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""The protected quota file: in-place write (not atomic), symlink and owner checks, crash recovery."""
+"""The managed files the executor installs: the manager stages, the executor writes, the live file is only read."""
 
 from __future__ import annotations
 
@@ -13,357 +13,193 @@ import shutil
 import stat
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from app.adapters.formats.base import ConfigFormatError
-from app.adapters.v17 import IN_PLACE_FILES, QUOTAS_FILE
+from app.adapters.v17 import IN_PLACE_FILES, MANAGED_FILES, QUOTAS_FILE
 from app.config import inplace
-from app.config.inplace import InPlaceError, InPlaceRecoveryError, PendingWrite, ProtectedFiles
+from app.config.inplace import InPlaceError, ProtectedFiles
 from app.config.manager import ConfigManagerError, ConflictError, UnsafeTargetError
-from app.config.volume import ManagedVolume, VolumeJournal
+from app.config.volume import InstallError, ManagedInstaller, ManagedVolume, VolumeJournal
+from app.executor_link import ExecutorLink, install_managed
+from tests.executor_world import ExecutorWorld
 
 OLD = "a@example.org:1G\n"
 NEW = "a@example.org:2G\n"
+ACCOUNTS = "postfix-accounts.cf"
 OWNER = os.geteuid()
-STALLED_CALL = 2
 STICKY_DIR = stat.S_ISVTX | stat.S_IRWXU | stat.S_IRWXG | stat.S_IROTH | stat.S_IXOTH
 
 
-def _volume(root: Path, *, lock_timeout: float = 10.0, journal: VolumeJournal | None = None) -> ManagedVolume:
-    root.mkdir(exist_ok=True)
-    root.chmod(STICKY_DIR)
-    (root / QUOTAS_FILE).write_text(OLD)
-    return _reopen(root, lock_timeout=lock_timeout, journal=journal)
+@pytest.fixture
+def world(tmp_path: Path) -> Iterator[ExecutorWorld]:
+    world = ExecutorWorld(tmp_path / "world")
+    world.paths.managed_dir.chmod(STICKY_DIR)
+    (world.paths.managed_dir / QUOTAS_FILE).write_text(OLD)
+    (world.paths.managed_dir / ACCOUNTS).write_text("")
+    world.serve()
+    yield world
+    world.stop()
 
 
-def _reopen(root: Path, *, lock_timeout: float = 10.0, journal: VolumeJournal | None = None) -> ManagedVolume:
-    """A volume object on an existing directory, as a restarted manager process builds it."""
-    protected = ProtectedFiles(IN_PLACE_FILES, OWNER)
-    return ManagedVolume(
-        root, [QUOTAS_FILE, "postfix-accounts.cf"], lock_timeout=lock_timeout, journal=journal, in_place=protected
+def _volume(
+    world: ExecutorWorld,
+    *,
+    install: Callable[[str], Mapping[str, Any]] | None = None,
+    link: ExecutorLink | None = None,
+    journal: VolumeJournal | None = None,
+    lock_timeout: float = 10.0,
+) -> ManagedVolume:
+    installer = ManagedInstaller.from_link(link or world.link, MANAGED_FILES)
+    if install is not None:
+        installer = ManagedInstaller(installer.names, installer.staging, install)
+    volume = ManagedVolume(
+        world.paths.managed_dir,
+        MANAGED_FILES,
+        lock_timeout=lock_timeout,
+        journal=journal,
+        in_place=ProtectedFiles(IN_PLACE_FILES, OWNER),
     )
-
-
-class _Journal:
-    """In-memory journal: the last-known hash only moves when record_after succeeds."""
-
-    def __init__(self) -> None:
-        self.after: dict[str, str] = {}
-        self.fail_after = False
-
-    def last_known(self, name: str) -> str | None:
-        return self.after.get(name)
-
-    def last_change_set(self, name: str) -> int | None:
-        return 1 if name in self.after else None
-
-    def record_before(self, _change_set_id: int, _name: str, _content: bytes | None) -> None:
-        """The previous content is not needed here."""
-
-    def record_after(self, _change_set_id: int, name: str, digest: str) -> None:
-        if self.fail_after:
-            raise OSError(5, "journal unavailable")
-        self.after[name] = digest
+    volume.install_through(installer)
+    return volume
 
 
 def _set(text: str) -> Callable[[str], str]:
     return lambda _old: text
 
 
-def test_an_update_rewrites_the_same_inode_and_leaves_no_pending_record(tmp_path: Path) -> None:
-    volume = _volume(tmp_path / "m")
-    path = tmp_path / "m" / QUOTAS_FILE
-    inode = path.stat().st_ino
-    volume.update(QUOTAS_FILE, _set(NEW))
-    assert path.read_text() == NEW
-    assert path.stat().st_ino == inode
-    assert not (tmp_path / "m" / inplace.pending_name(QUOTAS_FILE)).exists()
-
-
-def test_a_shrinking_update_cuts_the_old_tail(tmp_path: Path) -> None:
-    volume = _volume(tmp_path / "m")
-    volume.update(QUOTAS_FILE, _set("b@example.org:1M\n"))
-    assert (tmp_path / "m" / QUOTAS_FILE).read_text() == "b@example.org:1M\n"
-
-
-def test_other_managed_files_keep_the_atomic_replace(tmp_path: Path) -> None:
-    volume = _volume(tmp_path / "m")
-    path = tmp_path / "m" / "postfix-accounts.cf"
-    path.write_text("x\n")
-    inode = path.stat().st_ino
-    volume.update("postfix-accounts.cf", _set("y\n"))
-    assert path.read_text() == "y\n"
-    assert path.stat().st_ino != inode
-
-
-def test_short_writes_are_completed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    volume = _volume(tmp_path / "m")
-    real = os.pwrite
-    monkeypatch.setattr(inplace.os, "pwrite", lambda fd, data, offset: real(fd, bytes(data)[:3], offset))
-    volume.update(QUOTAS_FILE, _set("long-address@example.org:10G\n"))
-    assert (tmp_path / "m" / QUOTAS_FILE).read_text() == "long-address@example.org:10G\n"
-
-
-def test_a_write_that_makes_no_progress_fails_and_restores_the_old_content(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_an_update_is_staged_and_installed_by_the_executor_and_the_manager_never_writes_the_live_file(
+    world: ExecutorWorld,
 ) -> None:
-    volume = _volume(tmp_path / "m")
-    calls = {"count": 0}
-    real = os.pwrite
+    live = world.paths.managed_dir / QUOTAS_FILE
+    inode = live.stat().st_ino
+    seen: dict[str, str] = {}
 
-    def failing(fd: int, data: memoryview, offset: int) -> int:
-        calls["count"] += 1
-        if calls["count"] == 1:
-            return real(fd, bytes(data)[:4], offset)
-        return 0 if calls["count"] == STALLED_CALL else real(fd, data, offset)
+    def spy(name: str) -> Mapping[str, Any]:
+        seen["live"] = live.read_text()
+        seen["staged"] = (world.paths.managed_staging / name).read_text()
+        return install_managed(world.link, name)
 
-    monkeypatch.setattr(inplace.os, "pwrite", failing)
-    with pytest.raises(OSError, match="no progress"):
-        volume.update(QUOTAS_FILE, _set(NEW + NEW))
-    monkeypatch.undo()
-    assert (tmp_path / "m" / QUOTAS_FILE).read_text() == OLD
-    assert not (tmp_path / "m" / inplace.pending_name(QUOTAS_FILE)).exists()
+    _volume(world, install=spy).update(QUOTAS_FILE, _set(NEW))
+
+    assert seen == {"live": OLD, "staged": NEW}
+    assert live.read_text() == NEW
+    assert live.stat().st_ino == inode
+    assert list(world.paths.managed_staging.iterdir()) == []
+    assert not (world.paths.managed_dir / inplace.pending_name(QUOTAS_FILE)).exists()
 
 
-def test_when_the_rollback_fails_too_the_record_stays_and_recovery_completes_the_torn_write(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_an_account_file_goes_through_the_executor_as_well(world: ExecutorWorld) -> None:
+    calls: list[str] = []
+
+    def spy(name: str) -> Mapping[str, Any]:
+        calls.append(name)
+        return install_managed(world.link, name)
+
+    line = "a@example.org|{SHA512-CRYPT}$6$salt$hash\n"
+    _volume(world, install=spy).update(ACCOUNTS, _set(line))
+
+    assert calls == [ACCOUNTS]
+    assert (world.paths.managed_dir / ACCOUNTS).read_text() == line
+
+
+def test_a_refusal_of_the_executor_fails_the_update_with_its_line_message(world: ExecutorWorld) -> None:
+    with pytest.raises(InstallError, match=rf"{ACCOUNTS}:2: control character"):
+        _volume(world).update(ACCOUNTS, _set("a@example.org|{SHA512-CRYPT}$6$s$h\nb@example.org|x\x07y\n"))
+
+    assert (world.paths.managed_dir / ACCOUNTS).read_text() == ""
+    assert list(world.paths.managed_staging.iterdir()) == []
+
+
+def test_an_unreachable_executor_fails_the_write_and_nothing_is_written_directly(
+    world: ExecutorWorld, tmp_path: Path
 ) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    pending = root / inplace.pending_name(QUOTAS_FILE)
+    gone = ExecutorLink(run_dir=tmp_path / "no-run", data_dir=world.paths.data_dir, timeout=1.0)
 
-    def torn_then_failing(descriptor: int, data: bytes) -> None:
-        if not pending.exists() or (root / QUOTAS_FILE).read_text() != OLD:
-            raise OSError(5, "I/O error")
-        os.pwrite(descriptor, data[-4:], len(data) - 4)
-        raise OSError(5, "I/O error")
+    with pytest.raises(InstallError, match="not reachable"):
+        _volume(world, link=gone).update(QUOTAS_FILE, _set(NEW))
 
-    monkeypatch.setattr(inplace, "write_all", torn_then_failing)
-    with pytest.raises(OSError, match="I/O error"):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    monkeypatch.undo()
-    assert pending.exists()
-    assert (root / QUOTAS_FILE).read_text() != OLD
-    assert volume.recover_in_place() == [QUOTAS_FILE]
-    assert (root / QUOTAS_FILE).read_text() == NEW
-    assert not pending.exists()
+    assert (world.paths.managed_dir / QUOTAS_FILE).read_text() == OLD
+    assert list(world.paths.managed_staging.iterdir()) == []
 
 
-def test_a_missing_layout_refuses_quota_writes_and_changes_nothing(tmp_path: Path) -> None:
-    for label, mode in (
-        ("not sticky", STICKY_DIR & ~stat.S_ISVTX),
-        ("world-writable", STICKY_DIR | stat.S_IWOTH),
-    ):
-        root = tmp_path / label.replace(" ", "-")
-        volume = _volume(root)
-        root.chmod(mode)
-        assert volume.layout_problem() is not None, label
-        with pytest.raises(UnsafeTargetError, match="image bootstrap"):
-            volume.update(QUOTAS_FILE, _set(NEW))
-        assert (root / QUOTAS_FILE).read_text() == OLD
-        assert not (root / inplace.pending_name(QUOTAS_FILE)).exists()
-    root = tmp_path / "foreign-owner"
-    _volume(root)
-    wrong_owner = ManagedVolume(root, [QUOTAS_FILE], in_place=ProtectedFiles(IN_PLACE_FILES, OWNER + 1))
-    assert "owned by uid" in (wrong_owner.layout_problem() or "")
+def test_an_answer_that_does_not_confirm_the_content_is_a_failure(world: ExecutorWorld) -> None:
+    def unconfirmed(name: str) -> Mapping[str, Any]:
+        return {**install_managed(world.link, name), "sha256": "0" * 64}
+
+    with pytest.raises(InstallError, match="did not confirm"):
+        _volume(world, install=unconfirmed).update(QUOTAS_FILE, _set(NEW))
 
 
-def test_a_fifo_in_place_of_the_record_neither_hangs_nor_is_followed(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    os.mkfifo(root / inplace.pending_name(QUOTAS_FILE))
-    assert volume.recover_in_place() == []
-    with pytest.raises(InPlaceRecoveryError, match="plain record"):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    assert (root / QUOTAS_FILE).read_text() == OLD
+def test_a_volume_without_an_installer_refuses_to_write_the_protected_file(world: ExecutorWorld) -> None:
+    volume = ManagedVolume(world.paths.managed_dir, MANAGED_FILES, in_place=ProtectedFiles(IN_PLACE_FILES, OWNER))
 
-
-def test_a_large_non_ascii_record_survives_and_orphaned_temporary_records_are_removed(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    content = "a@example.org:1G\n" + "# " + "é" * 500_000 + "\n"
-    record = PendingWrite(QUOTAS_FILE, None, inplace.digest(OLD.encode()), inplace.digest(content.encode()), content)
-    inplace.store_pending(root, record)
-    (root / f".{QUOTAS_FILE}.deadbeef.pending-tmp").write_text("junk")
-    assert volume.recover_in_place() == [QUOTAS_FILE]
-    assert (root / QUOTAS_FILE).read_text() == OLD
-    assert not list(root.glob("*.pending-tmp"))
-
-
-def test_a_crash_after_the_record_with_a_torn_file_is_completed_on_start(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    record = PendingWrite(QUOTAS_FILE, None, inplace.digest(OLD.encode()), inplace.digest(NEW.encode()), NEW)
-    inplace.store_pending(root, record)
-    (root / QUOTAS_FILE).write_text("a@exam")  # the process died in the middle of the write
-    assert volume.recover_in_place() == [QUOTAS_FILE]
-    assert (root / QUOTAS_FILE).read_text() == NEW
-    assert not (root / inplace.pending_name(QUOTAS_FILE)).exists()
-
-
-def test_a_crash_before_the_file_was_touched_discards_the_record(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    record = PendingWrite(QUOTAS_FILE, None, inplace.digest(OLD.encode()), inplace.digest(NEW.encode()), NEW)
-    inplace.store_pending(root, record)
-    assert volume.recover_in_place() == [QUOTAS_FILE]
-    assert (root / QUOTAS_FILE).read_text() == OLD
-    assert not (root / inplace.pending_name(QUOTAS_FILE)).exists()
-
-
-def test_the_next_update_recovers_first(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    record = PendingWrite(QUOTAS_FILE, None, inplace.digest(OLD.encode()), inplace.digest(NEW.encode()), NEW)
-    inplace.store_pending(root, record)
-    (root / QUOTAS_FILE).write_text("torn")
-    volume.update(QUOTAS_FILE, lambda text: text + "b@example.org:1G\n")
-    assert (root / QUOTAS_FILE).read_text() == NEW + "b@example.org:1G\n"
-
-
-def _failing_remove_pending(_root: Path, _name: str) -> None:
-    raise OSError(5, "interrupted before the record was removed")
-
-
-@pytest.mark.parametrize("boundary", ["journal-entry", "pending-record-removal"])
-def test_an_interruption_at_a_commit_boundary_is_completed_after_a_restart_and_blocks_no_write(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
-) -> None:
-    root = tmp_path / "m"
-    journal = _Journal()
-    volume = _volume(root, journal=journal)
-    with volume.change_set(1):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    third = "a@example.org:3G\n"
-    if boundary == "journal-entry":
-        journal.fail_after = True
-    else:
-        monkeypatch.setattr(inplace, "remove_pending", _failing_remove_pending)
-    with volume.change_set(2), pytest.raises(OSError, match=r"unavailable|interrupted"):
-        volume.update(QUOTAS_FILE, _set(third))
-    monkeypatch.undo()
-    journal.fail_after = False
-    assert (root / QUOTAS_FILE).read_text() == third
-    restarted = _reopen(root, journal=journal)
-    assert restarted.recover_in_place() == [QUOTAS_FILE]
-    assert journal.after[QUOTAS_FILE] == inplace.digest(third.encode())
-    assert not (root / inplace.pending_name(QUOTAS_FILE)).exists()
-    with restarted.change_set(3):
-        restarted.update(QUOTAS_FILE, _set(NEW))
-    assert (root / QUOTAS_FILE).read_text() == NEW
-
-
-def test_a_roll_forward_validates_the_record_content_again(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    invalid = "no-colon-here\n"
-    record = PendingWrite(QUOTAS_FILE, None, inplace.digest(OLD.encode()), inplace.digest(invalid.encode()), invalid)
-    inplace.store_pending(root, record)
-    (root / QUOTAS_FILE).write_text("torn")
-    assert volume.recover_in_place() == []
-    with pytest.raises(InPlaceRecoveryError, match="restore the file"):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    assert (root / QUOTAS_FILE).read_text() == "torn"
-    assert (root / inplace.pending_name(QUOTAS_FILE)).exists()
-
-
-def test_an_unusable_record_is_reported_and_refuses_writes_without_changing_the_file(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    (root / inplace.pending_name(QUOTAS_FILE)).write_text("{not json")
-    (root / QUOTAS_FILE).write_text("torn")
-    assert volume.recover_in_place() == []
-    with pytest.raises(InPlaceRecoveryError, match="restore the file"):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    assert (root / QUOTAS_FILE).read_text() == "torn"
-
-
-def test_a_record_with_a_wrong_content_hash_is_refused(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    record = PendingWrite(QUOTAS_FILE, None, "x", inplace.digest(b"other"), NEW)
-    inplace.store_pending(root, record)
-    with pytest.raises(InPlaceRecoveryError):
+    with pytest.raises(InstallError, match="none is configured"):
         volume.update(QUOTAS_FILE, _set(NEW))
 
-
-def test_a_symbolic_link_in_place_of_the_file_is_not_followed_or_written(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    victim = tmp_path / "victim"
-    victim.write_text("keep\n")
-    (root / QUOTAS_FILE).unlink()
-    (root / QUOTAS_FILE).symlink_to(victim)
-    with pytest.raises(UnsafeTargetError):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    assert victim.read_text() == "keep\n"
-    assert (root / QUOTAS_FILE).is_symlink()
+    assert (world.paths.managed_dir / QUOTAS_FILE).read_text() == OLD
 
 
-def test_a_dangling_link_is_not_created_through(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    (root / QUOTAS_FILE).unlink()
-    (root / QUOTAS_FILE).symlink_to(tmp_path / "created")
-    with pytest.raises(UnsafeTargetError):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    assert not (tmp_path / "created").exists()
-
-
-def test_a_missing_file_is_not_created_by_the_manager(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    (root / QUOTAS_FILE).unlink()
-    with pytest.raises(InPlaceError, match="image bootstrap"):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    assert not (root / QUOTAS_FILE).exists()
-
-
-def test_a_wrong_owner_a_hard_link_and_a_world_writable_file_are_refused(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-    wrong_owner = ManagedVolume(root, [QUOTAS_FILE], in_place=ProtectedFiles(IN_PLACE_FILES, OWNER + 1))
-    with pytest.raises(UnsafeTargetError, match="owned by uid"):
-        wrong_owner.update(QUOTAS_FILE, _set(NEW))
-    assert not (root / inplace.pending_name(QUOTAS_FILE)).exists()
-    os.link(root / QUOTAS_FILE, tmp_path / "alias")
-    with pytest.raises(UnsafeTargetError, match="hard-linked"):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    assert not (root / inplace.pending_name(QUOTAS_FILE)).exists()
-    (tmp_path / "alias").unlink()
-    (root / QUOTAS_FILE).chmod(0o666)
-    with pytest.raises(UnsafeTargetError, match="writable by everyone"):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    assert (root / QUOTAS_FILE).read_text() == OLD
-
-
-def test_invalid_content_is_refused_before_anything_is_written(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
+def test_invalid_content_is_refused_before_anything_is_staged(world: ExecutorWorld) -> None:
+    volume = _volume(world)
     with pytest.raises(InPlaceError, match="NUL"):
         volume.update(QUOTAS_FILE, _set("a\x00b\n"))
     with pytest.raises(ConfigFormatError):
         volume.update(QUOTAS_FILE, _set("no-colon-here\n"))
-    assert (root / QUOTAS_FILE).read_text() == OLD
-    assert not (root / inplace.pending_name(QUOTAS_FILE)).exists()
+
+    assert (world.paths.managed_dir / QUOTAS_FILE).read_text() == OLD
+    assert list(world.paths.managed_staging.iterdir()) == []
 
 
-def test_a_foreign_change_is_not_overwritten(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
+def test_a_foreign_change_is_not_overwritten_and_nothing_is_staged(world: ExecutorWorld) -> None:
+    live = world.paths.managed_dir / QUOTAS_FILE
+    volume = _volume(world)
     volume.update(QUOTAS_FILE, _set(NEW))
-    (root / QUOTAS_FILE).write_text("foreign@example.org:1G\n")
+    live.write_text("foreign@example.org:1G\n")
+
     with pytest.raises(ConflictError):
         volume.update(QUOTAS_FILE, _set(OLD))
-    assert (root / QUOTAS_FILE).read_text() == "foreign@example.org:1G\n"
+
+    assert live.read_text() == "foreign@example.org:1G\n"
+    assert list(world.paths.managed_staging.iterdir()) == []
 
 
-def test_concurrent_updates_serialize_and_lose_nothing(tmp_path: Path) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root, lock_timeout=30.0)
+def test_a_symbolic_link_in_place_of_the_quota_file_is_neither_followed_nor_installed_over(
+    world: ExecutorWorld, tmp_path: Path
+) -> None:
+    victim = tmp_path / "victim"
+    victim.write_text("keep\n")
+    live = world.paths.managed_dir / QUOTAS_FILE
+    live.unlink()
+    live.symlink_to(victim)
+
+    with pytest.raises(UnsafeTargetError):
+        _volume(world).update(QUOTAS_FILE, _set(NEW))
+
+    assert victim.read_text() == "keep\n"
+    assert live.is_symlink()
+
+
+def test_a_missing_quota_file_is_not_created(world: ExecutorWorld) -> None:
+    (world.paths.managed_dir / QUOTAS_FILE).unlink()
+
+    with pytest.raises(InPlaceError, match="image bootstrap"):
+        _volume(world).update(QUOTAS_FILE, _set(NEW))
+
+    assert not (world.paths.managed_dir / QUOTAS_FILE).exists()
+
+
+def test_a_protected_file_is_never_removed_or_restored_by_the_manager(world: ExecutorWorld) -> None:
+    with pytest.raises(UnsafeTargetError, match="protected file"):
+        _volume(world).remove(QUOTAS_FILE)
+
+
+def test_concurrent_updates_serialize_and_lose_nothing(world: ExecutorWorld) -> None:
+    volume = _volume(world, lock_timeout=30.0)
     errors: list[BaseException] = []
 
     def worker(index: int) -> None:
@@ -377,8 +213,9 @@ def test_concurrent_updates_serialize_and_lose_nothing(tmp_path: Path) -> None:
         thread.start()
     for thread in threads:
         thread.join()
+
     assert not errors
-    lines = (root / QUOTAS_FILE).read_text().splitlines()
+    lines = (world.paths.managed_dir / QUOTAS_FILE).read_text().splitlines()
     assert len(lines) == 1 + 12
     assert {f"user{n}@example.org:1G" for n in range(12)} <= set(lines)
 
@@ -446,20 +283,3 @@ def _check_manager_permissions(base: Path) -> None:
     assert stat.S_ISREG(path.lstat().st_mode)
     assert path.stat().st_uid == 0
     assert path.read_text().startswith("x")
-
-
-def test_a_refusal_during_the_write_and_the_rollback_surfaces_the_original_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "m"
-    volume = _volume(root)
-
-    def refused(*_args: object) -> None:
-        message = "not the protected file"
-        raise UnsafeTargetError(message)
-
-    monkeypatch.setattr(inplace, "rewrite", refused)
-    with pytest.raises(UnsafeTargetError, match="not the protected file"):
-        volume.update(QUOTAS_FILE, _set(NEW))
-    monkeypatch.undo()
-    assert (root / QUOTAS_FILE).read_text() == OLD

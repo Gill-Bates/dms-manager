@@ -44,9 +44,10 @@ from app.adapters.version_declaration import (
     declaration_from_environment,
 )
 from app.config.inplace import ProtectedFiles
-from app.config.volume import ManagedVolume
+from app.config.volume import ManagedInstaller, ManagedVolume
 from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.repositories import ConfigSnapshotRepository
+from app.executor_link import ExecutorLink
 from app.security.crypto import KeyRing
 
 log = logging.getLogger(__name__)
@@ -137,11 +138,10 @@ def build_real_adapter(
         journal=journal,
         in_place=ProtectedFiles(spec.in_place),
     )
+    volume.install_through(ManagedInstaller.from_link(ExecutorLink.from_environment(environ), spec.managed_files))
     problem = volume.layout_problem()
     if problem is not None:
         log.error("%s; quota writes are refused until the image bootstrap has prepared the layout", problem)
-    else:
-        volume.recover_in_place()
     profile = StartProfile(Path(root))
     ehlo = EhloConversation(host) if host else None
     probe = MailServiceProbe(host, profile, rspamd=rspamd_endpoint(environ, host), conversation=ehlo) if host else None

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import ssl
 import threading
@@ -40,7 +41,15 @@ from app.adapters.contract import (
     VersionResult,
 )
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
-from app.adapters.v17 import MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile, service_probe
+from app.adapters.v17 import (
+    IN_PLACE_FILES,
+    MANAGED_FILES,
+    SECRET_FILES,
+    DmsAdapterV17,
+    MailServiceProbe,
+    StartProfile,
+    service_probe,
+)
 from app.adapters.v17.adapter import DEPLOYMENT_REASON, LOG_ACCESS_REASON
 from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources
@@ -53,17 +62,20 @@ from app.adapters.version_declaration import (
     ProbeReadings,
     VersionAttestation,
 )
+from app.config.inplace import ProtectedFiles
 from app.config.manager import UnsafeTargetError
-from app.config.volume import LockTimeoutError, ManagedVolume
+from app.config.volume import LockTimeoutError, ManagedInstaller, ManagedVolume
 from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, ConfigSnapshotRepository
+from app.executor_link import ExecutorLink
 from app.provisioning.tls import generate_self_signed
 from app.schemas.capabilities import Capability
 from app.schemas.domain import ObservationState
 from app.security.crypto import KeyRing
 from app.services.actual_state import ActualStateReader
 from app.settings.registry import default_registry
+from tests.executor_world import ExecutorWorld
 
 GRANT = ApplyGrant(change_set_id=1, plan_id="plan-1")
 QUOTA_2K = 2048
@@ -71,6 +83,7 @@ BAD_HASH = "plain-secret"
 HASH = "{SHA512-CRYPT}$6$salt$abcdefghijklmnopqrstuvwxyz"
 OTHER_HASH = "{SHA512-CRYPT}$6$salt$zyxwvutsrqponmlkjihgfedcba"
 CONFIRMED = VersionResult(version="17.0.0", confirmed=True)
+CONTROL_HASH = "{SHA512-CRYPT}$6$s$h\x07"
 
 
 def _adapter(root: Path, version: VersionResult = CONFIRMED, **options: Any) -> DmsAdapterV17:
@@ -1271,3 +1284,51 @@ def test_an_edited_quota_file_ends_with_a_final_newline(root: Path) -> None:
     (root / "dovecot-quotas.cf").write_text("a@example.test:1024B")
     _ok(_adapter(root), "set-quota-target", address="a@example.test", limit_bytes=2048)
     assert (root / "dovecot-quotas.cf").read_text() == "a@example.test:2048B\n"
+
+
+def _executor_adapter(world: Any, link: Any = None) -> DmsAdapterV17:
+    managed = world.paths.managed_dir
+    (managed / "postfix-accounts.cf").write_text("")
+    (managed / "dovecot-quotas.cf").write_text("")
+    volume = ManagedVolume(
+        managed,
+        MANAGED_FILES,
+        in_place=ProtectedFiles(IN_PLACE_FILES, os.geteuid()),
+    )
+    volume.install_through(ManagedInstaller.from_link(link or world.link, MANAGED_FILES))
+    return DmsAdapterV17(volume, version=lambda: CONFIRMED)
+
+
+@pytest.fixture
+def executor_world(tmp_path: Path) -> Any:
+    world = ExecutorWorld(tmp_path / "world")
+    world.serve()
+    yield world
+    world.stop()
+
+
+def test_a_mailbox_with_a_quota_is_installed_by_the_executor(executor_world: Any) -> None:
+    adapter = _executor_adapter(executor_world)
+    _ok(adapter, "create-mailbox", address="a@example.test", password_hash=HASH, quota_bytes=2048)
+    managed = executor_world.paths.managed_dir
+    assert (managed / "postfix-accounts.cf").read_text() == f"a@example.test|{HASH}\n"
+    assert (managed / "dovecot-quotas.cf").read_text() == "a@example.test:2048B\n"
+
+
+def test_a_refusal_of_the_executor_fails_the_operation_with_its_message(executor_world: Any) -> None:
+    adapter = _executor_adapter(executor_world)
+    result = _call(adapter, "create-mailbox", address="a@example.test", password_hash=CONTROL_HASH)
+    assert result.status is OperationStatus.FAILED
+    assert "postfix-accounts.cf:1" in str(result)
+    assert (executor_world.paths.managed_dir / "postfix-accounts.cf").read_text() == ""
+
+
+def test_an_unreachable_executor_fails_the_operation_without_a_direct_write(
+    executor_world: Any, tmp_path: Path
+) -> None:
+    gone = ExecutorLink(run_dir=tmp_path / "no-run", data_dir=executor_world.paths.data_dir, timeout=1.0)
+    adapter = _executor_adapter(executor_world, gone)
+    result = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH)
+    assert result.status is OperationStatus.FAILED
+    assert "not reachable" in str(result)
+    assert (executor_world.paths.managed_dir / "postfix-accounts.cf").read_text() == ""

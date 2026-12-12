@@ -11,8 +11,8 @@ cannot write or redirect it. Writers that follow this protocol serialize on the 
 that does not (a host administrator) is detected by the ledger hash and by the exchange check. A
 privileged host administrator stays outside the model.
 
-The protected quota file does not depend on nosymfollow: the root-owned sticky directory that the image
-bootstrap creates is what stops the manager from removing or replacing it (see app.config.inplace).
+The files named by a :class:`ManagedInstaller` (accounts, aliases, regexp, quotas) are never written by the manager:
+it stages the new content and the privileged executor validates and installs it (``install-managed``).
 
 A managed name may sit one directory below the root (``start/<NAME>``). Such a file is reached through an opened
 parent directory (no component is a symlink) and every operation on it is relative to that descriptor.
@@ -31,15 +31,16 @@ import secrets
 import stat
 import threading
 import time
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from app.config import inplace
-from app.config.inplace import InPlaceError, PendingWrite, ProtectedFiles
+from app.config.inplace import InPlaceError, ProtectedFiles
 from app.config.manager import ConfigManagerError, ConflictError, UnsafeTargetError
+from app.executor_link import ExecutorError, ExecutorLink, install_managed
 
 LOCK_NAME = ".manager.lock"
 FILE_MODE = 0o644
@@ -123,6 +124,47 @@ class LockTimeoutError(Exception):
         super().__init__(f"the volume lock was not available within {seconds:g} s")
 
 
+class InstallError(ConfigManagerError):
+    """The executor refused or failed the install, or did not confirm it; the live file was not confirmed changed."""
+
+
+@dataclass(frozen=True)
+class ManagedInstaller:
+    """How the files the executor installs reach it: a staging directory and the ``install-managed`` call."""
+
+    names: frozenset[str]
+    staging: Path
+    install: Callable[[str], Mapping[str, Any]]
+
+    @classmethod
+    def from_link(cls, link: ExecutorLink, names: Collection[str]) -> ManagedInstaller:
+        def call(name: str) -> Mapping[str, Any]:
+            try:
+                return install_managed(link, name)
+            except ExecutorError as error:
+                raise InstallError(str(error)) from error
+
+        return cls(frozenset(names), link.managed_staging_dir, call)
+
+    def stage(self, name: str, data: bytes) -> Path:
+        """Put the content into the staging directory (atomic replace); the executor validates it."""
+        target = self.staging / name
+        temporary = target.with_name(f".{name}.{secrets.token_hex(8)}.tmp")
+        try:
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            temporary.replace(target)
+        except OSError as error:
+            with suppress(OSError):
+                temporary.unlink()
+            message = f"{name} could not be staged for the executor ({error.strerror or error}); nothing was written"
+            raise InstallError(message) from error
+        return target
+
+
 @dataclass(frozen=True)
 class _Slot:
     """An opened, checked parent directory and the file name below it."""
@@ -171,7 +213,9 @@ class ManagedVolume:
         journal: VolumeJournal | None = None,
         in_place: ProtectedFiles | None = None,
     ) -> None:
-        """``in_place`` names the protected files written in place (NOT atomic, see app.config.inplace).
+        """``in_place`` names the protected files, which are read with owner checks and never written here.
+
+        A name in ``in_place`` cannot be written until :meth:`install_through` names its installer.
 
         A name with a directory part (``start/<NAME>``) is reachable through every operation but is not part of
         :attr:`files`, so backups and the fingerprint stay as they were; :attr:`extra_files` lists it.
@@ -183,6 +227,7 @@ class ManagedVolume:
         protected = in_place or ProtectedFiles({})
         self._in_place = dict(protected.validators)
         self._in_place_owner = protected.owner
+        self._installer: ManagedInstaller | None = None
         self._files = tuple(sorted(name for name in files if "/" not in name))
         self._extra_files = tuple(sorted(name for name in files if "/" in name))
         self._lock_timeout = lock_timeout
@@ -193,6 +238,10 @@ class ManagedVolume:
             "change_set", default=None
         )
         self._lock_scope: contextvars.ContextVar[_HeldLock | None] = contextvars.ContextVar("volume_lock", default=None)
+
+    def install_through(self, installer: ManagedInstaller) -> None:
+        """Route every name in ``installer.names`` through the executor; the volume then never writes it."""
+        self._installer = installer
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -267,14 +316,8 @@ class ManagedVolume:
         if self._journal is not None and change_set_id is None:
             raise SnapshotScopeError(name)
         with self._locked():
-            if name in self._in_place:
-                self._recover(name)
-                current = self._read_bytes(name)
-                expected = self._baseline(name, _digest(current))
-                if _digest(current) != expected:
-                    raise ConflictError(name, "the file changed outside the manager")
-                text = change("" if current is None else current.decode("utf-8"))
-                self._update_in_place(name, current, text, change_set_id, expected)
+            if self._routed(name) or name in self._in_place:
+                self._update_installed(name, change, change_set_id)
                 return
             with self._open_parent(name) as slot:
                 current = self._read_leaf(name, slot)
@@ -354,7 +397,12 @@ class ManagedVolume:
                     if state != before.digest:
                         if state != journal.after_hash(change_set_id, name):
                             raise ConflictError(name, "the file holds neither the state before nor the state written")
-                        if before.content is None:
+                        if self._routed(name):
+                            if before.content is None:
+                                message = f"{name} cannot be removed; the executor only installs content"
+                                raise InstallError(message)
+                            self._install(name, before.content)
+                        elif before.content is None:
                             self._take_out(name, slot, state)
                         else:
                             self._swap_in(name, slot, before.content, state)
@@ -429,104 +477,49 @@ class ManagedVolume:
             f"the managed directory {self._root} is not the layout the image bootstrap creates ({', '.join(problems)})"
         )
 
-    def recover_in_place(self) -> list[str]:
-        """Finish or discard an interrupted in-place write of every protected file; returns the files handled.
+    def _routed(self, name: str) -> bool:
+        return self._installer is not None and name in self._installer.names
 
-        An unusable record is logged and leaves the file as it is; writes to it stay refused until an operator acts.
-        """
-        handled = []
-        with self._locked():
-            for name in sorted(self._in_place):
-                try:
-                    if self._recover(name):
-                        handled.append(name)
-                except InPlaceError, OSError:
-                    log.exception("in-place recovery of %s failed", name)
-        return handled
-
-    def _recover(self, name: str) -> bool:
-        inplace.remove_orphans(self._root, name)
-        record = inplace.load_pending(self._root, name)
-        if record is None:
-            return False
-        found_hash = _digest(self._read_bytes(name))
-        discarded = found_hash == record.before and found_hash != record.after
-        if discarded:
-            outcome = "discarded (the file was never touched)"
-        else:
-            outcome = "already complete"
-            if found_hash != record.after:
-                self._validate_roll_forward(name, record)
-                inplace.rewrite(self._path(name), record.content.encode("utf-8"), self._in_place_owner)
-                outcome = "completed (roll-forward from the pending record)"
-            if self._journal is not None and record.change_set is not None:
-                self._journal.record_after(record.change_set, name, record.after)
-        self._ledger[name] = record.before if discarded else record.after
-        inplace.remove_pending(self._root, name)
-        log.warning("interrupted in-place write of %s %s; change set %s", name, outcome, record.change_set)
-        return True
-
-    def _validate_roll_forward(self, name: str, record: PendingWrite) -> None:
-        """A record with a matching hash is not proof of valid content: apply the checks of a normal write again."""
-        try:
-            inplace.validate_content(name, record.content.encode("utf-8"))
-            self._in_place[name](record.content)
-        except (ConfigManagerError, ValueError) as error:
-            reason = f"the pending record of {name} holds content that fails validation ({error})"
-            message = f"{reason}; {inplace.RECOVERY_HINT}"
-            raise inplace.InPlaceRecoveryError(message) from error
-
-    def _update_in_place(
-        self, name: str, current: bytes | None, text: str, change_set_id: int | None, expected: str
-    ) -> None:
-        """Rewrite the protected file in place; NOT atomic. A failed write is rolled back, else the record stays."""
-        if current is None:
+    def _update_installed(self, name: str, change: Callable[[str], str], change_set_id: int | None) -> None:
+        """Stage the changed text and let the executor install it; the live file is only read here."""
+        if not self._routed(name):
+            message = f"{name} is installed by the executor and none is configured; nothing was written"
+            raise InstallError(message)
+        current = self._read_bytes(name)
+        expected = self._baseline(name, _digest(current))
+        if _digest(current) != expected:
+            raise ConflictError(name, "the file changed outside the manager")
+        if current is None and name in self._in_place:
             message = f"{name} is missing; the image bootstrap creates it"
             raise InPlaceError(message)
-        problem = self.layout_problem()
-        if problem is not None:
-            message = f"{problem}; quota writes are refused until the image bootstrap has run"
-            raise UnsafeTargetError(message)
+        text = change("" if current is None else current.decode("utf-8"))
         data = text.encode("utf-8")
         inplace.validate_content(name, data)
-        self._in_place[name](text)
+        if name in self._in_place:
+            self._in_place[name](text)
         if self._journal is not None and change_set_id is not None:
             self._journal.record_before(change_set_id, name, current)
-        path = self._path(name)
-        # Owner, link count and write access are checked before a record exists, so a refusal leaves no record.
-        os.close(inplace.open_protected(path, os.O_WRONLY, self._in_place_owner))
-        written = _digest(data)
-        record = PendingWrite(name, change_set_id, expected, written, text)
-        inplace.store_pending(self._root, record)
-        if _digest(self._read_bytes(name)) != expected:
-            inplace.remove_pending(self._root, name)
-            raise ConflictError(name, "the file changed between the check and the write")
-        try:
-            inplace.rewrite(path, data, self._in_place_owner)
-            read_back = _digest(self._read_bytes(name))
-        except BaseException:
-            self._roll_back(name, path, current)
-            raise
-        if read_back != written:
-            self._roll_back(name, path, current)
-            message = f"{name}: the content read back differs from what was written"
-            raise InPlaceError(message)
-        self._ledger[name] = written
-        # The record stays until the journal holds the new hash, so an interruption in between is completed by recovery.
+        self._install(name, data)
+        self._ledger[name] = _digest(data)
         if self._journal is not None and change_set_id is not None:
-            self._journal.record_after(change_set_id, name, written)
-        inplace.remove_pending(self._root, name)
+            self._journal.record_after(change_set_id, name, _digest(data))
 
-    def _roll_back(self, name: str, path: Path, previous: bytes) -> None:
+    def _install(self, name: str, data: bytes) -> None:
+        """Stage ``data`` and call the executor; only its observed hash counts as installed."""
+        installer = self._installer
+        if installer is None:
+            message = f"{name} is installed by the executor and none is configured; nothing was written"
+            raise InstallError(message)
+        staged = installer.stage(name, data)
         try:
-            inplace.rewrite(path, previous, self._in_place_owner)
-            inplace.remove_pending(self._root, name)
-        except ConfigManagerError, OSError:
-            log.exception(
-                "in-place write of %s failed and the rollback failed too; the pending record stays and the "
-                "next start or write completes it",
-                name,
-            )
+            answer = installer.install(name)
+        except BaseException:
+            with suppress(OSError):
+                staged.unlink()
+            raise
+        if answer.get("sha256") != _digest(data):
+            message = f"{name}: the executor did not confirm the installed content; the file is not trusted as written"
+            raise InstallError(message)
 
     def _baseline(self, name: str, found: str) -> str:
         known = self._ledger.get(name)
@@ -738,7 +731,9 @@ class ManagedVolume:
 
     def _check_not_protected(self, name: str) -> None:
         if name in self._in_place:
-            message = f"{name} is a protected file; the manager rewrites it in place and never removes it"
+            message = (
+                f"{name} is a protected file; the executor installs it and the manager never removes or restores it"
+            )
             raise UnsafeTargetError(message)
 
     def _path(self, name: str) -> Path:

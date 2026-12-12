@@ -2176,3 +2176,76 @@ def test_install_managed_keeps_the_previous_postfix_file_when_the_rename_fails(e
     check("previous content is kept" in answer["error"])
     check_equal(target.read_text(), "old@example.org user@example.org\n")
     check_equal(sorted(entry.name for entry in env.paths.managed_dir.iterdir()), [name, "start"])
+
+
+def _torn_quota_write(env: Environment, *, torn: str) -> tuple[Path, str]:
+    """A quota file left as ``torn`` with the pending record of a write from the old to the new content."""
+    old, new = "old@example.org:0\n", VALID_MANAGED["dovecot-quotas.cf"]
+    target = env.paths.managed_dir / "dovecot-quotas.cf"
+    target.write_text(torn)
+    record = executor_module.inplace.PendingWrite(
+        "dovecot-quotas.cf",
+        None,
+        hashlib.sha256(old.encode()).hexdigest(),
+        hashlib.sha256(new.encode()).hexdigest(),
+        new,
+    )
+    executor_module.inplace.store_pending(env.paths.managed_dir, record)
+    return target, new
+
+
+def test_the_next_quota_install_completes_an_interrupted_write_first(env: Environment) -> None:
+    target, _new = _torn_quota_write(env, torn="tor")
+    _stage_managed(env, "dovecot-quotas.cf", "other@example.org:5M\n")
+
+    answer = _install_managed(env, "dovecot-quotas.cf")
+
+    check(answer["ok"] is True)
+    check_equal(target.read_text(), "other@example.org:5M\n")
+    check(not (env.paths.managed_dir / ".dovecot-quotas.cf.pending").exists())
+
+
+def test_the_executor_start_completes_a_torn_quota_write_from_its_record(env: Environment) -> None:
+    target, new = _torn_quota_write(env, torn="tor")
+
+    env.executor.recover_managed()
+
+    check_equal(target.read_text(), new)
+    check(not (env.paths.managed_dir / ".dovecot-quotas.cf.pending").exists())
+
+
+def test_the_executor_start_discards_a_record_of_a_write_that_never_touched_the_file(env: Environment) -> None:
+    target, _new = _torn_quota_write(env, torn="old@example.org:0\n")
+
+    env.executor.recover_managed()
+
+    check_equal(target.read_text(), "old@example.org:0\n")
+    check(not (env.paths.managed_dir / ".dovecot-quotas.cf.pending").exists())
+
+
+def test_an_unusable_pending_record_refuses_the_quota_install_and_changes_nothing(env: Environment) -> None:
+    target = env.paths.managed_dir / "dovecot-quotas.cf"
+    target.write_text("old@example.org:0\n")
+    (env.paths.managed_dir / ".dovecot-quotas.cf.pending").write_text("not json")
+    _stage_managed(env, "dovecot-quotas.cf", VALID_MANAGED["dovecot-quotas.cf"])
+
+    answer = _install_managed(env, "dovecot-quotas.cf")
+
+    check(answer["ok"] is False)
+    check("is unusable" in answer["error"])
+    check_equal(target.read_text(), "old@example.org:0\n")
+
+
+def test_a_roll_forward_of_a_record_that_fails_validation_is_refused(env: Environment) -> None:
+    target = env.paths.managed_dir / "dovecot-quotas.cf"
+    target.write_text("tor")
+    bad = "no-colon-here\n"
+    record = executor_module.inplace.PendingWrite(
+        "dovecot-quotas.cf", None, hashlib.sha256(b"old").hexdigest(), hashlib.sha256(bad.encode()).hexdigest(), bad
+    )
+    executor_module.inplace.store_pending(env.paths.managed_dir, record)
+
+    env.executor.recover_managed()
+
+    check_equal(target.read_text(), "tor")
+    check((env.paths.managed_dir / ".dovecot-quotas.cf.pending").is_file())

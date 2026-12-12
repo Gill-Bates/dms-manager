@@ -276,7 +276,8 @@ def test_bootstrap_twice_changes_no_key_and_no_link(cli: dict[str, Path]) -> Non
 
 def test_the_managers_own_lock_file_keeps_a_prepared_installation_first(cli: dict[str, Path]) -> None:
     assert main(["bootstrap"]) == EXIT_OK
-    ManagedVolume(cli["managed"], []).recover_in_place()
+    with ManagedVolume(cli["managed"], []).lock():
+        pass
     assert (cli["managed"] / LOCK_NAME).is_file()
     assert detect(cli) is InstallationState.PARTIAL
     (cli["managed"] / LOCK_NAME).unlink()

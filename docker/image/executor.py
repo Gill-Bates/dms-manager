@@ -1317,8 +1317,9 @@ class Executor:
             if info.st_size > MAX_MANAGED_BYTES:
                 message = f"{name} is larger than {MAX_MANAGED_BYTES} bytes"
                 raise RefusedError(message)
-            previous = os.pread(descriptor, MAX_MANAGED_BYTES + 1, 0)
             root = self.paths.managed_dir
+            self._recover_quotas(root, name, descriptor)
+            previous = os.pread(descriptor, MAX_MANAGED_BYTES + 1, 0)
             record = inplace.PendingWrite(name, None, inplace.digest(previous), inplace.digest(data), data.decode())
             inplace.store_pending(root, record)
             try:
@@ -1342,6 +1343,31 @@ class Executor:
             inplace.remove_pending(root, name)
         finally:
             os.close(descriptor)
+
+    def _recover_quotas(self, root: Path, name: str, descriptor: int) -> None:
+        def validate(data: bytes) -> None:
+            _validated_managed_text(name, data)
+
+        try:
+            outcome = inplace.recover_pending(root, name, descriptor, validate)
+        except inplace.InPlaceError as error:
+            raise RefusedError(str(error)) from error
+        if outcome is not None:
+            log.warning("interrupted in-place write of %s %s", name, outcome)
+
+    def recover_managed(self) -> None:
+        """Complete or discard an interrupted quota write left by a crashed executor; a failure is logged only."""
+        try:
+            with contextlib.ExitStack() as stack:
+                directory = os.open(self.paths.managed_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                stack.callback(os.close, directory)
+                descriptor = os.open(QUOTAS_FILE, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                stack.callback(os.close, descriptor)
+                self._recover_quotas(self.paths.managed_dir, QUOTAS_FILE, descriptor)
+        except FileNotFoundError:
+            return
+        except OSError, RefusedError:
+            log.exception("recovery of %s failed", QUOTAS_FILE)
 
     def _observe_managed(self, directory: int, name: str) -> dict[str, Any]:
         """Owner, mode, size and hash of the installed file; its content never leaves the executor."""
@@ -2042,6 +2068,7 @@ def main() -> int:
         managed_dir=Path(os.environ.get("DMS_MANAGER_DMS_MANAGED_DIR", DMS_MANAGED_MOUNT)),
     )
     executor = Executor(paths)
+    executor.recover_managed()
     signal.signal(signal.SIGTERM, _terminate)
     server = open_socket(paths)
     log.info("listening on %s", paths.socket)
