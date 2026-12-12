@@ -137,8 +137,12 @@ function cleanup() {
     fi
     rm -rf "${WORK_DIR}"
 }
+# GitHub Actions does not use the wrapper (AGENTS.md); the runner is disposable and a job runs alone.
+function require_limited_run() {
+    [[ -n "${DMS_MANAGER_RUN_LIMITED:-}" || "${GITHUB_ACTIONS:-}" == true ]] || die "start this script through tools/run-limited.sh"
+}
 function preflight() {
-    [[ -n "${DMS_MANAGER_RUN_LIMITED:-}" ]] || die "start this script through tools/run-limited.sh"
+    require_limited_run
     local others
     others=$(docker ps --format '{{.Names}}' | grep -v '^buildx_buildkit' || true)
     [[ -z "${others}" ]] || die "another container is running (${others//$'\n'/, }); Docker-backed runs never overlap"

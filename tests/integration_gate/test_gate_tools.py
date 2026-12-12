@@ -23,8 +23,10 @@ HTTP_OK = 200
 
 
 def _spawn(argv, tmp_path):
-    """Exit code, stdout and stderr; the limited-runner marker is removed so a test never starts the real stack."""
-    environment = {key: value for key, value in os.environ.items() if key != "DMS_MANAGER_RUN_LIMITED"}
+    """Exit code, stdout and stderr; the limited-runner markers are removed so a test never starts the real stack."""
+    environment = {
+        key: value for key, value in os.environ.items() if key not in {"DMS_MANAGER_RUN_LIMITED", "GITHUB_ACTIONS"}
+    }
     out, err = tmp_path / "out", tmp_path / "err"
     actions = [
         (os.POSIX_SPAWN_OPEN, 1, str(out), os.O_WRONLY | os.O_CREAT, 0o600),
@@ -52,6 +54,17 @@ def test_resolve_digest_returns_the_digest_of_every_reviewed_release_and_rejects
     code, _, stderr = _spawn(["/bin/bash", "-c", f'source "{script}"; resolve_digest 0.0.0'], tmp_path)
     assert code == 1
     assert "no pinned digest" in stderr
+
+
+def test_gate_requires_the_limited_runner_except_in_github_actions(tmp_path):
+    script = _GATE / "run.sh"
+    code, _, stderr = _spawn(["/bin/bash", "-c", f'source "{script}"; require_limited_run'], tmp_path)
+    assert code == 1
+    assert "tools/run-limited.sh" in stderr
+    code, _, _ = _spawn(["/bin/bash", "-c", f'source "{script}"; GITHUB_ACTIONS=true require_limited_run'], tmp_path)
+    assert code == 0
+    code, _, _ = _spawn(["/bin/bash", "-c", f'source "{script}"; GITHUB_ACTIONS=false require_limited_run'], tmp_path)
+    assert code == 1
 
 
 def _progress(*, running, ready):
