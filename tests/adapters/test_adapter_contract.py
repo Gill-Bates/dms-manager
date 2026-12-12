@@ -54,6 +54,7 @@ from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
 from app.config.volume import ManagedVolume
 from app.schemas.domain import ObservationState
 from app.settings.registry import ApplyClass, default_registry
+from tests.fake_installer import attached
 from tests.strategies import addresses, domains, keys_for, values_for
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -449,7 +450,8 @@ def _adapter_of(name: str) -> Any:
     root = Path(tempfile.mkdtemp(prefix="dms-v17-property-"))
     _VOLUMES.append(root)
     return DmsAdapterV17(
-        ManagedVolume(root, MANAGED_FILES), version=lambda: VersionResult(version="17.0.0", confirmed=True)
+        attached(ManagedVolume(root, MANAGED_FILES), root),
+        version=lambda: VersionResult(version="17.0.0", confirmed=True),
     )
 
 
@@ -513,7 +515,7 @@ def _start_adapter_of(name: str) -> tuple[Any, Path | None]:
     (root / START_VALUE_DIR).mkdir(mode=0o755)
     files = (*MANAGED_FILES, *(f"{START_VALUE_DIR}/{variable.name}" for variable in START_VARIABLES))
     version = VersionResult(version="17.0.0", confirmed=True)
-    return DmsAdapterV17(ManagedVolume(root, files), version=lambda: version), root
+    return DmsAdapterV17(attached(ManagedVolume(root, files), root), version=lambda: version), root
 
 
 def _run_start(adapter: Any, operation: str, parameters: dict[str, Any]) -> Any:

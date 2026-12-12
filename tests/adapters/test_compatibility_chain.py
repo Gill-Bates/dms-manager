@@ -31,6 +31,7 @@ from app.adapters.v17 import MANAGED_FILES, DmsAdapterV17
 from app.adapters.version_declaration import DIGEST_ENV, REVIEWED_RELEASES, VERSION_ENV
 from app.config.volume import ManagedVolume
 from app.schemas.capabilities import Capability
+from tests.fake_installer import attached
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / ".agents" / "contracts"
@@ -127,7 +128,7 @@ def test_every_adapter_contract_admits_every_registered_release() -> None:
 def _v17_with_files(root: Path, confirmed: bool) -> DmsAdapterV17:
     (root / "postfix-accounts.cf").write_text("a@example.test|{SHA512-CRYPT}$6$salt$hash\n")
     version = VersionResult(version="17.0.0" if confirmed else None, confirmed=confirmed)
-    return DmsAdapterV17(ManagedVolume(root, MANAGED_FILES), version=lambda: version)
+    return DmsAdapterV17(attached(ManagedVolume(root, MANAGED_FILES), root), version=lambda: version)
 
 
 @pytest.mark.parametrize("operation", ["list-mailboxes", "list-domains", "list-aliases"])

@@ -34,6 +34,7 @@ from app.adapters.v17.queue import QueueSource, QueueUnknownError, parse_stream,
 from app.adapters.v17.sources import V17Sources
 from app.config.volume import ManagedVolume
 from app.schemas.capabilities import Capability
+from tests.fake_installer import attached
 
 CONFIRMED = VersionResult(version="17.0.0", confirmed=True)
 HEADER = b"protocol\0mail_queue_list_protocol\0\0"
@@ -83,7 +84,7 @@ def _showq(payload: bytes | Callable[[socket.socket], None]) -> Iterator[Path]:
 
 def _adapter(root: Path, source: QueueSource | None) -> DmsAdapterV17:
     return DmsAdapterV17(
-        ManagedVolume(root, MANAGED_FILES), version=lambda: CONFIRMED, sources=V17Sources(queue=source)
+        attached(ManagedVolume(root, MANAGED_FILES), root), version=lambda: CONFIRMED, sources=V17Sources(queue=source)
     )
 
 

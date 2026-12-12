@@ -22,6 +22,7 @@ from app.config.volume import ManagedVolume
 from app.db.sqlite.connection import Database
 from app.security.crypto import KeyRing
 from app.services.dms_backup import DmsBackupConfig, DmsBackupService
+from tests.fake_installer import attached
 
 pytestmark = pytest.mark.dms_integration
 
@@ -35,7 +36,7 @@ def test_a_restored_dms_backup_brings_a_deleted_mailbox_and_its_login_back(
     _ok(adapter, database, "create-mailbox", address=ADDRESS, password_hash=_hash(LOGIN_A))
     stack.wait_for(lambda: ADDRESS in stack.run_in_dms("setup", "email", "list").stdout, "the mailbox")
     service = DmsBackupService(
-        ManagedVolume(stack.managed, MANAGED_FILES, in_place=ProtectedFiles(IN_PLACE_FILES)),
+        attached(ManagedVolume(stack.managed, MANAGED_FILES, in_place=ProtectedFiles(IN_PLACE_FILES)), stack.managed),
         DmsBackupConfig(tmp_path / "backups", keyring, "0.1.0", dms_version=lambda: VERSION),
     )
     result = service.create()

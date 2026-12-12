@@ -47,6 +47,8 @@ FILE_MODE = 0o644
 # Files that hold password hashes are created private; DMS reads them as root.
 PRIVATE_FILE_MODE = 0o600
 PRIVATE_FILES = frozenset({"postfix-accounts.cf"})
+# Only the executor writes these; a volume without an installer refuses them instead of writing directly.
+EXECUTOR_INSTALLED = frozenset({"postfix-accounts.cf", "postfix-virtual.cf", "postfix-regexp.cf", "dovecot-quotas.cf"})
 RENAME_NOREPLACE = 1
 RENAME_EXCHANGE = 2
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -316,7 +318,7 @@ class ManagedVolume:
         if self._journal is not None and change_set_id is None:
             raise SnapshotScopeError(name)
         with self._locked():
-            if self._routed(name) or name in self._in_place:
+            if name in EXECUTOR_INSTALLED or self._routed(name) or name in self._in_place:
                 self._update_installed(name, change, change_set_id)
                 return
             with self._open_parent(name) as slot:
@@ -348,6 +350,9 @@ class ManagedVolume:
         """
         self._check_name(name)
         self._check_not_protected(name)
+        if name in EXECUTOR_INSTALLED:
+            message = f"{name} is installed by the executor; the manager never removes it"
+            raise UnsafeTargetError(message)
         change_set_id = self._change_set_id()
         if self._journal is not None and change_set_id is None:
             raise SnapshotScopeError(name)
@@ -397,7 +402,7 @@ class ManagedVolume:
                     if state != before.digest:
                         if state != journal.after_hash(change_set_id, name):
                             raise ConflictError(name, "the file holds neither the state before nor the state written")
-                        if self._routed(name):
+                        if name in EXECUTOR_INSTALLED or self._routed(name):
                             if before.content is None:
                                 message = f"{name} cannot be removed; the executor only installs content"
                                 raise InstallError(message)

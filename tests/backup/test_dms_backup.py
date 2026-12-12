@@ -30,6 +30,7 @@ from app.services.dms_backup import (
     read_header,
 )
 from tests.conftest import OTHER_KEY_TEXT
+from tests.fake_installer import attached
 
 PRIVATE_MODE = 0o600
 HASH_MARKER = "{SHA512-CRYPT}$6$marker-hash-that-must-not-appear-in-a-backup-file"
@@ -42,7 +43,7 @@ def _volume(root: Path) -> ManagedVolume:
     root.mkdir(parents=True, exist_ok=True)
     for name, text in ORIGINAL.items():
         (root / name).write_text(text, encoding="utf-8")
-    return ManagedVolume(root, MANAGED_FILES)
+    return attached(ManagedVolume(root, MANAGED_FILES), root)
 
 
 def _service(

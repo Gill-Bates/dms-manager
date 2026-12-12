@@ -76,6 +76,7 @@ from app.security.crypto import KeyRing
 from app.services.actual_state import ActualStateReader
 from app.settings.registry import default_registry
 from tests.executor_world import ExecutorWorld
+from tests.fake_installer import attached
 
 GRANT = ApplyGrant(change_set_id=1, plan_id="plan-1")
 QUOTA_2K = 2048
@@ -87,7 +88,7 @@ CONTROL_HASH = "{SHA512-CRYPT}$6$s$h\x07"
 
 
 def _adapter(root: Path, version: VersionResult = CONFIRMED, **options: Any) -> DmsAdapterV17:
-    return DmsAdapterV17(ManagedVolume(root, MANAGED_FILES), version=lambda: version, **options)
+    return DmsAdapterV17(attached(ManagedVolume(root, MANAGED_FILES), root), version=lambda: version, **options)
 
 
 def _call(adapter: DmsAdapterV17, name: str, **parameters: Any) -> Any:
@@ -132,7 +133,7 @@ class _QuotaFailingVolume(ManagedVolume):
 
 
 def test_a_failed_quota_write_leaves_no_mailbox_behind(root: Path) -> None:
-    volume = _QuotaFailingVolume(root, MANAGED_FILES, failing={"dovecot-quotas.cf"})
+    volume = attached(_QuotaFailingVolume(root, MANAGED_FILES, failing={"dovecot-quotas.cf"}), root)
     adapter = DmsAdapterV17(volume, version=lambda: CONFIRMED)
     result = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH, quota_bytes=1024)
     assert result.status is not OperationStatus.SUCCEEDED
@@ -140,7 +141,7 @@ def test_a_failed_quota_write_leaves_no_mailbox_behind(root: Path) -> None:
 
 
 def test_a_mailbox_that_stays_without_its_quota_is_reported_as_such(root: Path) -> None:
-    volume = _QuotaFailingVolume(root, MANAGED_FILES, failing={"dovecot-quotas.cf"})
+    volume = attached(_QuotaFailingVolume(root, MANAGED_FILES, failing={"dovecot-quotas.cf"}), root)
     adapter = DmsAdapterV17(volume, version=lambda: CONFIRMED)
     original = volume.update
 
@@ -755,7 +756,9 @@ def test_a_granted_write_snapshots_the_previous_content_under_the_change_set_of_
     change_set = ChangeSetRepository(database).create("op", None)
     snapshots = ConfigSnapshotRepository(database)
     journal = ConfigSnapshotJournal(snapshots, secret_files=SECRET_FILES, keyring=keyring)
-    adapter = DmsAdapterV17(ManagedVolume(root, MANAGED_FILES, journal=journal), version=lambda: CONFIRMED)
+    adapter = DmsAdapterV17(
+        attached(ManagedVolume(root, MANAGED_FILES, journal=journal), root), version=lambda: CONFIRMED
+    )
     call = OperationCall(
         operation="create-mailbox",
         parameters={"address": "a@example.test", "password_hash": HASH},
@@ -821,7 +824,7 @@ def test_a_handler_that_outlives_its_timeout_cannot_write_under_the_change_set_o
 
     monkeypatch.setattr(OperationExecutor, "__init__", short_timeout)
     journal = _RecordingJournal()
-    volume = _OverlappingVolume(root, MANAGED_FILES, journal=journal)
+    volume = attached(_OverlappingVolume(root, MANAGED_FILES, journal=journal), root)
     adapter = DmsAdapterV17(volume, version=lambda: CONFIRMED)
 
     def create(address: str, change_set: int, quota: int | None) -> OperationCall:
@@ -873,7 +876,7 @@ def test_writing_stays_locked_until_the_background_version_check_confirmed_the_d
     attestation = VersionAttestation(
         Declaration("17.0.0", REVIEWED_RELEASES["17.0.0"]), version_probe, cache_seconds=3600, background=True
     )
-    adapter = DmsAdapterV17(ManagedVolume(tmp_path, MANAGED_FILES), version=attestation)
+    adapter = DmsAdapterV17(attached(ManagedVolume(tmp_path, MANAGED_FILES), tmp_path), version=attestation)
     pending = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH)
     assert pending.status is OperationStatus.UNSUPPORTED
     assert adapter.version_lock_reason() == PENDING_REASON
@@ -904,7 +907,7 @@ def test_page_reads_trigger_no_network_probe_until_a_fresh_check_is_asked_for(tm
         Declaration("17.0.0", REVIEWED_RELEASES["17.0.0"]), version_probe, cache_seconds=3600, background=True
     )
     adapter = DmsAdapterV17(
-        ManagedVolume(tmp_path, MANAGED_FILES),
+        attached(ManagedVolume(tmp_path, MANAGED_FILES), tmp_path),
         version=attestation,
         probe=CachedServiceProbe(service_probe),
         sources=V17Sources(rspamd=CachedRspamd(Controller())),
@@ -975,7 +978,7 @@ def _start_adapter(
     volume_options = {
         key: options.pop(key) for key in ("fail_on", "restore_fails", "error", "foreign") if key in options
     }
-    volume = volume_class(root, (*MANAGED_FILES, *START_FILES), journal=journal, **volume_options)
+    volume = attached(volume_class(root, (*MANAGED_FILES, *START_FILES), journal=journal, **volume_options), root)
     return DmsAdapterV17(volume, version=lambda: CONFIRMED, **options)
 
 

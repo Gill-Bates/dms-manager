@@ -23,8 +23,10 @@ from app.config import volume as volume_module
 from app.config.manager import ConflictError, UnsafeTargetError
 from app.config.volume import (
     ABSENT_HASH,
+    EXECUTOR_INSTALLED,
     LOCK_NAME,
     ExternalChangeError,
+    InstallError,
     LockTimeoutError,
     ManagedVolume,
     SnapshotScopeError,
@@ -33,12 +35,14 @@ from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, ConfigSnapshotRepository
 from app.security.crypto import KeyRing, MissingKeyError
+from tests.fake_installer import attached
 
 NAME = "postfix-accounts.cf"
+PLAIN = "plain-managed.cf"
 
 
 def _volume(root: Path, **options: float) -> ManagedVolume:
-    return ManagedVolume(root, [NAME, "dovecot-quotas.cf"], **options)
+    return attached(ManagedVolume(root, [NAME, PLAIN, "dovecot-quotas.cf"], **options), root)
 
 
 def test_a_missing_file_is_created_and_then_updated(tmp_path: Path) -> None:
@@ -50,17 +54,17 @@ def test_a_missing_file_is_created_and_then_updated(tmp_path: Path) -> None:
 
 
 def test_a_foreign_write_before_the_swap_aborts_and_keeps_the_foreign_content(tmp_path: Path) -> None:
-    (tmp_path / NAME).write_text("a\n")
+    (tmp_path / PLAIN).write_text("a\n")
     volume = _volume(tmp_path)
-    volume.update(NAME, lambda text: text + "b\n")
+    volume.update(PLAIN, lambda text: text + "b\n")
 
     def racing(_text: str) -> str:
-        (tmp_path / NAME).write_text("foreign\n")
+        (tmp_path / PLAIN).write_text("foreign\n")
         return _text + "c\n"
 
     with pytest.raises(ConflictError):
-        volume.update(NAME, racing)
-    assert (tmp_path / NAME).read_text() == "foreign\n"
+        volume.update(PLAIN, racing)
+    assert (tmp_path / PLAIN).read_text() == "foreign\n"
     assert not list(tmp_path.glob(".mgr-*"))
 
 
@@ -77,12 +81,12 @@ def test_a_file_created_by_a_foreign_writer_during_creation_is_not_overwritten(t
     volume = _volume(tmp_path)
 
     def racing(_text: str) -> str:
-        (tmp_path / NAME).write_text("foreign\n")
+        (tmp_path / PLAIN).write_text("foreign\n")
         return "mine\n"
 
     with pytest.raises(ConflictError):
-        volume.update(NAME, racing)
-    assert (tmp_path / NAME).read_text() == "foreign\n"
+        volume.update(PLAIN, racing)
+    assert (tmp_path / PLAIN).read_text() == "foreign\n"
 
 
 def test_a_symbolic_link_is_not_followed(tmp_path: Path) -> None:
@@ -121,7 +125,7 @@ def journaled(tmp_path: Path, database: Database) -> tuple[Path, ConfigSnapshotR
 
 def _journaled_volume(root: Path, snapshots: ConfigSnapshotRepository, keyring: KeyRing) -> ManagedVolume:
     journal = ConfigSnapshotJournal(snapshots, secret_files=[NAME], keyring=keyring)
-    return ManagedVolume(root, [NAME, "dovecot-quotas.cf"], journal=journal)
+    return attached(ManagedVolume(root, [NAME, PLAIN, "dovecot-quotas.cf"], journal=journal), root)
 
 
 def test_a_journaled_write_snapshots_the_previous_content_encrypted_for_a_secret_file(
@@ -188,7 +192,9 @@ def test_a_secret_file_is_not_written_when_no_key_can_encrypt_its_snapshot(
     journaled: tuple[Path, ConfigSnapshotRepository, int],
 ) -> None:
     root, snapshots, change_set = journaled
-    volume = ManagedVolume(root, [NAME], journal=ConfigSnapshotJournal(snapshots, secret_files=[NAME], keyring=None))
+    volume = attached(
+        ManagedVolume(root, [NAME], journal=ConfigSnapshotJournal(snapshots, secret_files=[NAME], keyring=None)), root
+    )
     with volume.change_set(change_set), pytest.raises(MissingKeyError):
         volume.update(NAME, lambda text: text + "a\n")
     assert not (root / NAME).exists()
@@ -234,13 +240,13 @@ def test_a_failed_creation_leaves_its_before_row_but_no_baseline(
     volume = _journaled_volume(root, snapshots, keyring)
 
     def racing(_text: str) -> str:
-        (root / NAME).write_text("foreign\n")
+        (root / PLAIN).write_text("foreign\n")
         return "mine\n"
 
     with volume.change_set(change_set), pytest.raises(ConflictError):
-        volume.update(NAME, racing)
-    assert snapshots.latest_for_file(NAME) is not None
-    assert snapshots.latest_for_file(NAME + "@after") is None
+        volume.update(PLAIN, racing)
+    assert snapshots.latest_for_file(PLAIN) is not None
+    assert snapshots.latest_for_file(PLAIN + "@after") is None
     assert _journaled_volume(root, snapshots, keyring).external_changes() == []
 
 
@@ -270,7 +276,7 @@ START = "start/RSPAMD_LEARN"
 
 
 def _start_volume(root: Path, **options: object) -> ManagedVolume:
-    return ManagedVolume(root, [NAME, START], **options)  # type: ignore[arg-type]
+    return attached(ManagedVolume(root, [NAME, PLAIN, START], **options), root)  # type: ignore[arg-type]
 
 
 def _start_dir(root: Path, mode: int = 0o755) -> Path:
@@ -296,9 +302,7 @@ def test_a_start_file_is_written_below_an_existing_directory_and_the_directory_i
 
 
 @pytest.mark.parametrize(("before", "after"), [(0o600, 0o600), (0o640, 0o640), (0o644, 0o644), (0o400, 0o400)])
-def test_an_atomic_replace_keeps_a_restrictive_mode_and_a_new_hash_file_is_0600(
-    tmp_path: Path, before: int, after: int
-) -> None:
+def test_an_atomic_replace_keeps_a_restrictive_mode(tmp_path: Path, before: int, after: int) -> None:
     _start_dir(tmp_path)
     target = tmp_path / START
     target.write_text("old")
@@ -306,19 +310,6 @@ def test_an_atomic_replace_keeps_a_restrictive_mode_and_a_new_hash_file_is_0600(
     volume = _start_volume(tmp_path)
     volume.update(START, lambda _text: "new")
     assert target.read_text() == "new"
-    assert stat.S_IMODE(target.stat().st_mode) == after
-    volume.update(NAME, lambda _text: "x\n")
-    assert stat.S_IMODE((tmp_path / NAME).stat().st_mode) == volume_module.PRIVATE_FILE_MODE
-
-
-@pytest.mark.parametrize(("before", "after"), [(0o644, 0o600), (0o600, 0o600), (0o400, 0o400)])
-def test_replacing_a_private_file_never_widens_it_beyond_0600(tmp_path: Path, before: int, after: int) -> None:
-    target = tmp_path / NAME
-    target.write_text("old\n")
-    target.chmod(before)
-    volume = _start_volume(tmp_path)
-    volume.update(NAME, lambda _text: "new\n")
-    assert target.read_text() == "new\n"
     assert stat.S_IMODE(target.stat().st_mode) == after
 
 
@@ -438,10 +429,10 @@ def test_restore_removes_a_file_that_was_absent_and_leaves_changed_content_alone
 ) -> None:
     root, snapshots, change_set = journaled
     _start_dir(root)
-    volume = _start_volume(root, journal=ConfigSnapshotJournal(snapshots, secret_files=[NAME], keyring=keyring))
+    volume = _start_volume(root, journal=ConfigSnapshotJournal(snapshots, secret_files=[PLAIN], keyring=keyring))
     with volume.change_set(change_set):
         volume.update(START, lambda _text: "1")
-        volume.update(NAME, lambda _text: "a|{SHA512-CRYPT}$6$x$y\n")
+        volume.update(PLAIN, lambda _text: "a|{SHA512-CRYPT}$6$x$y\n")
     (root / START).write_text("foreign")
     (root / START).chmod(0o644)
     with pytest.raises(ConflictError):
@@ -449,9 +440,9 @@ def test_restore_removes_a_file_that_was_absent_and_leaves_changed_content_alone
     assert (root / START).read_text() == "foreign"
     (root / START).write_text("1")
     (root / START).chmod(0o644)
-    assert volume.restore(change_set, [START, NAME]) == [START, NAME]
+    assert volume.restore(change_set, [START, PLAIN]) == [START, PLAIN]
     assert not (root / START).exists()
-    assert not (root / NAME).exists()
+    assert not (root / PLAIN).exists()
     assert volume.external_changes() == []
 
 
@@ -515,7 +506,7 @@ def test_an_external_change_of_a_start_value_file_stops_update_and_removal_witho
 def test_a_failed_replacement_keeps_the_old_content_and_mode_and_leaves_no_temporary_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    target = tmp_path / NAME
+    target = tmp_path / PLAIN
     target.write_text("old\n")
     target.chmod(0o600)
     volume = _start_volume(tmp_path)
@@ -525,7 +516,19 @@ def test_a_failed_replacement_keeps_the_old_content_and_mode_and_leaves_no_tempo
 
     monkeypatch.setattr(volume_module, "renameat2", failing)
     with pytest.raises(OSError, match="rename failed"):
-        volume.update(NAME, lambda _text: "new\n")
+        volume.update(PLAIN, lambda _text: "new\n")
     assert target.read_text() == "old\n"
     assert stat.S_IMODE(target.stat().st_mode) == volume_module.PRIVATE_FILE_MODE
     assert sorted(path.name for path in tmp_path.iterdir() if path.name.endswith(".tmp")) == []
+
+
+@pytest.mark.parametrize("name", sorted(EXECUTOR_INSTALLED))
+def test_a_managed_file_is_never_written_without_an_installer(tmp_path: Path, name: str) -> None:
+    (tmp_path / name).write_text("old\n")
+    volume = ManagedVolume(tmp_path, [name])
+    with pytest.raises(InstallError):
+        volume.update(name, lambda text: text + "new\n")
+    with pytest.raises(UnsafeTargetError):
+        volume.remove(name)
+    assert (tmp_path / name).read_text() == "old\n"
+    assert {path.name for path in tmp_path.iterdir()} <= {name, LOCK_NAME}
