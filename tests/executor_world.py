@@ -55,9 +55,10 @@ class RecordingSupervisor:
     def status(self, program: str | None = None) -> str:
         return self.state if program in (None, "mailserver") else ""
 
-    def start_mailserver(self) -> None:
+    def start_mailserver(self) -> int:
         self.starts += 1
         self.state = RUNNING
+        return 0
 
 
 class ExecutorWorld:

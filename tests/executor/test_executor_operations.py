@@ -60,14 +60,18 @@ class FakeSupervisor:
         self.state = state
         self.extra = "dovecot                          STOPPED   Not started\nimage-init   EXITED  x\n"
         self.calls: list[tuple[str, str | None]] = []
+        self.start_exit = 0
+        self.start_reaches_running = True
 
     def status(self, program: str | None = None) -> str:
         self.calls.append(("status", program))
         return self.state + self.extra
 
-    def start_mailserver(self) -> None:
+    def start_mailserver(self) -> int:
         self.calls.append(("start", "mailserver"))
-        self.state = RUNNING
+        if self.start_exit == 0 and self.start_reaches_running:
+            self.state = RUNNING
+        return self.start_exit
 
 
 class FakeWrappers:
@@ -283,6 +287,21 @@ def test_start_dms_starts_only_mailserver_and_drops_the_stale_failure_state(env:
     check_equal(answer["result"]["programs"]["mailserver"], "RUNNING")
     check(not env.paths.failure_state.exists())
     check_equal(env.supervisor.calls, [("status", "mailserver"), ("start", "mailserver"), ("status", None)])
+
+
+@pytest.mark.parametrize(("start_exit", "reaches_running"), [(1, True), (0, False)])
+def test_start_dms_fails_when_the_start_fails_or_mailserver_is_not_running(
+    env: Environment, start_exit: int, reaches_running: bool
+) -> None:
+    env.paths.setup_marker.write_text("")
+    env.supervisor.state = STOPPED
+    env.supervisor.start_exit = start_exit
+    env.supervisor.start_reaches_running = reaches_running
+
+    answer = env.executor.handle(ME, {"operation": "start-dms"})
+
+    check(answer["ok"] is False)
+    check_equal(answer["data"]["programs"]["mailserver"], "STOPPED")
 
 
 def _dirty_live_tree(env: Environment) -> None:
@@ -774,6 +793,34 @@ def test_a_failed_wrapper_after_a_first_write_removes_the_file_again(env: Enviro
     check(env.apply("ENABLE_CLAMAV")["ok"] is False)
 
     check(not env.active("ENABLE_CLAMAV").exists(), "the first write was not taken back")
+
+
+def test_a_wrapper_name_without_a_script_is_refused_and_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[object] = []
+    monkeypatch.setattr(executor_module.subprocess, "run", lambda *args, **_kwargs: started.append(args))
+    monkeypatch.setattr(
+        executor_module, "WRAPPER_NAMES", frozenset({*executor_module.WRAPPER_NAMES, "unknown-wrapper"})
+    )
+
+    with pytest.raises(ValueError, match="no wrapper script"):
+        executor_module.SubprocessWrappers().run("unknown-wrapper")
+    check_equal(started, [])
+
+
+def test_a_restore_that_fails_is_reported_as_incomplete_not_as_restored(
+    env: Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _prepare_running_dms(env)
+    env.wrappers.exit_codes["clamav-on"] = 1
+    env.stage("ENABLE_CLAMAV", "1")
+    monkeypatch.setattr(executor_module.Executor, "_restore", lambda *_args: False)
+
+    answer = env.apply("ENABLE_CLAMAV")
+
+    check(answer["ok"] is False)
+    check("could not be restored for ENABLE_CLAMAV" in answer["error"], answer["error"])
+    check("previous values are back" not in answer["error"])
+    check("clamav-on failed with exit code 1" in answer["error"], "the original failure was lost")
 
 
 def test_the_wrapper_runner_starts_only_the_named_wrappers() -> None:

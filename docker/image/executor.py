@@ -424,7 +424,7 @@ class Supervisor(Protocol):
 
     def status(self, program: str | None = None) -> str: ...
 
-    def start_mailserver(self) -> None: ...
+    def start_mailserver(self) -> int: ...
 
 
 class SupervisorCtl:
@@ -450,14 +450,18 @@ class SupervisorCtl:
             check=False,
         ).stdout
 
-    def start_mailserver(self) -> None:
-        subprocess.run(
-            ["/usr/bin/supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "start", "mailserver"],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+    def start_mailserver(self) -> int:
+        try:
+            done = subprocess.run(
+                ["/usr/bin/supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "start", "mailserver"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return 124
+        return done.returncode
 
 
 def parse_status(text: str) -> dict[str, str]:
@@ -512,8 +516,11 @@ class SubprocessWrappers:
                     done = subprocess.run(["/opt/dms-image/wrappers/reports-apply"], check=False, **options)
                 case "postgrey-on":
                     done = subprocess.run(["/opt/dms-image/wrappers/postgrey-on"], check=False, **options)
-                case _:
+                case "postgrey-off":
                     done = subprocess.run(["/opt/dms-image/wrappers/postgrey-off"], check=False, **options)
+                case _:
+                    message = f"{name} has no wrapper script"
+                    raise ValueError(message)
         except subprocess.TimeoutExpired:
             return WrapperRun(124, f"{name} timed out after {WRAPPER_TIMEOUT} s")
         return WrapperRun(done.returncode, (done.stdout + done.stderr)[-WRAPPER_OUTPUT_LIMIT:])
@@ -650,8 +657,15 @@ class Executor:
         # A failure state of an earlier abort must not be shown for the new start.
         with contextlib.suppress(FileNotFoundError):
             self.paths.failure_state.unlink()
-        self.supervisor.start_mailserver()
-        return {"programs": parse_status(self.supervisor.status())}
+        exit_code = self.supervisor.start_mailserver()
+        programs = parse_status(self.supervisor.status())
+        if exit_code != 0 or programs.get("mailserver") != "RUNNING":
+            reason = (
+                f"supervisorctl start exited with {exit_code}" if exit_code != 0 else "it is not RUNNING afterwards"
+            )
+            message = f"mailserver did not start: {reason}"
+            raise RefusedError(message, {"programs": programs})
+        return {"programs": programs}
 
     def _restore_pristine(self) -> None:
         """DMS `_setup()` is not idempotent: after an abort its trees go back to the image state (ADR-005 3.6)."""
@@ -1121,16 +1135,19 @@ class Executor:
                 previous = _read_at(directory, name)
                 _write_at(directory, name, text.encode("ascii"), self.rename_entry)
                 done.append((name, previous))
-        except BaseException:
-            self._restore_all(directory, done)
+        except BaseException as error:
+            failed = self._restore_all(directory, done)
+            if failed:
+                message = f"the replacement failed and these files could not be restored: {', '.join(failed)}"
+                raise RefusedError(message) from error
             raise
         finally:
             os.close(directory)
         return done
 
-    def _restore_all(self, directory: int, done: Sequence[tuple[str, bytes | None]]) -> None:
-        for name, previous in reversed(done):
-            self._restore(directory, name, previous)
+    def _restore_all(self, directory: int, done: Sequence[tuple[str, bytes | None]]) -> list[str]:
+        """Restore every file; the names that could not be restored come back."""
+        return [name for name, previous in reversed(done) if not self._restore(directory, name, previous)]
 
     # --- runtime handlers (Variant_L) ------------------------------------------------------------------------
 
@@ -1163,7 +1180,7 @@ class Executor:
                 continue
             directory = os.open(self.paths.active, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                self._restore_all(directory, previous)
+                failed = self._restore_all(directory, previous)
             finally:
                 os.close(directory)
             counters = [self._measured_step(COUNTER_WRAPPER[name]) for name in reversed(wanted[: index + 1])]
@@ -1175,7 +1192,12 @@ class Executor:
             if step["exit_code"] != 0 and step["output"].strip():
                 reason += f" ({step['output'].strip().splitlines()[-1][:200]})"
             ran = ", ".join(counter["wrapper"] for counter in counters)
-            message = f"{wrapper} failed with {reason}; the previous values are back and {ran} ran"
+            back = (
+                "the previous values are back and "
+                if not failed
+                else f"the previous values could not be restored for {', '.join(failed)}; "
+            )
+            message = f"{wrapper} failed with {reason}; {back}{ran} ran"
             raise RefusedError(message, {"steps": [*steps, *counters]})
         return steps
 
@@ -1220,7 +1242,7 @@ class Executor:
     def rename_entry(directory: int, source: str, target: str) -> None:
         os.rename(source, target, src_dir_fd=directory, dst_dir_fd=directory)
 
-    def _restore(self, directory: int, name: str, previous: bytes | None) -> None:
+    def _restore(self, directory: int, name: str, previous: bytes | None) -> bool:
         try:
             if previous is None:
                 os.unlink(name, dir_fd=directory)
@@ -1228,6 +1250,8 @@ class Executor:
                 _write_at(directory, name, previous, self.rename_entry)
         except OSError:
             log.exception("could not restore %s", name)
+            return False
+        return True
 
 
 def _text_of(raw: bytes | None, default: str) -> str:
