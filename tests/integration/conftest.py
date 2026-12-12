@@ -17,6 +17,25 @@ from tests.fake_installer import fake_installer
 __all__ = ["stack"]
 
 
+def _root_like_installer(managed: Path) -> ManagedInstaller:
+    """Under a non-root runner the root-owned quota file is rewritten in place through sudo, as the executor does."""
+    installer = fake_installer(managed)
+    if os.geteuid() == 0:
+        return installer
+
+    def install(name: str) -> Mapping[str, Any]:
+        if name != QUOTAS_FILE:
+            return installer.install(name)
+        staged = installer.staging / name
+        data = staged.read_bytes()
+        inplace.validate_content(name, data)
+        subprocess.run(["sudo", "-n", "tee", str(managed / name)], input=data, stdout=subprocess.DEVNULL, check=True)
+        staged.unlink()
+        return {"sha256": hashlib.sha256(data).hexdigest()}
+
+    return dataclasses.replace(installer, install=install)
+
+
 @pytest.fixture(autouse=True)
 def _managed_files_through_fake_installer(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
@@ -30,6 +49,6 @@ def _managed_files_through_fake_installer(
         yield
         return
     monkeypatch.setattr(
-        registry.ManagedInstaller, "from_link", classmethod(lambda _cls, _link, _names: fake_installer(managed))
+        registry.ManagedInstaller, "from_link", classmethod(lambda _cls, _link, _names: _root_like_installer(managed))
     )
     yield
