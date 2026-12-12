@@ -628,7 +628,20 @@ test.describe("Services widget", () => {
 			expect(await overflowsHorizontally(page)).toBe(false);
 		});
 	}
-	// The many-affected hook yields one affected service here: the profile disables the other eleven, so the eleven-row list is not reachable without a server.py change.
+	for (const width of [1280, 375]) {
+		test(`eleven or more affected services stay in one labelled list without clipping or overflow at ${width} px`, async ({ page, request }) => {
+			await page.setViewportSize({ width, height: 900 });
+			await showWidget(page);
+			await setSources(request, "many-affected");
+			await page.goto("/ui/dashboard");
+			const region = page.getByRole("region", { name: "Affected services" });
+			await expect(region.locator("li[data-service]").nth(10)).toBeAttached();
+			expect(await region.locator("li[data-service]").count()).toBeGreaterThanOrEqual(11);
+			await expect(page.locator(`${TILE} [data-services-state]`)).toHaveAttribute("data-services-state", "affected");
+			expect(await bodyClipped(page)).toBe(false);
+			expect(await overflowsHorizontally(page)).toBe(false);
+		});
+	}
 	test("the Services widget follows services.updated from an affected list to the healthy line", async ({ page, request }) => {
 		await page.setViewportSize({ width: 1280, height: 900 });
 		await showWidget(page);

@@ -124,6 +124,9 @@ def apply_service_mode(adapter: SimulatedDmsAdapter, mode: str) -> None:
     operational = dict.fromkeys(SERVICE_NAMES, "active")
     operational.update(SERVICE_OVERRIDES.get(mode, {}))
     adapter.state.operational = operational
+    if mode == "many-affected":
+        # Every optional service is enabled, so the failed ones count as affected instead of disabled.
+        adapter.state.running_env = {**adapter.state.running_env, **dict.fromkeys(SERVICE_ENV.values(), "1")}
     if mode == "stale":
         adapter.state.service_checked_at = datetime.now(UTC) - STALE_AFTER
     # A service the profile disables does not run in the simulation either.

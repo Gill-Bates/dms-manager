@@ -9,7 +9,7 @@ on:
     branches:
       - main
     paths:
-      - .github/workflows/docs-build.yml
+      - .github/workflows/04-docs-build.yml
       - .github/actions/agent-banner/action.yml
       - tools/ci_agent_banner.py
       - tools/pipeline_output.py
@@ -22,7 +22,7 @@ on:
     branches:
       - main
     paths:
-      - .github/workflows/docs-build.yml
+      - .github/workflows/04-docs-build.yml
       - .github/actions/agent-banner/action.yml
       - tools/ci_agent_banner.py
       - tools/pipeline_output.py

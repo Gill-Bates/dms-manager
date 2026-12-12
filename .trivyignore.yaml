@@ -1,4 +1,4 @@
-# Used only by the source misconfiguration scan (--ignorefile in ci.yml); the CVE entries stay in .trivyignore.
+# Used only by the source misconfiguration scan (--ignorefile in 01-ci.yml); the CVE entries stay in .trivyignore.
 misconfigurations:
   - id: DS-0002
     paths:

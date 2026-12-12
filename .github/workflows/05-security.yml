@@ -15,7 +15,7 @@ on:
       - docker/Dockerfile
       - .dockerignore
       - .trivyignore
-      - .github/workflows/security.yml
+      - .github/workflows/05-security.yml
       - .github/actions/agent-banner/action.yml
       - tools/ci_agent_banner.py
       - tools/pipeline_output.py
@@ -32,7 +32,7 @@ on:
       - docker/Dockerfile
       - .dockerignore
       - .trivyignore
-      - .github/workflows/security.yml
+      - .github/workflows/05-security.yml
       - .github/actions/agent-banner/action.yml
       - tools/ci_agent_banner.py
       - tools/pipeline_output.py

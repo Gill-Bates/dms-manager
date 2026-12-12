@@ -41,7 +41,7 @@ def _workflow_action(name: str) -> dict[str, object]:
 
 
 def test_dms_restore_is_assigned_only_to_its_dedicated_job() -> None:
-    jobs = _workflow("ci.yml")["jobs"]
+    jobs = _workflow("01-ci.yml")["jobs"]
     general = "\n".join(step.get("run", "") for step in jobs["dms-integration"]["steps"])
     restore = "\n".join(step.get("run", "") for step in jobs["dms-backup-restore"]["steps"])
     test_file = "tests/integration/test_dms_backup_restore.py"
@@ -63,7 +63,7 @@ def _steps_text(workflow: str, job: str) -> str:
 
 
 def test_trivy_scans_write_json_and_are_judged_by_the_report_validator() -> None:
-    scans = [("security.yml", "python-dependencies"), ("security.yml", "image"), ("docs-build.yml", "security-scan")]
+    scans = [("05-security.yml", "python-dependencies"), ("05-security.yml", "image"), ("04-docs-build.yml", "security-scan")]
     for workflow, job in scans:
         text = _steps_text(workflow, job)
         assert "trivy_report.py" in text, (workflow, job)
@@ -72,14 +72,14 @@ def test_trivy_scans_write_json_and_are_judged_by_the_report_validator() -> None
 
 
 def test_image_scan_binds_report_to_the_built_image() -> None:
-    jobs = _workflow("security.yml")["jobs"]
+    jobs = _workflow("05-security.yml")["jobs"]
     build = next(step for step in jobs["image"]["steps"] if "build-push-action" in step.get("uses", ""))["with"]
     assert build["cache-from"] == "type=gha,scope=docker-build-amd64"
     assert "cache-to" not in build
     assert build["platforms"] == "linux/amd64"
     assert build["tags"] == "dms-manager:scan"
     assert "GIT_SHA=${{ github.sha }}" in build["build-args"]
-    text = _steps_text("security.yml", "image")
+    text = _steps_text("05-security.yml", "image")
     assert "--image-id" in text
     assert "--artifact-type container_image" in text
     assert "--severity CRITICAL --exit-code 1" in text
@@ -92,7 +92,7 @@ def test_image_scan_binds_report_to_the_built_image() -> None:
 
 
 def _step(job: str, name: str) -> dict[str, object]:
-    return next(step for step in _workflow("ci.yml")["jobs"][job]["steps"] if step.get("name") == name)
+    return next(step for step in _workflow("01-ci.yml")["jobs"][job]["steps"] if step.get("name") == name)
 
 
 DIAGNOSTICS = [
@@ -102,7 +102,7 @@ DIAGNOSTICS = [
 
 
 def _e2e_jobs() -> tuple[dict[str, object], dict[str, object]]:
-    jobs = _workflow("ci.yml")["jobs"]
+    jobs = _workflow("01-ci.yml")["jobs"]
     return jobs["e2e"], jobs["e2e-gate"]
 
 
@@ -114,13 +114,13 @@ def test_browser_matrix_covers_every_engine_and_shard_with_unique_artifacts() ->
     assert matrix["suite"] == ["functional", "responsive"]
     assert matrix["shard"] == list(range(1, total + 1))
     assert e2e["env"]["DMS_MANAGER_SUITE"] == "${{ matrix.suite }}"
-    assert "--shard=" in _steps_text("ci.yml", "e2e")
+    assert "--shard=" in _steps_text("01-ci.yml", "e2e")
     upload = _step("e2e", "Upload Playwright report and traces")["with"]
     assert upload["name"] == (
         f"playwright-${{{{ matrix.browser }}}}-${{{{ matrix.suite }}}}-shard-${{{{ matrix.shard }}}}-of-{total}"
     )
     assert upload["if-no-files-found"] == "error"
-    gate_text = _steps_text("ci.yml", "e2e-gate")
+    gate_text = _steps_text("01-ci.yml", "e2e-gate")
     assert f"--shards {total}" in gate_text
     assert "--suite functional --suite responsive" in gate_text
     assert "browser_coverage.py" in gate_text
@@ -139,7 +139,7 @@ def test_browser_gate_cannot_pass_on_failed_or_skipped_shards() -> None:
     check = _step("e2e-gate", "Require every Playwright shard to succeed")
     assert check["env"]["E2E_RESULT"] == "${{ needs.e2e.result }}"
     assert '"$E2E_RESULT" == "success"' in check["run"]
-    assert "browser_shards.py" in _steps_text("ci.yml", "e2e-gate")
+    assert "browser_shards.py" in _steps_text("01-ci.yml", "e2e-gate")
 
 
 SETUP_STEP = "Print the agent banner"
@@ -166,13 +166,13 @@ def test_every_job_prints_the_agent_banner_right_after_the_checkout() -> None:
 
 
 def test_jobs_with_registry_or_release_credentials_run_in_the_release_environment() -> None:
-    jobs = _workflow("docker-build.yml")["jobs"]
+    jobs = _workflow("03-docker-build.yml")["jobs"]
     for job in ("image", "publish", "release"):
         assert jobs[job]["environment"] == "release", job
 
 
 def _docker_jobs() -> dict[str, dict[str, object]]:
-    return _workflow("docker-build.yml")["jobs"]
+    return _workflow("03-docker-build.yml")["jobs"]
 
 
 def test_image_build_runs_natively_per_architecture_without_emulation_or_push() -> None:
@@ -181,7 +181,7 @@ def test_image_build_runs_natively_per_architecture_without_emulation_or_push() 
     assert runners == {"amd64": "ubuntu-24.04", "arm64": "ubuntu-24.04-arm"}
     assert image["strategy"]["fail-fast"] is False
     assert image["runs-on"] == "${{ matrix.runner }}"
-    text = _steps_text("docker-build.yml", "image")
+    text = _steps_text("03-docker-build.yml", "image")
     assert "qemu" not in text.lower()
     build = next(step for step in image["steps"] if step.get("id") == "build")["with"]
     assert build["platforms"] == "linux/${{ matrix.arch }}"
@@ -199,7 +199,7 @@ def test_image_build_caches_and_artifacts_are_separated_by_architecture() -> Non
     assert "${{ matrix.arch }}" in upload["with"]["name"]
     assert "${{ github.run_attempt }}" in upload["with"]["name"]
     assert upload["with"]["if-no-files-found"] == "error"
-    assert "job_seconds" in _steps_text("docker-build.yml", "image")
+    assert "job_seconds" in _steps_text("03-docker-build.yml", "image")
 
 
 def _docker_step(job: str, name: str) -> dict[str, object]:
@@ -219,11 +219,11 @@ def test_release_fails_closed_until_a_registry_push_succeeded() -> None:
     steps = jobs["release"]["steps"]
     before_gate = [step["name"] for step in steps[: steps.index(gate)]]
     assert before_gate == [CHECKOUT_STEP_NAMES["sparse"], SETUP_STEP]
-    assert _workflow("docker-build.yml")["concurrency"] == {"group": "docker-release", "cancel-in-progress": False}
+    assert _workflow("03-docker-build.yml")["concurrency"] == {"group": "docker-release", "cancel-in-progress": False}
 
 
 def test_registry_push_is_gated_by_the_variable_and_uses_generic_secrets_and_tags() -> None:
-    text = (ROOT / ".github/workflows/docker-build.yml").read_text(encoding="utf-8")
+    text = (ROOT / ".github/workflows/03-docker-build.yml").read_text(encoding="utf-8")
     assert "ghcr" not in text.lower() and "packages" not in text
     push = _docker_step("image", "Push the verified image to the registry")
     assert push["if"] == "${{ vars.REGISTRY != '' }}"
@@ -245,7 +245,7 @@ def test_image_build_gate_keeps_the_check_name_and_needs_every_architecture() ->
     assert build["name"] == "Build image (amd64 and arm64)"
     assert build["needs"] == "image"
     assert "always()" in build["if"]
-    assert '"$IMAGE_RESULT" == "success"' in _steps_text("docker-build.yml", "build")
+    assert '"$IMAGE_RESULT" == "success"' in _steps_text("03-docker-build.yml", "build")
 
 
 def test_playwright_config_keeps_one_worker_and_bounds_the_run() -> None:
@@ -279,8 +279,8 @@ def test_private_package_access_is_defined_only_in_the_setup_action() -> None:
     assert [step["name"] for step in holders] == ["Sync locked dependencies"]
     assert "Missing RELEASE_TOKEN" in holders[0]["run"]
     assert "x-access-token" not in "".join(step.get("run", "") for step in action["runs"]["steps"])
-    assert "credential.helper" not in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    for job in _workflow("ci.yml")["jobs"].values():
+    assert "credential.helper" not in (ROOT / ".github/workflows/01-ci.yml").read_text(encoding="utf-8")
+    for job in _workflow("01-ci.yml")["jobs"].values():
         for step in job["steps"]:
             assert "RELEASE_TOKEN" not in str(step.get("env", {})), step["name"]
             assert "RELEASE_TOKEN" not in step.get("run", ""), step["name"]
@@ -325,7 +325,7 @@ def test_private_package_credentials_are_scoped_to_the_locked_repository(tmp_pat
 
 
 def test_every_job_with_private_dependencies_uses_the_setup_action() -> None:
-    jobs = _workflow("ci.yml")["jobs"]
+    jobs = _workflow("01-ci.yml")["jobs"]
     expected = {
         "tests": "dev",
         "provisioning-root": "dev",
@@ -337,18 +337,18 @@ def test_every_job_with_private_dependencies_uses_the_setup_action() -> None:
         uses = [step for step in jobs[job]["steps"] if step.get("uses") == "./.github/actions/setup-python-env"]
         assert len(uses) == 1, job
         assert uses[0]["with"] == {"dependency-group": group, "release-token": "${{ secrets.RELEASE_TOKEN }}"}, job
-        assert "uv sync" not in _steps_text("ci.yml", job), job
+        assert "uv sync" not in _steps_text("01-ci.yml", job), job
 
 
 def test_docs_dependencies_are_resolved_once_and_shared_by_build_and_scan() -> None:
-    jobs = _workflow("docs-build.yml")["jobs"]
-    assert "pip install --group" in _steps_text("docs-build.yml", "resolve")
+    jobs = _workflow("04-docs-build.yml")["jobs"]
+    assert "pip install --group" in _steps_text("04-docs-build.yml", "resolve")
     for job in ("build", "security-scan"):
-        text = _steps_text("docs-build.yml", job)
+        text = _steps_text("04-docs-build.yml", job)
         assert "pip install --group" not in text, job
         assert jobs[job]["needs"] == "resolve", job
         assert "download-artifact" in text and "docs-dependencies" in text, job
-    build = _steps_text("docs-build.yml", "build")
+    build = _steps_text("04-docs-build.yml", "build")
     assert "--no-deps" in build and "diff -u" in build
     scan = jobs["security-scan"]["steps"]
     assert any(step.get("with", {}).get("scan-ref") == "${{ runner.temp }}/docs-dependencies" for step in scan)
@@ -358,32 +358,32 @@ def test_docs_dependencies_are_resolved_once_and_shared_by_build_and_scan() -> N
 
 
 def test_docs_deploy_waits_for_build_and_scan_and_scheduled_runs_never_queue_with_publications() -> None:
-    workflow = _workflow("docs-build.yml")
+    workflow = _workflow("04-docs-build.yml")
     deploy = workflow["jobs"]["deploy"]
     assert set(deploy["needs"]) == {"build", "security-scan"}
     assert "schedule" not in deploy["if"]
     assert deploy["concurrency"] == {"group": "pages", "cancel-in-progress": False}
     group = workflow["concurrency"]["group"]
     assert "github.event_name == 'schedule'" in group
-    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}"
 
 
 def test_documentation_pushes_do_not_start_image_builds_or_image_scans() -> None:
-    trigger = _workflow("security.yml")[True]
+    trigger = _workflow("05-security.yml")[True]
     assert trigger["push"]["paths"] == trigger["pull_request"]["paths"]
     assert not any(path.startswith("docs") for path in trigger["push"]["paths"])
-    assert "branches" not in _workflow("docker-build.yml")[True]["push"]
+    assert "branches" not in _workflow("03-docker-build.yml")[True]["push"]
 
 
 def test_security_scans_trigger_when_the_scanner_or_report_validator_changes() -> None:
-    trigger = _workflow("security.yml")[True]
+    trigger = _workflow("05-security.yml")[True]
     required = {".dockerignore", ".github/actions/install-trivy/action.yml", "tools/trivy_report.py"}
     assert required <= set(trigger["push"]["paths"])
     assert trigger["push"]["paths"] == trigger["pull_request"]["paths"]
 
 
 def test_ci_filters_pushes_and_pull_requests_to_code_and_pipeline_inputs() -> None:
-    triggers = _workflow("ci.yml")[True]
+    triggers = _workflow("01-ci.yml")[True]
     paths = triggers["push"]["paths"]
     assert paths == triggers["pull_request"]["paths"]
     assert "pull_request" in triggers
@@ -426,7 +426,7 @@ def test_ci_filters_pushes_and_pull_requests_to_code_and_pipeline_inputs() -> No
         "app/templates/base.html": True,
         "tests/layout/browser/dashboard.spec.mjs": True,
         "tools/browser_matrix.py": True,
-        ".github/workflows/ci.yml": True,
+        ".github/workflows/01-ci.yml": True,
         ".github/actions/setup-uv/action.yml": True,
         "pyproject.toml": True,
         "package-lock.json": True,
@@ -459,11 +459,11 @@ FORK_GUARD = "github.event.pull_request.head.repo.fork != true"
 BOT_GUARD = "github.actor != 'dependabot[bot]'"
 MAX_JOB_MINUTES = 30
 # The CLAMAV group of the product gate alone takes about 35 minutes.
-LONG_JOBS = {("product-gate.yml", "gate"): 75}
+LONG_JOBS = {("02-product-gate.yml", "gate"): 75}
 
 
 def test_required_ci_jobs_cannot_be_dropped_unnoticed() -> None:
-    jobs = _workflow("ci.yml")["jobs"]
+    jobs = _workflow("01-ci.yml")["jobs"]
     required = {
         "manifest",
         "workflows",
@@ -491,7 +491,7 @@ def test_required_ci_jobs_cannot_be_dropped_unnoticed() -> None:
 
 
 def test_product_gate_runs_every_group_with_the_capability_list_of_the_shipped_compose_file() -> None:
-    gate = _workflow("product-gate.yml")
+    gate = _workflow("02-product-gate.yml")
     triggers = gate[True]
     assert {"pull_request", "workflow_dispatch", "workflow_call"} <= set(triggers)
     assert triggers["workflow_call"]["secrets"]["RELEASE_TOKEN"]["required"] is True
@@ -501,7 +501,7 @@ def test_product_gate_runs_every_group_with_the_capability_list_of_the_shipped_c
     run = next(step for step in jobs["gate"]["steps"] if step.get("name") == "Run the gate groups")["run"]
     assert "docker/docker-compose.yml" in run and "--cap-add" in run
     assert "run-limited" not in run
-    assert "compose-smoke.sh" in _steps_text("product-gate.yml", "compose-smoke")
+    assert "compose-smoke.sh" in _steps_text("02-product-gate.yml", "compose-smoke")
 
 
 def test_workflows_never_run_fork_code_with_the_base_repository_trust() -> None:
@@ -510,16 +510,16 @@ def test_workflows_never_run_fork_code_with_the_base_repository_trust() -> None:
         assert not {"pull_request_target", "workflow_run"} & set(workflow[True]), name
         assert workflow["permissions"] == {"contents": "read"}, name
         for job, data in workflow["jobs"].items():
-            if (name, job) == ("docker-build.yml", "release"):
+            if (name, job) == ("03-docker-build.yml", "release"):
                 assert data["permissions"] == {"contents": "write"}, (name, job)
                 continue
-            if (name, job) == ("dms-digest-watch.yml", "check"):
+            if (name, job) == ("06-dms-digest-watch.yml", "check"):
                 assert data["permissions"] == {"contents": "read", "issues": "write"}, (name, job)
                 continue
             assert set(data.get("permissions", {})) <= {"contents", "pages", "id-token"}, (name, job)
             assert data.get("permissions", {}).get("contents", "read") == "read", (name, job)
             if "permissions" in data:
-                assert name == "docs-build.yml" and job == "deploy", (name, job)
+                assert name == "04-docs-build.yml" and job == "deploy", (name, job)
 
 
 def test_jobs_receiving_the_release_token_are_skipped_for_forks_and_dependabot() -> None:
@@ -551,15 +551,15 @@ def _fork_unsafe_chain(jobs: dict[str, dict[str, object]], texts: dict[str, str]
 
 
 def test_token_free_checks_stay_available_to_fork_pull_requests() -> None:
-    jobs = _workflow("ci.yml")["jobs"]
-    texts = {job: _steps_text("ci.yml", job) for job in jobs}
+    jobs = _workflow("01-ci.yml")["jobs"]
+    texts = {job: _steps_text("01-ci.yml", job) for job in jobs}
     for job in ("manifest", "workflows", "dockerfile", "source-scan", "lint", "frontend"):
         assert _fork_unsafe_chain(jobs, texts, job) == [], job
 
 
 def test_a_token_free_job_waiting_for_a_fork_skipped_job_is_detected() -> None:
-    jobs = copy.deepcopy(_workflow("ci.yml")["jobs"])
-    texts = {job: _steps_text("ci.yml", job) for job in jobs}
+    jobs = copy.deepcopy(_workflow("01-ci.yml")["jobs"])
+    texts = {job: _steps_text("01-ci.yml", job) for job in jobs}
     jobs["frontend"]["needs"] = ["lint", "e2e"]
     assert _fork_unsafe_chain(jobs, texts, "frontend") == ["e2e"]
     jobs["lint"]["needs"] = "tests"
@@ -602,12 +602,12 @@ def _run_coverage_gate(
 
 
 def _gate_results(**overrides: str) -> dict[str, str]:
-    jobs = _workflow("ci.yml")["jobs"]["coverage"]["needs"]
+    jobs = _workflow("01-ci.yml")["jobs"]["coverage"]["needs"]
     return {**dict.fromkeys(jobs, "success"), **overrides}
 
 
 def test_check_coverage_gate_token_dependent_jobs_are_exactly_the_fork_guarded_ones() -> None:
-    jobs = _workflow("ci.yml")["jobs"]
+    jobs = _workflow("01-ci.yml")["jobs"]
     guarded = {job for job in jobs["coverage"]["needs"] if FORK_GUARD in str(jobs[job].get("if", ""))}
     script = _step("coverage", "Report executed and skipped checks")["run"]
     declared = re.search(r"token_dependent = \{([^}]*)\}", script).group(1)
@@ -641,13 +641,13 @@ def test_check_coverage_gate_fails_every_skipped_job_and_every_failure_on_a_full
     assert _run_coverage_gate(monkeypatch, tmp_path, "full", _gate_results())[0] == 0
 
 
-def test_concurrency_cancels_only_superseded_pull_request_runs() -> None:
+def test_concurrency_cancels_superseded_runs_outside_main() -> None:
     for name in WORKFLOWS:
         group = _workflow(name)["concurrency"]
-        if name == "docker-build.yml":
+        if name == "03-docker-build.yml":
             assert group == {"group": "docker-release", "cancel-in-progress": False}
             continue
-        assert group["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}", name
+        assert group["cancel-in-progress"] == "${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}", name
         assert "github.ref" in group["group"] or "github.event_name" in group["group"], name
 
 
@@ -674,11 +674,11 @@ def _diagnostics_problems(jobs: dict[str, dict[str, object]]) -> list[str]:
 
 
 def test_ruff_and_contract_diagnostics_stay_independent() -> None:
-    assert _diagnostics_problems(copy.deepcopy(_workflow("ci.yml")["jobs"])) == []
+    assert _diagnostics_problems(copy.deepcopy(_workflow("01-ci.yml")["jobs"])) == []
 
 
 def test_a_ruff_or_contract_failure_hiding_the_other_diagnosis_is_detected() -> None:
-    jobs = copy.deepcopy(_workflow("ci.yml")["jobs"])
+    jobs = copy.deepcopy(_workflow("01-ci.yml")["jobs"])
     jobs["lint"]["needs"] = ["tests"]
     del jobs["tests"]["steps"][-2]["if"]
     jobs["lint"]["steps"][-1]["continue-on-error"] = True
@@ -691,7 +691,7 @@ def test_a_ruff_or_contract_failure_hiding_the_other_diagnosis_is_detected() -> 
 
 
 def test_zizmor_is_installed_checksum_verified_and_runs_next_to_actionlint() -> None:
-    job = _workflow("ci.yml")["jobs"]["workflows"]
+    job = _workflow("01-ci.yml")["jobs"]["workflows"]
     names = [step.get("name") for step in job["steps"]]
     assert names.index("actionlint") < names.index("Install zizmor") < names.index("zizmor")
     install = _step("workflows", "Install zizmor")
@@ -756,7 +756,7 @@ LOW_EXIT_CODE = 12
 
 def _run_zizmor(binary: str, args: list[str], target: Path) -> subprocess.CompletedProcess[str]:
     env = {key: value for key, value in os.environ.items() if key != "GH_TOKEN"}
-    return subprocess.run(  # noqa: S603 pinned zizmor binary, arguments from ci.yml, no shell
+    return subprocess.run(  # noqa: S603 pinned zizmor binary, arguments from 01-ci.yml, no shell
         [binary, *args], cwd=target, env=env, capture_output=True, text=True, timeout=120, check=False
     )
 
@@ -765,7 +765,7 @@ def test_pinned_zizmor_reports_a_low_severity_finding_with_the_productive_option
     binary = _zizmor_binary()
     install = _step("workflows", "Install zizmor")["env"]["ZIZMOR_VERSION"]
     version = _run_zizmor(binary, ["--version"], tmp_path).stdout
-    assert install in version, f"zizmor {install} is pinned in ci.yml, found {version.strip()}"
+    assert install in version, f"zizmor {install} is pinned in 01-ci.yml, found {version.strip()}"
     workflow_dir = tmp_path / ".github" / "workflows"
     workflow_dir.mkdir(parents=True)
     (workflow_dir / "low.yml").write_text(LOW_FINDING_WORKFLOW, encoding="utf-8")
@@ -784,7 +784,7 @@ def test_zizmor_tests_use_the_same_pin_as_the_workflow_job() -> None:
 
 def test_dockerfile_is_checked_before_every_image_build() -> None:
     assert "docker build --check -f docker/Dockerfile ." in _step("dockerfile", "docker build --check")["run"]
-    for workflow, job in [("docker-build.yml", "image"), ("security.yml", "image")]:
+    for workflow, job in [("03-docker-build.yml", "image"), ("05-security.yml", "image")]:
         steps = _workflow(workflow)["jobs"][job]["steps"]
         names = [step.get("name", "") for step in steps]
         build = next(i for i, step in enumerate(steps) if "build-push-action" in step.get("uses", ""))
@@ -825,10 +825,10 @@ PYTHON_JOBS = ["tests", "provisioning-root", "e2e", "dms-integration", "dms-back
 
 
 def test_version_and_lock_consistency_is_checked_before_every_python_job() -> None:
-    jobs = _workflow("ci.yml")["jobs"]
+    jobs = _workflow("01-ci.yml")["jobs"]
     manifest = _step("manifest", "Version matches uv.lock")
     assert manifest["run"] == "python3 tools/check_version_consistency.py"
-    assert "secrets." not in _steps_text("ci.yml", "manifest")
+    assert "secrets." not in _steps_text("01-ci.yml", "manifest")
     assert "if" not in jobs["manifest"]
     for job in PYTHON_JOBS:
         assert jobs[job]["needs"] == "manifest", job
@@ -838,7 +838,7 @@ def test_version_and_lock_consistency_is_checked_before_every_python_job() -> No
 
 
 def test_ruff_job_installs_the_pinned_ruff_without_the_project_resolver_or_secrets() -> None:
-    text = _steps_text("ci.yml", "lint")
+    text = _steps_text("01-ci.yml", "lint")
     for forbidden in ("uv sync", "uv run", "uv lock", "setup-python-env", "secrets.", "--no-verify"):
         assert forbidden not in text, forbidden
     install = _step("lint", "Install the pinned Ruff")
@@ -862,7 +862,7 @@ def test_uv_is_unpinned_in_one_place_and_every_job_uses_it() -> None:
     installs = re.findall(r"pip install\b[^\n]*?\buv\b(\S*)", dockerfile)
     assert len(installs) == 1
     assert not re.search(r"[=<>~!@]", installs[0])
-    assert "./.github/actions/setup-uv" in _steps_text("ci.yml", "lint")
+    assert "./.github/actions/setup-uv" in _steps_text("01-ci.yml", "lint")
     setup_env = _workflow_action("setup-python-env")["runs"]["steps"]
     assert any(step.get("uses", "").startswith("./.github/actions/setup-uv") for step in setup_env)
 
