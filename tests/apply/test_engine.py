@@ -52,6 +52,7 @@ from tests.apply.support import (
     World,
     WorldOptions,
     build_world,
+    confirmation_of,
 )
 from tests.services.doubles import ADMIN, seed_alias
 
@@ -125,13 +126,7 @@ def test_prepare_announces_only_a_status_transition() -> None:
 
 def confirmation_for(engine: ApplyEngine, change_set: int) -> ApplyConfirmation:
     """Prepare with this engine and confirm what it showed."""
-    package = engine.prepare(ADMIN, change_set)
-    assert package.plan is not None, package.preflight
-    return ApplyConfirmation(
-        content_digest=package.change_set.content_digest,
-        base_revision=package.change_set.base_revision,
-        plan_id=package.plan.plan_id,
-    )
+    return confirmation_of(engine.prepare(ADMIN, change_set))
 
 
 def revert_alias_after_apply(adapter: FaultyAdapter) -> None:

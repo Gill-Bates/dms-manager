@@ -29,7 +29,15 @@ from app.apply.model import ApplyBusyError, ApplyConfirmation, ApplyOutcome, Exe
 from app.config.volume import ManagedVolume
 from app.db.sqlite.repositories import StartGenerationRepository
 from app.services.staging import STATUS_FAILED, STATUS_PARTIAL, STATUS_SUCCEEDED
-from tests.apply.support import FaultyAdapter, FlakyAudit, SimulatedCrashError, World, WorldOptions, build_world
+from tests.apply.support import (
+    FaultyAdapter,
+    FlakyAudit,
+    SimulatedCrashError,
+    World,
+    WorldOptions,
+    build_world,
+    confirmation_of,
+)
 from tests.executor_world import ExecutorWorld, executor_module
 from tests.services.doubles import ADMIN
 
@@ -102,18 +110,10 @@ def test_a_failure_in_t5_leaves_the_written_file_but_no_generation_and_no_succes
     flaky = FlakyAudit(prepared.database, lambda event: event.action == "apply.finalize")
     engine = ApplyEngine(replace(prepared.dependencies, audit=flaky), prepared.options)
     change_set = prepared.stage({SIZE: NEW_SIZE})
-    package = engine.prepare(ADMIN, change_set)
-    assert package.plan is not None
-    confirmation = ApplyConfirmation(
-        content_digest=package.change_set.content_digest,
-        base_revision=package.change_set.base_revision,
-        plan_id=package.plan.plan_id,
-        risk_acknowledged=True,
-    )
+    confirmation = confirmation_of(engine.prepare(ADMIN, change_set), risk=True)
 
     outcome = engine.apply(ADMIN, change_set, confirmation)
 
-    assert outcome.status != STATUS_SUCCEEDED
     assert outcome.status == STATUS_PARTIAL
     assert adapter.state.start_values[SIZE_FILE] == str(NEW_SIZE)
     assert generations(prepared, change_set) == []

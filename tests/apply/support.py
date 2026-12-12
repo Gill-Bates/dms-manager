@@ -75,6 +75,17 @@ class FakeClock:
         self.now += delta
 
 
+def confirmation_of(package: ReviewPackage, *, risk: bool = False) -> ApplyConfirmation:
+    """Confirm exactly what the review package showed."""
+    assert package.plan is not None, package.preflight
+    return ApplyConfirmation(
+        content_digest=package.change_set.content_digest,
+        base_revision=package.change_set.base_revision,
+        plan_id=package.plan.plan_id,
+        risk_acknowledged=risk,
+    )
+
+
 @dataclass
 class World:
     database: Database
@@ -108,13 +119,7 @@ class World:
         self, change_set_id: int, actor: Actor = ADMIN, *, risk: bool = False
     ) -> tuple[ReviewPackage, ApplyConfirmation]:
         package = self.engine.prepare(actor, change_set_id)
-        assert package.plan is not None, package.preflight
-        return package, ApplyConfirmation(
-            content_digest=package.change_set.content_digest,
-            base_revision=package.change_set.base_revision,
-            plan_id=package.plan.plan_id,
-            risk_acknowledged=risk,
-        )
+        return package, confirmation_of(package, risk=risk)
 
     def apply(
         self,

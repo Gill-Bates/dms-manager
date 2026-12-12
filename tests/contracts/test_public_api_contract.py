@@ -121,5 +121,5 @@ def test_the_openapi_document_lists_the_mail_server_routes_and_the_start_apply_c
 
     assert {"/api/v1/mail-server/settings", "/api/v1/mail-server/adoption"} <= set(document["paths"])
     assert "/api/v1/mail-server/adoption/report-recreated" not in document["paths"]
-    assert {"mail_server_restart"} <= set(schemas["ApplyClass"]["enum"])
+    assert "mail_server_restart" in schemas["ApplyClass"]["enum"]
     assert {"value", "reset_to_default"} <= set(schemas["StageChange"]["properties"])

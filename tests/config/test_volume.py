@@ -336,7 +336,10 @@ def test_an_unsafe_start_path_is_refused_without_a_change(tmp_path: Path, case: 
     with pytest.raises(UnsafeTargetError):
         volume.update(START, lambda _text: "1")
     with pytest.raises(UnsafeTargetError):
-        volume.read_optional(START) if case != "group-writable-directory" else volume.update(START, str)
+        if case == "group-writable-directory":
+            volume.update(START, str)
+        else:
+            volume.read_optional(START)
     assert not list(outside.iterdir())
 
 

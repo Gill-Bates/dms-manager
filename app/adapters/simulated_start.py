@@ -15,7 +15,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from app.adapters.base import FunctionalError, TechnicalError
@@ -142,7 +142,8 @@ class SimulatedStartSettings:
             if self._restarted:
                 self._restarted = False
                 self._state.running_started_at = datetime.now(UTC)
-            observed_at = datetime.now(UTC)
+            # A reading strictly after the start, even when both fall into one clock tick.
+            observed_at = max(datetime.now(UTC), self._state.running_started_at + timedelta(microseconds=1))
             readings = []
             for key in keys:
                 variable = START_VARIABLE_BY_KEY.get(key)

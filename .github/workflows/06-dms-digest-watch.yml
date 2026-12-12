@@ -1,6 +1,6 @@
 # .github/workflows/06-dms-digest-watch.yml
 # Weekly check that the registry digest of the pinned DMS tag still equals app/adapters/dms_release.json.
-# Opens one issue per new digest; Dependabot cannot see the Dockerfile ARG, so an issue is the signal.
+# Opens one issue per new digest; no update bot sees the Dockerfile ARG, so an issue is the signal.
 name: 06 · Check for DMS Release Updates
 run-name: 06-dms-digest-watch-${{ github.run_number }}
 

@@ -12,7 +12,6 @@ The gate script checks the same boundaries against the real image; these tests o
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -27,18 +26,9 @@ import pytest
 
 from app.adapters.v17.start_probe import RunningObservation
 from app.provisioning.tls import generate_self_signed
-
-_MODULE_PATH = Path(__file__).resolve().parents[2] / "docker" / "image" / "executor.py"
-sys.path.insert(0, str(_MODULE_PATH.parent))
-_SPEC = importlib.util.spec_from_file_location("image_executor", _MODULE_PATH)
-if _SPEC is None or _SPEC.loader is None:
-    raise ImportError(_MODULE_PATH)
-executor_module = importlib.util.module_from_spec(_SPEC)
-sys.modules[_SPEC.name] = executor_module
-_SPEC.loader.exec_module(executor_module)
+from tests.executor_world import ME, executor_module
 
 pristine_module = sys.modules["pristine"]
-ME = os.getuid()
 FAILING_RENAME = 3
 RUNNING = "mailserver                       RUNNING   pid 42, uptime 0:00:05\n"
 STOPPED = "mailserver                       STOPPED   Dec 09 03:00 PM\n"
@@ -1255,6 +1245,7 @@ def test_read_state_tls_reports_expiry_and_hostname_independently_of_error_text(
     wrong = _tls_state(env, "other.example.org")
     check((wrong["pair_valid"], wrong["hostname_match"], wrong["expired"]) == (True, False, True))
     other_key = generate_self_signed("mail.example.org")[1]
+    (env.paths.tls_dir / "privkey.pem").unlink()  # the 0400 key is replaced, not written in place
     (env.paths.tls_dir / "privkey.pem").write_bytes(other_key)
     mismatch = _tls_state(env)
     check((mismatch["pair_valid"], mismatch["hostname_match"]) == (False, True))

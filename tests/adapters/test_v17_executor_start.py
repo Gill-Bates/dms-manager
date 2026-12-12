@@ -246,6 +246,11 @@ def test_the_executor_adapter_is_registered_for_the_exact_release(monkeypatch: p
 # --- running observation -----------------------------------------------------------------------------------
 
 
+def _list_programs(rig: Rig, lines: str) -> None:
+    original = rig.world.supervisor.status
+    rig.world.supervisor.status = lambda program=None: original(program) + (lines if program is None else "")
+
+
 def _clamav_on(rig: Rig) -> None:
     rig.world.supervisor.state = RUNNING
     rig.fs.joinpath("etc/rspamd/local.d").mkdir(parents=True)
@@ -257,10 +262,7 @@ def _clamav_on(rig: Rig) -> None:
     (rig.fs / "etc/logrotate.d").mkdir(parents=True)
     (rig.fs / "etc/logrotate.d/clamav-daemon").write_text("{}\n")
     (rig.fs / "etc/group").write_text("clamav:x:110:_rspamd\n")
-    original = rig.world.supervisor.status
-    rig.world.supervisor.status = lambda program=None: (
-        original(program) + (CLAMAV_ON_PROGRAMS if program is None else "")
-    )
+    _list_programs(rig, CLAMAV_ON_PROGRAMS)
 
 
 def test_the_clamav_reading_is_known_only_with_a_confirmed_target_state(rig: Rig) -> None:
@@ -279,10 +281,7 @@ def test_the_postgrey_reading_is_known_only_when_fragment_program_and_port_agree
     rig.world.supervisor.state = RUNNING
     rig.world.executor.read_restrictions = lambda: "permit_mynetworks, check_policy_service inet:127.0.0.1:10023"
     rig.world.executor.port_open = lambda _port: True
-    original = rig.world.supervisor.status
-    rig.world.supervisor.status = lambda program=None: (
-        original(program) + ("postgrey   RUNNING   pid 5, uptime 0:00:01\n" if program is None else "")
-    )
+    _list_programs(rig, "postgrey   RUNNING   pid 5, uptime 0:00:01\n")
     [known] = rig.operations.running([postgrey])
     check_equal((known.state, known.value, known.source), ("known", True, "executor"))
     rig.world.executor.port_open = lambda _port: False
@@ -331,10 +330,7 @@ def test_the_postfix_group_readings_come_from_one_observation_and_an_empty_relay
     rig: Rig,
 ) -> None:
     rig.world.supervisor.state = RUNNING
-    original = rig.world.supervisor.status
-    rig.world.supervisor.status = lambda program=None: (
-        original(program) + ("postfix   RUNNING   pid 6, uptime 0:00:01\n" if program is None else "")
-    )
+    _list_programs(rig, "postfix   RUNNING   pid 6, uptime 0:00:01\n")
     rig.world.executor.read_postconf = lambda: {
         "smtpd_sender_login_maps": "",
         "mua_sender_restrictions": "reject",
@@ -369,10 +365,7 @@ def test_an_empty_relay_host_and_an_empty_exclusion_list_are_written_as_empty_fi
 
 def test_the_srs_readings_come_from_one_observation(rig: Rig) -> None:
     rig.world.supervisor.state = RUNNING
-    original = rig.world.supervisor.status
-    rig.world.supervisor.status = lambda program=None: (
-        original(program) + ("postsrsd   RUNNING   pid 6, uptime 0:00:01\n" if program is None else "")
-    )
+    _list_programs(rig, "postsrsd   RUNNING   pid 6, uptime 0:00:01\n")
     (rig.fs / "etc" / "default").mkdir()
     (rig.fs / "etc" / "default" / "postsrsd").write_text("SRS_DOMAIN=example.org\nSRS_EXCLUDE_DOMAINS=a.example\n")
     rig.world.executor.read_srs = lambda: {
@@ -394,10 +387,7 @@ def test_the_srs_readings_come_from_one_observation(rig: Rig) -> None:
 
 def test_the_report_readings_come_from_the_reports_area_and_an_empty_trigger_is_unknown(rig: Rig) -> None:
     rig.world.supervisor.state = RUNNING
-    original = rig.world.supervisor.status
-    rig.world.supervisor.status = lambda program=None: (
-        original(program) + ("cron   RUNNING   pid 6, uptime 0:00:01\n" if program is None else "")
-    )
+    _list_programs(rig, "cron   RUNNING   pid 6, uptime 0:00:01\n")
     (rig.fs / "etc" / "logrotate.d").mkdir(parents=True)
     (rig.fs / "etc" / "logrotate.d" / "maillog").write_text("/x {\n  rotate 7\n  monthly\n}\n")
     keys = ["logs.rotation.interval", "logs.rotation.count", "reports.pflogsumm.trigger", "reports.logwatch.interval"]

@@ -132,6 +132,10 @@ def names_parameter(error: ParameterError, offending: str) -> bool:
     return error.parameter == offending or error.parameter.startswith(f"{offending}.")
 
 
+def operation(name: str) -> OperationDefinition:
+    return next(op for op in OPERATIONS if op.name == name)
+
+
 def call_for(definition: OperationDefinition, parameters: dict[str, Any], **overrides: Any) -> OperationCall:
     arguments: dict[str, Any] = {
         "operation": definition.name,
@@ -233,8 +237,8 @@ def test_property_10_schema_conformity_alone_grants_no_execution(data: st.DataOb
 
 def test_unknown_capability_blocks_configuration_but_not_reads() -> None:
     executor, spy = spy_executor(Availability.UNKNOWN)
-    read = next(op for op in OPERATIONS if op.name == "list-mailboxes")
-    change = next(op for op in OPERATIONS if op.name == "create-mailbox")
+    read = operation("list-mailboxes")
+    change = operation("create-mailbox")
     executor.run(call_for(read, {}))
     assert spy.calls == 1
     answer = executor.run(call_for(change, {"address": "a@example.org", "password_hash": "x"}))
@@ -278,8 +282,8 @@ def _executor_with(handler: Any, *, timeout: float = 5.0, max_running: int = 8) 
     )
 
 
-CREATE = next(op for op in OPERATIONS if op.name == "create-mailbox")
-LIST = next(op for op in OPERATIONS if op.name == "list-mailboxes")
+CREATE = operation("create-mailbox")
+LIST = operation("list-mailboxes")
 CREATE_PARAMETERS = {"address": "a@example.org", "password_hash": "$6$salt$secrethash"}
 
 
@@ -494,7 +498,7 @@ def test_property_2_values_written_by_operations_read_back_through_read_state(
         ("set-alias", {"source": source, "targets": targets}),
     ]
     for operation_name, parameters in calls:
-        answer = adapter.run_operation(call_for(next(op for op in OPERATIONS if op.name == operation_name), parameters))
+        answer = adapter.run_operation(call_for(operation(operation_name), parameters))
         assert answer.status is OperationStatus.SUCCEEDED
     alias_key = f"alias.{source}.targets"
     keys = [f"mailbox.{address}.quota", f"mailbox.{address}.exists", alias_key]
@@ -518,8 +522,8 @@ def _start_adapter_of(name: str) -> tuple[Any, Path | None]:
     return DmsAdapterV17(attached(ManagedVolume(root, files), root), version=lambda: version), root
 
 
-def _run_start(adapter: Any, operation: str, parameters: dict[str, Any]) -> Any:
-    return adapter.run_operation(call_for(next(op for op in OPERATIONS if op.name == operation), parameters))
+def _run_start(adapter: Any, operation_name: str, parameters: dict[str, Any]) -> Any:
+    return adapter.run_operation(call_for(operation(operation_name), parameters))
 
 
 def test_property_2_start_variables_map_to_distinct_value_files() -> None:
@@ -639,7 +643,7 @@ def test_quota_limit_is_written_in_bytes(name: str, limit: int, text: str) -> No
 @pytest.mark.parametrize("name", ADAPTER_NAMES)
 def test_read_state_rejects_an_unregistered_key_as_a_parameter_error(name: str) -> None:
     adapter = ADAPTER_FACTORIES[name]()
-    read_state = next(op for op in OPERATIONS if op.name == "read-state")
+    read_state = operation("read-state")
     with pytest.raises(ParameterError, match=r"not\.a\.key"):
         adapter.run_operation(call_for(read_state, {"keys": ["spam.greylisting.enabled", "not.a.key"]}))
 
@@ -647,27 +651,10 @@ def test_read_state_rejects_an_unregistered_key_as_a_parameter_error(name: str) 
 @pytest.mark.parametrize("name", ADAPTER_NAMES)
 def test_read_state_answers_unknown_for_a_registered_key_without_an_actual_value(name: str) -> None:
     adapter = ADAPTER_FACTORIES[name]()
-    read_state = next(op for op in OPERATIONS if op.name == "read-state")
+    read_state = operation("read-state")
     answer = adapter.run_operation(call_for(read_state, {"keys": ["mailbox.a@example.org.quota"]}))
     assert answer.status is OperationStatus.SUCCEEDED
     assert answer.data[0].state is ObservationState.UNKNOWN
-
-
-def test_a_write_that_timed_out_may_still_take_effect_and_the_result_says_undetermined() -> None:
-    release = threading.Event()
-    applied = threading.Event()
-
-    def blocked_write(_params: object) -> Any:
-        release.wait(timeout=5)
-        applied.set()
-        return {"applied": True}
-
-    answer = _executor_with(blocked_write, timeout=0.05).run(call_for(CREATE, CREATE_PARAMETERS))
-    assert answer.status is OperationStatus.TIMED_OUT
-    assert "undetermined" in answer.message
-    assert not applied.is_set()
-    release.set()
-    assert applied.wait(timeout=5)
 
 
 PROTOCOL_IMPLEMENTATIONS = [

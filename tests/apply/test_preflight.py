@@ -93,7 +93,7 @@ def test_property_4_a_start_setting_with_another_class_is_not_rejected_for_mixin
 ) -> None:
     result = run_preflight([*start, *runtime], context())
 
-    assert not {"mixed_apply_classes"} & result.codes()
+    assert "mixed_apply_classes" not in result.codes()
 
 
 def test_a_mixed_change_set_with_a_start_setting_is_planned_in_one_package() -> None:

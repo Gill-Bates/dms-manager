@@ -15,8 +15,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from types import ModuleType
@@ -67,9 +69,11 @@ class ExecutorWorld:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        # The socket sits in a short directory: a Unix socket path is limited to about 108 bytes.
+        self._socket_dir = Path(tempfile.mkdtemp(prefix="ex-", dir="/tmp"))
         self.supervisor = RecordingSupervisor()
         self.paths = executor_module.Paths(
-            run_dir=root / "run",
+            run_dir=self._socket_dir / "r",
             managed_dir=root / "managed",
             data_dir=root / "data",
             tls_dir=root / "tls",
@@ -126,6 +130,7 @@ class ExecutorWorld:
             server.close()
         if self.thread is not None:
             self.thread.join()
+        shutil.rmtree(self._socket_dir, ignore_errors=True)
 
     def write_failure_state(self, message: str = "Invalid value for LOGROTATE_INTERVAL!") -> None:
         state: dict[str, Any] = {

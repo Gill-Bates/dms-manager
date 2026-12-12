@@ -204,7 +204,7 @@ def staged_start_items(draw: st.DrawFn) -> list[Record]:
     return items
 
 
-# Property 7: Plan für Start_Settings
+# Property 7: the plan for start settings
 
 
 @EXAMPLES

@@ -51,7 +51,7 @@ def test_only_a_registered_and_reviewed_release_selects_an_adapter() -> None:
         assert real_adapter_spec(version) is None
 
 
-@pytest.mark.parametrize("version", [UNRELEASED, ""])
+@pytest.mark.parametrize("version", [UNRELEASED, "", "17.0.1", "16.0.0", "latest"])
 def test_no_start_set_exists_for_an_unreleased_or_missing_version(version: str) -> None:
     with pytest.raises(KeyError):
         start_settings_for(version)
@@ -164,9 +164,6 @@ def test_only_the_apply_engine_creates_the_grant_that_a_configuration_operation_
     assert creators == {"apply/engine.py"}
 
 
-def test_the_bootstrap_start_set_exists_only_for_a_released_and_reviewed_version() -> None:
-    released = next(iter(REAL_ADAPTERS))
-    assert callable(start_settings_for(released))
-    for other in ("", "17.0.1", "16.0.0", "latest"):
-        with pytest.raises(KeyError):
-            start_settings_for(other)
+def test_a_start_set_exists_for_every_registered_release() -> None:
+    for version in REAL_ADAPTERS:
+        assert callable(start_settings_for(version))

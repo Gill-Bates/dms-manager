@@ -196,7 +196,7 @@ def test_the_restore_needs_the_right_key_and_never_falls_back_to_plaintext(
 def test_without_a_key_there_is_no_backup(volume: ManagedVolume, backup_dir: Path) -> None:
     with pytest.raises(MissingKeyError):
         _service(volume, backup_dir, None).create()
-    assert not list(backup_dir.glob("*")) if backup_dir.exists() else True
+    assert not backup_dir.exists() or not any(backup_dir.iterdir())
 
 
 def test_only_a_plain_dms_backup_name_is_found(service: DmsBackupService) -> None:
