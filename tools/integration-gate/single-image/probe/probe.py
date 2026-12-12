@@ -401,11 +401,6 @@ def _command_send(arguments: argparse.Namespace) -> int:
     return 0 if identifiers else 1
 
 
-def _command_mask_secrets(arguments: argparse.Namespace) -> int:
-    sys.stdout.write(mask_controller_secrets(Path(arguments.file).read_text(encoding="utf-8")))
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -420,7 +415,6 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("kind", choices=["fingerprint", "baseline"])
     listing.set_defaults(handler=_command_commands)
     add("fingerprint", _command_fingerprint, "outputs")
-    add("mask-secrets", _command_mask_secrets, "file")
     add("diff", _command_diff, "reference", "image")
     add("baseline", _command_baseline, "outputs")
     add("baseline-compare", _command_baseline_compare, "before", "after")

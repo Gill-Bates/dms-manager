@@ -6,7 +6,7 @@ services:
     labels:
       org.dms-image.run: ${IMAGE_GATE_RUN_ID:-manual}
     stop_grace_period: 1m
-    # Fixed, so the reference container gets the same name in every run and its fingerprint stays cacheable.
+    # Fixed so the hostname is deterministic across runs.
     hostname: sis-gate
     environment:
       DMS_MANAGER_HOST: 0.0.0.0
