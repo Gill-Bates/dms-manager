@@ -155,9 +155,7 @@ def test_an_unreadable_running_state_leaves_an_applied_value_unknown_with_the_un
     assert "could not be read" in unreadable["note"]
 
 
-def test_a_verified_apply_runs_through_the_executor_and_is_effective_only_with_an_observation(
-    world: ApiWorld, admin: Api
-) -> None:
+def test_a_verified_apply_runs_through_the_executor_and_is_effective_only_with_an_observation(admin: Api) -> None:
     initialize(admin)
     change_set, _ = stage(admin, {"key": SIZE, "value": "52428800"})
     outcome = review_and_apply(admin, change_set)

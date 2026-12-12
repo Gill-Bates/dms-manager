@@ -382,7 +382,9 @@ def test_a_reset_is_offered_only_for_a_written_value_and_staged_as_its_own_kind(
     assert "Reset to the DMS default" in state(browser.get(PAGE).text, SIZE, "staged")
 
 
-def test_a_written_start_setting_asks_for_no_restart_or_recreate_and_is_effective_from_the_observation(world: ApiWorld) -> None:
+def test_a_written_start_setting_asks_for_no_restart_or_recreate_and_is_effective_from_the_observation(
+    world: ApiWorld,
+) -> None:
     apply_value(world, SIZE, "52428800")
     page = Browser(world).get(PAGE).text
     assert state(page, SIZE, "written") == "52428800"
