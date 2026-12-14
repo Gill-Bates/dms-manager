@@ -193,7 +193,7 @@ def test_a_take_over_replaces_the_session_of_the_other_administrator(world: ApiW
     assert "already in progress" in other.get(SETUP).text
     taken = other.post(f"{SETUP}/take-over")
     assert taken.status_code == HTTPStatus.OK
-    assert "Step 1 of 7" in taken.text
+    assert "Step 1 of 5" in taken.text
     assert "data-version-check" in taken.text
 
 

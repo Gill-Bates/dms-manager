@@ -131,7 +131,7 @@ def test_the_external_mode_is_recorded_without_material(rig: Rig) -> None:
 
 
 def test_the_self_signed_choice_writes_nothing_in_the_tls_step(rig: Rig) -> None:
-    to_profile(rig)
+    to_recovery(rig)
     assert not list(rig.tls.iterdir())
 
 
@@ -261,7 +261,7 @@ def test_a_baseline_value_the_matrix_proves_unsupported_refuses_the_confirmation
 
 
 def test_the_export_is_only_possible_in_the_recovery_step(rig: Rig) -> None:
-    to_profile(rig)
+    to_tls(rig)
     with pytest.raises(OnboardingError) as caught:
         rig.service.export_recovery(rig.admin)
     assert caught.value.code is OnboardingErrorCode.WRONG_STEP

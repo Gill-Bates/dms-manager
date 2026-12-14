@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test as base } from "../fixtures.mjs";
 import {
-	HEALTH_TIMEOUT_MS, ORIGIN, expectStep, fillIdentity, flow, passProfile, passRecovery, passVersion, reachSummary, signInAsNewAdministrator, startServer, stopServer, waitUntilServing, wizard,
+	HEALTH_TIMEOUT_MS, ORIGIN, expectStep, fillIdentity, flow, passRecovery, reachSummary, signInAsNewAdministrator, startServer, stopServer, waitUntilServing, wizard,
 } from "../onboarding-flow.mjs";
 import { visit } from "../support.mjs";
 import { scrollContentToEnd, settled } from "./capture-helpers.mjs";
@@ -64,16 +64,14 @@ for (const viewport of VIEWPORTS) {
 				const view = (step) => expectView(page, step, theme, viewport.width);
 				await signInAsNewAdministrator(page);
 				await visit(page, "/ui/setup");
-				await passVersion(page);
+				await expectStep(page, "identity");
 				await view("identity");
 				await fillIdentity(page);
 				await wizard(page).locator('form[aria-label="Mail server identity"] button[type="submit"]').click();
 				await expectStep(page, "tls");
 				await view("tls");
 				await wizard(page).locator('form[aria-label="TLS certificate"] button[type="submit"]').click();
-				await expectStep(page, "profile");
-				await view("profile");
-				await passProfile(page);
+				await expectStep(page, "recovery");
 				await view("recovery");
 				await passRecovery(page);
 				await view("summary");
@@ -82,7 +80,7 @@ for (const viewport of VIEWPORTS) {
 			test("identity step scrolled to the end", async ({ page }) => {
 				await signInAsNewAdministrator(page);
 				await visit(page, "/ui/setup");
-				await passVersion(page);
+				await expectStep(page, "identity");
 				await settled(page);
 				await scrollContentToEnd(page);
 				await expectView(page, "identity-end", theme, viewport.width);

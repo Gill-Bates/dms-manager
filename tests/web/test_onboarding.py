@@ -111,19 +111,6 @@ def test_the_first_step_is_the_identity_and_the_wizard_has_no_dms_version_or_bas
         assert Browser(world).post(f"{SETUP}/{step}").status_code == HTTPStatus.NOT_FOUND
 
 
-def test_the_setup_page_shows_no_mail_server_state_notice_while_the_controller_is_busy(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("app.web.views.onboarding.probe_failure", lambda: (False, None))
-    browser = Browser(world)
-    to_step(browser, "summary")
-    for page in (browser.get(SETUP).text, browser.get(f"{SETUP}/step").text):
-        assert "The mail server state is unknown" not in page
-        assert "did not answer in time" not in page
-    monkeypatch.setattr("app.web.views.onboarding.probe_failure", lambda: (True, "DMS stopped: config error"))
-    assert "DMS stopped: config error" in browser.get(SETUP).text
-
-
 def test_the_second_step_is_a_labelled_form_with_a_progress_list(world: ApiWorld) -> None:
     browser = Browser(world)
     to_step(browser, "identity")
@@ -406,10 +393,11 @@ def test_the_wizard_shows_no_failure_notice_without_an_abort(world: ApiWorld, mo
     assert "state is unknown" not in page
 
 
-def test_the_wizard_shows_an_unknown_state_when_the_executor_does_not_answer(
+def test_the_wizard_shows_no_state_notice_when_the_executor_does_not_answer(
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(onboarding_view, "probe_failure", lambda: (False, None))
     page = Browser(world).get(SETUP).text
-    assert "The mail server state is unknown." in page
+    assert "state is unknown" not in page
+    assert "did not answer in time" not in page
     assert "The mail server stopped." not in page

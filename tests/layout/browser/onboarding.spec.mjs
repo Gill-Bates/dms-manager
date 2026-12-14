@@ -11,7 +11,7 @@ import path from "node:path";
 import { expect, test as base } from "./fixtures.mjs";
 import { expectContrastTiers, setTheme } from "./support.mjs";
 import {
-	HEALTH_TIMEOUT_MS, IDENTITY, NEW_PASSWORD, ORIGIN, credential, expectStep, fillIdentity, flow, heading, login, passIdentityAndTls, passProfile, passVersion, reachSummary, signInAsNewAdministrator, startServer, stopServer, waitUntilServing, wizard,
+	HEALTH_TIMEOUT_MS, IDENTITY, NEW_PASSWORD, ORIGIN, credential, expectStep, fillIdentity, flow, heading, login, passIdentityAndTls, reachSummary, signInAsNewAdministrator, startServer, stopServer, waitUntilServing, wizard,
 } from "./onboarding-flow.mjs";
 
 // A refused postmaster login check answers 422 by design; the specs run that real flow.
@@ -232,11 +232,9 @@ test.describe("first start with an empty data directory", () => {
 		await login(page, initial.username, NEW_PASSWORD);
 		await page.waitForURL((url) => !url.pathname.endsWith("/login") && !url.pathname.endsWith("/change-password"));
 		await page.goto("/ui/setup");
-		await expectStep(page, "version");
-		await expect(wizard(page).locator("[data-version-check]")).toContainText("Declared, not measured");
-		await expect(wizard(page).getByRole("button", { name: "Continue" })).toBeEnabled();
-		await expect(page.locator(".wizard-status")).toHaveCount(0);
-		await passVersion(page);
+		await expectStep(page, "identity");
+		await expect(wizard(page)).not.toContainText("DMS version");
+		await expect(wizard(page)).not.toContainText("Mail server baseline");
 		await expect(page.locator(".wizard-status")).toHaveCount(0);
 	});
 });
@@ -257,7 +255,7 @@ test.describe("first-start dialog", () => {
 		}
 		await prompt(page).getByRole("link", { name: "Yes" }).click();
 		await expect(page).toHaveURL(/\/ui\/setup$/);
-		await passVersion(page);
+		await expectStep(page, "identity");
 		await expect(prompt(page)).toHaveCount(0);
 		await expect(setupEntry(page)).toHaveAttribute("aria-current", "page");
 	});
@@ -277,7 +275,7 @@ test.describe("first-start dialog", () => {
 		await expect(page.locator("#setup-prompt")).toBeHidden();
 		await setupEntry(page).click();
 		await expect(page).toHaveURL(/\/ui\/setup$/);
-		await passVersion(page);
+		await expectStep(page, "identity");
 	});
 	test("Don't ask me again survives a new browser session and never hides the setup", async ({ page }) => {
 		await signInAsNewAdministrator(page, { prompt: true });
@@ -289,7 +287,7 @@ test.describe("first-start dialog", () => {
 		await expect(page.locator("#setup-prompt")).toBeHidden();
 		await expect(setupEntry(page)).toBeVisible();
 		await page.goto("/ui/setup");
-		await passVersion(page);
+		await expectStep(page, "identity");
 	});
 });
 test.describe("guided setup page", () => {
@@ -549,7 +547,7 @@ test.describe("guided setup page", () => {
 		allow.status(422, `${ORIGIN}/ui/setup/tls`);
 		await signInAsNewAdministrator(page);
 		await page.goto("/ui/setup");
-		await passVersion(page);
+		await expectStep(page, "identity");
 		const identityForm = wizard(page).locator('form[aria-label="Mail server identity"]');
 		await submitForm(page, identityForm);
 		await expect(page.locator('[aria-invalid="true"]').first()).toBeFocused();
@@ -577,15 +575,12 @@ test.describe("guided setup page", () => {
 		await expectNotRendered(page, "not a key");
 		await page.locator("#tls-mode-self").check();
 		await tlsForm.locator('button[type="submit"]').click();
-		await expectStep(page, "profile");
-		await passProfile(page);
 		await expectStep(page, "recovery");
 		await expect(wizard(page).locator('form[aria-label="Confirm the recovery package"] button[type="submit"]')).toBeDisabled();
 	});
 	test("DMS-WIZ-002: every step marker is a glyph and every step names its state in words, so colour never carries it alone", async ({ page }) => {
 		await signInAsNewAdministrator(page);
 		await page.goto("/ui/setup");
-		await passVersion(page);
 		await expectStep(page, "identity");
 		const steps = await page.locator(".wizard-step").evaluateAll((nodes) => nodes.map((node) => ({
 			state: node.dataset.state,
@@ -604,7 +599,6 @@ test.describe("guided setup page", () => {
 	test("DMS-WIZ-004: the wizard controls take the shared focus outline", async ({ page }) => {
 		await signInAsNewAdministrator(page);
 		await page.goto("/ui/setup");
-		await passVersion(page);
 		await expectStep(page, "identity");
 		const outline = (element) => {
 			const style = getComputedStyle(element);
@@ -625,7 +619,7 @@ test.describe("guided setup page", () => {
 		allow.status(422, `${ORIGIN}/ui/setup/identity`);
 		await signInAsNewAdministrator(page);
 		await page.goto("/ui/setup");
-		await passVersion(page);
+		await expectStep(page, "identity");
 		const identityForm = wizard(page).locator('form[aria-label="Mail server identity"]');
 		const input = page.locator("#identity-postmaster_password");
 		const panel = identityForm.locator("[data-password-requirements]");
@@ -651,21 +645,21 @@ test.describe("cancel and resume", () => {
 		await passIdentityAndTls(page);
 		await page.goto("/ui/dashboard");
 		await page.goto("/ui/setup");
-		await expectStep(page, "profile");
+		await expectStep(page, "recovery");
 		await expect(wizard(page)).toContainText(IDENTITY.hostname);
 		page.once("dialog", (dialog) => dialog.dismiss());
 		await wizard(page).getByRole("button", { name: "Cancel setup" }).click();
-		await expectStep(page, "profile");
+		await expectStep(page, "recovery");
 		page.once("dialog", (dialog) => dialog.accept());
 		await wizard(page).getByRole("button", { name: "Cancel setup" }).click();
-		await passVersion(page);
+		await expectStep(page, "identity");
 		await expect(page.locator("#identity-hostname")).toHaveValue("");
 	});
 	test("resumes after the application restarted on the same data directory", async ({ page }) => {
 		await signInAsNewAdministrator(page);
 		await passIdentityAndTls(page);
 		await restartAndResumeSetup(page);
-		await expectStep(page, "profile");
+		await expectStep(page, "recovery");
 		await expect(wizard(page)).toContainText(IDENTITY.hostname);
 	});
 });
@@ -861,7 +855,7 @@ test.describe("parallel setup sessions", () => {
 	test("keeps one active session and hands over only after an explicit take-over", async ({ page, newContext }) => {
 		await signInAsNewAdministrator(page);
 		await page.goto("/ui/setup");
-		await passVersion(page);
+		await expectStep(page, "identity");
 		await page.goto("/ui/administration");
 		await page.locator("#admin-user-create-tab").click();
 		await page.locator("#user-name").fill("second");
@@ -879,7 +873,7 @@ test.describe("parallel setup sessions", () => {
 			await expect(second.getByRole("heading", { name: "Setup is not available" })).toBeVisible();
 			await expect(second.locator("#wizard-step")).toContainText("already in progress");
 			await submitForm(second, second.locator("#wizard-takeover"));
-			await expectStep(second, "version");
+			await expectStep(second, "identity");
 			await page.goto("/ui/setup");
 			await expect(page.getByRole("heading", { name: "Setup is not available" })).toBeVisible();
 		} finally {

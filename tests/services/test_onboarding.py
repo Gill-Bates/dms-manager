@@ -22,7 +22,6 @@ from app.services.onboarding import (
     OfferReason,
     OnboardingError,
     OnboardingErrorCode,
-    OnboardingOptions,
     OnboardingService,
     OnboardingStep,
     suggest_identity,
@@ -186,7 +185,6 @@ def test_the_flow_starts_at_the_identity_step_and_moves_only_forward(rig: Rig) -
     admin = rig.world.admin
     assert tuple(OnboardingStep)[:3] == (OnboardingStep.IDENTITY, OnboardingStep.TLS, OnboardingStep.RECOVERY)
     assert rig.service.start(admin).step is OnboardingStep.IDENTITY
-    assert rig.service.submit_version(admin).step is OnboardingStep.IDENTITY
     progress = rig.service.submit_identity(admin, identity())
     assert progress.step is OnboardingStep.TLS
     assert progress.identity is not None
@@ -200,9 +198,7 @@ def test_nothing_works_before_the_session_was_started(rig: Rig) -> None:
     assert caught.value.code is OnboardingErrorCode.NOT_STARTED
 
 
-@pytest.mark.parametrize(
-    "step", [OnboardingStep.IDENTITY, OnboardingStep.TLS, OnboardingStep.RECOVERY]
-)
+@pytest.mark.parametrize("step", [OnboardingStep.IDENTITY, OnboardingStep.TLS, OnboardingStep.RECOVERY])
 def test_confirmation_needs_the_summary_step(rig: Rig, step: OnboardingStep) -> None:
     admin = rig.world.admin
     rig.service.start(admin)
@@ -260,7 +256,7 @@ def test_every_state_change_is_audited_without_secrets(rig: Rig) -> None:
     admin = to_summary(rig)
     rig.service.confirm(admin)
     actions = [row["action"] for row in rig.world.audit_rows() if row["action"].startswith("onboarding.")]
-    assert actions == ["onboarding.start", "onboarding.version", "onboarding.identity", "onboarding.confirm"]
+    assert actions == ["onboarding.start", "onboarding.identity", "onboarding.confirm"]
     assert all(POSTMASTER_CREDENTIAL not in str(row) for row in rig.world.audit_rows())
 
 
