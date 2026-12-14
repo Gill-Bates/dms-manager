@@ -240,15 +240,38 @@
   --select-chevron-size: 1rem;
 }
 
-.ui-input[type="file"] {
-  padding-inline: var(--space-1);
-  font-size: var(--font-size-label);
+.file-picker {
+  position: relative;
 }
 
-.ui-input[type="file"]::file-selector-button {
-  margin-inline-end: var(--space-1);
-  padding-inline: var(--space-2);
-  font: inherit;
+.file-picker-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.ui-field .file-picker-button {
+  font-weight: var(--font-weight-medium);
+}
+
+.file-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.file-picker-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.file-picker-input:focus-visible + .file-picker-row .file-picker-button {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
 }
 
 .ui-input-compact {
@@ -894,6 +917,73 @@
 
 .ui-table-compact .ui-disclosure ul {
   white-space: normal;
+}
+
+/* The fill column of a compact table clips its text to one line, so the table never outgrows its box. */
+.ui-table.ui-table-compact td.ui-cell-fill {
+  max-width: 0;
+  overflow: hidden;
+}
+
+.ui-cell-clip-row {
+  display: flex;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.ui-cell-clip {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ui-cell-more {
+  flex: none;
+}
+
+/* A detail row spans the table, wraps normally and never widens it. */
+.ui-table.ui-table-compact .ui-row-detail > td {
+  width: auto;
+  background: var(--color-surface-muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+.ui-button[data-row-toggle][aria-expanded="true"] .material-icons {
+  transform: rotate(180deg);
+}
+
+/* The execution plan: a step list that wraps, with the raw operation data behind a disclosure. */
+.plan-heading {
+  margin-block: var(--space-3) var(--space-2);
+  font-size: var(--font-size-body);
+}
+
+.plan-steps {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-step {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plan-step p {
+  margin: 0;
+}
+
+.plan-raw {
+  margin-block-start: var(--space-3);
+}
+
+.plan-raw-step {
+  padding-block: var(--space-2);
+  border-block-end: 1px solid var(--color-divider);
 }
 
 .ui-table tr:last-child td,

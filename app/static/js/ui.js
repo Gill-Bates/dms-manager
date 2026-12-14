@@ -233,6 +233,32 @@
 	doc.body.addEventListener("htmx:afterSettle", openPending);
 	openPending();
 
+	// Row details: one delegated toggle, so rows swapped in by htmx work; rows open before a swap are reopened after it.
+	const setRowOpen = (toggle, open) => {
+		const detail = doc.getElementById(toggle.getAttribute("aria-controls"));
+		if (detail) {
+			toggle.setAttribute("aria-expanded", String(open));
+			detail.hidden = !open;
+		}
+	};
+	doc.addEventListener("click", (event) => {
+		const toggle = event.target.closest?.("[data-row-toggle]");
+		if (toggle) {
+			setRowOpen(toggle, toggle.getAttribute("aria-expanded") !== "true");
+		}
+	});
+	let openRows = [];
+	doc.body.addEventListener("htmx:beforeSwap", (event) => {
+		openRows = [...(event.detail.target?.querySelectorAll?.('[data-row-toggle][aria-expanded="true"]') ?? [])].map((toggle) => toggle.getAttribute("aria-controls"));
+	});
+	doc.body.addEventListener("htmx:afterSettle", () => {
+		for (const id of openRows.splice(0)) {
+			const toggle = [...doc.querySelectorAll("[data-row-toggle]")].find((candidate) => candidate.getAttribute("aria-controls") === id);
+			if (toggle) {
+				setRowOpen(toggle, true);
+			}
+		}
+	});
 	// Disclosure for the navigation: collapsed on narrow screens, always open otherwise, open without script.
 	const toggle = doc.querySelector("[data-nav-toggle]");
 	const nav = doc.getElementById("main-nav");

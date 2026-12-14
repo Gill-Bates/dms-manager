@@ -5,7 +5,15 @@
       <div class="ui-modal-body">
         <p id="{{ id }}-consequence">{% if upload %}The uploaded file{% else %}<strong class="u-mono u-keep-words" data-fill-text="file"></strong>{% endif %} replaces the users, settings, change sets, audit history and stored metrics of this application. A safety backup of the current data is taken first and named in the result. All sessions end and everyone signs in again. The mail server data is not touched.</p>
         {% if upload %}
-        {{ ui.field("Backup file", "file", input_type="file", required=True, id_prefix=id, accept=".dmsbak", data_max_bytes=max_upload_bytes, hint="Only a .dmsbak file of this application, at most " ~ max_upload_mib ~ " MiB. The metrics file is not part of an upload, so the metrics data is not restored.") }}
+        <div class="ui-field file-picker" data-file-picker>
+          <label for="{{ id }}-file">Backup file <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span></label>
+          <input class="file-picker-input" id="{{ id }}-file" name="file" type="file" required accept=".dmsbak" data-max-bytes="{{ max_upload_bytes }}" aria-describedby="{{ id }}-file-name {{ id }}-file-hint">
+          <div class="file-picker-row">
+            <label class="ui-button ui-button-secondary file-picker-button" for="{{ id }}-file"><span class="material-icons" aria-hidden="true">upload_file</span>Choose file</label>
+            <span class="file-picker-name text-muted" id="{{ id }}-file-name" data-file-name>No file chosen</span>
+          </div>
+          <small id="{{ id }}-file-hint" class="text-muted">Only a .dmsbak file of this application, at most {{ max_upload_mib }} MiB. The metrics file is not part of an upload, so the metrics data is not restored.</small>
+        </div>
         {% else %}
         <input type="hidden" name="file" value="">
         {% endif %}

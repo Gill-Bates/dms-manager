@@ -8,8 +8,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from app.apply.model import (
     STEP_DONE,
@@ -18,7 +19,10 @@ from app.apply.model import (
     STEP_UNCONFIRMED,
     STEP_VERIFIED,
     ApplyHistory,
+    ExecutionPlan,
+    PlanStep,
     StepOutcome,
+    Verification,
 )
 from app.services.staging import (
     STATUS_APPLYING,
@@ -29,7 +33,7 @@ from app.services.staging import (
     STATUS_SUCCEEDED,
     ChangeSetView,
 )
-from app.web.change_text import group_changes
+from app.web.change_text import format_value, group_changes, subject_title
 
 FINISHED_STATUSES = (STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED, STATUS_DISCARDED)
 ATTENTION_STATUSES = frozenset({STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED})
@@ -73,6 +77,50 @@ class HistoryRow:
     change_set: ChangeSetView
     titles: tuple[str, ...]
     history: ApplyHistory | None = None
+
+    @property
+    def summary(self) -> str:
+        """The first change; the full list is in the row details."""
+        return self.titles[0] if self.titles else "No changes"
+
+    @property
+    def more(self) -> int:
+        return max(len(self.titles) - 1, 0)
+
+
+@dataclass(frozen=True)
+class PlanChange:
+    """One setting a plan step changes, as `before` and `after` text."""
+
+    subject: str
+    before: str
+    after: str
+
+
+@dataclass(frozen=True)
+class PlanRow:
+    """One plan step in plain words; `check` is a status badge key, or None while no run reported."""
+
+    number: int
+    title: str
+    changes: tuple[PlanChange, ...]
+    effect: str
+    components: tuple[str, ...]
+    check: str | None
+    operation: str
+    keys: tuple[str, ...]
+    parameters: tuple[tuple[str, Any], ...]
+    expected: tuple[tuple[str, Any], ...]
+
+
+EFFECT_TEXT = {
+    "runtime_change": "Takes effect immediately",
+    "service_reload": "Reloads the affected service",
+    "mail_server_restart": "Restarts the affected mail server parts",
+    "operational_action": "Runs an operation on the mail server",
+    "unsupported": "Not supported",
+}
+MASKED_VALUE = "(secret)"
 
 
 def _settled_state(statuses: set[str]) -> str:
@@ -149,3 +197,57 @@ def compact_history(finished: Sequence[ChangeSetView], shown: Sequence[ChangeSet
         if item.id not in skip and (item.status != STATUS_DISCARDED or item.journal_id)
     ]
     return rows[:HISTORY_LIMIT]
+
+
+def _plain(key: str, value: Any) -> str:
+    """A plan value as text: the stored-file wrapper is unwrapped and a mapping prints as `name: value` pairs."""
+    if isinstance(value, Mapping) and "present" in value:
+        return _plain(key, value.get("value")) if value["present"] else "Not set"
+    if isinstance(value, Mapping):
+        return ", ".join(f"{name}: {_plain(name, item)}" for name, item in value.items()) or "None"
+    return format_value(key, value)
+
+
+def _check_status(outcome: StepOutcome | None) -> str:
+    """The badge key for a step's check result; a step the run never reported on is Unknown, never invented."""
+    if outcome is None or outcome.status == STEP_UNCONFIRMED:
+        return "unknown"
+    if outcome.status == STEP_FAILED:
+        return "failed"
+    if outcome.status == STEP_NOT_RUN:
+        return "not_run"
+    return {
+        Verification.VERIFIED: "verified",
+        Verification.MISMATCH: "mismatch",
+        Verification.NOT_OBSERVABLE: "not_observable",
+    }.get(outcome.verification, "applied")
+
+
+def _plan_row(step: PlanStep, outcomes: Mapping[int, StepOutcome] | None) -> PlanRow:
+    secret = set(step.secret_parameters)
+    # A key without an expected value (a password) has no old and new value to show.
+    changes = tuple(
+        PlanChange(subject_title(key), _plain(key, step.before.get(key)), _plain(key, step.expected[key]))
+        for key in step.logical_keys
+        if key in step.expected
+    )
+    return PlanRow(
+        number=step.index + 1,
+        title="; ".join(dict.fromkeys(subject_title(key) for key in step.logical_keys)) or step.operation,
+        changes=changes,
+        effect=EFFECT_TEXT.get(step.apply_class, step.apply_class.replace("_", " ").capitalize()),
+        components=tuple(step.components),
+        check=None if outcomes is None else _check_status(outcomes.get(step.index)),
+        operation=step.operation,
+        keys=tuple(step.logical_keys),
+        parameters=tuple(
+            (name, MASKED_VALUE if name in secret else value) for name, value in sorted(step.parameters.items())
+        ),
+        expected=tuple(sorted(step.expected.items())),
+    )
+
+
+def plan_rows(plan: ExecutionPlan, steps: Sequence[StepOutcome] | None = None) -> list[PlanRow]:
+    """The plan steps in plain words; `steps` are the journaled outcomes, None while the plan is only under review."""
+    outcomes = None if steps is None else {step.index: step for step in steps}
+    return [_plan_row(step, outcomes) for step in plan.steps]

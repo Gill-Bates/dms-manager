@@ -14,7 +14,7 @@
         <dt>Run</dt><dd>{{ history.run_state or "No run" }}{% if history.started_at %}, started {{ history.started_at|local_time }}{% endif %}{% if history.finished_at %}, finished {{ history.finished_at|local_time }}{% endif %}</dd>
         {% if result %}<dt>Result</dt><dd>{{ result|ui_text }}</dd>{% endif %}
       </dl>
-      {% if history.plan %}{{ cart.plan_table(history.plan) }}{% endif %}
+      {% if history.plan %}{{ cart.plan_table(history.plan, history.steps) }}{% endif %}
 {% endmacro %}
 {% set blocked = not connection.connected %}
 <div id="changes-results" class="view-body" hx-get="/ui/changes/results" hx-trigger="dms-apply-progress from:body, dms-changes-pending from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
@@ -75,14 +75,23 @@
   {% if results.history %}
   <section class="panel" aria-labelledby="changes-history-title" id="changes-history">
     <h2 id="changes-history-title">Recent changes</h2>
-    {% call ui.grid(["Finished", "Staged by", "Changes", "Result"], "Finished changes, newest first", compact=True, fill="Changes") %}
+    {% set history_headers = ["Finished", "Staged by", "Changes", "Result", "Details"] %}
+    {% call ui.grid(history_headers, "Finished changes, newest first", compact=True, fill="Changes", hidden_headers=["Details"]) %}
       {% for row in results.history %}
+      {% set detail_id = "changes-history-detail-" ~ row.change_set.id %}
       <tr>
         <td>{{ row.change_set.updated_at|local_time }}</td>
         <td>{{ row.change_set.creator }}</td>
-        <td class="ui-cell-fill"><details class="ui-disclosure"><summary>{{ row.titles|length }} change{{ "" if row.titles|length == 1 else "s" }}</summary><ul class="list-unstyled">{% for title in row.titles %}<li>{{ title }}</li>{% endfor %}</ul>
-          {% if row.history %}{{ technical_details(row.history, row.change_set.result) }}{% endif %}</details></td>
+        <td class="ui-cell-fill"><div class="ui-cell-clip-row"><span class="ui-cell-clip">{{ row.summary }}</span>{% if row.more %}<span class="ui-cell-more text-muted">+{{ row.more }} more</span>{% endif %}</div></td>
         <td>{{ ui.status_badge(row.change_set.status) }}</td>
+        <td>{{ ui.button("Details", size="compact", icon="expand_more", aria_label="Details for change set #" ~ row.change_set.id, aria_expanded="false", aria_controls=detail_id, data_row_toggle=true) }}</td>
+      </tr>
+      <tr class="ui-row-detail" id="{{ detail_id }}" hidden>
+        <td colspan="{{ history_headers|length }}">
+          <p class="text-muted">Staged by {{ row.change_set.creator }}.</p>
+          <ul class="list-unstyled">{% for title in row.titles %}<li>{{ title }}</li>{% endfor %}</ul>
+          {% if row.history %}{{ technical_details(row.history, row.change_set.result) }}{% endif %}
+        </td>
       </tr>
       {% endfor %}
     {% endcall %}

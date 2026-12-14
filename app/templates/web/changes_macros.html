@@ -1,17 +1,37 @@
 {% import "components/ui.html" as ui %}
-{#- The execution plan as a table; it is technical detail and sits behind a disclosure. -#}
-{% macro plan_table(plan) %}
-  {% call ui.grid(["#", "Operation", "Key", "Apply class", "DMS components", "Parameter", "Expected"], "Execution plan", empty=not plan.steps) %}
-    {% for step in plan.steps %}
-    <tr>
-      <th scope="row" class="u-nowrap">{{ step.index + 1 }}</th><td class="u-mono">{{ step.operation }}</td>
-      <td class="u-mono">{{ step.logical_keys|join(", ") }}</td><td>{{ step.apply_class }}</td>
-      <td>{{ step.components|join(", ") or "none" }}</td>
-      <td class="u-mono">{% for name, value in step.parameters|dictsort %}{% if name in step.secret_parameters %}{{ name }}=(secret) {% else %}{{ name }}={{ value|show }} {% endif %}{% endfor %}</td>
-      <td class="u-mono">{% for name, value in step.expected|dictsort %}{{ name }}={{ value|show }} {% endfor %}</td>
-    </tr>
-    {% endfor %}
-  {% endcall %}
+{#- The execution plan as a readable step list; `steps` are the journaled outcomes, absent while the plan is only under review. -#}
+{% macro plan_table(plan, steps=none) %}
+  {% set rows = plan|plan_rows(steps) %}
+  <div class="plan">
+    <h3 class="plan-heading">Execution plan</h3>
+    {% if not rows %}
+    <p class="text-muted">This plan has no steps.</p>
+    {% else %}
+    <ol class="plan-steps">
+      {% for row in rows %}
+      <li class="plan-step">
+        <div class="plan-step-head"><strong>{{ row.number }}. {{ row.title }}</strong>{% if row.check %} {{ ui.status_badge(row.check) }}{% endif %}</div>
+        {% for change in row.changes %}
+        <p class="plan-change">{% if row.changes|length > 1 %}<span class="text-muted">{{ change.subject }}:</span> {% endif %}{{ change.before }} <span aria-hidden="true">&rarr;</span><span class="u-visually-hidden">changes to</span> {{ change.after }}</p>
+        {% endfor %}
+        <p class="plan-effect text-muted">{{ row.effect }}{% if row.components %}. Affects {{ row.components|join(", ") }}{% endif %}</p>
+      </li>
+      {% endfor %}
+    </ol>
+    <details class="ui-disclosure plan-raw">
+      <summary>Raw plan</summary>
+      {% for row in rows %}
+      <dl class="key-value plan-raw-step">
+        <dt>Step</dt><dd>{{ row.number }}</dd>
+        <dt>Operation</dt><dd class="u-mono">{{ row.operation }}</dd>
+        <dt>Keys</dt><dd class="u-mono">{{ row.keys|join(", ") or "none" }}</dd>
+        <dt>Parameters</dt><dd class="u-mono">{% for name, value in row.parameters %}{{ name }}: {{ value|show }}{% if not loop.last %}<br>{% endif %}{% else %}none{% endfor %}</dd>
+        <dt>Expected</dt><dd class="u-mono">{% for name, value in row.expected %}{{ name }}: {{ value|show }}{% if not loop.last %}<br>{% endif %}{% else %}none{% endfor %}</dd>
+      </dl>
+      {% endfor %}
+    </details>
+    {% endif %}
+  </div>
 {% endmacro %}
 {#- The button that checks one change set. A plain plan is applied by the same request; any other plan and its single confirmation arrive in #changes-review. No client timeout: it would cut off a running apply. -#}
 {% macro review_button(change_set_id, label, kind, trigger=False, blocked=False) %}

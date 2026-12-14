@@ -23,7 +23,12 @@
 	function formOf(event) {
 		return event.target.closest?.("[data-restore-form]") ?? null;
 	}
+	function showName(input) {
+		const label = input.closest("[data-file-picker]")?.querySelector("[data-file-name]");
+		if (label) label.textContent = input.files?.[0]?.name ?? "No file chosen";
+	}
 	function refresh(event) {
+		if (event.target.matches?.('input[type="file"]')) showName(event.target);
 		const form = formOf(event);
 		if (form) update(form);
 	}
@@ -32,7 +37,11 @@
 	// A reset or a reopened dialog clears the fields without an input event.
 	document.addEventListener("reset", (event) => {
 		const form = formOf(event);
-		if (form) window.setTimeout(() => update(form), 0);
+		if (!form) return;
+		window.setTimeout(() => {
+			form.querySelectorAll('input[type="file"]').forEach(showName);
+			update(form);
+		}, 0);
 	}, true);
 	document.addEventListener("close", (event) => {
 		const form = event.target.querySelector?.("[data-restore-form]");

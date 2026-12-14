@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from http import HTTPStatus
@@ -47,6 +47,7 @@ from app.web.change_results import (
     compact_history,
     describe_run,
     is_verified_success,
+    plan_rows,
     shown_results,
 )
 from app.web.change_text import Operation, edit_url, format_value, group_changes, subject_title
@@ -89,6 +90,8 @@ def _show(value: Any) -> str:
         return "Yes" if value else "No"
     if isinstance(value, (list, tuple)):
         return ", ".join(_show(item) for item in value) or "(empty)"
+    if isinstance(value, Mapping):
+        return ", ".join(f"{name}: {_show(item)}" for name, item in value.items()) or "(empty)"
     return str(display_text(value))
 
 
@@ -97,6 +100,7 @@ def _finding_text(finding: Finding) -> str:
 
 
 TEMPLATES.env.filters["show"] = _show
+TEMPLATES.env.filters["plan_rows"] = plan_rows
 TEMPLATES.env.filters["subject_title"] = subject_title
 TEMPLATES.env.filters["finding_text"] = _finding_text
 
