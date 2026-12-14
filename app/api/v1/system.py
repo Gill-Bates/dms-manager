@@ -8,15 +8,20 @@
 
 from __future__ import annotations
 
+import io
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from app.adapters.capability_detector import VERSION_UNKNOWN_TEXT, DetectionResult
 from app.api.v1.deps import ActorDep, PrincipalDep, ServicesDep, SimulatedDep, mark_simulated
 from app.api.v1.models import (
+    BackupItem,
+    BackupListResponse,
     BackupResponse,
     DnsCheckBody,
     RestoreBackupBody,
@@ -26,6 +31,7 @@ from app.api.v1.models import (
 )
 from app.container import APP_VERSION, Services
 from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, rate_limit
+from app.services.backup import MAX_UPLOAD_BYTES, RestoreProtocol
 from app.services.compatibility import CompatibilityReport, DiagnosticEntry
 from app.services.diagnostics import DnsExpectations, DnsReport, TlsEndpoint, TlsReport
 from app.services.dms_backup import coverage as backup_coverage
@@ -39,6 +45,7 @@ from app.services.ports import Actor
 from app.services.staging import PERMISSION_VIEW
 
 router = APIRouter()
+RESTORE_UPLOAD_PATH = "/api/v1/backups/restore-upload"
 _SIMULATED = [Depends(mark_simulated)]
 _NO_RESOURCE_CHANNEL = "Resource usage: no integration path verified"
 
@@ -227,6 +234,58 @@ def create_backup(services: ServicesDep, actor: ActorDep) -> BackupResponse:
     )
 
 
+@router.get("/backups", tags=["backup"], summary="List the Management_Backups of the backup directory")
+def list_backups(services: ServicesDep, actor: ActorDep) -> BackupListResponse:
+    """Name, creation time and size of each backup, newest first; the upload ceiling is part of the answer."""
+    entries = services.backup.list_backups(actor)
+    return BackupListResponse(
+        items=[BackupItem(file=item.name, created_at=item.created_at, size=item.size) for item in entries],
+        max_upload_bytes=MAX_UPLOAD_BYTES,
+    )
+
+
+@router.get(
+    "/backups/{file}/download",
+    tags=["backup"],
+    dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))],
+    summary="Download a Management_Backup",
+    response_class=FileResponse,
+)
+def download_backup(file: str, services: ServicesDep, actor: ActorDep) -> FileResponse:
+    """The encrypted backup file as it is stored; the download is audited with the file name only."""
+    download = services.backup.download(actor, file)
+    return FileResponse(download.path, media_type="application/octet-stream", filename=download.name)
+
+
+@router.post(
+    "/backups/restore-upload",
+    tags=["backup"],
+    dependencies=[Depends(rate_limit(RATE_LIMIT_CRITICAL))],
+    summary="Restore an uploaded Management_Backup",
+)
+async def restore_uploaded_backup(
+    request: Request,
+    services: ServicesDep,
+    principal: PrincipalDep,
+    confirmed: Annotated[bool, Header(alias="X-Restore-Confirmed")] = False,
+    reauth_password: Annotated[str | None, Header(alias="X-Reauth-Password", max_length=256)] = None,
+) -> RestoreBackupResponse:
+    """The body is the backup file (`application/octet-stream`), at most the ceiling of `GET /backups`.
+
+    It takes the confirmation and the re-authentication like the restore of a listed backup, and the
+    same integrity, foreign-key and schema checks and safety backup; the upload itself is not kept.
+    """
+    declared = request.headers.get("content-length")
+    size = int(declared) if declared is not None and declared.isdecimal() else None
+    body = io.BytesIO(await request.body())
+    protocol = await run_in_threadpool(
+        lambda: services.backup.restore_upload(
+            principal, body, declared_size=size, confirmed=confirmed, reauth_password=reauth_password
+        )
+    )
+    return _restore_response(protocol)
+
+
 @router.post(
     "/backups/restore",
     tags=["backup"],
@@ -238,6 +297,10 @@ def restore_backup(body: RestoreBackupBody, services: ServicesDep, principal: Pr
     protocol = services.backup.restore(
         principal, body.file, confirmed=body.confirmed, reauth_password=body.reauth_password
     )
+    return _restore_response(protocol)
+
+
+def _restore_response(protocol: RestoreProtocol) -> RestoreBackupResponse:
     return RestoreBackupResponse(
         result=protocol.result,
         backup=protocol.backup,

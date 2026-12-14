@@ -111,6 +111,8 @@ RULES: dict[str, tuple[str, str]] = {
     "TOAST-001": ("B", "toast timing and regions: T-JS toast; mobile stacking and reachability: PW responsive"),
     "SEG-001": ("B", "segmented control"),
     "TAB-001": ("A", "pages must not style tab classes"),
+    "TAB-002": ("M", "URL-addressed tab strip: review until the markup, key and browser checks exist"),
+    "BACKUP-001": ("M", "backup tab of System: review until the web test and browser spec exist"),
     "MODAL-001": ("B", "dialog structure"),
     "MODAL-002": ("M", "dialog intent and size"),
     "MODAL-003": ("B", "dialog behaviour"),

@@ -117,6 +117,8 @@ class ApiError(Exception):
 
 
 def status_for_code(code: str, default: HTTPStatus) -> HTTPStatus:
+    if code == "upload_too_large":
+        return HTTPStatus.CONTENT_TOO_LARGE
     if code in _CONFLICT_CODES:
         return HTTPStatus.CONFLICT
     if code in _NOT_FOUND_CODES:

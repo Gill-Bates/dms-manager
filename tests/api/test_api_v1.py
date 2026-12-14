@@ -1158,3 +1158,84 @@ def test_a_read_only_user_cannot_discard_a_waiting_set(
     viewer = world.signed_in("viewer")
     assert_unified(viewer.delete(f"/change-sets/{change_set}"), HTTPStatus.FORBIDDEN, "forbidden")
     assert admin.get(f"/change-sets/{change_set}").json()["status"] == "staged"
+
+
+def test_the_backup_list_names_each_backup_and_states_the_upload_ceiling(tmp_path: Path) -> None:
+    api = _keyed_world(tmp_path).signed_in()
+    assert api.get("/backups").json()["items"] == []
+    name = api.post("/backups").json()["file"]
+    body = api.get("/backups").json()
+    assert [item["file"] for item in body["items"]] == [name]
+    assert body["items"][0]["size"] == (tmp_path / "backups" / name).stat().st_size
+    assert body["max_upload_bytes"] > 0
+
+
+def test_a_backup_is_downloaded_as_stored_and_the_attempts_are_audited(tmp_path: Path) -> None:
+    world = _keyed_world(tmp_path)
+    api = world.signed_in()
+    name = api.post("/backups").json()["file"]
+    answer = api.get(f"/backups/{name}/download")
+    missing = api.get("/backups/missing.dmsbak/download")
+    assert answer.status_code == HTTPStatus.OK
+    assert answer.content == (tmp_path / "backups" / name).read_bytes()
+    assert_unified(missing, HTTPStatus.NOT_FOUND, "backup_not_found")
+    audited = [(row["target"], row["result"]) for row in world.rows(AUDIT_SQL) if row["action"] == "backup.download"]
+    assert audited == [(name, "success"), ("missing.dmsbak", "failed")]
+
+
+def _upload(api: Api, content: bytes, *, confirmed: bool = True, proof: str | None = LOGIN) -> Any:
+    headers = {"content-type": "application/octet-stream", "X-Restore-Confirmed": str(confirmed).lower()}
+    if proof is not None:
+        headers["X-Reauth-Password"] = proof
+    return api.post("/backups/restore-upload", content=content, headers=headers)
+
+
+def test_a_downloaded_backup_is_restored_by_upload_with_the_same_checks_and_is_not_kept(tmp_path: Path) -> None:
+    world = _keyed_world(tmp_path)
+    api = world.signed_in()
+    name = api.post("/backups").json()["file"]
+    content = api.get(f"/backups/{name}/download").content
+    answer = _upload(api, content)
+    assert answer.status_code == HTTPStatus.OK, answer.text
+    body = answer.json()
+    assert body["result"] == "restored"
+    assert body["backup"].startswith("uploaded-backup-")
+    assert {check["name"] for check in body["checks"]} >= {"checksum", "compatibility", "key", "integrity"}
+    assert (tmp_path / "backups" / body["safety_backup"]).is_file()
+    assert not [path for path in (tmp_path / "backups").iterdir() if path.name.startswith(("uploaded", ".upload"))]
+    audited = [(row["target"], row["result"]) for row in world.rows(AUDIT_SQL) if row["action"] == "backup.restore"]
+    assert audited == [(body["backup"], "started"), (body["backup"], "success")]
+
+
+def test_an_upload_restore_needs_the_confirmation_and_a_fresh_re_authentication(tmp_path: Path) -> None:
+    api = _keyed_world(tmp_path).signed_in()
+    name = api.post("/backups").json()["file"]
+    content = api.get(f"/backups/{name}/download").content
+    assert_unified(_upload(api, content, confirmed=False), HTTPStatus.UNPROCESSABLE_CONTENT, "confirmation_required")
+    assert_unified(_upload(api, content, proof=None), HTTPStatus.FORBIDDEN, "reauth_required")
+    assert_unified(_upload(api, content, proof="wrong password!"), HTTPStatus.FORBIDDEN, "reauth_failed")
+    assert not list((tmp_path / "backups").glob("*pre-restore*"))
+
+
+def test_a_damaged_or_foreign_upload_is_refused_before_the_live_database_is_touched(tmp_path: Path) -> None:
+    api = _keyed_world(tmp_path).signed_in()
+    name = api.post("/backups").json()["file"]
+    content = bytearray(api.get(f"/backups/{name}/download").content)
+    content[-3] ^= 0xFF
+    damaged = _upload(api, bytes(content))
+    foreign = _upload(api, b"not a backup at all")
+    assert_unified(damaged, HTTPStatus.UNPROCESSABLE_CONTENT, "authentication_failed")
+    assert_unified(foreign, HTTPStatus.UNPROCESSABLE_CONTENT, "format_invalid")
+    assert not list((tmp_path / "backups").glob("*pre-restore*"))
+
+
+def test_an_upload_above_the_ceiling_answers_413_and_stores_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.services.backup_actions.MAX_UPLOAD_BYTES", 64)
+    world = _keyed_world(tmp_path)
+    api = world.signed_in()
+    answer = _upload(api, b"DMSMBAK2" + b"x" * 100)
+    assert_unified(answer, HTTPStatus.CONTENT_TOO_LARGE, "upload_too_large")
+    assert [row["result"] for row in world.rows(AUDIT_SQL) if row["action"] == "backup.upload"] == ["failed"]
+    assert not list((tmp_path / "backups").glob("*"))

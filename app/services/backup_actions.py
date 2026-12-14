@@ -13,12 +13,22 @@ answers "not configured" while no backup key exists; there is no plaintext fallb
 from __future__ import annotations
 
 import threading
-from typing import TYPE_CHECKING, Protocol
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, BinaryIO, Protocol
 
 from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import AuditEvent
 from app.security.crypto import CryptoError
-from app.services.backup import BackupError, BackupResult, BackupService, RestoreProtocol
+from app.services.backup import (
+    MAX_UPLOAD_BYTES,
+    BackupEntry,
+    BackupError,
+    BackupResult,
+    BackupService,
+    RestoreProtocol,
+)
 from app.services.ports import Actor, AuditSink, PermissionChecker
 
 if TYPE_CHECKING:
@@ -26,12 +36,25 @@ if TYPE_CHECKING:
 
 ACTION_CREATE = "backup.create"
 ACTION_RESTORE = "backup.restore"
+ACTION_DOWNLOAD = "backup.download"
+ACTION_UPLOAD = "backup.upload"
 RESULT_SUCCESS = "success"
 RESULT_FAILED = "failed"
 RESULT_PARTIAL = "partial"
 CODE_UNAVAILABLE = "backup_unavailable"
 CODE_MAINTENANCE = "restore_in_progress"
+CODE_TOO_LARGE = "upload_too_large"
 RESULT_STARTED = "started"
+_READ_CHUNK = 1 << 20
+
+
+@dataclass(frozen=True)
+class BackupDownload:
+    """A listed backup to hand to the caller; the file itself is the stream source."""
+
+    path: Path
+    name: str
+    size: int
 
 
 class RestoreGuard(PermissionChecker, Protocol):
@@ -79,6 +102,31 @@ class BackupActions:
             self._maintenance.release()
         return result
 
+    def list_backups(self, actor: Actor) -> list[BackupEntry]:
+        """The backups of the backup directory; none while no backup key is configured."""
+        self._permissions.require(actor, PERMISSION_SETTINGS)
+        if self._backup is None:
+            return []
+        return self._backup.list_backups()
+
+    def download(self, actor: Actor, name: str) -> BackupDownload:
+        """The named backup for a download; every attempt of an authorized user is audited, never its content."""
+        self._permissions.require(actor, PERMISSION_SETTINGS)
+        if self._backup is None:
+            self._record(actor, RESULT_FAILED, name, ACTION_DOWNLOAD)
+            raise BackupError(CODE_UNAVAILABLE, "No backup key is configured.")
+        try:
+            path = self._backup.artifact(name)
+            size = path.stat().st_size
+        except BackupError:
+            self._record(actor, RESULT_FAILED, name, ACTION_DOWNLOAD)
+            raise
+        except OSError as error:
+            self._record(actor, RESULT_FAILED, name, ACTION_DOWNLOAD)
+            raise BackupError("backup_not_found", "the backup file does not exist") from error
+        self._record(actor, RESULT_SUCCESS, name, ACTION_DOWNLOAD)
+        return BackupDownload(path, name, size)
+
     def restore(
         self, principal: Principal, file: str, *, confirmed: bool, reauth_password: str | None
     ) -> RestoreProtocol:
@@ -88,31 +136,102 @@ class BackupActions:
         if self._backup is None:
             self._record(actor, RESULT_FAILED, file, ACTION_RESTORE)
             raise BackupError(CODE_UNAVAILABLE, "No backup key is configured.")
+        backup = self._backup
+        return self._restore_flow(
+            principal,
+            file,
+            lambda gate: backup.restore_management_backup(backup.artifact(file), gate=gate),
+            confirmed=confirmed,
+            reauth_password=reauth_password,
+        )
+
+    def restore_upload(
+        self,
+        principal: Principal,
+        upload: BinaryIO,
+        *,
+        declared_size: int | None,
+        confirmed: bool,
+        reauth_password: str | None,
+    ) -> RestoreProtocol:
+        """Restores an uploaded Management_Backup through the same checks as a listed one.
+
+        The size ceiling and the backup format are checked before anything is stored; the upload is not kept.
+        """
+        actor = principal.actor
+        self._permissions.require(actor, PERMISSION_SETTINGS)
+        if self._backup is None:
+            self._record(actor, RESULT_FAILED, None, ACTION_UPLOAD)
+            raise BackupError(CODE_UNAVAILABLE, "No backup key is configured.")
         if not confirmed:
             raise BackupError("confirmation_required", "The restore must be confirmed.")
-        proof = self._permissions.reauthenticate(principal, reauth_password, action=ACTION_RESTORE, target=file)
+        backup = self._backup
+        name = backup.upload_name()
+        data = self._read_upload(actor, upload, declared_size, name)
+        return self._restore_flow(
+            principal,
+            name,
+            lambda gate: backup.restore_uploaded(data, name, gate=gate),
+            confirmed=confirmed,
+            reauth_password=reauth_password,
+        )
+
+    def _read_upload(self, actor: Actor, upload: BinaryIO, declared_size: int | None, name: str) -> bytes:
+        too_large = BackupError(
+            CODE_TOO_LARGE, f"The backup file is larger than the limit of {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB."
+        )
+        if declared_size is not None and declared_size > MAX_UPLOAD_BYTES:
+            self._record(actor, RESULT_FAILED, name, ACTION_UPLOAD)
+            raise too_large
+        chunks: list[bytes] = []
+        received = 0
+        while chunk := upload.read(_READ_CHUNK):
+            received += len(chunk)
+            if received > MAX_UPLOAD_BYTES:
+                self._record(actor, RESULT_FAILED, name, ACTION_UPLOAD)
+                raise too_large
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        if not data:
+            self._record(actor, RESULT_FAILED, name, ACTION_UPLOAD)
+            raise BackupError("format_invalid", "The uploaded file is empty.")
+        return data
+
+    def _restore_flow(
+        self,
+        principal: Principal,
+        target: str,
+        run: Callable[[Callable[[], None]], RestoreProtocol],
+        *,
+        confirmed: bool,
+        reauth_password: str | None,
+    ) -> RestoreProtocol:
+        actor = principal.actor
+        if not confirmed:
+            raise BackupError("confirmation_required", "The restore must be confirmed.")
+        proof = self._permissions.reauthenticate(principal, reauth_password, action=ACTION_RESTORE, target=target)
         if not self._maintenance.acquire(blocking=False):
-            self._record(actor, RESULT_FAILED, file, ACTION_RESTORE)
+            self._record(actor, RESULT_FAILED, target, ACTION_RESTORE)
             raise BackupError(CODE_MAINTENANCE, "A backup or restore is already running.")
         try:
-            self._permissions.confirm_reauth(principal, proof, action=ACTION_RESTORE, target=file)
+            self._permissions.confirm_reauth(principal, proof, action=ACTION_RESTORE, target=target)
 
             def gate() -> None:
                 # Runs under the lock held through the swap, so no credential change can land after it.
-                self._permissions.confirm_reauth(principal, proof, action=ACTION_RESTORE, target=file)
+                self._permissions.confirm_reauth(principal, proof, action=ACTION_RESTORE, target=target)
                 # Fail closed: when the start cannot be audited, nothing is replaced.
-                self._record(actor, RESULT_STARTED, file, ACTION_RESTORE)
+                self._record(actor, RESULT_STARTED, target, ACTION_RESTORE)
 
             try:
-                protocol = self._backup.restore_management_backup(self._backup.artifact(file), gate=gate)
+                protocol = run(gate)
             except BackupError:
-                self._record(actor, RESULT_FAILED, file, ACTION_RESTORE)
+                self._record(actor, RESULT_FAILED, target, ACTION_RESTORE)
                 raise
             except (CryptoError, OSError) as error:
-                self._record(actor, RESULT_FAILED, file, ACTION_RESTORE)
+                self._record(actor, RESULT_FAILED, target, ACTION_RESTORE)
                 raise BackupError("restore_failed", "The restore failed.") from error
             self._record(
-                actor, RESULT_SUCCESS if protocol.result == "restored" else RESULT_PARTIAL, file, ACTION_RESTORE
+                actor, RESULT_SUCCESS if protocol.result == "restored" else RESULT_PARTIAL, target, ACTION_RESTORE
             )
         finally:
             self._maintenance.release()

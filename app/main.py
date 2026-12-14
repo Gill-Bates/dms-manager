@@ -25,6 +25,7 @@ from . import __version__
 from .adapters.v17.executor_start import register_executor_adapter
 from .api import csp_report, events, health
 from .api import v1 as api_v1
+from .api.v1.system import RESTORE_UPLOAD_PATH
 from .container import DATABASE_ENV, Services, build_services_from_environment, check_database_setting
 from .executor_link import run_start_hook
 from .middleware.body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
@@ -33,6 +34,7 @@ from .middleware.rate_limit import RateLimitConfigError, RateLimitMiddleware, ru
 from .middleware.security_headers import CSP_REPORT_PATH, SecurityHeadersMiddleware
 from .runtime.startup_phase import STARTUP
 from .security.client_address import PeerRecorderMiddleware
+from .services.backup import MAX_UPLOAD_BYTES
 from .services.ip_enrichment import IpEnrichment
 from .startup import StartupError, load_session_key
 from .web import install as install_web
@@ -175,7 +177,7 @@ def _add_middleware(app: FastAPI, env: Mapping[str, str], session_key: bytes) ->
     try:
         rules = rules_from_environment(env)
         max_body = _positive_int(env.get(MAX_BODY_ENV, str(DEFAULT_MAX_BODY_BYTES)), MAX_BODY_ENV)
-        limits = {CSP_REPORT_PATH: csp_report.MAX_REPORT_BYTES}
+        limits = {CSP_REPORT_PATH: csp_report.MAX_REPORT_BYTES, RESTORE_UPLOAD_PATH: MAX_UPLOAD_BYTES}
         app.add_middleware(
             CsrfMiddleware,
             secret=session_key,

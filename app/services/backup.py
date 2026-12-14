@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import string
 import tempfile
@@ -52,6 +53,8 @@ FORMAT_VERSION = 2
 UNKNOWN_DMS_VERSION = "unknown"
 ARTIFACT_SUFFIX = ".dmsbak"
 CHECKSUM_SUFFIX = ".sha256"
+# Fixed ceiling of an uploaded backup; the upload is read into memory only up to this size.
+MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 _MAGIC = b"DMSMBAK2"
 METRICS_SUFFIX = ".tsdb"
 _METRICS_AAD = b"DMSMTSDB2"
@@ -123,6 +126,15 @@ class BackupResult:
     schema_version: int
     verified: bool
     label: str = LABEL
+
+
+@dataclass(frozen=True)
+class BackupEntry:
+    """One backup file of the backup directory, as the list shows it."""
+
+    name: str
+    created_at: str
+    size: int
 
 
 @dataclass(frozen=True)
@@ -203,9 +215,65 @@ class BackupService:
         """The backup file of that plain name in the backup directory; anything else is not found."""
         path = self._dir / name
         plain = bool(name) and Path(name).name == name and not name.startswith(".")
-        if not plain or not name.endswith(ARTIFACT_SUFFIX) or not path.is_file():
+        if not plain or not name.endswith(ARTIFACT_SUFFIX) or path.is_symlink() or not path.is_file():
             raise BackupError("backup_not_found", "the backup file does not exist")
         return path
+
+    def list_backups(self) -> list[BackupEntry]:
+        """The backup files of the directory, newest first; protocols, checksum and metric parts are not listed."""
+        entries: list[tuple[float, BackupEntry]] = []
+        try:
+            candidates = sorted(self._dir.iterdir())
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            message = "the backup directory is unreadable"
+            raise BackupError("backup_failed", message) from exc
+        for path in candidates:
+            if path.name.startswith(".") or not path.name.endswith(ARTIFACT_SUFFIX) or path.is_symlink():
+                continue
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            if not path.is_file():
+                continue
+            created = datetime.fromtimestamp(info.st_mtime, UTC).isoformat()
+            entries.append((info.st_mtime, BackupEntry(path.name, created, info.st_size)))
+        entries.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+        return [entry for _, entry in entries]
+
+    def upload_name(self) -> str:
+        """The name an uploaded backup is known by in the protocol and the audit."""
+        return f"uploaded-backup-{self._clock().strftime('%Y%m%dT%H%M%S%fZ')}{ARTIFACT_SUFFIX}"
+
+    def restore_uploaded(self, data: bytes, name: str, *, gate: Callable[[], None] | None = None) -> RestoreProtocol:
+        """Restore from uploaded bytes through the same checks as a listed backup; the upload is not kept.
+
+        The checksum file is derived from the bytes, so only the authenticated encryption vouches for them.
+        A metric part is not part of an upload, so a backup that holds one restores as `partial`.
+        """
+        if not data.startswith(_MAGIC):
+            message = "not a management data backup of this application"
+            raise BackupError("format_invalid", message)
+        self.check_ready()
+        try:
+            scratch = Path(tempfile.mkdtemp(prefix=".upload-", dir=self._dir))
+        except OSError as exc:
+            message = "the upload could not be prepared"
+            raise BackupError("restore_failed", message) from exc
+        try:
+            artifact = scratch / name
+            try:
+                write_private(artifact, data, exclusive=True)
+                digest = hashlib.sha256(data).hexdigest()
+                write_private(sidecar_path(artifact), f"{digest}  {name}\n".encode(), exclusive=True)
+            except OSError as exc:
+                message = "the upload could not be prepared"
+                raise BackupError("restore_failed", message) from exc
+            return self.restore_management_backup(artifact, gate=gate)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
 
     def restore_management_backup(self, artifact: Path, *, gate: Callable[[], None] | None = None) -> RestoreProtocol:
         """Restore after checksum, compatibility, key and integrity checks; a failure before the swap changes nothing.

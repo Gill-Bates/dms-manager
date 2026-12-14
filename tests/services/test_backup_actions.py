@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import io
+import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -23,7 +25,7 @@ from app.db.sqlite.schema import initialize_schema
 from app.security.crypto import EncryptionKey, KeyRing
 from app.services.backup import BackupConfig, BackupError, BackupService, RestoreProtocol
 from app.services.backup_actions import BackupActions
-from app.services.ports import Actor, AuditWriteError
+from app.services.ports import Actor, AuditWriteError, PermissionDeniedError
 from tests.conftest import KEY_TEXT
 
 PROOF = "proof"
@@ -214,3 +216,92 @@ def test_a_restore_without_confirmation_is_refused_unaudited_and_replaces_nothin
     assert refused.value.code == "confirmation_required"
     assert not backup.entered.is_set()
     assert audit.events == []
+
+
+class _Denying(_Allowing):
+    def require(self, actor: Actor, permission: str) -> None:
+        raise PermissionDeniedError(actor.name, permission)
+
+
+def _service(tmp_path: Path) -> BackupService:
+    database = Database(tmp_path / "state.db")
+    initialize_schema(database)
+    return BackupService(
+        database, BackupConfig(tmp_path / "backups", KeyRing(EncryptionKey.from_text(KEY_TEXT)), "0.1.0")
+    )
+
+
+def test_listing_downloading_and_uploading_need_the_settings_permission_and_touch_nothing_without_it(
+    tmp_path: Path,
+) -> None:
+    audit = _Recording()
+    actions = BackupActions(_service(tmp_path), _Denying(), audit)
+    principal = Principal("session", "root", Role.ADMINISTRATOR, user_id=1)
+    with pytest.raises(PermissionDeniedError):
+        actions.list_backups(principal.actor)
+    with pytest.raises(PermissionDeniedError):
+        actions.download(principal.actor, "management-backup-manual-x.dmsbak")
+    with pytest.raises(PermissionDeniedError):
+        actions.restore_upload(
+            principal, io.BytesIO(b"DMSMBAK2"), declared_size=8, confirmed=True, reauth_password=PROOF
+        )
+    assert not audit.events
+    assert not (tmp_path / "backups").exists()
+
+
+def test_a_download_is_audited_with_the_name_only_and_a_missing_file_is_a_failed_attempt(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    audit = _Recording()
+    actions = BackupActions(service, _Allowing(), audit)
+    actor = Actor("root")
+    name = service.create_management_backup().path.name
+    download = actions.download(actor, name)
+    with pytest.raises(BackupError):
+        actions.download(actor, "../state.db")
+    assert download.name == name
+    assert download.size == download.path.stat().st_size
+    assert [(e.action, e.target, e.result) for e in audit.events] == [
+        ("backup.download", name, "success"),
+        ("backup.download", "../state.db", "failed"),
+    ]
+
+
+def test_the_list_names_each_backup_newest_first_and_leaves_out_sidecars_and_protocols(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    actions = BackupActions(service, _Allowing(), _Recording())
+    first = service.create_management_backup().path
+    second = service.create_management_backup().path
+    os.utime(first, (1_000_000, 1_000_000))
+    (tmp_path / "backups" / "restore-protocol-x.json").write_text("{}")
+    names = [entry.name for entry in actions.list_backups(Actor("root"))]
+    assert names == [second.name, first.name]
+
+
+def test_an_oversized_upload_is_refused_before_anything_is_stored_and_audited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.services.backup_actions.MAX_UPLOAD_BYTES", 16)
+    audit = _Recording()
+    actions = BackupActions(_service(tmp_path), _Allowing(), audit)
+    principal = Principal("session", "root", Role.ADMINISTRATOR, user_id=1)
+    for declared in (17, None):
+        with pytest.raises(BackupError) as refused:
+            actions.restore_upload(
+                principal, io.BytesIO(b"x" * 100), declared_size=declared, confirmed=True, reauth_password=PROOF
+            )
+        assert refused.value.code == "upload_too_large"
+    assert [(e.action, e.result) for e in audit.events] == [("backup.upload", "failed")] * 2
+    assert not list((tmp_path / "backups").glob("*"))
+
+
+def test_an_upload_that_is_no_backup_is_refused_before_the_restore_starts(tmp_path: Path) -> None:
+    audit = _Recording()
+    actions = BackupActions(_service(tmp_path), _Allowing(), audit)
+    principal = Principal("session", "root", Role.ADMINISTRATOR, user_id=1)
+    with pytest.raises(BackupError) as refused:
+        actions.restore_upload(
+            principal, io.BytesIO(b"not a backup"), declared_size=12, confirmed=True, reauth_password=PROOF
+        )
+    assert refused.value.code == "format_invalid"
+    assert [e.action for e in audit.events if e.result == "started"] == []
+    assert not list((tmp_path / "backups").glob("*pre-restore*"))

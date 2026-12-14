@@ -352,6 +352,17 @@ class BackupResponse(BaseModel):
     verified: bool
 
 
+class BackupItem(BaseModel):
+    file: str
+    created_at: str
+    size: int
+
+
+class BackupListResponse(BaseModel):
+    items: list[BackupItem]
+    max_upload_bytes: int
+
+
 class RestoreBackupBody(Body):
     file: Annotated[str, Field(min_length=1, max_length=200)]
     confirmed: StrictBool = False

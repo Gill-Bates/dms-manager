@@ -698,6 +698,50 @@
         "title": "BackupCoverageResponse",
         "type": "object"
       },
+      "BackupItem": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "created_at",
+          "size"
+        ],
+        "title": "BackupItem",
+        "type": "object"
+      },
+      "BackupListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BackupItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "max_upload_bytes": {
+            "title": "Max Upload Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "max_upload_bytes"
+        ],
+        "title": "BackupListResponse",
+        "type": "object"
+      },
       "BackupResponse": {
         "properties": {
           "created_at": {
@@ -5906,6 +5950,84 @@
       }
     },
     "/api/v1/backups": {
+      "get": {
+        "description": "Name, creation time and size of each backup, newest first; the upload ceiling is part of the answer.",
+        "operationId": "list_backups_api_v1_backups_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not authenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Permission, CSRF token or re-authentication missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict: duplicate address, stale base revision, busy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request violates the schema or a validation rule"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "A required initial password change is pending"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "List the Management_Backups of the backup directory",
+        "tags": [
+          "backup"
+        ]
+      },
       "post": {
         "description": "The encrypted, verified \"management data backup\"; it holds no DMS data.",
         "operationId": "create_backup_api_v1_backups_post",
@@ -6150,6 +6272,199 @@
           }
         ],
         "summary": "Restore a Management_Backup",
+        "tags": [
+          "backup"
+        ]
+      }
+    },
+    "/api/v1/backups/restore-upload": {
+      "post": {
+        "description": "The body is the backup file (`application/octet-stream`), at most the ceiling of `GET /backups`.\n\nIt takes the confirmation and the re-authentication like the restore of a listed backup, and the\nsame integrity, foreign-key and schema checks and safety backup; the upload itself is not kept.",
+        "operationId": "restore_uploaded_backup_api_v1_backups_restore_upload_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Restore-Confirmed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "X-Restore-Confirmed",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Reauth-Password",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Reauth-Password"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreBackupResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not authenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Permission, CSRF token or re-authentication missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict: duplicate address, stale base revision, busy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request violates the schema or a validation rule"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "A required initial password change is pending"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Restore an uploaded Management_Backup",
+        "tags": [
+          "backup"
+        ]
+      }
+    },
+    "/api/v1/backups/{file}/download": {
+      "get": {
+        "description": "The encrypted backup file as it is stored; the download is audited with the file name only.",
+        "operationId": "download_backup_api_v1_backups__file__download_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file",
+            "required": true,
+            "schema": {
+              "title": "File",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not authenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Permission, CSRF token or re-authentication missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict: duplicate address, stale base revision, busy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request violates the schema or a validation rule"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "A required initial password change is pending"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Download a Management_Backup",
         "tags": [
           "backup"
         ]
