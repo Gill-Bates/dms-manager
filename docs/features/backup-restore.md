@@ -24,8 +24,11 @@ Rspamd learning data; the backup never claims to restore a complete mail server.
 
 ### Create a backup
 
-Creating and restoring need the permission `settings.manage`, which administrators have. In the GUI, use *Create
-management backup* on the *System* page. With the API:
+Creating, listing, downloading and restoring need the permission `settings.manage`, which administrators have. In the
+GUI, open *System* and select the *Backup* tab (`/ui/system?tab=backup`). The tab lists the backups of the backup
+directory with name, creation time and size. *Create management backup* adds a verified backup to the list. *Download*
+saves the encrypted file in the browser; every download is audited as `backup.download`, never with file content. With
+the API:
 
 ```bash
 curl -X POST -H "Authorization: Bearer <api-key>" https://dms.example.org/api/v1/backups
@@ -36,8 +39,13 @@ The response names the file, checksum, size and whether it was verified. Every a
 
 ### Restore a backup
 
-In the GUI, use *Restore management backup* on the *System* page: enter the file name from the backup directory, confirm
-the replacement and enter your password. With the API, send the same inputs:
+In the GUI, use *Restore* on a row of the *Backup* tab, or *Restore from file* to upload a `.dmsbak` file from your
+computer. Both open a dialog: enter your password and confirm the replacement; *Restore management backup* stays
+disabled until both are given. An upload is limited to 32 MiB and only the `.dmsbak` format of this application is
+accepted; a file above the limit or in another format is refused before anything is stored, and the upload is not kept.
+An upload carries no metrics file, so its restore ends as *Restore incomplete* (a warning): the management data is
+restored, the stored metrics are not. A restored backup runs through the same checks as one from the list. With the API,
+send the same inputs for a listed backup:
 
 ```bash
 curl -X POST -H "Authorization: Bearer <api-key>" -H "Content-Type: application/json" \
@@ -71,7 +79,7 @@ newer schema, and the restore rejects it.
 
 ## DMS configuration backup
 
-The coverage of the DMS data is shown on the *System* page under *Backup coverage* and at
+The coverage of the DMS data is shown on the *System* page, tab *Overview*, under *Backup coverage* and at
 `GET /api/v1/backups/coverage`. Creating or restoring a DMS configuration backup is not available in the GUI or the
 API yet. Until then only the management data backup exists.
 

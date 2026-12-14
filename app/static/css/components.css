@@ -240,6 +240,17 @@
   --select-chevron-size: 1rem;
 }
 
+.ui-input[type="file"] {
+  padding-inline: var(--space-1);
+  font-size: var(--font-size-label);
+}
+
+.ui-input[type="file"]::file-selector-button {
+  margin-inline-end: var(--space-1);
+  padding-inline: var(--space-2);
+  font: inherit;
+}
+
 .ui-input-compact {
   min-height: var(--control-height-compact);
   padding-block: var(--space-1);
@@ -1157,6 +1168,7 @@
 
 .ui-tab-content > .ui-tab-panel.active {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-5);
 }
 

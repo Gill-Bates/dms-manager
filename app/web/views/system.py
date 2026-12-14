@@ -174,7 +174,7 @@ def _title(tab: str) -> str:
 def show(ctx: Ctx, tab: str = TABS[0][0], pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
     """``tab`` names the panel; ``pending`` counts the bounded refreshes while the first service check runs."""
     selected = _tab_id(tab)
-    active = "services" if selected == "services" else "system"
+    active = selected if selected in {"backup", "services"} else "system"
     return page(ctx, BODY, title=_title(selected), active=active, **_page_context(ctx, selected, pending))
 
 

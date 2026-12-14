@@ -19,7 +19,7 @@ test("the sidebar reaches every view and marks the current one", async ({ page }
 	for (const [title, href] of VIEWS) {
 		await test.step(title, async () => {
 			await navigation.locator(`a[href="${href}"]`).click();
-			await expect(page).toHaveURL(new RegExp(`${href}$`));
+			await expect(page).toHaveURL((url) => `${url.pathname}${url.search}` === href);
 			await expect(navigation.locator(`a[href="${href}"]`)).toHaveAttribute("aria-current", "page");
 			await expect(navigation.locator('a[aria-current="page"]')).toHaveCount(1);
 			await expect(page.locator("main#main-content")).toBeVisible();

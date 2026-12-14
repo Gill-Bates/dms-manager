@@ -22,7 +22,8 @@
 {% if not access.settings %}
 {{ ui.notice({"kind": "info", "title": "Backups", "text": "Listing, downloading and restoring backups needs the permission to manage settings."}) }}
 {% else %}
-{% call ui.card("Management data backups", "backup-title") %}
+<section class="panel" aria-labelledby="backup-title">
+  <h2 id="backup-title">Management data backups</h2>
   {% if not backup_configured %}
   {{ ui.notice({"kind": "warning", "title": "No backup key", "text": "No backup directory and encryption key are configured, so no backup can be created, listed or restored."}) }}
   {% else %}
@@ -50,7 +51,7 @@
     {% endfor %}
   {% endcall %}
   {% endif %}
-{% endcall %}
+</section>
 {% if backup_configured %}
 {{ restore_dialog("backup-restore-dialog", False) }}
 {{ restore_dialog("backup-upload-dialog", True) }}

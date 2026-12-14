@@ -50,8 +50,8 @@ says why.
 | Mail server is being read | Analyzing | The first read of DMS has not finished. The page refreshes a few times by itself. |
 | No adapter for this mail server | Failed | No DMS adapter is active for this version. |
 
-The notice links to the setup page while the setup is not finished, otherwise to System → Services.
-The *System* page shows the same state in *DMS version*, *Compatibility*, *Configuration writes* and *Service health*, and *System → Services* shows the notice instead of its table.
+The notice links to the setup page while the setup is not finished, otherwise to the *Services* tab of the *System* page.
+The *System* page shows the same state in *DMS version*, *Compatibility*, *Configuration writes* and *Service health*, and the *Services* tab shows the notice instead of its table.
 
 While the mail server is not connected, nothing that goes to DMS can be staged: mailboxes, aliases, domains and DMS
 settings, including Anti-Spam and Mail server settings. The GUI shows the message *The mail server is not connected or

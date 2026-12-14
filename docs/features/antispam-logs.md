@@ -52,7 +52,7 @@ example on a filesystem without ACL support, the page shows the reason instead o
 
 ## Services
 
-*System → Services* lists SMTP, Submission and the service switches of the mail server in a table with the columns
+The *Services* tab of the *System* page lists SMTP, Submission and the service switches of the mail server in a table with the columns
 *Service*, *Running*, *Last check* and *Details*. A line above the table counts the rows per state: *Active*,
 *Inactive* and *Unknown*, plus *Analyzing* while the first check of a service is still running.
 
