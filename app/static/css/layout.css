@@ -182,7 +182,7 @@
 .app-sidebar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-6);
   position: sticky;
   inset-block-start: 0;
   align-self: start;
@@ -227,7 +227,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  min-height: var(--control-height-compact);
+  min-height: var(--control-height);
   padding: var(--space-2) var(--space-3);
   border: 1px solid transparent;
   border-radius: var(--radius-md);
@@ -275,6 +275,11 @@
 
 .app-nav a.app-nav-sub {
   padding-inline-start: var(--space-6);
+}
+
+@media (width > 48rem) {
+  .app-sidebar { gap: var(--space-4); }
+  .app-nav a { min-height: var(--control-height-compact); }
 }
 
 .app-main {

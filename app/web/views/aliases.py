@@ -75,7 +75,8 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     if connection.connected:
         view, problem = read_view(lambda: ctx.services.views.aliases(ctx.actor), ctx.services.dms_connection)
         problem = connected_read_error(problem)
-        domains, domain_problem = domain_options(ctx)
+        if ctx.access.stage:
+            domains, domain_problem = domain_options(ctx)
     staged = open_items(ctx)
     rows = []
     for alias in [] if view is None else sorted(view.data, key=lambda a: (a.kind.value, a.source)):

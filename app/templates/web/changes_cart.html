@@ -7,12 +7,12 @@
   <section class="panel" aria-labelledby="starting-point-title" id="changes-starting-point">
     <h2 id="starting-point-title">Changes can be staged, but not applied yet</h2>
     <p>{{ starting_point.reason }}</p>
-    <p>Before the first change can be applied, DMS Manager has to save the mail server's current settings as a starting point. Saving it does not change the mail server.</p>
+    <p>{% if simulated %}Before the first change can be applied, DMS Manager saves the simulated adapter's settings as a starting point. This keeps the demo flow available and does not change a mail server.{% else %}Before the first change can be applied, DMS Manager has to save the mail server's current settings as a starting point. Saving it does not change the mail server.{% endif %}</p>
     {% if starting_point.preview %}
-    <p>{{ starting_point.preview.count|local_number }} setting(s) were read{% if starting_point.preview.unknown %}; {{ starting_point.preview.unknown|local_number }} could not be read and stay unknown. Unknown values are never treated as verified.{% else %}.{% endif %}</p>
+    <p>{{ starting_point.preview.count|local_number }} setting(s) were read{% if simulated %} from the simulated adapter{% endif %}{% if starting_point.preview.unknown %}; {{ starting_point.preview.unknown|local_number }} could not be read and stay unknown. Unknown values are never treated as verified.{% else %}.{% endif %}</p>
     <details class="ui-disclosure">
       <summary>Settings that would be saved</summary>
-      {% call ui.grid(["Setting", "Current value"], "Settings read from the mail server", empty=not starting_point.preview.settings, empty_message="No settings could be read.") %}
+      {% call ui.grid(["Setting", "Current value"], "Settings read from the simulated adapter" if simulated else "Settings read from the mail server", empty=not starting_point.preview.settings, empty_message="No settings could be read.") %}
         {% for title, value in starting_point.preview.settings %}<tr><th scope="row">{{ title }}</th><td>{{ value }}</td></tr>{% endfor %}
       {% endcall %}
     </details>

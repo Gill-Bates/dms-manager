@@ -665,7 +665,8 @@ def reverify(change_set_id: int, ctx: Ctx) -> HTMLResponse:
 def starting_point(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         result = ctx.services.drift.confirm_initialization(ctx.actor, first(values, "digest"))
-        return f"The mail server's current state is saved as the starting point (revision {result.revision})."
+        source = "simulated adapter state" if ctx.simulated else "mail server's current state"
+        return f"The {source} is saved as the starting point (revision {result.revision})."
 
     notice = _run(work, "Starting point")
     return _body_checked(ctx, notice)

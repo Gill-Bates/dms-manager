@@ -33,7 +33,7 @@
             <details class="ui-disclosure">
               <summary>Details</summary>
               <ul class="list-unstyled">
-                <li><strong>Check:</strong> {% if live.cause %}{{ live.cause|e }}{% elif live.checked_at is none %}No current check.{% else %}Current and confirmed.{% endif %}</li>
+                <li><strong>Check:</strong> {% if live.cause %}{{ live.cause|e }}{% elif live.badge in ["active", "inactive"] %}Current and confirmed.{% else %}Check not confirmed.{% endif %}</li>
                 {% if entry %}
                 <li><strong>Written:</strong>
                   {% if entry.written.state.value == "known" %}{{ ui.status_badge("enabled" if entry.written.value else "disabled") }}

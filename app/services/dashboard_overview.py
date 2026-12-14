@@ -546,6 +546,7 @@ def _issues_link(failed: list[Any], *, rspamd: bool, changes: int, deferred: int
 
 def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
     value = _allowed_value(tiles, "mailboxes")
+    tile = tiles.get("mailboxes")
     quota_text, near, complete = _quota_counts(tiles)
     quality = DataQuality.UNKNOWN if value is None else DataQuality.VERIFIED if complete else DataQuality.PARTIAL
     if value is not None and (value.get("stale_since") or quota_text == QUOTA_OUTDATED_TEXT):
@@ -557,6 +558,8 @@ def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
         summary = (
             f"{_noun(value['mailboxes'], 'mailbox', 'mailboxes')} in {_noun(value['domains'], 'domain', 'domains')}"
         )
+        if tile is not None and tile.simulated:
+            summary += " · Simulated data"
     return Card(
         "mailboxes",
         "Mailboxes",

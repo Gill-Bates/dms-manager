@@ -7,7 +7,7 @@
   {% if user %}
   {% if simulated %}
   {% import "components/ui.html" as ui %}
-  <span id="dms-offline">{{ ui.tag("DMS offline", "warning") }}</span>
+  <span id="dms-simulated">{{ ui.tag("Simulated adapter", "info") }}</span>
   {% endif %}
   <div id="pending-changes" hx-get="/ui/fragments/pending-changes" hx-trigger="dms-changes-pending from:body, dms-live-sync from:body, pending-changed from:body" hx-swap="innerHTML">
     {% include "layout/pending.html" %}
