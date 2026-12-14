@@ -12,7 +12,7 @@
   <div class="tab-content ui-tab-content">
   {% call ui.tab_panel("mailbox-list", active=True) %}
   {% if not connection.connected %}
-    <div id="mailboxes-connection-notice">{{ ui.connection_notice(connection) }}</div>
+    {{ ui.connection_notice_block("mailboxes-connection-notice", connection, request) }}
   {% elif problem %}
     {{ ui.problem_panel("Mailbox list", problem) }}
   {% else %}

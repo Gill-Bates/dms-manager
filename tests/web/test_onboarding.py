@@ -401,3 +401,18 @@ def test_the_wizard_shows_no_state_notice_when_the_executor_does_not_answer(
     assert "state is unknown" not in page
     assert "did not answer in time" not in page
     assert "The mail server stopped." not in page
+
+
+def test_a_page_render_reads_the_installation_state_once(world: ApiWorld) -> None:
+    reads: list[str] = []
+
+    def counting() -> str:
+        reads.append("read")
+        return "fresh"
+
+    services = world.services
+    services.onboarding = OnboardingService(services.database, services.auth, services.audit_log, counting)
+    browser = Browser(world)
+    reads.clear()
+    assert browser.get("/ui/dashboard").status_code == HTTPStatus.OK
+    assert len(reads) == 1

@@ -8,7 +8,7 @@
     {% if access.stage %}{{ ui.dialog_open("domain-add-dialog", "Create domain", kind="primary", id="domain-add-open", disabled=not connection.connected, aria_describedby=("domains-connection-notice" if not connection.connected else none)) }}{% endif %}
   {% endcall %}
   {% if not connection.connected %}
-    <div id="domains-connection-notice">{{ ui.connection_notice(connection) }}</div>
+    {{ ui.connection_notice_block("domains-connection-notice", connection, request) }}
   {% elif problem %}
     {{ ui.problem_panel("Domain list", problem) }}
   {% else %}

@@ -25,7 +25,7 @@
 {% set ov = dkim_overview %}
 <div id="dkim-panel" data-dkim-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/dkim-state", ov.domain, dkim_wait, ov.state.value) }}{% endif %}>
 {% if not connection.connected %}
-  <div id="dkim-connection-notice">{{ ui.connection_notice(connection) }}</div>
+  {{ ui.connection_notice_block("dkim-connection-notice", connection, request) }}
 {% else %}
   <section class="panel" aria-labelledby="dkim-title">
     <h2 id="dkim-title">DKIM</h2>

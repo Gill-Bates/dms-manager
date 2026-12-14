@@ -382,6 +382,9 @@ class DesiredStateRepository(Repository):
         row = self._db.query_one("SELECT * FROM desired_state_snapshots ORDER BY revision DESC LIMIT 1")
         return None if row is None else {**dict(row), "payload": json.loads(row["payload"])}
 
+    def exists(self) -> bool:
+        return self._db.query_one("SELECT 1 FROM desired_state_snapshots LIMIT 1") is not None
+
 
 class ConfigSnapshotRepository(Repository):
     def add(self, change_set_id: int, file: str, content: bytes, sha256: str, *, encrypted: bool) -> int:

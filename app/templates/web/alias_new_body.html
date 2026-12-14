@@ -5,7 +5,7 @@
   {% if not access.stage %}
     {{ ui.unsupported("Alias creation", "You do not have permission to perform this action.", "unavailable") }}
   {% elif not connection.connected %}
-    <div id="alias-connection-notice">{{ ui.connection_notice(connection) }}</div>
+    {{ ui.connection_notice_block("alias-connection-notice", connection, request) }}
   {% elif domain_problem %}
     {{ ui.unsupported("Domain list", domain_problem, "unavailable") }}
   {% elif not domains %}

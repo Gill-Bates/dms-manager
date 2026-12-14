@@ -29,7 +29,7 @@
     <div id="queue-live-inner">
       {% if not connection.connected %}
       <div data-queue-state="{{ connection.state.value|e }}" data-queue-reading="{{ connection.state.value|e }}">
-        <div id="queue-connection-notice">{{ ui.connection_notice(connection) }}</div>
+        {{ ui.connection_notice_block("queue-connection-notice", connection, request) }}
         {{ figures(none, "queue-connection-notice", true) }}
       </div>
       {% elif problem %}

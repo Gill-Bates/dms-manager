@@ -17,7 +17,7 @@
 {% set ov = spf_overview %}
 <div id="spf-panel" data-spf-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/spf-state", ov.domain, spf_wait, ov.state.value) }}{% endif %}>
 {% if not connection.connected %}
-  <div id="spf-connection-notice">{{ ui.connection_notice(connection) }}</div>
+  {{ ui.connection_notice_block("spf-connection-notice", connection, request) }}
 {% else %}
   <section class="panel" aria-labelledby="spf-title">
     <h2 id="spf-title">SPF</h2>

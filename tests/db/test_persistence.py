@@ -221,6 +221,13 @@ def test_foreign_keys_are_enforced(database: Database) -> None:
         SessionRepository(database).create("s1", user_id=999, expires_at=NOW)
 
 
+def test_the_snapshot_existence_check_follows_the_first_snapshot(database: Database) -> None:
+    snapshots = DesiredStateRepository(database)
+    assert snapshots.exists() is False
+    snapshots.append("bootstrap", "admin", {"k": 1})
+    assert snapshots.exists() is True
+
+
 def test_snapshot_origin_and_change_set_link_are_constrained(database: Database) -> None:
     snapshots = DesiredStateRepository(database)
     change_sets = ChangeSetRepository(database)

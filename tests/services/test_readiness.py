@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from app.adapters.version_declaration import LockState
-from app.executor_link import RUN_DIR_ENV
+from app.executor_link import RUN_DIR_ENV, refresh_probe
 from app.services import readiness
 from app.services.readiness import (
     EXECUTOR_BUSY_REASON,
@@ -252,6 +252,7 @@ def _dms_reason(facts: ReadinessFacts) -> str:
 
 def test_the_failed_dms_reason_names_time_and_message_of_the_abort(executor_world: ExecutorWorld) -> None:
     executor_world.write_failure_state()
+    refresh_probe()
     facts = ReadinessFacts(dms_reachable=False, setup_offered=False)
     expected = "DMS aborted at 2026-12-09T15:00:00+00:00: Invalid value for LOGROTATE_INTERVAL!"
     assert expected in _dms_reason(facts)
@@ -260,6 +261,7 @@ def test_the_failed_dms_reason_names_time_and_message_of_the_abort(executor_worl
 
 def test_an_abort_outranks_a_cached_snapshot_that_still_shows_a_reachable_dms(executor_world: ExecutorWorld) -> None:
     executor_world.write_failure_state()
+    refresh_probe()
     stale = dataclasses.replace(ALL_TRUE, dms_partial=True)
     expected = "DMS aborted at 2026-12-09T15:00:00+00:00: Invalid value for LOGROTATE_INTERVAL!"
     assert expected in _dms_reason(stale)
@@ -274,6 +276,7 @@ def test_the_dms_reason_stays_plain_without_an_abort_or_while_dms_runs(executor_
     assert "aborted" not in plain
     executor_world.write_failure_state()
     executor_world.supervisor.state = RUNNING
+    refresh_probe()
     assert _dms_reason(facts) == plain
 
 
@@ -286,25 +289,31 @@ def test_an_unreachable_executor_leaves_the_dms_reason_unchanged(
 
 
 @pytest.mark.usefixtures("silent_executor")
-def test_a_busy_executor_turns_a_cached_reachable_dms_into_unknown() -> None:
+def test_a_busy_executor_keeps_a_complete_positive_snapshot_connected() -> None:
     result = assess(dataclasses.replace(ALL_TRUE, setup_offered=False))
-    dms = next(item for item in result.reasons if item.code == "dms")
-    assert dms.status == "unknown"
-    assert dms.text == EXECUTOR_BUSY_REASON
-    assert result.level is not Level.READY
+    assert "dms" not in {item.code for item in result.reasons}
+    assert result.level is Level.READY
 
 
-def test_a_timed_out_probe_with_a_young_answer_keeps_the_connection_connected(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(readiness, "probe_failure", lambda: (True, None))
+def test_a_timed_out_probe_with_a_complete_snapshot_stays_connected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(readiness, "probe_failure", lambda: (False, None))
     assert connection(LIVE).state is ConnectionState.CONNECTED
 
 
-def test_a_timed_out_probe_without_an_answer_is_pending_with_the_busy_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_timed_out_probe_without_a_snapshot_is_pending_with_the_busy_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(readiness, "probe_failure", lambda: (False, None))
+    for facts in (
+        dataclasses.replace(LIVE, dms_pending=True, dms_reachable=None),
+        dataclasses.replace(LIVE, dms_partial=True),
+    ):
+        result = connection(facts)
+        assert result.state is ConnectionState.PENDING
+        assert result.badge == "analyzing"
+    assert connection(dataclasses.replace(LIVE, dms_pending=True, dms_reachable=None)).reason == EXECUTOR_BUSY_REASON
+
+
+def test_a_reported_abort_wins_over_a_complete_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(readiness, "probe_failure", lambda: (True, "DMS aborted: boom"))
     result = connection(LIVE)
-    assert (result.state, result.badge, result.reason) == (
-        ConnectionState.PENDING,
-        "analyzing",
-        EXECUTOR_BUSY_REASON,
-    )
-    assert "has not been read yet" not in result.reason
+    assert result.state is ConnectionState.NOT_CONNECTED
+    assert "DMS aborted: boom" in result.reason

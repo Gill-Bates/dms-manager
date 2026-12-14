@@ -10,7 +10,7 @@
   {% call ui.tab_panel("alias-list", active=True, standalone=True) %}
   {% set kind_names = {"address": "Address", "catch_all": "Catch-all", "regex": "Regex"} %}
   {% if not connection.connected %}
-    <div id="aliases-connection-notice">{{ ui.connection_notice(connection) }}</div>
+    {{ ui.connection_notice_block("aliases-connection-notice", connection, request) }}
   {% elif problem %}
     {{ ui.problem_panel("Alias list", problem) }}
   {% else %}

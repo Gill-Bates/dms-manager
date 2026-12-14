@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Any
 
@@ -24,6 +25,7 @@ from app.api.v1.deps import get_mail_server
 from app.services.setting_status import SettingAvailability
 from app.services.staging import ChangeItemKind, StagingError
 from app.services.start_adoption import (
+    MEASUREMENT_INTERVAL,
     MailServerSetting,
     StateKind,
     StateValue,
@@ -120,6 +122,17 @@ def _shown(state: StateValue, kind: SettingType) -> Shown:
     return Shown("unknown")
 
 
+def _shown_running(state: StateValue, kind: SettingType) -> Shown:
+    """The running value; a reading older than one measurement interval says how old it is."""
+    shown = _shown(state, kind)
+    if state.state is not StateKind.KNOWN or state.observed_at is None:
+        return shown
+    age = datetime.now(UTC) - state.observed_at
+    if age <= MEASUREMENT_INTERVAL:
+        return shown
+    return Shown(shown.kind, shown.text, f"observed {int(age.total_seconds())} s ago")
+
+
 def _staged_text(setting: MailServerSetting) -> list[str]:
     lines = []
     for item in setting.states.staged:
@@ -186,7 +199,7 @@ def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> R
         default_text="" if setting.default is None else _format(setting.type, setting.default),
         saved=_shown(states.desired, setting.type),
         written=_shown(states.written, setting.type),
-        running=_shown(states.running, setting.type),
+        running=_shown_running(states.running, setting.type),
         source_text=None if source is None else SOURCE_TEXT.get(source),
         adoption_badge=None if badge_text is None else badge_text[0],
         adoption_text=None if badge_text is None else badge_text[1],

@@ -2,7 +2,7 @@
 {% import "web/changes_macros.html" as cart %}
 {% set blocked = not connection.connected %}
 <div id="changes-cart" class="view-body" hx-get="/ui/changes/cart" hx-trigger="dms-changes-pending from:body, dms-drift-changed from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
-  {% if blocked %}<div id="changes-connection-notice">{{ ui.connection_notice(connection) }}</div>{% endif %}
+  {% if blocked %}{{ ui.connection_notice_block("changes-connection-notice", connection, request) }}{% endif %}
   {% if starting_point %}
   <section class="panel starting-point-card" aria-labelledby="starting-point-title" id="changes-starting-point">
     <h2 id="starting-point-title">Starting point required</h2>

@@ -17,7 +17,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 from gillbates_country_flags import bundled_flags_dir
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -27,16 +26,18 @@ from .api import csp_report, events, health
 from .api import v1 as api_v1
 from .api.v1.system import RESTORE_UPLOAD_PATH
 from .container import DATABASE_ENV, Services, build_services_from_environment, check_database_setting
-from .executor_link import run_start_hook
+from .executor_link import run_probe_loop, run_start_hook
 from .middleware.body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
 from .middleware.csrf import CsrfMiddleware
 from .middleware.rate_limit import RateLimitConfigError, RateLimitMiddleware, rules_from_environment
 from .middleware.security_headers import CSP_REPORT_PATH, SecurityHeadersMiddleware
+from .middleware.server_timing import SLOW_REQUEST_ENV, ServerTimingMiddleware, slow_threshold_from_environment
 from .runtime.startup_phase import STARTUP
 from .security.client_address import PeerRecorderMiddleware
 from .services.backup import MAX_UPLOAD_BYTES
 from .services.ip_enrichment import IpEnrichment
 from .startup import StartupError, load_session_key
+from .static_files import CachedStaticFiles
 from .web import install as install_web
 from .web.multipart import MULTIPART_OVERHEAD_BYTES
 from .web.views.system import GUI_RESTORE_UPLOAD_PATH
@@ -89,8 +90,8 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
         api_v1.install(app)
         app.include_router(events.router)
         install_web(app)
-    app.mount("/static/country-flags", StaticFiles(directory=bundled_flags_dir()), name="country-flags")
-    app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
+    app.mount("/static/country-flags", CachedStaticFiles(directory=bundled_flags_dir()), name="country-flags")
+    app.mount("/static", CachedStaticFiles(directory=_STATIC_DIR), name="static")
     _add_middleware(app, env, session_key)
     return app
 
@@ -126,6 +127,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             asyncio.create_task(_after_setup(services, stop, services.run_update_check), name="update check")
         )
         monitor = _watched(asyncio.create_task(services.run_activation_monitor(stop), name="activation monitor"))
+        probe = _watched(asyncio.create_task(run_probe_loop(stop), name="executor probe"))
         try:
             yield
         finally:
@@ -135,7 +137,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             finally:
                 # All tasks must finish before SQLite closes; the first failure is re-raised afterwards.
                 results = await asyncio.gather(
-                    sampler, drift, detection, live, updates, monitor, return_exceptions=True
+                    sampler, drift, detection, live, updates, monitor, probe, return_exceptions=True
                 )
                 failures = [result for result in results if isinstance(result, BaseException)]
                 if failures:
@@ -193,6 +195,8 @@ def _add_middleware(app: FastAPI, env: Mapping[str, str], session_key: bytes) ->
         )
         app.add_middleware(RateLimitMiddleware, rules=rules)
         app.add_middleware(BodyLimitMiddleware, max_bytes=max_body, path_limits=limits)
+        slow = slow_threshold_from_environment(env.get(SLOW_REQUEST_ENV))
+        app.add_middleware(ServerTimingMiddleware, slow_seconds=slow)
     except (RateLimitConfigError, ValueError) as error:
         raise StartupError(str(error)) from error
     app.add_middleware(SecurityHeadersMiddleware, report_uri=CSP_REPORT_PATH)

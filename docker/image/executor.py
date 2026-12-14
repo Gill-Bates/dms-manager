@@ -28,6 +28,7 @@ import stat
 import struct
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -2501,6 +2502,8 @@ def peer_uid(connection: socket.socket) -> int:
 def serve_connection(executor: Executor, connection: socket.socket) -> None:
     """One request per connection; an oversized or malformed request is answered with a refusal, not executed."""
     connection.settimeout(CONNECTION_TIMEOUT)
+    started = time.monotonic()
+    operation = "unparsed request"
     try:
         uid = peer_uid(connection)
         data = b""
@@ -2516,10 +2519,12 @@ def serve_connection(executor: Executor, connection: socket.socket) -> None:
                 request: object = json.loads(data.split(b"\n", 1)[0])
             except ValueError:
                 request = None
+            if isinstance(request, dict) and isinstance(request.get("operation"), str):
+                operation = request["operation"][:64]
             answer = executor.handle(uid, request)
         connection.sendall(json.dumps(answer).encode() + b"\n")
     except (OSError, TimeoutError) as error:
-        log.warning("connection dropped: %s", error)
+        log.warning("connection dropped after %.1f s during %r: %s", time.monotonic() - started, operation, error)
     finally:
         connection.close()
 

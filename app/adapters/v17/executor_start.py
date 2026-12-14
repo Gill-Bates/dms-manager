@@ -291,15 +291,29 @@ class ExecutorStartSettingsOperations(StartSettingsOperations):
 
     def running(self, keys: list[str]) -> list[RunningSettingReading]:
         others = {reading.key: reading for reading in super().running([k for k in keys if k not in OBSERVED_KEYS])}
-        return [others[key] if key in others else self._observe(key) for key in keys]
+        observed = [key for key in keys if key not in others]
+        # One executor request per area; every key of the area reads its value from that single answer.
+        by_area: dict[str, list[str]] = {}
+        for key in observed:
+            by_area.setdefault(_AREA[key], []).append(key)
+        readings: dict[str, RunningSettingReading] = {}
+        for area, area_keys in by_area.items():
+            started_at = datetime.now(UTC)
+            state = self._read_area(area)
+            for key in area_keys:
+                readings[key] = self._reading(key, state, started_at)
+        return [others[key] if key in others else readings[key] for key in keys]
 
-    def _observe(self, key: str) -> RunningSettingReading:
-        """One observation of the executor; an executor that cannot answer gives Unknown, never a guess."""
-        started_at = datetime.now(UTC)
+    def _read_area(self, area: str) -> dict[str, Any] | None:
+        """One observation of the executor; an executor that cannot answer gives None, never a guess."""
         try:
-            state = self._link.call("read-state", {"area": _AREA[key]}, timeout=OBSERVE_TIMEOUT)
+            return self._link.call("read-state", {"area": area}, timeout=OBSERVE_TIMEOUT)
         except ExecutorError:
-            log.warning("the executor could not observe %s", key, exc_info=True)
+            log.warning("the executor could not observe the area %s", area, exc_info=True)
+            return None
+
+    def _reading(self, key: str, state: dict[str, Any] | None, started_at: datetime) -> RunningSettingReading:
+        if state is None:
             return RunningSettingReading(
                 key=key,
                 state="unknown",

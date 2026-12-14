@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from app.runtime.logging_throttle import EscalatingLog
+from app.runtime.request_timing import record_executor_call, record_probe
 
 log = logging.getLogger("dms-executor-link")
 
@@ -29,8 +31,8 @@ RUN_DIR_ENV = "DMS_MANAGER_EXECUTOR_RUN_DIR"
 DATA_DIR_ENV = "DMS_MANAGER_EXECUTOR_DATA_DIR"
 _MAX_ANSWER_BYTES = 1_000_000
 _DISPLAY_TIMEOUT = 3.0
-_PROBE_TIMEOUT = 1.0
-_PROBE_TTL = 2.0
+_PROBE_TIMEOUT = 5.0  # nobody waits for the background read
+PROBE_INTERVAL_SECONDS = 3.0
 _PROBE_REUSE = 30.0
 _SERVICES_TIMEOUT = 5.0
 
@@ -81,6 +83,13 @@ class ExecutorLink:
 
     def call(self, operation: str, params: Mapping[str, Any] | None = None, *, timeout: float | None = None) -> Any:
         """One request on a fresh connection; a refusal or an unreachable executor raises ExecutorError."""
+        started = time.perf_counter()
+        try:
+            return self._call(operation, params, timeout)
+        finally:
+            record_executor_call(time.perf_counter() - started)
+
+    def _call(self, operation: str, params: Mapping[str, Any] | None, timeout: float | None) -> Any:
         request = json.dumps({"operation": operation, "params": dict(params or {})}).encode() + b"\n"
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
@@ -209,51 +218,66 @@ def failure_summary(read: Callable[[], dict[str, Any] | None] = read_dms_state) 
     return f"DMS aborted at {when}: {failure['message']}" if when else f"DMS aborted: {failure['message']}"
 
 
-_probe_lock = threading.Lock()
-_probe_cache: dict[Path, tuple[float, tuple[bool, str | None]]] = {}
+_probe_flight = threading.Lock()
 _probe_answers: dict[Path, tuple[float, str | None]] = {}
 _probe_log = EscalatingLog(log)
 _clock: Callable[[], float] = time.monotonic
 
 
 def probe_failure() -> tuple[bool, str | None]:
-    """(known, abort text) for page rendering: 1 s bound, answer reused for 2 s, never raises.
+    """(known, abort text) for page rendering: the last stored probe answer, never an executor request.
 
-    The executor serves one request at a time and a wrapper run can take minutes. A fresh read that times out
-    falls back to the last answer the executor returned while it is younger than 30 s; without one the result is
-    known=False. A newer answer always replaces the older one, so an abort the executor reports is never hidden.
-    Without an executor on this host nothing is asked: (True, None).
+    The background probe (`run_probe_loop`) stores each answer with its time. An answer older than 30 s, or none
+    yet, gives known=False. Without an executor on this host nothing is stored or asked: (True, None).
     """
+    started = time.perf_counter()
+    try:
+        return _stored_probe()
+    finally:
+        record_probe(time.perf_counter() - started)
+
+
+def _stored_probe() -> tuple[bool, str | None]:
     link = ExecutorLink.from_environment()
     if not link.available:
         return True, None
+    last = _probe_answers.get(link.run_dir)
+    if last is None or _clock() - last[0] >= _PROBE_REUSE:
+        return False, None
+    return True, last[1]
+
+
+def refresh_probe() -> None:
+    """Ask the executor for the DMS state once and store the answer; never raises, one read in flight at a time.
+
+    The executor serves one request at a time and a wrapper run can take minutes, so a read that times out
+    keeps the older answer and the next read starts only after this one returned.
+    """
+    link = ExecutorLink.from_environment()
+    if not link.available or not _probe_flight.acquire(blocking=False):
+        return
     key = str(link.run_dir)
-    with _probe_lock:  # one caller waits for the executor, the others reuse its answer
-        cached = _probe_cache.get(link.run_dir)
-        if cached is not None and _clock() - cached[0] < _PROBE_TTL:
-            return cached[1]
-        failure: ExecutorError | None = None
-        state: Any = None
+    try:
         try:
             state = link.call("read-state", {"area": "dms"}, timeout=_PROBE_TIMEOUT)
         except ExecutorError as error:
-            failure = error
-        now = _clock()
-        if isinstance(state, dict):
-            answer = failure_summary(lambda: state)
-            _probe_answers[link.run_dir] = (now, answer)
-            _probe_log.success(key, "DMS state readable again")
-            result = (True, answer)
-        else:
-            last = _probe_answers.get(link.run_dir)
-            if last is not None and now - last[0] < _PROBE_REUSE:
-                log.debug("DMS state not readable, reusing the answer from %.0f s ago: %s", now - last[0], failure)
-                result = (True, last[1])
-            else:
-                _probe_log.failure(key, "DMS state not readable: %s", failure or "unexpected answer")
-                result = (False, None)
-        _probe_cache[link.run_dir] = (now, result)
-        return result
+            _probe_log.failure(key, "DMS state not readable: %s", error)
+            return
+        if not isinstance(state, dict):
+            _probe_log.failure(key, "DMS state not readable: %s", "unexpected answer")
+            return
+        _probe_answers[link.run_dir] = (_clock(), failure_summary(lambda: state))
+        _probe_log.success(key, "DMS state readable again")
+    finally:
+        _probe_flight.release()
+
+
+async def run_probe_loop(stop: asyncio.Event) -> None:
+    """The background probe behind `probe_failure`; it keeps running until ``stop`` is set."""
+    while not stop.is_set():
+        await asyncio.to_thread(refresh_probe)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), PROBE_INTERVAL_SECONDS)
 
 
 def ensure_started(link: ExecutorLink, *, after_failure: bool) -> str:

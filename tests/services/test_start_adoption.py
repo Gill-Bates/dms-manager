@@ -398,11 +398,30 @@ def test_one_measurement_per_interval_is_shared_and_a_failed_one_drops_the_evide
 
     rig.adapter.fail_running = True
     rig.clock.advance(timedelta(seconds=2))
+    stale = rig.service.summary(ADMIN).settings[SIZE]
+    assert stale.state is Adoption.UNKNOWN
+    assert stale.note.endswith(NOTE_PENDING)
+    rig.service.wait_for_refresh()
     failed = rig.service.summary(ADMIN).settings[SIZE]
     assert failed.state is Adoption.UNKNOWN
     assert failed.note != NOTE_PENDING
     assert "could not be read" in failed.note
     assert rig.adapter.calls.count("read-running-settings") == CALLS_AFTER_FAILURE
+
+
+def test_an_expired_measurement_is_served_at_once_and_refreshed_once() -> None:
+    rig = build_rig()
+    apply_size(rig)
+    rig.clock.advance(timedelta(seconds=1))
+    rig.service.running_snapshot([SIZE])
+    first = rig.service.running_snapshot([SIZE])
+    assert rig.adapter.calls.count("read-running-settings") == 1
+    rig.clock.advance(MEASUREMENT_INTERVAL)
+    served = [rig.service.running_snapshot([SIZE]) for _ in range(3)]
+    assert all(snapshot.attempted_at == first.attempted_at for snapshot in served[:1])
+    rig.service.wait_for_refresh()
+    assert rig.adapter.calls.count("read-running-settings") == CALLS_AFTER_FAILURE
+    assert rig.service.running_snapshot([SIZE]).attempted_at > first.attempted_at
 
 
 def test_a_new_generation_discards_the_cached_measurement() -> None:

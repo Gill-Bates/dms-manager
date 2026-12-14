@@ -16,6 +16,7 @@ from app.auth.passwords import hash_password
 from app.auth.roles import Role
 from app.auth.service import Principal
 from app.db.sqlite.repositories import DesiredStateRepository, SettingsRepository, UserRepository
+from app.runtime import request_memo
 from app.services.onboarding import (
     SETTING_KEY,
     IdentityInput,
@@ -115,6 +116,22 @@ def test_an_existing_installation_gets_no_wizard(rig: Rig, state: str) -> None:
 def test_a_confirmed_desired_state_snapshot_means_no_wizard(rig: Rig) -> None:
     DesiredStateRepository(rig.world.database).append("bootstrap", "root", {"settings": {}})
     assert rig.service.offer().reason is OfferReason.EXISTING_INSTALLATION
+
+
+def test_the_offer_is_computed_once_per_bound_request_and_fresh_outside_one(rig: Rig) -> None:
+    reads: list[str] = []
+
+    def counting() -> str:
+        reads.append("read")
+        return "fresh"
+
+    service = OnboardingService(rig.world.database, rig.world.auth, rig.world.audit, counting, rig.world.clock)
+    with request_memo.bound(request_memo.RequestMemo()):
+        assert [service.offer().offered for _ in range(3)] == [True, True, True]
+    assert len(reads) == 1
+    service.offer()
+    service.offer()
+    assert reads == ["read"] * 3
 
 
 def test_an_undeterminable_state_is_never_offered(rig: Rig) -> None:

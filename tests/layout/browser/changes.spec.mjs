@@ -477,7 +477,8 @@ test("a missing starting point is explained in Changes and badged on the dashboa
 			await expect(tableRegion).toHaveAttribute("tabindex", "0");
 			await tableRegion.focus();
 			await page.keyboard.press("End");
-			await expect.poll(() => tableRegion.evaluate((region) => region.scrollTop)).toBeGreaterThan(0);
+			await expect.poll(() => tableRegion.evaluate((region) => region.scrollHeight - region.clientHeight - region.scrollTop)).toBeLessThanOrEqual(1);
+			await tableRegion.evaluate((region) => { region.scrollTop = 0; });
 		}
 		await disclosure.locator("summary").click();
 		await expect(disclosure).not.toHaveAttribute("open", "");

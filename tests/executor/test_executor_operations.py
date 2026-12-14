@@ -244,6 +244,19 @@ def test_socket_server_answers_garbage_and_oversize_without_effect(env: Environm
     check_equal(env.supervisor.calls, [])
 
 
+def test_a_dropped_connection_names_the_operation_and_the_elapsed_time(
+    env: Environment, caplog: pytest.LogCaptureFixture
+) -> None:
+    client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    with server:
+        client.sendall(json.dumps({"operation": "read-state", "params": {"area": "dms"}}).encode() + b"\n")
+        client.close()
+        executor_module.serve_connection(env.executor, server)
+    warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+    check(len(warnings) == 1)
+    check(re.fullmatch(r"connection dropped after \d+\.\d s during 'read-state': .*", warnings[0]) is not None)
+
+
 def test_open_socket_replaces_a_stale_socket_and_refuses_other_files(env: Environment) -> None:
     server = executor_module.open_socket(env.paths, group=os.getgid(), owner=ME)
     server.close()

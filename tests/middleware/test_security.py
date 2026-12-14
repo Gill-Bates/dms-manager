@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator
 from http import HTTPStatus
 
@@ -25,7 +26,7 @@ from app.api.v1 import errors
 from app.api.v1 import system as system_api
 from app.auth.cookies import SESSION_COOKIE
 from app.main import ALLOWED_ORIGINS_ENV, MAX_BODY_ENV, TRUSTED_PROXIES_ENV, create_app
-from app.middleware import rate_limit
+from app.middleware import rate_limit, server_timing
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER, csrf_token_for
 from app.middleware.rate_limit import (
     DEFAULT_RULES,
@@ -38,6 +39,7 @@ from app.middleware.rate_limit import (
 from app.middleware.route_limit import SPEC_ATTRIBUTE
 from app.middleware.route_limit import rate_limit as route_rate_limit
 from app.middleware.security_headers import enforced_policy, report_only_policy
+from app.runtime import request_memo, request_timing
 from app.startup import StartupError
 from app.web.views import changes as changes_view
 from app.web.views import domains as domains_view
@@ -46,6 +48,7 @@ from app.web.views import onboarding as onboarding_view
 from app.web.views import system as system_view
 from tests.api.support import build_world
 
+SLOW_ENV = server_timing.SLOW_REQUEST_ENV
 KEY = "k8Qz3vN7xW1bT5mY9pL2cD6hJ4sR0aFe"
 ORIGIN = "http://testserver"
 SESSION = "session-value-of-the-client"
@@ -433,6 +436,78 @@ def test_a_malformed_content_length_is_a_client_error(client: TestClient) -> Non
 def test_an_invalid_body_limit_setting_stops_the_start(value: str) -> None:
     with pytest.raises(StartupError):
         create_app({"DMS_MANAGER_SESSION_KEY": KEY, MAX_BODY_ENV: value})
+
+
+# Server-Timing and the slow-request log
+
+
+def _timed_app(env: dict[str, str] | None = None) -> FastAPI:
+    app = build(env)
+
+    def page() -> dict[str, bool]:
+        request_timing.record_executor_call(0.25)
+        request_timing.record_executor_call(0.25)
+        request_timing.record_probe(0.1)
+        return {"page": True}
+
+    app.add_api_route("/ui/timed", page, methods=["GET"])
+    app.add_api_route("/ui/events/timed", page, methods=["GET"])
+    return app
+
+
+def test_ui_responses_carry_the_server_timing_of_the_request() -> None:
+    with TestClient(_timed_app()) as client:
+        header = client.get("/ui/timed").headers["server-timing"]
+        assert 'executor;dur=500.0;desc="2 calls"' in header
+        assert "probe;dur=100.0" in header
+        assert re.match(r"total;dur=\d+\.\d, ", header)
+        assert "server-timing" not in client.get("/page").headers
+        assert "server-timing" not in client.get("/ui/events/timed").headers
+
+
+def test_a_read_request_computes_a_memoized_value_once_and_a_write_every_time() -> None:
+    calls: list[int] = []
+    app = build()
+
+    def compute() -> int:
+        return request_memo.once("value", lambda: calls.append(1) or len(calls))
+
+    def page() -> dict[str, list[int]]:
+        return {"seen": [compute(), compute(), compute()]}
+
+    app.add_api_route("/ui/memo", page, methods=["GET", "POST"])
+    with TestClient(app) as client:
+        assert client.get("/ui/memo").json() == {"seen": [1, 1, 1]}
+        assert client.get("/ui/memo").json() == {"seen": [2, 2, 2]}
+        assert client.post("/ui/memo", headers={"Origin": ORIGIN, CSRF_HEADER: signed_in(client)}).json() == {
+            "seen": [3, 4, 5]
+        }
+
+
+def test_a_request_over_the_threshold_is_logged_with_its_executor_share(caplog: pytest.LogCaptureFixture) -> None:
+    with (
+        caplog.at_level(logging.WARNING, logger=server_timing.log.name),
+        TestClient(_timed_app({SLOW_ENV: "0.0001"})) as client,
+    ):
+        client.get("/ui/timed")
+    messages = [record.getMessage() for record in caplog.records]
+    assert len(messages) == 1
+    assert "GET /ui/timed" in messages[0]
+    assert "0.50 s in 2 executor calls" in messages[0]
+
+
+def test_a_request_under_the_threshold_or_with_the_log_off_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger=server_timing.log.name):
+        for value in ("60", "0"):
+            with TestClient(_timed_app({SLOW_ENV: value})) as client:
+                client.get("/ui/timed")
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize("value", ["-1", "nope", "nan", "inf"])
+def test_an_invalid_slow_request_setting_stops_the_start(value: str) -> None:
+    with pytest.raises(StartupError):
+        create_app({"DMS_MANAGER_SESSION_KEY": KEY, SLOW_ENV: value})
 
 
 # Rate limit (Requirement 25.5)

@@ -37,6 +37,7 @@ from app.db.sqlite.repositories import (
 )
 from app.provisioning.inputs import check_dns_name
 from app.provisioning.service import ProvisioningError
+from app.runtime import request_memo
 from app.security.crypto import CryptoError
 from app.security.dms_password_hash import Sha512CryptHasher
 from app.services.dms_start_writer import StartWriteError, install_certificate
@@ -263,10 +264,16 @@ class OnboardingService:
         return suggested_hostname()
 
     def offer(self) -> Offer:
-        """The wizard is offered only for a new or interrupted installation without a confirmed snapshot."""
+        """The wizard is offered only for a new or interrupted installation without a confirmed snapshot.
+
+        Within one read-only web request the answer is computed once.
+        """
+        return request_memo.once((id(self), "offer"), self._compute_offer)
+
+    def _compute_offer(self) -> Offer:
         try:
             state = self._config_state()
-            has_snapshot = self._snapshots.latest() is not None
+            has_snapshot = self._snapshots.exists()
         except OSError, ValueError, ProvisioningError, sqlite3.Error:
             return Offer(False, OfferReason.UNDETERMINABLE)
         if has_snapshot or state not in _INSTALLATION_OFFERED:

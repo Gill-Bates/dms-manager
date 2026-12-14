@@ -47,7 +47,7 @@ says why.
 | --- | --- | --- |
 | Mail server not connected | Unavailable | DMS could not be read; the mail server is down or unreachable. |
 | Mail server version not confirmed | Analyzing, then Unknown | The DMS version check is running, or it finished without a confirmed version. See [DMS version](configuration/dms-version.md#without-a-confirmed-version). |
-| Mail server is being read | Analyzing | The first read of DMS has not finished. The page refreshes a few times by itself. |
+| Mail server is being read | Analyzing | The first read of DMS has not finished, or the executor was busy before any state was read. The notice on the *System* page asks again every 5 seconds, up to 24 times, and disappears once the mail server is connected; reload the page after that. |
 | No adapter for this mail server | Failed | No DMS adapter is active for this version. |
 
 The notice links to the setup page while the setup is not finished, otherwise to the *Services* tab of the *System* page.

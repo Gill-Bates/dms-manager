@@ -23,6 +23,7 @@ from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, ra
 from app.services.dms_backup import coverage as backup_coverage
 from app.services.dms_views import ServiceRuntime
 from app.services.read_state import BADGE_KEY_PENDING, REFRESH_LIMIT, exhausted
+from app.services.readiness import ConnectionState
 from app.services.service_profile import SRS_KEY, ServiceAccess
 from app.services.staging import CONFLICT_OVERLAP
 from app.web.multipart import read_upload
@@ -177,7 +178,15 @@ def _tab_id(value: str) -> str:
 def _page_context(ctx: Ctx, tab: str, attempt: int = 0) -> dict[str, Any]:
     """Only the selected tab is read; the server renders its panel, so the page works without JavaScript."""
     data = _services_context(ctx) if tab == "services" else _overview_context(ctx, attempt)
-    return {"tab": tab, "system_tabs": TABS, "connection": ctx.services.dms_connection(), **data}
+    connection = ctx.services.dms_connection()
+    return {
+        "tab": tab,
+        "system_tabs": TABS,
+        "connection": connection,
+        "connection_refresh": connection.state is ConnectionState.PENDING and not exhausted(attempt),
+        "connection_attempt": attempt,
+        **data,
+    }
 
 
 _TAB_LABEL = {tab: label for tab, label, _icon in TABS}

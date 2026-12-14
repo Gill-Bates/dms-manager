@@ -238,16 +238,34 @@ class _Measurement:
     covers: dict[str, str | None] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class RunningSnapshot:
+    """The running values of a set of keys as one executor measurement; ``readings`` None = the read failed."""
+
+    keys: frozenset[str]
+    signature: tuple[tuple[str, int], ...]
+    attempted_at: datetime
+    readings: dict[str, RunningSettingReading] | None
+    unsupported: bool
+
+
 class StartAdoptionService:
-    """Reads the adoption state; one measurement per interval is shared by every caller."""
+    """Reads the adoption state; one measurement per interval is shared by every caller.
+
+    A request never waits for a refresh of an existing measurement: an expired one is served as it is (its
+    readings carry their own observation time) and refreshed once in the background. Only a request without
+    a usable measurement (none yet, a new write generation, new keys) reads synchronously.
+    """
 
     def __init__(self, dependencies: AdoptionDependencies, options: AdoptionOptions | None = None) -> None:
         self._deps = dependencies
         self._options = options or AdoptionOptions()
         self._generations = StartGenerationRepository(dependencies.database)
         self._reader = ActualStateReader(dependencies.adapter, dependencies.registry, self._options.clock)
-        self._lock = threading.Lock()
-        self._measurement: _Measurement | None = None
+        self._state_lock = threading.Lock()
+        self._read_lock = threading.Lock()
+        self._snapshot: RunningSnapshot | None = None
+        self._refresher: threading.Thread | None = None
 
     def summary(self, actor: Actor) -> AdoptionSummary:
         """The adoption state of every written start setting; the permission is checked before any read."""
@@ -264,7 +282,7 @@ class StartAdoptionService:
         keys = sorted(generations)
         written = self._reader.read(keys).values if keys else {}
         now = self._options.clock()
-        measurement = self._measure(keys, now) if keys else None
+        measurement = self._measure(keys) if keys else None
         contract = self._contract(generations, measurement)
         observations = {} if measurement is None else measurement.observations
         views = evaluate_adoption(generations, written, observations, contract, now=now)
@@ -301,31 +319,82 @@ class StartAdoptionService:
             )
         return contract
 
-    def _measure(self, keys: list[str], now: datetime) -> _Measurement:
-        """The shared measurement; a new generation or an expired interval starts a new one."""
-        signature = tuple((key, record["id"]) for key, record in sorted(self._generations.latest_per_key().items()))
-        with self._lock:
-            current = self._measurement
-            if (
-                current is not None
-                and current.signature == signature
-                and now - current.attempted_at < self._options.interval
-            ):
-                return current
-            self._measurement = self._take(keys, signature, now)
-            return self._measurement
+    def _measure(self, keys: list[str]) -> _Measurement:
+        """The measurement of the keys written so far, taken from the shared snapshot."""
+        signature = self._signature()
+        snapshot = self.running_snapshot(keys, signature=signature)
+        return self._measurement_of(snapshot, keys, signature)
 
-    def _take(self, keys: list[str], signature: tuple[tuple[str, int], ...], now: datetime) -> _Measurement:
-        readings, unsupported = self.read_running(keys)
-        if unsupported:
-            return _Measurement(signature, now, observed=dict.fromkeys(keys, OBSERVATION_NONE))
-        measurement = _Measurement(signature, now)
-        for reading in (readings or {}).values():
-            measurement.observed[reading.key] = (
+    def _signature(self) -> tuple[tuple[str, int], ...]:
+        return tuple((key, record["id"]) for key, record in sorted(self._generations.latest_per_key().items()))
+
+    def running_snapshot(
+        self, keys: Sequence[str], *, signature: tuple[tuple[str, int], ...] | None = None
+    ) -> RunningSnapshot:
+        """The shared measurement of the keys; a stale one is returned at once and refreshed in the background."""
+        wanted = frozenset(keys)
+        signature = self._signature() if signature is None else signature
+        now = self._options.clock()
+        with self._state_lock:
+            current = self._snapshot
+            usable = current is not None and wanted <= current.keys and current.signature == signature
+            if current is not None and usable:
+                if now - current.attempted_at >= self._options.interval:
+                    self._start_refresh(current.keys, signature)
+                return current
+            wanted |= frozenset() if current is None else current.keys
+        with self._read_lock:
+            with self._state_lock:
+                current = self._snapshot
+                if current is not None and wanted <= current.keys and current.signature == signature:
+                    return current
+            return self._store(self._read_snapshot(wanted, signature))
+
+    def _start_refresh(self, keys: frozenset[str], signature: tuple[tuple[str, int], ...]) -> None:
+        """Start the one background refresh; the caller holds the state lock."""
+        if self._refresher is not None and self._refresher.is_alive():
+            return
+        self._refresher = threading.Thread(
+            target=self._refresh, args=(keys, signature), name="adoption-refresh", daemon=True
+        )
+        self._refresher.start()
+
+    def wait_for_refresh(self, timeout: float | None = None) -> None:
+        """Wait for the running background refresh, if any."""
+        refresher = self._refresher
+        if refresher is not None:
+            refresher.join(timeout)
+
+    def _refresh(self, keys: frozenset[str], signature: tuple[tuple[str, int], ...]) -> None:
+        with self._read_lock:
+            self._store(self._read_snapshot(keys, signature))
+
+    def _store(self, snapshot: RunningSnapshot) -> RunningSnapshot:
+        with self._state_lock:
+            self._snapshot = snapshot
+        return snapshot
+
+    def _read_snapshot(self, keys: frozenset[str], signature: tuple[tuple[str, int], ...]) -> RunningSnapshot:
+        attempted_at = self._options.clock()
+        readings, unsupported = self.read_running(sorted(keys))
+        return RunningSnapshot(keys, signature, attempted_at, readings, unsupported)
+
+    @staticmethod
+    def _measurement_of(
+        snapshot: RunningSnapshot, keys: Sequence[str], signature: tuple[tuple[str, int], ...]
+    ) -> _Measurement:
+        if snapshot.unsupported:
+            return _Measurement(signature, snapshot.attempted_at, observed=dict.fromkeys(keys, OBSERVATION_NONE))
+        measurement = _Measurement(signature, snapshot.attempted_at)
+        for key in keys:
+            reading = (snapshot.readings or {}).get(key)
+            if reading is None:
+                continue
+            measurement.observed[key] = (
                 OBSERVATION_NONE if reading.state == "not_observable" else reading.source or "observed"
             )
-            measurement.covers[reading.key] = reading.covers
-            measurement.observations[reading.key] = [
+            measurement.covers[key] = reading.covers
+            measurement.observations[key] = [
                 Observation(reading.state, reading.value, reading.started_at, reading.observed_at)
             ]
         return measurement
@@ -524,8 +593,12 @@ class MailServerSettingsService:
         summary = self._deps.adoption.summary(actor)
         keys = [d.key for d in definitions if not d.sensitive]
         stored = self._deps.adoption.read_stored(keys) if keys else {}
-        live, unsupported = self._deps.adoption.read_running(keys) if keys and running else ({}, False)
-        return _Context(summary, stored, live, unsupported, self._deps.staging.list_change_sets(actor, None))
+        live, unsupported = ({}, False)
+        if keys and running:
+            snapshot = self._deps.adoption.running_snapshot(keys)
+            live, unsupported = snapshot.readings, snapshot.unsupported
+        # Only open change sets can stage a value, so the settled history stays out of the page.
+        return _Context(summary, stored, live, unsupported, self._deps.staging.list_change_sets(actor, OPEN_STATUSES))
 
     def _setting(self, actor: Actor, definition: SettingDefinition, context: _Context) -> MailServerSetting:
         return MailServerSetting(

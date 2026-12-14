@@ -91,6 +91,7 @@ CONNECTION_FACTS: dict[str, dict[str, Any]] = {
     "version-unconfirmed": {"version_confirmed": False, "version_lock": "unconfirmed"},
     "checking": {"version_confirmed": False, "version_lock": "checking"},
     "no-adapter": {"adapter_selected": False},
+    "reading": {"adapter_selected": True, "version_confirmed": True, "dms_pending": True, "executor_busy": True},
 }
 LOG_STYLES = {"events", "ipv6", "long-title"}
 LONG_TITLE_USER = "a-very-long-mailbox-local-part-" + "x" * 48

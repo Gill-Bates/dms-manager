@@ -1,3 +1,4 @@
+{% import "components/pending_refresh.html" as refresh %}
 {# The one status vocabulary: key -> (tone, label). DESIGN.md (DMS-STATUS-002) documents it; callers pass a key only. #}
 {% set STATUS_VOCABULARY = {
   "ready": ("success", "Ready"), "active": ("success", "Active"), "enabled": ("success", "Enabled"),
@@ -407,6 +408,12 @@
   {% endif %}
   {% elif connection.next_step %}<p><a href="/ui/system?tab=services">{{ connection.next_step|e }}</a></p>{% endif %}
   {% endif %}
+{%- endmacro %}
+{# The notice block with its id. While the connection is still PENDING on a GET it asks the same URL again (bounded by
+   read_state.REFRESH_LIMIT) and swaps itself, so "Analyzing" never outlives the state; nothing is emitted when connected. #}
+{% macro connection_notice_block(id, connection, request, setup_cta=False) -%}
+  {% set again = connection_refresh(request, connection) %}
+  <div id="{{ id }}"{% if again %} {{ refresh.attrs(again.url, again.attempt) }} hx-select="#{{ id }}"{% endif %}>{{ connection_notice(connection, setup_cta) }}</div>
 {%- endmacro %}
 {% macro theme_toggle(extra_class="") -%}
   <button class="ui-icon-button{% if extra_class %} {{ extra_class }}{% endif %}" type="button" data-theme-toggle aria-label="Change theme" title="Change theme">

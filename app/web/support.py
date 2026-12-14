@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -46,8 +46,8 @@ from app.services.dms_views import (
 )
 from app.services.drift import PERMISSION_DECIDE
 from app.services.ports import Actor, PermissionDeniedError
-from app.services.read_state import ReadState
-from app.services.readiness import DmsConnection
+from app.services.read_state import REFRESH_LIMIT, ReadState, exhausted
+from app.services.readiness import ConnectionState, DmsConnection
 from app.services.staging import (
     DMS_NOT_CONNECTED,
     PERMISSION_APPLY,
@@ -70,6 +70,21 @@ TEMPLATES.env.globals["audit_action"] = audit_action
 TEMPLATES.env.globals["MIN_PASSWORD_LENGTH"] = MIN_PASSWORD_LENGTH
 TEMPLATES.env.globals["MAX_PASSWORD_LENGTH"] = MAX_PASSWORD_LENGTH
 TEMPLATES.env.globals["audit_result"] = audit_result
+
+
+def connection_refresh(request: Request, connection: DmsConnection) -> dict[str, Any] | None:
+    """The URL and attempt of a bounded refresh while the connection is PENDING on a GET, else None."""
+    if connection.state is not ConnectionState.PENDING or request.method != "GET":
+        return None
+    raw = request.query_params.get("pending", "0")
+    attempt = min(int(raw), REFRESH_LIMIT) if raw.isdecimal() else 0
+    if exhausted(attempt):
+        return None
+    query = urlencode([(key, value) for key, value in request.query_params.multi_items() if key != "pending"])
+    return {"url": request.url.path + (f"?{query}" if query else ""), "attempt": attempt}
+
+
+TEMPLATES.env.globals["connection_refresh"] = connection_refresh
 TEMPLATES.env.filters["ui_error"] = error_text
 TEMPLATES.env.filters["local_time"] = local_time
 TEMPLATES.env.filters["local_number"] = local_number

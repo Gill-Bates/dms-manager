@@ -45,13 +45,40 @@ test("the Domains page has no tab list and its pencil opens the edit page with t
 	await page.getByRole("link", { name: "Back to domains" }).click();
 	await expect(page).toHaveURL(/\/ui\/domains$/);
 });
-for (const width of [320, 375, 1280]) {
-	test(`the edit page fits a ${width}px viewport without horizontal overflow`, async ({ page }) => {
-		await page.setViewportSize({ width, height: 900 });
-		await page.goto(EDIT);
-		expect(await overflowsHorizontally(page)).toBe(false);
-	});
+for (const theme of ["light", "dark"]) {
+	for (const width of [320, 375, 1280]) {
+		test(`the edit page fits a ${width}px viewport without horizontal overflow in the ${theme} theme`, async ({ page }) => {
+			await page.setViewportSize({ width, height: 900 });
+			await page.goto("/ui/dashboard");
+			await setTheme(page, theme);
+			await page.goto(EDIT);
+			await expect(page.getByRole("heading", { level: 2, name: "DMARC", exact: true })).toBeVisible();
+			expect(await overflowsHorizontally(page)).toBe(false);
+			await resetTheme(page);
+		});
+	}
 }
+// DMS-AREA-001: the sections of the domain page sit in two equal columns above the shell breakpoint, in reading order, and in one column below it.
+test("the edit page lays its sections out in two equal columns at 1280 px and in one column at 375 px", async ({ page }) => {
+	const boxes = () => page.evaluate(() => ["dkim", "spf", "dmarc"].map((name) => {
+		const box = document.querySelector(`#${name}-panel > .panel`).getBoundingClientRect();
+		return { left: box.left, top: box.top, width: box.width };
+	}));
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.goto(EDIT);
+	await expect(section(page, "dmarc")).toBeVisible();
+	const [dkim, spf, dmarc] = await boxes();
+	expect(spf.left).toBeGreaterThan(dkim.left + dkim.width - 1);
+	expect(Math.abs(spf.top - dkim.top)).toBeLessThan(2);
+	expect(Math.abs(spf.width - dkim.width)).toBeLessThan(2);
+	expect(Math.abs(dmarc.left - dkim.left)).toBeLessThan(2);
+	expect(dmarc.top).toBeGreaterThan(dkim.top);
+	await page.setViewportSize({ width: 375, height: 900 });
+	const stacked = await boxes();
+	expect(new Set(stacked.map((box) => Math.round(box.left))).size).toBe(1);
+	expect(stacked[1].top).toBeGreaterThan(stacked[0].top);
+	expect(stacked[2].top).toBeGreaterThan(stacked[1].top);
+});
 test("the edit page of another managed domain names that domain in every section", async ({ page }) => {
 	await page.goto(OTHER);
 	await expect(page.getByRole("heading", { level: 1, name: "Domain example.org" })).toBeVisible();

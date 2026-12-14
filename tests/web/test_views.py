@@ -18,6 +18,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from http import HTTPStatus
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
 import pytest
@@ -485,6 +486,26 @@ def test_antispam_states_when_rspamd_is_disabled(world: ApiWorld) -> None:
     page = Browser(world).get("/ui/antispam").text
     assert "unavailable: Rspamd is disabled" in page
     assert 'id="stats-title"' not in page
+
+
+@pytest.mark.parametrize("path", ["/ui/antispam", "/ui/system/mail-server"])
+def test_settings_pages_read_the_running_values_once_while_the_measurement_is_fresh(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    reads: list[str] = []
+    run_operation = world.adapter.run_operation
+
+    def counting(call: Any) -> Any:
+        reads.append(call.operation)
+        return run_operation(call)
+
+    monkeypatch.setattr(world.adapter, "run_operation", counting)
+    browser = Browser(world)
+    assert browser.get(path).status_code == HTTPStatus.OK
+    first = reads.count("read-running-settings")
+    assert browser.get(path).status_code == HTTPStatus.OK
+    assert first == 1
+    assert reads.count("read-running-settings") == first
 
 
 def test_the_antispam_chart_asks_only_for_ranges_the_timeseries_api_serves(world: ApiWorld) -> None:
@@ -1733,6 +1754,50 @@ def test_the_system_tab_comes_from_the_url_and_the_server_renders_only_its_panel
     for value in ("", "unknown", "BACKUP"):
         assert 'id="overview-tab"' in browser.get(f"/ui/system?tab={value}").text
         assert re.search(r'id="overview-tab"[^>]*aria-selected="true"', browser.get(f"/ui/system?tab={value}").text)
+
+
+def test_the_system_notice_refreshes_itself_while_pending_and_not_when_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    signal = connection(ReadinessFacts(adapter_selected=True, version_confirmed=True, dms_pending=True))
+    with monkeypatch.context() as patch:
+        patch.setattr(world.services, "dms_connection", lambda: signal)
+        for attempt in (0, 7):
+            page = browser.get(f"/ui/system?pending={attempt}").text
+            notice = page[page.index('id="system-connection-notice"') :].split(">", 1)[0]
+            assert f'hx-get="/ui/system?tab=overview&amp;pending={attempt + 1}"' in notice
+            assert 'hx-select="#system-connection-notice"' in notice
+        spent = browser.get("/ui/system?pending=24").text
+        assert 'id="system-connection-notice">' in spent
+    assert "system-connection-notice" not in browser.get("/ui/system").text
+
+
+@pytest.mark.parametrize(
+    ("path", "block"),
+    [
+        ("/ui/queue", "queue-connection-notice"),
+        ("/ui/domains", "domains-connection-notice"),
+        ("/ui/mailboxes", "mailboxes-connection-notice"),
+        ("/ui/aliases", "aliases-connection-notice"),
+        ("/ui/antispam", "antispam-connection-notice"),
+        ("/ui/system/mail-server", "mail-server-connection-notice"),
+    ],
+)
+def test_the_other_connection_notices_refresh_themselves_while_pending_only(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, path: str, block: str
+) -> None:
+    browser = Browser(world)
+    signal = connection(ReadinessFacts(adapter_selected=True, version_confirmed=True, dms_pending=True))
+    with monkeypatch.context() as patch:
+        patch.setattr(world.services, "dms_connection", lambda: signal)
+        for attempt in (0, 7):
+            page = browser.get(f"{path}?pending={attempt}").text
+            notice = page[page.index(f'id="{block}"') :].split(">", 1)[0]
+            assert f"pending={attempt + 1}" in notice and f'hx-select="#{block}"' in notice, (path, attempt)
+        spent = browser.get(f"{path}?pending=24").text
+        assert f'id="{block}">' in spent
+    assert f'id="{block}" data-pending-refresh' not in browser.get(path).text
 
 
 def test_backup_lives_in_the_administration_page_and_not_in_the_system_navigation(world: ApiWorld) -> None:

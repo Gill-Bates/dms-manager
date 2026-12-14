@@ -4,7 +4,7 @@
 //
 // The System page (DMS-TAB-002): the tab in the URL, reload and Back, the keys of the tab strip and the page without JavaScript.
 import { expect, test } from "./fixtures.mjs";
-import { visit } from "./support.mjs";
+import { CONTROL_URL, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 const tab = (page, name) => page.getByRole("tab", { name, exact: true });
@@ -71,5 +71,25 @@ test.describe("a service switch", () => {
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
 		await visit(page, "/ui/antispam");
 		await expect(page.getByRole("switch", { name: /ClamAV|Postgrey/ })).toHaveCount(0);
+	});
+});
+test.describe("the connection notice while the mail server is being read", () => {
+	test.use({ pristine: true });
+	const setConnection = async (request, state) => {
+		expect((await request.post(`${CONTROL_URL}/external/connection?state=${state}`)).ok()).toBe(true);
+	};
+	test.afterEach(async ({ request }) => {
+		await setConnection(request, "connected");
+	});
+	test("replaces itself once the connection is healthy", async ({ page, request }) => {
+		await setConnection(request, "reading");
+		await page.goto("/ui/system");
+		const notice = page.locator("#system-connection-notice");
+		await expect(notice).toContainText("Mail server is being read");
+		await expect(notice).toHaveAttribute("data-pending-refresh", "");
+		await setConnection(request, "connected");
+		// The bounded refresh asks again after 5 s, so the state signal needs more than the default 5 s.
+		await expect(notice).toHaveCount(0, { timeout: 12_000 });
+		await expect(page.getByRole("tabpanel")).toContainText("Versions and compatibility");
 	});
 });

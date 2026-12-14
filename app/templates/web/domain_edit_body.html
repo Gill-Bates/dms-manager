@@ -5,10 +5,12 @@
     {{ ui.link_button("Back to domains", "/ui/domains", icon="arrow_back") }}
   {% endcall %}
   {% if not connection.connected %}
-  <div id="domain-edit-connection-notice">{{ ui.connection_notice(connection) }}</div>
+  {{ ui.connection_notice_block("domain-edit-connection-notice", connection, request) }}
   {% else %}
-  {% include "web/domains_dkim.html" %}
-  {% include "web/domains_spf.html" %}
-  {% include "web/domains_dmarc.html" %}
+  <div class="tile-grid" data-domain-sections>
+    {% include "web/domains_dkim.html" %}
+    {% include "web/domains_spf.html" %}
+    {% include "web/domains_dmarc.html" %}
+  </div>
   {% endif %}
 </div>

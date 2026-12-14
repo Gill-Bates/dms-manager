@@ -145,8 +145,12 @@ def _with_executor_failure(facts: ReadinessFacts) -> ReadinessFacts:
     """The executor knows an abort at once; the cached snapshot may still show the DMS that was running before it."""
     known, failure = probe_failure()
     if not known:
-        # No executor answer younger than 30 s: neither "reachable" nor "unreachable" can be vouched for.
-        return facts if facts.dms_reachable is False else replace(facts, dms_reachable=None, executor_busy=True)
+        # An inconclusive probe cannot disprove a complete positive snapshot; it only finds fresh aborts.
+        if facts.dms_reachable is False or (
+            facts.dms_reachable is True and not facts.dms_partial and not facts.dms_pending
+        ):
+            return facts
+        return replace(facts, dms_reachable=None, executor_busy=True)
     if not failure:
         return facts
     return replace(facts, dms_reachable=False, dms_partial=False, dms_pending=False, dms_failure=failure)

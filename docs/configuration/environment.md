@@ -31,6 +31,7 @@ environment wins. Set at most one form per key; setting both is refused.
 | `DMS_MANAGER_BACKUP_DIR` | `/var/backups/dms-manager` in the image; otherwise `<data dir>/backups` | Directory for management backups. |
 | `DMS_MANAGER_DATA_DIR` | `data` in the project directory | Base directory for the two paths above when `python -m app` runs outside the image and neither is set. |
 | `DMS_MANAGER_MAX_BODY_BYTES` | `1048576` (1 MiB) | Largest accepted request body, a positive integer. Larger requests get HTTP 413. |
+| `DMS_MANAGER_SLOW_REQUEST_SECONDS` | `2` | A UI page that takes at least this many seconds is logged as a warning with its executor share; `0` turns the log off. Every UI response also carries a `Server-Timing` header. |
 
 The directories must be writable for the manager user. Otherwise the manager stops with a log line that names the
 path.

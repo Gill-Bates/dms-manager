@@ -1,6 +1,6 @@
 {% import "components/ui.html" as ui %}
 {% macro shown_value(item) %}
-  {%- if item.kind in ["known", "not_set"] %}{{ item.text|e }}
+  {%- if item.kind in ["known", "not_set"] %}{{ item.text|e }}{% if item.note %} <small class="text-muted">{{ item.note|e }}</small>{% endif %}
   {%- else %}{{ ui.status_badge("unknown") }}{% if item.note %} <small class="text-muted">{{ item.note|e }}</small>{% endif %}{% endif -%}
 {% endmacro %}
 {% macro setting_tile(row, access, base_url) %}
@@ -59,7 +59,7 @@
   {{ ui.page_heading("System → Mail server settings", "Start settings of the mail server, grouped by topic.") }}
   <p class="text-muted">Saved is the approved value of the manager. Written is the value stored for the next start of the mail server. Running is what the mail server shows now. They are separate statements: a changed value counts as effective only when the running mail server confirms it. Unknown means the state could not be read.</p>
   {% if not connection.connected %}
-  <div id="mail-server-connection-notice">{{ ui.connection_notice(connection) }}</div>
+  {{ ui.connection_notice_block("mail-server-connection-notice", connection, request) }}
   {% elif problem %}
   {{ ui.problem_panel("Mail server settings", problem) }}
   {% else %}

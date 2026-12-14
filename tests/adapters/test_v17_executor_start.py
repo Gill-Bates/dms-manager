@@ -307,6 +307,34 @@ def test_the_rspamd_group_readings_come_from_one_observation_and_are_unknown_whe
     check_equal(readings[keys[3]].state, "unknown")
 
 
+class RecordingLink:
+    """The real link that remembers the area of every read-state request."""
+
+    def __init__(self, link: Any) -> None:
+        self._link = link
+        self.areas: list[str] = []
+
+    def call(self, operation: str, params: Any = None, **kwargs: Any) -> Any:
+        if operation == "read-state":
+            self.areas.append(params["area"])
+        return self._link.call(operation, params, **kwargs)
+
+
+def test_every_observed_key_is_read_with_one_request_per_area(rig: Rig) -> None:
+    link = RecordingLink(rig.world.link)
+    operations = executor_start.ExecutorStartSettingsOperations(rig.volume, link=link)
+    keys = list(executor_start.OBSERVED_KEYS)
+    rig.world.supervisor.state = RUNNING
+    readings = operations.running(keys)
+    check_equal([reading.key for reading in readings], keys)
+    check_equal(sorted(link.areas), ["clamav", "message_size", "postfix", "reports", "rspamd", "services", "srs"])
+    rig.world.stop()
+    link.areas.clear()
+    failed = operations.running(keys)
+    check(all(reading.state == "unknown" for reading in failed))
+    check_equal(len(link.areas), len(set(link.areas)))
+
+
 def test_an_unreachable_executor_gives_an_unknown_reading_not_an_error(rig: Rig) -> None:
     rig.world.stop()
 

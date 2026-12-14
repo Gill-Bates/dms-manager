@@ -105,6 +105,19 @@ def test_country_flags_are_served_from_the_bundled_package() -> None:
     assert "<svg" in response.text
 
 
+def test_static_files_revalidate_and_vendor_files_live_longer() -> None:
+    client = TestClient(create_app({SESSION_KEY_ENV: KEY}))
+    own = client.get("/static/js/theme.js")
+    vendor = client.get("/static/vendor/htmx/htmx.min.js")
+    flag = client.get("/static/country-flags/us.svg")
+    assert own.headers["cache-control"] == "public, max-age=300, must-revalidate"
+    assert vendor.headers["cache-control"] == "public, max-age=86400, must-revalidate"
+    assert flag.headers["cache-control"] == "public, max-age=86400, must-revalidate"
+    assert own.headers["etag"]
+    revalidated = client.get("/static/js/theme.js", headers={"If-None-Match": own.headers["etag"]})
+    assert revalidated.status_code == HTTPStatus.NOT_MODIFIED
+
+
 class LifecycleFailureError(Exception):
     pass
 
