@@ -145,7 +145,6 @@ def _first_login(browser: Browser, admin_password: str) -> None:
 
 def _answers(browser: Browser, hostname: str, domain: str, password: str) -> None:
     browser.step("setup", "GET", "/ui/setup/step")
-    browser.step("version", "POST", "/ui/setup/version")
     identity = {
         "hostname": hostname,
         "mail_domain": domain,
@@ -153,7 +152,6 @@ def _answers(browser: Browser, hostname: str, domain: str, password: str) -> Non
     }
     browser.step("identity", "POST", "/ui/setup/identity", identity)
     browser.step("tls", "POST", "/ui/setup/tls", {"mode": "self_signed"})
-    browser.step("profile", "POST", "/ui/setup/profile")
     browser.step("recovery-export", "POST", "/ui/setup/recovery/export")
     browser.step("recovery-confirm", "POST", "/ui/setup/recovery/confirm", {"saved": "on"})
 

@@ -16,11 +16,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.adapters.version_declaration import SHIPPED_RELEASE, Declaration
 from app.auth.roles import Role
 from app.security.crypto import EncryptionKey, KeyRing, generate_key_text
 from app.services.onboarding import OnboardingOptions, OnboardingService
-from app.services.onboarding_profile import assess_profile
 from app.web.views import onboarding as onboarding_view
 from tests.api.support import LOGIN, ORIGIN, ApiWorld, build_world
 from tests.web.test_views import OTHER_CREDENTIAL, Browser
@@ -61,20 +59,16 @@ def identity_fields(**changes: str) -> dict[str, str]:
 def to_step(browser: Browser, step: str) -> None:
     assert browser.get(SETUP).status_code == HTTPStatus.OK
     actions = {
-        "version": lambda: browser.post(f"{SETUP}/version"),
         "identity": lambda: browser.post(f"{SETUP}/identity", **identity_fields()),
         "tls": lambda: browser.post(f"{SETUP}/tls", mode="self_signed"),
-        "profile": lambda: browser.post(f"{SETUP}/profile"),
         "recovery": lambda: browser.post(f"{SETUP}/recovery/export"),
         "recovery_confirm": lambda: browser.post(f"{SETUP}/recovery/confirm"),
     }
     reached = {
-        "version": (),
-        "identity": ("version",),
-        "tls": ("version", "identity"),
-        "profile": ("version", "identity", "tls"),
-        "recovery": ("version", "identity", "tls", "profile"),
-        "summary": ("version", "identity", "tls", "profile", "recovery", "recovery_confirm"),
+        "identity": (),
+        "tls": ("identity",),
+        "recovery": ("identity", "tls"),
+        "summary": ("identity", "tls", "recovery", "recovery_confirm"),
     }
     for name in reached[step]:
         assert actions[name]().status_code == HTTPStatus.OK
@@ -107,40 +101,27 @@ def test_an_existing_installation_gets_no_wizard(state: str) -> None:
     assert "not offered" not in refused.text
 
 
-def test_the_first_step_checks_the_dms_version_without_input(world: ApiWorld) -> None:
+def test_the_first_step_is_the_identity_and_the_wizard_has_no_dms_version_or_baseline_step(world: ApiWorld) -> None:
     page = Browser(world).get(SETUP).text
-    assert "Step 1 of 7" in page
-    assert "Does the DMS version match the DMS Manager?" in page
-    assert SHIPPED_RELEASE.version in page
-    assert SHIPPED_RELEASE.digest in page
-    assert "Declared, not measured" in page
-    assert re.search(r"Running container</dt><dd>\s*<span class=\"ui-status ui-status-neutral\"><span>Unknown<", page)
-    assert re.search(
-        r"Adapter in this manager</dt><dd>\s*<span class=\"ui-status ui-status-success\"><span>Correct<", page
-    )
-    assert not re.search(r'<button[^>]*type="submit"[^>]*disabled[^>]*>Continue', page)
-    assert 'name="hostname"' not in page
-    assert 'type="checkbox"' not in page.split("data-version-check")[1].split("</section>")[0]
+    assert "Step 1 of 5" in page
+    assert 'name="hostname"' in page
+    for removed in ("DMS version", "Mail server baseline", "Adapter in this manager", "data-version-check"):
+        assert removed not in page
+    for step in ("version", "profile"):
+        assert Browser(world).post(f"{SETUP}/{step}").status_code == HTTPStatus.NOT_FOUND
 
 
-def test_an_unsupported_dms_version_fails_disables_continue_and_refuses_the_next_step(world: ApiWorld) -> None:
-    service = world.services.onboarding
-    assert service is not None
-    declared = Declaration("16.0.0", "sha256:" + "a" * 64)
-    service.with_options(OnboardingOptions(key_ring=lambda: RING, declaration=lambda: declared))
+def test_the_setup_page_shows_no_mail_server_state_notice_while_the_controller_is_busy(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.web.views.onboarding.probe_failure", lambda: (False, None))
     browser = Browser(world)
-    page = browser.get(SETUP).text
-    assert re.search(
-        r"Adapter in this manager</dt><dd>\s*<span class=\"ui-status ui-status-danger\"><span>Failed<", page
-    )
-    assert "not a verified combination" in page
-    assert re.search(r'<button[^>]*type="submit"[^>]*disabled[^>]*>Continue', page)
-    refused = browser.post(f"{SETUP}/version")
-    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "Step 1 of 7" in refused.text
-    skipped = browser.post(f"{SETUP}/identity", **identity_fields())
-    assert skipped.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "Step 1 of 7" in skipped.text
+    to_step(browser, "summary")
+    for page in (browser.get(SETUP).text, browser.get(f"{SETUP}/step").text):
+        assert "The mail server state is unknown" not in page
+        assert "did not answer in time" not in page
+    monkeypatch.setattr("app.web.views.onboarding.probe_failure", lambda: (True, "DMS stopped: config error"))
+    assert "DMS stopped: config error" in browser.get(SETUP).text
 
 
 def test_the_second_step_is_a_labelled_form_with_a_progress_list(world: ApiWorld) -> None:
@@ -153,7 +134,7 @@ def test_the_second_step_is_a_labelled_form_with_a_progress_list(world: ApiWorld
     assert 'name="postmaster_address"' not in page
     assert "Postmaster address (fixed)" in page
     assert 'aria-current="step"' in page
-    assert "Step 2 of 7" in page
+    assert "Step 1 of 5" in page
     assert 'type="password"' in page
     assert 'name="confirmed_real_values"' not in page
     assert 'name="reauth_password"' not in page
@@ -237,7 +218,7 @@ def test_a_valid_identity_leads_to_the_tls_step_with_the_untrusted_warning(world
     to_step(browser, "identity")
     answer = browser.post(f"{SETUP}/identity", **identity_fields())
     assert answer.status_code == HTTPStatus.OK
-    assert "Step 3 of 7" in answer.text
+    assert "Step 2 of 5" in answer.text
     for mode in ("self_signed", "existing", "external"):
         assert f'value="{mode}"' in answer.text
     assert "local test" in answer.text.lower()
@@ -250,7 +231,6 @@ def test_a_posted_postmaster_address_is_ignored_and_the_derived_one_is_stored(wo
     fields = identity_fields(postmaster_address="admin@other-domain.de")
     assert browser.post(f"{SETUP}/identity", **fields).status_code == HTTPStatus.OK
     browser.post(f"{SETUP}/tls", mode="self_signed")
-    browser.post(f"{SETUP}/profile")
     browser.post(f"{SETUP}/recovery/export")
     browser.post(f"{SETUP}/recovery/confirm")
     page = browser.get(SETUP).text
@@ -266,7 +246,7 @@ def test_self_signed_tls_continues_without_an_acknowledgement_and_the_step_shows
     assert "will not trust it" in step
     accepted = browser.post(f"{SETUP}/tls", mode="self_signed")
     assert accepted.status_code == HTTPStatus.OK
-    assert "Step 4 of 7" in accepted.text
+    assert "Step 3 of 5" in accepted.text
 
 
 def test_an_invalid_certificate_is_a_field_error_and_the_key_is_not_echoed(world: ApiWorld) -> None:
@@ -280,40 +260,11 @@ def test_an_invalid_certificate_is_a_field_error_and_the_key_is_not_echoed(world
     assert 'name="certificate_pem"' in answer.text
 
 
-def _managed_state(world: ApiWorld) -> tuple[object, ...]:
-    settings = world.rows("SELECT * FROM settings_values WHERE key NOT LIKE 'onboarding.%'")
-    return (
-        assess_profile(world.services.matrix),
-        settings,
-        world.rows("SELECT * FROM desired_state_snapshots"),
-        world.rows("SELECT * FROM change_sets"),
-        world.rows("SELECT * FROM change_items"),
-    )
-
-
-def test_the_baseline_step_shows_the_summary_without_variables_and_continues_without_acknowledgement(
-    world: ApiWorld,
-) -> None:
-    browser = Browser(world)
-    to_step(browser, "profile")
-    before = _managed_state(world)
-    page = browser.get(SETUP).text
-    assert "Mail server baseline" in page
-    assert "SMTP, IMAP and TLS" in page
-    assert "Optional services" not in page
-    for gone in ("ENABLE_", "RSPAMD_", "<table", "<caption", "acknowledge", "not proven", "Not proven", "checkbox"):
-        assert gone not in page
-    advanced = browser.post(f"{SETUP}/profile")
-    assert advanced.status_code == HTTPStatus.OK
-    assert _managed_state(world) == before
-    assert "Recovery package" in advanced.text
-
-
 def test_recovery_export_downloads_the_package_once_confirmed(world: ApiWorld) -> None:
     browser = Browser(world)
     to_step(browser, "recovery")
     page = browser.get(SETUP).text
-    assert "Step 5 of 7" in page
+    assert "Step 3 of 5" in page
     exported = browser.post(f"{SETUP}/recovery/export")
     assert exported.status_code == HTTPStatus.OK
     assert exported.headers["content-disposition"].startswith("attachment; filename=")
@@ -331,7 +282,7 @@ def test_the_recovery_step_continues_only_after_the_export(world: ApiWorld) -> N
     assert "export the recovery package first" in refused.text
     browser.post(f"{SETUP}/recovery/export")
     assert not re.search(r'<button[^>]*type="submit"[^>]*disabled[^>]*>Continue', browser.get(SETUP).text)
-    assert "Step 6 of 7" in browser.post(f"{SETUP}/recovery/confirm").text
+    assert "Step 4 of 5" in browser.post(f"{SETUP}/recovery/confirm").text
 
 
 def test_the_summary_shows_overview_checks_warnings_effects_and_no_secrets(world: ApiWorld) -> None:
@@ -356,14 +307,14 @@ def test_cancel_drops_the_input_and_the_wizard_restarts_at_step_one(world: ApiWo
     to_step(browser, "tls")
     answer = browser.post(f"{SETUP}/cancel")
     assert answer.status_code == HTTPStatus.OK
-    assert "Step 1 of 7" in answer.text
+    assert "Step 1 of 5" in answer.text
     assert HOST not in browser.get(SETUP).text
 
 
 def test_a_new_browser_session_of_the_same_user_resumes_at_the_stored_step(world: ApiWorld) -> None:
-    to_step(Browser(world), "profile")
+    to_step(Browser(world), "recovery")
     resumed = Browser(world).get(SETUP).text
-    assert "Step 4 of 7" in resumed
+    assert "Step 3 of 5" in resumed
     assert HOST in resumed
 
 

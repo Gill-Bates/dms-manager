@@ -1,6 +1,6 @@
 {% import "components/ui.html" as ui %}
-{% set labels = {"version": "DMS version", "identity": "Mail server identity", "tls": "TLS certificate", "profile": "Mail server baseline", "recovery": "Recovery package", "summary": "Summary", "confirmed": "Confirmed"} %}
-{% set hints = {"version": "Does the DMS version match the DMS Manager?", "identity": "Host name, mail domain and postmaster account.", "tls": "How clients will trust this server.", "profile": "Secure minimal start configuration.", "recovery": "Export and store the backup key.", "summary": "Review everything before you confirm.", "confirmed": "Start the mail server and check it."} %}
+{% set labels = {"identity": "Mail server identity", "tls": "TLS certificate", "recovery": "Recovery package", "summary": "Summary", "confirmed": "Confirmed"} %}
+{% set hints = {"identity": "Host name, mail domain and postmaster account.", "tls": "How clients will trust this server.", "recovery": "Export and store the backup key.", "summary": "Review everything before you confirm.", "confirmed": "Start the mail server and check it."} %}
 {% set cancel_attrs = {"hx_post": "/ui/setup/cancel", "hx_target": "#wizard-step", "hx_swap": "outerHTML", "hx_confirm": "Discard the entered setup data?", "hx_disabled_elt": "this"} %}
 {% macro actions(label, disabled=False) %}
 <div class="button-row wizard-actions">{{ ui.button(label, kind="primary", type="submit", disabled=disabled) }}{{ ui.button("Cancel setup", type="button", **cancel_attrs) }}</div>
@@ -16,8 +16,6 @@
 <div id="wizard-step" class="wizard{% if in_progress %} wizard-with-progress{% endif %}" data-wizard>
   {% if dms_failure %}
   <div class="wizard-failure">{{ ui.notice({"kind": "error", "title": "The mail server stopped.", "text": dms_failure}) }}</div>
-  {% elif dms_state_unknown %}
-  <div class="wizard-failure">{{ ui.notice({"kind": "warning", "title": "The mail server state is unknown.", "text": "The mail server controller did not answer in time."}) }}</div>
   {% endif %}
   {% if view == "unavailable" %}
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
@@ -57,28 +55,7 @@
     </ol>
   </nav>
   <div class="wizard-main">
-  {% if view == "version" %}
-  <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
-    {{ card_header("DMS version") }}
-    {% set check = version_check %}
-    <dl class="wizard-overview" data-version-check>
-      <dt>Expected DMS version</dt><dd class="u-mono">{{ check.expected_version|e }}</dd>
-      <dt>Expected image digest</dt><dd class="u-mono">{{ check.expected_digest|e }}</dd>
-      <dt>Declared DMS version</dt><dd class="u-mono">{{ (check.declared_version or "none")|e }}</dd>
-      <dt>Declared image digest</dt><dd class="u-mono">{{ (check.declared_digest or "none")|e }}</dd>
-      <dt>Adapter in this manager</dt><dd>{{ ui.status_badge("correct" if check.supported else "failed") }}</dd>
-      <dt>Running container</dt><dd>{{ ui.status_badge("unknown") }} <span class="text-muted">Declared, not measured. The mail server is checked after activation.</span></dd>
-    </dl>
-    {% if check.supported %}
-    <p class="text-muted">This manager has an adapter for the declared DMS version. Nothing is entered in this step.</p>
-    {% else %}
-    <div class="ui-notification ui-notification-error" role="alert"><strong class="ui-notification-title">The DMS version does not match this manager.</strong> <span class="ui-notification-text">{{ check.reason|e }}. Deploy the DMS image of the release that came with this manager, then reload this page.</span></div>
-    {% endif %}
-    {% call ui.hx_form("/ui/setup/version", "DMS version", "wizard-version", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
-      {{ actions("Continue", disabled=not check.supported) }}
-    {% endcall %}
-  </section>
-  {% elif view == "identity" %}
+  {% if view == "identity" %}
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
     {{ card_header("Mail server identity") }}
     <p>Enter the real host name and mail domain. Proposals are only suggestions; placeholder names such as example.org are refused.</p>
@@ -113,19 +90,6 @@
     {% endcall %}
     {% if progress.tls %}<p class="text-muted">Stored choice: {{ progress.tls.mode|replace("_", " ") }}, trust: {{ progress.tls.trust|replace("_", " ") }}.</p>{% endif %}
   </section>
-  {% elif view == "profile" %}
-  <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
-    {{ card_header("Mail server baseline") }}
-    <p>A secure, minimal configuration will be applied automatically. Optional features can be enabled later in Settings.</p>
-    <dl class="wizard-overview">
-      <dt>SMTP, IMAP and TLS</dt><dd>{{ ui.status_badge("enabled") }}</dd>
-      <dt>Rspamd spam protection</dt><dd>{{ ui.status_badge("enabled") }}</dd>
-    </dl>
-    {% call ui.hx_form("/ui/setup/profile", "Mail server baseline", "wizard-profile", target="#wizard-step", data_wizard_form=true, novalidate=true) %}
-      {% if errors.get("profile") %}{{ ui.notice({"kind": "error", "title": "The baseline was not accepted.", "text": errors.get("profile")}) }}{% endif %}
-      {{ actions("Continue") }}
-    {% endcall %}
-  </section>
   {% elif view == "recovery" %}
   <section class="wizard-card ui-card" aria-labelledby="wizard-heading">
     {{ card_header("Recovery package") }}
@@ -150,7 +114,6 @@
       <dt>Mail domain</dt><dd class="u-mono">{{ progress.identity.mail_domain|e }}</dd>
       <dt>Postmaster</dt><dd class="u-mono">{{ progress.identity.postmaster_address|e }} (password set)</dd>
       <dt>TLS</dt><dd class="u-mono">{{ progress.tls.mode|replace("_", " ") }}, {{ progress.tls.trust|replace("_", " ") }}</dd>
-      <dt>Baseline</dt><dd class="u-mono">Secure minimal configuration</dd>
     </dl>
     <h3 class="ui-card-title">Checks</h3>
     <ul class="wizard-checks">

@@ -136,10 +136,8 @@ def observe(service: ActivationService, principal: Principal) -> ActivationProgr
 
 def confirm(rig: Rig, tls: TlsInput | None = None) -> None:
     rig.onboarding.start(rig.admin)
-    rig.onboarding.submit_version(rig.admin)
     rig.onboarding.submit_identity(rig.admin, identity())
     rig.onboarding.submit_tls(rig.admin, tls or TlsInput(mode=TlsMode.SELF_SIGNED))
-    rig.onboarding.submit_profile(rig.admin)
     record = rig.onboarding._load()  # noqa: SLF001 - the recovery step needs the key ring, which is not under test here
     assert record is not None
     rig.onboarding._store({**record, "step": "confirmed"})  # noqa: SLF001

@@ -129,7 +129,6 @@ def wait_for_manager(browser: Any) -> None:
 
 def _answers(browser: Any, hostname: str, domain: str, password: str) -> None:
     browser.step("setup", "GET", "/ui/setup/step")
-    browser.step("version", "POST", "/ui/setup/version")
     identity = {"hostname": hostname, "mail_domain": domain, "postmaster_password": password}
     status, body = browser.call("POST", "/ui/setup/identity", identity)
     if status >= DRIVER.HTTP_REFUSED:
@@ -137,7 +136,6 @@ def _answers(browser: Any, hostname: str, domain: str, password: str) -> None:
         message = f"identity answered {status}: {text[-500:]}"
         raise DRIVER.WizardError(message)
     browser.step("tls", "POST", "/ui/setup/tls", {"mode": "self_signed"})
-    browser.step("profile", "POST", "/ui/setup/profile")
     browser.step("recovery-export", "POST", "/ui/setup/recovery/export")
     browser.step("recovery-confirm", "POST", "/ui/setup/recovery/confirm", {"saved": "on"})
 

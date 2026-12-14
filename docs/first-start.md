@@ -34,6 +34,11 @@ come with the released manager and are fixed in the Compose file; you never ente
   asks the executor to start it. Until the executor reports DMS as running, the wizard shows *Starting Mail Server*;
   then it runs its checks.
 
+The wizard has six steps in this order: Administrator (the account you are signed in with), Mail server identity,
+TLS certificate, Recovery package, Summary and Confirmed. The manager and DMS come from one image, so the wizard does
+not ask for or compare a DMS version. The secure minimal mail server configuration is applied without a choice and is
+not a wizard step.
+
 !!! note "DMS runs only after the wizard"
     `docker compose ps` reports the container as healthy as soon as the manager answers. The mail ports stay closed
     until the wizard has finished and DMS has started inside the container. Run no command other than

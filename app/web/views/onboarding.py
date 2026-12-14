@@ -116,7 +116,7 @@ _LOGIN_NOTICES = {
 
 def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any]:
     """What every step template needs; secrets are never part of it."""
-    dms_known, dms_failure = probe_failure()
+    _known, dms_failure = probe_failure()
     context: dict[str, Any] = {
         "view": "unavailable" if progress is None else progress.step.value,
         "progress": progress,
@@ -132,13 +132,10 @@ def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any
         "hostname_suggested": False,
         # An abort before the wizard has no other page to show on: every page redirects here.
         "dms_failure": dms_failure,
-        "dms_state_unknown": not dms_known,
     }
     if progress is not None and progress.step in {OnboardingStep.SUMMARY, OnboardingStep.CONFIRMED}:
         context |= _summary(ctx, progress)
     service = _service(ctx)
-    if context["view"] == "version" and service is not None:
-        context["version_check"] = service.version_check()
     # A posted form (even with an emptied field) and a saved identity win over the suggestion.
     if context["view"] == "identity" and service is not None and "values" not in extra and not progress.identity:
         suggestion = service.suggested_hostname()
@@ -162,11 +159,9 @@ def _summary(ctx: Ctx, progress: Progress) -> dict[str, Any]:
     checks = [
         ("Identity inputs validated", True),
         ("TLS input validated", tls is not None),
-        ("Mail server baseline applied", not profile.conflicts),
         ("Recovery package exported and confirmed", progress.recovery_confirmed),
     ]
     return {
-        "profile": profile,
         "summary_checks": checks,
         "production_ready": bool(tls and tls.production_ready and not profile.conflicts),
     }
@@ -256,11 +251,6 @@ def step(ctx: Ctx) -> HTMLResponse:
     return _act(ctx, lambda service: service.progress(ctx.principal))
 
 
-@router.post("/setup/version")
-def version(ctx: Ctx) -> HTMLResponse:
-    return _act(ctx, lambda service: service.submit_version(ctx.principal))
-
-
 @router.post("/setup/identity")
 def identity(ctx: Ctx, values: FormValues) -> HTMLResponse:
     kept = {
@@ -299,11 +289,6 @@ def tls(ctx: Ctx, values: FormValues) -> HTMLResponse:
         return service.submit_tls(ctx.principal, data)
 
     return _act(ctx, work, **kept)
-
-
-@router.post("/setup/profile")
-def profile(ctx: Ctx) -> HTMLResponse:
-    return _act(ctx, lambda service: service.submit_profile(ctx.principal))
 
 
 @router.post("/setup/recovery/export", response_model=None)

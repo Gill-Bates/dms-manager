@@ -26,8 +26,6 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from app.adapters.capability_matrix import load_matrix
-from app.adapters.registry import real_adapter_spec
-from app.adapters.version_declaration import SHIPPED_RELEASE, Declaration, LockState, declaration_lock
 from app.auth.passwords import PasswordPolicyError, check_password_policy
 from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import (
@@ -71,10 +69,8 @@ _MAX_PASSWORD = 256
 
 
 class OnboardingStep(StrEnum):
-    VERSION = "version"
     IDENTITY = "identity"
     TLS = "tls"
-    PROFILE = "profile"
     RECOVERY = "recovery"
     SUMMARY = "summary"
     CONFIRMED = "confirmed"
@@ -118,7 +114,7 @@ class Offer:
 
 
 class IdentityInput(BaseModel):
-    """What step 2 asks for; logical keys only, no DMS variable names."""
+    """What the identity step asks for; logical keys only, no DMS variable names."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -140,10 +136,6 @@ class IdentitySummary:
     postmaster_password_set: bool = True
 
 
-def _shipped_declaration() -> Declaration:
-    return Declaration(SHIPPED_RELEASE.version, SHIPPED_RELEASE.digest)
-
-
 @dataclass(frozen=True)
 class OnboardingOptions:
     """Optional collaborators: the key source of the recovery package, the matrix and a trust anchor for tests."""
@@ -151,19 +143,6 @@ class OnboardingOptions:
     key_ring: Callable[[], KeyRing] | None = None
     matrix: Callable[[], CapabilityMatrix] = load_matrix
     tls_trust_cafile: Path | None = None
-    declaration: Callable[[], Declaration] = _shipped_declaration
-
-
-@dataclass(frozen=True)
-class VersionCheck:
-    """Step 1: what the manager knows about the DMS release; the running container is never measured here."""
-
-    expected_version: str
-    expected_digest: str
-    declared_version: str
-    declared_digest: str
-    supported: bool
-    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -191,7 +170,6 @@ class Progress:
     lease_until: datetime
     identity: IdentitySummary | None
     tls: TlsSummary | None = None
-    profile: str | None = None
     recovery_exported: bool = False
     recovery_confirmed: bool = False
 
@@ -262,7 +240,6 @@ class OnboardingService:
         self._key_ring: Callable[[], KeyRing] | None = None
         self._matrix: Callable[[], CapabilityMatrix] = load_matrix
         self._trust_cafile: Path | None = None
-        self._declaration: Callable[[], Declaration] = _shipped_declaration
         self._db = database
         self._auth = auth
         self._audit = audit
@@ -279,26 +256,7 @@ class OnboardingService:
         self._key_ring = options.key_ring
         self._matrix = options.matrix
         self._trust_cafile = options.tls_trust_cafile
-        self._declaration = options.declaration
         return self
-
-    def version_check(self) -> VersionCheck:
-        """Whether this manager has an adapter for the declared DMS release; reads no container and no secret."""
-        declaration = self._declaration()
-        lock = declaration_lock(declaration, None)
-        reason: str | None = None
-        if lock is not None and lock.state is not LockState.UNREACHABLE:
-            reason = lock.reason
-        elif real_adapter_spec(declaration.version) is None:
-            reason = f"this manager has no adapter for DMS version {declaration.version or 'none'}"
-        return VersionCheck(
-            SHIPPED_RELEASE.version,
-            SHIPPED_RELEASE.digest,
-            declaration.version,
-            declaration.image_digest,
-            reason is None,
-            reason,
-        )
 
     def suggested_hostname(self) -> str | None:
         """The host name of this server as a pre-selection for the identity step; None when it gives no valid name."""
@@ -368,25 +326,6 @@ class OnboardingService:
                 self._touch(record)
         return True
 
-    def submit_version(self, principal: Principal) -> Progress:
-        """Step 1: continue only when an adapter exists for the declared release; no input is recorded."""
-        self._gate(principal, "onboarding.version")
-        record = self._owned_read(principal, "onboarding.version")
-        self._require_between(record, principal, "onboarding.version", OnboardingStep.VERSION)
-        check = self.version_check()
-        if not check.supported:
-            self._record(principal, "onboarding.version", "rejected: unsupported_version")
-            problems = {"version": check.reason or "the DMS version is not supported"}
-            raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the DMS version is not supported", problems)
-        with self._db.transaction():
-            record = self._owned(principal, "onboarding.version")
-            self._require_between(record, principal, "onboarding.version", OnboardingStep.VERSION)
-            if record["step"] == OnboardingStep.VERSION:
-                record = {**record, "step": OnboardingStep.IDENTITY.value}
-            record = self._touch(record)
-            self._record(principal, "onboarding.version", "success")
-            return _progress(record)
-
     def submit_identity(self, principal: Principal, data: IdentityInput) -> Progress:
         self._gate(principal, "onboarding.identity")
         record = self._owned_read(principal, "onboarding.identity")
@@ -413,7 +352,6 @@ class OnboardingService:
                         "postmaster_hash": password_hash,
                     },
                     "tls": None,
-                    "profile": None,
                     "recovery": None,
                 }
             )
@@ -421,7 +359,7 @@ class OnboardingService:
             return _progress(record)
 
     def submit_tls(self, principal: Principal, data: TlsInput) -> Progress:
-        """Step 3: validate the TLS choice; only the mode, trust level and a fingerprint are kept."""
+        """Validate the TLS choice; only the mode, trust level and a fingerprint are kept."""
         self._gate(principal, "onboarding.tls")
         record = self._owned_read(principal, "onboarding.tls")
         self._require_between(record, principal, "onboarding.tls", OnboardingStep.TLS)
@@ -442,7 +380,7 @@ class OnboardingService:
                 record = self._touch(
                     {
                         **record,
-                        "step": OnboardingStep.PROFILE.value,
+                        "step": OnboardingStep.RECOVERY.value,
                         "tls": {
                             "mode": assessment.mode.value,
                             "trust": assessment.trust.value,
@@ -451,7 +389,6 @@ class OnboardingService:
                             "fingerprint": assessment.fingerprint,
                             "not_after": assessment.not_after.isoformat() if assessment.not_after else None,
                         },
-                        "profile": None,
                         "recovery": None,
                     }
                 )
@@ -468,32 +405,6 @@ class OnboardingService:
         except StartWriteError as error:
             return error
         return None
-
-    def submit_profile(self, principal: Principal) -> Progress:
-        """Step 4: take over the secure minimal baseline; only a value the matrix proves unsupported refuses it."""
-        self._gate(principal, "onboarding.profile")
-        record = self._owned_read(principal, "onboarding.profile")
-        self._require_between(record, principal, "onboarding.profile", OnboardingStep.PROFILE)
-        assessment = assess_profile(self._matrix())
-        if assessment.conflicts:
-            self._record(principal, "onboarding.profile", "rejected: baseline_conflict")
-            problem = {
-                "profile": "the baseline conflicts with the compatibility matrix: " + ", ".join(assessment.conflicts)
-            }
-            raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the input is invalid", problem)
-        with self._db.transaction():
-            record = self._owned(principal, "onboarding.profile")
-            self._require_between(record, principal, "onboarding.profile", OnboardingStep.PROFILE)
-            record = self._touch(
-                {
-                    **record,
-                    "step": OnboardingStep.RECOVERY.value,
-                    "profile": {"name": assessment.name},
-                    "recovery": None,
-                }
-            )
-            self._record(principal, "onboarding.profile", "success")
-            return _progress(record)
 
     def export_recovery(self, principal: Principal) -> RecoveryPackage:
         """The recovery package with the backup keys; shown to the owner only, never stored or logged."""
@@ -551,6 +462,11 @@ class OnboardingService:
         record = self._owned_read(principal, "onboarding.confirm")
         if record["step"] != OnboardingStep.SUMMARY:
             self._deny(principal, "onboarding.confirm", OnboardingErrorCode.WRONG_STEP)
+        conflicts = assess_profile(self._matrix()).conflicts
+        if conflicts:
+            self._record(principal, "onboarding.confirm", "rejected: baseline_conflict")
+            problem = {"profile": "the baseline conflicts with the compatibility matrix: " + ", ".join(conflicts)}
+            raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the input is invalid", problem)
         with self._db.transaction():
             record = self._owned(principal, "onboarding.confirm")
             if record["step"] != OnboardingStep.SUMMARY:
@@ -647,13 +563,12 @@ class OnboardingService:
 
     def _new_record(self, principal: Principal, now: datetime) -> dict[str, Any]:
         return {
-            "step": OnboardingStep.VERSION.value,
+            "step": OnboardingStep.IDENTITY.value,
             "owner": principal.name,
             "owner_id": principal.user_id,
             "lease_until": _iso(now + LEASE),
             "identity": None,
             "tls": None,
-            "profile": None,
             "recovery": None,
         }
 
@@ -693,7 +608,6 @@ def _progress(record: dict[str, Any]) -> Progress:
         else IdentitySummary(stored["hostname"], stored["mail_domain"], stored["postmaster_address"])
     )
     tls = record.get("tls")
-    profile = record.get("profile")
     recovery = record.get("recovery") or {}
     return Progress(
         OnboardingStep(record["step"]),
@@ -710,7 +624,6 @@ def _progress(record: dict[str, Any]) -> Progress:
             tls["fingerprint"],
             tls["not_after"],
         ),
-        None if profile is None else profile["name"],
         bool(recovery.get("exported")),
         bool(recovery.get("confirmed")),
     )

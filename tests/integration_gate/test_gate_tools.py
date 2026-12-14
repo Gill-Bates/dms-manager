@@ -608,19 +608,6 @@ def test_the_dkim_command_skips_missing_directories_and_reads_present_ones(tmp_p
     assert str(tmp_path / "keys" / "key") in present_out
 
 
-def test_wizard_answers_confirm_the_version_before_the_identity():
-    wizard = _load("wizard")
-    paths = []
-
-    class Recorder:
-        def step(self, _name, *request):
-            paths.append(request[1])
-            return ""
-
-    vars(wizard)["_answers"](Recorder(), "mail.example.test", "example.test", "x")
-    assert paths.index("/ui/setup/version") < paths.index("/ui/setup/identity")
-
-
 def test_driver_passwords_come_from_the_environment_of_the_child(monkeypatch):
     value = "".join(["from", "-env"])
     monkeypatch.setenv("GATE_ADMIN_PASSWORD", value)

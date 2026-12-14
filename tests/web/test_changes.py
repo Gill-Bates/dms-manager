@@ -21,6 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.apply.model import PlanStep, StepOutcome, Verification
 from app.auth.roles import Role
 from app.container import ServiceParts
 from app.db.sqlite.connection import Database
@@ -37,6 +38,7 @@ from app.services.staging import ChangeItemView
 from app.settings.registry import KEY_METRICS_RAW_DAYS
 from app.web.change_text import group_changes, subject_title
 from app.web.multipart import MULTIPART_OVERHEAD_BYTES
+from app.web.support import TEMPLATES
 from tests.api.support import LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
 from tests.apply.support import FaultyAdapter
 from tests.conftest import KEY_TEXT
@@ -671,7 +673,7 @@ def test_a_partial_result_stays_in_front_until_a_later_apply_succeeded_and_then_
     page = browser.get("/ui/changes/results").text
     assert page.count("Changes partly applied") == 0 and "Result of the changes by" not in page
     history = page[page.index("Recent changes") :]
-    assert "Partially applied" in history and "<summary>2 changes</summary>" in history
+    assert "Partially applied" in history and "+1 more" in history
     assert "Create alias sales@example.org" in history
 
 
@@ -688,9 +690,56 @@ def test_the_history_is_newest_first_bounded_and_skips_a_cart_that_was_only_remo
     assert browser.post(f"/ui/changes/{HISTORY_ROWS + 3}/discard").status_code == HTTPStatus.OK
     page = browser.get("/ui/changes/results").text
     history = page[page.index("Recent changes") :]
-    assert history.count("<summary>1 change</summary>") == HISTORY_ROWS
+    assert history.count("data-row-toggle") == HISTORY_ROWS
     assert "Discarded" not in history
     assert "Result of the changes by" not in page
+
+
+def test_every_history_row_has_a_toggle_for_its_own_closed_full_width_detail_row(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    browser.post("/ui/changes/1/confirm", **browser.review())
+    page = browser.get("/ui/changes/results").text
+    history = page[page.index('id="changes-history"') :]
+    headers = re.findall(r'<th scope="col"', history)
+    toggles = re.findall(r"<button[^>]*data-row-toggle[^>]*>", history)
+    assert toggles and len(toggles) == history.count('<tr class="ui-row-detail"')
+    for toggle in toggles:
+        assert 'aria-expanded="false"' in toggle and 'aria-label="Details for change set #1"' in toggle
+        target = re.search(r'aria-controls="([^"]+)"', toggle)
+        assert target is not None
+        row = re.search(rf'<tr class="ui-row-detail" id="{target.group(1)}" hidden>\s*<td colspan="(\d+)"', history)
+        assert row is not None and int(row.group(1)) == len(headers)
+
+
+def test_a_plan_renders_plain_values_and_never_a_secret_or_a_python_repr() -> None:
+    steps = [
+        PlanStep(
+            index=0,
+            operation="write-start-settings",
+            logical_keys=["services.postgrey.enabled"],
+            apply_class="mail_server_restart",
+            parameters={"order": ["services.postgrey.enabled"], "token": "hunter2-secret", "options": {"flag": True}},
+            secret_parameters=["token"],
+            expected={"services.postgrey.enabled": {"present": True, "value": True}},
+            before={"services.postgrey.enabled": False},
+            components=["Postfix"],
+        )
+    ]
+    plan = SimpleNamespace(steps=steps)
+    outcomes = [
+        StepOutcome(index=0, operation="write-start-settings", status="verified", verification=Verification.VERIFIED)
+    ]
+    module = TEMPLATES.env.get_template("web/changes_macros.html").module
+    for shown in (module.plan_table(plan, outcomes), module.plan_table(plan)):
+        assert "Execution plan" in shown and "Postgrey" in shown and "Raw plan" in shown
+        assert "Off" in shown and "changes to</span> On" in shown and "Restarts the affected mail server parts" in shown
+        assert "token: (secret)" in shown and "flag: Yes" in shown and "present: Yes, value: Yes" in shown
+        assert "hunter2-secret" not in shown
+        assert not any(fragment in shown for fragment in ("{&#39;", "{'", "True}", "False}"))
+    assert "Verified" in module.plan_table(plan, outcomes) and "Verified" not in module.plan_table(plan)
+    assert "Unknown" in module.plan_table(plan, [])
 
 
 def test_a_conflicted_set_offers_the_update_to_its_owner_only(world: ApiWorld) -> None:

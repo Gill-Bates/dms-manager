@@ -62,18 +62,12 @@ def rig(executor_world: ExecutorWorld) -> Rig:
 
 def to_tls(rig: Rig) -> None:
     rig.service.start(rig.admin)
-    rig.service.submit_version(rig.admin)
     rig.service.submit_identity(rig.admin, identity())
 
 
-def to_profile(rig: Rig) -> None:
+def to_recovery(rig: Rig) -> None:
     to_tls(rig)
     rig.service.submit_tls(rig.admin, SELF_SIGNED)
-
-
-def to_recovery(rig: Rig) -> None:
-    to_profile(rig)
-    rig.service.submit_profile(rig.admin)
 
 
 def stored_text(rig: Rig) -> str:
@@ -95,7 +89,7 @@ def test_the_tls_step_needs_the_identity_first(rig: Rig) -> None:
 def test_a_self_signed_choice_moves_on_and_is_marked_local_test_only(rig: Rig) -> None:
     to_tls(rig)
     progress = rig.service.submit_tls(rig.admin, SELF_SIGNED)
-    assert progress.step is OnboardingStep.PROFILE
+    assert progress.step is OnboardingStep.RECOVERY
     assert progress.tls is not None
     assert (progress.tls.mode, progress.tls.trust) == ("self_signed", "local_test_only")
     assert progress.tls.production_ready is False
@@ -228,32 +222,19 @@ def test_choosing_tls_again_resets_the_later_steps(rig: Rig) -> None:
     to_recovery(rig)
     rig.service.export_recovery(rig.admin)
     progress = rig.service.submit_tls(rig.admin, TlsInput(mode=TlsMode.EXTERNAL))
-    assert progress.step is OnboardingStep.PROFILE
-    assert progress.profile is None
+    assert progress.step is OnboardingStep.RECOVERY
     assert progress.recovery_exported is False
 
 
-# --- profile step ----------------------------------------------------------------------------------------------
+# --- baseline guard at confirmation --------------------------------------------------------------------------
 
 
-def test_the_profile_needs_the_tls_step_first(rig: Rig) -> None:
-    to_tls(rig)
-    with pytest.raises(OnboardingError) as caught:
-        rig.service.submit_profile(rig.admin)
-    assert caught.value.code is OnboardingErrorCode.WRONG_STEP
-
-
-def test_the_baseline_needs_no_acknowledgement_and_is_the_starting_proposal(rig: Rig) -> None:
-    to_profile(rig)
-    progress = rig.service.submit_profile(rig.admin)
-    assert progress.step is OnboardingStep.RECOVERY
-    assert progress.profile == "dms-17-starting-proposal"
-
-
-def test_a_baseline_value_the_matrix_proves_unsupported_refuses_the_step(
+def test_a_baseline_value_the_matrix_proves_unsupported_refuses_the_confirmation(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    to_profile(rig)
+    to_recovery(rig)
+    rig.service.export_recovery(rig.admin)
+    rig.service.confirm_recovery(rig.admin)
     matrix = load_matrix()
     unsafe = [
         function.model_copy(
@@ -270,10 +251,10 @@ def test_a_baseline_value_the_matrix_proves_unsupported_refuses_the_step(
     ]
     monkeypatch.setattr(rig.service, "_matrix", lambda: matrix.model_copy(update={"functions": unsafe}))
     with pytest.raises(OnboardingError) as caught:
-        rig.service.submit_profile(rig.admin)
+        rig.service.confirm(rig.admin)
     assert caught.value.code is OnboardingErrorCode.INVALID_INPUT
     assert "ENABLE_RSPAMD" in caught.value.problems["profile"]
-    assert rig.service.progress(rig.admin).step is OnboardingStep.PROFILE
+    assert rig.service.progress(rig.admin).step is OnboardingStep.SUMMARY
 
 
 # --- recovery package ------------------------------------------------------------------------------------------
