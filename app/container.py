@@ -166,11 +166,11 @@ class Services:
     def dkim_reuse_offered(self, actor: Actor, domain: str, selector: str) -> bool:
         return self._dkim_reuse().offered(actor, domain, selector)
 
-    def install_dkim_key(self, actor: Actor, domain: str, selector: str) -> None:
-        self._dkim_install().install(actor, domain, selector)
+    def install_dkim_key(self, actor: Actor, domain: str, selector: str) -> bool:
+        return self._dkim_install().install(actor, domain, selector)
 
-    def select_dkim_selector(self, actor: Actor, domain: str, selector: str) -> None:
-        self._dkim_install().select(actor, domain, selector)
+    def select_dkim_selector(self, actor: Actor, domain: str, selector: str) -> bool:
+        return self._dkim_install().select(actor, domain, selector)
 
     def dkim_install_offered(self, actor: Actor, domain: str, selector: str) -> bool:
         return self._dkim_install().install_offered(actor, domain, selector)

@@ -45,8 +45,8 @@ class DkimInstall:
     config_dir: Path | None
     link: Callable[[], ExecutorLink] = ExecutorLink.from_environment
 
-    def install(self, actor: Actor, domain: str, selector: str) -> None:
-        """Install the staged key; the audit entry names the DNS record only, never key material."""
+    def install(self, actor: Actor, domain: str, selector: str) -> bool:
+        """Install the staged key; returns whether Rspamd was reloaded. The audit entry never holds key material."""
         target = self._target(domain, selector)
         self._authorize(actor, INSTALL_ACTION, target)
         try:
@@ -54,10 +54,10 @@ class DkimInstall:
         except ValueError:
             self._audit(actor, INSTALL_ACTION, "rejected", target)
             raise
-        self._call(actor, INSTALL_ACTION, target, install_dkim_key, (domain, selector))
+        return self._call(actor, INSTALL_ACTION, target, install_dkim_key, (domain, selector))
 
-    def select(self, actor: Actor, domain: str, selector: str) -> None:
-        """Write the selector map entry of the domain; only a selector with a key on this server is accepted."""
+    def select(self, actor: Actor, domain: str, selector: str) -> bool:
+        """Write the selector map entry of the domain; returns whether Rspamd was reloaded."""
         target = self._target(domain, selector)
         self._authorize(actor, SELECT_ACTION, target)
         try:
@@ -65,7 +65,7 @@ class DkimInstall:
         except ValueError:
             self._audit(actor, SELECT_ACTION, "rejected", target)
             raise
-        self._call(actor, SELECT_ACTION, target, set_dkim_selector, (domain, selector))
+        return self._call(actor, SELECT_ACTION, target, set_dkim_selector, (domain, selector))
 
     def _check_install(self, domain: str, selector: str) -> tuple[str, str]:
         domain, selector = normalize_domain(domain), normalize_selector(selector)
@@ -90,13 +90,14 @@ class DkimInstall:
         target: str,
         operation: Callable[[ExecutorLink, str, str], dict[str, Any]],
         pair: tuple[str, str],
-    ) -> None:
+    ) -> bool:
         try:
-            operation(self.link(), *pair)
+            answer = operation(self.link(), *pair)
         except ExecutorError as error:
             self._audit(actor, action, "failed", target)
             raise ValueError(_REFUSED + str(error)[:_MAX_REASON]) from error
         self._audit(actor, action, "success", target)
+        return answer.get("reloaded") is True
 
     def selectors(self, domain: str) -> tuple[str, ...]:
         """Selectors with a key on this server: the choices of the selector dropdown."""

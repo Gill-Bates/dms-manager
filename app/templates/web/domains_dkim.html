@@ -93,7 +93,7 @@
       <summary>Record details</summary>
       <dl class="key-value">
         <dt>Record name</dt><dd class="u-mono">{{ ov.record_name|e }}</dd>
-        <dt>Selector</dt><dd class="u-mono">{{ ov.selector|e }} <span class="text-muted">({{ {"staged": "from the prepared key", "active": "reported by DMS", "default": "default selector"}[ov.selector_source] }})</span></dd>
+        <dt>Selector</dt><dd class="u-mono">{{ ov.selector|e }} <span class="text-muted">({{ {"staged": "from the prepared key", "active": "reported by DMS", "default": "default selector", "installed": "installed on this server"}[ov.selector_source] }})</span></dd>
         {% if ov.published %}
         <dt>Published record</dt><dd><code class="u-mono" data-dkim-published>{{ ov.published|e }}</code></dd>
         <dt>Published key</dt><dd data-dkim-key>{% if ov.key_type %}{{ ov.key_type|e }}{% if ov.key_bits %}, {{ ov.key_bits|e }} bits{% endif %}{% else %}unknown{% endif %}</dd>

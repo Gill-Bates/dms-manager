@@ -746,7 +746,15 @@ DKIM_INSTALLED_NOTICE = (
     "DKIM key installed and Rspamd reloaded. It signs only once the selector is chosen below; "
     "the state stays Pending until a check sees signatures."
 )
+DKIM_INSTALLED_NOT_RELOADED_NOTICE = (
+    "DKIM key installed, but Rspamd was not reloaded. It reads the key at its next start or reload; "
+    "the state stays Pending until a check sees signatures."
+)
 DKIM_SELECTED_NOTICE = "Signing selector saved and Rspamd reloaded. It stays Pending until a check sees signatures."
+DKIM_SELECTED_NOT_RELOADED_NOTICE = (
+    "Signing selector saved, but Rspamd was not reloaded. It reads the choice at its next start or reload; "
+    "the state stays Pending until a check sees signatures."
+)
 
 
 @router.post("/domains/dkim-install", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
@@ -756,8 +764,8 @@ def dkim_install(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     def work() -> str:
         require_connected(ctx)
-        ctx.services.install_dkim_key(ctx.actor, domain, selector)
-        return DKIM_INSTALLED_NOTICE
+        reloaded = ctx.services.install_dkim_key(ctx.actor, domain, selector)
+        return DKIM_INSTALLED_NOTICE if reloaded else DKIM_INSTALLED_NOT_RELOADED_NOTICE
 
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
     return _edit_fragment(ctx, domain, notice, selector)
@@ -770,8 +778,8 @@ def dkim_select(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     def work() -> str:
         require_connected(ctx)
-        ctx.services.select_dkim_selector(ctx.actor, domain, selector)
-        return DKIM_SELECTED_NOTICE
+        reloaded = ctx.services.select_dkim_selector(ctx.actor, domain, selector)
+        return DKIM_SELECTED_NOTICE if reloaded else DKIM_SELECTED_NOT_RELOADED_NOTICE
 
     notice = attempt(work, "DKIM selector", connection=ctx.services.dms_connection)
     return _edit_fragment(ctx, domain, notice, selector)

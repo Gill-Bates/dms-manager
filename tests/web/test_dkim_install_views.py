@@ -29,6 +29,7 @@ class FakeExecutor:
     def __init__(self, config: Path, staging: Path) -> None:
         self.config, self.staging, self.calls = config, staging, []
         self.refuse: str | None = None
+        self.reloaded = True
 
     def install(self, _link: ExecutorLink, domain: str, selector: str) -> dict[str, object]:
         self.calls.append(("install", domain, selector))
@@ -41,14 +42,14 @@ class FakeExecutor:
             "v=DKIM1; k=rsa; p=" + _public_part(staged) + "\n", encoding="ascii"
         )
         staged.unlink()
-        return {"installed": staged.name, "reloaded": True}
+        return {"installed": staged.name, "reloaded": self.reloaded}
 
     def select(self, _link: ExecutorLink, domain: str, selector: str) -> dict[str, object]:
         self.calls.append(("select", domain, selector))
         if self.refuse:
             raise ExecutorError(self.refuse)
         (self.config / "rspamd" / "dkim_selectors.map").write_text(f"{domain} {selector}\n")
-        return {"domain": domain, "selector": selector, "reloaded": True}
+        return {"domain": domain, "selector": selector, "reloaded": self.reloaded}
 
 
 def _public_part(private: Path) -> str:
@@ -95,6 +96,8 @@ def test_a_staged_key_is_installed_through_the_executor_and_then_shown_as_instal
     assert _audit(world, "dkim.key.install") == ["success"]
     page = html.unescape(answer.text)
     assert "data-dkim-installed" in page
+    assert "installed on this server" in page
+    assert "Rspamd reloaded" in _toast(answer)["text"]
     assert 'hx-post="/ui/domains/dkim-install"' not in page
     assert "BEGIN" not in page
 
@@ -161,3 +164,13 @@ def test_a_selector_without_a_key_on_this_server_is_rejected_before_the_executor
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert world.executor.calls == []
     assert _audit(world, "dkim.selector.set") == ["rejected"]
+
+
+def test_an_unobserved_reload_is_not_reported_as_done(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.post("/ui/domains/dkim-generate", domain="example.org", selector="s2026")
+    world.executor.reloaded = False
+    installed = browser.post("/ui/domains/dkim-install", domain="example.org", selector="s2026")
+    assert "Rspamd was not reloaded" in _toast(installed)["text"]
+    selected = browser.post("/ui/domains/dkim-select", domain="example.org", selector="s2026")
+    assert "Rspamd was not reloaded" in _toast(selected)["text"]
