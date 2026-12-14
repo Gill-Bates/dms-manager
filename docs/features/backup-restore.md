@@ -25,7 +25,7 @@ Rspamd learning data; the backup never claims to restore a complete mail server.
 ### Create a backup
 
 Creating, listing, downloading and restoring need the permission `settings.manage`, which administrators have. In the
-GUI, open *System* and select the *Backup* tab (`/ui/system?tab=backup`). The tab lists the backups of the backup
+GUI, open *Administration* and select the *Backup* tab (`/ui/administration#admin-backup`). The tab lists the backups of the backup
 directory with name, creation time and size. *Create management backup* adds a verified backup to the list. *Download*
 saves the encrypted file in the browser; every download is audited as `backup.download`, never with file content. With
 the API:

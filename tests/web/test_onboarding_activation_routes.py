@@ -194,7 +194,7 @@ def test_a_take_over_replaces_the_session_of_the_other_administrator(world: ApiW
     taken = other.post(f"{SETUP}/take-over")
     assert taken.status_code == HTTPStatus.OK
     assert "Step 1 of 5" in taken.text
-    assert "data-version-check" in taken.text
+    assert "wizard-identity" in taken.text
 
 
 # Sensitive setup routes keep session, CSRF, origin, role and API-key restrictions without a password prompt.

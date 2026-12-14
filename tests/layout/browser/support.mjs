@@ -87,7 +87,6 @@ export const VIEWS = [
 	["Logs", "/ui/logs"],
 	["Changes", "/ui/changes"],
 	["System", "/ui/system"],
-	["System → Backup", "/ui/system?tab=backup"],
 	["System → Services", "/ui/system?tab=services"],
 	["Administration", "/ui/administration"],
 ];

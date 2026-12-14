@@ -58,7 +58,6 @@ PAGES = (
     "queue",
     "logs",
     "system",
-    "system?tab=backup",
     "system?tab=services",
     "administration",
     "about",
@@ -1667,7 +1666,6 @@ def test_the_system_tab_comes_from_the_url_and_the_server_renders_only_its_panel
     browser = Browser(world)
     for tab, own, others in (
         ("overview", "Versions and compatibility", ("Service switches", 'id="backup-title"')),
-        ("backup", 'id="backup-title"', ("Versions and compatibility", 'id="services-running"')),
         ("services", 'id="services-running"', ("Versions and compatibility", 'id="backup-title"')),
     ):
         page = browser.get(f"/ui/system?tab={tab}").text
@@ -1678,6 +1676,16 @@ def test_the_system_tab_comes_from_the_url_and_the_server_renders_only_its_panel
     for value in ("", "unknown", "BACKUP"):
         assert 'id="overview-tab"' in browser.get(f"/ui/system?tab={value}").text
         assert re.search(r'id="overview-tab"[^>]*aria-selected="true"', browser.get(f"/ui/system?tab={value}").text)
+
+
+def test_backup_lives_in_the_administration_page_and_not_in_the_system_navigation(world: ApiWorld) -> None:
+    browser = Browser(world)
+    assert 'id="backup-title"' in browser.get("/ui/administration").text
+    system = browser.get("/ui/system?tab=backup").text
+    assert 'id="backup-tab"' not in system and 'id="backup-title"' not in system
+    assert 'id="overview-tab"' in system
+    nav = re.findall(r'href="(/ui/[^"]+)"', browser.get("/ui/dashboard").text)
+    assert "/ui/system?tab=backup" not in nav and "/ui/administration" in nav
 
 
 def test_the_former_services_route_is_gone_without_a_redirect(world: ApiWorld) -> None:

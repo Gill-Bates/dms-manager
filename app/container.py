@@ -36,7 +36,7 @@ from app.adapters.registry import build_real_adapter
 from app.adapters.simulated import CounterQueryError, CounterSnapshot, SimulatedDmsAdapter
 from app.adapters.tls_trust import optional_path
 from app.adapters.v17.logcursor import SqliteCursorStore
-from app.adapters.version_declaration import SHIPPED_RELEASE, declaration_from_environment
+from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.apply.engine import DEFAULT_HANDLER_END_WAIT, ApplyDependencies, ApplyEngine, ApplyOptions
 from app.apply.verify import LoginVerification
 from app.audit.service import AuditLog, AuditService

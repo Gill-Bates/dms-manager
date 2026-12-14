@@ -986,7 +986,7 @@ def test_management_restore_needs_reauthentication_and_takes_a_safety_backup(tmp
     browser = Browser(build_world({ANNA: MIB}, parts=ServiceParts(backup=backup), database=database))
     assert "created and verified" in _toast(browser.post("/ui/system/backup"))["text"]
     file = next(path.name for path in (tmp_path / "backups").glob("*.dmsbak"))
-    page = browser.get("/ui/system?tab=backup").text
+    page = browser.get("/ui/administration").text
     assert f'data-fill-file="{file}"' in page and f"/ui/system/backup/download?file={file}" in page
     unproven = _toast(browser.post("/ui/system/backup/restore", file=file, confirmed="1"))
     assert "Confirm this action with your current password." in unproven["text"]
@@ -1383,14 +1383,14 @@ def _upload(browser: Browser, content: bytes, **fields: str) -> Any:
     )
 
 
-def test_the_backup_tab_lists_the_backups_and_offers_download_restore_and_upload(tmp_path: Path) -> None:
+def test_the_administration_backup_tab_lists_the_backups_and_offers_download_restore_and_upload(tmp_path: Path) -> None:
     browser, directory = _backup_browser(tmp_path)
-    empty = browser.get("/ui/system?tab=backup").text
+    empty = browser.get("/ui/administration").text
     assert "No backups yet." in empty and "data-restore-form" in empty
     assert "Create management backup" in empty
     browser.post("/ui/system/backup")
     file = next(path.name for path in directory.glob("*.dmsbak"))
-    page = browser.get("/ui/system?tab=backup").text
+    page = browser.get("/ui/administration").text
     row = page[page.index(f">{file}</th>") :].split("</tr>", 1)[0]
     assert "<time" in row and re.search(r"ui-cell-numeric[^>]*>[\d.]+ (B|KiB|MiB)<", row)
     assert f'href="/ui/system/backup/download?file={file}"' in row
@@ -1399,18 +1399,19 @@ def test_the_backup_tab_lists_the_backups_and_offers_download_restore_and_upload
     assert 'accept=".dmsbak"' in upload and 'data-max-bytes="33554432"' in upload
     assert "at most 32 MiB" in page
     assert file not in browser.get("/ui/system").text
+    assert 'id="admin-backup-tab"' in page and 'aria-controls="admin-backup-pane"' in page
 
 
-def test_the_backup_tab_says_when_no_backup_key_is_configured_and_hides_the_list_from_other_roles(
+def test_the_administration_backup_tab_says_when_no_backup_key_is_configured_and_hides_the_list_from_other_roles(
     tmp_path: Path,
 ) -> None:
     world = build_world({ANNA: MIB}, users={"viewer": Role.READ_ONLY})
     assert world.services.backup.configured is False
-    page = Browser(world).get("/ui/system?tab=backup").text
+    page = Browser(world).get("/ui/administration").text
     assert "No backup key" in page and "No backups yet." not in page and "data-restore-form" not in page
     browser, _ = _backup_browser(tmp_path, "viewer")
-    other = browser.get("/ui/system?tab=backup").text
-    assert "needs the permission to manage settings" in other and "Management backups" not in other
+    other = browser.get("/ui/administration").text
+    assert 'id="admin-backup-pane"' not in other and "Management backups" not in other
 
 
 def test_a_backup_is_downloaded_through_the_audited_use_case_and_a_refusal_shows_the_tab(tmp_path: Path) -> None:

@@ -1,9 +1,9 @@
 {% import "components/ui.html" as ui %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
-  {{ ui.page_heading("Administration", "Users, roles, API keys, security and system settings.") }}
+  {{ ui.page_heading("Administration", "Users, roles, API keys, security, stored data and management backups.") }}
   {% set admin_tabs = [("admin-users", "Users", "people"), ("admin-access", "Access", "admin_panel_settings"), ("admin-security", "Security", "lock")] %}
-  {% if access.settings %}{% set admin_tabs = admin_tabs + [("admin-data", "Data", "storage")] %}{% endif %}
+  {% if access.settings %}{% set admin_tabs = admin_tabs + [("admin-data", "Data", "storage"), ("admin-backup", "Backup", "backup")] %}{% endif %}
   {% if access.audit %}{% set admin_tabs = admin_tabs + [("admin-activity", "Activity", "history")] %}{% endif %}
   {% set user_tabs = [("admin-user-list", "User list", "people")] %}
   {% if access.users %}{% set user_tabs = user_tabs + [("admin-user-create", "Create user", "person_add"), ("admin-user-role", "Change role", "manage_accounts")] %}{% endif %}
@@ -159,6 +159,10 @@
     </form>
   {% endcall %}
   {% endif %}
+  {% endcall %}
+  {% endif %}
+  {% call ui.tab_panel("admin-backup") %}
+  {% include "web/administration_backup.html" %}
   {% endcall %}
   {% endif %}
   {% if access.audit %}

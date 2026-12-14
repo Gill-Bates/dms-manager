@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Administration view: App users, roles, API keys, session lifetime and the Audit_Log (Requirement 32.9, 23, 26)."""
+"""Administration view: users, roles, API keys, session lifetime, data, backups and the Audit_Log (Requirement 32.9)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse
 
 from app.audit.service import AuditFilter
 from app.auth.roles import CONFIGURABLE_ROLES, Role
+from app.services.backup import MAX_UPLOAD_BYTES, BackupError
 from app.services.data_retention import (
     MESSAGE_STEPS,
     MESSAGE_TARGET,
@@ -24,14 +25,16 @@ from app.services.data_retention import (
     TARGET_METRICS,
     TARGETS,
 )
+from app.services.ports import PermissionDeniedError
 from app.web.change_text import format_bytes
 from app.web.support import Ctx, FormValues, as_toast, attempt, first, fragment, page, raw_value, read_view
-from app.web.text import display_text
+from app.web.text import display_text, error_text
 
 router = APIRouter()
 BODY = "web/administration_body.html"
 AUDIT_LIMIT = 50
 MINUTES_PER_HOUR = 60
+MIB = 1024 * 1024
 
 
 TARGET_LABELS = {
@@ -62,7 +65,34 @@ def _data_context(ctx: Ctx) -> dict[str, Any]:
     }
 
 
-def _context(ctx: Ctx) -> dict[str, Any]:
+def backup_context(ctx: Ctx) -> dict[str, Any]:
+    """The backup list for a user who may manage settings; a missing key and an unreadable directory stay apart."""
+    backup = ctx.services.backup
+    entries: list[Any] = []
+    problem = None
+    if backup.configured and ctx.access.settings:
+        try:
+            entries = [
+                {"name": item.name, "created_at": item.created_at, "size": format_bytes(item.size)}
+                for item in backup.list_backups(ctx.actor)
+            ]
+        except BackupError as error:
+            problem = error_text(error)
+        except PermissionDeniedError:
+            # A restore ends every session, so the answer to it may be rendered for a user without rights.
+            entries = []
+        except OSError:
+            problem = "The backup directory cannot be read."
+    return {
+        "backup_configured": backup.configured,
+        "backup_entries": entries,
+        "backup_problem": problem,
+        "max_upload_bytes": MAX_UPLOAD_BYTES,
+        "max_upload_mib": MAX_UPLOAD_BYTES // MIB,
+    }
+
+
+def context(ctx: Ctx) -> dict[str, Any]:
     auth = ctx.services.auth
     users, users_problem = read_view(lambda: auth.list_users(ctx.principal))
     keys, keys_problem = read_view(lambda: auth.list_api_keys(ctx.principal)) if ctx.access.api_keys else (None, None)
@@ -80,17 +110,18 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         "permissions": {role.value: sorted(auth.permissions_of(role)) for role in Role},
         "configurable_roles": [role.value for role in CONFIGURABLE_ROLES],
         **_data_context(ctx),
+        **backup_context(ctx),
     }
 
 
 def _answer(ctx: Ctx, work: Callable[[], str], title: str) -> HTMLResponse:
     notice = attempt(work, title)
-    return fragment(ctx, BODY, notice, toast=as_toast(notice), **_context(ctx))
+    return fragment(ctx, BODY, notice, toast=as_toast(notice), **context(ctx))
 
 
 @router.get("/administration")
 def show(ctx: Ctx) -> HTMLResponse:
-    return page(ctx, BODY, title="Administration", active="administration", **_context(ctx))
+    return page(ctx, BODY, title="Administration", active="administration", **context(ctx))
 
 
 @router.post("/administration/users")

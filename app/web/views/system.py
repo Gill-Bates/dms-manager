@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""System page: the Overview, Backup and Services tabs and the backup actions (Requirement 11, tasks 25.2 and 32.8)."""
+"""System page: the Overview and Services tabs, plus the backup actions of the Administration page (Requirement 11)."""
 
 from __future__ import annotations
 
@@ -20,13 +20,10 @@ from app.adapters.contract import ServiceObservation
 from app.api.v1.deps import get_mail_server
 from app.container import APP_VERSION
 from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, rate_limit
-from app.services.backup import MAX_UPLOAD_BYTES, BackupError
 from app.services.dms_backup import coverage as backup_coverage
 from app.services.dms_views import ServiceRuntime
-from app.services.ports import PermissionDeniedError
 from app.services.read_state import BADGE_KEY_PENDING, REFRESH_LIMIT, exhausted
 from app.services.staging import CONFLICT_OVERLAP
-from app.web.change_text import format_bytes
 from app.web.multipart import read_upload
 from app.web.support import (
     Ctx,
@@ -41,16 +38,16 @@ from app.web.support import (
     raw_value,
     read_view,
 )
-from app.web.text import error_text
+from app.web.views.administration import context
 from app.web.views.changes import CONFLICT_KIND_LABEL
 
 router = APIRouter()
 BODY = "web/system_body.html"
+ADMIN_BODY = "web/administration_body.html"
 RESOURCE_REASON = "Resource usage is not supported by the current DMS Manager adapter."
-MIB = 1024 * 1024
 GUI_RESTORE_UPLOAD_PATH = "/ui/system/backup/restore-upload"
 # Tab id, label and icon; the first is the default for a missing or unknown ``tab`` value.
-TABS = (("overview", "Overview", "dashboard"), ("backup", "Backup", "backup"), ("services", "Services", "dns"))
+TABS = (("overview", "Overview", "dashboard"), ("services", "Services", "dns"))
 
 
 def _pending_services(ctx: Ctx, states: Any, attempt: int) -> frozenset[str]:
@@ -82,33 +79,6 @@ def _overview_context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
         "problem": problem,
         "backup_coverage": backup_coverage(),
         "resource_reason": RESOURCE_REASON,
-    }
-
-
-def _backup_context(ctx: Ctx) -> dict[str, Any]:
-    """The backup list for a user who may manage settings; a missing key and an unreadable directory stay apart."""
-    backup = ctx.services.backup
-    entries: list[Any] = []
-    problem = None
-    if backup.configured and ctx.access.settings:
-        try:
-            entries = [
-                {"name": item.name, "created_at": item.created_at, "size": format_bytes(item.size)}
-                for item in backup.list_backups(ctx.actor)
-            ]
-        except BackupError as error:
-            problem = error_text(error)
-        except PermissionDeniedError:
-            # A restore ends every session, so the answer to it may be rendered for a user without rights.
-            entries = []
-        except OSError:
-            problem = "The backup directory cannot be read."
-    return {
-        "backup_configured": backup.configured,
-        "backup_entries": entries,
-        "backup_problem": problem,
-        "max_upload_bytes": MAX_UPLOAD_BYTES,
-        "max_upload_mib": MAX_UPLOAD_BYTES // MIB,
     }
 
 
@@ -154,12 +124,7 @@ def _tab_id(value: str) -> str:
 
 def _page_context(ctx: Ctx, tab: str, attempt: int = 0) -> dict[str, Any]:
     """Only the selected tab is read; the server renders its panel, so the page works without JavaScript."""
-    if tab == "backup":
-        data = _backup_context(ctx)
-    elif tab == "services":
-        data = _services_context(ctx)
-    else:
-        data = _overview_context(ctx, attempt)
+    data = _services_context(ctx) if tab == "services" else _overview_context(ctx, attempt)
     return {"tab": tab, "system_tabs": TABS, "connection": ctx.services.dms_connection(), **data}
 
 
@@ -174,19 +139,17 @@ def _title(tab: str) -> str:
 def show(ctx: Ctx, tab: str = TABS[0][0], pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
     """``tab`` names the panel; ``pending`` counts the bounded refreshes while the first service check runs."""
     selected = _tab_id(tab)
-    active = selected if selected in {"backup", "services"} else "system"
+    active = "services" if selected == "services" else "system"
     return page(ctx, BODY, title=_title(selected), active=active, **_page_context(ctx, selected, pending))
 
 
 @router.get("/system/backup/download", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))], response_model=None)
 def download_backup(ctx: Ctx, file: str = "") -> Response:
-    """The encrypted backup file as an attachment; a refusal shows the Backup tab with the reason."""
+    """The encrypted backup file as an attachment; a refusal shows the Administration page with the reason."""
     found: list[Any] = []
     notice = attempt(lambda: str(found.append(ctx.services.backup.download(ctx.actor, file)) or ""), "Download")
     if notice.kind != "success":
-        refused = page(
-            ctx, BODY, title=_title("backup"), active="system", notice=notice, **_page_context(ctx, "backup")
-        )
+        refused = page(ctx, ADMIN_BODY, title="Administration", active="administration", notice=notice, **context(ctx))
         refused.status_code = notice.status
         return refused
     download = found[0]
@@ -207,7 +170,7 @@ def create_backup(ctx: Ctx) -> HTMLResponse:
         return f"Management backup {result.path.name} created and verified (SHA-256 {result.sha256[:12]}…)."
 
     notice = attempt(work, "Backup")
-    return fragment(ctx, BODY, notice, toast=as_toast(notice), **_page_context(ctx, "backup"))
+    return fragment(ctx, ADMIN_BODY, notice, toast=as_toast(notice), **context(ctx))
 
 
 def _restored(protocol: Any) -> tuple[str, bool]:
@@ -245,7 +208,7 @@ def restore_backup(ctx: Ctx, values: FormValues) -> HTMLResponse:
     notice = _restore_notice(
         lambda: ctx.services.backup.restore(ctx.principal, file, confirmed=confirmed, reauth_password=reauth_password)
     )
-    return fragment(ctx, BODY, notice, toast=as_toast(notice), **_page_context(ctx, "backup"))
+    return fragment(ctx, ADMIN_BODY, notice, toast=as_toast(notice), **context(ctx))
 
 
 @router.post(GUI_RESTORE_UPLOAD_PATH.removeprefix("/ui"), dependencies=[Depends(rate_limit(RATE_LIMIT_CRITICAL))])
@@ -266,6 +229,6 @@ async def restore_uploaded_backup(ctx: Ctx, request: Request) -> HTMLResponse:
                 reauth_password=reauth_password,
             )
         )
-        return fragment(ctx, BODY, notice, toast=as_toast(notice), **_page_context(ctx, "backup"))
+        return fragment(ctx, ADMIN_BODY, notice, toast=as_toast(notice), **context(ctx))
 
     return await run_in_threadpool(work)
