@@ -38,7 +38,7 @@ from app.services.staging import ChangeItemView
 from app.settings.registry import KEY_METRICS_RAW_DAYS
 from app.web.change_text import group_changes, subject_title
 from app.web.multipart import MULTIPART_OVERHEAD_BYTES
-from app.web.support import TEMPLATES
+from app.web.support import TEMPLATES as JINJA
 from tests.api.support import LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
 from tests.apply.support import FaultyAdapter
 from tests.conftest import KEY_TEXT
@@ -731,7 +731,7 @@ def test_a_plan_renders_plain_values_and_never_a_secret_or_a_python_repr() -> No
     outcomes = [
         StepOutcome(index=0, operation="write-start-settings", status="verified", verification=Verification.VERIFIED)
     ]
-    module = TEMPLATES.env.get_template("web/changes_macros.html").module
+    module = JINJA.env.get_template("web/changes_macros.html").module
     for shown in (module.plan_table(plan, outcomes), module.plan_table(plan)):
         assert "Execution plan" in shown and "Postgrey" in shown and "Raw plan" in shown
         assert "Off" in shown and "changes to</span> On" in shown and "Restarts the affected mail server parts" in shown

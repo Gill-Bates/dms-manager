@@ -37,6 +37,10 @@ async function externalQuota(request, address) {
 	expect(answer.ok()).toBe(true);
 }
 
+// The panel and its table wrapper must both fit: either one scrolling sideways hides the Result column.
+async function historyOverflow(page) {
+	return page.locator("#changes-history").evaluate((panel) => Math.max(panel.scrollWidth - panel.clientWidth, ...[...panel.querySelectorAll(".table-wrap")].map((wrap) => wrap.scrollWidth - wrap.clientWidth)));
+}
 function rowOf(page, title) {
 	return page.locator("main tr", { has: page.locator("th", { hasText: title }) });
 }
@@ -289,11 +293,13 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 		await expect(page.locator(BADGE)).toHaveCount(0);
 		await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
 		await expect(page.locator("#changes-results")).not.toContainText("Result of the changes by");
-		const history = page.locator("#changes-history tbody tr", { hasText: `Create mailbox ${NEW_ADDRESS}` });
+		const history = page.locator("#changes-history tbody tr.ui-row-detail", { hasText: `Create mailbox ${NEW_ADDRESS}` });
 		await expect(history).toHaveCount(1);
+		await expect(history).toBeHidden();
+		await history.locator("xpath=preceding-sibling::tr[1]").getByRole("button", { name: /^Details for change set/ }).click();
+		await expect(history).toBeVisible();
 		await expect(history).toContainText(`Create domain ${NEW_DOMAIN}`);
 		await expect(history).not.toContainText(CART_ALIAS);
-		await history.locator("summary").first().click();
 		await expect(history).toContainText("Journal");
 		await expect(history).toContainText("Execution plan");
 	});
@@ -303,13 +309,13 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 		await visit(page, "/ui/changes");
 		await reviewAndApply(page);
 		await expect(page.locator("#changes-results section[id^='changes-result-']")).toHaveCount(0);
-		await expect(page.locator("#changes-history tbody tr", { hasText: `Create alias ${SECOND_ALIAS}` })).toHaveCount(1);
-		await expect(page.locator("#changes-history tbody tr", { hasText: `Create mailbox ${NEW_ADDRESS}` })).toHaveCount(1);
+		await expect(page.locator("#changes-history tbody tr.ui-row-detail", { hasText: `Create alias ${SECOND_ALIAS}` })).toHaveCount(1);
+		await expect(page.locator("#changes-history tbody tr.ui-row-detail", { hasText: `Create mailbox ${NEW_ADDRESS}` })).toHaveCount(1);
 	});
 	await test.step("the history table is compact: one-line rows and a timestamp that never wraps", async () => {
 		const ROW_MAX_PX = 44;
 		const TOLERANCE_PX = 1;
-		const rows = page.locator("#changes-history table.ui-table-compact > tbody > tr");
+		const rows = page.locator("#changes-history table.ui-table-compact > tbody > tr:not(.ui-row-detail)");
 		await expect(rows.first()).toBeVisible();
 		const measured = await rows.evaluateAll((list) => list.map((row) => {
 			const cell = row.cells[0];
@@ -322,6 +328,20 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 			expect(rowHeight).toBeLessThanOrEqual(ROW_MAX_PX + TOLERANCE_PX);
 		}
 	});
+	await test.step("the history is operable by keyboard and shows its details without sideways scrolling", async () => {
+		await visit(page, "/ui/changes");
+		const toggle = page.locator("#changes-history [data-row-toggle]").first();
+		const detail = page.locator(`#${await toggle.getAttribute("aria-controls")}`);
+		await toggle.focus();
+		await expect(toggle).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(toggle).toHaveAttribute("aria-expanded", "true");
+		await expect(detail).toBeVisible();
+		expect(await historyOverflow(page)).toBeLessThanOrEqual(1);
+		await page.keyboard.press("Enter");
+		await expect(toggle).toHaveAttribute("aria-expanded", "false");
+		await expect(detail).toBeHidden();
+	});
 	await test.step("the history stays readable on a narrow viewport in both themes", async () => {
 		await page.setViewportSize({ width: 375, height: 812 });
 		try {
@@ -331,10 +351,18 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 				await visit(page, "/ui/changes");
 				await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 				await expect(page.locator("#changes-history .ui-status").first()).toBeVisible();
+				for (const opened of [false, true]) {
+					if (opened) {
+						for (const button of await page.locator("#changes-history [data-row-toggle]").all()) {
+							await button.click();
+						}
+						await expect(page.locator('#changes-history [data-row-toggle][aria-expanded="false"]')).toHaveCount(0);
+					}
+					expect(await historyOverflow(page), `Recent changes scrolls sideways (375 px, ${theme}, opened: ${opened})`).toBeLessThanOrEqual(1);
+				}
 				expect(await overflowsHorizontally(page), `Changes view overflows the page (375 px, ${theme})`).toBe(false);
-				const historyPanel = await page.locator("#changes-history").evaluate((panel) => ({ overflow: panel.scrollWidth - panel.clientWidth, times: [...panel.querySelectorAll("tbody td:first-child time")].every((time) => time.getClientRects().length === 1) }));
-				expect(historyPanel.overflow).toBeLessThanOrEqual(1);
-				expect(historyPanel.times).toBe(true);
+				const times = await page.locator("#changes-history").evaluate((panel) => [...panel.querySelectorAll("tbody tr:not(.ui-row-detail) td:first-child time")].every((time) => time.getClientRects().length === 1));
+				expect(times).toBe(true);
 				const issues = await layoutIssues(page, { label: `Changes result (375 px, ${theme})` });
 				expect(issues.lines, issues.lines.join("\n")).toEqual([]);
 			}

@@ -485,7 +485,6 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         ).with_options(
             OnboardingOptions(
                 key_ring=lambda: keyring,
-                declaration=lambda: declaration_from_environment(environ),
             )
         )
         services.activation = ActivationService(

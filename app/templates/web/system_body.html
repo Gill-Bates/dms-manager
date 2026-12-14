@@ -1,12 +1,11 @@
 {% import "components/ui.html" as ui %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
-  {{ ui.page_heading("System", "DMS version, service health, resources, backups and the mail server services.", tabs=ui.url_tabs("system-tabs", "System sections", "/ui/system", system_tabs, tab)) }}
+  {{ ui.page_heading("System", "DMS version, service health, resources and the mail server services.", tabs=ui.url_tabs("system-tabs", "System sections", "/ui/system", system_tabs, tab)) }}
   {% if not connection.connected and tab == "overview" %}<div id="system-connection-notice">{{ ui.connection_notice(connection) }}</div>{% endif %}
   <div class="tab-content ui-tab-content">
   {% call ui.tab_panel(tab, active=True) %}
-  {% if tab == "backup" %}{% include "web/system_backup.html" %}
-  {% elif tab == "services" %}{% include "web/system_services.html" %}
+  {% if tab == "services" %}{% include "web/system_services.html" %}
   {% else %}{% include "web/system_overview.html" %}{% endif %}
   {% endcall %}
   </div>
