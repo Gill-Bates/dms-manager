@@ -188,7 +188,11 @@ test("the rows come from the registry and the page shows no mail server represen
 	const answer = await page.request.get("/api/v1/mail-server/settings");
 	expect(answer.ok()).toBe(true);
 	const groups = (await answer.json()).groups;
-	const expected = groups.flatMap((group) => group.settings.map((setting) => setting.key)).sort();
+	const all = groups.flatMap((group) => group.settings.map((setting) => setting.key));
+	// Spam, service, DNS block list and Postscreen settings are edited on Anti-Spam and Services; the API lists them.
+	const moved = (key) => /^(spam|services)\./.test(key) || ["smtp.dnsbl.enabled", "smtp.postscreen.action"].includes(key);
+	expect(all.filter(moved).length).toBeGreaterThan(0);
+	const expected = all.filter((key) => !moved(key)).sort();
 	expect(expected).toContain(MESSAGE_LIMIT);
 	await visit(page, PAGE);
 	const shown = await page.locator("[data-setting-key]").evaluateAll((nodes) => nodes.map((node) => node.dataset.settingKey).sort());
@@ -305,17 +309,17 @@ test("a staged reset to the DMS default goes through review and leaves the setti
 
 test("a boolean start setting is a switch whose staged value is exact text", async ({ page }) => {
 	await visit(page, PAGE);
-	const toggle = section(page, "spam.greylisting.enabled").getByRole("switch");
+	const toggle = section(page, "security.sender_spoof_protection.enabled").getByRole("switch");
 	await expect(toggle).toBeVisible();
 	const checked = await toggle.isChecked();
 	await toggle.focus();
 	await page.keyboard.press("Space");
 	await expect(toggle).toBeChecked({ checked: !checked });
 	const sent = page.waitForRequest(isAreaRequest);
-	await areaOf(page, "spam.greylisting.enabled").getByRole("button", { name: "Stage changes" }).click();
-	const values = new URLSearchParams((await sent).postData() ?? "").getAll("spam.greylisting.enabled");
+	await areaOf(page, "security.sender_spoof_protection.enabled").getByRole("button", { name: "Stage changes" }).click();
+	const values = new URLSearchParams((await sent).postData() ?? "").getAll("security.sender_spoof_protection.enabled");
 	expect(values.at(-1)).toBe(checked ? "false" : "true");
-	await expectStaged(page, "spam.greylisting.enabled", checked ? "Disabled" : "Enabled");
+	await expectStaged(page, "security.sender_spoof_protection.enabled", checked ? "Disabled" : "Enabled");
 });
 
 test("the page has no axe violation and stays readable at 320 px in both themes", async ({ page }) => {

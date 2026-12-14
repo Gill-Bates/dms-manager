@@ -45,11 +45,17 @@
       {% endcall %}
     </div>
     {% endif %}
-    {% set staged_view = dkim_generated or (ov.expected and ov.state.value != "correct") %}
+    {% set staged_view = dkim_generated or (ov.staged and ov.state.value != "correct") %}
     {% if ov.generator_open %}
     <p class="text-muted">No DKIM key is published for the selector <span class="u-mono">{{ ov.selector|e }}</span>. Generate a key to get the TXT record to publish.</p>
     {% else %}
-    <h3>Selector <span class="u-mono">{{ (dkim_generated.selector if dkim_generated else ov.selector)|e }}</span> for {{ ov.domain|e }}{% if staged_view %} {{ ui.status_badge("pending") }}{% endif %}</h3>
+    <h3>Selector <span class="u-mono">{{ (dkim_generated.selector if dkim_generated else ov.selector)|e }}</span> for {{ ov.domain|e }}{% if staged_view or ov.installed %} {{ ui.status_badge("pending") }}{% endif %}</h3>
+    {% if ov.installed and not dkim_generated %}
+    <div data-dkim-installed-record>
+      <p data-dkim-installed>Key installed on this server. Publish this TXT record; the state stays Pending until DNS is Correct and a check sees signatures.</p>
+      {{ shared.txt_record("dkim", ov.record_name, ov.expected) }}
+    </div>
+    {% endif %}
     {% if staged_view %}
     <div{% if dkim_generated %} role="status" data-dkim-staged{% else %} data-dkim-staged-record{% endif %}>
       <p data-dkim-prepared>Key prepared, not yet published in DNS.</p>
@@ -59,7 +65,7 @@
       {% if ov.provenance %}
       <p class="text-muted" data-dkim-origin="{{ ov.provenance.origin|e }}">{% if ov.provenance.origin == "proven" %}Generated with this manager's DKIM generator{% if ov.provenance.actor %} by {{ ov.provenance.actor|e }}{% endif %}{% if ov.provenance.when %} on {{ ov.provenance.when|local_time }}{% endif %}, according to the audit trail.{% elif ov.provenance.origin == "unproven" %}Origin not proven: the audit trail has no generation entry for this selector, so who prepared the key and when is unknown.{% elif ov.provenance.origin == "restricted" %}Origin not shown: reading the audit trail needs the audit permission.{% else %}Origin unknown: the audit trail could not be read.{% endif %}</p>
       {% endif %}
-      <p>Publish this TXT record, then check it. The key is prepared only: it is not installed and does not sign mail.</p>
+      <p>Publish this TXT record, then check it. The key is prepared only: it is not installed and does not sign mail until you install it.</p>
       {% if dkim_generated and dkim_generated.active_selectors %}
       <p data-dkim-active-selector>Currently active selector: <span class="u-mono">{{ dkim_generated.active_selectors|join(", ")|e }}</span> (from the productive selector map). Signing has not switched to the prepared selector <span class="u-mono">{{ dkim_generated.selector|e }}</span>.</p>
       {% endif %}
@@ -67,6 +73,15 @@
       {{ shared.txt_record("dkim", dkim_generated.record_name, dkim_generated.record_value) }}
       {% else %}
       {{ shared.txt_record("dkim", ov.record_name, ov.expected) }}
+      {% endif %}
+      {% if dkim_install_offered or (dkim_generated and access.settings) %}
+      <div data-dkim-install>
+        {% call ui.hx_form("/ui/domains/dkim-install", "Install the DKIM key", "dkim-install") %}
+          <input type="hidden" name="domain" value="{{ ov.domain|e }}">
+          <input type="hidden" name="selector" value="{{ (dkim_generated.selector if dkim_generated else ov.selector)|e }}">
+          <div class="button-row">{{ ui.button("Install key and reload Rspamd", type="submit", icon="upload") }}</div>
+        {% endcall %}
+      </div>
       {% endif %}
     </div>
     {% endif %}
@@ -92,6 +107,18 @@
       </dl>
       <p class="text-muted">A match needs a readable local public key, so only a prepared key supplies one.</p>
     </details>
+    {% endif %}
+    {% if access.settings and dkim_selectors %}
+    <div data-dkim-selector>
+      <h3>Signing selector</h3>
+      <p class="text-muted">Only selectors with a key on this server are listed. The choice is written to the selector map of Rspamd. {{ ui.status_badge("pending") }} Signing is Active only when a check sees signatures; none runs yet.</p>
+      {% call ui.hx_form("/ui/domains/dkim-select", "Choose the signing selector", "dkim-select") %}
+        <input type="hidden" name="domain" value="{{ ov.domain|e }}">
+        {% set selector_options = [] %}{% for item in dkim_selectors %}{% set _ = selector_options.append((item, item)) %}{% endfor %}
+        {{ ui.select_field("Selector", "selector", selector_options, value=dkim_selected or "", id_prefix="dkim-select") }}
+        <div class="button-row">{{ ui.button("Use selector", type="submit", icon="done") }}</div>
+      {% endcall %}
+    </div>
     {% endif %}
     {% if ov.regenerate_offered %}
       {% if not access.settings %}

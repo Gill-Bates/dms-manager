@@ -19,11 +19,14 @@ import socket
 import stat
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 
 from app.adapters.v17.start_probe import RunningObservation
 from app.provisioning.tls import generate_self_signed
@@ -630,7 +633,16 @@ def test_catalog_and_dispatch_cover_the_same_operations(env: Environment) -> Non
     check(answer["ok"] is False)
     check_equal(
         set(executor_module.OPERATION_CATALOG),
-        {"start-dms", "read-state", "read-services", "apply-start-settings", "install-tls", "install-managed"},
+        {
+            "start-dms",
+            "read-state",
+            "read-services",
+            "apply-start-settings",
+            "install-tls",
+            "install-managed",
+            "install-dkim-key",
+            "set-dkim-selector",
+        },
     )
     for entry in executor_module.OPERATION_CATALOG.values():
         check_equal(set(entry), {"programs", "opens_paths"})
@@ -2623,3 +2635,121 @@ def test_a_durable_restore_marker_restores_the_pristine_trees_without_the_volati
     check(env.executor.handle(ME, {"operation": "start-dms"})["ok"] is True)
     check_equal((env.live / "etc" / "postfix" / "main.cf").read_text(), "smtpd_recipient_restrictions = a\n")
     check(not env.paths.restore_marker.exists())
+
+
+# --- DKIM key installation and selector map ----------------------------------------------------------------
+class DkimWorld:
+    def __init__(self, env: Environment) -> None:
+        self.config = env.paths.managed_dir.parent / "dms-config"
+        self.keys = self.config / "rspamd" / "dkim"
+        self.keys.mkdir(parents=True)
+        for directory in (self.config, self.config / "rspamd", self.keys):
+            directory.chmod(0o755)
+        self.staging = env.paths.managed_dir / "dkim-staging"
+        self.staging.mkdir(mode=0o700)
+        self.reloads: list[str] = []
+        self.executor = executor_module.Executor(
+            replace(env.paths, dms_config_dir=self.config),
+            allowed_uids=frozenset({ME}),
+            staging_owner=ME,
+            active_owner=ME,
+            rspamd_ids=lambda: (os.getuid(), os.getgid()),
+            reload_rspamd=lambda: self.reloads.append("reload") or True,
+        )
+
+    def call(self, operation: str, domain: str = "example.org", selector: str = "mail2026") -> dict[str, Any]:
+        params = {"domain": domain, "selector": selector}
+        return self.executor.handle(ME, {"operation": operation, "params": params})
+
+    def stage(self, key: bytes | None = None, selector: str = "mail2026") -> Path:
+        path = self.staging / f"example.org-{selector}.private"
+        path.write_bytes(key or _dkim_pem())
+        path.chmod(0o600)
+        return path
+
+
+def _dkim_pem() -> bytes:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+
+
+@pytest.fixture
+def dkim(env: Environment) -> DkimWorld:
+    return DkimWorld(env)
+
+
+def test_install_dkim_key_installs_the_private_key_and_its_public_record_and_reloads_rspamd(dkim: DkimWorld) -> None:
+    staged = dkim.stage()
+    pem = staged.read_bytes()
+    answer = dkim.call("install-dkim-key")
+    check_equal(answer, {"ok": True, "result": {"installed": "example.org-mail2026.private", "reloaded": True}})
+    key = dkim.keys / "example.org-mail2026.private"
+    check_equal(
+        (key.stat().st_mode & 0o777, serialization.load_pem_private_key(key.read_bytes(), None) is not None),
+        (0o600, True),
+    )
+    record = (dkim.keys / "example.org-mail2026.public.dns.txt").read_text()
+    public = dkim.keys / "example.org-mail2026.public.dns.txt"
+    check_equal((record.startswith("v=DKIM1; k=rsa; p="), public.stat().st_mode & 0o777), (True, 0o644))
+    check_equal((staged.exists(), dkim.reloads, pem != b""), (False, ["reload"], True))
+
+
+def test_install_dkim_key_never_replaces_an_installed_key_and_keeps_the_staged_key(dkim: DkimWorld) -> None:
+    installed = dkim.keys / "example.org-mail2026.private"
+    installed.write_bytes(b"productive")
+    staged = dkim.stage()
+    answer = dkim.call("install-dkim-key")
+    check(answer["ok"] is False and "already installed" in answer["error"])
+    check_equal((installed.read_bytes(), staged.exists(), dkim.reloads), (b"productive", True, []))
+
+
+def test_install_dkim_key_refuses_unsafe_input_and_installs_nothing(dkim: DkimWorld, tmp_path: Path) -> None:
+    target = dkim.staging / "example.org-mail2026.private"
+    secret = tmp_path / "other.pem"
+    secret.write_bytes(_dkim_pem())
+    target.symlink_to(secret)
+    check(dkim.call("install-dkim-key")["ok"] is False)
+    target.unlink()
+    dkim.stage(b"not a key")
+    check(dkim.call("install-dkim-key")["ok"] is False)
+    ed_key = ed25519.Ed25519PrivateKey.generate()
+    dkim.stage(
+        ed_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
+    check(dkim.call("install-dkim-key")["ok"] is False)
+    for domain, selector in (("../x", "mail"), ("example.org", "a/b"), ("Example.org", "mail"), ("example.org", "")):
+        check(dkim.call("install-dkim-key", domain, selector)["ok"] is False)
+    check_equal((sorted(entry.name for entry in dkim.keys.iterdir()), dkim.reloads), ([], []))
+
+
+def test_set_dkim_selector_needs_a_key_and_replaces_only_the_line_of_the_domain(dkim: DkimWorld) -> None:
+    check(dkim.call("set-dkim-selector")["ok"] is False)
+    (dkim.keys / "example.org-mail2026.private").write_bytes(b"key")
+    selector_map = dkim.config / "rspamd" / "dkim_selectors.map"
+    selector_map.write_text("example.org old\nother.example kept\n")
+    answer = dkim.call("set-dkim-selector")
+    check_equal(answer, {"ok": True, "result": {"domain": "example.org", "selector": "mail2026", "reloaded": True}})
+    check_equal(selector_map.read_text(), "other.example kept\nexample.org mail2026\n")
+    check_equal(dkim.reloads, ["reload"])
+
+
+def test_set_dkim_selector_follows_only_the_provisioned_link_into_the_managed_directory(
+    dkim: DkimWorld, env: Environment
+) -> None:
+    (dkim.keys / "example.org-mail2026.private").write_bytes(b"key")
+    managed_map = env.paths.managed_dir / "rspamd" / "dkim_selectors.map"
+    managed_map.parent.mkdir()
+    managed_map.parent.chmod(0o755)
+    managed_map.write_text("")
+    link = dkim.config / "rspamd" / "dkim_selectors.map"
+    link.symlink_to("../managed/rspamd/dkim_selectors.map")
+    check(dkim.call("set-dkim-selector")["ok"] is True)
+    check_equal((managed_map.read_text(), link.is_symlink()), ("example.org mail2026\n", True))
+    link.unlink()
+    link.symlink_to("/etc/passwd")
+    check(dkim.call("set-dkim-selector")["ok"] is False)
+    check_equal(managed_map.read_text(), "example.org mail2026\n")

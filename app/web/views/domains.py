@@ -29,6 +29,7 @@ from app.services.dkim_keygen import (
     generate_staged_key,
     normalize_domain,
     normalize_selector,
+    productive_record,
     staged_record,
 )
 from app.services.dkim_overview import (
@@ -222,6 +223,10 @@ def _dkim_subject(ctx: Ctx, name: str, dms_selector: str | None, hint: str) -> D
                 continue
             if staged is not None:
                 return DkimTarget(name, staged.selector, "staged", staged.record_value)
+    for candidate in candidates:
+        installed = productive_record(ctx.services.dkim_config_dir, name, candidate)
+        if installed is not None:
+            return DkimTarget(name, installed.selector, "installed", installed.record_value, installed=True)
     if normalized["active"] and candidates[0] == normalized["active"]:
         return DkimTarget(name, candidates[0], "active")
     return DkimTarget(name, candidates[0], "default")
@@ -296,6 +301,9 @@ def _edit_context(ctx: Ctx, domain: str, selector: str = "", *, lookup: bool = T
         "domain": domain.strip().lower(),
         "dkim_overview": None,
         "dkim_reuse_offered": False,
+        "dkim_install_offered": False,
+        "dkim_selectors": (),
+        "dkim_selected": None,
         "spf_overview": None,
         "dmarc_overview": None,
         "spf_policies": list(SPF_POLICIES.items()),
@@ -316,16 +324,23 @@ def _edit_context(ctx: Ctx, domain: str, selector: str = "", *, lookup: bool = T
         "domain": name,
         "dkim_overview": dkim,
         "dkim_reuse_offered": ctx.services.dkim_reuse_offered(ctx.actor, name, dkim.selector),
+        "dkim_install_offered": ctx.services.dkim_install_offered(ctx.actor, name, dkim.selector),
+        "dkim_selectors": ctx.services.dkim_selectors(name)[0],
+        "dkim_selected": ctx.services.dkim_selectors(name)[1],
         "spf_overview": spf,
         "dmarc_overview": dmarc,
     }
 
 
 def _edit_fragment(
-    ctx: Ctx, domain: str, notice: Any, selector: str = "", *, lookup: bool = True, always_toast: bool = False, **extra: Any
+    ctx: Ctx, domain: str, notice: Any, selector: str = "", *, always_toast: bool = False, **extra: Any
 ) -> HTMLResponse:
-    """The edit page body after an action; the overview body when the domain is not managed."""
+    """The edit page body after an action; the overview body when the domain is not managed.
+
+    A freshly generated key (``dkim_generated`` in ``extra``) suppresses the background lookup.
+    """
     toast = always_toast or as_toast(notice)
+    lookup = extra.get("dkim_generated") is None
     try:
         context = _edit_context(ctx, domain, selector, lookup=lookup)
     except ValueError:
@@ -670,7 +685,10 @@ def dkim_generate(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
     return _edit_fragment(
-        ctx, first(values, "domain"), notice, first(values, "selector"), lookup="key" not in generated,
+        ctx,
+        first(values, "domain"),
+        notice,
+        first(values, "selector"),
         dkim_generated=generated.get("key"),
     )
 
@@ -696,9 +714,7 @@ def dkim_regenerate(ctx: Ctx, values: FormValues) -> HTMLResponse:
         return DKIM_STAGED_NOTICE
 
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
-    return _edit_fragment(
-        ctx, domain, notice, selector, lookup="key" not in generated, dkim_generated=generated.get("key")
-    )
+    return _edit_fragment(ctx, domain, notice, selector, dkim_generated=generated.get("key"))
 
 
 _DKIM_REUSE_MISSING = "No productive DKIM key exists for this domain and selector."
@@ -723,6 +739,41 @@ def dkim_reuse(ctx: Ctx, values: FormValues) -> HTMLResponse:
         return DKIM_REUSE_NOTICE
 
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
+    return _edit_fragment(ctx, domain, notice, selector)
+
+
+DKIM_INSTALLED_NOTICE = (
+    "DKIM key installed and Rspamd reloaded. It signs only once the selector is chosen below; "
+    "the state stays Pending until a check sees signatures."
+)
+DKIM_SELECTED_NOTICE = "Signing selector saved and Rspamd reloaded. It stays Pending until a check sees signatures."
+
+
+@router.post("/domains/dkim-install", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
+def dkim_install(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Administrator action: install the staged key through the executor; nothing is generated or published."""
+    domain, selector = first(values, "domain"), first(values, "selector")
+
+    def work() -> str:
+        require_connected(ctx)
+        ctx.services.install_dkim_key(ctx.actor, domain, selector)
+        return DKIM_INSTALLED_NOTICE
+
+    notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
+    return _edit_fragment(ctx, domain, notice, selector)
+
+
+@router.post("/domains/dkim-select", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
+def dkim_select(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Administrator action: choose which installed selector signs for the domain."""
+    domain, selector = first(values, "domain"), first(values, "selector")
+
+    def work() -> str:
+        require_connected(ctx)
+        ctx.services.select_dkim_selector(ctx.actor, domain, selector)
+        return DKIM_SELECTED_NOTICE
+
+    notice = attempt(work, "DKIM selector", connection=ctx.services.dms_connection)
     return _edit_fragment(ctx, domain, notice, selector)
 
 

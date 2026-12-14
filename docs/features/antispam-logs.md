@@ -9,11 +9,18 @@ On the *Filtering*, *Learning* and *Postscreen* tabs the settings are tiles in t
 | --- | --- |
 | `spam.greylisting.enabled` | Greylisting of unknown senders by the spam filter. |
 | `spam.learning.auto.enabled` | Automatic spam learning. Off initially, because the mail server learns into one database shared by all mailboxes. |
+| `spam.move_to_junk.enabled` | On *Filtering*. Mail marked as spam is delivered into the Junk folder instead of the inbox. On by default. |
+| `spam.check_authenticated.enabled` | On *Filtering*. Also checks mail from authenticated senders, which can mark mail from your own users as spam. Off by default. |
+| `smtp.dnsbl.enabled` | On *Postscreen*. Connecting servers are checked against DNS block lists and listed ones are rejected. Off by default. |
+| `smtp.postscreen.action` | On *Postscreen*. What the SMTP pre-screen does with a client that fails its tests: `enforce` rejects the mail, `drop` ends the connection at once, `ignore` only logs the failure and lets the mail through. Default `enforce`. |
 
-Both are start settings: the executor applies them and restarts the affected services, and each counts as
+With `ignore`, block lists have no effect: the pre-screen does not act on them, so `smtp.dnsbl.enabled` changes nothing.
+The tab shows a note when `ignore` is the selected value.
+
+All of them are start settings: the executor applies them and restarts the affected services, and each counts as
 effective only when the running mail server confirms it. See
 [Mail server settings](mail-server-settings.md) and [Start settings](changes-and-drift.md#start-settings).
-The spam settings on *Filtering* and *Learning* need the Rspamd service and are refused while it is disabled. The *Postscreen* tab runs in Postfix and stays available without Rspamd. The service switches are on *System → Services*; the
+The spam settings on *Filtering* and *Learning* that depend on Rspamd (greylisting, learning, checking authenticated senders) are refused while it is disabled. The *Postscreen* tab runs in Postfix and stays available without Rspamd. The service switches are on *System → Services*; the
 DKIM signing engine are not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
 The *Rules* tab shows *Allow lists, block lists and scores* and *Filter rules* with the status *Not supported*; it has no controls. Training a message as spam or ham and filter rules are not supported: the API answers HTTP 501 `not_supported`.

@@ -86,7 +86,6 @@ async function stageMailbox(page) {
 
 async function stageDomain(page) {
 	await visit(page, "/ui/domains");
-	await page.getByRole("tab", { name: "Domains", exact: true }).click();
 	await page.locator("#domain-add-open").click();
 	const form = page.locator("#domain-add");
 	await form.locator("#add-domain").fill(NEW_DOMAIN);
@@ -623,7 +622,6 @@ test("the Changes view starts no timer and has no timed or load-triggered fragme
 test("removing a domain asks for its name and stages it with its mailboxes and aliases", async ({ page }) => {
 	test.setTimeout(SCENARIO_TIMEOUT_MS);
 	await visit(page, "/ui/domains");
-	await page.getByRole("tab", { name: "Domains", exact: true }).click();
 	await page.locator("tr", { hasText: "example.org" }).locator('button[data-dialog-open^="remove-domain-dialog-"]').click();
 	const dialog = page.locator("dialog[open]");
 	await expect(dialog).toContainText("will be staged for removal together with");

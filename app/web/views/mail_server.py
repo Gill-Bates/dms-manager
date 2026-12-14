@@ -46,9 +46,11 @@ GROUP_TITLES = {
     "delivery": "Delivery",
     "security": "Security",
     "forwarding": "Forwarding",
-    "spam": "Spam",
     "reports": "Reports",
 }
+# These settings are edited on Anti-Spam and System → Services; the shared use case and the REST API still list them.
+MOVED_GROUPS = frozenset({"spam", "services"})
+MOVED_KEYS = frozenset({"smtp.dnsbl.enabled", "smtp.postscreen.action"})
 SOURCE_TEXT = {
     "never_set": "Never set (the DMS default applies)",
     "explicit_default": "Set to the default",
@@ -223,13 +225,19 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     if settings is None or summary is None:
         return context
     availability = {s.key: s for s in ctx.services.setting_statuses(ctx.actor)}
+    shown = [
+        (group, [s for s in group.settings if s.key not in MOVED_KEYS])
+        for group in settings.groups
+        if group.group not in MOVED_GROUPS
+    ]
     context["groups"] = [
         {
             "id": group.group,
             "title": GROUP_TITLES.get(group.group, group.group.replace("_", " ").capitalize()),
-            "rows": [_row(s, availability.get(s.key), can_stage=ctx.access.stage) for s in group.settings],
+            "rows": [_row(s, availability.get(s.key), can_stage=ctx.access.stage) for s in kept],
         }
-        for group in settings.groups
+        for group, kept in shown
+        if kept
     ]
     context["writing"] = settings.writing or summary.writing
     context["last_written_at"] = summary.last_written_at

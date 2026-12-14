@@ -49,6 +49,8 @@ class DkimTarget:
     selector: str
     source: str
     staged_record: str | None = None
+    # True when `staged_record` is the readable public record of a key that is already installed.
+    installed: bool = False
 
 
 DkimState = RecordState
@@ -92,6 +94,7 @@ class DkimOverview:
     key_bits: int | None = None
     expected: str | None = None
     staged: bool = False
+    installed: bool = False
     local_key_type: str | None = None
     local_key_bits: int | None = None
     provenance: DkimProvenance | None = None
@@ -103,19 +106,24 @@ class DkimOverview:
         return self.state is DkimState.MISMATCH or (self.state is DkimState.UNKNOWN and self.published is not None)
 
     @property
+    def prepared(self) -> bool:
+        """A key for the selector is staged or already installed, so it is never generated again."""
+        return self.staged or self.installed
+
+    @property
     def generator_open(self) -> bool:
         """The generator is the main content only when DNS has no key and none is prepared."""
-        return self.state is DkimState.MISSING and not self.staged
+        return self.state is DkimState.MISSING and not self.prepared
 
     @property
     def generator_beside(self) -> bool:
         """Shown in the open next to the prepared key: DNS has no key, so another selector may be generated."""
-        return self.state is DkimState.MISSING and self.staged
+        return self.state is DkimState.MISSING and self.prepared
 
     @property
     def generator_offered(self) -> bool:
         """Behind a disclosure: DNS state unknown and nothing prepared, so generating is a deliberate choice."""
-        return self.state is DkimState.UNKNOWN and not self.staged
+        return self.state is DkimState.UNKNOWN and not self.prepared
 
     @property
     def generator_unavailable(self) -> str | None:
@@ -126,7 +134,7 @@ class DkimOverview:
                     f"No key is generated here: a key is already published for the selector {self.selector}, "
                     "and replacing a published key is not supported."
                 )
-            case DkimState.UNKNOWN if self.staged:
+            case DkimState.UNKNOWN if self.prepared:
                 return (
                     f"A key is already prepared for the selector {self.selector} and is never replaced. "
                     "Check DNS again to see whether it is published."
@@ -162,7 +170,8 @@ def build_dkim_overview(
         "selector_source": target.source,
         "record_name": name,
         "expected": target.staged_record,
-        "staged": target.staged_record is not None,
+        "staged": target.staged_record is not None and not target.installed,
+        "installed": target.installed,
         "local_key_type": local_type,
         "local_key_bits": local_bits,
         "provenance": provenance if target.staged_record is not None else None,

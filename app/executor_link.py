@@ -182,6 +182,23 @@ def install_managed(link: ExecutorLink, name: str) -> dict[str, Any]:
     return result
 
 
+def install_dkim_key(link: ExecutorLink, domain: str, selector: str) -> dict[str, Any]:
+    """`install-dkim-key` of the executor for a key staged in the manager's DKIM staging directory."""
+    return _dict_answer(link.call("install-dkim-key", {"domain": domain, "selector": selector}), "install-dkim-key")
+
+
+def set_dkim_selector(link: ExecutorLink, domain: str, selector: str) -> dict[str, Any]:
+    """`set-dkim-selector` of the executor: the selector map entry of the domain names the selector afterwards."""
+    return _dict_answer(link.call("set-dkim-selector", {"domain": domain, "selector": selector}), "set-dkim-selector")
+
+
+def _dict_answer(result: Any, operation: str) -> dict[str, Any]:
+    if not isinstance(result, dict):
+        message = f"the executor answered {operation} with an unexpected shape"
+        raise ExecutorError(message)
+    return result
+
+
 def failure_summary(read: Callable[[], dict[str, Any] | None] = read_dms_state) -> str | None:
     """Time and message of the last DMS abort, shown only while DMS is not running."""
     state = read()

@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import os
+import pwd
 import re
 import signal
 import socket
@@ -38,6 +39,7 @@ import pristine
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.adapters.formats.accounts import ACCOUNTS_FORMAT
 from app.adapters.formats.base import CONTROL_CHARACTERS, ConfigFormatError
@@ -151,6 +153,20 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
         "opens_paths": [
             "<data>/executor-staging/tls/fullchain.pem, privkey.pem (read)",
             "<tls>/fullchain.pem, privkey.pem (replace)",
+        ],
+    },
+    "install-dkim-key": {
+        "programs": ["supervisorctl signal SIGHUP rspamd"],
+        "opens_paths": [
+            "<managed>/dkim-staging/<domain>-<selector>.private (read)",
+            "<dms-config>/rspamd/dkim/<domain>-<selector>.private, .public.dns.txt (create, never replace)",
+        ],
+    },
+    "set-dkim-selector": {
+        "programs": ["supervisorctl signal SIGHUP rspamd"],
+        "opens_paths": [
+            "<dms-config>/rspamd/dkim/<domain>-<selector>.private (lstat)",
+            "<dms-config>/rspamd/dkim_selectors.map or its link target <managed>/rspamd/dkim_selectors.map (replace)",
         ],
     },
     "install-managed": {
@@ -406,6 +422,14 @@ _ANTIVIRUS_ENABLED = re.compile(r"^enabled\s*=\s*(true|false)\s*;?\s*$", re.MULT
 _BYPASS_LINE = "@bypass_virus_checks_maps = (1);"
 RESIDENT_GROUP = "clamav"
 RSPAMD_USER = "_rspamd"
+DKIM_STAGING_DIR = "dkim-staging"
+DKIM_SELECTOR_MAP = "dkim_selectors.map"
+DKIM_MAP_LINK_TARGET = f"../managed/rspamd/{DKIM_SELECTOR_MAP}"
+MAX_DKIM_KEY_BYTES = 8192
+DKIM_KEY_BITS = range(1024, 4097)
+RELOAD_RSPAMD_TIMEOUT = 30
+_DKIM_DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
+_DKIM_SELECTOR = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
 class RefusedError(Exception):
@@ -433,6 +457,7 @@ class Paths:
     tls_dir: Path = Path(TLS_MOUNT)
     tls_group: int = 0
     managed_group: int = MANAGER_UID
+    dms_config_dir: Path = Path(DMS_MANAGED_MOUNT).parent
 
     @property
     def socket(self) -> Path:
@@ -667,6 +692,9 @@ class Executor:
     read_postconf: Callable[[], dict[str, str] | None] = field(default_factory=lambda: postconf_values)
     read_srs: Callable[[], dict[str, str] | None] = field(default_factory=lambda: srs_values)
     port_open: Callable[[int], bool] = field(default_factory=lambda: _port_open)
+    # DKIM seams: the `_rspamd` account and the Rspamd configuration reload; tests replace them.
+    rspamd_ids: Callable[[], tuple[int, int]] = field(default_factory=lambda: _rspamd_ids)
+    reload_rspamd: Callable[[], bool] = field(default_factory=lambda: _reload_rspamd)
     # Test seam: called after the staged text was read and before it is written, to model a swap in that window.
     after_read: Callable[[], None] | None = None
     # Set when the quota file recovery failed; start-dms and quota writes refuse until it is proven again.
@@ -694,18 +722,21 @@ class Executor:
         if operation == "start-dms":
             _no_params(params)
             return self._start_dms()
-        if operation == "read-state":
-            return self._read_state(params)
+        with_params: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+            "read-state": self._read_state,
+            "apply-start-settings": self._apply_start_settings,
+            "install-managed": self._install_managed,
+            "install-dkim-key": self._install_dkim_key,
+            "set-dkim-selector": self._set_dkim_selector,
+        }
+        if operation in with_params:
+            return with_params[operation](params)
         if operation == "read-services":
             _no_params(params)
             return self._read_services()
-        if operation == "apply-start-settings":
-            return self._apply_start_settings(params)
         if operation == "install-tls":
             _no_params(params)
             return self._install_tls()
-        if operation == "install-managed":
-            return self._install_managed(params)
         message = f"unknown operation: {operation[:64]!r}"
         raise RefusedError(message)
 
@@ -1254,6 +1285,149 @@ class Executor:
         finally:
             os.close(target)
         return {"installed": [KEY_FILE, CERT_FILE]}
+
+    # --- DKIM ------------------------------------------------------------------------------------------------
+    def _dkim_pair(self, operation: str, params: dict[str, Any]) -> tuple[str, str]:
+        domain, selector = params.get("domain"), params.get("selector")
+        if set(params) != {"domain", "selector"} or not isinstance(domain, str) or not isinstance(selector, str):
+            message = f"{operation} takes exactly a domain and a selector"
+            raise RefusedError(message)
+        if not _DKIM_DOMAIN.fullmatch(domain) or not _DKIM_SELECTOR.fullmatch(selector):
+            message = f"{operation} got a domain or selector that is not a lowercase DNS name"
+            raise RefusedError(message)
+        return domain, selector
+
+    def _open_root_directory(self, parent: int | Path, name: str | None, label: str) -> int:
+        """Open a directory without following a link; it must be root-owned and not writable by group or others."""
+        try:
+            if name is None:
+                handle = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            else:
+                handle = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        except OSError as error:
+            message = f"{label} cannot be opened as a plain directory ({error.strerror})"
+            raise RefusedError(message) from error
+        info = os.fstat(handle)
+        if info.st_uid != self.active_owner or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            os.close(handle)
+            message = f"{label} is not a root-owned directory without group or other write access"
+            raise RefusedError(message)
+        return handle
+
+    def _open_dkim_directory(self, *, create: bool) -> int:
+        """`<dms-config>/rspamd/dkim`, created for `_rspamd` (0755) only when the key install needs it."""
+        uid, gid = self.rspamd_ids()
+        config = self._open_root_directory(self.paths.dms_config_dir, None, "the DMS config directory")
+        try:
+            rspamd = self._open_root_directory(config, "rspamd", "the Rspamd config directory")
+        finally:
+            os.close(config)
+        try:
+            if create:
+                try:
+                    os.mkdir("dkim", 0o755, dir_fd=rspamd)
+                    handle = os.open("dkim", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=rspamd)
+                    os.fchown(handle, uid, gid)
+                    os.close(handle)
+                except FileExistsError:
+                    pass
+            handle = os.open("dkim", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=rspamd)
+        except OSError as error:
+            message = f"the DKIM key directory cannot be opened ({error.strerror})"
+            raise RefusedError(message) from error
+        finally:
+            os.close(rspamd)
+        info = os.fstat(handle)
+        if info.st_uid not in {self.active_owner, uid} or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            os.close(handle)
+            message = "the DKIM key directory is not owned by root or _rspamd, or is writable by group or others"
+            raise RefusedError(message)
+        return handle
+
+    def _install_dkim_key(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Install a staged key as `<domain>-<selector>.private` (`_rspamd`, 0600) and reload Rspamd; never replaces."""
+        domain, selector = self._dkim_pair("install-dkim-key", params)
+        name = f"{domain}-{selector}.private"
+        try:
+            staging = os.open(self.paths.managed_dir / DKIM_STAGING_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            message = f"the DKIM staging directory cannot be opened ({error.strerror})"
+            raise RefusedError(message) from error
+        try:
+            if os.fstat(staging).st_uid != self.staging_owner:
+                message = "the DKIM staging directory does not belong to the manager"
+                raise RefusedError(message)
+            private_pem, record = _validated_dkim_key(self._read_staged_bytes(staging, name, MAX_DKIM_KEY_BYTES))
+            uid, gid = self.rspamd_ids()
+            target = self._open_dkim_directory(create=True)
+            try:
+                if _exists_at(target, name):
+                    message = "a DKIM key for this selector is already installed; it was left unchanged"
+                    raise RefusedError(message)
+                public_name = f"{domain}-{selector}.public.dns.txt"
+                _write_at(target, name, private_pem, self.rename_entry, (0o600, gid, uid))
+                try:
+                    _write_at(target, public_name, record, self.rename_entry)
+                except OSError as error:
+                    with contextlib.suppress(OSError):
+                        os.unlink(name, dir_fd=target)
+                    message = f"the public DKIM record could not be written ({error.strerror}); nothing was installed"
+                    raise RefusedError(message) from error
+            finally:
+                os.close(target)
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=staging)
+        finally:
+            os.close(staging)
+        return {"installed": name, "reloaded": self.reload_rspamd()}
+
+    def _set_dkim_selector(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Point the selector map entry of a domain at a selector that has a key here, then reload Rspamd."""
+        domain, selector = self._dkim_pair("set-dkim-selector", params)
+        keys = self._open_dkim_directory(create=False)
+        try:
+            info = os.stat(f"{domain}-{selector}.private", dir_fd=keys, follow_symlinks=False)
+        except OSError as error:
+            message = f"no DKIM key exists for the selector {selector} of {domain}"
+            raise RefusedError(message) from error
+        finally:
+            os.close(keys)
+        if not stat.S_ISREG(info.st_mode):
+            message = f"the DKIM key of the selector {selector} is not a regular file"
+            raise RefusedError(message)
+        config = self._open_root_directory(self.paths.dms_config_dir, None, "the DMS config directory")
+        try:
+            rspamd = self._open_root_directory(config, "rspamd", "the Rspamd config directory")
+        finally:
+            os.close(config)
+        directory = rspamd
+        try:
+            try:
+                linked = os.readlink(DKIM_SELECTOR_MAP, dir_fd=rspamd)
+            except FileNotFoundError:
+                linked = None
+            except OSError as error:
+                linked = None if error.errno == errno.EINVAL else ""
+            if linked is not None:
+                if linked != DKIM_MAP_LINK_TARGET:
+                    message = "the selector map is a link that is not the provisioned one; it was left as it is"
+                    raise RefusedError(message)
+                managed = os.open(self.paths.managed_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    directory = self._open_root_directory(managed, "rspamd", "the managed Rspamd directory")
+                finally:
+                    os.close(managed)
+            previous = self._snapshot_managed(directory, DKIM_SELECTOR_MAP)
+            text = (previous or {"content": b""})["content"].decode("utf-8", "replace")
+            kept = [line for line in text.splitlines() if (line.split() or [""])[0].lower() != domain]
+            data = ("\n".join([*kept, f"{domain} {selector}"]) + "\n").encode()
+            uid, gid = (previous["uid"], previous["gid"]) if previous else (self.active_owner, None)
+            _write_at(directory, DKIM_SELECTOR_MAP, data, self.rename_entry, (0o644, gid, uid))
+        finally:
+            if directory != rspamd:
+                os.close(directory)
+            os.close(rspamd)
+        return {"domain": domain, "selector": selector, "reloaded": self.reload_rspamd()}
 
     # --- install-managed -------------------------------------------------------------------------------------
 
@@ -2195,6 +2369,55 @@ def _read_at(directory: int, name: str, limit: int = MAX_STAGED_BYTES) -> bytes 
         os.close(descriptor)
 
 
+def _validated_dkim_key(data: bytes) -> tuple[bytes, bytes]:
+    """Normalized PEM of an unencrypted RSA key and its DNS record text, the format DMS writes to `.public.dns.txt`."""
+    try:
+        key = serialization.load_pem_private_key(data, None)
+    except (ValueError, TypeError, UnsupportedAlgorithm) as error:
+        message = "the staged DKIM key cannot be read"
+        raise RefusedError(message) from error
+    if not isinstance(key, rsa.RSAPrivateKey) or key.key_size not in DKIM_KEY_BITS:
+        message = "the staged DKIM key is not an RSA key of 1024 to 4096 bits"
+        raise RefusedError(message)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    der = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return pem, f"v=DKIM1; k=rsa; p={base64.b64encode(der).decode('ascii')}\n".encode("ascii")
+
+
+def _exists_at(directory: int, name: str) -> bool:
+    try:
+        os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _rspamd_ids() -> tuple[int, int]:
+    try:
+        account = pwd.getpwnam(RSPAMD_USER)
+    except KeyError as error:
+        message = f"the account {RSPAMD_USER} does not exist"
+        raise RefusedError(message) from error
+    return account.pw_uid, account.pw_gid
+
+
+def _reload_rspamd() -> bool:
+    """SIGHUP like DMS `_reload_rspamd`; False when Rspamd is not running, which reads the files at its next start."""
+    try:
+        done = subprocess.run(
+            ["/usr/bin/supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "signal", "SIGHUP", "rspamd"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=RELOAD_RSPAMD_TIMEOUT,
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    return done.returncode == 0
+
+
 def _validated_pair(chain_bytes: bytes, key_bytes: bytes) -> tuple[bytes, bytes]:
     """Normalized PEM of a readable chain and an unencrypted key that belongs to its first certificate."""
     try:
@@ -2341,6 +2564,7 @@ def main() -> int:
     configure_logging(os.environ.get(LOG_LEVEL_ENV))
     paths = Paths(
         managed_dir=Path(os.environ.get("DMS_MANAGER_DMS_MANAGED_DIR", DMS_MANAGED_MOUNT)),
+        dms_config_dir=Path(os.environ.get("DMS_MANAGER_DMS_CONFIG_DIR", Path(DMS_MANAGED_MOUNT).parent)),
     )
     executor = Executor(paths)
     executor.recover_managed()

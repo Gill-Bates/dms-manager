@@ -14,6 +14,7 @@ import json
 import re
 from http import HTTPStatus
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -45,7 +46,7 @@ class Browser(SignedInBrowser):
             group = self.world.services.staging.registry.lookup(key)[0].group
         except UnknownSettingError:
             group = "delivery"
-        if group not in {"delivery", "security", "forwarding", "spam", "reports"}:
+        if group not in {"delivery", "security", "forwarding", "reports"}:
             group = "delivery"
         return self.post(f"{PAGE}/groups/{group}", **{key: value})
 
@@ -98,9 +99,22 @@ def apply_value(world: ApiWorld, key: str, value: object) -> None:
     assert api.post(f"/change-sets/{change_set}/apply", json=confirmation).json()["status"] == "succeeded"
 
 
-def test_the_page_lists_exactly_the_start_settings_of_the_registry_with_separate_states(world: ApiWorld) -> None:
+MOVED_KEYS = {"smtp.dnsbl.enabled", "smtp.postscreen.action"}
+
+
+def _moved(definition: Any) -> bool:
+    return definition.group in {"spam", "services"} or definition.key in MOVED_KEYS
+
+
+def test_the_page_lists_the_start_settings_of_the_registry_without_the_moved_ones(world: ApiWorld) -> None:
     page = Browser(world).get(PAGE).text
-    expected = {d.key for d in world.services.staging.registry.definitions if is_start_setting(d)}
+    definitions = [d for d in world.services.staging.registry.definitions if is_start_setting(d)]
+    expected = {d.key for d in definitions if not _moved(d)}
+    moved = {d.key for d in definitions if _moved(d)}
+    assert moved >= MOVED_KEYS | {"spam.greylisting.enabled", "services.clamav.enabled"}
+    assert not moved & set(re.findall(r'data-setting-key="([^"]+)"', page))
+    assert 'id="area-spam"' not in page and 'id="area-services"' not in page
+    assert {"forwarding", "security", "delivery", "reports"} <= set(re.findall(r'id="area-([a-z_]+)"', page))
     assert {SIZE, MAILBOX} <= expected
     assert set(re.findall(r'data-setting-key="([^"]+)"', page)) == expected
     assert 'href="/ui/system/mail-server"' in page
@@ -116,7 +130,7 @@ def test_the_page_lists_exactly_the_start_settings_of_the_registry_with_separate
 
 def test_every_start_setting_has_a_curated_label_on_the_page(world: ApiWorld) -> None:
     page = Browser(world).get(PAGE).text
-    keys = [d.key for d in world.services.staging.registry.definitions if is_start_setting(d)]
+    keys = [d.key for d in world.services.staging.registry.definitions if is_start_setting(d) and not _moved(d)]
     assert keys
     for key in keys:
         label = setting_label(key)
@@ -190,10 +204,11 @@ def test_the_refusal_carries_the_error_code_of_the_rest_api(world: ApiWorld, val
 
 def test_a_boolean_start_setting_is_staged_as_a_boolean_and_a_malformed_one_is_refused(world: ApiWorld) -> None:
     browser = Browser(world)
-    assert browser.stage("spam.greylisting.enabled", "maybe").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    key = "security.sender_spoof_protection.enabled"
+    assert browser.stage(key, "maybe").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert items(world) == []
-    assert browser.stage("spam.greylisting.enabled", "true").status_code == HTTPStatus.OK
-    assert items(world) == [("spam.greylisting.enabled", True, ChangeItemKind.SET)]
+    assert browser.stage(key, "true").status_code == HTTPStatus.OK
+    assert items(world) == [(key, True, ChangeItemKind.SET)]
 
 
 def test_a_list_start_setting_is_edited_as_comma_text_and_staged_as_a_list(world: ApiWorld) -> None:

@@ -57,8 +57,7 @@ The session key and the backup key in `manager/secrets` are created by the root 
 key with another mode or owner, stops the root bootstrap and the manager does not
 start. See [First start](../first-start.md#start-the-stack) for the correction.
 ## DKIM key staging
-An Administrator (permission `settings.manage`) can generate a DKIM key (RSA 2048) in the *DKIM* tab of the *Domains*
-page. The manager writes it only into `managed/dkim-staging`, a directory of the manager user with mode `0700`; the key
+An Administrator (permission `settings.manage`) can generate a DKIM key (RSA 2048) in the *DKIM* section of the domain page (*Domains* > pencil). The manager writes it only into `managed/dkim-staging`, a directory of the manager user with mode `0700`; the key
 file has mode `0600`. Generation runs only on that explicit, CSRF-protected request, never when the page loads. The
 domain must pass the canonical domain-name rule of the manager (lowercase DNS labels with an alphabetic or IDN
 top-level label, so IP-like names and numeric top-level labels fail) and must be in the domain list the mail server

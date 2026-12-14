@@ -285,9 +285,7 @@ def test_the_alias_and_mailbox_lists_explain_the_version_lock(
     assert "connection-notice" not in page
 
 
-STAGED_NOTICE = (
-    "Publish this TXT record, then check it. The key is prepared only: it is not installed and does not sign mail."
-)
+STAGED_NOTICE = "Publish this TXT record, then check it. The key is prepared only: it is not installed and does not sign mail until you install it."
 
 
 @pytest.fixture
@@ -1071,10 +1069,13 @@ def test_the_edit_page_shows_the_domain_named_in_the_url_and_no_domain_picker() 
         assert f"_domainkey.{name}" in html.unescape(page)
         assert "<select" not in page.split('id="dkim-panel"', 1)[1].split('id="spf-panel"', 1)[0]
 
+
 def test_an_unmanaged_domain_has_no_edit_page_and_the_overview_says_there_is_none() -> None:
     browser = Browser(build_world())
     assert browser.get("/ui/domains/unmanaged.example").status_code == HTTPStatus.NOT_FOUND
     assert "No domains." in browser.get("/ui/domains").text
+
+
 def test_the_check_again_action_composes_selector_and_expectation_on_the_server(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1479,9 +1480,6 @@ def test_the_dmarc_check_again_action_looks_up_the_managed_domain_and_writes_no_
     assert "not managed by this mail server" in _toast_of(refused)["text"]
 
 
-
-
-
 def test_the_spf_check_again_action_looks_up_the_managed_domain_on_the_server(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1688,6 +1686,8 @@ def test_the_domains_pages_show_the_shared_notice_when_the_dms_is_not_connected(
             assert "example.org" not in page
         for word in _MIXED_WORDS:
             assert word not in page
+
+
 def test_the_domains_notice_keeps_the_setup_call_to_action_off_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
     world = build_world(mailboxes={"postmaster@example.org": None})
     signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))

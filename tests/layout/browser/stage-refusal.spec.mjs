@@ -44,7 +44,6 @@ async function expectRefusalToast(page, form, submit, path) {
 test("a refused domain shows the reason as a toast", async ({ page, allow }) => {
 	allow.status(422, "/ui/domains/add");
 	await page.goto("/ui/domains");
-	await page.getByRole("tab", { name: "Domains", exact: true }).click();
 	await page.locator("#domain-add-open").click();
 	const form = page.locator("#domain-add");
 	await form.locator("#add-domain").fill("refused.example.net");

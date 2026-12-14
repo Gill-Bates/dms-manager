@@ -14,8 +14,11 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   list those that mention the domain or deliver to it. Aliases of other domains that forward to removed
   addresses stay and are listed as well. Apply removes aliases and mailboxes before the domain. A change set that
   removes a domain without all its mailboxes and aliases is still rejected by the preflight check.
-- The domain list shows one row per domain with the columns *Domain*, *DNS*, *DKIM*, *SPF*, *TLS* and
-  *Actions*. A staged removal or a staged new domain shows the *Staged* badge next to the domain name. *DNS* is the
+- The domain list is an overview. It has no tabs and shows one row per domain with the columns *Domain*, *DNS*, *DKIM*,
+  *SPF*, *TLS* and *Actions*. The row actions are *Edit* (the pencil), *Remove* and *Check DNS*. The pencil opens
+  the page of that domain at `/ui/domains/<domain>`, where its *DKIM*, *SPF* and *DMARC* settings are edited in three
+  sections in this order. The page needs the permission to check DNS and exists only for a domain DMS lists; a domain
+  that is only staged or not yet effective has no pencil. *Back to domains* returns to the list. A staged removal or a staged new domain shows the *Staged* badge next to the domain name. *DNS* is the
   MX record, which must name the mail host of the setup. *DKIM* and *SPF* are the published
   records. *TLS* is the certificate trust assessed during the setup; it is the same for every domain. The
   states use the common words *Correct*, *Missing* and *Mismatch*. The manager looks the records up in the
@@ -23,8 +26,7 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   that failed or timed out, and a value that was never assessed, show *Unknown*, never *Correct*. The row action
   *Check DNS* looks up one domain again. Looking up DNS needs the permission `operational_action.execute`; without it
   the cells show *Unknown* until a lookup was made by someone who has it.
-- While the mail server is not connected, its version is not confirmed or no adapter fits, the list and the *DKIM*,
-  *SPF* and *DMARC* tabs show the one shared notice with the title, badge, reason and next step from the readiness
+- While the mail server is not connected, its version is not confirmed or no adapter fits, the list and the domain page show the one shared notice with the title, badge, reason and next step from the readiness
   check (see [troubleshooting](../troubleshooting.md#the-mail-server-is-not-connected)). *Create domain* is disabled and refers to the notice; staging a
   domain or its removal, generating a DKIM key and the DNS checks of a domain are refused on the server as well. A
   failed read of the domain list with a confirmed version is a read error of this page: it shows *Unknown* with the
@@ -36,14 +38,13 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   installation is production ready.
 - The SPF builder starts from the cached published SPF record when it parses. The page never queries DNS while it
   loads.
-- The *DMARC* tab works like the *SPF* tab for one domain at a time. It judges the TXT record at `_dmarc.<domain>`: *Correct*
+- The *DMARC* section works like the *SPF* section. It judges the TXT record at `_dmarc.<domain>`: *Correct*
   for a single well-formed record that starts with `v=DMARC1` and names a policy, *Missing* when nothing is published,
   *Mismatch* for any other TXT data or several records there, and *Unknown* (or *Analyzing* while a lookup runs) when
   the lookup did not answer. It suggests the monitoring start `v=DMARC1; p=none; rua=mailto:postmaster@<domain>` with
   the record name and copy buttons; the suggestion is open when no record exists and behind a disclosure otherwise. It is
   built from a valid managed domain name alone, and the manager never publishes DNS.
-- The *DKIM* tab works for one domain at a time. The domain is preselected: the first managed domain, or the one chosen
-  in the domain list (shown only when there are several). The manager looks up the key itself at
+- The *DKIM* section covers the domain of the page. The manager looks up the key itself at
   `<selector>._domainkey.<domain>`. The selector comes from a prepared key, else from the selector DMS reports, else it
   is `mail`. The page never waits for the resolver: it shows the cached result, or *Checking* while a background
   lookup runs, and then *Unknown* if that lookup does not finish. *Check again* looks up the record once more.
@@ -76,7 +77,7 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
   checked with `stat` only; the key is never read. *Reuse* overwrites nothing and is audited as `dkim.reuse`; the DNS
   verdict stays *Correct* only against a readable local public key. Other users get no choice, and the action is refused
   for them.
-- A prepared key (a retained file in the manager's staging directory) is the main content of the tab. The heading shows
+- A prepared key (a retained file in the manager's staging directory) is the main content of the *DKIM* section. The heading shows
   the selector and domain with the existing *Pending* badge; *Staged* is reserved for change-set items. The page then
   shows, in this order:
     1. "Key prepared, not yet published in DNS", the algorithm and length of the prepared key (read from the key
@@ -130,3 +131,11 @@ While the mail server is not connected or its version is not confirmed, the *Ali
 shared notice (title, badge, reason and next step come from Readiness) in place of the list and the form. *Create alias* is
 disabled and described by the notice, and staging or removing an alias is refused on the server. A failed read with a
 confirmed version shows *Unknown* with the reason and no notice.
+
+## DKIM key installation and signing selector
+
+A generated DKIM key is staged in the manager first. An administrator installs it with **Install key and reload Rspamd**. The privileged executor writes `rspamd/dkim/<domain>-<selector>.private` (owner `_rspamd`, mode `0600`) and the readable public record `<domain>-<selector>.public.dns.txt` next to it, then reloads Rspamd. An installed key is never replaced. Installing does not choose the selector.
+
+The **Signing selector** dropdown lists only selectors that have a key on this server. The choice is written to `rspamd/dkim_selectors.map` through the executor and audited. The state stays *Pending* until DNS is *Correct* and a check sees signatures; no such signature check exists yet, so nothing is shown as *Active*, and `dkim_status` stays `unverified`.
+
+Known limit: a key that is staged only under another selector shows "no local key" on the dashboard until the Domains check has run.

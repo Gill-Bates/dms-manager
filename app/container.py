@@ -64,6 +64,7 @@ from app.services.dashboard_layout import DashboardLayoutService
 from app.services.data_retention import DataRetentionService
 from app.services.deployment_probe import SMTP_PORT, ProbeEndpoints, SocketDeploymentProbe
 from app.services.diagnostics import DiagnosticsDependencies, DiagnosticsService
+from app.services.dkim_install import DkimInstall
 from app.services.dkim_reuse import DkimReuse, DkimReuseResult
 from app.services.dms_connection import observe_connection
 from app.services.dms_views import DmsViewService
@@ -164,6 +165,23 @@ class Services:
 
     def dkim_reuse_offered(self, actor: Actor, domain: str, selector: str) -> bool:
         return self._dkim_reuse().offered(actor, domain, selector)
+
+    def install_dkim_key(self, actor: Actor, domain: str, selector: str) -> None:
+        self._dkim_install().install(actor, domain, selector)
+
+    def select_dkim_selector(self, actor: Actor, domain: str, selector: str) -> None:
+        self._dkim_install().select(actor, domain, selector)
+
+    def dkim_install_offered(self, actor: Actor, domain: str, selector: str) -> bool:
+        return self._dkim_install().install_offered(actor, domain, selector)
+
+    def dkim_selectors(self, domain: str) -> tuple[tuple[str, ...], str | None]:
+        """The selectors with a key on this server and the one the selector map names."""
+        install = self._dkim_install()
+        return install.selectors(domain), install.selected(domain)
+
+    def _dkim_install(self) -> DkimInstall:
+        return DkimInstall(self.auth, self.audit_log, self.dkim_managed_dir, self.dkim_config_dir)
 
     def _dkim_reuse(self) -> DkimReuse:
         return DkimReuse(self.auth, self.audit_log, self.dkim_config_dir)

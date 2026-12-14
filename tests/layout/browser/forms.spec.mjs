@@ -150,7 +150,6 @@ test("a refused input is announced as an error toast and the form keeps its plac
 test("a refused domain is bound to its field until the field is corrected", async ({ page, allow }) => {
 	allow.status(422, "/ui/domains/add");
 	await page.goto("/ui/domains");
-	await page.getByRole("tab", { name: "Domains", exact: true }).click();
 	await page.locator("#domain-add-open").click();
 	const form = page.locator("#domain-add");
 	const field = form.locator("#add-domain");
@@ -169,7 +168,6 @@ test("a refused domain is bound to its field until the field is corrected", asyn
 test("creating a domain with a generated password stages the domain and its postmaster", async ({ page }) => {
 	await watchCsp(page);
 	await page.goto("/ui/domains");
-	await page.getByRole("tab", { name: "Domains", exact: true }).click();
 	await page.locator("#domain-add-open").click();
 	const form = page.locator("#domain-add");
 	const secret = form.locator("#domain-postmaster-password");
@@ -227,7 +225,6 @@ test("a value that cannot be shown carries its state and no number", async ({ pa
 
 async function openDomainDialog(page) {
 	await page.goto("/ui/domains");
-	await page.getByRole("tab", { name: "Domains", exact: true }).click();
 	await page.locator("#domain-add-open").click();
 	return page.locator("#domain-add");
 }

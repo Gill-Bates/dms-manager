@@ -32,6 +32,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.schemas.domain import DOMAIN_NAME
+from app.services.dkim_record import key_usable
 
 STAGING_DIR = "dkim-staging"
 PRODUCTIVE_DIR = Path("rspamd") / "dkim"
@@ -185,6 +186,63 @@ def productive_key_exists(config_dir: Path | None, domain: str, selector: str) -
     except OSError, DkimKeyError:
         return False
     return True
+
+
+def productive_selectors(config_dir: Path | None, domain: str) -> tuple[str, ...]:
+    """Selectors that have a productive private key for the domain, from the key directory listing only.
+    The manager can list the directory but never read a key. An unreadable directory yields no selectors.
+    """
+    if config_dir is None:
+        return ()
+    try:
+        domain = normalize_domain(domain)
+        names = [entry.name for entry in (config_dir / PRODUCTIVE_DIR).iterdir()]
+    except OSError, DkimKeyError:
+        return ()
+    prefix, suffix = f"{domain}-", ".private"
+    found = []
+    for name in names:
+        label = name[len(prefix) : -len(suffix)] if name.startswith(prefix) and name.endswith(suffix) else ""
+        if _LABEL.fullmatch(label) and productive_key_exists(config_dir, domain, label):
+            found.append(label)
+    return tuple(sorted(found))
+
+
+def mapped_selectors(config_dir: Path | None, domain: str) -> tuple[str, ...] | None:
+    """The selectors the productive selector map names for the domain; None when the map cannot be read."""
+    if config_dir is None:
+        return None
+    try:
+        root = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    try:
+        return _mapped_selectors(_read_optional(root, SELECTOR_MAP) or "", normalize_domain(domain))
+    except DkimKeyError:
+        return None
+    finally:
+        os.close(root)
+
+
+def productive_record(config_dir: Path | None, domain: str, selector: str) -> StagedKey | None:
+    """The public record of an installed key from its readable `.public.dns.txt` (DMS 17 writes it next to the key)."""
+    if config_dir is None:
+        return None
+    try:
+        domain, selector = normalize_domain(domain), normalize_selector(selector)
+        root = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError, DkimKeyError:
+        return None
+    try:
+        text = _read_optional(root, PRODUCTIVE_DIR / f"{domain}-{selector}.public.dns.txt")
+    except DkimKeyError:
+        return None
+    finally:
+        os.close(root)
+    value = (text or "").strip()
+    if not key_usable(value):
+        return None
+    return StagedKey(domain, selector, f"{selector}._domainkey.{domain}", value)
 
 
 def _mapped_selectors(selector_map: str, domain: str) -> tuple[str, ...]:

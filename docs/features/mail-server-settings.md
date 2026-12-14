@@ -14,20 +14,12 @@ detected as an external change, and the apply stops without overwriting it.
 | --- | --- | --- | --- | --- |
 | Message size limit (bytes) | `mail.message_size_limit` | whole number | `10240000` | Largest single message in bytes; `0` means no limit. |
 | Mailbox size limit (bytes) | `mail.mailbox_size_limit` | whole number | `0` | Default mailbox size in bytes; `0` means unlimited. |
-| DNS block list check | `smtp.dnsbl.enabled` | on, off | off | Rejects connecting servers that a DNS block list names. |
-| Postscreen action | `smtp.postscreen.action` | `enforce`, `drop`, `ignore` | `enforce` | What the SMTP pre-screen does with a failing client: `enforce` rejects the mail, `drop` ends the connection, `ignore` only logs. |
 | Outgoing mail relay (smarthost) | `relay.default_host` | host, `host:port`, `[host]`, `[host]:port` | empty | See [Outgoing mail relay](#outgoing-mail-relay). |
 | TLS security level | `tls.level` | `modern`, `intermediate` | `modern` | Cipher profile; `intermediate` accepts a wider set of ciphers for older clients. |
 | Sender spoofing protection | `security.sender_spoof_protection.enabled` | on, off | off | Rejects mail from an authenticated user whose sender address is not one of the user's own addresses or aliases. DMS documents a limitation for plus addresses while it is on. |
 | Rewrite the sender of forwarded mail (SRS) | `forwarding.srs.enabled` | on, off | off | See [Forwarded mail (SRS)](#forwarded-mail-srs). |
 | Domains excluded from SRS | `forwarding.srs.exclude_domains` | list of lowercase domain names | empty | See [Forwarded mail (SRS)](#forwarded-mail-srs). |
 | Sender addresses SRS rewrites | `forwarding.srs.sender_classes` | `envelope_sender`, `header_sender`, `envelope_sender,header_sender` | `envelope_sender` | See [Forwarded mail (SRS)](#forwarded-mail-srs). |
-| Greylisting | `spam.greylisting.enabled` | on, off | off | Needs the Rspamd service. |
-| Automatic learning | `spam.learning.auto.enabled` | on, off | off | Needs the Rspamd service. |
-| Move spam to Junk folder | `spam.move_to_junk.enabled` | on, off | on | Delivers mail marked as spam into the Junk folder instead of the inbox. |
-| Spam check for authenticated senders | `spam.check_authenticated.enabled` | on, off | off | Needs the Rspamd service. Can mark mail from your own users as spam. |
-| Postgrey service | `services.postgrey.enabled` | on, off | off | Service switch, set on *System → Services*. |
-| ClamAV service | `services.clamav.enabled` | on, off | off | Service switch, set on *System → Services*. |
 | Mail log summary report | `reports.pflogsumm.trigger` | `daily_cron`, `logrotate` | no value | See [Reports and log rotation](#reports-and-log-rotation). |
 | Mail log summary recipients | `reports.pflogsumm.recipient` | list of lowercase e-mail addresses | empty | See [Reports and log rotation](#reports-and-log-rotation). |
 | Mail log summary sender | `reports.pflogsumm.sender` | one lowercase e-mail address | no value | See [Reports and log rotation](#reports-and-log-rotation). |
@@ -98,7 +90,7 @@ For a setting without a default, *Reset to DMS default* removes the value file; 
 
 ### Greylisting and automatic spam learning
 
-Greylisting delays the first message of an unknown sender; the sender's mail server must try again. Automatic spam
+Both are edited on *Anti-Spam*. Greylisting delays the first message of an unknown sender; the sender's mail server must try again. Automatic spam
 learning is off by default, because the mail server learns into one database shared by all mailboxes. Both are
 functions of Rspamd: the change is refused while the Rspamd service is disabled. Neither can be read back from the
 running mail server, so an applied change stays [Unknown](#adoption-states).
@@ -113,7 +105,7 @@ Each setting shows its states separately. Nothing is derived from another state.
 | Written | The value in the value file. A file that is missing means the mail server default applies. |
 | Running | The value read from the running mail server. *Unknown* if the measurement failed or if the mail server does not show this value (the page says which). |
 
-The settings of one topic (today Delivery, Security, Forwarding, Spam, Reports and Services) form one option area; a setting you cannot change is shown without a control. Its settings sit side by
+The settings of one topic (today Delivery, Security, Forwarding and Reports) form one option area; a setting you cannot change is shown without a control. Its settings sit side by
 side in two columns on a wide screen and in one column on a narrow one. Change as many of them as you like, then select
 the single *Stage changes* button at the end of the area: it stages only the settings whose value you changed and
 reports "No changes to stage." if you changed none. A setting that is blocked, read-only for your role or already staged
