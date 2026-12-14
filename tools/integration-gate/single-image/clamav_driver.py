@@ -75,13 +75,11 @@ def _apply_with_notice(browser: Any) -> dict[str, Any]:
 
 
 def command_setting(arguments: argparse.Namespace) -> int:
-    """Stage one service switch on the anti-spam page and apply it like a user: prepare, confirm."""
+    """Stage one service switch on the Services page and apply it like a user: prepare, confirm."""
     browser = gui.DRIVER.Browser(arguments.base)
     try:
         gui.sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=False)
-        staged = browser.step(
-            "stage", "POST", "/ui/antispam/settings", {"key": arguments.key, "value": arguments.value}
-        )
+        staged = browser.step("stage", "POST", "/ui/system/services", {arguments.key: arguments.value})
         result = _apply_with_notice(browser)
         result["stage_notice"] = _sentences(_plain(staged), 3)
         pages: dict[str, Any] = {}
