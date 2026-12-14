@@ -574,9 +574,9 @@ def _dkim_cache(
 
 
 def _dkim_panel(browser: Browser, path: str = "/ui/domains/example.org") -> str:
-    """The DKIM tab of the page, unescaped."""
+    """The DKIM section of the domain page, unescaped."""
     page = html.unescape(browser.get(path).text)
-    return page.split('id="dkim-panel"', 1)[1].split('id="domain-spf-pane"', 1)[0]
+    return page.split('id="dkim-panel"', 1)[1].split('id="spf-panel"', 1)[0]
 
 
 def test_a_published_key_is_found_by_the_server_and_judged_without_any_form_input(
@@ -591,7 +591,6 @@ def test_a_published_key_is_found_by_the_server_and_judged_without_any_form_inpu
     assert "no local key to compare" in panel
     assert "Correct" not in panel.split("data-dkim-details", 1)[0]
     assert "data-dkim-expected" not in panel
-    assert 'id="dkim-domain" name="domain" type="text" value="example.org"' in panel
     assert "Check again</button>" in panel
     assert ">Verify</button>" not in panel
     assert "Look up</button>" not in panel
@@ -699,7 +698,7 @@ def test_a_missing_key_shows_the_generator_instead_of_the_evaluation_with_the_do
 ) -> None:
     _dkim_cache(monkeypatch, CheckStatus.MISSING)
     page = html.unescape(Browser(dkim_world).get("/ui/domains/example.org").text)
-    panel = page.split('id="dkim-panel"', 1)[1].split('id="domain-spf-pane"', 1)[0]
+    panel = page.split('id="dkim-panel"', 1)[1].split('id="spf-panel"', 1)[0]
     assert 'data-dkim-state="missing"' in panel
     assert 'hx-post="/ui/domains/dkim-generate"' in panel
     assert "<details" not in panel
@@ -1064,34 +1063,18 @@ def test_the_polled_panel_is_a_fragment_for_operators_and_refuses_everything_els
     assert Browser(dkim_world).get(too_long).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
 
-def test_several_domains_give_a_preselected_select_and_the_request_picks_the_domain() -> None:
-    world = build_world(mailboxes={"a@alpha.org": None, "b@beta.org": None})
-    browser = Browser(world)
-    panel = _dkim_panel(browser)
-    assert '<select class="ui-select" id="dkim-domain" name="domain"' in panel
-    assert '<option value="alpha.org" selected>' in panel
-    assert 'hx-get="/ui/domains"' in panel
-    chosen = _dkim_panel(browser, "/ui/domains?domain=beta.org")
-    assert '<option value="beta.org" selected>' in chosen
-    assert "beta.org" in chosen.split("data-dkim-state", 1)[1]
-    fallback = _dkim_panel(browser, "/ui/domains?domain=unmanaged.example")
-    assert '<option value="alpha.org" selected>' in fallback
-    assert "unmanaged.example" not in fallback
+def test_the_edit_page_shows_the_domain_named_in_the_url_and_no_domain_picker() -> None:
+    browser = Browser(build_world(mailboxes={"a@alpha.org": None, "b@beta.org": None}))
+    for name in ("alpha.org", "beta.org"):
+        page = browser.get(f"/ui/domains/{name}").text
+        assert f"<h1>Domain {name}</h1>" in page
+        assert f"_domainkey.{name}" in html.unescape(page)
+        assert "<select" not in page.split('id="dkim-panel"', 1)[1].split('id="spf-panel"', 1)[0]
 
-
-def test_a_single_domain_is_a_read_only_field_and_never_empty() -> None:
-    panel = _dkim_panel(Browser(build_world(mailboxes={"a@alpha.org": None})))
-    assert 'id="dkim-domain" name="domain" type="text" value="alpha.org"' in panel
-    assert "readonly" in panel.split('id="dkim-domain"', 1)[1].split(">", 1)[0]
-    assert 'name="domain" value=""' not in panel
-
-
-def test_the_page_without_a_managed_domain_says_so_instead_of_asking_for_one() -> None:
-    panel = _dkim_panel(Browser(build_world()))
-    assert "data-dkim-no-domain" in panel
-    assert 'name="domain"' not in panel
-
-
+def test_an_unmanaged_domain_has_no_edit_page_and_the_overview_says_there_is_none() -> None:
+    browser = Browser(build_world())
+    assert browser.get("/ui/domains/unmanaged.example").status_code == HTTPStatus.NOT_FOUND
+    assert "No domains." in browser.get("/ui/domains").text
 def test_the_check_again_action_composes_selector_and_expectation_on_the_server(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1141,7 +1124,7 @@ def test_cached_dns_results_show_as_row_badges_and_a_failed_lookup_is_never_gree
         dkim=(CheckStatus.TIMEOUT, None),
         dmarc=(CheckStatus.DIVERGENT, "v=DMARC1; p=none"),
     )
-    page = Browser(dkim_world).get("/ui/domains/example.org").text
+    page = Browser(dkim_world).get("/ui/domains").text
     row = page.split("<tbody", 1)[1].split("</tr>", 1)[0]
     assert "Missing" in row and "Unknown" in row and "Correct" not in row
     assert "data-dns-warnings" not in page
@@ -1157,7 +1140,7 @@ def test_the_domains_list_shows_cached_dns_dkim_spf_and_tls_status_without_the_o
         spf=(CheckStatus.MISSING, None),
         dkim=(CheckStatus.DIVERGENT, PUBLISHED),
     )
-    page = html.unescape(Browser(dkim_world).get("/ui/domains/example.org").text)
+    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
     header = page.split("<thead", 1)[1].split("</thead>", 1)[0]
     assert [word for word in ("Domain", "DNS", "DKIM", "SPF", "TLS", "Change", "Actions") if f">{word}<" in header] == [
         "Domain",
@@ -1213,9 +1196,9 @@ def _spf_cache(
 
 
 def _spf_panel(browser: Browser, path: str = "/ui/domains/example.org") -> str:
-    """The SPF tab of the page, unescaped."""
+    """The SPF section of the domain page, unescaped."""
     page = html.unescape(browser.get(path).text)
-    return page.split('id="spf-panel"', 1)[1].split('id="domain-dmarc-pane"', 1)[0]
+    return page.split('id="spf-panel"', 1)[1].split('id="dmarc-panel"', 1)[0]
 
 
 def test_a_published_spf_record_is_found_by_the_server_judged_and_prefills_the_builder_behind_a_disclosure(
@@ -1226,7 +1209,6 @@ def test_a_published_spf_record_is_found_by_the_server_judged_and_prefills_the_b
     assert 'data-spf-state="correct"' in panel
     assert "Correct" in panel
     assert "v=spf1 include:spf.example.net ip4:192.0.2.0/24 -all" in panel.split("data-spf-published", 1)[1]
-    assert 'id="spf-domain" name="domain" type="text" value="example.org"' in panel
     assert "Check again</button>" in panel
     assert ">Verify</button>" not in panel
     assert "Look up</button>" not in panel
@@ -1347,7 +1329,7 @@ def _dmarc_cache(
 
 
 def _dmarc_panel(browser: Browser, path: str = "/ui/domains/example.org") -> str:
-    """The DMARC tab of the page, unescaped."""
+    """The DMARC section of the domain page, unescaped."""
     page = html.unescape(browser.get(path).text)
     return page.split('id="dmarc-panel"', 1)[1]
 
@@ -1355,13 +1337,12 @@ def _dmarc_panel(browser: Browser, path: str = "/ui/domains/example.org") -> str
 SUGGESTED = "v=DMARC1; p=none; rua=mailto:postmaster@example.org"
 
 
-def test_the_dmarc_tab_follows_the_spf_tab_and_suggests_the_record_for_a_missing_one(
+def test_the_dmarc_section_follows_the_spf_section_and_suggests_the_record_for_a_missing_one(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _dmarc_cache(monkeypatch, CheckStatus.MISSING)
     page = html.unescape(Browser(dkim_world).get("/ui/domains/example.org").text)
-    assert page.index('id="domain-spf-tab"') < page.index('id="domain-dmarc-tab"')
-    assert 'id="domain-dmarc-pane"' in page
+    assert page.index('id="spf-panel"') < page.index('id="dmarc-panel"')
     panel = _dmarc_panel(Browser(dkim_world))
     assert 'data-dmarc-state="missing"' in panel
     assert "No DMARC record is published at _dmarc.example.org." in panel
@@ -1498,37 +1479,7 @@ def test_the_dmarc_check_again_action_looks_up_the_managed_domain_and_writes_no_
     assert "not managed by this mail server" in _toast_of(refused)["text"]
 
 
-def test_the_dmarc_panel_without_a_managed_domain_says_so_and_several_domains_give_a_select() -> None:
-    empty = _dmarc_panel(Browser(build_world()))
-    assert "data-dmarc-no-domain" in empty
-    browser = Browser(build_world(mailboxes={"a@alpha.org": None, "b@beta.org": None}))
-    chosen = _dmarc_panel(browser, "/ui/domains?domain=beta.org")
-    assert '<select class="ui-select" id="dmarc-domain" name="domain"' in chosen
-    assert '<option value="beta.org" selected>' in chosen
-    assert "_dmarc.beta.org" in chosen
 
-
-def test_several_domains_give_one_preselected_domain_for_both_tabs() -> None:
-    world = build_world(mailboxes={"a@alpha.org": None, "b@beta.org": None})
-    browser = Browser(world)
-    panel = _spf_panel(browser)
-    assert '<select class="ui-select" id="spf-domain" name="domain"' in panel
-    assert '<option value="alpha.org" selected>' in panel
-    chosen = _spf_panel(browser, "/ui/domains?domain=beta.org")
-    assert '<option value="beta.org" selected>' in chosen
-    assert "SPF record" in chosen.split("data-spf-state", 1)[1]
-    fallback = _spf_panel(browser, "/ui/domains?domain=unmanaged.example")
-    assert '<option value="alpha.org" selected>' in fallback
-    assert "unmanaged.example" not in fallback
-
-
-def test_a_single_domain_is_a_read_only_spf_field_and_the_page_without_a_domain_says_so() -> None:
-    panel = _spf_panel(Browser(build_world(mailboxes={"a@alpha.org": None})))
-    assert 'id="spf-domain" name="domain" type="text" value="alpha.org"' in panel
-    assert "readonly" in panel.split('id="spf-domain"', 1)[1].split(">", 1)[0]
-    empty = _spf_panel(Browser(build_world()))
-    assert "data-spf-no-domain" in empty
-    assert 'name="domain"' not in empty
 
 
 def test_the_spf_check_again_action_looks_up_the_managed_domain_on_the_server(
@@ -1720,23 +1671,23 @@ _MIXED_WORDS = ("Not supported", "Unreadable", "No managed domain yet", "Domain 
 
 
 @pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
-def test_the_domains_page_shows_the_shared_notice_in_every_tab_when_the_dms_is_not_connected(
+def test_the_domains_pages_show_the_shared_notice_when_the_dms_is_not_connected(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     world = build_world(mailboxes={"postmaster@example.org": None})
     reason, title, badge = _without_connection(world, monkeypatch, case)
-    page = Browser(world).get("/ui/domains").text
-    for notice_id in ("domains", "dkim", "spf", "dmarc"):
+    browser = Browser(world)
+    for path, notice_id in (("/ui/domains", "domains"), ("/ui/domains/example.org", "domain-edit")):
+        page = browser.get(path).text
         notice = page[page.index(f'id="{notice_id}-connection-notice"') :].split("</div>")[0]
         assert f'aria-label="{title}"' in notice
         assert f"<span>{badge}</span>" in notice
         assert html.escape(reason, quote=False) in notice
         assert 'href="/ui/system?tab=services"' in notice
-    assert "example.org" not in page
-    for word in _MIXED_WORDS:
-        assert word not in page
-
-
+        if notice_id == "domains":
+            assert "example.org" not in page
+        for word in _MIXED_WORDS:
+            assert word not in page
 def test_the_domains_notice_keeps_the_setup_call_to_action_off_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
     world = build_world(mailboxes={"postmaster@example.org": None})
     signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
@@ -1990,3 +1941,32 @@ def test_the_dkim_reuse_choice_shows_no_key_material(dkim_world: ApiWorld) -> No
     for page in pages:
         assert "SECRET" not in page
         assert "PRIVATE KEY" not in page
+
+
+def test_the_overview_has_no_tabs_and_links_each_dms_domain_to_its_edit_page(dkim_world: ApiWorld) -> None:
+    page = Browser(dkim_world).get("/ui/domains").text
+    assert 'role="tablist"' not in page
+    assert 'id="dkim-panel"' not in page
+    assert 'href="/ui/domains/example.org"' in page
+    assert 'aria-label="Edit domain example.org (DKIM, SPF, DMARC)"' in page
+    viewer = Browser(dkim_world, "viewer").get("/ui/domains").text
+    assert "/ui/domains/example.org" not in viewer
+
+
+def test_the_edit_page_is_for_operators_only_and_static_panel_paths_still_win(dkim_world: ApiWorld) -> None:
+    refused = Browser(dkim_world, "viewer").client.get("/ui/domains/example.org", follow_redirects=False)
+    assert refused.status_code == HTTPStatus.SEE_OTHER
+    assert refused.headers["location"] == "/ui/domains"
+    browser = Browser(dkim_world)
+    panel = browser.get("/ui/domains/dkim-state?domain=example.org")
+    assert panel.status_code == HTTPStatus.OK
+    assert 'id="dkim-panel"' in panel.text
+    assert "<h1>" not in panel.text
+    assert browser.get("/ui/domains/Example.ORG").status_code == HTTPStatus.OK
+    assert browser.get("/ui/domains/other.example").status_code == HTTPStatus.NOT_FOUND
+
+
+def test_the_edit_page_holds_dkim_spf_and_dmarc_in_that_order(dkim_world: ApiWorld) -> None:
+    page = Browser(dkim_world).get("/ui/domains/example.org").text
+    _in_order(page, 'id="dkim-panel"', 'id="spf-panel"', 'id="dmarc-panel"')
+    assert 'role="tablist"' not in page

@@ -15,7 +15,7 @@ const NAME_WAIT_MS = 1000;
 
 test.use({ viewport: { width: 1280, height: 900 } });
 
-const FORM_VIEWS = ["/ui/domains", "/ui/mailboxes", "/ui/aliases", "/ui/aliases/new", "/ui/logs", "/ui/administration"];
+const FORM_VIEWS = ["/ui/domains", "/ui/domains/example.net", "/ui/mailboxes", "/ui/aliases", "/ui/aliases/new", "/ui/logs", "/ui/administration"];
 
 const CONTROLS = "main input:not([type=hidden]), main select, main textarea, main button";
 

@@ -592,7 +592,7 @@ def test_queue_page_shows_unsupported_without_counts(world: ApiWorld) -> None:
     assert set(_figures(html).values()) == {"n/a"}
 
 
-ANTISPAM_AREAS = ("filtering", "learning")
+ANTISPAM_AREAS = ("filtering", "learning", "postscreen")
 NOT_CONNECTED_CASES = {
     "not_connected": (
         ReadinessFacts(adapter_selected=True, dms_reachable=False, version_confirmed=True),
@@ -956,13 +956,14 @@ def test_services_page_offers_a_switch_only_for_changeable_services_and_names_th
     assert 'role="switch"' not in viewer and "Your role cannot stage changes." in _service_row(viewer, "clamav")
 
 
-def test_antispam_filtering_tab_offers_only_greylisting_and_no_service_switches(world: ApiWorld) -> None:
+def test_antispam_filtering_tab_offers_no_service_switches(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "active"
     page = Browser(world).get("/ui/antispam").text
     forms = re.findall(r"<form\b[^>]*>.*?</form>", page, re.DOTALL)
     assert [re.search(r'aria-label="([^"]+)"', form).group(1) for form in forms if "/ui/antispam/" in form] == [
         "Filtering settings",
         "Learning settings",
+        "Postscreen settings",
     ]
     filtering = next(form for form in forms if 'aria-label="Filtering settings"' in form)
     assert 'hx-post="/ui/antispam/filtering"' in filtering and filtering.count("Stage changes") == 1
@@ -1240,6 +1241,55 @@ def test_the_filtering_area_stages_only_the_changed_settings_in_one_submit(world
     assert _staged_items(world) == [("spam.greylisting.enabled", True)]
     repeated = browser.post("/ui/antispam/filtering", **{"spam.greylisting.enabled": "true"})
     assert json.loads(repeated.headers["HX-Trigger"])["dms-toast"]["text"] == "No changes to stage."
+
+
+def test_the_filtering_area_stages_the_handled_spam_delivery_settings(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    browser = Browser(world)
+    page = browser.get("/ui/antispam").text
+    assert re.search(r'name="spam.move_to_junk.enabled" value="true"[^>]* checked', page)
+    assert not re.search(r'name="spam.check_authenticated.enabled" value="true"[^>]* checked', page)
+    browser.post(
+        "/ui/antispam/filtering",
+        **{"spam.move_to_junk.enabled": "false", "spam.check_authenticated.enabled": "true"},
+    )
+    assert sorted(_staged_items(world)) == [
+        ("spam.check_authenticated.enabled", True),
+        ("spam.move_to_junk.enabled", False),
+    ]
+
+
+def test_the_postscreen_area_stages_dnsbl_and_the_action(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    browser = Browser(world)
+    page = browser.get("/ui/antispam").text
+    assert 'id="antispam-postscreen-tab"' in page and 'hx-post="/ui/antispam/postscreen"' in page
+    action = re.search(r'<select[^>]*name="smtp.postscreen.action".*?</select>', page, re.DOTALL)
+    assert action is not None
+    assert re.findall(r'<option value="([^"]+)"', action.group(0)) == ["enforce", "drop", "ignore"]
+    browser.post("/ui/antispam/postscreen", **{"smtp.dnsbl.enabled": "true", "smtp.postscreen.action": "drop"})
+    assert sorted(_staged_items(world)) == [("smtp.dnsbl.enabled", True), ("smtp.postscreen.action", "drop")]
+    refused = browser.post("/ui/antispam/postscreen", **{"smtp.postscreen.action": "bogus"})
+    assert json.loads(refused.headers["HX-Trigger"])["dms-toast"]["kind"] == "error"
+
+
+def test_the_postscreen_note_about_ignore_shows_only_for_ignore(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    browser = Browser(world)
+    assert "smtp-postscreen-action-ignore-note" not in browser.get("/ui/antispam").text
+    answer = browser.post("/ui/antispam/postscreen", **{"smtp.postscreen.action": "ignore"})
+    note = re.search(r'<p id="smtp-postscreen-action-ignore-note"[^>]*>(.*?)</p>', answer.text, re.DOTALL)
+    assert note is not None and "block lists have no effect" in note.group(1)
+
+
+def test_the_postscreen_controls_stay_usable_while_rspamd_is_disabled(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "inactive"
+    browser = Browser(world)
+    pane = re.search(r'<form[^>]*id="antispam-postscreen-form".*?</form>', browser.get("/ui/antispam").text, re.DOTALL)
+    assert pane is not None
+    assert not re.search(r"<(?:input|select|button)\b[^>]*\sdisabled(?:\s|>|=)", pane.group(0))
+    browser.post("/ui/antispam/postscreen", **{"smtp.dnsbl.enabled": "true"})
+    assert _staged_items(world) == [("smtp.dnsbl.enabled", True)]
 
 
 def test_the_services_form_stages_several_changes_with_one_notice(world: ApiWorld) -> None:

@@ -4,12 +4,20 @@
 <section class="panel" aria-labelledby="{{ setting_id }}-title">
   <header class="ui-card-header">
     <h2 id="{{ setting_id }}-title">{{ setting.label|e }}{% if setting.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</h2>
-    {% if access.stage and setting.editable %}
     {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
+    {% if access.stage and setting.editable and not setting.options %}
     {{ ui.binary_switch(setting.switch_label or ("Enable " ~ setting.label), setting.key, checked=(selected_value == true), field_id=setting_id ~ "-value", disabled=setting.blocked, label_hidden=True) }}
     {% endif %}
   </header>
   <p class="text-muted">{{ setting.hint|e }}</p>
+  {% if setting.options and access.stage and setting.editable %}
+  {{ ui.select_field(setting.label, setting.key, setting.option_pairs, value=selected_value, field_id=setting_id ~ "-value", disabled=setting.blocked) }}
+  {% elif setting.options %}
+  <p>{{ selected_value|e }}</p>
+  {% endif %}
+  {% if setting.key == "smtp.postscreen.action" and selected_value == "ignore" %}
+  <p id="{{ setting_id }}-ignore-note" class="text-muted">With <code>ignore</code>, block lists have no effect: the mail server no longer rejects mail from listed servers.</p>
+  {% endif %}
   {% set availability = setting.availability %}
   {% set blocked = setting.blocked %}
   {% if blocked and connected %}
@@ -44,7 +52,7 @@
   </section>
   {% endif %}
 
-  {% set antispam_tabs = [("antispam-filtering", "Filtering", "filter_alt"), ("antispam-learning", "Learning", "school")] %}
+  {% set antispam_tabs = [("antispam-filtering", "Filtering", "filter_alt"), ("antispam-learning", "Learning", "school"), ("antispam-postscreen", "Postscreen", "shield")] %}
   {% if rspamd_state != "inactive" %}
   {% set antispam_tabs = [("antispam-statistics", "Statistics", "query_stats")] + antispam_tabs + ([("antispam-rules", "Rules", "rule")] if connection.connected else []) %}
   {% endif %}
@@ -70,6 +78,9 @@
 
   {% call ui.tab_panel("antispam-learning") %}
   {{ setting_area(ui, "learning", "Learning settings", areas.learning, access, connection.connected) }}
+  {% endcall %}
+  {% call ui.tab_panel("antispam-postscreen") %}
+  {{ setting_area(ui, "postscreen", "Postscreen settings", areas.postscreen, access, connection.connected) }}
   {% endcall %}
   {% if rspamd_state != "inactive" and connection.connected %}
   {% call ui.tab_panel("antispam-rules") %}

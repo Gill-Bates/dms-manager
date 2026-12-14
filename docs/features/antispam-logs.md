@@ -1,10 +1,10 @@
 # Anti-Spam and logs
 ## Anti-Spam
-The *Anti-Spam* page has the tabs *Statistics*, *Filtering*, *Learning* and *Rules*. It shows the Rspamd statistics and stages the spam settings. The service switches for Postgrey and ClamAV are on *System → Services*.
+The *Anti-Spam* page has the tabs *Statistics*, *Filtering*, *Learning*, *Postscreen* and *Rules*. It shows the Rspamd statistics and stages the spam settings. The service switches for Postgrey and ClamAV are on *System → Services*.
 
 While the mail server is not connected, its version is not confirmed or no adapter fits, the page shows the shared notice of the connection (title, badge, the reason from the readiness check and the link to the next step) instead of service states and the *Rules* tab. *Stage changes* and the switches are disabled with that reason, and the server refuses a change posted anyway. Statistics from the manager's own metric history stay visible.
 
-On the *Filtering* and *Learning* tabs the settings are tiles in two columns (one column on a narrow screen). Switch the tiles you want to change and select *Stage changes* once at the end of the tab: all changed settings are staged together, and settings you did not touch are left alone. If nothing changed, nothing is staged.
+On the *Filtering*, *Learning* and *Postscreen* tabs the settings are tiles in two columns (one column on a narrow screen). Switch the tiles you want to change and select *Stage changes* once at the end of the tab: all changed settings are staged together, and settings you did not touch are left alone. If nothing changed, nothing is staged.
 | Setting | Meaning |
 | --- | --- |
 | `spam.greylisting.enabled` | Greylisting of unknown senders by the spam filter. |
@@ -13,7 +13,7 @@ On the *Filtering* and *Learning* tabs the settings are tiles in two columns (on
 Both are start settings: the executor applies them and restarts the affected services, and each counts as
 effective only when the running mail server confirms it. See
 [Mail server settings](mail-server-settings.md) and [Start settings](changes-and-drift.md#start-settings).
-The two spam settings need the Rspamd service and are refused while it is disabled. The service switches are on *System → Services*; the
+The spam settings on *Filtering* and *Learning* need the Rspamd service and are refused while it is disabled. The *Postscreen* tab runs in Postfix and stays available without Rspamd. The service switches are on *System → Services*; the
 DKIM signing engine are not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
 The *Rules* tab shows *Allow lists, block lists and scores* and *Filter rules* with the status *Not supported*; it has no controls. Training a message as spam or ham and filter rules are not supported: the API answers HTTP 501 `not_supported`.

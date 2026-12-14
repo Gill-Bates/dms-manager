@@ -15,8 +15,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
 from app.adapters.contract import ServiceObservation
-from app.web.setting_labels import ANTISPAM_SETTINGS
-from app.web.settings_area import AreaTile, stage_area
+from app.api.v1.deps import get_mail_server
+from app.services.start_adoption import StateKind
+from app.web.setting_labels import ANTISPAM_SETTINGS, POSTSCREEN_SETTINGS
+from app.web.settings_area import AreaTile, parse_switch, stage_area
 from app.web.support import Ctx, FormValues, attempt, first, fragment, open_items, page, read_view, stage_value
 from app.web.views.mailboxes import require_connected
 
@@ -24,9 +26,14 @@ router = APIRouter()
 BODY = "web/antispam_body.html"
 RSPAMD = "rspamd"
 AREAS = {
-    "filtering": ("spam.greylisting.enabled",),
+    "filtering": ("spam.greylisting.enabled", "spam.move_to_junk.enabled", "spam.check_authenticated.enabled"),
     "learning": ("spam.learning.auto.enabled",),
+    "postscreen": ("smtp.dnsbl.enabled", "smtp.postscreen.action"),
 }
+# These keys are start settings: the shown value is the written one, else the DMS default.
+START_VALUED = frozenset({*AREAS["postscreen"], "spam.move_to_junk.enabled", "spam.check_authenticated.enabled"})
+# The pre-screen runs in Postfix: its controls do not depend on Rspamd.
+RSPAMD_FREE = frozenset(AREAS["postscreen"])
 PAGE_STYLES = ("/static/css/tiles.css",)
 PAGE_SCRIPTS = ("/static/vendor/chartjs/chart.umd.js", "/static/js/dashboard-charts.js")
 
@@ -49,23 +56,48 @@ def _rspamd_state(ctx: Ctx) -> str:
     return _rspamd_read(ctx)[0]
 
 
+def _start_values(ctx: Ctx, connected: bool) -> dict[str, Any]:
+    """The shown value of each start setting on this page: the written value, else the registry default."""
+    registry = ctx.services.staging.registry
+    values = {key: registry.lookup(key)[0].default for key in START_VALUED}
+    if not (ctx.access.view and connected):
+        return values
+    view, _ = read_view(
+        lambda: get_mail_server(ctx.request, ctx.services).settings.settings(ctx.actor), ctx.services.dms_connection
+    )
+    for group in () if view is None else view.groups:
+        for item in group.settings:
+            if item.key in START_VALUED and item.states.written.state is StateKind.KNOWN:
+                values[item.key] = item.states.written.value
+    return values
+
+
 def _tiles(ctx: Ctx, state: str) -> list[dict[str, Any]]:
     staged = open_items(ctx)
     connected = ctx.services.dms_connection().connected
     availability = {s.key: s for s in ctx.services.setting_statuses(ctx.actor)} if ctx.access.view and connected else {}
+    start_values = _start_values(ctx, connected)
     settings = []
-    for key, label, hint in ANTISPAM_SETTINGS:
+    for key, label, hint in (*ANTISPAM_SETTINGS, *POSTSCREEN_SETTINGS):
         states = ctx.services.staging.setting_states(ctx.actor, key) if ctx.access.view else []
         item = staged.get(key)
+        options = ctx.services.staging.registry.lookup(key)[0].allowed_values
+        approved = (
+            start_values[key]
+            if key in START_VALUED
+            else next((s.value for s in states if s.change_set_id is None), None)
+        )
         settings.append(
             {
                 "key": key,
                 "label": label,
                 "hint": hint,
-                "approved": next((s.value for s in states if s.change_set_id is None), None),
+                "approved": approved,
                 "staged": None if item is None else item.new_value,
                 "availability": availability.get(key),
-                "editable": state != "inactive",
+                "editable": key in RSPAMD_FREE or state != "inactive",
+                "options": options,
+                "option_pairs": [(value, value) for value in options or []],
             }
         )
     for tile in settings:
@@ -128,6 +160,13 @@ def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=True, **_context(ctx))
 
 
+def _parse_choice(raw: str, options: list[str]) -> str:
+    if raw not in options:
+        message = f"The value must be one of: {', '.join(options)}."
+        raise ValueError(message)
+    return raw
+
+
 def _area_tiles(ctx: Ctx, area: str) -> list[AreaTile]:
     keys = AREAS[area]
     tiles = []
@@ -136,12 +175,14 @@ def _area_tiles(ctx: Ctx, area: str) -> list[AreaTile]:
         if key not in keys:
             continue
         selected = tile["staged"] if tile["staged"] is not None else tile["approved"]
+        options = tile["options"]
         tiles.append(
             AreaTile(
                 key=key,
                 label=tile["label"],
-                current=selected is True,
+                current=selected if options else selected is True,
                 stageable=tile["editable"] and not tile["blocked"],
+                parse=(lambda raw, options=options: _parse_choice(raw, options)) if options else parse_switch,
             )
         )
     return tiles

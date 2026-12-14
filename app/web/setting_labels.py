@@ -15,6 +15,28 @@ ANTISPAM_SETTINGS: tuple[tuple[str, str, str], ...] = (
         "Automatic learning",
         "Affects the shared learning database; test first.",
     ),
+    (
+        "spam.move_to_junk.enabled",
+        "Move spam to Junk folder",
+        "Deliver mail marked as spam into the Junk folder instead of the inbox.",
+    ),
+    (
+        "spam.check_authenticated.enabled",
+        "Spam check for authenticated senders",
+        "Also scan mail from your own users. Off by default: it can mark their mail as spam.",
+    ),
+)
+POSTSCREEN_SETTINGS: tuple[tuple[str, str, str], ...] = (
+    (
+        "smtp.dnsbl.enabled",
+        "DNS block list check",
+        "Check connecting servers against DNS block lists and reject listed ones.",
+    ),
+    (
+        "smtp.postscreen.action",
+        "Postscreen action",
+        "What the SMTP pre-screen does with a client that fails its tests.",
+    ),
 )
 
 SERVICE_NAMES: dict[str, str] = {
@@ -35,14 +57,12 @@ SERVICE_NAMES: dict[str, str] = {
 }
 
 _LABELS = {
-    **{key: label for key, label, _ in ANTISPAM_SETTINGS},
+    **{key: label for key, label, _ in (*ANTISPAM_SETTINGS, *POSTSCREEN_SETTINGS)},
     "mail.message_size_limit": "Message size limit (bytes)",
     "mail.mailbox_size_limit": "Mailbox size limit (bytes)",
     "dkim.signing.engine": "DKIM signing engine",
     "security.sender_spoof_protection.enabled": "Sender spoofing protection",
     "tls.level": "TLS security level",
-    "smtp.dnsbl.enabled": "DNS block list check",
-    "smtp.postscreen.action": "Postscreen action",
     "relay.default_host": "Outgoing mail relay (smarthost)",
     "forwarding.srs.enabled": "Rewrite the sender of forwarded mail (SRS)",
     "forwarding.srs.exclude_domains": "Domains excluded from SRS",
@@ -57,8 +77,6 @@ _LABELS = {
     "reports.sender": "Report sender (all reports)",
     "logs.rotation.interval": "Log rotation interval",
     "logs.rotation.count": "Rotated log files kept",
-    "spam.move_to_junk.enabled": "Move spam to Junk folder",
-    "spam.check_authenticated.enabled": "Spam check for authenticated senders",
     "metrics.retention.raw_days": "Raw metrics retention (days)",
     "metrics.retention.aggregate_days": "Aggregated metrics retention (days)",
 }

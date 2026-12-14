@@ -3,7 +3,7 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The computed accessible name, role and state of the shared components on the real pages (DMS-A11Y, DMS-MODAL, DMS-TABS),
+// The computed accessible name, role and state of the shared components on the real pages (DMS-A11Y, DMS-MODAL, DMS-A11Y),
 // found through role locators only, so markup changes that keep the semantics stay green. Control names across all views are in forms.spec.mjs; the macro markup itself is in tests/layout/test_macros.py.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
@@ -11,7 +11,10 @@ import { CONTROL_URL, overflowsHorizontally, resetTheme, setTheme, signIn } from
 // Rechecks store results in the shared simulated DNS cache; the reset before each case hides them from the next one.
 test.use({ viewport: { width: 1280, height: 900 }, pristine: true });
 const TITLE = "Create domain";
-const TABS = ["Domains", "DKIM", "SPF", "DMARC"];
+// The edit page of a seeded domain; example.net is the first managed domain and example.org the second.
+const EDIT = "/ui/domains/example.net";
+const OTHER = "/ui/domains/example.org";
+const section = (page, name) => page.locator(`#${name}-panel`);
 test("the create dialog is a named modal dialog with a named form and a named close control", async ({ page }) => {
 	await page.goto("/ui/domains");
 	await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -27,91 +30,47 @@ test("the create dialog is a named modal dialog with a named form and a named cl
 	await dialog.getByRole("button", { name: "Cancel" }).click();
 	await expect(page.getByRole("dialog")).toHaveCount(0);
 });
-test("the tab list names its tabs, exposes the selected state and names the panel after the selected tab", async ({ page }) => {
+test("the Domains page has no tab list and its pencil opens the edit page with the DKIM, SPF and DMARC sections", async ({ page }) => {
 	await page.goto("/ui/domains");
-	const tablist = page.getByRole("tablist", { name: "Domain management" });
-	await expect(tablist).toBeVisible();
-	await expect(tablist.getByRole("tab")).toHaveCount(TABS.length);
-	await expect(tablist.getByRole("tab", { selected: true })).toHaveCount(1);
-	for (const name of TABS) {
-		await test.step(name, async () => {
-			const tab = tablist.getByRole("tab", { name, exact: true });
-			await tab.click();
-			await expect(tab).toHaveAttribute("aria-selected", "true");
-			await expect(tablist.getByRole("tab", { selected: true })).toHaveCount(1);
-			// The visible panel is exposed as a tabpanel whose accessible name is the tab it belongs to.
-			await expect(page.getByRole("tabpanel", { name, exact: true })).toBeVisible();
-			await expect(page.getByRole("tabpanel")).toHaveCount(1);
-		});
-	}
+	await expect(page.getByRole("tablist")).toHaveCount(0);
+	const edit = page.getByRole("table", { name: "Managed domains" }).getByRole("link", { name: /^Edit domain example\.net / });
+	await expect(edit).toHaveAttribute("title", "Edit");
+	await expect(edit.locator(".material-icons")).toHaveText("edit");
+	await edit.click();
+	await expect(page).toHaveURL(/\/ui\/domains\/example\.net$/);
+	await expect(page.getByRole("heading", { level: 1, name: "Domain example.net" })).toBeVisible();
+	for (const name of ["DKIM", "SPF", "DMARC"]) await expect(page.getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
+	await expect(page.getByRole("tablist")).toHaveCount(0);
+	await expect(page.getByRole("combobox", { name: "Domain" })).toHaveCount(0);
+	await page.getByRole("link", { name: "Back to domains" }).click();
+	await expect(page).toHaveURL(/\/ui\/domains$/);
 });
-test.describe("mobile tabs", () => {
-	test.use({ viewport: { width: 320, height: 900 } });
-	test("keyboard tab navigation keeps the selected tab visible without page overflow", async ({ page }) => {
-		await page.goto("/ui/domains");
-		const tablist = page.getByRole("tablist", { name: "Domain management" });
-		const tabs = tablist.getByRole("tab");
-		await tabs.first().focus();
-		for (const name of TABS.slice(1)) {
-			await page.keyboard.press("ArrowRight");
-			const selected = tablist.getByRole("tab", { name, exact: true });
-			await expect(selected).toBeFocused();
-			await expect(selected).toHaveAttribute("aria-selected", "true");
-			await expect(page.getByRole("tabpanel", { name, exact: true })).toBeVisible();
-			await expect.poll(async () => selected.evaluate((tab) => {
-				const stripElement = tab.closest("[role=tablist]");
-				const strip = stripElement.getBoundingClientRect();
-				const box = tab.getBoundingClientRect();
-				const style = getComputedStyle(tab);
-				const ring = style.outlineStyle === "none" ? 0 : Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
-				const left = strip.left + stripElement.clientLeft;
-				const right = left + stripElement.clientWidth;
-				const visible = box.left - ring >= left && box.right + ring <= right;
-				return `${visible ? "visible" : "clipped"} box=${box.left.toFixed(2)}..${box.right.toFixed(2)} scrollport=${left.toFixed(2)}..${right.toFixed(2)} ring=${ring} scroll=${stripElement.scrollLeft.toFixed(2)}/${stripElement.scrollWidth}/${stripElement.clientWidth}`;
-			})).toMatch(/^visible /);
-		}
-		const pageWidth = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-		expect(pageWidth).toBeLessThanOrEqual(0);
+for (const width of [320, 375, 1280]) {
+	test(`the edit page fits a ${width}px viewport without horizontal overflow`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		await page.goto(EDIT);
+		expect(await overflowsHorizontally(page)).toBe(false);
 	});
+}
+test("the edit page of another managed domain names that domain in every section", async ({ page }) => {
+	await page.goto(OTHER);
+	await expect(page.getByRole("heading", { level: 1, name: "Domain example.org" })).toBeVisible();
+	await expect(section(page, "spf").locator("dl.key-value dd").first()).toHaveText("example.org");
+	await expect(section(page, "dmarc").locator("dl.key-value dd").first()).toHaveText("_dmarc.example.org");
 });
-test("the arrow keys move between the DKIM, SPF and DMARC tabs in both directions and show only the selected panel", async ({ page }) => {
-	await page.goto("/ui/domains");
-	const tablist = page.getByRole("tablist", { name: "Domain management" });
-	const tab = (name) => tablist.getByRole("tab", { name, exact: true });
-	await tab("DKIM").click();
-	await expect(page.getByRole("tabpanel", { name: "DKIM", exact: true })).toBeVisible();
-	let current = "DKIM";
-	for (const [key, name] of [["ArrowRight", "SPF"], ["ArrowRight", "DMARC"], ["ArrowLeft", "SPF"], ["ArrowLeft", "DKIM"]]) {
-		await page.keyboard.press(key);
-		await expect(tab(name)).toBeFocused();
-		await expect(tab(name)).toHaveAttribute("aria-selected", "true");
-		await expect(tab(current)).toHaveAttribute("aria-selected", "false");
-		await expect(page.getByRole("tabpanel")).toHaveCount(1);
-		await expect(page.getByRole("tabpanel", { name, exact: true })).toBeVisible();
-		current = name;
-	}
-});
-test("the DKIM tab evaluates the key itself, fills the domain and keeps the generator behind an explicit choice while DNS is unknown", async ({ page, allow }) => {
+test("the DKIM section evaluates the key itself, fills the domain and keeps the generator behind an explicit choice while DNS is unknown", async ({ page, allow }) => {
 	allow.status(422, "/ui/domains/dkim-generate");
-	await page.goto("/ui/domains");
-	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
-	const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
-	// The server preselects a managed domain; changing it reloads the tab for the chosen domain.
-	// Firefox crashes the page when an option locator is evaluated, so the options are read from the select itself.
-	const domain = panel.getByRole("combobox", { name: "Domain" });
-	const first = await domain.inputValue();
-	expect(first).not.toBe("");
+	await page.goto(EDIT);
+	const panel = section(page, "dkim");
+	// The domain is fixed by the URL, so the section has no picker.
+	const first = "example.net";
+	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveCount(0);
 	// The record name sits in the "Record details" disclosure, which is closed on every load of the tab.
 	const details = panel.locator("details[data-dkim-details]");
 	await expect(details).not.toHaveAttribute("open", "");
 	await expect(panel.getByText(`mail._domainkey.${first}`, { exact: true })).toBeHidden();
 	await details.getByText("Record details", { exact: true }).click();
 	await expect(panel.getByText(`mail._domainkey.${first}`, { exact: true })).toBeVisible();
-	const other = (await domain.evaluate((select) => [...select.options].map((option) => option.value))).find((value) => value !== first);
-	await domain.selectOption(other);
-	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveValue(other);
-	await details.getByText("Record details", { exact: true }).click();
-	await expect(panel.getByText(`mail._domainkey.${other}`, { exact: true })).toBeVisible();
 	// The test server runs simulated, so DNS is never queried on load: the state is stated as unknown, not as a missing key.
 	await expect(panel.locator("[data-dkim-result]")).toContainText("Unknown");
 	await expect(panel.getByRole("button", { name: "Check again" })).toBeVisible();
@@ -132,14 +91,11 @@ test("the DKIM tab evaluates the key itself, fills the domain and keeps the gene
 });
 // A DKIM recheck stores a result for its domain in the shared simulated DNS cache, so these cases use a domain no other case checks.
 const dkimTab = async (page) => {
-	await page.goto("/ui/domains");
-	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
-	const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
-	await panel.getByRole("combobox", { name: "Domain" }).selectOption("example.net");
-	// The domain swap replaces the whole view; "unknown" holds before and after it, so wait for the form that names the chosen domain.
+	await page.goto(EDIT);
+	const panel = section(page, "dkim");
 	await expect(panel.locator("form[aria-label='Check DKIM again'] input[name=domain]")).toHaveValue("example.net");
-	await expect(panel.locator("#dkim-panel")).toHaveAttribute("data-dkim-state", "unknown");
-	return page.getByRole("tabpanel", { name: "DKIM", exact: true });
+	await expect(panel).toHaveAttribute("data-dkim-state", "unknown");
+	return section(page, "dkim");
 };
 // A key prepared with the manager's own generator but not yet published; the hook stages it for example.net.
 test.describe("DKIM with a prepared key", () => {
@@ -149,7 +105,7 @@ test.describe("DKIM with a prepared key", () => {
 	test.afterEach(async ({ request }) => {
 		await request.post(`${CONTROL_URL}/external/dkim?mode=none`);
 	});
-	test("the tab states the key as prepared, names its length, says the origin is unproven and offers the record to publish", async ({ page }) => {
+	test("the section states the key as prepared, names its length, says the origin is unproven and offers the record to publish", async ({ page }) => {
 		const panel = await dkimTab(page);
 		await expect(panel.locator("[data-dkim-prepared]")).toHaveText("Key prepared, not yet published in DNS.");
 		await expect(panel.locator("[data-dkim-local-key]")).toContainText(/Prepared key: .*bits/);
@@ -177,7 +133,7 @@ test.describe("DKIM with a prepared key", () => {
 	test("Check again keeps the prepared key unproven and unpublished", async ({ page }) => {
 		const panel = await dkimTab(page);
 		await panel.getByRole("button", { name: "Check again" }).click();
-		await expect(panel.locator("#dkim-panel")).not.toHaveAttribute("data-dkim-state", "unknown");
+		await expect(panel).not.toHaveAttribute("data-dkim-state", "unknown");
 		await expect(panel.locator("[data-dkim-prepared]")).toBeVisible();
 		await expect(panel.locator("[data-dkim-origin]")).toHaveAttribute("data-dkim-origin", "unproven");
 	});
@@ -197,17 +153,14 @@ test("only an Administrator is offered the DKIM generator; the Operator reads wh
 	const context = await newContext({ storageState: { cookies: [], origins: [] } });
 	const operator = await context.newPage();
 	await signIn(operator, "operator");
-	await operator.goto("/ui/domains");
-	await operator.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
-	const panel = operator.getByRole("tabpanel", { name: "DKIM", exact: true });
-	await panel.getByRole("combobox", { name: "Domain" }).selectOption("example.net");
+	await operator.goto(EDIT);
+	const panel = section(operator, "dkim");
 	await expect(panel.locator("[data-dkim-generator-denied]")).toContainText("Only an Administrator can generate a DKIM key.");
 	await expect(panel.locator("[data-dkim-generator-disclosure], form[aria-label='Generate DKIM key']")).toHaveCount(0);
 });
-test("the Record details disclosure of the DKIM tab opens and closes by keyboard", async ({ page }) => {
-	await page.goto("/ui/domains");
-	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
-	const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
+test("the Record details disclosure of the DKIM section opens and closes by keyboard", async ({ page }) => {
+	await page.goto(EDIT);
+	const panel = section(page, "dkim");
 	const details = panel.locator("details[data-dkim-details]");
 	const summary = details.locator("summary");
 	await summary.focus();
@@ -218,30 +171,28 @@ test("the Record details disclosure of the DKIM tab opens and closes by keyboard
 	await expect(summary).toBeFocused();
 });
 test("a DKIM recheck swaps the view in place without a reload and starts no polling", async ({ page }) => {
-	await page.goto("/ui/domains");
-	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
-	const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
-	await expect(panel.locator("#dkim-panel")).toHaveAttribute("data-dkim-state", "unknown");
-	await expect(panel.locator("#dkim-panel")).not.toHaveAttribute("hx-get", /.*/);
+	await page.goto(EDIT);
+	const panel = section(page, "dkim");
+	await expect(panel).toHaveAttribute("data-dkim-state", "unknown");
+	await expect(panel).not.toHaveAttribute("hx-get", /.*/);
 	await page.evaluate(() => { window.__sameDocument = true; });
 	const swapped = page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/domains/dkim-recheck" && response.request().method() === "POST");
 	await panel.getByRole("button", { name: "Check again" }).click();
 	expect((await swapped).ok()).toBe(true);
 	// The simulated resolver answers the recheck, so the state after the swap is not the load state.
-	await expect(page.locator("#dkim-panel")).not.toHaveAttribute("data-dkim-state", "unknown");
-	await expect(page.getByRole("tabpanel", { name: "DKIM", exact: true }).locator("[data-dkim-result]")).toBeVisible();
-	await expect(page.locator("#dkim-panel")).not.toHaveAttribute("hx-get", /.*/);
+	await expect(section(page, "dkim")).not.toHaveAttribute("data-dkim-state", "unknown");
+	await expect(section(page, "dkim").locator("[data-dkim-result]")).toBeVisible();
+	await expect(section(page, "dkim")).not.toHaveAttribute("hx-get", /.*/);
 	expect(await page.evaluate(() => window.__sameDocument), "the page was reloaded").toBe(true);
 });
 for (const theme of ["light", "dark"]) {
 	for (const width of [320, 375, 1280]) {
-		test(`the DKIM tab fits a ${width}px viewport without horizontal overflow in the ${theme} theme`, async ({ page }) => {
+		test(`the DKIM section fits a ${width}px viewport without horizontal overflow in the ${theme} theme`, async ({ page }) => {
 			await page.setViewportSize({ width, height: 800 });
-			await page.goto("/ui/domains");
+			await page.goto(EDIT);
 			await setTheme(page, theme);
 			try {
-				await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DKIM", exact: true }).click();
-				const panel = page.getByRole("tabpanel", { name: "DKIM", exact: true });
+				const panel = section(page, "dkim");
 				await panel.locator("details[data-dkim-details] summary").click();
 				await expect(panel.locator("details[data-dkim-details]")).toHaveAttribute("open", "");
 				expect(await overflowsHorizontally(page)).toBe(false);
@@ -251,18 +202,11 @@ for (const theme of ["light", "dark"]) {
 		});
 	}
 }
-test("the SPF tab evaluates the record itself, fills the domain and keeps the builder behind an explicit choice while DNS is unknown", async ({ page }) => {
-	await page.goto("/ui/domains");
-	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "SPF", exact: true }).click();
-	const panel = page.getByRole("tabpanel", { name: "SPF", exact: true });
-	// The server preselects a managed domain; changing it reloads the tab for the chosen domain.
-	// Firefox crashes the page when an option locator is evaluated, so the options are read from the select itself.
-	const domain = panel.getByRole("combobox", { name: "Domain" });
-	const first = await domain.inputValue();
-	expect(first).not.toBe("");
-	const other = (await domain.evaluate((select) => [...select.options].map((option) => option.value))).find((value) => value !== first);
-	await domain.selectOption(other);
-	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveValue(other);
+test("the SPF section evaluates the record itself, fills the domain and keeps the builder behind an explicit choice while DNS is unknown", async ({ page }) => {
+	await page.goto(EDIT);
+	const panel = section(page, "spf");
+	const other = "example.net";
+	await expect(panel.getByRole("combobox", { name: "Domain" })).toHaveCount(0);
 	// The test server runs simulated, so DNS is never queried on load: the state is stated as unknown, not as a missing record.
 	await expect(panel.locator("[data-spf-result]")).toContainText("Unknown");
 	await expect(panel.locator("dl.key-value dd").first()).toHaveText(other);
@@ -279,20 +223,17 @@ test("the SPF tab evaluates the record itself, fills the domain and keeps the bu
 	await expect(panel.locator("[data-spf-built]")).toContainText(other);
 });
 const dmarcTab = async (page) => {
-	await page.goto("/ui/domains");
-	await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DMARC", exact: true }).click();
-	return page.getByRole("tabpanel", { name: "DMARC", exact: true });
+	await page.goto(EDIT);
+	return section(page, "dmarc");
 };
 const DMARC_SUMMARY = { unknown: "Show a suggested record anyway", correct: "Show the monitoring start record" };
-test("the DMARC tab fills its domain, names the state and offers the suggestion behind a disclosure", async ({ page }) => {
+test("the DMARC section fills its domain, names the state and offers the suggestion behind a disclosure", async ({ page }) => {
 	const panel = await dmarcTab(page);
-	const domain = panel.getByRole("combobox", { name: "Domain" });
-	const chosen = await domain.inputValue();
-	expect(chosen).not.toBe("");
+	const chosen = "example.net";
 	await expect(panel.getByRole("heading", { level: 2, name: "DMARC" })).toBeVisible();
 	await expect(panel.locator("dl.key-value dd").first()).toHaveText(`_dmarc.${chosen}`);
 	// The reset clears the DNS cache, so a fresh page never shows the result of an earlier recheck.
-	await expect(panel.locator("#dmarc-panel")).toHaveAttribute("data-dmarc-state", "unknown");
+	await expect(panel).toHaveAttribute("data-dmarc-state", "unknown");
 	await expect(panel.locator("[data-dmarc-result] .ui-status")).toHaveText("Unknown");
 	const disclosure = panel.locator("details[data-dmarc-suggestion-disclosure]");
 	await expect(disclosure.locator("summary")).toHaveText(DMARC_SUMMARY.unknown);
@@ -308,19 +249,19 @@ test("a DMARC recheck swaps the panel in place to the evaluated record without a
 	const swapped = page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/domains/dmarc-recheck" && response.request().method() === "POST");
 	await panel.getByRole("button", { name: "Check again" }).click();
 	expect((await swapped).ok()).toBe(true);
-	const result = page.getByRole("tabpanel", { name: "DMARC", exact: true });
-	await expect(result.locator("#dmarc-panel")).toHaveAttribute("data-dmarc-state", "correct");
+	const result = section(page, "dmarc");
+	await expect(result).toHaveAttribute("data-dmarc-state", "correct");
 	await expect(result.locator("[data-dmarc-published]")).toContainText("v=DMARC1");
 	await expect(result.locator("details[data-dmarc-suggestion-disclosure] summary")).toHaveText(DMARC_SUMMARY.correct);
-	await expect(result.locator("#dmarc-panel")).not.toHaveAttribute("hx-get", /.*/);
+	await expect(result).not.toHaveAttribute("hx-get", /.*/);
 	expect(await page.evaluate(() => window.__sameDocument), "the page was reloaded").toBe(true);
 });
 test("the control reset clears a stored DMARC result", async ({ page, request }) => {
 	const panel = await dmarcTab(page);
 	await panel.getByRole("button", { name: "Check again" }).click();
-	await expect(page.getByRole("tabpanel", { name: "DMARC", exact: true }).locator("#dmarc-panel")).toHaveAttribute("data-dmarc-state", "correct");
+	await expect(section(page, "dmarc")).toHaveAttribute("data-dmarc-state", "correct");
 	expect((await request.post(`${CONTROL_URL}/external/reset`)).ok()).toBe(true);
-	await expect((await dmarcTab(page)).locator("#dmarc-panel")).toHaveAttribute("data-dmarc-state", "unknown");
+	await expect(await dmarcTab(page)).toHaveAttribute("data-dmarc-state", "unknown");
 });
 test("the DMARC copy buttons put the field text on the clipboard and announce it", async ({ page, context, browserName }) => {
 	// Only Chromium gates writeText behind a permission; the other engines allow it for a click.
@@ -349,7 +290,7 @@ test.describe("without a secure clipboard", () => {
 	test.beforeEach(async ({ page }) => {
 		await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "clipboard", { value: undefined, configurable: true }));
 	});
-	test("the DMARC tab keeps the manual copy hint, hides the copy buttons and leaves the fields selectable", async ({ page }) => {
+	test("the DMARC section keeps the manual copy hint, hides the copy buttons and leaves the fields selectable", async ({ page }) => {
 		const panel = await dmarcTab(page);
 		await panel.locator("details[data-dmarc-suggestion-disclosure] summary").click();
 		await expect(panel.locator("[data-copy-fallback]")).toBeVisible();
@@ -361,13 +302,12 @@ test.describe("without a secure clipboard", () => {
 });
 for (const theme of ["light", "dark"]) {
 	for (const width of [320, 375, 1280]) {
-		test(`the DMARC tab with its suggestion open fits a ${width}px viewport without horizontal overflow in the ${theme} theme`, async ({ page }) => {
+		test(`the DMARC section with its suggestion open fits a ${width}px viewport without horizontal overflow in the ${theme} theme`, async ({ page }) => {
 			await page.setViewportSize({ width, height: 800 });
-			await page.goto("/ui/domains");
+			await page.goto(EDIT);
 			await setTheme(page, theme);
 			try {
-				await page.getByRole("tablist", { name: "Domain management" }).getByRole("tab", { name: "DMARC", exact: true }).click();
-				const panel = page.getByRole("tabpanel", { name: "DMARC", exact: true });
+				const panel = section(page, "dmarc");
 				await panel.locator("details[data-dmarc-suggestion-disclosure] summary").click();
 				await expect(panel.locator("#dmarc-record-value")).toBeVisible();
 				expect(await overflowsHorizontally(page)).toBe(false);
@@ -388,16 +328,20 @@ test("the Domains list has no Change column and names its refresh action with th
 });
 // The row actions of the Domains list stay on one line in the Actions cell; the table scrolls inside its container on a phone.
 for (const width of [1280, 375]) {
-	test(`the row actions of a managed domain share one line at ${width}px and Check DNS posts its own domain`, async ({ page }) => {
+	test(`the Edit, Remove and Check DNS actions of a managed domain share one line at ${width}px and Check DNS posts its own domain`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 900 });
 		await page.goto("/ui/domains");
-		const row = page.getByRole("table", { name: "Managed domains" }).getByRole("row").filter({ has: page.getByRole("button", { name: /^Remove domain / }) }).filter({ has: page.getByRole("button", { name: /^Check DNS records / }) }).first();
+		const row = page.getByRole("table", { name: "Managed domains" }).getByRole("row").filter({ has: page.getByRole("link", { name: /^Edit domain / }) }).filter({ has: page.getByRole("button", { name: /^Remove domain / }) }).filter({ has: page.getByRole("button", { name: /^Check DNS records / }) }).first();
+		const edit = row.getByRole("link", { name: /^Edit domain / });
 		const remove = row.getByRole("button", { name: /^Remove domain / });
 		const check = row.getByRole("button", { name: /^Check DNS records \(SPF and DKIM\) of / });
+		await expect(edit).toBeVisible();
 		await expect(remove).toBeVisible();
 		await expect(check).toBeVisible();
-		const [a, b] = [await remove.boundingBox(), await check.boundingBox()];
+		const [e, a, b] = [await edit.boundingBox(), await remove.boundingBox(), await check.boundingBox()];
+		expect(Math.abs(e.y - a.y)).toBeLessThan(2);
 		expect(Math.abs(a.y - b.y)).toBeLessThan(2);
+		expect(a.x).toBeGreaterThan(e.x + e.width - 1);
 		expect(b.x).toBeGreaterThan(a.x + a.width - 1);
 		const name = await row.getByRole("rowheader").innerText();
 		const domain = name.split("\n")[0].trim();

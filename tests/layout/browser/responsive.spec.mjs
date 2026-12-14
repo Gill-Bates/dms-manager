@@ -11,7 +11,7 @@ import { CONTROL_URL, animationsSettled, expectContrastTiers, layoutIssues, over
 
 const HEIGHT = 900;
 const CONTRAST_PAGES = ["/ui/dashboard", "/ui/mailboxes", "/ui/changes", "/ui/system"];
-const BOUNDARY_PAGES = ["/ui/mailboxes/new", "/ui/aliases/new", "/ui/aliases", "/ui/domains"];
+const BOUNDARY_PAGES = ["/ui/mailboxes/new", "/ui/aliases/new", "/ui/aliases", "/ui/domains", "/ui/domains/example.net"];
 // Semantic roles of DESIGN.md section 3.5 that every theme must define.
 const SEMANTIC_TOKENS = ["--color-canvas", "--color-surface", "--color-text", "--color-text-muted", "--color-divider", "--color-border", "--color-action-primary-bg", "--color-focus", "--color-success-bg", "--color-success-fg", "--color-warning-bg", "--color-warning-fg", "--color-danger-bg", "--color-danger-fg", "--color-info-bg", "--color-info-fg", "--color-neutral-bg", "--color-neutral-fg"];
 const luminanceOf = (color) => {
@@ -452,7 +452,7 @@ for (const width of [320, 375, 1280]) {
 	}
 }
 // The first tab button's own box starts on the content edge shared by the page title, not inset by the strip's scroll padding.
-const TAB_PAGES = ["/ui/domains", "/ui/mailboxes", "/ui/mailboxes/new", "/ui/aliases/new", "/ui/antispam", "/ui/administration"];
+const TAB_PAGES = ["/ui/mailboxes", "/ui/mailboxes/new", "/ui/aliases/new", "/ui/antispam", "/ui/administration"];
 for (const width of [375, 1280]) {
 	for (const href of TAB_PAGES) {
 		test(`the first tab button starts on the content edge of ${href} at ${width} px`, async ({ page }) => {
