@@ -15,6 +15,7 @@
 		if (!field.clientWidth) {
 			return;
 		}
+		field.style.overflowY = "hidden";
 		field.style.height = "auto";
 		field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
 	}
@@ -26,11 +27,18 @@
 			}
 			fitted.add(field);
 			let width = 0;
+			let pending = false;
+			// Only a width change refits, once per frame; the field's own height change must not re-enter the observer (WebKit loop error).
 			new root.ResizeObserver(() => {
-				if (field.clientWidth !== width) {
-					width = field.clientWidth;
-					root.requestAnimationFrame(() => fit(field));
+				if (pending || field.clientWidth === width) {
+					return;
 				}
+				pending = true;
+				root.requestAnimationFrame(() => {
+					fit(field);
+					width = field.clientWidth;
+					pending = false;
+				});
 			}).observe(field);
 		}
 	}
