@@ -74,6 +74,19 @@ class ServiceProfileDependencies:
     permissions: PermissionChecker
 
 
+# SRS is no services.* key, but its enable switch lives on the Services page like the service switches.
+SRS_KEY = "forwarding.srs.enabled"
+SRS_NAME = "srs"
+
+
+def _switch_keys() -> list[str]:
+    return [*(item.key for item in SERVICE_DEFINITIONS), SRS_KEY]
+
+
+def _switch_name(key: str) -> str:
+    return SRS_NAME if key == SRS_KEY else str(service_name(key))
+
+
 def service_names() -> dict[str, str]:
     """Logical key of every service switch by the service name the status probe uses."""
     return {str(service_name(item.key)): item.key for item in SERVICE_DEFINITIONS}
@@ -98,14 +111,14 @@ class ServiceProfileService:
 
     def access(self, key: str) -> tuple[str, ServiceAccess, str | None] | None:
         """Name, access class and reason of a service switch from the registry alone; None for any other key."""
-        if key not in service_names().values():
+        if key not in _switch_keys():
             return None
         definition = self._deps.registry.lookup(key)[0]
-        return str(service_name(key)), _access(definition), definition.restriction_reason
+        return _switch_name(key), _access(definition), definition.restriction_reason
 
     def profile(self, actor: Actor) -> ServiceProfile:
         self._deps.permissions.require(actor, PERMISSION_VIEW)
-        definitions = [self._deps.registry.lookup(item.key)[0] for item in SERVICE_DEFINITIONS]
+        definitions = [self._deps.registry.lookup(key)[0] for key in _switch_keys()]
         keys = [d.key for d in definitions]
         stored = self._deps.adoption.read_stored(keys)
         adoption = self._deps.adoption.summary(actor).settings
@@ -123,7 +136,7 @@ class ServiceProfileService:
             entries.append(
                 ServiceEntry(
                     key=key,
-                    name=str(service_name(key)),
+                    name=_switch_name(key),
                     description=definition.description,
                     default=bool(definition.default),
                     access=_access(definition),

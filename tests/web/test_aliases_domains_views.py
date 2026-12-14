@@ -285,7 +285,10 @@ def test_the_alias_and_mailbox_lists_explain_the_version_lock(
     assert "connection-notice" not in page
 
 
-STAGED_NOTICE = "Publish this TXT record, then check it. The key is prepared only: it is not installed and does not sign mail until you install it."
+STAGED_NOTICE = (
+    "Publish this TXT record, then check it. "
+    "The key is prepared only: it is not installed and does not sign mail until you install it."
+)
 
 
 @pytest.fixture

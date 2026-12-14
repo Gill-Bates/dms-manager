@@ -190,7 +190,7 @@ test("the rows come from the registry and the page shows no mail server represen
 	const groups = (await answer.json()).groups;
 	const all = groups.flatMap((group) => group.settings.map((setting) => setting.key));
 	// Spam, service, DNS block list and Postscreen settings are edited on Anti-Spam and Services; the API lists them.
-	const moved = (key) => /^(spam|services)\./.test(key) || ["smtp.dnsbl.enabled", "smtp.postscreen.action"].includes(key);
+	const moved = (key) => /^(spam|services)\./.test(key) || ["smtp.dnsbl.enabled", "smtp.postscreen.action", "forwarding.srs.enabled"].includes(key);
 	expect(all.filter(moved).length).toBeGreaterThan(0);
 	const expected = all.filter((key) => !moved(key)).sort();
 	expect(expected).toContain(MESSAGE_LIMIT);

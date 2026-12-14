@@ -1170,6 +1170,16 @@ def test_services_stages_a_switch_and_marks_it_on_the_services_page(world: ApiWo
     assert json.loads(repeated.headers["HX-Trigger"])["dms-toast"]["text"] == "No changes to stage."
 
 
+def test_services_page_stages_the_srs_enable_switch_with_an_unknown_runtime_state(world: ApiWorld) -> None:
+    browser = Browser(world)
+    row = _service_row(browser.get("/ui/system?tab=services").text, "srs")
+    assert 'id="switch-srs"' in row and "Unknown" in row
+    answer = browser.post("/ui/system/services", **{"forwarding.srs.enabled": "true"})
+    assert answer.status_code == HTTPStatus.OK
+    assert re.search(r'id="switch-srs"[^>]* checked', _service_row(answer.text, "srs"))
+    assert _staged_items(world) == [("forwarding.srs.enabled", True)]
+
+
 def test_antispam_no_longer_stages_service_switches(world: ApiWorld) -> None:
     for url, fields in (
         ("/ui/antispam/settings", {"key": "services.clamav.enabled", "value": "true"}),

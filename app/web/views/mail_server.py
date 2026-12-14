@@ -50,7 +50,7 @@ GROUP_TITLES = {
 }
 # These settings are edited on Anti-Spam and System → Services; the shared use case and the REST API still list them.
 MOVED_GROUPS = frozenset({"spam", "services"})
-MOVED_KEYS = frozenset({"smtp.dnsbl.enabled", "smtp.postscreen.action"})
+MOVED_KEYS = frozenset({"smtp.dnsbl.enabled", "smtp.postscreen.action", "forwarding.srs.enabled"})
 SOURCE_TEXT = {
     "never_set": "Never set (the DMS default applies)",
     "explicit_default": "Set to the default",

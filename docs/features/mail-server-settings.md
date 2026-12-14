@@ -17,7 +17,6 @@ detected as an external change, and the apply stops without overwriting it.
 | Outgoing mail relay (smarthost) | `relay.default_host` | host, `host:port`, `[host]`, `[host]:port` | empty | See [Outgoing mail relay](#outgoing-mail-relay). |
 | TLS security level | `tls.level` | `modern`, `intermediate` | `modern` | Cipher profile; `intermediate` accepts a wider set of ciphers for older clients. |
 | Sender spoofing protection | `security.sender_spoof_protection.enabled` | on, off | off | Rejects mail from an authenticated user whose sender address is not one of the user's own addresses or aliases. DMS documents a limitation for plus addresses while it is on. |
-| Rewrite the sender of forwarded mail (SRS) | `forwarding.srs.enabled` | on, off | off | See [Forwarded mail (SRS)](#forwarded-mail-srs). |
 | Domains excluded from SRS | `forwarding.srs.exclude_domains` | list of lowercase domain names | empty | See [Forwarded mail (SRS)](#forwarded-mail-srs). |
 | Sender addresses SRS rewrites | `forwarding.srs.sender_classes` | `envelope_sender`, `header_sender`, `envelope_sender,header_sender` | `envelope_sender` | See [Forwarded mail (SRS)](#forwarded-mail-srs). |
 | Mail log summary report | `reports.pflogsumm.trigger` | `daily_cron`, `logrotate` | no value | See [Reports and log rotation](#reports-and-log-rotation). |
@@ -36,7 +35,8 @@ the affected services (see [Make a change take effect](#make-a-change-take-effec
 
 ### Forwarded mail (SRS)
 
-With SRS on, the mail server rewrites the envelope sender of mail it forwards to an external address, so the SPF check
+The SRS switch (`forwarding.srs.enabled`) is on *System → Services*; the settings below are on this page and act only
+while it is on. With SRS on, the mail server rewrites the envelope sender of mail it forwards to an external address, so the SPF check
 of the receiving server still passes.
 
 - Domains excluded from SRS: lowercase domain names, no name twice, at most 256 characters as a comma list. Mail of

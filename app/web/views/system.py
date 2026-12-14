@@ -23,7 +23,7 @@ from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, ra
 from app.services.dms_backup import coverage as backup_coverage
 from app.services.dms_views import ServiceRuntime
 from app.services.read_state import BADGE_KEY_PENDING, REFRESH_LIMIT, exhausted
-from app.services.service_profile import ServiceAccess
+from app.services.service_profile import SRS_KEY, ServiceAccess
 from app.services.staging import CONFLICT_OVERLAP
 from app.web.multipart import read_upload
 from app.web.setting_labels import service_name
@@ -89,6 +89,12 @@ def _overview_context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
 # SMTP and Submission have no switch; the probe reports them, so the page lists them ahead of the switches.
 _PROBED_ONLY = ("smtp", "submission")
 _COUNTED_BADGES = ("active", "inactive", "unknown")
+# SRS has no probe state: its row reads Unknown until the adapter reports the postsrsd program.
+_SWITCH_LABELS = {SRS_KEY: "SRS (sender rewriting)"}
+
+
+def _switch_label(key: str) -> str:
+    return _SWITCH_LABELS.get(key) or service_name(key) or key
 
 
 def _services_context(ctx: Ctx) -> dict[str, Any]:
@@ -113,7 +119,7 @@ def _services_context(ctx: Ctx) -> dict[str, Any]:
     rows += [
         {
             "name": item.name,
-            "label": service_name(item.key) or item.name,
+            "label": _switch_label(item.key),
             "entry": item,
             "runtime": runtime.row(item.name),
         }
@@ -137,7 +143,7 @@ def _require_changeable_service(ctx: Ctx, key: str) -> str:
         message = "Unknown service."
         raise ValueError(message)
     _, access, reason = known
-    name = service_name(key) or key
+    name = _switch_label(key)
     if access is not ServiceAccess.CHANGEABLE:
         message = f"{name} cannot be changed here: {reason}"
         raise ValueError(message)
@@ -156,7 +162,7 @@ def _switch_tiles(ctx: Ctx) -> list[AreaTile]:
         tiles.append(
             AreaTile(
                 key=entry.key,
-                label=service_name(entry.key) or entry.key,
+                label=_switch_label(entry.key),
                 current=selected is True,
                 check=lambda key=entry.key: _require_changeable_service(ctx, key),
             )

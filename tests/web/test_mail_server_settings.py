@@ -99,7 +99,7 @@ def apply_value(world: ApiWorld, key: str, value: object) -> None:
     assert api.post(f"/change-sets/{change_set}/apply", json=confirmation).json()["status"] == "succeeded"
 
 
-MOVED_KEYS = {"smtp.dnsbl.enabled", "smtp.postscreen.action"}
+MOVED_KEYS = {"smtp.dnsbl.enabled", "smtp.postscreen.action", "forwarding.srs.enabled"}
 
 
 def _moved(definition: Any) -> bool:
@@ -113,6 +113,7 @@ def test_the_page_lists_the_start_settings_of_the_registry_without_the_moved_one
     moved = {d.key for d in definitions if _moved(d)}
     assert moved >= MOVED_KEYS | {"spam.greylisting.enabled", "services.clamav.enabled"}
     assert not moved & set(re.findall(r'data-setting-key="([^"]+)"', page))
+    assert "forwarding.srs.exclude_domains" in expected and "forwarding.srs.enabled" not in expected
     assert 'id="area-spam"' not in page and 'id="area-services"' not in page
     assert {"forwarding", "security", "delivery", "reports"} <= set(re.findall(r'id="area-([a-z_]+)"', page))
     assert {SIZE, MAILBOX} <= expected
